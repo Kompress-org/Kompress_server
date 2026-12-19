@@ -65,6 +65,8 @@ pub(super) fn suffixed(name: &str) -> String {
 
 #[tokio::test]
 async fn script_mode_survives_equal_values_until_an_explicit_reset() {
+    use crate::common::{automatic_cell, manual_cell, reset_cell};
+    use common::proto::kompress::tables_data::OverrideSource;
     let f = Fixture::new().await;
     let table = suffixed("quotes");
     f.define(&table, vec![column("base", "int"), column("discount", "int")]).await;
@@ -74,28 +76,52 @@ async fn script_mode_survives_equal_values_until_an_explicit_reset() {
         enforcement: common::blueprint::ScriptEnforcement::Overridable.to_proto(),
         ..Default::default()
     }).await.unwrap();
-    let manual = |cell| Value { kind: Some(Kind::ManualScript(Box::new(cell))) };
-    let reset = |cell| Value { kind: Some(Kind::ResetScript(Box::new(cell))) };
-    let id = f.post(&table, vec![("base", integer(15)), ("DISCOUNT", manual(integer(15)))]).await.unwrap();
+    for input in [None, Some(automatic_cell()), Some(reset_cell())] {
+        let mut data = vec![("base", integer(10))];
+        if let Some(value) = input {
+            data.push(("discount", value));
+        }
+        let automatic = f.post(&table, data).await.unwrap();
+        assert_eq!(f.read(&table, automatic, "discount").await, "10");
+        f.put(&table, automatic, vec![("base", integer(11))]).await.unwrap();
+        assert_eq!(f.read(&table, automatic, "discount").await, "11");
+    }
+    let empty = || Value { kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})) };
+    let id = f.post(&table, vec![("base", integer(15)), ("DISCOUNT", manual_cell(integer(15)))]).await.unwrap();
     let read = || get_table_data(&f.pool, GetTableDataRequest {
         profile_name: f.profile.clone(), table_name: table.clone(), id,
     });
-    assert_eq!(read().await.unwrap().script_overrides.len(), 1);
+    let row = read().await.unwrap();
+    assert_eq!(row.value_overrides.len(), 1);
+    assert_eq!(row.value_overrides[0].source(), OverrideSource::Script);
     for base in [20, 15, 25, 15] {
         f.put(&table, id, vec![("base", integer(base))]).await.unwrap();
         let row = read().await.unwrap();
         assert_eq!(row.data["discount"], "15");
-        assert_eq!(row.script_overrides[0].expected_value, base.to_string());
+        assert_eq!(row.value_overrides[0].expected_value, base.to_string());
     }
-    assert_refused(f.put(&table, id, vec![("discount", reset(integer(14)))]).await);
-    assert_code(f.put(&table, id, vec![("base", manual(integer(15)))]).await, Code::InvalidArgument);
-    assert_code(f.put(&table, id, vec![("discount", manual(reset(integer(15))))]).await, Code::InvalidArgument);
+    for invalid in [integer(15), integer(14), empty(), manual_cell(reset_cell()), manual_cell(automatic_cell())] {
+        assert_code(f.post(&table, vec![("base", integer(15)), ("discount", invalid.clone())]).await, Code::InvalidArgument);
+        assert_code(f.put(&table, id, vec![("discount", invalid)]).await, Code::InvalidArgument);
+    }
+    for instruction in [automatic_cell(), reset_cell(), manual_cell(integer(15))] {
+        assert_code(f.put(&table, id, vec![("base", instruction)]).await, Code::InvalidArgument);
+    }
     let revision = f.revision(&table, id).await;
-    f.put(&table, id, vec![("discount", reset(integer(15)))]).await.unwrap();
-    assert!(read().await.unwrap().script_overrides.is_empty());
+    f.put(&table, id, vec![("discount", reset_cell())]).await.unwrap();
+    assert!(read().await.unwrap().value_overrides.is_empty());
     assert!(f.revision(&table, id).await > revision);
-    f.put(&table, id, vec![("discount", manual(integer(15)))]).await.unwrap();
-    assert_eq!(read().await.unwrap().script_overrides.len(), 1);
+    f.put(&table, id, vec![("discount", manual_cell(empty()))]).await.unwrap();
+    f.put(&table, id, vec![("base", integer(18))]).await.unwrap();
+    let row = read().await.unwrap();
+    assert_eq!(row.data["discount"], "");
+    assert_eq!(row.value_overrides[0].expected_value, "18");
+    f.put(&table, id, vec![("discount", automatic_cell())]).await.unwrap();
+    let row = read().await.unwrap();
+    assert!(row.value_overrides.is_empty());
+    assert_eq!(row.data["discount"], "18");
+    f.put(&table, id, vec![("discount", manual_cell(integer(18)))]).await.unwrap();
+    assert_eq!(read().await.unwrap().value_overrides.len(), 1);
 }
 
 fn assert_code<T: std::fmt::Debug>(result: Result<T, Status>, code: Code) {

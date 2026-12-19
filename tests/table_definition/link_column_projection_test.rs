@@ -2417,6 +2417,7 @@ async fn only_a_copied_linked_value_can_be_overridable(#[future] pool: DatabaseC
 async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
     #[future] pool: DatabaseContext,
 ) {
+    use crate::common::{automatic_cell, manual_cell, reset_cell};
     let pool = pool.await;
     let profile = test_profile_name(&pool).await;
     let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
@@ -2473,41 +2474,41 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
         ("name".into(), text("B")), ("price".into(), crate::common::decimal_cell("7")),
     ])), &indexer).await.unwrap();
 
-    // Left out, or written as the copy itself, the value reads the copy.
+    // Both omission and Automatic use the copy on insert.
     let copied = post_table_data(&pool, insert("lines", HashMap::from([
         ("card".into(), row_id(card.inserted_id)), ("total".into(), crate::common::decimal_cell("20")),
     ])), &indexer).await.unwrap();
-    let matching = post_table_data(&pool, insert("lines", HashMap::from([
-        ("card".into(), row_id(card.inserted_id)), ("price".into(), crate::common::decimal_cell("10")),
+    let automatic = post_table_data(&pool, insert("lines", HashMap::from([
+        ("card".into(), row_id(card.inserted_id)), ("price".into(), automatic_cell()),
         ("total".into(), crate::common::decimal_cell("20")),
     ])), &indexer).await.unwrap();
-    for line in [&copied, &matching] {
-        assert!(line.script_overrides.is_empty());
+    for line in [&copied, &automatic] {
+        assert!(line.value_overrides.is_empty());
         assert_eq!(stored_override(&pool, &profile, &price_physical, line.inserted_id).await, None);
         let loaded = get_table_data(&pool, load(line.inserted_id)).await.unwrap();
         assert_eq!(loaded.data["price"], "10");
         assert_eq!(loaded.data["total"], "20");
     }
 
-    // An override is stored, warned about and read by the script.
+    // The script reads the manual price, which is returned with its saved copy.
     let overridden = post_table_data(&pool, insert("lines", HashMap::from([
-        ("card".into(), row_id(card.inserted_id)), ("price".into(), crate::common::decimal_cell("23")),
+        ("card".into(), row_id(card.inserted_id)), ("price".into(), manual_cell(crate::common::decimal_cell("23"))),
         ("total".into(), crate::common::decimal_cell("46")),
     ])), &indexer).await.unwrap();
     assert_eq!(stored_override(&pool, &profile, &price_physical, overridden.inserted_id).await.as_deref(), Some("23"));
-    let warning = |warnings: &[common::proto::kompress::tables_data::ScriptOverrideWarning], expected: &str| {
-        assert_eq!(warnings.len(), 1);
-        assert_eq!(warnings[0].column, "price");
-        assert_eq!(warnings[0].expected_value, expected);
-        assert_eq!(warnings[0].actual_value, "23");
-        assert!(warnings[0].overridden_at.is_empty());
-        assert_eq!(warnings[0].source(), common::proto::kompress::tables_data::OverrideSource::CopiedLinkedValue);
+    let assert_override = |overrides: &[common::proto::kompress::tables_data::ValueOverride], expected: &str| {
+        assert_eq!(overrides.len(), 1);
+        assert_eq!(overrides[0].column, "price");
+        assert_eq!(overrides[0].expected_value, expected);
+        assert_eq!(overrides[0].actual_value, "23");
+        assert!(overrides[0].overridden_at.is_empty());
+        assert_eq!(overrides[0].source(), common::proto::kompress::tables_data::OverrideSource::CopiedLinkedValue);
     };
-    warning(&overridden.script_overrides, "10");
+    assert_override(&overridden.value_overrides, "10");
     let loaded = get_table_data(&pool, load(overridden.inserted_id)).await.unwrap();
     assert_eq!(loaded.data["price"], "23");
     assert_eq!(loaded.data["total"], "46");
-    warning(&loaded.script_overrides, "10");
+    assert_override(&loaded.value_overrides, "10");
 
     // Editing the source leaves both the copies and the override alone.
     let archived = save_row_version(&pool, SaveRowVersionRequest {
@@ -2522,7 +2523,7 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
     assert_eq!(get_table_data(&pool, load(copied.inserted_id)).await.unwrap().data["price"], "10");
     let loaded = get_table_data(&pool, load(overridden.inserted_id)).await.unwrap();
     assert_eq!(loaded.data["price"], "23");
-    warning(&loaded.script_overrides, "10");
+    assert_override(&loaded.value_overrides, "10");
 
     // Accepting a newer version of the same row keeps the override and
     // updates what it departs from; an unoverridden value takes the new copy.
@@ -2531,7 +2532,7 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
         expected_revision: overridden.row_revision,
         data: HashMap::from([("card".into(), selection(card.inserted_id, 2))]),
     }).await.unwrap();
-    warning(&accepted.script_overrides, "12");
+    assert_override(&accepted.value_overrides, "12");
     let loaded = get_table_data(&pool, load(overridden.inserted_id)).await.unwrap();
     assert_eq!(loaded.data["price"], "23");
     assert_eq!(loaded.data["total"], "46");
@@ -2546,7 +2547,7 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
     let loaded = get_table_data(&pool, load(copied.inserted_id)).await.unwrap();
     assert_eq!(loaded.data["price"], "12");
     assert_eq!(loaded.data["total"], "24");
-    assert!(loaded.script_overrides.is_empty());
+    assert!(loaded.value_overrides.is_empty());
     assert_eq!(stored_override(&pool, &profile, &price_physical, copied.inserted_id).await, None);
 
     // Each override is kept in the row's saved versions.
@@ -2556,7 +2557,7 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
             profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
             expected_revision: revision,
             data: HashMap::from([
-                ("price".into(), crate::common::decimal_cell(price)),
+                ("price".into(), manual_cell(crate::common::decimal_cell(price))),
                 ("total".into(), crate::common::decimal_cell(total)),
             ]),
         }, &indexer).await.unwrap();
@@ -2569,11 +2570,11 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
         profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
         expected_revision: revision,
         data: HashMap::from([
-            ("price".into(), crate::common::decimal_cell("23")),
+            ("price".into(), manual_cell(crate::common::decimal_cell("23"))),
             ("total".into(), crate::common::decimal_cell("46")),
         ]),
     }, &indexer).await.unwrap();
-    warning(&updated.script_overrides, "12");
+    assert_override(&updated.value_overrides, "12");
     let history = sqlx::query_scalar::<_, Option<String>>(
         "SELECT snapshot->>$2 FROM table_row_versions WHERE table_definition_id = $1 AND source_row_id = $3 ORDER BY version_number",
     ).bind(lines.id).bind(&price_physical).bind(overridden.inserted_id).fetch_all(&*pool).await.unwrap();
@@ -2592,16 +2593,16 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
     assert_eq!(loaded.data["price"], "23");
     assert_eq!(loaded.data["total"], "46");
 
-    // Writing the value empty resets it to the copy.
+    // An explicit reset returns to the saved copy.
     let reset = put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
         expected_revision: updated.row_revision,
         data: HashMap::from([
-            ("price".into(), Value { kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})) }),
+            ("price".into(), reset_cell()),
             ("total".into(), crate::common::decimal_cell("24")),
         ]),
     }, &indexer).await.unwrap();
-    assert!(reset.script_overrides.is_empty());
+    assert!(reset.value_overrides.is_empty());
     assert_eq!(stored_override(&pool, &profile, &price_physical, overridden.inserted_id).await, None);
     let loaded = get_table_data(&pool, load(overridden.inserted_id)).await.unwrap();
     assert_eq!(loaded.data["price"], "12");
@@ -2612,7 +2613,7 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
         profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
         expected_revision: reset.row_revision,
         data: HashMap::from([
-            ("price".into(), crate::common::decimal_cell("30")),
+            ("price".into(), manual_cell(crate::common::decimal_cell("30"))),
             ("total".into(), crate::common::decimal_cell("60")),
         ]),
     }, &indexer).await.unwrap();
@@ -2622,8 +2623,8 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
         expected_revision: overridden_again.row_revision,
         data: HashMap::from([("card".into(), row_id(other_card.inserted_id))]),
     }).await.unwrap();
-    assert_eq!(moved.script_overrides.len(), 1);
-    assert_eq!(moved.script_overrides[0].expected_value, "7");
+    assert_eq!(moved.value_overrides.len(), 1);
+    assert_eq!(moved.value_overrides[0].expected_value, "7");
     assert_eq!(stored_override(&pool, &profile, &price_physical, overridden.inserted_id).await.as_deref(), Some("30"));
     let loaded = get_table_data(&pool, load(overridden.inserted_id)).await.unwrap();
     assert_eq!(loaded.data["price"], "30");

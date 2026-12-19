@@ -228,26 +228,23 @@ impl Plan {
         Ok(())
     }
 
-    // Run after ordinary input normalization. An explicit historical manual
-    // value is still an override even if it equals the underlying copy.
-    pub(super) fn settle(
+    /// Reapply the stored choice through the ordinary override resolver.
+    /// A NULL manual column denotes automatic, independently of the copied value.
+    pub(super) fn supply_overrides(
         &self,
         data: &mut PhysicalRow<Cell>,
-        stored: Option<&HashMap<String, StoredCopy>>,
-        effective: &mut HashMap<String, Cell>,
+        modes: &mut HashMap<String, super::script_overrides::OverrideWrite>,
     ) {
+        use super::script_overrides::OverrideWrite;
         for (output, replacement) in &self.replacements {
             let Some(manual) = &replacement.manual else { continue };
-            if stored.and_then(|values| values.get(output)).is_some_and(|v| v.stored.same_value(manual)) {
+            if manual.is_empty() {
+                modes.insert(output.clone(), OverrideWrite::Reset);
                 data.remove(output);
             } else {
+                modes.insert(output.clone(), OverrideWrite::Manual);
                 data.insert(output.clone(), manual.clone());
             }
-            effective.insert(output.clone(), if manual.is_empty() {
-                replacement.copied.clone()
-            } else {
-                manual.clone()
-            });
         }
     }
 
@@ -598,11 +595,14 @@ fn selections(
 }
 
 fn selected_manual(action: CopiedFieldAction, current: &Cell) -> Result<Cell, Status> {
-    match action {
-        CopiedFieldAction::ResetOverride if current.is_empty() => Err(unsupported()),
-        CopiedFieldAction::ResetOverride | CopiedFieldAction::RefreshReplaceOverride => Ok(Cell::Empty),
-        CopiedFieldAction::Refresh | CopiedFieldAction::Unspecified => Ok(current.clone()),
-    }
+    let mode = match action {
+        CopiedFieldAction::ResetOverride if current.is_empty() => return Err(unsupported()),
+        CopiedFieldAction::ResetOverride | CopiedFieldAction::RefreshReplaceOverride =>
+            Some(super::script_overrides::OverrideWrite::Reset),
+        CopiedFieldAction::Refresh | CopiedFieldAction::Unspecified => None,
+    };
+    Ok(super::script_overrides::resolve(mode, None, (!current.is_empty()).then_some(current))?
+        .unwrap_or(Cell::Empty))
 }
 
 pub(crate) async fn run(

@@ -110,7 +110,7 @@ pub async fn copy_closing_rules(
             .insert(TransactionalInsert {
                 profile_name: profile.clone(),
                 table_name: "carry_account_closing_rules".into(),
-                row: IncomingRow::Physical(PhysicalRow::from_storage(data)),
+                row: IncomingRow::MappedInputs(PhysicalRow::from_storage(data)),
                 computed: ComputedValues::Supplied,
                 actor,
                 user_timezone: preferences.timezone.clone(),

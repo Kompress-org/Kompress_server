@@ -373,6 +373,89 @@ fn import_request<T>(actor_id: Uuid, message: T) -> Request<T> {
 }
 
 #[tokio::test]
+#[serial_test::serial(db)]
+async fn staged_import_preserves_explicit_copy_and_script_modes_even_for_equal_values() {
+    use crate::common::{automatic_cell, link_cell, manual_cell, reset_cell};
+    use crate::tables_data::lifecycle_policy_test::{Fixture, projected};
+    use common::proto::kompress::table_definition::LinkMode;
+    use common::proto::kompress::table_script::PostTableScriptRequest;
+    use common::proto::kompress::table_structure::GetTableImportDescriptorRequest;
+    use common::proto::kompress::tables_data::OverrideSource;
+
+    let f = Fixture::new().await;
+    let _ = server::auth::rbac::init_rbac(&f.pool).await;
+    f.define("cards", vec![column("batch", "text")]).await;
+    let mut batch = projected("batch", "card", "batch", LinkMode::Copied);
+    batch.linked_value.as_mut().unwrap().overridable = true;
+    f.define("lines", vec![column("card", "link(cards)"), batch, column("label", "text")]).await;
+    let card = f.post("cards", vec![("batch", text("A"))]).await.unwrap();
+    let descriptor = || server::table_structure::get_table_import_descriptor(&f.pool, GetTableImportDescriptorRequest {
+        profile_name: f.profile.clone(), table_name: "lines".into(),
+    });
+    server::table_script::post_table_script(&f.pool, PostTableScriptRequest {
+        table_definition_id: descriptor().await.unwrap().table_id, target_column: "label".into(),
+        script: r#"(steel_get_column "batch")"#.into(),
+        enforcement: common::blueprint::ScriptEnforcement::Overridable.to_proto(),
+        ..Default::default()
+    }).await.unwrap();
+    let descriptor = descriptor().await.unwrap();
+    for name in ["batch", "label"] {
+        let field = descriptor.fields.iter().find(|field| field.name == name).unwrap();
+        assert!(field.overridable && field.writable && field.may_omit);
+        assert_eq!(field.calculated, name == "label");
+    }
+    let actor: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'")
+        .fetch_one(&f.pool).await.unwrap();
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let import_id = service.begin_table_data_import(import_request(actor, BeginTableDataImportRequest {
+        profile_name: f.profile.clone(),
+    })).await.unwrap().into_inner().import_id;
+    let stage = |rows| import_request(actor, StageTableDataImportRequest {
+        import_id: import_id.clone(), table_name: "lines".into(), rows,
+        expected_table_revision: descriptor.table_revision,
+    });
+    let row = |fields: Vec<(&str, Value)>| {
+        let mut data = HashMap::from([("card".to_string(), link_cell(card))]);
+        data.extend(fields.into_iter().map(|(name, value)| (name.to_owned(), value)));
+        TableDataImportRow { data, ..Default::default() }
+    };
+    for (name, value) in [
+        ("batch", text("A")), ("label", text("A")), ("batch", manual_cell(text(""))),
+        ("label", manual_cell(automatic_cell())), ("card", reset_cell()),
+    ] {
+        let error = service.stage_table_data_import(stage(vec![row(vec![(name, value)])])).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    }
+    service.stage_table_data_import(stage(vec![
+        row(vec![("batch", manual_cell(text("A"))), ("label", manual_cell(text("A")))]),
+        row(vec![("batch", automatic_cell()), ("label", reset_cell())]),
+        row(Vec::new()),
+    ])).await.unwrap();
+    let committed = service.commit_table_data_import(import_request(actor, CommitTableDataImportRequest { import_id }))
+        .await.unwrap().into_inner();
+    assert_eq!(committed.inserted_rows, 3);
+    let ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM {} WHERE NOT deleted ORDER BY id", f.relation("lines"),
+    ))).fetch_all(&*f.pool).await.unwrap();
+    assert_eq!(ids.len(), 3);
+    for (index, id) in ids.into_iter().enumerate() {
+        let saved = get_table_data(&f.pool, GetTableDataRequest {
+            profile_name: f.profile.clone(), table_name: "lines".into(), id,
+        }).await.unwrap();
+        assert_eq!(saved.data["batch"], "A");
+        assert_eq!(saved.data["label"], "A");
+        if index == 0 {
+            assert_eq!(saved.value_overrides.len(), 2);
+            for (name, source) in [("batch", OverrideSource::CopiedLinkedValue), ("label", OverrideSource::Script)] {
+                assert!(saved.value_overrides.iter().any(|entry| entry.column == name && entry.source() == source));
+            }
+        } else {
+            assert!(saved.value_overrides.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
 #[parallel(db)]
 async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
     use common::proto::kompress::tables_data::{
