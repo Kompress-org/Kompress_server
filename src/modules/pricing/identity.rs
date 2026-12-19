@@ -24,7 +24,9 @@ pub(super) async fn canonical(
     }
     .filter(|source| *source != CompanySource::Unspecified)
     .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-2cecf8170908"))?;
-    if source == CompanySource::Manual {
+    // RPO and ARES mirrors live outside this database. The stable
+    // directory identity survives renames and all accepted versions.
+    if matches!(source, CompanySource::Manual | CompanySource::SlovakRpo | CompanySource::CzechAres) {
         return Ok(identity);
     }
     let source_id = records::text(&company, "source_id")?;

@@ -28,7 +28,17 @@ CREATE TABLE company_directory (
 );
 
 -- Database uniqueness arbitrates concurrent SelectCompany requests; manual rows are independent.
-CREATE UNIQUE INDEX company_directory_snapshot ON company_directory (schema_id, source, source_id, content_hash)
+CREATE UNIQUE INDEX company_directory_identity ON company_directory (schema_id, source, source_id)
     WHERE source <> 2;
 
 CREATE INDEX company_directory_profile ON company_directory (schema_id);
+
+-- A refusal applies to this reference and offer only. A later change may be reviewed again.
+CREATE TABLE company_update_refusals (
+    column_id BIGINT NOT NULL REFERENCES table_definition_columns(id) ON DELETE CASCADE,
+    row_id BIGINT NOT NULL,
+    company_id BIGINT NOT NULL REFERENCES company_directory(id) ON DELETE CASCADE,
+    accepted_version BIGINT NOT NULL,
+    proposed_version BIGINT NOT NULL,
+    PRIMARY KEY (column_id, row_id)
+);

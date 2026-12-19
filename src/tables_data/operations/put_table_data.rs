@@ -1403,6 +1403,16 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             changed.push(column.clone());
         }
     }
+    // Advancing a company version changes the protected reference even
+    // when the directory id and all visible values stay the same.
+    for name in accepted_link_versions.keys() {
+        if logical_types.get(name).is_some_and(crate::modules::company_directory::is_company_link)
+            && changed.contains(&crate::table_definition::managed_table::link_version_column_name(name))
+            && !changed.contains(name)
+        {
+            changed.push(name.clone());
+        }
+    }
     if let Some(link_ids) = reviewed_link_ids {
         super::link_positions::include_refreshed_links(
             tx, table_def.id, record_id, &current_row_data, &link_ids, &mut changed,

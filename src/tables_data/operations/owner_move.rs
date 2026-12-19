@@ -47,17 +47,19 @@ pub(crate) async fn review_links(conn: &mut PgConnection, table: i64) -> Result<
          FROM table_definition_links l
          JOIN table_definition_columns c ON c.id = l.column_id
          JOIN table_definitions t ON t.id = l.source_table_id AND NOT t.deleted
+         JOIN table_definitions target ON target.id = l.linked_table_id
          WHERE t.id = $1 AND t.table_kind = 'dynamic'
            AND NOT EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.output_column_id = c.id)
            AND (
-               l.mode = $2
-               OR EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.link_column_id = c.id)
+               (target.canonical_table_name <> $4 AND (l.mode = $2
+                   OR EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.link_column_id = c.id)))
                OR EXISTS (SELECT 1 FROM table_definition_ledger_postings posting WHERE posting.link_column_id = c.id)
                OR EXISTS (SELECT 1 FROM script_dependencies dep WHERE dep.link_column_id = c.id)
                OR c.id = ANY($3)
            )
          ORDER BY c.id",
-    ).bind(table).bind(LinkMode::Copied as i16).bind(priced).fetch_all(conn).await.map_err(internal)
+    ).bind(table).bind(LinkMode::Copied as i16).bind(priced)
+        .bind(common::company_registry::DIRECTORY_TABLE).fetch_all(conn).await.map_err(internal)
 }
 
 /// Use resolved physical input, excluding links that were only recalculated.
