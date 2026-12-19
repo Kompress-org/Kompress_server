@@ -1,6 +1,7 @@
 use server::db::DatabaseContext;
 // tests/tables_data/handlers/post_table_data_test.rs
 use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_isolated_db};
+use common::cell_input::value_writes;
 use common::proto::kompress::table_definition::{
     ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest,
 };
@@ -397,7 +398,7 @@ fn create_table_request(
     PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
-        data: convert_to_proto_values(data),
+        data: value_writes(convert_to_proto_values(data)),
     }
 }
 
@@ -822,7 +823,7 @@ async fn test_create_table_data_with_null_values(#[future] test_context: TestCon
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
-        data,
+        data: value_writes(data),
     };
 
     let response = post_table_data(&context.pool, request, &context.indexer_tx)

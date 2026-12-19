@@ -111,7 +111,7 @@ async fn inserting_a_link_to_a_missing_row_names_the_alias() {
         PostTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.child_table.clone(),
-            data,
+            data: common::cell_input::value_writes(data),
         },
         &indexer_tx,
     )
@@ -153,7 +153,7 @@ async fn updating_a_link_to_a_missing_row_names_the_alias() {
         PostTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.child_table.clone(),
-            data,
+            data: common::cell_input::value_writes(data),
         },
         &indexer_tx,
     )
@@ -169,7 +169,7 @@ async fn updating_a_link_to_a_missing_row_names_the_alias() {
             profile_name: context.profile_name.clone(),
             table_name: context.child_table.clone(),
             id: inserted.inserted_id,
-            data: update,
+            data: common::cell_input::value_writes(update),
             expected_revision: 1,
         },
         &indexer_tx,

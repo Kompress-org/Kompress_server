@@ -151,7 +151,7 @@ impl Fixture {
         PostTableDataRequest {
             profile_name: self.profile.clone(),
             table_name: table.into(),
-            data: data.into_iter().map(|(name, cell)| (name.to_string(), cell)).collect(),
+            data: data.into_iter().map(|(name, cell)| (name.to_string(), cell.into())).collect(),
         }
     }
 
@@ -177,7 +177,7 @@ impl Fixture {
             table_name: table.into(),
             id,
             expected_revision: revision,
-            data: data.into_iter().map(|(name, cell)| (name.to_string(), cell)).collect::<HashMap<_, _>>(),
+            data: data.into_iter().map(|(name, cell)| (name.to_string(), cell.into())).collect::<HashMap<_, _>>(),
         };
         let response = self.service.put_table_data(authorized(self.actor, update)).await?.into_inner();
         Ok(response.row_revision)
@@ -400,7 +400,7 @@ async fn every_written_conversion_input_is_final() {
     let error = f.service.preview_owner_move(authorized(f.actor, PutTableDataConfirmedRequest {
         update: Some(PutTableDataRequest {
             profile_name: f.profile.clone(), table_name: "quotes".into(), id, expected_revision: revision,
-            data: [("Price in EUR rate".into(), link(other))].into(),
+            data: common::cell_input::value_writes([("Price in EUR rate".into(), link(other))]),
         }),
         owner_move: Some(Default::default()),
         ..Default::default()
@@ -583,7 +583,7 @@ async fn an_imported_row_converts_like_a_saved_one() {
             data.insert(name.to_string(), cell);
         }
         TableDataImportRow {
-            data,
+            data: common::cell_input::value_writes(data),
             link_matches: Vec::new(),
             reference_match: ImportReferenceMatch::Key as i32,
         }

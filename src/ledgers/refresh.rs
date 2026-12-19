@@ -28,7 +28,7 @@ use crate::tables_data::operations::cell_binding::{BoundColumn, bind_cell};
 use crate::tables_data::operations::computed_value::{
     ComparedValueSource, request_value, values_match,
 };
-use crate::tables_data::operations::script_overrides;
+use crate::tables_data::operations::value_overrides;
 
 struct TargetScript {
     id: i64,
@@ -196,7 +196,7 @@ async fn recompute_table_rows(
         let mut updates = Vec::<(String, Cell)>::new();
         let mut changed_targets = Vec::<String>::new();
         let overridden = if has_overridable {
-            script_overrides::overridden_columns(&mut **tx, table_id, row_id).await?
+            value_overrides::overridden_columns(&mut **tx, table_id, row_id).await?
         } else {
             Vec::new()
         };
@@ -253,13 +253,10 @@ async fn recompute_table_rows(
             if script.enforcement == ScriptEnforcement::Overridable
                 && overridden.contains(target_column)
             {
-                let kept = row.get(target_column).cloned().ok_or_else(|| {
-                    crate::error::internal(format!(
-                        "Current value for '{target_column}' is missing from ledger target row"
-                    ))
-                })?;
-                let entry = script_overrides::ScriptOverride::new(target_column, &computed, &kept);
-                script_overrides::upsert(&mut **tx, table_id, row_id, &entry).await?;
+                let entry = value_overrides::ManualOverride::script(&computed).retained();
+                value_overrides::persist(
+                    &mut **tx, table_id, row_id, &[(target_column.clone(), Some(entry))], None,
+                ).await?;
                 continue;
             }
             let unchanged = match row.get(target_column) {

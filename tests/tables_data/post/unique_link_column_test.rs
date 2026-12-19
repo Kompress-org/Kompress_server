@@ -67,7 +67,7 @@ async fn insert(
         PostTableDataRequest {
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
-            data,
+            data: common::cell_input::value_writes(data),
         },
         &indexer_tx,
     )

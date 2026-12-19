@@ -1,49 +1,28 @@
 // src/tables_data/operations/post_table_data.rs
 
-use crate::table_definition::models::is_ledger_backed;
-use common::blueprint::ScriptEnforcement;
-use common::proto::kompress::common::cell_value::Kind;
-use common::proto::kompress::table_definition::ColumnDefinition;
+use common::proto::kompress::common::CellWrite;
 use common::proto::kompress::tables_data::{PostTableDataRequest, PostTableDataResponse};
+use prost::Message;
 use sha2::{Digest, Sha256};
-use sqlx::postgres::PgArguments;
-use sqlx::{Arguments, PgPool, Postgres, Transaction};
+use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::HashMap;
 use std::time::Instant;
 use tonic::Status;
 use uuid::Uuid;
 
-use crate::steel::execution;
-use crate::table_validation::runtime::{load_runtime_validations, validate_post_input};
-
 use crate::catalog::shared::cell::Cell;
-use super::script_overrides::OverrideWrite;
-use crate::catalog::shared::column_mapping::{
-    CompanionColumns, dangling_link_status, duplicate_value_status, load_table_column_mappings,
-};
-use crate::catalog::shared::system_table::{
-    reject_system_table_rows_by_name, validate_user_maintained_system_table_write,
-};
-use crate::column_types::credit_card::validate_credit_card_values;
-use crate::column_types::email_address::validate_email_address_values;
-use crate::column_types::gtin::validate_gtin_values;
-use crate::column_types::iban::enrich_iban_values;
-use crate::column_types::money::validate_money_input;
-use crate::column_types::phone_number::enrich_phone_values;
-use crate::column_types::storage::Storage;
-use crate::search::{
-    IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
-};
+use crate::catalog::shared::link_paths::LinkDisplayCache;
+use crate::catalog::shared::system_table::reject_system_table_rows_by_name;
+use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use tokio::sync::mpsc;
 use tracing::warn;
 
-use super::cell_binding::{BoundColumn, bind_cell};
-use super::computed_value::{ComparedValueSource, ComputedValues, request_value, values_match};
-use crate::catalog::shared::link_paths::LinkDisplayCache;
+use super::computed_value::ComputedValues;
+use super::value_overrides::OverrideWrite;
+use super::write_pipeline::{WriteSchema, WriteTarget};
 use super::{
     TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
 };
-use super::{computed_value_mismatch_status, row_id_conflict_status};
 
 pub(crate) enum TransactionScope<'pool, 'borrow> {
     Owned(Transaction<'pool, Postgres>),
@@ -92,18 +71,6 @@ pub(crate) async fn requires_serializable_insert(
     .map_err(|error| {
         crate::error::internal(format!("Failed to determine insert isolation: {error}"))
     })
-}
-
-struct TableDefinitionDataRecord {
-    id: i64,
-    columns: serde_json::Value,
-}
-
-struct ScriptValidationRecord {
-    id: i64,
-    target_column: String,
-    script: String,
-    enforcement: ScriptEnforcement,
 }
 
 /// Inserts new record into a table with validation through associated scripts.
@@ -263,48 +230,9 @@ fn post_request_hash(
     fields.sort_unstable_by(|left, right| left.0.cmp(&right.0));
     for (name, value) in fields {
         hash_bytes(&mut hasher, name.as_bytes());
-        match &value.kind {
-            None => hasher.update([0]),
-            Some(Kind::Empty(_)) => hasher.update([1]),
-            Some(Kind::Text(text)) => {
-                hasher.update([2]);
-                hash_bytes(&mut hasher, text.as_bytes());
-            }
-            Some(Kind::Boolean(value)) => hasher.update([3, u8::from(*value)]),
-            Some(Kind::Integer(value)) => {
-                hasher.update([4]);
-                hasher.update(value.to_be_bytes());
-            }
-            Some(Kind::Decimal(text)) => {
-                hasher.update([5]);
-                hash_bytes(&mut hasher, text.as_bytes());
-            }
-            Some(Kind::Money(money)) => {
-                hasher.update([6]);
-                hash_bytes(&mut hasher, money.amount.as_bytes());
-                hash_bytes(&mut hasher, money.currency.as_bytes());
-            }
-            Some(Kind::Temporal(text)) => {
-                hasher.update([7]);
-                hash_bytes(&mut hasher, text.as_bytes());
-            }
-            Some(Kind::Link(link)) => {
-                hasher.update([8]);
-                hasher.update(link.id.to_be_bytes());
-                match link.version {
-                    Some(version) => {
-                        hasher.update([1]);
-                        hasher.update(version.to_be_bytes());
-                    }
-                    None => hasher.update([0]),
-                }
-            }
-            Some(Kind::AutomaticValue(_) | Kind::ManualValue(_) | Kind::ResetValue(_)) => {
-                use prost::Message;
-                hasher.update([9]);
-                hash_bytes(&mut hasher, &value.encode_to_vec());
-            }
-        }
+        // A single write contains no maps. Its encoding includes both the
+        // operation and the typed payload, including an explicit manual empty.
+        hash_bytes(&mut hasher, &value.encode_to_vec());
     }
 
     hasher.finalize().to_vec()
@@ -312,11 +240,11 @@ fn post_request_hash(
 
 pub(crate) enum IncomingRow<'a> {
     /// A client request keyed by public column names.
-    Public(HashMap<String, common::proto::kompress::common::CellValue>),
+    Public(HashMap<String, CellWrite>),
     /// A staged import row, whose matched link columns are looked up in the
     /// linked records.
     Import {
-        data: crate::catalog::shared::row_data::PhysicalRow<common::proto::kompress::common::CellValue>,
+        data: crate::catalog::shared::row_data::PhysicalRow<CellWrite>,
         links: crate::tables_data::import::link_matching::ImportRowLinks<'a>,
         reference_match: common::proto::kompress::tables_data::ImportReferenceMatch,
     },
@@ -533,196 +461,51 @@ async fn post_table_data_attempt(
         ));
     }
     let schema_id = resolved.schema_id;
-    let storage_schema_name = resolved.schema_name.clone();
     let table_name = resolved.table_name.clone();
 
     reject_system_table_rows_by_name(&mut **tx, schema_id, &table_name).await?;
 
-    let table_def = sqlx::query_as!(
-        TableDefinitionDataRecord,
-        r#"SELECT id, columns FROM table_definitions WHERE id = $1 AND deleted = FALSE"#,
-        resolved.table_definition_id,
-    )
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|e| crate::error::internal(format!("Table lookup error: {}", e)))?;
-    let table_def = table_def
-        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
-    let lifecycle =
-        crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(&mut **tx, table_def.id)
-            .await?;
-
-    let stored_columns: Vec<ColumnDefinition> =
-        serde_json::from_value(table_def.columns.clone())
-            .map_err(|e| crate::error::internal(format!("Column parsing error: {}", e)))?;
-    let column_mappings = load_table_column_mappings(&mut **tx, table_def.id, &stored_columns)
-        .await
-        .map_err(|e| crate::error::internal(format!("Column mapping lookup error: {}", e)))?;
-    let value_bindings = crate::capabilities::registry()
-        .value_bindings(&mut **tx, table_def.id)
-        .await?;
-    let mut column_names =
-        crate::catalog::shared::row_data::ColumnNames::from_mappings(&column_mappings)?;
-    value_bindings.add_input_names(&mut column_names)?;
+    let table_def = WriteSchema::load(tx, &resolved).await?;
     let mut duplicate_terms = None;
     let mut restore_terms = None;
     let mut inherited_instants = std::collections::HashSet::new();
     let mut duplicate_review = None;
-    let overridable = super::link_projections::overridable_values(&mut **tx, table_def.id).await?;
-    let phase_start = Instant::now();
-    let mut scripts = sqlx::query!(
-        r#"SELECT script.id, target_column.physical_name AS target_column, script.script,
-                  script.enforcement
-           FROM table_scripts script
-           JOIN table_definition_columns target_column
-             ON target_column.table_definition_id = script.table_definitions_id
-            AND target_column.physical_name = script.target_column
-           WHERE script.table_definitions_id = $1"#,
-        table_def.id,
-    )
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|e| crate::error::internal(format!("Failed to fetch scripts: {}", e)))?
-    .into_iter()
-    .map(|row| {
-        Ok(ScriptValidationRecord {
-            id: row.id,
-            target_column: row.target_column,
-            script: row.script,
-            enforcement: ScriptEnforcement::try_from(row.enforcement).map_err(crate::error::internal)?,
-        })
-    })
-    .collect::<Result<Vec<_>, Status>>()?;
-    let script_fetch_ms = phase_start.elapsed().as_millis();
-    let target = |name: &str| super::script_overrides::target(name, &overridable, || {
-        scripts.iter().any(|script| script.target_column == name && script.enforcement == ScriptEnforcement::Overridable)
-    });
     let mut import_links = None;
     let mut reference_match = common::proto::kompress::tables_data::ImportReferenceMatch::Key;
-    let (mut data, mut write_modes) = match input {
-        IncomingRow::Import {
-            data,
-            links,
-            reference_match: mode,
-        } => {
+    let mut parsed = match input {
+        IncomingRow::Import { data, links, reference_match: mode } => {
             reference_match = mode;
             import_links = Some(links);
-            super::script_overrides::physical_write_cells(data, &column_names)?
+            table_def.parse(super::value_overrides::physical_write_cells(data, &table_def.names)?)?
         }
-        IncomingRow::Public(data) => super::script_overrides::write_cells(data, &column_names)?,
+        IncomingRow::Public(data) => {
+            table_def.parse(super::value_overrides::write_cells(data, &table_def.names)?)?
+        }
         IncomingRow::Duplicate { data, modes, original, review, stored_instants } => {
             inherited_instants = stored_instants;
             duplicate_terms = original;
             duplicate_review = Some(review);
-            (data, modes)
+            table_def.parse((data, modes))?
         }
         IncomingRow::Restore { data, modes, terms } => {
             restore_terms = Some(terms);
-            (data, modes)
+            table_def.parse((data, modes))?
         }
-        IncomingRow::MappedInputs(data) => {
-            let modes = data.keys().filter(|name| target(name).is_some())
-                .map(|name| (name.clone(), OverrideWrite::Manual)).collect();
-            (data, modes)
-        }
+        IncomingRow::MappedInputs(data) => table_def.mapped_inputs(data)?,
     };
-    super::script_overrides::validate_modes(&write_modes, &data, &column_names, target)?;
     let import_assertions = if import_links.is_some() {
         if owns_transaction {
             return Err(crate::error::internal("Import requires a transaction"));
         }
         Some(
-            super::link_projections::take_import_assertions(&mut *tx, table_def.id, &mut data)
+            super::link_projections::take_import_assertions(&mut *tx, table_def.id, &mut parsed.data)
                 .await?,
         )
     } else {
         None
     };
-    validate_user_maintained_system_table_write(
-        &table_name,
-        data.keys().map(String::as_str),
-        true,
-    )?;
-    let stored_columns = crate::catalog::shared::row_data::physical_column_definitions(
-        &stored_columns,
-        &column_mappings,
-    )?;
-    let stored_columns = stored_columns.into_iter()
-        .map(crate::table_definition::models::ColumnDeclaration::from_request)
-        .collect::<Result<Vec<_>, _>>()?;
-    if let Some(column) = stored_columns
-        .iter()
-        .find(|column| is_ledger_backed(column) && data.contains_key(&column.name))
-    {
-        return Err(crate::i18n::status_args(
-            tonic::Code::InvalidArgument,
-            "server-template-698d671d164a",
-            &[("v0", format!("{}", column_names.alias(&column.name)?))],
-        ));
-    }
-
-    let money_mappings = column_mappings
-        .iter()
-        .map(|mapping| (mapping.physical_name.as_str(), mapping))
-        .collect::<HashMap<_, _>>();
-
-    let mut columns = Vec::new();
-    let mut logical_types = HashMap::new();
-    for col_def in &stored_columns {
-        let col_name = col_def.name.clone();
-        let storage = Storage::of(&col_def.field_type).ok_or_else(|| {
-            crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-d6c075c2ad9e",
-                &[
-                    ("v0", format!("{}", col_name)),
-                    ("detail1", format!("Unsupported compound field type")),
-                ],
-            )
-        })?;
-        logical_types.insert(col_name.clone(), col_def.field_type.clone());
-        columns.push((col_name, storage));
-    }
-    let column_types: HashMap<String, Storage> = columns.iter().cloned().collect();
-    let validation_column_types = column_types
-        .iter()
-        .map(|(name, storage)| {
-            let validation_type = logical_types
-                .get(name)
-                .and_then(|field_type| crate::capabilities::registry().validation_type(field_type))
-                .unwrap_or(*storage);
-            (name.clone(), validation_type)
-        })
-        .collect::<HashMap<_, _>>();
-    let mut raw_temporal_values: Vec<(String, String, Option<String>)> = Vec::new();
-    // Which column is a phone's country, or an IBAN's BBAN, is what the table
-    // recorded when the columns were created -- so a renamed companion, or a
-    // renamed parent, is still found.
-    let companions = CompanionColumns::from_mappings(&column_mappings);
-    super::link_projections::reject_user_writes(&mut **tx, table_def.id, &data).await?;
-    let conversions =
-        crate::column_types::conversion::load(&mut **tx, table_def.id, &column_mappings).await?;
-    crate::column_types::conversion::prepare_modes(&column_mappings, &mut data, true, &column_names)?;
-    crate::column_types::conversion::reject_user_writes(&column_mappings, &data, &column_names)?;
-    enrich_phone_values(&mut data, &logical_types, &companions, phone_country, true)?;
-    enrich_iban_values(&mut data, &logical_types, &companions)?;
-    validate_credit_card_values(&mut data, &logical_types)?;
-    validate_email_address_values(&mut data, &logical_types)?;
-    validate_gtin_values(&mut data, &logical_types)?;
-    crate::catalog::shared::option_aliases::resolve_option_alias_inputs(
-        &mut **tx,
-        table_def.id,
-        &mut data,
-    )
-    .await?;
-    validate_money_input(&data, &column_mappings)?;
-
-    // A link is a user column, named by its alias like any other. A new row
-    // is always live, so no system column may be written.
-    let source = crate::catalog::shared::table_source::load(&mut **tx, table_def.id).await?;
-    source.validate_input(&data, &column_names)?;
-    let qualified_table = source.read_sql();
-    let physical_table = source.physical_relation();
+    parsed.normalize(tx, true, phone_country).await?;
+    let qualified_table = table_def.source.read_sql();
     let capability_values = capability_options.as_ref().map(|options| options.values());
     let capability_table = crate::capabilities::TableContext {
         schema_id,
@@ -738,16 +521,16 @@ async fn post_table_data_attempt(
                 reference_match,
                 table: capability_table,
                 mutation: crate::capabilities::RowMutation::Insert,
-                columns: &stored_columns,
-                names: &column_names,
-                data: &mut data,
+                columns: &table_def.columns,
+                names: &table_def.names,
+                data: &mut parsed.data,
                 options: capability_values,
             },
         )
         .await?;
 
     if let Some(links) = import_links {
-        links.resolve(&mut **tx, table_def.id, &mut data).await?;
+        links.resolve(&mut **tx, table_def.id, &mut parsed.data).await?;
     }
 
     // A link may arrive as the name its target displays rows under rather than
@@ -758,40 +541,30 @@ async fn post_table_data_attempt(
     crate::catalog::shared::link_paths::resolve_link_display_values(
         &mut **tx,
         table_def.id,
-        &stored_columns,
-        &mut data,
+        &table_def.columns,
+        &mut parsed.data,
         link_display_cache,
     )
     .await?;
-    let validations = load_runtime_validations(&mut **tx, table_def.id).await?;
 
     let currency_sources = crate::column_types::row_currency::CurrencySources::load(
-        &mut **tx, table_def.id, &column_mappings,
+        &mut **tx, table_def.id, &table_def.mappings,
     ).await?;
 
     crate::column_types::row_currency::settle_row_currencies(
         &mut *tx,
         table_def.id,
         &qualified_table,
-        &column_mappings,
-        &mut data,
+        &table_def.mappings,
+        &mut parsed.data,
         None,
     )
     .await?;
 
-    let user_columns: Vec<&String> = columns.iter().map(|(name, _)| name).collect();
-    for key in data.keys() {
-        if !user_columns.contains(&&key.to_string()) {
-            return Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-9d4241e07afd",
-                &[("v0", format!("{}", key))],
-            ));
-        }
-    }
+    parsed.require_known_columns()?;
 
     crate::modules::company_directory::check_company_sources(
-        &mut *tx, table_def.id, schema_id, &logical_types, &companions, &data, None,
+        &mut *tx, table_def.id, schema_id, &table_def.logical_types, &table_def.companions, &parsed.data, None,
     ).await?;
 
     let capability_state = crate::capabilities::registry()
@@ -801,41 +574,20 @@ async fn post_table_data_attempt(
                 reference_match,
                 table: capability_table,
                 mutation: crate::capabilities::RowMutation::Insert,
-                columns: &stored_columns,
-                names: &column_names,
-                data: &mut data,
+                columns: &table_def.columns,
+                names: &table_def.names,
+                data: &mut parsed.data,
                 options: capability_values,
             },
         )
         .await?;
-    let accepted = super::link_projections::extract_accepted_versions(&mut data, &stored_columns)?;
-    let mut link_writes = super::link_projections::resolve_writes_with_versions(
-        &mut *tx, table_def.id, &data, None, &accepted,
-    ).await?;
-    if let Some(plan) = restore_terms {
-        plan.prepare(&mut link_writes, &data, &data)?;
-    }
-    // Only server-side planners can supply original terms.
-    // Calculated links must not refresh unrelated pins on a later pass.
-    if let Some((_, terms)) = &duplicate_terms {
-        terms.apply(&data, &mut link_writes);
-    }
-    let duplicate_inputs = duplicate_review.as_ref().map(|_| data.clone());
-    let mut link_version_writes = link_writes.versions;
-    let mut projection_writes = link_writes.projections;
-    if let Some(plan) = restore_terms {
-        plan.supply_overrides(&mut data, &mut write_modes);
-    }
-    let (copied_values, manual_copies) = super::link_projections::settle_overrides(
-        &overridable, &projection_writes, None, &mut data, &write_modes,
-    )?;
-    let copies_overridden = overridable.iter().any(|value| data.contains_key(&value.output));
-    let derived_model = crate::table_script::derived::DerivedModel::load(&mut *tx, table_def.id).await?;
-    let mut script_data = data.clone();
-    for projection in &projection_writes {
-        script_data.insert(projection.output_physical_name.clone(), projection.cell.clone());
-    }
-    script_data.extend(copied_values);
+    let accepted = super::link_projections::extract_accepted_versions(&mut parsed.data, &table_def.columns)?;
+    let target = if duplicate_review.is_some() {
+        WriteTarget::Duplicate(duplicate_terms.as_ref().map(|(_, terms)| terms))
+    } else {
+        WriteTarget::Insert
+    };
+    let resolved_row = parsed.resolve(tx, target, &accepted, restore_terms).await?;
     if let Some(idempotency) = &idempotency {
         let reserved = sqlx::query!(
             r#"INSERT INTO table_data_post_idempotency
@@ -893,7 +645,7 @@ async fn post_table_data_attempt(
                 inserted_id,
                 row_revision,
                 module_records: Vec::new(),
-                value_overrides: super::script_overrides::warnings(
+                value_overrides: super::value_overrides::warnings(
                     &mut **tx,
                     table_def.id,
                     inserted_id,
@@ -902,211 +654,20 @@ async fn post_table_data_attempt(
             });
         }
     }
-    let order = derived_model.ordered_outputs()?;
-    scripts.sort_by_key(|script| order.iter().position(|output| output == &script.target_column));
-    let mut ledger_effects_by_script = Vec::new();
-    let mut value_overrides = Vec::new();
-    let mut script_execution_ms = 0;
-    let mut script_context_ms = 0;
-    let mut script_engine_ms = 0;
-    for script_record in scripts {
-        let script_id = script_record.id;
-        let target_column = script_record.target_column;
-        let target_label = column_names.alias(&target_column)?;
-        let target_storage = *column_types.get(&target_column).ok_or_else(|| {
-            crate::error::internal(format!(
-                "Script target column '{}' has no SQL type",
-                target_column
-            ))
-        })?;
-        let target_mapping = money_mappings.get(target_column.as_str()).ok_or_else(|| {
-            crate::error::internal(format!(
-                "Script target column '{}' has no column mapping",
-                target_column
-            ))
-        })?;
-
-        let user_value = if script_record.enforcement == ScriptEnforcement::Overridable {
-            super::script_overrides::resolve(
-                write_modes.get(&target_column).copied(), script_data.get(&target_column), None,
-            )?
-        } else {
-            // Strict script outputs supplied by clients remain assertions.
-            match script_data.get(&target_column) {
-                Some(value) => Some(value.clone()),
-                None if computed == ComputedValues::Server => None,
-                None => return Err(crate::i18n::status_args(
-                    tonic::Code::InvalidArgument,
-                    "server-template-15659259e089",
-                    &[("v0", target_column.clone())],
-                )),
-            }
-        };
-
-        let decision = derived_model.decision(&mut *tx, table_def.id, &target_column, &script_data, &mut linked_inputs).await?;
-        let expected_value = if decision == common::steel::presence::DerivationDecision::Empty
-        {
-            ledger_effects_by_script.push((script_id, Default::default()));
-            Cell::Empty
-        } else {
-            // Execute script to calculate expected value
-            let phase_start = Instant::now();
-            let script_context = crate::steel::snapshot::prepare_script_context(
-                &mut *tx,
-                script_record.id,
-                &storage_schema_name,
-                &table_name,
-                None,
-                &script_data,
-                &mut linked_inputs,
-            )
-            .await?;
-            let context_elapsed_ms = phase_start.elapsed().as_millis();
-            script_context_ms += context_elapsed_ms;
-            let script_engine_started = Instant::now();
-            let script_result = execution::execute_script_with_reused_engine(
-                script_record.script.clone(),
-                script_context,
-            )
-            .await
-            .map_err(|e| {
-                crate::i18n::status_args(
-                    tonic::Code::InvalidArgument,
-                    "server-template-bd3109af328e",
-                    &[
-                        ("v0", format!("{}", target_label)),
-                        ("detail1", format!("{}", e)),
-                    ],
-                )
-            })?;
-            let elapsed_ms = phase_start.elapsed().as_millis();
-            script_engine_ms += script_engine_started.elapsed().as_millis();
-            script_execution_ms += elapsed_ms;
-
-            let (mut script_output, effects) = script_result.into_values_and_ledger_effects();
-            ledger_effects_by_script.push((script_id, effects));
-
-            request_value(
-                target_storage,
-                target_mapping,
-                script_output
-                    .pop()
-                    .ok_or_else(|| crate::error::internal("Script returned no values"))?,
-            )?
-        };
-
-        let Some(user_value) = user_value else {
-            data.insert(target_column.clone(), expected_value.clone());
-            script_data.insert(target_column.clone(), expected_value);
-            super::link_projections::refresh_calculated_link(
-                &mut *tx, table_def.id, &derived_model, &target_column, &mut script_data,
-                duplicate_inputs.as_ref(), &HashMap::new(), &mut link_version_writes, &mut projection_writes, &manual_copies,
-            ).await?;
-            continue;
-        };
-        if script_record.enforcement == ScriptEnforcement::Overridable {
-            // The row keeps the submitted value, and later scripts read it.
-            value_overrides.push(super::script_overrides::ScriptOverride::new(
-                &target_column,
-                &expected_value,
-                &user_value,
-            ));
-            script_data.insert(target_column.clone(), user_value.clone());
-            data.insert(target_column.clone(), user_value);
-            super::link_projections::refresh_calculated_link(
-                &mut *tx, table_def.id, &derived_model, &target_column, &mut script_data,
-                duplicate_inputs.as_ref(), &HashMap::new(), &mut link_version_writes, &mut projection_writes, &manual_copies,
-            ).await?;
-            continue;
-        }
-        if !values_match(&user_value, &expected_value, target_mapping, ComparedValueSource::Request)? {
-            let (script, script_inputs) = crate::steel::snapshot::import_script_details(
-                &mut *tx, script_record.id, &script_record.script, &storage_schema_name,
-                &table_name, None, &script_data, decision, &mut linked_inputs,
-            ).await;
-            return Err(common::grpc_error::with_import_row_problem(computed_value_mismatch_status(
-                "server-detail-03b9bf6b9b80",
-                &[
-                    ("v0", format!("{}", target_label)),
-                    ("v1", format!("{}", expected_value)),
-                    ("v2", format!("{}", user_value)),
-                ],
-            ), &common::proto::kompress::tables_data::ImportRowProblem {
-                title: crate::i18n::text_args("server-import-calculated-mismatch", &[]),
-                column: target_label.to_owned(),
-                received: Some(user_value.to_string()),
-                database: crate::i18n::text_args("server-import-calculated-database", &[("column", target_label.to_owned()), ("value", expected_value.to_string())]),
-                help: crate::i18n::text_args("server-import-calculated-help", &[("column", target_label.to_owned())]),
-                script,
-                script_inputs,
-                ..Default::default()
-            }));
-        }
-        script_data.insert(target_column.clone(), expected_value.clone());
-        data.insert(target_column.clone(), expected_value);
-        super::link_projections::refresh_calculated_link(
-            &mut *tx, table_def.id, &derived_model, &target_column, &mut script_data,
-            duplicate_inputs.as_ref(), &HashMap::new(), &mut link_version_writes, &mut projection_writes, &manual_copies,
-        ).await?;
-    }
+    let evaluated = resolved_row.evaluate(tx, computed).await?;
+    let timings = evaluated.timings;
     if let Some(assertions) = import_assertions {
-        super::link_projections::verify_import_assertions(&mut *tx, &projection_writes, assertions).await?;
+        evaluated.verify_import_assertions(tx, assertions).await?;
     }
     // Both passes use the calculated row, including script outputs and the
     // selected COPIED terms. Omitted posting branches stop before insertion.
-    let ledger_postings = crate::ledgers::posting::load(&mut **tx, table_def.id).await?;
-    if let Some(review) = duplicate_review {
-        let declared = crate::ledgers::posting::effects(&script_data, &ledger_postings)?;
-        let effects = ledger_effects_by_script.iter().map(|(_, effects)| effects)
-            .chain(std::iter::once(&declared));
-        if review.inspect(tx, table_def.id, &script_data, effects).await? {
-            return Ok(PostTableDataResponse::default());
-        }
+    if let Some(review) = duplicate_review
+        && evaluated.review_duplicate(tx, review).await?
+    {
+        return Ok(PostTableDataResponse::default());
     }
-    validate_post_input(&validations, &validation_column_types, &script_data)?;
-
-    crate::column_types::row_currency::hold_locked_sources(
-        &mut *tx,
-        table_def.id,
-        &column_mappings,
-        &data,
-        None,
-    )
-    .await?;
-
-    // Build parameterized INSERT query with type-safe parameter binding
-    let mut params = PgArguments::default();
-    let mut columns_list = Vec::new();
-    let mut placeholders = Vec::new();
-    let mut param_idx = 1;
-
-    crate::modules::company_directory::check_company_sources(
-        &mut *tx, table_def.id, schema_id, &logical_types, &companions, &data, None,
-    ).await?;
-
-    crate::capabilities::registry()
-        .row(
-            &mut *tx,
-            crate::capabilities::RowPhase::BeforeWrite,
-            &crate::capabilities::RowContext {
-                table: capability_table,
-                mutation: crate::capabilities::RowMutation::Insert,
-                record_id: None,
-                revision: 0,
-                actor_id: selected_by_user_id,
-                previous: None,
-                changes: Some(&data),
-                options: capability_values,
-            },
-        )
-        .await?;
-    let owners = crate::tables_data::row_locks::guard_write_owners(
-        &mut *tx, table_def.id, &lifecycle, None, &data,
-    )
-    .await?;
-
-    let owner_version = super::link_positions::owner_version(
-        tx, table_def.id, lifecycle.owner_link_column.as_deref(), owners.as_ref(), &data, None,
+    let (validated, owners) = evaluated.validate(
+        tx, capability_table, selected_by_user_id, capability_values,
     ).await?;
     if let Some(owners) = owners {
         super::owned_history::before_change(
@@ -1114,201 +675,26 @@ async fn post_table_data_attempt(
         ).await?;
     }
 
-    for (col, cell) in data.into_inner() {
-        let column_label = column_names.alias(&col)?;
-        let sql_column_name = col.as_str();
-        let storage = columns
-            .iter()
-            .find(|(name, _)| name == &col)
-            .map(|(_, storage)| *storage)
-            .ok_or_else(|| {
-                crate::i18n::status_args(
-                    tonic::Code::InvalidArgument,
-                    "server-template-b201b9e8514a",
-                    &[("v0", format!("{}", column_label))],
-                )
-            })?;
-
-        let column = BoundColumn {
-            label: column_label,
-            storage,
-            mapping: money_mappings.get(col.as_str()).copied(),
-        };
-        let zone = if inherited_instants.contains(&col) { "UTC" } else { user_timezone };
-        if let Some((raw_value, source_timezone)) =
-            bind_cell(&mut params, cell, &column, zone)?
-        {
-            raw_temporal_values.push((sql_column_name.to_string(), raw_value, source_timezone));
-        }
-
-        columns_list.push(format!("\"{}\"", sql_column_name));
-        placeholders.push(source.write_parameter(sql_column_name, param_idx));
-        param_idx += 1;
-    }
-
-    let writes_links = !link_version_writes.is_empty();
-    for (version_column, version) in link_version_writes {
-        params.add(version).map_err(|e| {
-            crate::error::internal(format!("Failed to add link version parameter: {}", e))
-        })?;
-        columns_list.push(format!("\"{}\"", version_column));
-        placeholders.push(super::link_positions::version_parameter(
-            owner_version.as_ref(), &version_column, version, param_idx,
-        ));
-        param_idx += 1;
-    }
-
-    if let Some(owner) = source.owner_column() {
-        params.add(schema_id).map_err(crate::error::internal)?;
-        columns_list.push(super::link_projections::quote(owner));
-        placeholders.push(format!("${param_idx}"));
-    }
-
-    if columns_list.is_empty() {
-        return Err(crate::i18n::status(
-            tonic::Code::InvalidArgument,
-            "server-c515ecaf3da8",
-        ));
-    }
-
-    // SQL INJECTION chatgpt said its safe I didnt verify
-    let sql = format!(
-        "INSERT INTO {} ({}) VALUES ({}) RETURNING id, row_revision",
-        physical_table,
-        columns_list.join(", "),
-        placeholders.join(", ")
-    );
-
+    let bound = validated.bind(user_timezone, Some(&inherited_instants))?;
     let phase_start = Instant::now();
-    let result = sqlx::query_as_with::<_, (i64, i64), _>(sqlx::AssertSqlSafe(sql), params)
-        .fetch_one(&mut **tx)
-        .await;
+    let stored = bound.persist(tx, &capability_state).await?;
     let insert_ms = phase_start.elapsed().as_millis();
-
-    let (inserted_id, source_row_revision) = match result {
-        Ok(id) => id,
-        Err(e) => {
-            if let Some(status) = dangling_link_status(&e, &column_mappings) {
-                return Err(status);
-            }
-            if let Some(status) = duplicate_value_status(&e, &table_name, &column_mappings) {
-                return Err(status);
-            }
-            if let Some(status) =
-                crate::capabilities::registry().storage_error(&e, &capability_state)
-            {
-                return Err(status);
-            }
-            if let Some(db_err) = e.as_database_error() {
-                match db_err.code().as_deref() {
-                    // Says what the caller's own value was wrong about and
-                    // names no column, so its wording is safe to pass on.
-                    Some("22P02" | "22003") => {
-                        return Err(crate::i18n::status_args(
-                            tonic::Code::InvalidArgument,
-                            "server-template-b2f87e98cc99",
-                            &[("v0", format!("{}", db_err.message()))],
-                        ));
-                    }
-                    Some("42P01") => {
-                        return Err(crate::error::internal(format!(
-                            "Table '{}' is defined but does not physically exist in the database as {}",
-                            table_name, qualified_table
-                        )));
-                    }
-                    Some("23505")
-                        if db_err
-                            .constraint()
-                            .is_some_and(|constraint| constraint.ends_with("_pkey")) =>
-                    {
-                        return Err(row_id_conflict_status(
-                            "server-detail-d7b22c6a8dad",
-                            &[("v0", format!("{}", table_name))],
-                        ));
-                    }
-                    _ => {}
-                }
-            }
-            // A database error names columns physically, so it is recorded
-            // under the reference returned to the caller, but never returned
-            // to the caller itself.
-            return Err(crate::error::internal(format!(
-                "Row insert failed for table '{table_name}': {e}"
-            )));
-        }
-    };
-
-    if writes_links {
-        super::link_positions::after_write(tx, table_def.id, &source, inserted_id, None).await?;
-        if let Some((original_id, _)) = duplicate_terms {
-            super::link_positions::copy_unchanged(tx, table_def.id, original_id, 0, inserted_id).await?;
+    let inserted_id = stored.id;
+    if stored.writes_links() {
+        super::link_positions::after_write(tx, table_def.id, &table_def.source, inserted_id, None).await?;
+        if let Some((original_id, _)) = &duplicate_terms {
+            super::link_positions::copy_unchanged(tx, table_def.id, *original_id, 0, inserted_id).await?;
         }
     }
 
     if let Some(plan) = restore_terms {
         plan.save(tx, table_def.id, inserted_id).await?;
     }
-    for entry in &value_overrides {
-        super::script_overrides::upsert(&mut **tx, table_def.id, inserted_id, entry).await?;
-    }
-    let value_overrides = if value_overrides.is_empty() && !copies_overridden {
-        Vec::new()
-    } else {
-        super::script_overrides::warnings(&mut **tx, table_def.id, inserted_id).await?
-    };
 
     let quantity_reconciliation_started = Instant::now();
     #[cfg(feature = "custom_eshop")]
     let stock = crate::modules::eshop::StockTarget::lock(&mut **tx, capability_values).await?;
-    let mut touched_ledger_targets = std::collections::BTreeSet::new();
-    for (script_id, effects) in ledger_effects_by_script {
-        let origin = crate::ledgers::ContributionOrigin::Script(script_id);
-        crate::ledgers::numeric::reconcile_effects(
-            &mut *tx,
-            &profile_name,
-            table_def.id,
-            inserted_id,
-            source_row_revision,
-            origin,
-            &script_data,
-            &effects.quantity,
-            &mut touched_ledger_targets,
-        )
-        .await?;
-        crate::ledgers::boolean::reconcile_effects(
-            &mut *tx,
-            &profile_name,
-            table_def.id,
-            inserted_id,
-            origin,
-            &script_data,
-            &effects.boolean,
-            &mut touched_ledger_targets,
-        )
-        .await?;
-        crate::ledgers::enumeration::reconcile_effects(
-            &mut *tx,
-            &profile_name,
-            table_def.id,
-            inserted_id,
-            origin,
-            &script_data,
-            &effects.enumeration,
-            &mut touched_ledger_targets,
-        )
-        .await?;
-    }
-    crate::ledgers::posting::reconcile(
-        &mut *tx,
-        &profile_name,
-        table_def.id,
-        inserted_id,
-        source_row_revision,
-        &script_data,
-        &ledger_postings,
-        &mut touched_ledger_targets,
-    )
-    .await?;
+    let touched_ledger_targets = stored.reconcile(tx, &profile_name).await?;
     if restore_terms.is_some() && !touched_ledger_targets.is_empty() {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-ledger"));
     }
@@ -1320,33 +706,16 @@ async fn post_table_data_attempt(
     }
     let quantity_reconciliation_ms = quantity_reconciliation_started.elapsed().as_millis();
 
-    for (physical_column, raw_value, source_timezone) in raw_temporal_values {
-        sqlx::query!(
-            r#"INSERT INTO table_temporal_raw_values
-               (table_definition_id, row_id, physical_column, raw_value, source_timezone)
-               VALUES ($1, $2, $3, $4, $5)"#,
-            table_def.id,
-            inserted_id,
-            physical_column,
-            raw_value,
-            source_timezone,
-        )
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to store raw temporal value: {}", error))
-        })?;
-    }
-
+    stored.save_temporal_inputs(tx).await?;
     crate::column_types::conversion::settle(
         &mut *tx,
-        &conversions,
+        &table_def.conversions,
         &currency_sources,
         crate::column_types::conversion::SaveContext {
             profile_name: &profile_name,
             table_definition_id: table_def.id,
-            source: &source,
-            names: &column_names,
+            source: &table_def.source,
+            names: &table_def.names,
             record_id: inserted_id,
             actor: selected_by_user_id,
         },
@@ -1354,17 +723,7 @@ async fn post_table_data_attempt(
     )
     .await?;
 
-    let revision_sql = format!(
-        "SELECT row_revision FROM {} current_source WHERE id = $1",
-        qualified_table
-    );
-    let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql.clone()))
-        .bind(inserted_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to read inserted row revision: {}", error))
-        })?;
+    let row_revision = stored.revision(tx).await?;
     let capability_output = crate::capabilities::registry()
         .row(
             &mut *tx,
@@ -1381,22 +740,8 @@ async fn post_table_data_attempt(
             },
         )
         .await?;
-    let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))
-        .bind(inserted_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(crate::error::internal)?;
-    enqueue_search_index_job(
-        &mut *tx,
-        &profile_name,
-        &table_name,
-        inserted_id,
-        SearchIndexOperation::Upsert,
-    )
-    .await
-    .map_err(|error| {
-        crate::error::internal(format!("Failed to persist search indexing job: {error}"))
-    })?;
+    let committed = stored.finish(tx, &profile_name).await?;
+    let row_revision = committed.revision;
     if let Some(idempotency) = &idempotency {
         let updated = sqlx::query!(
             r#"UPDATE table_data_post_idempotency
@@ -1431,10 +776,10 @@ async fn post_table_data_attempt(
         warn!(
             pre_transaction_ms,
             transaction_ms = transaction_started.elapsed().as_millis(),
-            script_fetch_ms,
-            script_execution_ms,
-            script_context_ms,
-            script_engine_ms,
+            script_fetch_ms = table_def.script_fetch_ms,
+            script_execution_ms = timings.execution_ms,
+            script_context_ms = timings.context_ms,
+            script_engine_ms = timings.engine_ms,
             insert_ms,
             quantity_reconciliation_ms,
             total_ms = request_started.elapsed().as_millis(),
@@ -1455,10 +800,10 @@ async fn post_table_data_attempt(
     let mut response = PostTableDataResponse {
         success: true,
         message: crate::i18n::text("server-final-8cc6a63a691d").into(),
-        inserted_id,
+        inserted_id: committed.id,
         row_revision,
         module_records: Vec::new(),
-        value_overrides,
+        value_overrides: committed.value_overrides,
     };
     crate::capabilities::registry().decorate_response(
         &capability_output,
@@ -1471,12 +816,13 @@ async fn post_table_data_attempt(
 mod capability_tests {
     use super::*;
     use crate::capabilities::{ModuleRowOptions, RowOptions};
+    use common::proto::kompress::common::{CellValue, cell_value::Kind};
 
     #[test]
     fn idempotency_includes_domain_options_and_ignores_input_map_order() {
-        let value = |text: &str| common::proto::kompress::common::CellValue {
+        let value = |text: &str| CellWrite::from(CellValue {
             kind: Some(Kind::Text(text.to_string())),
-        };
+        });
         let mut request = PostTableDataRequest {
             profile_name: "books".to_string(),
             table_name: "entries".to_string(),
@@ -1493,11 +839,17 @@ mod capability_tests {
         // The same digits as a number are a different request.
         request.data.insert(
             "a".to_string(),
-            common::proto::kompress::common::CellValue {
-                kind: Some(Kind::Integer(1)),
-            },
+            CellValue { kind: Some(Kind::Integer(1)) }.into(),
         );
         assert_ne!(hash, post_request_hash(&request, Some(&first)));
+        request.data.insert("a".into(), CellWrite::manual(CellValue { kind: Some(Kind::Text("1".into())) }));
+        assert_ne!(hash, post_request_hash(&request, Some(&first)));
+        request.data.insert("a".into(), CellWrite::automatic());
+        let automatic = post_request_hash(&request, Some(&first));
+        request.data.insert("a".into(), CellWrite::manual(CellValue { kind: Some(Kind::Empty(Default::default())) }));
+        assert_ne!(automatic, post_request_hash(&request, Some(&first)));
+        request.data.remove("a");
+        assert_ne!(automatic, post_request_hash(&request, Some(&first)));
     }
 }
 

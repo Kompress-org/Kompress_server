@@ -152,7 +152,7 @@ impl Fixture {
                 table_name: table.into(),
                 data: values
                     .into_iter()
-                    .map(|(key, value)| (key.into(), value))
+                    .map(|(key, value)| (key.into(), value.into()))
                     .collect(),
             },
             self.actor,
@@ -188,7 +188,7 @@ impl Fixture {
                 expected_revision: revision,
                 data: values
                     .into_iter()
-                    .map(|(key, value)| (key.into(), value))
+                    .map(|(key, value)| (key.into(), value.into()))
                     .collect(),
             },
             self.actor,
