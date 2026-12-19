@@ -88,12 +88,6 @@
               "severity": "error"
             },
             {
-              "message": "Peppol needs a buyer reference or an order reference",
-              "path": "cbc:BuyerReference",
-              "required": true,
-              "severity": "warning"
-            },
-            {
               "path": "cac:AccountingSupplierParty",
               "required": true,
               "severity": "error"
@@ -338,6 +332,10 @@
           {
             "column": "Buyer reference",
             "path": "cbc:BuyerReference"
+          },
+          {
+            "column": "Order reference",
+            "path": "cac:OrderReference/cbc:ID"
           },
           {
             "column": "Electronic address",
@@ -741,6 +739,10 @@
         {
           "field_type": "text",
           "name": "Buyer reference"
+        },
+        {
+          "field_type": "text",
+          "name": "Order reference"
         },
         {
           "field_type": "text",

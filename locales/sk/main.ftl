@@ -2613,7 +2613,9 @@ server-cell-invalid-link = Neplatný odkaz pre stĺpec „{ $v0 }“: id a verzi
 server-cell-invalid-money = Neplatná peňažná hodnota pre stĺpec „{ $v0 }“: { $v1 }
 server-cell-invalid-text = Neplatný vstup pre stĺpec „{ $v0 }“: { $v1 }
 server-cell-kind-missing = Stĺpec „{ $v0 }“ vyžaduje druh hodnoty.
-server-cell-script-mode = Ručnú hodnotu v stĺpci „{ $v0 }“ možno nastaviť alebo zrušiť len vtedy, keď vzorec povoľuje prepísanie.
+server-cell-value-mode = Tu nemožno nastaviť režim hodnoty v stĺpci „{ $v0 }“.
+server-cell-value-mode-required = V stĺpci „{ $v0 }“ vyberte automatickú alebo ručnú hodnotu či obnovenie pôvodnej hodnoty.
+server-cell-copy-mode = Na prepísanie kópie v stĺpci „{ $v0 }“ zadajte neprázdnu hodnotu.
 server-cell-money-currency = Peňažná hodnota pre stĺpec „{ $v0 }“ musí byť v mene { $v1 }, ale má menu { $v2 }.
 
 server-company-directory-immutable = Snímky registrových firiem a identity zdrojov nemožno upravovať

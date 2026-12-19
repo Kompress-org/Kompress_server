@@ -413,6 +413,27 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
     assert_eq!(order.data["Company registration"], "00123456");
     assert_eq!(order.data["Company country"], "SK");
     assert_eq!(order.data["Company address"], "New address");
+
+    // A manual directory edit uses exactly the same review path, with no registry enabled.
+    let revision: i64 = sqlx::query_scalar("SELECT row_revision FROM company_directory WHERE id = $1")
+        .bind(id).fetch_one(&pool).await.unwrap();
+    server::tables_data::put_table_data(&db, data::PutTableDataRequest {
+        profile_name: "first".into(), table_name: "company_directory".into(),
+        id, expected_revision: revision, data: HashMap::from([("name".into(), text("Updated manually"))]),
+    }, &indexer).await.unwrap();
+    let changes = service.list_company_updates(request(actor, ListCompanyUpdatesRequest {
+        target: Some(CompanyLinkTarget {
+            profile_name: "first".into(), table_name: "orders".into(), link_column: "Company".into(),
+        }),
+        ..Default::default()
+    })).await.unwrap().into_inner().updates;
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].source(), CompanySource::Manual);
+    assert!(!changes[0].requires_impact_review);
+    let link = changes[0].link.as_ref().unwrap();
+    assert_eq!(link.saved.as_ref().unwrap().data["name"], "Manual company");
+    assert_eq!(link.newer.as_ref().unwrap().data["name"], "Updated manually");
+    assert!(changes[0].proposal.is_some());
     server::tables_data::post_table_data(
         &db,
         data::PostTableDataRequest {
@@ -658,7 +679,7 @@ async fn blueprints_create_global_tables_linking_to_the_global_company_directory
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn registry_refresh_only_relinks_approved_current_rows(pool: PgPool) {
+async fn registry_refresh_preserves_company_history_and_advances_only_approved_links(pool: PgPool) {
     let (db, actor) = setup(&pool).await;
     let sk = include_str!("../../migrations/data/20261110114837_companies_sk.sql")
         .replacen("CREATE FUNCTION company_search_fold", "CREATE OR REPLACE FUNCTION company_search_fold", 1);
@@ -675,6 +696,14 @@ async fn registry_refresh_only_relinks_approved_current_rows(pool: PgPool) {
         columns: vec![
             td::ColumnDefinition { name: "Supplier".into(), field_type: "link(company_directory)".into(), ..Default::default() },
             td::ColumnDefinition { name: "Contact".into(), field_type: "text".into(), ..Default::default() },
+            td::ColumnDefinition {
+                name: "Mailing city".into(),
+                linked_value: Some(td::LinkedValueDefinition {
+                    link_column: "Supplier".into(), source_column: "city".into(),
+                    mode: td::LinkMode::Copied.into(), overridable: true,
+                }),
+                ..Default::default()
+            },
             td::ColumnDefinition {
                 name: "Company name".into(),
                 linked_value: Some(td::LinkedValueDefinition {
@@ -696,13 +725,16 @@ async fn registry_refresh_only_relinks_approved_current_rows(pool: PgPool) {
         }),
     })).await.unwrap().into_inner();
     assert!(original.id > 0);
+    assert_eq!(original.version, 1);
     let mut ids = Vec::new();
     for contact in ["Anna", "Martin"] {
         let saved = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
             profile_name: "global".into(), table_name: "partners".into(),
             data: HashMap::from([
-                ("Supplier".into(), crate::test_support::link_cell(original.id)),
+                ("Supplier".into(), common::cell_input::accepted_link_value(original.id, original.version).unwrap()),
+                ("Supplier source".into(), text("Slovakia (RPO)")),
                 ("Contact".into(), text(contact)),
+                ("Mailing city".into(), crate::test_support::manual_cell(text("Local override"))),
             ]),
         }, &indexer).await.unwrap();
         ids.push(saved.inserted_id);
@@ -726,11 +758,15 @@ async fn registry_refresh_only_relinks_approved_current_rows(pool: PgPool) {
         target: Some(target.clone()), approvals,
     });
     let approval = |change: &CompanyUpdate| CompanyUpdateApproval {
-        proposal: change.proposal.clone(), ..Default::default()
+        proposal: change.proposal, ..Default::default()
     };
     service.reconcile().await.unwrap();
     assert!(service.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates.is_empty());
     sqlx::query("UPDATE sk_registry SET name = 'Renamed' WHERE rpo_id = 42").execute(&pool).await.unwrap();
+    // Importer changes do not leak through to a copied link until the directory advances.
+    service.reconcile().await.unwrap();
+    assert!(service.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates.is_empty());
+    service.sync_directory().await.unwrap();
     service.reconcile().await.unwrap();
     let mut read_only = service.watch_company_updates(request(admin, WatchCompanyUpdatesRequest {}))
         .await.unwrap().into_inner();
@@ -745,27 +781,77 @@ async fn registry_refresh_only_relinks_approved_current_rows(pool: PgPool) {
     drop(notifications);
     let first = service.list_company_updates(check(0, 1)).await.unwrap().into_inner();
     assert_eq!(first.next_after_row_id, ids[0]);
-    assert_eq!(first.updates[0].changed_fields, vec![CompanyField::Name as i32]);
-    assert_eq!(first.updates[0].current.as_ref().unwrap().name, "Original");
-    assert_eq!(first.updates[0].proposed.as_ref().unwrap().name, "Renamed");
+    let stale_selection = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
+        profile_name: "global".into(), table_name: "partners".into(),
+        data: HashMap::from([
+            ("Supplier".into(), common::cell_input::accepted_link_value(original.id, original.version).unwrap()),
+            ("Contact".into(), text("Stale selection")),
+        ]),
+    }, &indexer).await;
+    assert_eq!(stale_selection.err().unwrap().code(), tonic::Code::FailedPrecondition);
+    assert!(!first.updates[0].requires_impact_review);
+    let offer = first.updates[0].proposal.as_ref().unwrap();
+    assert_eq!((offer.company_id, offer.accepted_version, offer.proposed_version), (original.id, 1, 2));
+    let link = first.updates[0].link.as_ref().unwrap();
+    assert_eq!(link.status(), data::ResolvedTableLinkStatus::Superseded);
+    assert_eq!(link.saved.as_ref().unwrap().data["name"], "Original");
+    let newer = link.newer.as_ref().unwrap();
+    assert_eq!(newer.changed_fields, ["name"]);
+    assert_eq!(newer.data["name"], "Renamed");
+    let rows = TablesDataService { db_pool: db.clone(), indexer_tx: indexer.clone() };
+    let partner = rows.get_table_data(request(actor, data::GetTableDataRequest {
+        profile_name: "global".into(), table_name: "partners".into(), id: ids[0],
+    })).await.unwrap().into_inner();
+    assert_eq!(&partner.resolved_links["Supplier"], link);
     sqlx::query("UPDATE sk_registry SET city = 'Elsewhere' WHERE rpo_id = 42").execute(&pool).await.unwrap();
+    assert_eq!(service.list_company_updates(check(0, 1)).await.unwrap().into_inner(), first);
+    service.sync_directory().await.unwrap();
     let stale = service.apply_company_updates(apply(vec![approval(&first.updates[0])])).await.unwrap().into_inner();
     assert_eq!(stale.results[0].outcome(), CompanyApplyOutcome::Stale);
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM company_directory WHERE source_id = '42'")
         .fetch_one(&pool).await.unwrap();
     assert_eq!(count, 1);
     service.reconcile().await.unwrap();
-    let changes = service.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates;
+    // Retaining a chosen source and the same company does not require the provider module.
+    set_modules(&db, admin, "global", &["company_directory"]).await.unwrap();
+    // Restart with no access to the mirror. Both notifications and decisions use the local versions.
+    let unavailable = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(sqlx::postgres::PgConnectOptions::new());
+    unavailable.close().await;
+    let offline = CompaniesService::new(db.clone(), unavailable, indexer.clone()).unwrap();
+    let changes = offline.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates;
+    offline.reconcile().await.unwrap();
+    let mut updates = offline.watch_company_updates(request(actor, WatchCompanyUpdatesRequest {}))
+        .await.unwrap().into_inner();
+    assert_eq!(futures::StreamExt::next(&mut updates).await.unwrap().unwrap().groups[0].count, 2);
+    drop(updates);
     assert_eq!(changes.len(), 2);
-    let saved = service.apply_company_updates(apply(vec![approval(&changes[0])])).await.unwrap().into_inner();
+    let versions: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT v.version_number, v.snapshot->>'name' FROM table_row_versions v
+         JOIN table_definitions t ON t.id = v.table_definition_id
+         WHERE t.table_name = 'company_directory' AND v.source_row_id = $1 ORDER BY v.version_number",
+    ).bind(original.id).fetch_all(&pool).await.unwrap();
+    assert_eq!(versions, vec![(1, "Original".into()), (2, "Renamed".into())]);
+    assert_eq!(changes[0].proposal.as_ref().unwrap().proposed_version, 3);
+    let mut wrong = approval(&changes[0]);
+    wrong.proposal.as_mut().unwrap().accepted_version = 2;
+    let refused = service.apply_company_updates(apply(vec![wrong])).await.unwrap().into_inner();
+    assert_eq!(refused.results[0].outcome(), CompanyApplyOutcome::Stale);
+    let mut wrong_revision = approval(&changes[0]);
+    wrong_revision.proposal.as_mut().unwrap().company_revision += 1;
+    let refused = offline.apply_company_updates(apply(vec![wrong_revision])).await.unwrap().into_inner();
+    assert_eq!(refused.results[0].outcome(), CompanyApplyOutcome::Stale);
+    let saved = offline.apply_company_updates(apply(vec![approval(&changes[0])])).await.unwrap().into_inner();
     assert_eq!(saved.results[0].outcome(), CompanyApplyOutcome::Applied, "{saved:?}");
-    let rows = TablesDataService { db_pool: db.clone(), indexer_tx: indexer };
     for (id, name, contact) in [(ids[0], "Renamed", "Anna"), (ids[1], "Original", "Martin")] {
         let row = rows.get_table_data(request(actor, data::GetTableDataRequest {
             profile_name: "global".into(), table_name: "partners".into(), id,
         })).await.unwrap().into_inner();
         assert_eq!(row.data["Company name"], name);
         assert_eq!(row.data["Contact"], contact);
+        assert_eq!(row.data["Mailing city"], "Local override");
+        let company = &row.resolved_links["Supplier"];
+        assert_eq!(company.id, original.id);
+        assert_eq!(company.saved.as_ref().unwrap().version, if id == ids[0] { 3 } else { 1 });
     }
     service.reconcile().await.unwrap();
     let page = service.list_company_updates(check(0, 1)).await.unwrap().into_inner();
@@ -774,14 +860,55 @@ async fn registry_refresh_only_relinks_approved_current_rows(pool: PgPool) {
     let batch = service.apply_company_updates(apply(changes.iter().map(approval).collect())).await.unwrap().into_inner();
     assert_eq!(batch.results[0].outcome(), CompanyApplyOutcome::Stale);
     assert_eq!(batch.results[1].outcome(), CompanyApplyOutcome::Applied);
-    assert_eq!(batch.results[1].snapshot_id, saved.results[0].snapshot_id);
+    for result in [&batch.results[1], &saved.results[0]] {
+        assert_eq!((result.company_id, result.version), (original.id, 3));
+    }
     service.reconcile().await.unwrap();
     assert!(service.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates.is_empty());
-    sqlx::query("UPDATE sk_registry SET removed_on = DATE '2026-11-01' WHERE rpo_id = 42").execute(&pool).await.unwrap();
+
+    set_modules(&db, admin, "global", &["company_directory", "companies_sk"]).await.unwrap();
+    // A return to earlier content is a new event. Keep one old version indefinitely.
+    sqlx::query("UPDATE sk_registry SET name = 'Original', city = 'Town' WHERE rpo_id = 42")
+        .execute(&pool).await.unwrap();
+    service.sync_directory().await.unwrap();
+    service.reconcile().await.unwrap();
+    let returned = service.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates;
+    assert_eq!(returned.len(), 2);
+    assert_eq!(returned[0].proposal.as_ref().unwrap().proposed_version, 4);
+    let mut decline = approval(&returned[0]);
+    decline.keep_current = true;
+    let kept = offline.apply_company_updates(apply(vec![decline])).await.unwrap().into_inner();
+    assert_eq!(kept.results[0].outcome(), CompanyApplyOutcome::Kept);
+    assert_eq!(kept.results[0].version, 3);
+    service.reconcile().await.unwrap();
+    let remaining = service.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates;
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].row_id, ids[1]);
+    let replay = service.apply_company_updates(apply(vec![approval(&returned[0])])).await.unwrap().into_inner();
+    assert_eq!(replay.results[0].outcome(), CompanyApplyOutcome::Stale);
+    sqlx::query("UPDATE sk_registry SET name = 'Changed again' WHERE rpo_id = 42")
+        .execute(&pool).await.unwrap();
+    service.sync_directory().await.unwrap();
+    service.reconcile().await.unwrap();
+    let offered = service.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates;
+    assert_eq!(offered.len(), 2);
+    assert!(offered.iter().all(|change| change.proposal.as_ref().unwrap().accepted_version == 3));
+    service.apply_company_updates(apply(offered.iter().map(approval).collect())).await.unwrap();
+    service.reconcile().await.unwrap();
+    assert!(service.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates.is_empty());
+    sqlx::query("UPDATE sk_registry SET parse_error = 'incomplete data' WHERE rpo_id = 42").execute(&pool).await.unwrap();
+    service.sync_directory().await.unwrap();
+    assert!(service.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates.is_empty());
+    sqlx::query("UPDATE sk_registry SET parse_error = NULL, removed_on = DATE '2026-11-01' WHERE rpo_id = 42")
+        .execute(&pool).await.unwrap();
+    service.sync_directory().await.unwrap();
     service.reconcile().await.unwrap();
     let missing = service.list_company_updates(check(0, 0)).await.unwrap().into_inner();
     assert_eq!(missing.updates.len(), 2);
     assert!(missing.updates.iter().all(|u| u.outcome() == CompanyCheckOutcome::NotFound && u.proposal.is_none()));
+
+    offline.sync_directory().await.unwrap();
+    assert_eq!(offline.list_company_updates(check(0, 0)).await.unwrap().into_inner(), missing);
 
     for (id, level) in [(ids[0], "frozen"), (ids[1], "sealed")] {
         sqlx::query(
@@ -801,4 +928,129 @@ async fn registry_refresh_only_relinks_approved_current_rows(pool: PgPool) {
     let reopened = service.list_company_updates(check(0, 0)).await.unwrap().into_inner();
     assert_eq!(reopened.updates.len(), 1);
     assert_eq!(reopened.updates[0].row_id, ids[0]);
+
+    // Reappearance with the same facts clears the notice without inventing a version.
+    sqlx::query("UPDATE sk_registry SET removed_on = NULL WHERE rpo_id = 42").execute(&pool).await.unwrap();
+    service.sync_directory().await.unwrap();
+    assert!(offline.list_company_updates(check(0, 0)).await.unwrap().into_inner().updates.is_empty());
+    let version: i64 = sqlx::query_scalar("SELECT version FROM company_directory WHERE id = $1")
+        .bind(original.id).fetch_one(&pool).await.unwrap();
+    assert_eq!(version, 5);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn company_acceptance_reviews_script_effects_and_rechecks_the_exact_proposal(pool: PgPool) {
+    review_company_acceptance(pool, false).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn company_acceptance_preserves_manual_links_and_skips_automatic_script_results(pool: PgPool) {
+    review_company_acceptance(pool, true).await;
+}
+
+async fn review_company_acceptance(pool: PgPool, scripted_supplier: bool) {
+    let (db, admin) = setup(&pool).await;
+    set_modules(&db, admin, "first", &["company_directory"]).await.unwrap();
+    server::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
+        profile_name: "first".into(), table_name: "orders".into(),
+        columns: vec![
+            td::ColumnDefinition { name: "Supplier".into(), field_type: "link(company_directory)".into(), ..Default::default() },
+            td::ColumnDefinition { name: "Label".into(), field_type: "text".into(), ..Default::default() },
+        ],
+        ..Default::default()
+    }).await.unwrap();
+    let table_id = sqlx::query_scalar(
+        "SELECT id FROM table_definitions WHERE schema_id = (SELECT id FROM schemas WHERE name = 'first') AND table_name = 'orders'",
+    ).fetch_one(&pool).await.unwrap();
+    server::table_script::post_table_script(&pool, common::proto::kompress::table_script::PostTableScriptRequest {
+        table_definition_id: table_id,
+        target_column: "Label".into(),
+        script: r#"(steel_get_column "Supplier" "name")"#.into(),
+        ..Default::default()
+    }).await.unwrap();
+
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(16);
+    let company = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
+        profile_name: "first".into(), table_name: "company_directory".into(),
+        data: HashMap::from([("name".into(), text("Before")), ("country_code".into(), text("SK"))]),
+    }, &indexer).await.unwrap();
+    let mut supplier = crate::test_support::link_cell(company.inserted_id);
+    if scripted_supplier {
+        server::table_script::post_table_script(&pool, common::proto::kompress::table_script::PostTableScriptRequest {
+            table_definition_id: table_id,
+            target_column: "Supplier".into(),
+            script: company.inserted_id.to_string(),
+            enforcement: common::blueprint::ScriptEnforcement::Overridable.to_proto(),
+            ..Default::default()
+        }).await.unwrap();
+        // Both rows point to the same company. Only the manual one can accept a version.
+        server::tables_data::post_table_data(&db, data::PostTableDataRequest {
+            profile_name: "first".into(), table_name: "orders".into(),
+            data: HashMap::from([
+                ("Supplier".into(), crate::test_support::automatic_cell()),
+                ("Label".into(), text("Before")),
+            ]),
+        }, &indexer).await.unwrap();
+        supplier = crate::test_support::manual_cell(supplier);
+    }
+    let order = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
+        profile_name: "first".into(), table_name: "orders".into(),
+        data: HashMap::from([
+            ("Supplier".into(), supplier),
+            ("Label".into(), text("Before")),
+        ]),
+    }, &indexer).await.unwrap();
+    server::tables_data::put_table_data(&db, data::PutTableDataRequest {
+        profile_name: "first".into(), table_name: "company_directory".into(),
+        id: company.inserted_id, expected_revision: company.row_revision,
+        data: HashMap::from([("name".into(), text("After"))]),
+    }, &indexer).await.unwrap();
+
+    let actor = crate::test_support::data_writer(&pool, "first").await;
+    let service = CompaniesService::new(db.clone(), pool.clone(), indexer).unwrap();
+    let target = CompanyLinkTarget {
+        profile_name: "first".into(), table_name: "orders".into(), link_column: "Supplier".into(),
+    };
+    let changes = service.list_company_updates(request(actor, ListCompanyUpdatesRequest {
+        target: Some(target.clone()), ..Default::default()
+    })).await.unwrap().into_inner().updates;
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].row_id, order.inserted_id);
+    assert!(changes[0].requires_impact_review);
+    let proposal = changes[0].proposal.unwrap();
+    let preview = |proposal| request(actor, PreviewCompanyUpdateRequest {
+        target: Some(target.clone()), proposal: Some(proposal), ..Default::default()
+    });
+    let apply = |token: &str| request(actor, ApplyCompanyUpdatesRequest {
+        target: Some(target.clone()),
+        approvals: vec![CompanyUpdateApproval {
+            proposal: Some(proposal), preview_token: token.into(), ..Default::default()
+        }],
+    });
+    let read = || server::tables_data::get_table_data(&db, data::GetTableDataRequest {
+        profile_name: "first".into(), table_name: "orders".into(), id: order.inserted_id,
+    });
+    let unreviewed = service.apply_company_updates(apply("")).await.unwrap().into_inner();
+    assert_eq!(unreviewed.results[0].outcome(), CompanyApplyOutcome::Rejected);
+    let mut stale = proposal;
+    stale.company_revision += 1;
+    assert_eq!(service.preview_company_update(preview(stale)).await.unwrap_err().code(), Code::Aborted);
+    let impact = service.preview_company_update(preview(proposal)).await.unwrap().into_inner();
+    assert!(!impact.preview_token.is_empty());
+    let label = impact.changes.iter().find(|change| change.column == "Label").unwrap();
+    assert_eq!(label.before, Some(text("Before")));
+    assert_eq!(label.after, Some(text("After")));
+    assert_eq!(read().await.unwrap().data["Label"], "Before");
+    let wrong = service.apply_company_updates(apply("wrong token")).await.unwrap().into_inner();
+    assert_eq!(wrong.results[0].outcome(), CompanyApplyOutcome::Stale);
+    assert_eq!(read().await.unwrap().data["Label"], "Before");
+    let saved = service.apply_company_updates(apply(&impact.preview_token)).await.unwrap().into_inner();
+    assert_eq!(saved.results[0].outcome(), CompanyApplyOutcome::Applied, "{saved:?}");
+    let accepted = read().await.unwrap();
+    assert_eq!(accepted.data["Label"], "After");
+    assert_eq!(accepted.value_overrides.iter().any(|entry| entry.column == "Supplier"), scripted_supplier);
+    let replay = service.apply_company_updates(apply(&impact.preview_token)).await.unwrap().into_inner();
+    assert_eq!(replay.results[0].outcome(), CompanyApplyOutcome::Stale);
 }

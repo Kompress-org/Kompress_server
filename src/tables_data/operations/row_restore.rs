@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use common::field_type::FieldType;
+use common::proto::kompress::common::{CellValue, Empty, cell_value::Kind};
 use common::proto::kompress::table_definition::CatalogFeature;
 use common::proto::kompress::tables_data::{
     DeleteTableDataRequest, OwnerDestination, OwnerMoveReview, RowRestoreAction,
@@ -584,6 +585,7 @@ async fn recreate(
         .into_iter().map(|field| (field.id, field)).collect::<BTreeMap<_, _>>();
     let owner_column = table.policy.owner_link_column.as_ref().ok_or_else(stale)?;
     let modes = super::script_overrides::manual_modes(tx, table_id, member.id).await?;
+    let mut choices = HashMap::new();
     let mut data = HashMap::new();
     for column in &table.columns {
         let Some(old) = saved.get(&column.id) else { continue };
@@ -604,6 +606,9 @@ async fn recreate(
             let (target, key, revision) = review_link(tx, role, column, id, &original).await?;
             for value in [target, key, revision] { proof.extend_from_slice(&value.to_be_bytes()) }
         }
+        if manual {
+            choices.insert(name.clone(), super::script_overrides::OverrideWrite::Manual);
+        }
         data.insert(name.clone(), cell);
     }
     if !data.contains_key(owner_column) { return Err(stale()) }
@@ -619,7 +624,7 @@ async fn recreate(
     copied_fields::authorize_restore(tx, role, table_id, &terms.changed).await?;
     let inserted = insert_row_in_transaction(pool, tx, TransactionalInsert {
         profile_name: request.profile_name.clone(), table_name: table.target.table_name.clone(),
-        row: IncomingRow::Restore { data: PhysicalRow::from_storage(data), terms: &terms, snapshot: &original },
+        row: IncomingRow::Restore { data: PhysicalRow::from_storage(data), modes: choices, terms: &terms, snapshot: &original },
         computed: super::computed_value::ComputedValues::Server, actor,
         user_timezone: "UTC".into(), phone_country: Some(phone_country.to_owned()),
     }, indexer, &mut LinkDisplayCache::default()).await?;
@@ -907,7 +912,14 @@ async fn prepare(
                 let (target, key, revision) = review_link(tx, role, column, *id, &snapshot).await?;
                 for value in [target, key, revision] { proof.extend_from_slice(&value.to_be_bytes()) }
             }
-            data.insert(column.display_name.clone(), cell.to_proto());
+            let value = if script_input {
+                CellValue { kind: Some(Kind::ManualValue(Box::new(cell.to_proto()))) }
+            } else {
+                cell.to_proto()
+            };
+            data.insert(column.display_name.clone(), value);
+        } else if script_input {
+            data.insert(column.display_name.clone(), CellValue { kind: Some(Kind::ResetValue(Empty {})) });
         }
         physical.push(name.clone());
         // Returning to automatic calculation uses the current formula.
@@ -1085,7 +1097,7 @@ pub(crate) async fn run(
         } else { None };
         put_table_data::restore_row_in_transaction(
             pool, &mut tx, update, actor, indexer, phone_country, edit.member.version,
-            already_preserved, &edit.manual_modes, &edit.copies, owner_review, &edit.snapshot,
+            already_preserved, &edit.copies, owner_review, &edit.snapshot,
         ).await?;
     }
 

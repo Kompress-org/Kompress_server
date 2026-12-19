@@ -22,7 +22,7 @@ use common::blueprint::{
     ValidationDeclaration, FORMAT, VERSION,
 };
 use common::proto::kompress::table_definition::{
-    AddTableColumnsRequest, BlueprintColumnDifference, BlueprintTableDifferences,
+    AddTableColumnsRequest, BlueprintColumnDifference, BlueprintCopySuggestion, BlueprintTableDifferences,
     BlueprintTablePart, BlueprintTableRef, ExportProfileBlueprintRequest,
     ExportProfileBlueprintResponse, ImportProfileBlueprintRequest, ImportProfileBlueprintResponse,
     LinkMode, LinkedValueDefinition, PlanProfileBlueprintImportRequest,
@@ -52,6 +52,13 @@ enum TableImportOperation {
         detail: String,
         differences: Option<BlueprintTableDifferences>,
     },
+}
+
+impl TableImportOperation {
+    fn needs_completion(&self) -> bool {
+        matches!(self, Self::Reuse { validations, scripts, interactions, .. }
+            if !validations.is_empty() || !scripts.is_empty() || !interactions.is_empty())
+    }
 }
 
 struct Plan {
@@ -203,7 +210,7 @@ pub async fn plan_profile_blueprint_import(
     tx.commit()
         .await
         .map_err(internal("Failed to finish blueprint preflight"))?;
-    Ok(plan_response(plan))
+    Ok(plan_response(plan, &blueprint))
 }
 
 pub async fn import_profile_blueprint(
@@ -1938,12 +1945,7 @@ async fn plan_in_tx(
         };
         let (kind, detail) = match &operation {
             TableImportOperation::Create => (BlueprintActionKind::Create, "table is missing"),
-            TableImportOperation::Reuse {
-                validations,
-                scripts,
-                interactions,
-                ..
-            } if !validations.is_empty() || !scripts.is_empty() || !interactions.is_empty() => (
+            TableImportOperation::Reuse { .. } if operation.needs_completion() => (
                 BlueprintActionKind::Reuse,
                 "table definition matches; missing scripts and validations will be imported",
             ),
@@ -2527,8 +2529,120 @@ fn action(
     }
 }
 
-fn plan_response(plan: Plan) -> PlanProfileBlueprintImportResponse {
+fn copy_scalar(column: &ColumnDeclaration) -> Option<&FieldType> {
+    use crate::column_types::registry::CORE_COLUMN_TYPES;
+
+    let field = column.field_type.as_ref()?;
+    // A copy inherits a single stored value, without domain behaviour or ledger effects.
+    (column.linked_value.is_none()
+        && column.row_currency.is_none()
+        && column.conversion.is_none()
+        && column.accounting.is_none()
+        && !column.quantity_ledger
+        && column.boolean_ledger.is_none()
+        && column.ledger_postings.is_empty()
+        && field.enum_ledger_options().is_none()
+        && CORE_COLUMN_TYPES.iter().any(|spec| {
+            spec.declarable && spec.projection_atomic && spec.describes(field)
+        }))
+    .then_some(field)
+}
+
+fn copy_currency(table: &TableDeclaration, column: &ColumnDeclaration) -> Option<String> {
+    let code = column.currency.as_deref().or(table.default_currency.as_deref())?;
+    crate::column_types::money::normalize_currency_code(code).ok()
+}
+
+fn copy_suggestions(
+    tables: &[TableDeclaration],
+    operations: &[TableImportOperation],
+    kept_tables: &[bool],
+) -> Vec<BlueprintCopySuggestion> {
+    use crate::table_script::validation::ScriptFieldTypePolicy;
+
+    // Parsing has already rejected duplicate table identities and column aliases.
+    // A kept conflict or a partial match is not an exact source declaration.
+    let mut columns = HashMap::new();
+    for ((table, operation), &kept) in tables.iter().zip(operations).zip(kept_tables) {
+        let eligible = match operation {
+            TableImportOperation::Create => true,
+            TableImportOperation::Reuse { .. } => !kept && !operation.needs_completion(),
+            TableImportOperation::Conflict { .. } => false,
+        };
+        if table.create && eligible {
+            columns.insert(table_key(table), table.columns.iter()
+                .map(|column| (canonical_alias(&column.name), column))
+                .collect::<HashMap<_, _>>());
+        }
+    }
+
+    let table_ref = |table: &TableDeclaration| Some(BlueprintTableRef {
+        name: table.name.clone(),
+        global: table.global,
+    });
+    let mut suggestions = Vec::new();
+    for (table, operation) in tables.iter().zip(operations) {
+        if !matches!(operation, TableImportOperation::Create) || table.scripts.is_empty() {
+            continue;
+        }
+        let key = table_key(table);
+        let Some(local) = columns.get(&key) else { continue };
+        let indexed = table.indexes.iter().map(|name| canonical_alias(name)).collect::<HashSet<_>>();
+        let mut targets = HashSet::new();
+        let duplicates = table.scripts.iter().map(|script| canonical_alias(&script.column))
+            .filter(|target| !targets.insert(target.clone())).collect::<HashSet<_>>();
+        suggestions.extend(table.scripts.iter().filter_map(|script| {
+            let (link_name, source_name) = common::steel::formula::direct_linked_column(&script.script)?;
+            let target = canonical_alias(&script.column);
+            let output = local.get(&target)?;
+            let field = copy_scalar(output)?;
+            if duplicates.contains(&target) || output.unique || indexed.contains(&target)
+                || field.prohibits_script_target()
+            {
+                return None;
+            }
+
+            let link = local.get(&canonical_alias(&link_name))?;
+            let FieldType::Link(name) = link.field_type.as_ref()? else { return None };
+            if link.link_mode != LinkMode::Copied || link.linked_value.is_some() {
+                return None;
+            }
+            // Resolve scope before checking eligibility. A conflicting local declaration
+            // must not redirect a read to a global table of the same name.
+            let source_table = find_declaration(tables, table.global, name)?;
+            let source_key = table_key(source_table);
+            if key == source_key {
+                return None;
+            }
+            let source = columns.get(&source_key)?.get(&canonical_alias(&source_name))?;
+            let source_field = copy_scalar(source)?;
+            if source_field.prohibits_script_reference() || source_field != field
+                || source.rounding != output.rounding
+            {
+                return None;
+            }
+            if *field == FieldType::Money
+                && copy_currency(table, output)? != copy_currency(source_table, source)?
+            {
+                return None;
+            }
+            Some(BlueprintCopySuggestion {
+                table: table_ref(table),
+                column: output.name.clone(),
+                link_column: link.name.clone(),
+                source_table: table_ref(source_table),
+                source_column: source.name.clone(),
+                overridable: !script.enforcement.is_strict(),
+            })
+        }));
+    }
+    suggestions
+}
+
+// Compute advice only for the review response, outside the hashed import plan.
+fn plan_response(plan: Plan, blueprint: &Blueprint) -> PlanProfileBlueprintImportResponse {
     PlanProfileBlueprintImportResponse {
+        copy_suggestions: copy_suggestions(&blueprint.tables, &plan.tables, &plan.kept_tables),
         can_import: plan.can_import,
         plan_sha256: plan.hash,
         actions: plan
@@ -3589,6 +3703,132 @@ mod tests {
 
     fn parse(blueprint: &Blueprint) -> Result<Blueprint, Status> {
         parse_blueprint(&serde_json::to_string(blueprint).unwrap())
+    }
+
+    fn copy_tables() -> Vec<TableDeclaration> {
+        vec![
+            declaration(serde_json::json!({
+                "name": "Issues", "columns": [
+                    { "name": "Card", "field_type": "link(Cards)", "link_mode": "Copied" },
+                    { "name": "Price", "field_type": "money", "currency": "EUR" }
+                ],
+                "scripts": [{ "column": "price", "script": "@card.pc" }]
+            })),
+            declaration(serde_json::json!({
+                "name": "Cards", "default_currency": "EUR",
+                "columns": [{ "name": "PC", "field_type": "money" }]
+            })),
+        ]
+    }
+
+    #[test]
+    fn copy_suggestions_require_creation_and_an_exact_source_in_the_declaring_scope() {
+        use TableImportOperation::{Create, Conflict, Reuse};
+
+        let mut tables = copy_tables();
+        let mut global = tables[1].clone();
+        global.global = true;
+        tables.push(global);
+        let reuse = |scripts| Reuse {
+            id: 1, validations: vec![], scripts, interactions: vec![],
+        };
+        let advice = |tables: &[TableDeclaration], target, source, kept| {
+            copy_suggestions(tables, &[target, source, Create], &[false, kept, false])
+        };
+
+        let suggestions = advice(&tables, Create, reuse(vec![]), false);
+        assert_eq!(suggestions, vec![BlueprintCopySuggestion {
+            table: Some(BlueprintTableRef { name: "Issues".into(), global: false }),
+            column: "Price".into(),
+            link_column: "Card".into(),
+            source_table: Some(BlueprintTableRef { name: "Cards".into(), global: false }),
+            source_column: "PC".into(),
+            overridable: false,
+        }]);
+        assert!(advice(&tables, reuse(vec![]), Create, false).is_empty());
+        assert!(advice(&tables, Create, reuse(vec![]), true).is_empty());
+        assert!(advice(&tables, Create, reuse(tables[0].scripts.clone()), false).is_empty());
+        let conflict = Conflict { detail: String::new(), differences: None };
+        assert!(advice(&tables, Create, conflict, false).is_empty());
+        tables[1].create = false;
+        assert!(advice(&tables, Create, reuse(vec![]), false).is_empty());
+        tables[0].global = true;
+        let global = advice(&tables, Create, Create, false);
+        assert!(global[0].source_table.as_ref().unwrap().global);
+        tables[0].global = false;
+        tables.remove(1);
+        let fallback = copy_suggestions(&tables, &[Create, Create], &[false; 2]);
+        assert!(fallback[0].source_table.as_ref().unwrap().global);
+    }
+
+    #[test]
+    fn copy_suggestions_require_one_unambiguous_direct_read_across_a_copied_link() {
+        use TableImportOperation::Create;
+
+        let mut tables = copy_tables();
+        let skipped = |tables: &[TableDeclaration]| {
+            copy_suggestions(tables, &[Create, Create], &[false; 2]).is_empty()
+        };
+        for script in ["@Price", "@Missing.PC", "@Card.Missing", "(money-mul @Card.PC 2)", "@Card.PC @Price"] {
+            tables[0].scripts[0].script = script.into();
+            assert!(skipped(&tables), "{script}");
+        }
+        tables[0].scripts[0].script = "@Card.PC".into();
+        let mut duplicate = tables[0].scripts[0].clone();
+        duplicate.column = "PRICE".into();
+        tables[0].scripts.push(duplicate);
+        assert!(skipped(&tables));
+        tables[0].scripts.pop();
+        assert!(!skipped(&tables));
+        tables[0].columns[0].link_mode = LinkMode::Lookup;
+        assert!(skipped(&tables));
+        tables[0].columns[0].link_mode = LinkMode::Copied;
+        tables[0].columns[0].field_type = Some(FieldType::Link("Issues".into()));
+        tables[0].scripts[0].script = "@Card.Price".into();
+        assert!(skipped(&tables));
+
+        let mut tables = copy_tables();
+        assert!(parse(&blueprint(tables.clone())).is_ok());
+        tables[1].columns.push(ColumnDeclaration::new("pc", FieldType::Money));
+        assert!(parse(&blueprint(tables.clone())).is_err());
+        tables[1].columns.pop();
+        tables.push(tables[1].clone());
+        assert!(parse(&blueprint(tables)).is_err());
+    }
+
+    #[test]
+    fn copy_suggestions_skip_unsupported_targets_and_incompatible_sources() {
+        use TableImportOperation::Create;
+
+        let skipped = |tables: &[TableDeclaration]| {
+            copy_suggestions(tables, &[Create, Create], &[false; 2]).is_empty()
+        };
+        let mut tables = copy_tables();
+        tables[0].indexes.push("pRIce".into());
+        assert!(skipped(&tables));
+        tables[0].indexes.clear();
+        tables[0].columns[1].unique = true;
+        assert!(skipped(&tables));
+        tables[0].columns[1].unique = false;
+        tables[1].columns[0].quantity_ledger = true;
+        assert!(skipped(&tables));
+        tables[1].columns[0].quantity_ledger = false;
+        tables[1].columns[0].rounding = MoneyRounding::HalfUp;
+        assert!(skipped(&tables));
+        tables[1].columns[0].rounding = MoneyRounding::None;
+        tables[1].default_currency = None;
+        assert!(skipped(&tables));
+        tables[1].default_currency = Some("USD".into());
+        assert!(skipped(&tables));
+        tables[1].columns[0].currency = Some("EUR".into());
+        assert!(!skipped(&tables));
+        tables[1].columns[0].field_type = Some(FieldType::Numeric);
+        assert!(skipped(&tables));
+        for field in [FieldType::Phone, FieldType::Date, FieldType::BigInt] {
+            tables[0].columns[1].field_type = Some(field.clone());
+            tables[1].columns[0].field_type = Some(field);
+            assert!(skipped(&tables));
+        }
     }
 
     #[test]

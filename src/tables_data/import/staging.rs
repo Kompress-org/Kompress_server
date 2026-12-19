@@ -197,6 +197,9 @@ pub(crate) async fn stage(
         .await?;
     bindings.add_input_names(&mut column_names)?;
     let import_bindings = bindings.import_bindings();
+    let overridable = crate::tables_data::operations::script_overrides::targets(
+        &mut *transaction, resolved.table_definition_id,
+    ).await?;
     let staged_link_matches = super::link_matching::StagedLinkMatches::prepare(
         pool,
         resolved.table_definition_id,
@@ -222,15 +225,20 @@ pub(crate) async fn stage(
                     "server-9ebd4c8e4744",
                 ));
             }
-            // Malformed values are rejected now, under the names the file used.
-            crate::catalog::shared::cell::request_cells(row.data.clone())?;
-            row.data = crate::catalog::shared::row_data::PhysicalRow::from_public(
+            let physical = crate::catalog::shared::row_data::PhysicalRow::from_public(
                 row.data,
                 &column_names,
                 // Imported rows are created live, like posted rows.
                 &[],
-            )?
-            .into_inner();
+            )?;
+            // Validate the instruction now, but keep it on the staged row for apply.
+            let (values, modes) = crate::tables_data::operations::script_overrides::physical_write_cells(
+                physical.clone(), &column_names,
+            )?;
+            crate::tables_data::operations::script_overrides::validate_modes(
+                &modes, &values, &column_names, |name| overridable.get(name).copied(),
+            )?;
+            row.data = physical.into_inner();
             staged_link_matches.translate(&mut row)?;
             if import_bindings.iter().any(|binding| {
                 row.link_matches

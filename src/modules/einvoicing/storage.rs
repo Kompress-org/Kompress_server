@@ -1,7 +1,8 @@
 //! Formats, channels, deliveries and received documents in the database.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use common::proto::kompress::document_data::DocumentRevisionRequest;
 use common::proto::kompress::einvoicing as api;
 use sqlx::{PgConnection, Row};
 use tonic::Status;
@@ -138,6 +139,7 @@ pub(crate) struct Channel {
     pub name: String,
     pub format: String,
     pub mapping: String,
+    pub table_id: i64,
     pub endpoint: String,
     pub headers: BTreeMap<String, String>,
     pub protocol: Protocol,
@@ -332,7 +334,7 @@ pub(crate) async fn save_channel(
     Ok(())
 }
 
-const CHANNEL_SELECT: &str = "SELECT channel.id, channel.name, format.name AS format, mapping.name AS mapping,
+const CHANNEL_SELECT: &str = "SELECT channel.id, channel.name, format.name AS format, mapping.name AS mapping, mapping.table_id,
             channel.endpoint, channel.headers, channel.protocol, channel.credentials, channel.participant_id,
             inbound.name AS inbound_mapping, inbound.table_id AS inbound_table_id
      FROM einvoicing_channels channel
@@ -348,6 +350,7 @@ fn channel(row: sqlx::postgres::PgRow) -> Result<Channel, Status> {
         name: row.get("name"),
         format: row.get("format"),
         mapping: row.get("mapping"),
+        table_id: row.get("table_id"),
         endpoint: row.get("endpoint"),
         headers: serde_json::from_value(row.get("headers")).map_err(crate::error::internal)?,
         protocol: Protocol::parse(row.get("protocol"))?,
@@ -358,7 +361,7 @@ fn channel(row: sqlx::postgres::PgRow) -> Result<Channel, Status> {
     })
 }
 
-async fn find_channel(
+pub(super) async fn find_channel(
     connection: &mut PgConnection,
     schema_id: i64,
     name: &str,
@@ -406,6 +409,21 @@ pub(crate) async fn delete_channel(
     schema_id: i64,
     name: &str,
 ) -> Result<(), Status> {
+    // Serialize deletion with the channel FK taken by a pending send.
+    // Cascading deletion must not erase the evidence of an issued send.
+    let id: i64 = sqlx::query_scalar(
+        "SELECT id FROM einvoicing_channels WHERE schema_id = $1 AND lower(name) = lower($2) FOR UPDATE",
+    )
+    .bind(schema_id).bind(name.trim())
+    .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?
+    .ok_or_else(|| channel_not_found(name))?;
+    let used: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM einvoicing_deliveries WHERE channel_id = $1 AND document_run_id IS NOT NULL)",
+    )
+    .bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    if used {
+        return Err(invalid_channel("this channel has issued invoice deliveries"));
+    }
     let deleted = sqlx::query!(
         "DELETE FROM einvoicing_channels WHERE schema_id = $1 AND lower(name) = lower($2)",
         schema_id,
@@ -466,33 +484,91 @@ impl DeliveryStatus {
     }
 }
 
+/// Finalization takes the same run lock. Read the latest issue after
+/// acquiring it, and hold it only until the durable reservation commits.
+pub(super) async fn lock_for_send(
+    connection: &mut PgConnection,
+    schema_id: i64,
+    name: &str,
+    revision: Option<&DocumentRevisionRequest>,
+) -> Result<(), Status> {
+    if let Some(revision) = revision {
+        sqlx::query("SELECT id FROM doc_runs WHERE schema_id = $1 AND id = $2 FOR UPDATE")
+            .bind(schema_id).bind(revision.document_id)
+            .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?
+            .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
+    }
+    lock_channel(connection, schema_id, name).await
+}
+
+pub(super) async fn lock_channel(
+    connection: &mut PgConnection,
+    schema_id: i64,
+    name: &str,
+) -> Result<(), Status> {
+    sqlx::query(
+        "SELECT channel.id FROM einvoicing_channels channel
+         JOIN einvoicing_formats format ON format.id = channel.format_id
+         JOIN xml_mappings mapping ON mapping.id = channel.mapping_id
+         WHERE channel.schema_id = $1 AND lower(channel.name) = lower($2)
+         FOR SHARE OF channel, format, mapping",
+    )
+    .bind(schema_id).bind(name.trim())
+    .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?
+    .ok_or_else(|| channel_not_found(name))?;
+    Ok(())
+}
+
 /// A send about to happen, with the exact document that goes out.
 pub(crate) struct BeginDelivery<'a> {
-    pub channel_id: i64,
+    pub channel: &'a Channel,
+    pub schema_id: i64,
+    pub table_id: i64,
     pub record_id: i64,
+    pub revision: Option<&'a DocumentRevisionRequest>,
     pub xml: &'a str,
     pub document_sha256: &'a str,
     pub archive_requested: bool,
 }
 
 /// Records a send as pending before anything leaves, so the document is kept
-/// even when the send never finishes.
+/// even when the send never finishes. A retry of the same issued revision
+/// reuses its SAPI key. A concurrent reservation returns None.
 pub(crate) async fn begin_delivery(
     connection: &mut PgConnection,
     delivery: BeginDelivery<'_>,
-) -> Result<i64, Status> {
-    sqlx::query_scalar::<_, i64>(
+) -> Result<Option<(i64, uuid::Uuid)>, Status> {
+    sqlx::query_as(
         "INSERT INTO einvoicing_deliveries
-             (channel_id, record_id, status, xml, document_sha256, archive_requested)
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+             (channel_id, record_id, status, xml, document_sha256, archive_requested,
+              schema_id, source_table_id, document_run_id, document_revision, idempotency_key, route)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+                 COALESCE((SELECT idempotency_key FROM einvoicing_deliveries
+                           WHERE channel_id = $1 AND record_id = $2 AND document_sha256 = $5
+                             AND document_run_id = $9 AND document_revision = $10
+                           ORDER BY id DESC LIMIT 1), $11), $12)
+         ON CONFLICT DO NOTHING RETURNING id, idempotency_key",
     )
-    .bind(delivery.channel_id)
+    .bind(delivery.channel.id)
     .bind(delivery.record_id)
     .bind(DeliveryStatus::Pending.as_str())
     .bind(delivery.xml)
     .bind(delivery.document_sha256)
     .bind(delivery.archive_requested)
-    .fetch_one(&mut *connection)
+    .bind(delivery.schema_id)
+    .bind(delivery.table_id)
+    .bind(delivery.revision.map(|revision| revision.document_id))
+    .bind(delivery.revision.map(|revision| revision.expected_version_number))
+    .bind(uuid::Uuid::new_v4())
+    .bind(serde_json::json!({
+        "channel": delivery.channel.name,
+        "format": delivery.channel.format,
+        "mapping": delivery.channel.mapping,
+        "endpoint": delivery.channel.endpoint,
+        "protocol": delivery.channel.protocol,
+        "document_revision": delivery.revision,
+    }))
+    .fetch_optional(&mut *connection)
     .await
     .map_err(crate::error::internal)
 }
@@ -549,10 +625,95 @@ pub(crate) async fn already_sent(
     .map_err(crate::error::internal)
 }
 
+/// Live records are only for standalone XML mappings. A document root
+/// must always select the revision the user reviewed.
+pub(super) async fn require_standalone(
+    connection: &mut PgConnection,
+    schema_id: i64,
+    table_id: i64,
+) -> Result<(), Status> {
+    let managed: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM active_templates WHERE schema_id = $1 AND root_table_definition_id = $2)",
+    )
+    .bind(schema_id).bind(table_id)
+    .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    if managed {
+        return Err(invalid_channel("select the document revision instead of a live record"));
+    }
+    Ok(())
+}
+
+pub(super) async fn invoice_dispatched(
+    connection: &mut PgConnection,
+    schema_id: i64,
+    table_id: i64,
+    record_id: i64,
+    revision: &DocumentRevisionRequest,
+) -> Result<bool, Status> {
+    // A transport failure may have happened after acceptance. Only an
+    // identical retry can reuse the original key and creation timestamp.
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM einvoicing_deliveries
+                        WHERE schema_id = $1 AND source_table_id = $2 AND record_id = $3
+                          AND (status IN ('pending', 'accepted', 'unconfirmed')
+                               OR (status = 'failed' AND (document_run_id, document_revision)
+                                   IS DISTINCT FROM ($4::BIGINT, $5::INTEGER))))",
+    )
+    .bind(schema_id).bind(table_id).bind(record_id)
+    .bind(revision.document_id).bind(revision.expected_version_number)
+    .fetch_one(&mut *connection).await.map_err(crate::error::internal)
+}
+
+/// A channel can be repointed to different tables. Authorize the sources
+/// that actually supplied each archived or listed invoice.
+pub(super) async fn visible_delivery_ids(
+    pool: &sqlx::PgPool,
+    role: &str,
+    profile: &str,
+    ids: &[i64],
+) -> Result<BTreeSet<i64>, Status> {
+    let rows = sqlx::query_as::<_, (i64, Vec<i64>)>(
+        "SELECT delivery.id,
+                CASE WHEN delivery.document_run_id IS NULL THEN ARRAY[delivery.source_table_id]
+                     ELSE ARRAY(SELECT DISTINCT (source->>'table_def_id')::BIGINT
+                                FROM jsonb_array_elements(cycle.issued_sources) source)
+                END
+         FROM einvoicing_deliveries delivery
+         JOIN schemas profile ON profile.id = delivery.schema_id
+         LEFT JOIN doc_draft_cycles cycle ON cycle.schema_id = delivery.schema_id
+            AND cycle.document_run_id = delivery.document_run_id
+            AND cycle.last_revision = delivery.document_revision AND cycle.finalized_at IS NOT NULL
+         WHERE profile.name = $1 AND delivery.id = ANY($2)",
+    )
+    .bind(profile).bind(ids)
+    .fetch_all(pool).await.map_err(crate::error::internal)?;
+    let mut permissions = BTreeMap::new();
+    let mut visible = BTreeSet::new();
+    for (id, sources) in rows {
+        let mut allowed = !sources.is_empty();
+        for table in sources {
+            if let std::collections::btree_map::Entry::Vacant(entry) = permissions.entry(table) {
+                entry.insert(crate::auth::rbac::may_read_table_definition(pool, role, table).await?);
+            }
+            if !permissions[&table] {
+                allowed = false;
+                break;
+            }
+        }
+        if allowed {
+            visible.insert(id);
+        }
+    }
+    Ok(visible)
+}
+
 #[derive(sqlx::FromRow)]
 struct DeliveryRow {
     id: i64,
     record_id: i64,
+    profile_name: String,
+    document_run_id: Option<i64>,
+    document_revision: Option<i32>,
     status: String,
     http_status: i32,
     response: String,
@@ -568,11 +729,12 @@ pub(crate) async fn deliveries(
     record_id: Option<i64>,
 ) -> Result<Vec<api::Delivery>, Status> {
     let rows = sqlx::query_as::<_, DeliveryRow>(
-        "SELECT id, record_id, status, http_status, response, document_sha256, provider_document_id,
-                archive_id, created_at
-         FROM einvoicing_deliveries
+        "SELECT delivery.id, record_id, status, http_status, response, document_sha256, provider_document_id,
+                archive_id, delivery.created_at, profile.name AS profile_name, document_run_id, document_revision
+         FROM einvoicing_deliveries delivery
+         JOIN schemas profile ON profile.id = delivery.schema_id
          WHERE channel_id = $1 AND ($2::BIGINT IS NULL OR record_id = $2)
-         ORDER BY id DESC",
+         ORDER BY delivery.id DESC",
     )
     .bind(channel.id)
     .bind(record_id)
@@ -585,6 +747,10 @@ pub(crate) async fn deliveries(
                 id: row.id,
                 channel: channel.name.clone(),
                 record_id: row.record_id,
+                document_revision: row.document_run_id.zip(row.document_revision)
+                    .map(|(document_id, expected_version_number)| DocumentRevisionRequest {
+                        profile_name: row.profile_name, document_id, expected_version_number,
+                    }),
                 status: DeliveryStatus::parse(&row.status)?.to_proto() as i32,
                 http_status: row.http_status,
                 response: row.response,

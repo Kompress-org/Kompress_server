@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::lifecycle_policy_test::{Fixture, column, owned_by, projected, text};
 use crate::common::{
-    SingleColumnAliasChange, create_test_profile, resolve_db_column_name, set_single_column_alias,
+    SingleColumnAliasChange, automatic_cell, create_test_profile, manual_cell, reset_cell, resolve_db_column_name, set_single_column_alias,
 };
 
 fn authenticated<T>(user: Uuid, message: T) -> Request<T> {
@@ -966,10 +966,10 @@ async fn duplicate_distinguishes_manual_steel_values_from_calculations_and_check
         }).await.unwrap();
     }
     let order = f.post("orders", vec![
-        ("base", integer(10)), ("discount", integer(15)), ("total", integer(30)),
+        ("base", integer(10)), ("discount", manual_cell(integer(15))), ("total", integer(30)),
     ]).await.unwrap();
     f.post("lines", vec![
-        ("order", link_cell(order)), ("base", integer(12)), ("discount", integer(9)),
+        ("order", link_cell(order)), ("base", integer(12)), ("discount", manual_cell(integer(9))),
     ]).await.unwrap();
     let writer = crate::common::data_writer(&f.pool, &f.profile).await;
     let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
@@ -982,11 +982,11 @@ async fn duplicate_distinguishes_manual_steel_values_from_calculations_and_check
     for (value, reset, expected) in [(None, false, 15), (Some(17), false, 17), (Some(20), false, 20), (None, true, 20), (None, true, 15)] {
         let mut args = request.clone();
         if let Some(value) = value {
-            args.data.insert("discount".into(), integer(value));
+            args.data.insert("discount".into(), manual_cell(integer(value)));
         }
         if reset {
             args.data.insert("base".into(), integer(expected));
-            args.reset_script_columns.push("DISCOUNT".into());
+            args.data.insert("DISCOUNT".into(), reset_cell());
         }
         let preview = service.preview_record_duplicate(authenticated(writer, args.clone())).await.unwrap().into_inner();
         let discount = preview.rows[0].changes.iter().find(|change| change.column == "discount");
@@ -1002,7 +1002,7 @@ async fn duplicate_distinguishes_manual_steel_values_from_calculations_and_check
         args.preview_token = preview.preview_token;
         if reset {
             let mut changed = args.clone();
-            changed.reset_script_columns.clear();
+            changed.data.remove("DISCOUNT");
             assert_code(service.duplicate_record(duplicate_confirmation(writer, changed, Uuid::new_v4())).await,
                 Code::FailedPrecondition);
         }
@@ -1012,11 +1012,11 @@ async fn duplicate_distinguishes_manual_steel_values_from_calculations_and_check
         let row = server::tables_data::get_table_data(&f.pool, common::proto::kompress::tables_data::GetTableDataRequest {
             profile_name: f.profile.clone(), table_name: "orders".into(), id: copied.new_id,
         }).await.unwrap();
-        assert_eq!(row.script_overrides.iter().any(|entry| entry.column == "discount"), !reset);
+        assert_eq!(row.value_overrides.iter().any(|entry| entry.column == "discount"), !reset);
         if reset && expected == 15 {
             let pin = RecordDuplicateRequest {
                 id: copied.new_id, expected_revision: f.revision("orders", copied.new_id).await,
-                data: [("discount".into(), integer(15))].into(), ..request.clone()
+                data: [("discount".into(), manual_cell(integer(15)))].into(), ..request.clone()
             };
             let preview = service.preview_record_duplicate(authenticated(writer, pin)).await.unwrap().into_inner();
             let change = preview.rows[0].changes.iter().find(|change| change.column == "discount").unwrap();
@@ -1028,15 +1028,14 @@ async fn duplicate_distinguishes_manual_steel_values_from_calculations_and_check
         assert_eq!(f.read("lines", child, "order").await, copied.new_id.to_string());
         assert_eq!(f.read("lines", child, "discount").await, "9");
     }
-    for (input, resets) in [
-        (Some("total"), vec![]), (Some("discount"), vec!["discount"]), (None, vec!["base"]),
-        (None, vec!["discount", "DISCOUNT"]), (None, vec!["missing"]),
+    for data in [
+        vec![("total", integer(88))], vec![("discount", integer(15))],
+        vec![("discount", manual_cell(reset_cell()))], vec![("base", reset_cell())],
+        vec![("discount", automatic_cell()), ("DISCOUNT", reset_cell())],
+        vec![("missing", reset_cell())],
     ] {
         let mut invalid = request.clone();
-        if let Some(input) = input {
-            invalid.data.insert(input.into(), integer(88));
-        }
-        invalid.reset_script_columns = resets.into_iter().map(String::from).collect();
+        invalid.data.extend(data.into_iter().map(|(name, value)| (name.to_owned(), value)));
         assert_code(service.preview_record_duplicate(authenticated(writer, invalid)).await, Code::InvalidArgument);
     }
 }
@@ -1224,16 +1223,21 @@ async fn duplicate_previews_explicit_batch_replacements_and_resets() {
     ]).await;
     f.set_policy("receipts", owned_by("Karta")).await.unwrap();
     let card = f.post("cards", vec![("batch", text("ABC123"))]).await.unwrap();
-    let id = f.post("receipts", vec![("Karta", link_cell(card)), ("Sarza", text("manual"))]).await.unwrap();
+    let id = f.post("receipts", vec![("Karta", link_cell(card)), ("Sarza", manual_cell(text("manual")))]).await.unwrap();
     let writer = crate::common::data_writer(&f.pool, &f.profile).await;
     let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
     let request = RecordDuplicateRequest {
         profile_name: f.profile.clone(), table_name: "receipts".into(),
         id, expected_revision: f.revision("receipts", id).await, ..Default::default()
     };
-    for (input, expected) in [("replacement", "replacement"), ("", "ABC123")] {
+    for (input, expected, manual) in [
+        (manual_cell(text("replacement")), "replacement", true),
+        (manual_cell(text("ABC123")), "ABC123", true),
+        (reset_cell(), "ABC123", false),
+        (automatic_cell(), "ABC123", false),
+    ] {
         let mut args = request.clone();
-        args.data.insert("Sarza".into(), text(input));
+        args.data.insert("Sarza".into(), input);
         let preview = service.preview_record_duplicate(authenticated(writer, args.clone())).await.unwrap().into_inner();
         assert!(preview.rows[0].changes.iter().any(|change| change.column == "Sarza"
             && change.before == Some(text("manual")) && change.after == Some(text(expected))));
@@ -1241,11 +1245,17 @@ async fn duplicate_previews_explicit_batch_replacements_and_resets() {
         let copy = service.duplicate_record(duplicate_confirmation(writer, args, Uuid::new_v4()))
             .await.unwrap().into_inner();
         assert_eq!(f.read("receipts", copy.new_id, "Sarza").await, expected);
+        let row = server::tables_data::get_table_data(&f.pool, common::proto::kompress::tables_data::GetTableDataRequest {
+            profile_name: f.profile.clone(), table_name: "receipts".into(), id: copy.new_id,
+        }).await.unwrap();
+        assert_eq!(row.value_overrides.iter().any(|entry| entry.column == "Sarza"), manual);
         assert_eq!(f.read("receipts", id, "Sarza").await, "manual");
     }
-    let mut invalid = request;
-    invalid.data.insert("readonly".into(), text("invalid"));
-    assert_code(service.preview_record_duplicate(authenticated(writer, invalid)).await, Code::InvalidArgument);
+    for (name, value) in [("readonly", text("invalid")), ("Sarza", text("ABC123")), ("Sarza", manual_cell(text("")))] {
+        let mut invalid = request.clone();
+        invalid.data.insert(name.into(), value);
+        assert_code(service.preview_record_duplicate(authenticated(writer, invalid)).await, Code::InvalidArgument);
+    }
 }
 
 #[tokio::test]
@@ -1273,7 +1283,7 @@ async fn duplicate_keeps_negotiated_prices_when_remapping_owners_and_refreshing_
     let order = f.post("orders", vec![("price", eur("150"))]).await.unwrap();
     let product = f.post("products", vec![("price", eur("180"))]).await.unwrap();
     f.post("lines", vec![("order", link_cell(order)), ("product", link_cell(product)),
-        ("purchase", eur("130")), ("sale", eur("160"))]).await.unwrap();
+        ("purchase", manual_cell(eur("130"))), ("sale", manual_cell(eur("160")))]).await.unwrap();
     f.put("products", product, vec![("price", eur("220"))]).await.unwrap();
     let writer = crate::common::data_writer(&f.pool, &f.profile).await;
     let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
@@ -1850,7 +1860,6 @@ async fn correcting_a_receipt_and_selected_sales_checks_only_the_final_balances(
 #[serial_test::serial(db)]
 async fn restore_manual_script_inputs_and_return_to_the_formula_on_a_later_restore() {
     use common::blueprint::ScriptEnforcement;
-    use common::proto::kompress::common::{CellValue, cell_value::Kind};
     use common::proto::kompress::{table_script::PostTableScriptRequest, tables_data::RowRestoreRequest};
     use server::catalog::shared::table_resolution::resolve_visible_table;
     use super::lifecycle_policy_test::integer;
@@ -1863,10 +1872,9 @@ async fn restore_manual_script_inputs_and_return_to_the_formula_on_a_later_resto
         script: r#"(steel_get_column "base")"#.into(), enforcement: ScriptEnforcement::Overridable.to_proto(),
         ..Default::default()
     }).await.unwrap();
-    let id = f.post("orders", vec![("base", integer(10)), ("discount", integer(15))]).await.unwrap();
+    let id = f.post("orders", vec![("base", integer(10)), ("discount", manual_cell(integer(15)))]).await.unwrap();
     f.snapshot("orders", id).await.unwrap();
-    let reset = CellValue { kind: Some(Kind::ResetScript(Box::new(integer(10)))) };
-    f.put("orders", id, vec![("discount", reset)]).await.unwrap();
+    f.put("orders", id, vec![("discount", reset_cell())]).await.unwrap();
 
     let writer = crate::common::data_writer(&f.pool, &f.profile).await;
     let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
@@ -2056,8 +2064,8 @@ async fn restore_missing_line_rebuilds_its_branch_with_fresh_owners_and_historic
     let product = f.post("products", vec![("price", integer(150))]).await.unwrap();
     let line = f.post("lines", vec![("order", link_cell(id)), ("label", text("Lamp"))]).await.unwrap();
     let discount = f.post("discounts", vec![
-        ("line", link_cell(line)), ("product", link_cell(product)), ("price", integer(130)),
-        ("label", text("Desk lamp")),
+        ("line", link_cell(line)), ("product", link_cell(product)), ("price", manual_cell(integer(130))),
+        ("label", manual_cell(text("Desk lamp"))),
     ]).await.unwrap();
     let note = f.post("notes", vec![("discount", link_cell(discount)), ("reason", text("Summer"))]).await.unwrap();
     f.snapshot("orders", id).await.unwrap();
@@ -2203,7 +2211,6 @@ async fn restoring_a_stock_card_cannot_replay_its_owned_receipt() {
 #[tokio::test]
 #[serial_test::serial(db)]
 async fn restore_keeps_the_original_copied_price_beneath_a_manual_override() {
-    use common::proto::kompress::common::{CellValue, Empty, cell_value::Kind};
     use common::proto::kompress::table_definition::LinkMode;
     use common::proto::kompress::tables_data::RowRestoreRequest;
     use super::lifecycle_policy_test::{copied, integer};
@@ -2219,7 +2226,7 @@ async fn restore_keeps_the_original_copied_price_beneath_a_manual_override() {
     let id = f.post("orders", vec![("title", text("Order"))]).await.unwrap();
     let product = f.post("products", vec![("price", integer(150))]).await.unwrap();
     let line = f.post("lines", vec![
-        ("order", link_cell(id)), ("product", link_cell(product)), ("price", integer(130)),
+        ("order", link_cell(id)), ("product", link_cell(product)), ("price", manual_cell(integer(130))),
     ]).await.unwrap();
     f.snapshot("orders", id).await.unwrap();
     f.put("products", product, vec![("price", integer(200))]).await.unwrap();
@@ -2244,14 +2251,14 @@ async fn restore_keeps_the_original_copied_price_beneath_a_manual_override() {
     assert_eq!(restored.underlying_value, Some(crate::common::integer_cell(150)));
     assert_eq!(restored.id, product);
     assert!(old.version > restored.version);
-    f.put("lines", line, vec![("price", integer(140))]).await.unwrap();
+    f.put("lines", line, vec![("price", manual_cell(integer(140)))]).await.unwrap();
     assert_code(service.restore_row_version(restore(pins.preview_token)).await, Code::FailedPrecondition);
     let review = service.preview_row_restore(restore(String::new())).await.unwrap().into_inner();
     assert_eq!(f.read("lines", line, "price").await, "140");
     service.restore_row_version(restore(review.preview_token)).await.unwrap();
     assert_eq!(f.read("lines", line, "price").await, "130");
     assert_eq!(f.read("lines", line, "product").await, product.to_string());
-    f.put("lines", line, vec![("price", CellValue { kind: Some(Kind::Empty(Empty {})) })]).await.unwrap();
+    f.put("lines", line, vec![("price", reset_cell())]).await.unwrap();
     assert_eq!(f.read("lines", line, "price").await, "150");
     assert_eq!(f.read("products", product, "price").await, "200");
 }
@@ -2323,7 +2330,7 @@ async fn keeping_copied_money_keeps_its_position_while_a_sibling_returns_to_hist
         ("currency", text("USD")), ("price", money_cell("250.00", "USD")), ("name", text("Other")),
     ]).await.unwrap();
     f.replace_link("lines", line, "product", other, None).await;
-    f.put("lines", line, vec![("label", text("Negotiated")), ("note", text("Later"))]).await.unwrap();
+    f.put("lines", line, vec![("label", manual_cell(text("Negotiated"))), ("note", text("Later"))]).await.unwrap();
     let mut request = RowRestoreRequest {
         profile_name: f.profile.clone(), table_name: "lines".into(), id: line, version: 1, ..Default::default()
     };

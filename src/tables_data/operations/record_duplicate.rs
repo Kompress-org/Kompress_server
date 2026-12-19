@@ -17,7 +17,8 @@ use tonic::{Code, Status};
 use uuid::Uuid;
 
 use crate::auth::rbac::{self, action};
-use crate::catalog::shared::cell::{Cell, request_cells};
+use super::script_overrides::OverrideWrite;
+use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::load_table_column_mappings;
 use crate::catalog::shared::link_paths::{LinkDisplayCache, row_links};
 use crate::catalog::shared::row_data::{
@@ -160,6 +161,7 @@ struct PlannedRow {
     // The inserted parent's id and the physical owner column.
     owner: Option<(i64, String)>,
     data: PhysicalRow<Cell>,
+    modes: HashMap<String, OverrideWrite>,
     terms: OriginalTerms,
     stored_instants: HashSet<String>,
 }
@@ -189,6 +191,7 @@ impl Writer<'_> {
         });
         let row = IncomingRow::Duplicate {
             data: item.data,
+            modes: item.modes,
             stored_instants: item.stored_instants,
             original: (!self.request.refresh_copied).then_some((item.original_id, item.terms)),
             rates,
@@ -278,7 +281,6 @@ fn payload_hash(request: &RecordDuplicateRequest, actor: Uuid) -> Result<Vec<u8>
     let bytes = serde_json::to_vec(&(
         "duplicate-record", actor, &request.profile_name, &request.table_name,
         request.id, request.expected_revision, fields, request.include_posting_children, request.refresh_copied,
-        &request.reset_script_columns,
     )).map_err(internal)?;
     Ok(Sha256::digest(bytes).to_vec())
 }
@@ -503,8 +505,14 @@ async fn plan(
                 .filter(|(_, pair)| !pair.stored.is_empty())
                 .map(|(name, pair)| (name.clone(), pair.stored.clone()))
                 .collect::<HashMap<_, _>>();
+            let mut modes = data.keys().filter(|name| scripts.contains_key(*name))
+                .chain(manual_copies.keys())
+                .map(|name| (name.clone(), OverrideWrite::Manual)).collect::<HashMap<_, _>>();
+            for (name, value) in &manual_copies {
+                data.insert(name.clone(), value.clone());
+            }
             if parent.is_none() {
-                let supplied = PhysicalRow::from_public(request_cells(request.data.clone())?, &names, &[])?;
+                let (supplied, choices) = super::script_overrides::write_cells(request.data.clone(), &names)?;
                 crate::column_types::conversion::reject_user_writes(&columns, &supplied, &names)?;
                 // Disabling a selector clears its previously copied input.
                 // An explicitly supplied value still goes through validation.
@@ -520,32 +528,29 @@ async fn plan(
                         }
                     }
                 }
-                for alias in &request.reset_script_columns {
-                    let column = names.physical(alias)?;
-                    // Each reset must consume one inherited override. Reject a duplicate
-                    // alias, a simultaneous replacement or resetting any other field.
-                    if !scripts.contains_key(column) || supplied.contains_key(column) || data.remove(column).is_none() {
+                let is_copy = |name: &str| overrides.iter().any(|field| field.output == name);
+                super::script_overrides::validate_modes(&choices, &supplied, &names, |name| {
+                    super::script_overrides::target(name, &overrides, || {
+                        scripts.get(name).is_some_and(|(mode, _)| !mode.is_strict())
+                    })
+                })?;
+                for column in supplied.keys().chain(choices.keys()) {
+                    if !editable.contains(column) && !is_copy(column) {
                         return Err(crate::i18n::status_args(Code::InvalidArgument, "server-duplicate-input",
-                            &[("column", alias.clone())]));
+                            &[("column", names.alias(column)?.to_owned())]));
                     }
                     stored_instants.remove(column);
                 }
-                for (column, value) in supplied.into_inner() {
-                    if copied.contains_key(&column) && overrides.iter().any(|field| field.output == column) {
-                        manual_copies.insert(column, value);
-                        continue;
+                for (column, mode) in choices {
+                    // Automatic and reset replace inherited manual values even
+                    // when the effective result of the duplicate is unchanged.
+                    data.remove(&column);
+                    if is_copy(&column) {
+                        manual_copies.insert(column.clone(), supplied.get(&column).cloned().unwrap_or(Cell::Empty));
                     }
-                    if !editable.contains(&column) {
-                        return Err(crate::i18n::status_args(Code::InvalidArgument, "server-duplicate-input",
-                            &[("column", names.alias(&column)?.to_owned())]));
-                    }
-                    stored_instants.remove(&column);
-                    data.insert(column, value);
+                    modes.insert(column, mode);
                 }
-            }
-
-            for (column, value) in &manual_copies {
-                data.insert(column.clone(), value.clone());
+                data.extend(supplied.into_inner());
             }
             let mut terms = OriginalTerms::default();
             for (name, version_column) in &pin_columns {
@@ -586,7 +591,7 @@ async fn plan(
                 .any(|(column, saved)| !column.inherit_owner_rate && saved.amount.is_some()
                     && saved.currency.as_deref() != Some(column.target.iso_alpha_code));
             let item = PlannedRow {
-                original_id: id, table_name: source.relation.clone(), owner, data, terms, stored_instants,
+                original_id: id, table_name: source.relation.clone(), owner, data, modes, terms, stored_instants,
             };
             let mut movements = Vec::new();
             let inserted = writer.apply(tx, item, &original_rates, &mut movements, &mut cache).await?;

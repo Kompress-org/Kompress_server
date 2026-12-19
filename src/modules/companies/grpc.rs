@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -11,6 +11,7 @@ use jiff_sqlx::ToSqlx;
 use sqlx::{PgPool, QueryBuilder, Row};
 
 use super::search::CompanySearch;
+use crate::modules::{companies_cz, companies_sk};
 use tonic::{Request, Response, Status};
 
 use crate::auth::rbac::{
@@ -25,11 +26,12 @@ mod refresh;
 pub struct CompaniesService {
     pool: crate::db::DatabaseContext,
     indexer: tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
-    /// The data database holding the Slovak register.
+    /// The data database holding the Slovak and Czech mirrors.
     data: PgPool,
     registry: RegistryClient,
     pending: tokio::sync::watch::Sender<Arc<Vec<refresh::Pending>>>,
     pub(crate) wake: Arc<tokio::sync::Notify>,
+    review_wake: Arc<tokio::sync::Notify>,
     recent: Arc<Mutex<VecDeque<(Instant, RegistryRecord)>>>,
     requests: Arc<tokio::sync::Semaphore>,
 }
@@ -47,6 +49,7 @@ impl CompaniesService {
             registry: RegistryClient::new(Duration::from_secs(6)).map_err(Status::internal)?,
             pending: tokio::sync::watch::channel(Arc::new(Vec::new())).0,
             wake: Arc::new(tokio::sync::Notify::new()),
+            review_wake: Arc::new(tokio::sync::Notify::new()),
             recent: Arc::new(Mutex::new(VecDeque::new())),
             requests: Arc::new(tokio::sync::Semaphore::new(8)),
         })
@@ -82,19 +85,21 @@ impl CompaniesService {
         Ok((ares, same.then_some(searched)))
     }
 
+    fn cached_detail(&self, key: &CompanyKey) -> Result<Option<RegistryRecord>, Status> {
+        let recent = self
+            .recent
+            .lock()
+            .map_err(|_| crate::i18n::status(tonic::Code::Internal, "server-87bf7b6968b3"))?;
+        Ok(recent.iter().find(|(time, record)| {
+            record.key == *key && time.elapsed() < Duration::from_secs(120)
+        }).map(|(_, record)| record.clone()))
+    }
+
     async fn detail(&self, key: &CompanyKey) -> Result<RegistryRecord, Status> {
-        {
-            let recent = self
-                .recent
-                .lock()
-                .map_err(|_| crate::i18n::status(tonic::Code::Internal, "server-87bf7b6968b3"))?;
-            if let Some((_, record)) = recent.iter().find(|(time, record)| {
-                record.key == *key && time.elapsed() < Duration::from_secs(120)
-            }) {
-                return Ok(record.clone());
-            }
+        match self.cached_detail(key)? {
+            Some(record) => Ok(record),
+            None => self.fresh_detail(key).await,
         }
-        self.fresh_detail(key).await
     }
 
     async fn fresh_detail(&self, key: &CompanyKey) -> Result<RegistryRecord, Status> {
@@ -277,6 +282,13 @@ impl Companies for CompaniesService {
         refresh::list(self, request).await.map(Response::new)
     }
 
+    async fn preview_company_update(
+        &self,
+        request: Request<PreviewCompanyUpdateRequest>,
+    ) -> Result<Response<common::proto::kompress::tables_data::OwnerMovePreview>, Status> {
+        refresh::preview(self, request).await.map(Response::new)
+    }
+
     async fn apply_company_updates(
         &self,
         request: Request<ApplyCompanyUpdatesRequest>,
@@ -310,6 +322,14 @@ impl Companies for CompaniesService {
         .await?;
         // Reading company_directory grants the registry caches it is filled from.
         self.enabled(&input.profile_name, directory).await?;
+        // Compare again under lock after the provider request. A delayed response
+        // must never roll a newer directory version back.
+        let observed = sqlx::query(
+            "SELECT d.* FROM company_directory d JOIN schemas s ON s.id = d.schema_id
+             WHERE s.name = $1 AND d.source = $2 AND d.source_id = $3",
+        ).bind(&input.profile_name).bind(source as i32).bind(&key.id)
+            .fetch_optional(&self.pool).await.map_err(db)?;
+        let previous = observed.as_ref().map(DirectoryRecord::read).transpose()?;
         let remote = match directory {
             CompanyDirectory::International => Some(self.detail(key).await?),
             CompanyDirectory::Cz | CompanyDirectory::Sk | CompanyDirectory::Manual => None,
@@ -321,8 +341,18 @@ impl Companies for CompaniesService {
             let local = crate::modules::companies_cz::detail(&self.data, &key.id)
                 .await?
                 .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-6b6e54318c85"))?;
-            let ares = self.detail(key).await?.details;
-            let (company, preview) = self.czech_details(local, ares).await?;
+            let cached = self.cached_detail(key)?;
+            let (company, preview) = if let Some(record) = cached {
+                let details = self.czech_details(local.clone(), record.details).await?;
+                // Never overwrite a distinct directory version from a cached preview.
+                if previous.as_ref().is_some_and(|saved| saved.missing || saved.details != details.0) {
+                    self.czech_details(local, self.fresh_detail(key).await?.details).await?
+                } else {
+                    details
+                }
+            } else {
+                self.czech_details(local, self.fresh_detail(key).await?.details).await?
+            };
             searched = preview;
             Some(company)
         } else {
@@ -333,14 +363,19 @@ impl Companies for CompaniesService {
         let slovak = if directory == CompanyDirectory::Sk {
             let rpo_id = key.id.parse::<i64>().map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-986a41607fba"))?;
             Some(
-                crate::modules::companies_sk::detail(&self.data, rpo_id)
-                    .await?
-                    .and_then(|suggestion| suggestion.details)
-                    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-6b6e54318c85"))?,
+                crate::modules::companies_sk::refresh_details(&self.data, &[rpo_id])
+                    .await?.into_iter().next()
+                    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-6b6e54318c85"))?
+                    .details.ok_or_else(|| crate::i18n::status(tonic::Code::Unavailable, "server-company-register-unavailable"))?,
             )
         } else {
             None
         };
+        if let (Some(saved), Some(proposed)) = (&previous, &slovak)
+            && loses_unverified_tax_id(&saved.details, proposed, companies_sk::tax_feeds_ready(&self.data).await?)
+        {
+            return Err(crate::i18n::status(tonic::Code::Unavailable, "server-company-register-unavailable"));
+        }
         let mut tx = self.pool.begin().await.map_err(db)?;
         crate::capabilities::runtime::selection::for_profile_on(&mut tx, &input.profile_name)
             .await?
@@ -388,13 +423,19 @@ impl Companies for CompaniesService {
         if !confirmed {
             return Ok(Response::new(SelectCompanyResponse {
                 id: 0,
+                version: 0,
                 details: Some(company),
                 preview_changed: true,
             }));
         }
         if source == CompanySource::Manual {
+            let version = sqlx::query_scalar::<_, i64>(
+                "SELECT version FROM company_directory WHERE schema_id = $1 AND id = $2",
+            ).bind(schema_id).bind(key.id.parse::<i64>().map_err(crate::error::internal)?)
+                .fetch_one(&mut *tx).await.map_err(db)?;
             tx.commit().await.map_err(db)?;
             return Ok(Response::new(SelectCompanyResponse {
+                version,
                 id: key.id.parse::<i64>().map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-986a41607fba"))?,
                 details: Some(company),
                 preview_changed: false,
@@ -422,72 +463,257 @@ impl Companies for CompaniesService {
                 .bind(&company.headquarters_address).bind(&company.registration_authority).bind(record.payload)
                 .execute(&mut *tx).await.map_err(db)?;
         }
-        let id = store_snapshot(&mut tx, schema_id, key, &company).await?;
+        let (id, version) = store_company(
+            &mut tx, &input.profile_name, schema_id, key, &company, previous.as_ref().map(|saved| saved.revision),
+        ).await?;
         tx.commit().await.map_err(db)?;
+        if previous.is_some_and(|saved| saved.missing || saved.details != company) {
+            self.review_wake.notify_one();
+        }
         Ok(Response::new(SelectCompanyResponse {
-            id,
+            id, version,
             details: Some(company),
             preview_changed: false,
         }))
     }
 }
 
-fn content_hash(company: &CompanyDetails) -> Result<String, Status> {
-    Ok(crate::digest::sha256_hex(
-        &serde_json::to_vec(&[
-            &company.name,
-            &company.registration_number,
-            &company.country_code,
-            &company.address,
-            &company.street,
-            &company.postal_code,
-            &company.city,
-            &company.vat_id,
-            &company.tax_id,
-            &company.legal_form,
-            &company.status.to_string(),
-            &company.established_on,
-            &company.terminated_on,
-            &company.headquarters_address,
-            &company.registration_authority,
-        ])
-        .map_err(crate::error::internal)?,
-    ))
+enum MirrorEntry {
+    Slovak(CompanyDetails),
+    Czech(CompanyDetails, Option<String>),
+    Unreadable,
 }
 
-async fn store_snapshot(
-    connection: &mut sqlx::PgConnection,
+struct DirectoryRecord {
+    id: i64,
+    revision: i64,
+    key: CompanyKey,
+    details: CompanyDetails,
+    missing: bool,
+}
+
+impl DirectoryRecord {
+    fn read(row: &sqlx::postgres::PgRow) -> Result<Self, Status> {
+        Ok(Self {
+            id: row.try_get("id").map_err(db)?,
+            revision: row.try_get("row_revision").map_err(db)?,
+            key: CompanyKey {
+                source: row.try_get("source").map_err(db)?,
+                id: row.try_get("source_id").map_err(db)?,
+            },
+            details: details(row)?,
+            missing: row.try_get("registry_missing").map_err(db)?,
+        })
+    }
+}
+
+fn loses_unverified_tax_id(old: &CompanyDetails, new: &CompanyDetails, (tax, vat): (bool, bool)) -> bool {
+    (!tax && !old.tax_id.is_empty() && new.tax_id.is_empty())
+        || (!vat && !old.vat_id.is_empty() && new.vat_id.is_empty())
+}
+
+impl CompaniesService {
+    pub(crate) fn start_reconciliation(&self) -> tokio::task::JoinHandle<()> {
+        let service = self.clone();
+        tokio::spawn(async move {
+            // A slow registry must never delay local reviews or their notifications.
+            tokio::join!(service.run_directory_sync(), service.run_notifications());
+        })
+    }
+
+    async fn run_directory_sync(&self) {
+        loop {
+            if let Err(error) = self.sync_directory().await {
+                tracing::warn!(%error, "Company directory synchronization deferred");
+            }
+            tokio::select! {
+                _ = self.wake.notified() => {}
+                _ = tokio::time::sleep(Duration::from_secs(300)) => {}
+            }
+        }
+    }
+
+    /// The only background consumer of the registry mirrors. This includes
+    /// companies with no references and companies used solely by locked rows.
+    pub async fn sync_directory(&self) -> Result<(), Status> {
+        let directories: Vec<(i64, i64, String)> = sqlx::query_as(
+            "SELECT d.id, s.id, s.name FROM table_definitions d JOIN schemas s ON s.id = d.schema_id
+             WHERE d.canonical_table_name = $1 AND NOT d.deleted",
+        ).bind(DIRECTORY_TABLE).fetch_all(&self.pool).await.map_err(db)?;
+        for (table, schema, profile) in directories {
+            let modules = crate::capabilities::for_table(&self.pool, table).await?;
+            for (module, source) in [
+                (companies_sk::MODULE, CompanySource::SlovakRpo),
+                (companies_cz::MODULE, CompanySource::CzechAres),
+            ] {
+                if modules.contains(module)
+                    && let Err(error) = self.sync_source(&profile, schema, source).await
+                {
+                    tracing::warn!(%error, %profile, ?source, "Company source sync deferred");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn sync_source(&self, profile: &str, schema: i64, source: CompanySource) -> Result<(), Status> {
+        let mut after = 0;
+        loop {
+            let rows = sqlx::query(
+                "SELECT * FROM company_directory WHERE schema_id = $1 AND source = $2
+                 AND id > $3 AND NOT deleted ORDER BY id LIMIT 1000",
+            ).bind(schema).bind(source as i32).bind(after).fetch_all(&self.pool).await.map_err(db)?;
+            let records = rows.iter().map(DirectoryRecord::read).collect::<Result<Vec<_>, _>>()?;
+            let Some(last) = records.last() else { break };
+            after = last.id;
+            let mut found = HashMap::new();
+            let mut tax_feeds = (false, false);
+            match source {
+                CompanySource::SlovakRpo => {
+                    if !companies_sk::ready(&self.data).await? { break }
+                    tax_feeds = companies_sk::tax_feeds_ready(&self.data).await.unwrap_or_default();
+                    let ids = records.iter().map(|r| r.key.id.parse::<i64>())
+                        .collect::<Result<Vec<_>, _>>().map_err(crate::error::internal)?;
+                    for item in companies_sk::refresh_details(&self.data, &ids).await? {
+                        if let Some(key) = item.key {
+                            found.insert(key.id, item.details.map_or(MirrorEntry::Unreadable, MirrorEntry::Slovak));
+                        }
+                    }
+                }
+                CompanySource::CzechAres => {
+                    if !companies_cz::ready(&self.data).await? { break }
+                    let ids = records.iter().map(|r| r.key.id.clone()).collect::<Vec<_>>();
+                    for (company, vat) in companies_cz::refresh_details(&self.data, &ids).await? {
+                        found.insert(company.registration_number.clone(), MirrorEntry::Czech(company, vat));
+                    }
+                }
+                _ => return Err(crate::error::internal("Unexpected company mirror")),
+            }
+            let mut changed = false;
+            for record in &records {
+                let Some(entry) = found.remove(&record.key.id) else {
+                    if !record.missing {
+                        sqlx::query(
+                            "UPDATE company_directory SET registry_missing = TRUE
+                             WHERE schema_id = $1 AND id = $2 AND row_revision = $3 AND NOT deleted",
+                        ).bind(schema).bind(record.id).bind(record.revision).execute(&self.pool).await.map_err(db)?;
+                        changed = true;
+                    }
+                    continue;
+                };
+                let company = match entry {
+                    MirrorEntry::Unreadable => continue,
+                    MirrorEntry::Slovak(company) => {
+                        if loses_unverified_tax_id(&record.details, &company, tax_feeds) { continue }
+                        company
+                    }
+                    MirrorEntry::Czech(mut company, vat) => {
+                        company.vat_id = vat.unwrap_or_else(|| record.details.vat_id.clone());
+                        // The mirror can lag behind a more recent selection.
+                        if company == record.details {
+                            company
+                        } else {
+                            let Ok(verified) = self.fresh_detail(&record.key).await else { continue };
+                            self.czech_details(company, verified.details).await?.0
+                        }
+                    }
+                };
+                if company == record.details && !record.missing { continue }
+                let mut tx = self.pool.begin().await.map_err(db)?;
+                if let Err(error) = store_company(
+                    &mut tx, profile, schema, &record.key, &company, Some(record.revision),
+                ).await {
+                    tracing::warn!(company_id = record.id, %error, "Company synchronization deferred");
+                    continue;
+                }
+                tx.commit().await.map_err(db)?;
+                changed = true;
+            }
+            if changed { self.review_wake.notify_one() }
+            if records.len() < 1000 { break }
+        }
+        Ok(())
+    }
+}
+
+async fn store_company(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    profile: &str,
     schema_id: i64,
     key: &CompanyKey,
     company: &CompanyDetails,
-) -> Result<i64, Status> {
+    observed_revision: Option<i64>,
+) -> Result<(i64, i64), Status> {
+    use crate::catalog::shared::{table_resolution::resolve_visible_table, table_source};
+    use crate::tables_data::{operations::row_versioning, row_locks};
+
     let source = validate_key(key).map_err(Status::invalid_argument)?;
     let status = CompanyStatus::try_from(company.status)
         .map_err(|error| Status::invalid_argument(error.to_string()))? as i32;
     let established_on = date_param(&company.established_on)?;
     let terminated_on = date_param(&company.terminated_on)?;
-    let hash = content_hash(company)?;
-    let inserted: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO {} (schema_id, source, source_id, name, registration_number, country_code, address, street, postal_code,
-            city, vat_id, tax_id, legal_form, status, established_on, terminated_on, headquarters_address, registration_authority, content_hash)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
-         ON CONFLICT (schema_id, source, source_id, content_hash) WHERE source <> 2 DO NOTHING RETURNING id",
-        DIRECTORY_TABLE,
-    ))).bind(schema_id).bind(source as i32).bind(&key.id).bind(&company.name).bind(&company.registration_number)
-        .bind(&company.country_code).bind(&company.address).bind(&company.street).bind(&company.postal_code).bind(&company.city)
-        .bind(&company.vat_id).bind(&company.tax_id).bind(&company.legal_form).bind(status).bind(established_on).bind(terminated_on)
-        .bind(&company.headquarters_address).bind(&company.registration_authority).bind(&hash).fetch_optional(&mut *connection).await.map_err(db)?;
-    // At READ COMMITTED a new statement can see a concurrent winner. A serializable
-    // writer retries the entire transaction on a serialization conflict.
-    let id = if let Some(id) = inserted {
-        id
-    } else {
-        sqlx::query_scalar!(
-            "SELECT id FROM company_directory WHERE schema_id = $1 AND source = $2 AND source_id = $3 AND content_hash = $4",
-            schema_id, source as i32, &key.id, &hash)
-            .fetch_one(&mut *connection).await.map_err(db)?
-    };
-    Ok(id)
+    if observed_revision.is_none() {
+        let inserted: Option<i64> = sqlx::query_scalar(
+            "INSERT INTO company_directory (schema_id, source, source_id, name, registration_number, country_code, address, street, postal_code,
+                city, vat_id, tax_id, legal_form, status, established_on, terminated_on, headquarters_address, registration_authority)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+             ON CONFLICT (schema_id, source, source_id) WHERE source <> 2 DO NOTHING RETURNING id",
+        ).bind(schema_id).bind(source as i32).bind(&key.id).bind(&company.name).bind(&company.registration_number)
+            .bind(&company.country_code).bind(&company.address).bind(&company.street).bind(&company.postal_code).bind(&company.city)
+            .bind(&company.vat_id).bind(&company.tax_id).bind(&company.legal_form).bind(status).bind(&established_on).bind(&terminated_on)
+            .bind(&company.headquarters_address).bind(&company.registration_authority).fetch_optional(&mut **tx).await.map_err(db)?;
+        if let Some(id) = inserted {
+            return Ok((id, 1));
+        }
+    }
+    let row = sqlx::query(
+        "SELECT * FROM company_directory
+         WHERE schema_id = $1 AND source = $2 AND source_id = $3 AND NOT deleted FOR UPDATE",
+    ).bind(schema_id).bind(source as i32).bind(&key.id)
+        .fetch_one(&mut **tx).await.map_err(db)?;
+    let current = DirectoryRecord::read(&row)?;
+    let id = current.id;
+    let version = row.try_get("version").map_err(db)?;
+    if current.details == *company && !current.missing {
+        return Ok((id, version));
+    }
+    if observed_revision != Some(current.revision) {
+        return Err(Status::aborted("The company changed during verification"));
+    }
+    if current.details == *company {
+        sqlx::query("UPDATE company_directory SET registry_missing = FALSE WHERE schema_id = $1 AND id = $2")
+            .bind(schema_id).bind(id).execute(&mut **tx).await.map_err(db)?;
+        return Ok((id, version));
+    }
+    let target = resolve_visible_table(&mut **tx, profile, DIRECTORY_TABLE).await?;
+    if target.schema_id != schema_id {
+        return Err(Status::aborted("The company directory changed"));
+    }
+    let table = target.table_definition_id;
+    let storage = table_source::load(&mut **tx, table).await?;
+    let fields = [
+        "name", "registration_number", "country_code", "address", "street", "postal_code", "city",
+        "vat_id", "tax_id", "legal_form", "status", "established_on", "terminated_on",
+        "headquarters_address", "registration_authority",
+    ].map(str::to_owned);
+    row_locks::guard_row_mutation(
+        tx, schema_id, table, id, &fields, row_locks::RowMutationKind::Update,
+    ).await?;
+    // The provider owns these facts. Always preserve the preceding state,
+    // even for two changes in one day and even without a current reference.
+    let saved = row_versioning::save_row_version_in_tx(tx, &target, &storage, id, uuid::Uuid::nil()).await?;
+    sqlx::query(
+        "UPDATE company_directory SET name = $3, registration_number = $4, country_code = $5,
+             address = $6, street = $7, postal_code = $8, city = $9, vat_id = $10, tax_id = $11,
+             legal_form = $12, status = $13, established_on = $14, terminated_on = $15,
+             headquarters_address = $16, registration_authority = $17, registry_missing = FALSE
+         WHERE schema_id = $1 AND id = $2",
+    ).bind(schema_id).bind(id).bind(&company.name).bind(&company.registration_number).bind(&company.country_code)
+        .bind(&company.address).bind(&company.street).bind(&company.postal_code).bind(&company.city)
+        .bind(&company.vat_id).bind(&company.tax_id).bind(&company.legal_form).bind(status)
+        .bind(established_on).bind(terminated_on).bind(&company.headquarters_address)
+        .bind(&company.registration_authority).execute(&mut **tx).await.map_err(db)?;
+    Ok((id, saved.current_version))
 }
 
 fn required_modules(directory: CompanyDirectory) -> &'static [&'static str] {

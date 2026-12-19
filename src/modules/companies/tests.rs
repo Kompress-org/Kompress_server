@@ -15,6 +15,19 @@ fn authenticated<T>(actor: Uuid, value: T) -> Request<T> {
     request
 }
 
+#[test]
+fn unavailable_feeds_only_block_snapshots_that_would_lose_identifiers() {
+    let empty = CompanyDetails::default();
+    let mut saved = CompanyDetails { tax_id: "123".into(), ..Default::default() };
+    assert!(!loses_unverified_tax_id(&empty, &empty, (false, false)));
+    assert!(loses_unverified_tax_id(&saved, &empty, (false, false)));
+    assert!(!loses_unverified_tax_id(&saved, &empty, (true, false)));
+    saved.vat_id = "SK123".into();
+    assert!(loses_unverified_tax_id(&saved, &empty, (true, false)));
+    assert!(!loses_unverified_tax_id(&saved, &empty, (true, true)));
+    assert!(!loses_unverified_tax_id(&saved, &saved, (false, false)));
+}
+
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(pool: PgPool) {
@@ -169,6 +182,41 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
     let unchanged_revision: i64 = sqlx::query_scalar("SELECT row_revision FROM company_directory WHERE id = $1")
         .bind(response.id).fetch_one(&pool).await.unwrap();
     assert_eq!(unchanged_revision, revision);
+    crate::tables_data::post_table_data(&db, data::PostTableDataRequest {
+        profile_name: "company_test".into(), table_name: "orders".into(),
+        data: HashMap::from([("Buyer".into(), common::cell_input::accepted_link_value(response.id, response.version).unwrap())]),
+    }, &rows.indexer_tx).await.unwrap();
+    // A delayed provider response cannot replace a newer ARES observation.
+    let key = selection.key.as_ref().unwrap();
+    let original = response.details.as_ref().unwrap();
+    let renamed = CompanyDetails {
+        name: "Newer ARES name".into(), status: CompanyStatus::Terminated.into(),
+        terminated_on: "2026-10-10".into(), vat_id: String::new(), ..original.clone()
+    };
+    let schema = sqlx::query_scalar("SELECT schema_id FROM company_directory WHERE id = $1")
+        .bind(response.id).fetch_one(&pool).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let changed = store_company(&mut tx, "company_test", schema, key, &renamed, Some(revision)).await.unwrap();
+    assert_eq!(changed, (response.id, 2));
+    assert_eq!(store_company(&mut tx, "company_test", schema, key, &renamed, Some(revision)).await.unwrap(), changed);
+    let stale = store_company(&mut tx, "company_test", schema, key, original, Some(revision)).await.unwrap_err();
+    assert_eq!(stale.code(), tonic::Code::Aborted);
+    tx.commit().await.unwrap();
+    // Review the saved ARES version even though the mirror and selection cache still say active.
+    let page = service.list_company_updates(authenticated(actor, ListCompanyUpdatesRequest {
+        target: Some(CompanyLinkTarget {
+            profile_name: "company_test".into(), table_name: "orders".into(), link_column: "Buyer".into(),
+        }),
+        ..Default::default()
+    })).await.unwrap().into_inner();
+    assert_eq!(page.updates.len(), 1);
+    let change = &page.updates[0];
+    assert_eq!(change.outcome(), CompanyCheckOutcome::Terminated);
+    assert_eq!(change.source(), CompanySource::CzechAres);
+    let newer = change.link.as_ref().unwrap().newer.as_ref().unwrap();
+    assert_eq!(newer.changed_fields, ["name", "status", "terminated_on", "vat_id"]);
+    assert_eq!(newer.data["terminated_on"], "2026-10-10");
+    assert_eq!(change.proposal.unwrap().proposed_version, 2);
     for (directory, source, id, country) in [
         (
             CompanyDirectory::Cz,

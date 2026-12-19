@@ -182,7 +182,7 @@ async fn apply_attempt(
         let insert = TransactionalInsert {
             profile_name: request.profile_name.clone(),
             table_name: template.target.name.clone(),
-            row: IncomingRow::Physical(physical_row(&template, &filled, row)),
+            row: IncomingRow::MappedInputs(physical_row(&template, &filled, row)),
             // The template does not know the table's scripts; the server
             // computes any script column the row leaves out.
             computed: ComputedValues::Server,

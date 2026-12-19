@@ -1,28 +1,26 @@
 use super::*;
+use sha2::{Digest, Sha256};
 use tokio_stream::wrappers::ReceiverStream;
 
 #[derive(Clone)]
 pub(crate) struct Pending {
-    pub(super) target: CompanyLinkTarget,
-    pub(super) ids: Vec<i64>,
+    target: CompanyLinkTarget,
+    count: u64,
     fingerprint: String,
 }
 
 impl CompaniesService {
-    pub(crate) fn start_reconciliation(&self) -> tokio::task::JoinHandle<()> {
-        let service = self.clone();
-        tokio::spawn(async move {
-            loop {
-                if let Err(error) = service.reconcile().await {
-                    tracing::warn!(%error, "Company reconciliation failed");
-                }
-                // Also catch new links, restores and syncs run by another server sharing the data database.
-                tokio::select! {
-                    _ = service.wake.notified() => {}
-                    _ = tokio::time::sleep(Duration::from_secs(300)) => {}
-                }
+    pub(in crate::modules::companies::grpc) async fn run_notifications(&self) {
+        loop {
+            if let Err(error) = self.reconcile().await {
+                tracing::warn!(%error, "Company reconciliation failed");
             }
-        })
+            // Also catch new links, restores and writes by another server.
+            tokio::select! {
+                _ = self.review_wake.notified() => {}
+                _ = tokio::time::sleep(Duration::from_secs(300)) => {}
+            }
+        }
     }
 
     /// Build a replacement from the physical owners, so a global table is scanned only once.
@@ -40,7 +38,6 @@ impl CompaniesService {
         ).bind(DIRECTORY_TABLE).fetch_all(&self.pool).await.map_err(db)?;
         let previous = self.pending.borrow().clone();
         let mut pending = Vec::new();
-        let mut hashes = HashMap::new();
         for (profile_name, table_name, link_column) in targets {
             let target = CompanyLinkTarget {
                 profile_name,
@@ -48,7 +45,7 @@ impl CompaniesService {
                 link_column,
             };
             let prior = previous.iter().find(|group| group.target == target);
-            match self.scan_target(&target, prior, &mut hashes).await {
+            match self.scan_target(&target).await {
                 Ok(Some(group)) => pending.push(group),
                 Ok(None) => {}
                 Err(error) => {
@@ -61,87 +58,29 @@ impl CompaniesService {
         Ok(())
     }
 
-    async fn scan_target(
-        &self,
-        target: &CompanyLinkTarget,
-        prior: Option<&Pending>,
-        hashes: &mut HashMap<(CompanyKey, String, String), Option<String>>,
-    ) -> Result<Option<Pending>, Status> {
+    async fn scan_target(&self, target: &CompanyLinkTarget) -> Result<Option<Pending>, Status> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let link = resolve(&mut tx, target).await?;
         tx.commit().await.map_err(db)?;
-        if link.sources.is_empty() {
-            return Ok(None);
-        }
         let mut after = 0;
-        let mut changes = Vec::new();
+        let mut count = 0;
+        let mut fingerprint = Sha256::new();
         loop {
-            let rows = {
-                let mut connection = self.pool.acquire().await.map_err(db)?;
-                read_page(&mut connection, &link, after, None, 1000).await?
-            };
-            let Some(last) = rows.last() else { break };
-            after = last.id;
-            let unknown = rows
-                .iter()
-                .filter(|r| !hashes.contains_key(&identity(r)))
-                .cloned()
-                .collect::<Vec<_>>();
-            let registry = latest(self, &unknown, LookupMode::Background).await?;
-            for row in unknown {
-                let key = identity(&row);
-                if hashes.contains_key(&key) {
-                    continue;
-                }
-                let hash = match registry.lookup(&row) {
-                    Some(Lookup::Found(company)) => Some(content_hash(company)?),
-                    Some(Lookup::WithoutVat(company)) => {
-                        // The full Czech export cannot tell us whether DIČ changed.
-                        let mut company = company.clone();
-                        company.vat_id = row.current.vat_id;
-                        Some(content_hash(&company)?)
-                    }
-                    Some(Lookup::Missing) => None,
-                    _ => continue,
-                };
-                hashes.insert(key, hash);
-            }
-            for row in &rows {
-                let hash = hashes.get(&identity(row));
-                let changed = match hash {
-                    Some(value) => value.as_ref() != Some(&row.hash),
-                    // A feed outage cannot establish that a previous difference disappeared.
-                    None => prior.is_some_and(|group| group.ids.binary_search(&row.id).is_ok()),
-                };
-                if changed {
-                    changes.push((row.id, row.snapshot, row.revision, hash.cloned()));
-                }
-            }
-            if rows.len() < 1000 {
-                break;
-            }
+            let mut connection = self.pool.acquire().await.map_err(db)?;
+            let page = offers(&mut connection, &link, after, 1000, None).await?;
+            let Some(last) = page.last() else { break };
+            after = last.proposal.row_id;
+            count += page.len() as u64;
+            fingerprint.update(serde_json::to_vec(&page).map_err(crate::error::internal)?);
+            if page.len() < 1000 { break }
         }
-        if changes.is_empty() {
-            return Ok(None);
-        }
-        let fingerprint = crate::digest::sha256_hex(
-            &serde_json::to_vec(&changes).map_err(crate::error::internal)?,
-        );
+        if count == 0 { return Ok(None) }
         Ok(Some(Pending {
             target: target.clone(),
-            ids: changes.into_iter().map(|change| change.0).collect(),
-            fingerprint,
+            count,
+            fingerprint: format!("{:x}", fingerprint.finalize()),
         }))
     }
-}
-
-// Include the saved identifiers because missing tax feeds are handled per snapshot.
-fn identity(row: &Saved) -> (CompanyKey, String, String) {
-    (
-        row.key.clone(),
-        row.current.vat_id.clone(),
-        row.current.tax_id.clone(),
-    )
 }
 
 async fn visible(
@@ -176,7 +115,7 @@ async fn visible(
         }
         summary.groups.push(CompanyUpdateGroup {
             target: Some(target.clone()),
-            count: group.ids.len() as u64,
+            count: group.count,
             fingerprint: group.fingerprint.clone(),
         });
     }

@@ -26,6 +26,8 @@ pub(crate) struct Scope {
     /// Link columns of this table whose target rows are read for export,
     /// as (physical link column, target table).
     pub linked: Vec<(String, TableRef)>,
+    /// Indexes into the mapping for values exported in this scope.
+    pub export_nodes: Vec<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,6 +124,7 @@ impl Template {
             parent: None,
             direction: Direction::Both,
             linked: Vec::new(),
+            export_nodes: Vec::new(),
         }];
 
         // Scopes first, shortest path first, so a repeat inside a repeat
@@ -190,11 +193,12 @@ impl Template {
                 parent: Some(parent),
                 direction,
                 linked: Vec::new(),
+                export_nodes: Vec::new(),
             });
         }
 
         let mut root = Element::new(mapping.root.clone(), root_namespace, 1);
-        for node in &mapping.nodes {
+        for (ordinal, node) in mapping.nodes.iter().enumerate() {
             let mut element = &mut root;
             for (depth, step) in node.path.elements.iter().enumerate() {
                 let position = match element
@@ -318,6 +322,7 @@ impl Template {
                 Source::Repeat { .. } => unreachable!("repeats are skipped above"),
             };
             if direction.exports() {
+                scopes[scope].export_nodes.push(ordinal);
                 if slot.export.is_some() {
                     return Err(invalid_mapping(format!(
                         "'{}' is exported twice",
