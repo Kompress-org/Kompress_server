@@ -490,12 +490,16 @@ pub async fn authorize_exchange_rates<T>(
     profile: &str,
 ) -> Result<(), Status> {
     let role = role_of(pool, request).await?;
+    authorize_exchange_rates_for_role(&role, profile)
+}
+
+pub(crate) fn authorize_exchange_rates_for_role(role: &str, profile: &str) -> Result<(), Status> {
     let object = exchange_rate_object(profile);
 
-    if enforce(&role, &object, action::READ).map_err(|e| crate::error::internal(e.to_string()))? {
+    if enforce(role, &object, action::READ).map_err(|e| crate::error::internal(e.to_string()))? {
         Ok(())
     } else {
-        Err(denied(&role, &object, action::READ))
+        Err(denied(role, &object, action::READ))
     }
 }
 

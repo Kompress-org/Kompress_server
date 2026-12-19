@@ -525,6 +525,9 @@ async fn ordinary_conversion_columns_on_accounting_sources_get_new_proofs() {
         data: HashMap::from([("Price in EUR rate".into(), crate::common::link_cell(second_rate))]),
     };
     let writer = crate::common::data_writer(&f.pool, &f.profile_name).await;
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('row_writer', $1, 'read')")
+        .bind(format!("exchange-rates:{}", f.profile_name)).execute(&f.pool).await.unwrap();
+    server::auth::rbac::reload(&f.pool).await.unwrap();
     let service = server::tables_data::grpc::TablesDataService {
         db_pool: f.pool.clone(), indexer_tx: f.indexer.clone(),
     };
@@ -542,6 +545,8 @@ async fn ordinary_conversion_columns_on_accounting_sources_get_new_proofs() {
         request
     };
     let preview = service.preview_owner_move(request(String::new())).await.unwrap().into_inner();
+    assert_eq!(preview.conversions[0].before.as_ref().unwrap().evidence_id, first_proof);
+    assert_eq!(preview.conversions[0].after.as_ref().unwrap().custom_rate_record_id, Some(second_rate));
     assert!(preview.changes.iter().any(|change| change.column == "Price in EUR"
         && change.after == Some(money_cell("25.00", "EUR"))));
     assert!(!preview.changes.iter().any(|change| change.column == "Price in EUR conversion"));

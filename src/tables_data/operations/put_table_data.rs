@@ -1,4 +1,4 @@
-use common::field_type::FieldType;
+use common::field_type::{FieldType, RateMode};
 // src/tables_data/operations/put_table_data.rs
 
 use crate::catalog::module_tables::table_spec::HistoryPolicy;
@@ -25,8 +25,8 @@ use crate::catalog::shared::column_mapping::{
 use crate::catalog::shared::system_table::{
     reject_system_table_rows_by_name, validate_user_maintained_system_table_write,
 };
+use crate::column_types::conversion::{ConversionColumn, RateReview, SavedConversion};
 use crate::column_types::credit_card::validate_credit_card_values;
-use crate::column_types::conversion::RateReview;
 use crate::column_types::email_address::validate_email_address_values;
 use crate::column_types::gtin::validate_gtin_values;
 use crate::column_types::iban::enrich_iban_values;
@@ -338,6 +338,8 @@ struct EditHistory<'a> {
     record_id: i64,
     row_version: i64,
     shared: bool,
+    conversions: &'a [ConversionColumn],
+    saved_conversions: &'a [SavedConversion],
     restore_from: Option<i64>,
     already_preserved: bool,
     data_since: Option<jiff::Timestamp>,
@@ -370,8 +372,25 @@ impl EditHistory<'_> {
         }
 
         let mut revision = None;
+        // Even a recent proof belongs to the old version. A group's first
+        // quote can also settle owned rows, so preserve the entire tree first.
+        let mut preserve = self.shared || self.restore_from.is_some();
+        let mut groups = Vec::new();
+        for (column, saved) in self.conversions.iter().zip(self.saved_conversions) {
+            if !changed.contains(&column.link) { continue }
+            if saved.link.is_some() {
+                preserve = true;
+                break;
+            }
+            if !column.rate_group.is_empty() && !groups.contains(&column.rate_group) {
+                groups.push(column.rate_group.clone());
+            }
+        }
+        if !preserve && !groups.is_empty() {
+            preserve = super::rate_cascade::has_inheriting_children(tx, table_id, self.record_id, &groups).await?;
+        }
         if super::row_versioning::needs_snapshot_before_change(
-            tx, table_id, self.record_id, self.row_version, self.data_since, self.shared || self.restore_from.is_some(), changed,
+            tx, table_id, self.record_id, self.row_version, self.data_since, preserve, changed,
         ).await? && !self.already_preserved {
             // A parent restored in this transaction may already have saved
             // this child. Keep the edit clock update above in both cases.
@@ -456,6 +475,7 @@ pub(super) async fn before_module_restore(
     let shared = false;
     EditHistory {
         owners: None, target, source, record_id, row_version, shared, restore_from: None, already_preserved: false,
+        conversions: &[], saved_conversions: &[],
         data_since: since.map(|value| value.to_jiff()), actor,
         confirmed: false, expected_affected_profiles: &[],
     }.before_write(tx, changed).await?;
@@ -778,6 +798,20 @@ pub(super) async fn put_table_data_attempt_with_transaction(
 
     let current_row_data =
         read_stored_row(&current_row, &required_columns, &logical_types, &column_mappings)?;
+    let rate_review = match (purpose, &review, effects_review.as_deref_mut()) {
+        (UpdatePurpose::Restore { snapshot, .. }, _, _) => Some(RateReview {
+            restore: Some(snapshot),
+            inherited: review.as_ref().is_some_and(|approval| approval.owner.is_some()),
+            ..Default::default()
+        }),
+        (UpdatePurpose::Edit, Some(approval), Some(effects)) => {
+            Some(super::owner_move::rate_review(
+                tx, table_def.id, &column_names, &conversions, &current_row_data, &mut data,
+                &mut accepted_link_versions, approval, effects,
+            ).await?)
+        }
+        _ => None,
+    };
     // A full form save may echo the version shown for a suspended LOOKUP.
     // Its stored version can be older and still backs COPIED projections.
     // Do not treat that echo as acceptance of a new copy.
@@ -851,7 +885,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     if matches!(purpose, UpdatePurpose::Edit) && !shop_exchange && !resolved.is_global && source.storage.is_none() {
         super::owner_move::guard_replacements(
             tx, table_def.id, lifecycle.owner_link_column.as_deref(), &current_row_data, &data,
-            &accepted_link_versions, review.as_ref(), effects_review.as_deref_mut(),
+            &accepted_link_versions, !conversions.is_empty(), review.as_ref(), effects_review.as_deref_mut(),
         ).await?;
     }
     let mut link_version_writes = link_writes.versions;
@@ -897,6 +931,25 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     let shared = false;
     let saved_conversions =
         crate::column_types::conversion::read_saved(&mut tx, &conversions, &sources, &source, record_id).await?;
+    // In automatic and saved-rate modes the actual date belongs to the proof.
+    // A full form may echo it or submit an empty selector on a mode change.
+    for (column, saved) in conversions.iter().zip(&saved_conversions) {
+        if saved.link.is_none() { continue }
+        let mode = match data.get(&column.rate_mode) {
+            Some(Cell::Text(value)) => RateMode::parse(value).map_err(crate::error::internal)?,
+            _ => saved.rate_mode,
+        };
+        if matches!(mode, RateMode::None | RateMode::Rate)
+            && let Some(date) = data.remove(&column.rate_date)
+            && restore_from.is_none() && !date.is_empty()
+            && current_row_data.get(&column.rate_date) != Some(&date)
+        {
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument, "server-conversion-generated",
+                &[("v0", column_names.alias(&column.rate_date)?.to_owned())],
+            ));
+        }
+    }
 
     // Create final context by merging current data with updates
     let mut final_context_data = current_row_data.clone();
@@ -1274,13 +1327,9 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     ).await?;
     // Combined corrections validate their own preview for the entire transaction.
     let reviewed_owner = review.as_ref().and_then(|approval| approval.owner.as_ref());
-    let rate_review = match purpose {
-        UpdatePurpose::Restore { snapshot, .. } => Some(RateReview {
-            restore: Some(snapshot), inherited: reviewed_owner.is_some(), ..Default::default()
-        }),
-        _ => None,
-    };
-    if owner_version.is_some() && reviewed_owner.is_none() && !matches!(purpose, UpdatePurpose::CorrectLedgers(_)) {
+    if owner_version.is_some() && reviewed_owner.is_none()
+        && (!matches!(purpose, UpdatePurpose::CorrectLedgers(_)) || conversions.iter().any(|column| column.inherit_owner_rate))
+    {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-owner-move-review-required"));
     }
     if let Some(owner_review) = reviewed_owner {
@@ -1298,6 +1347,8 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     let history = EditHistory {
         owners,
         shared,
+        conversions: &conversions,
+        saved_conversions: &saved_conversions,
         restore_from,
         already_preserved: matches!(purpose, UpdatePurpose::Restore { already_preserved: true, .. }),
         target: &resolved,
@@ -1471,6 +1522,10 @@ pub(super) async fn put_table_data_attempt_with_transaction(
                 history.before_settlement(&mut tx, &mut plan, false).await?;
                 crate::column_types::conversion::apply_settlement(&mut tx, plan, &save_context)
                     .await?;
+                super::rate_cascade::after_settlement(
+                    tx, &save_context, &conversions, &saved_conversions, rate_review.as_ref(),
+                    effects_review.as_deref_mut(),
+                ).await?;
                 let revision_sql = format!(
                     "SELECT row_revision FROM {} current_source WHERE id = $1",
                     qualified_table
@@ -1550,6 +1605,13 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         );
         // A conversion may settle after the UPDATE. Account for all its
         // possible outputs while the pre-edit row can still be saved.
+        if let Some(rates) = &rate_review {
+            for column in &conversions {
+                if rates.refresh.contains(&column.amount) || (rates.inherited && column.inherit_owner_rate) {
+                    affected.insert(column.rate_mode.clone());
+                }
+            }
+        }
         let outputs = crate::column_types::conversion::outputs_reached(
             &conversions,
             &saved_conversions,
@@ -1780,6 +1842,12 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     history.before_settlement(&mut tx, &mut settlement_plan, wrote_data).await?;
     crate::column_types::conversion::apply_settlement(&mut tx, settlement_plan, &save_context)
         .await?;
+    if !conversions.is_empty() {
+        super::rate_cascade::after_settlement(
+            tx, &save_context, &conversions, &saved_conversions, rate_review.as_ref(),
+            effects_review.as_deref_mut(),
+        ).await?;
+    }
 
     let revision_sql = format!(
         "SELECT row_revision FROM {} current_source WHERE id = $1",
@@ -1819,24 +1887,6 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     .await?;
     if let Some(effects) = effects_review {
         effects.finish(tx, &touched_ledger_targets).await?;
-    }
-    // A nested LOOKUP or a ledger can change independently of the owner's
-    // revision. Validate the copied results before committing any side effects.
-    if let Some(review) = &review && !review.expected_values.is_empty() {
-        let visibility = crate::capabilities::for_table_on(tx, table_def.id).await?
-            .column_visibility(&table_name, &column_mappings)?;
-        let row = super::row_history::live_fields(
-            tx, &resolved, &source, updated_id, &column_mappings, &visibility,
-        ).await?.ok_or_else(stale_move)?;
-        let aliases = crate::catalog::shared::option_aliases::load_output_aliases(&mut **tx, table_def.id).await?;
-        for (alias, expected) in &review.expected_values {
-            let physical = column_names.physical(alias)?;
-            let field = row.fields.iter().find(|field| field.physical == physical).ok_or_else(stale_move)?;
-            let actual = field.public_cell(&aliases, &field.name);
-            if actual != Cell::from_request(expected.clone(), alias)? {
-                return Err(stale_move());
-            }
-        }
     }
     // Posting can set the row's conversion link.
     let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))

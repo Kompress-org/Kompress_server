@@ -2656,7 +2656,7 @@ server-conversion-group = Minden közös árfolyamnak külön neve legyen. A(z) 
 server-conversion-inherited = A(z) „{ $v0 }” árfolyam örökléséhez használja a tulajdonos devizapárját, és a tulajdonosnál adja meg az árfolyamot.
 server-conversion-group-removal = A(z) „{ $v0 }” árfolyamot meghatározó összeg törlése előtt törölje a többi, ezt az árfolyamot használó összeget.
 server-conversion-removal = A(z) '{ $v0 }' nem távolítható el: a(z) '{ $v1 }' átváltása függ tőle.
-server-conversion-final = A(z) { $v0 } árfolyama már rögzítve van (bizonylat: #{ $v1 }). A rögzített átváltás nem módosítható; vigyen fel új sort.
+server-conversion-final = A(z) { $v0 } átváltását már mentette. Mentés előtt ellenőrizze és erősítse meg a javasolt módosítást.
 server-conversion-close-without-rate = Az időszak végéig { $v0 } sornak még nincs árfolyama: { $v1 }. Zárás előtt válasszon nekik árfolyamot.
 
 server-conversion-rate-mode = A(z) { $v0 } oszlop árfolyammódja érvénytelen.

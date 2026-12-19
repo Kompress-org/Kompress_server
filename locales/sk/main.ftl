@@ -2656,7 +2656,7 @@ server-conversion-group = Každý spoločný kurz musí mať vlastný názov. Su
 server-conversion-inherited = Ak chcete prevziať kurz „{ $v0 }“, použite rovnaký menový pár ako vlastník a nastavte kurz u vlastníka.
 server-conversion-group-removal = Pred odstránením sumy, ktorá určuje kurz „{ $v0 }“, odstráňte ostatné sumy používajúce tento kurz.
 server-conversion-removal = '{ $v0 }' sa nedá odstrániť: závisí od neho prepočet stĺpca '{ $v1 }'.
-server-conversion-final = { $v0 } už má svoj výmenný kurz (doklad č. { $v1 }). Zapísaný prepočet nemožno zmeniť; zadajte nový riadok.
+server-conversion-final = Pre { $v0 } už je uložený prepočet. Pred uložením skontrolujte a potvrďte navrhovanú zmenu.
 server-conversion-close-without-rate = { $v0 } riadkov do konca obdobia stále nemá kurz: { $v1 }. Pred uzavretím im zvoľte kurz.
 
 server-conversion-rate-mode = Stĺpec { $v0 } obsahuje neplatný režim kurzu.

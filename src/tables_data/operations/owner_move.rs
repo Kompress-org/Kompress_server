@@ -1,6 +1,6 @@
 //! Run the proposed reference or owner edit through the ordinary writer, including pricing,
 //! projection, script and posting rules, before offering it for confirmation.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use common::proto::kompress::table_definition::LinkMode;
 use common::proto::kompress::tables_data::{
@@ -20,9 +20,10 @@ use crate::auth::rbac::{self, action};
 use crate::capabilities::RowOptions;
 use crate::tables_data::row_locks::linked_row_id;
 use crate::catalog::shared::cell::Cell;
-use crate::catalog::shared::row_data::PhysicalRow;
+use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
 use crate::catalog::shared::table_resolution::require_data_scope;
 use crate::catalog::shared::table_source;
+use crate::column_types::conversion::{ConversionColumn, RateReview};
 use crate::error::internal;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use crate::table_definition::models::companion_role;
@@ -60,6 +61,52 @@ pub(crate) async fn review_links(conn: &mut PgConnection, table: i64) -> Result<
     ).bind(table).bind(LinkMode::Copied as i16).bind(priced).fetch_all(conn).await.map_err(internal)
 }
 
+pub(super) async fn rate_review(
+    conn: &mut PgConnection,
+    table: i64,
+    names: &ColumnNames,
+    conversions: &[ConversionColumn],
+    before: &PhysicalRow<Cell>,
+    data: &mut PhysicalRow<Cell>,
+    accepted: &mut HashMap<String, i64>,
+    review: &OwnerMoveReview,
+    effects: &mut Effects,
+) -> Result<RateReview<'static>, Status> {
+    let mut rates = RateReview { inherited: review.owner.is_some(), ..Default::default() };
+    if review.refresh_rate_columns.is_empty() { return Ok(rates) }
+    effects.authorize_rates()?;
+    let links = review_links(conn, table).await?;
+    for alias in &review.refresh_rate_columns {
+        let amount = names.physical(alias)?;
+        let conversion = conversions.iter()
+            .find(|column| column.amount == amount && !column.inherit_owner_rate)
+            .ok_or_else(|| crate::i18n::status_args(
+                Code::InvalidArgument, "server-template-9d4241e07afd", &[("v0", alias.clone())],
+            ))?;
+        if !rates.refresh.insert(amount.to_owned()) {
+            return Err(crate::i18n::status_args(
+                Code::InvalidArgument, "server-template-400afd157ef5", &[("v0", alias.clone())],
+            ));
+        }
+        effects.refresh.insert((table, conversion.rate_mode.clone()));
+        // A refresh of a saved rate accepts the current COPIED generation,
+        // even when a partial edit omitted the unchanged link.
+        let rate = &conversion.rate;
+        if accepted.contains_key(rate) { continue }
+        let Some(id) = data.get(rate).or_else(|| before.get(rate)).and_then(Cell::link_id) else { continue };
+        let target = links.iter().find(|link| &link.physical_name == rate).ok_or_else(stale)?.linked_table_id;
+        rbac::authorize_catalogue_read_on(conn, &effects.role, target).await?;
+        let source = table_source::load(&mut *conn, target).await?;
+        let version = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT version FROM {} linked WHERE linked.id = $1 AND NOT linked.deleted FOR SHARE",
+            source.read_sql(),
+        ))).bind(id).fetch_optional(&mut *conn).await.map_err(internal)?.ok_or_else(stale)?;
+        data.insert(rate.clone(), Cell::Link { id, version: None });
+        accepted.insert(rate.clone(), version);
+    }
+    Ok(rates)
+}
+
 /// Use resolved physical input, excluding links that were only recalculated.
 /// An explicit removal or selection must receive the same review as a swap.
 pub(super) async fn guard_replacements(
@@ -69,6 +116,7 @@ pub(super) async fn guard_replacements(
     before: &PhysicalRow<Cell>,
     data: &PhysicalRow<Cell>,
     accepted: &HashMap<String, i64>,
+    has_conversions: bool,
     review: Option<&OwnerMoveReview>,
     mut effects: Option<&mut Effects>,
 ) -> Result<(), Status> {
@@ -103,7 +151,7 @@ pub(super) async fn guard_replacements(
             effects.references.push((target, id, revision));
         }
     }
-    if !found && review.is_some_and(|approval| approval.owner.is_none()) {
+    if !found && !has_conversions && review.is_some_and(|approval| approval.owner.is_none()) {
         return Err(stale());
     }
     Ok(())
@@ -146,11 +194,12 @@ pub(crate) async fn run(
     } else { None };
     let mut proof = serde_json::to_vec(&(
         "move", actor, &profile, table.id, table.revision, id, request.expected_revision,
-        owner,
+        owner, &review.refresh_rate_columns,
         request.data.iter().collect::<BTreeMap<_, _>>(),
         review.expected_values.iter().collect::<BTreeMap<_, _>>(),
         options.as_ref().map(RowOptions::fingerprint), confirmed, affected,
     )).map_err(internal)?;
+    let expected = std::mem::take(&mut review.expected_values);
     let mut effects = Effects::new(&role, &profile);
     let response = Box::pin(put_table_data_attempt_with_transaction(
         pool, request, indexer, timezone, phone_country, confirmed, affected,
@@ -161,17 +210,30 @@ pub(crate) async fn run(
         options.values().rows_written(&mut tx).await?;
     }
     let after = table.read(&mut tx, id).await?;
+    // Validate the effective results even for a refresh without row inputs.
+    if !expected.is_empty() {
+        let names = ColumnNames::from_mappings(&table.columns)?;
+        let aliases = crate::catalog::shared::option_aliases::load_output_aliases(&mut *tx, table.id).await?;
+        for (physical, value) in PhysicalRow::from_public(expected, &names, &[])?.into_inner() {
+            if table.columns.iter().any(|column| column.physical_name == physical
+                && column.generated_role.as_deref() == Some(companion_role::CONVERSION))
+            {
+                return Err(stale());
+            }
+            let alias = names.alias(&physical)?;
+            let actual = match after.values.get(&physical).ok_or_else(stale)? {
+                Cell::Text(text) => Cell::Text(aliases.get(alias).and_then(|values| values.get(text)).unwrap_or(text).clone()),
+                cell => cell.clone(),
+            };
+            if actual != Cell::from_request(value, alias)? { return Err(stale()) }
+        }
+    }
     let positions = super::link_positions::stored(&mut tx, table.id, id).await?;
     let mut changes = table.changes(id, &before, &after, false).changes;
-    // Bind the new conversion itself. Its provisional link would point to a rolled-back row.
+    effects.capture_conversions(&mut tx, &table, id, &before, &after).await?;
+    // The preview carries the evidence itself. A provisional link would point to a rolled-back row.
     for column in &table.columns {
         if column.generated_role.as_deref() != Some(companion_role::CONVERSION) { continue }
-        let name = &column.physical_name;
-        let Some(new_id) = after.values[name].link_id() else { continue };
-        let old_id = before.values[name].link_id();
-        if old_id == Some(new_id) { continue }
-        let evidence = crate::modules::exchange_rates::application::review_evidence(&mut tx, &profile, new_id).await?;
-        serde_json::to_writer(&mut proof, &(column.id, old_id, evidence)).map_err(internal)?;
         changes.retain(|change| change.column != column.display_name);
     }
     let mut preview = OwnerMovePreview {
@@ -181,6 +243,7 @@ pub(crate) async fn run(
         underlying_copies: super::copied_fields::underlying_changes(&table.columns, &before.copies, &after.copies),
         changes,
         ledgers: effects.changes,
+        conversions: effects.conversions,
         preview_token: String::new(),
     };
     let blocked = preview.ledgers.iter().any(|entry| !entry.blocked_columns.is_empty());
@@ -189,6 +252,7 @@ pub(crate) async fn run(
         // Equal balances can come from different ledger movements. Bind the
         // actual copied positions even if the visible totals are unchanged.
         serde_json::to_writer(&mut proof, &(&effects.references, positions)).map_err(internal)?;
+        proof.extend_from_slice(&effects.conversion_proof);
         preview.encode_length_delimited(&mut proof).map_err(internal)?;
         preview.preview_token = crate::digest::sha256_hex(&proof);
     }
@@ -197,9 +261,13 @@ pub(crate) async fn run(
     } else {
         if blocked || preview.preview_token != confirmation { return Err(stale()) }
         tx.commit().await.map_err(crate::error::database)?;
-        notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
-            profile_name: profile, table_name: table.name, row_id: id,
-        }));
+        let mut updated = BTreeSet::from([(table.name, id)]);
+        updated.extend(preview.conversions.iter().map(|change| (change.table_name.clone(), change.id)));
+        for (table_name, row_id) in updated {
+            notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
+                profile_name: profile.clone(), table_name, row_id,
+            }));
+        }
     }
     Ok((response, preview))
 }

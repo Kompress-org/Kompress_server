@@ -2656,7 +2656,7 @@ server-conversion-group = Give each shared rate a distinct name. Amounts using '
 server-conversion-inherited = To inherit '{ $v0 }', use the same currency pair as the owner's named rate and select the rate on the owner.
 server-conversion-group-removal = Remove all amounts using '{ $v0 }' before removing the amount that defines its exchange rate.
 server-conversion-removal = Cannot remove '{ $v0 }': the conversion of '{ $v1 }' depends on it.
-server-conversion-final = { $v0 } already has its exchange rate (proof #{ $v1 }). A written conversion cannot be changed; enter a new row instead.
+server-conversion-final = { $v0 } already has a saved conversion. Review and confirm the proposed change before saving.
 server-conversion-close-without-rate = { $v0 } row(s) up to the period end still have no exchange rate: { $v1 }. Choose a rate for them before closing.
 
 server-conversion-rate-mode = Column { $v0 } has an invalid rate mode.
