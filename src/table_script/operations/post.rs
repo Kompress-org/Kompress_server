@@ -147,17 +147,23 @@ pub(crate) async fn store_table_script(
             &[("v0", format!("{}", request.target_column))],
         ));
     }
-    let target_is_conversion = sqlx::query_scalar!(
-        r#"SELECT EXISTS (
+    let target_is_conversion = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (
              SELECT 1 FROM table_definition_columns target
              WHERE target.table_definition_id = $1 AND target.physical_name = $2
-               AND target.generated_role IN ($3, $4)
-         ) AS "exists!""#,
-        table_def.id,
-        &request.target_column,
-        crate::table_definition::models::companion_role::CONVERTED,
-        crate::table_definition::models::companion_role::CONVERSION,
+               AND (target.generated_role IN ($3, $4) OR EXISTS (
+                   SELECT 1 FROM table_definition_columns amount
+                   JOIN table_definition_conversions rate ON rate.selector_amount_id = amount.id
+                   WHERE amount.table_definition_id = target.table_definition_id
+                     AND amount.physical_name = target.generated_from_physical_column
+                     AND rate.inherit_owner_rate
+               ))
+         )",
     )
+    .bind(table_def.id)
+    .bind(&request.target_column)
+    .bind(crate::table_definition::models::companion_role::CONVERTED)
+    .bind(crate::table_definition::models::companion_role::CONVERSION)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;

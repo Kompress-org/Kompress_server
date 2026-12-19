@@ -81,6 +81,34 @@ async fn a_child_uses_the_accepted_owner_quote_and_basis_only_by_explicit_opt_in
     owned(&f, "fees", grouped("USD", "Sale", false))
         .await
         .unwrap();
+    let details = server::table_definition::get_profile_details(
+        &f.pool,
+        superadmin_request(common::proto::kompress::table_definition::GetProfileDetailsRequest {
+            profile_name: f.profile.clone(),
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner();
+    for (name, inherited) in [("items", true), ("fees", false)] {
+        let table = details.tables.iter().find(|table| table.name == name).unwrap();
+        for selector in ["Sale rate mode", "Sale rate date", "Sale rate"] {
+            assert_eq!(table.column_behaviors[selector].read_only, inherited);
+        }
+    }
+    let items = details.tables.iter().find(|table| table.name == "items").unwrap();
+    let err = server::table_script::post_table_script(
+        &f.pool,
+        common::proto::kompress::table_script::PostTableScriptRequest {
+            table_definition_id: items.id,
+            target_column: "Sale rate mode".into(),
+            script: r#"(if #true "date" "none")"#.into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(message_key(&err), "server-template-294fd4d93c2b");
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
     let (parent, _) = f.post("quotes", quote_row("110.00")).await.unwrap();
     publish_ecb_rate(&f.pool, "2026-11-02", "USD", "2.20").await;
