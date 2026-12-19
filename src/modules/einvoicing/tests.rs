@@ -113,8 +113,8 @@ fn formats_that_cannot_check_anything_are_rejected() {
     assert_eq!(format.to_proto(), small_format());
 }
 
-mod database {
-    use std::collections::{BTreeSet, HashMap};
+pub(super) mod database {
+    use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
     use common::proto::kompress::einvoicing as api;
@@ -126,7 +126,7 @@ mod database {
     use tokio::sync::{mpsc, oneshot};
 
     use crate::db::DatabaseContext;
-    use crate::modules::einvoicing::{archive, presets, service, storage};
+    use crate::modules::einvoicing::{archive, incoming, incoming_invoice, presets, service, storage};
     use crate::modules::xml::tests::database::{PROFILE, create_table, setup};
 
     const UBL: &str = "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2";
@@ -688,7 +688,7 @@ mod database {
         insert(db, profile, "einvoice_parties", &pairs).await
     }
 
-    const EXPECTED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+    pub(in crate::modules::einvoicing) const EXPECTED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2" xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2" xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
   <cbc:CustomizationID>urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0</cbc:CustomizationID>
   <cbc:ProfileID>urn:fdc:peppol.eu:2017:poacc:billing:01:1.0</cbc:ProfileID>
@@ -1514,6 +1514,17 @@ mod database {
         assert!(listed.iter().all(|delivery| delivery.document_revision.as_ref() == Some(&revision)));
     }
 
+    fn approval(document: &api::ReceivedDocument) -> api::DecideReceivedDocumentRequest {
+        api::DecideReceivedDocumentRequest {
+            profile_name: PROFILE.into(),
+            channel: document.channel.clone(),
+            id: document.id,
+            xml_sha256: document.xml_sha256.clone(),
+            decision: api::ReceivedDecision::Approve.into(),
+            reason: String::new(),
+        }
+    }
+
     /// The bundled preset speaks SAPI-SK: pick an access point, fill in its
     /// credentials and the profile's participant id, and the channel sends
     /// and receives.
@@ -1699,7 +1710,7 @@ mod database {
             .unwrap();
 
         // An earlier receive kept in-1, asking for the archive, and stopped
-        // before importing it. Another receive is finishing it right now.
+        // before preparing it for review. Another receive is finishing it right now.
         let schema_id = {
             let mut connection = db.acquire().await.unwrap();
             service::require_enabled(&mut connection, PROFILE)
@@ -1719,6 +1730,7 @@ mod database {
                 storage::NewReceived {
                     schema_id,
                     channel_id: channel.id,
+                    receiver: &channel.participant_id,
                     provider_document_id: "in-1",
                     metadata: &listed("in-1"),
                     xml: EXPECTED,
@@ -1737,31 +1749,22 @@ mod database {
         };
         let mut other_receive = db.begin().await.unwrap();
         assert!(
-            storage::claim_received(&mut other_receive, kept_in_1, false)
+            storage::claim_received(&mut other_receive, schema_id, channel.id, kept_in_1, false)
                 .await
                 .unwrap()
                 .is_some()
         );
 
-        // Receiving keeps, imports and acknowledges each document; a credit
-        // note is read by the credit note mapping, one for another company
-        // is kept but not imported, one the access point cannot hand over
-        // stays waiting there, and the one the other receive holds is left
-        // to it, unacknowledged.
+        // Acknowledge durable receipts, including a misdirected invoice.
+        // Leave the concurrent claim and failed download for the next poll.
         let receive = api::ReceiveDocumentsRequest {
             profile_name: PROFILE.into(),
             channel: CHANNEL.into(),
             archive: false,
         };
-        let importable = BTreeSet::from([
-            RECEIVED_INVOICE.to_string(),
-            RECEIVED_CREDIT_NOTE.to_string(),
-        ]);
         let received = service::receive_documents(
             &db,
-            &mpsc::channel(64).0,
-            &writer,
-            &importable,
+            writer.actor,
             true,
             &receive,
         )
@@ -1779,32 +1782,34 @@ mod database {
         assert!(received.failures[0].error.contains("SAPI-PROC-002"));
         let credit_note = &received.documents[0];
         assert!(credit_note.settled);
-        assert!(
-            credit_note.import_error.is_empty(),
-            "{}",
-            credit_note.import_error
-        );
-        assert!(credit_note.import_id.is_some());
+        assert_eq!(credit_note.status(), api::ReceivedStatus::Pending, "{}", credit_note.review_error);
+        assert!(credit_note.import_id.is_none());
+        assert!(credit_note.record_id.is_none());
         assert_eq!(credit_note.problem_count, 0);
         assert!(credit_note.archive_id.is_none());
-        let record = crate::tables_data::get_table_data(
+        let credit = service::get_received(
             &db,
-            common::proto::kompress::tables_data::GetTableDataRequest {
+            &api::GetReceivedDocumentRequest {
                 profile_name: PROFILE.into(),
-                table_name: "inbox_invoices".into(),
-                id: credit_note.record_id.unwrap(),
+                channel: CHANNEL.into(),
+                id: credit_note.id,
             },
         )
         .await
+        .unwrap()
+        .invoice
         .unwrap();
-        assert_eq!(record.data["Number"], "CN-7");
-        assert_eq!(record.data["Type code"], "381");
+        assert_eq!(credit.number, "CN-7");
+        assert_eq!(credit.kind(), api::ReceivedKind::CreditNote);
         let misdirected = &received.documents[1];
         assert!(misdirected.settled);
         assert!(misdirected.record_id.is_none());
         assert!(misdirected.import_id.is_none());
-        let error = &misdirected.import_error;
+        assert_eq!(misdirected.status(), api::ReceivedStatus::Blocked);
+        let error = &misdirected.review_error;
         assert!(error.contains("0245:1111111111"), "{error}");
+        let blocked = incoming::decide(&db, writer.actor, &approval(misdirected)).await.unwrap_err();
+        assert_eq!(blocked.code(), tonic::Code::FailedPrecondition);
         let acknowledged = |seen: &[Seen]| {
             seen.iter()
                 .filter(|seen| seen.path.ends_with("/acknowledge"))
@@ -1825,9 +1830,7 @@ mod database {
         other_receive.rollback().await.unwrap();
         let refused = service::receive_documents(
             &db,
-            &mpsc::channel(64).0,
-            &writer,
-            &importable,
+            writer.actor,
             false,
             &receive,
         )
@@ -1869,9 +1872,7 @@ mod database {
         // it does not ask for the archive itself.
         let resumed = service::receive_documents(
             &db,
-            &mpsc::channel(64).0,
-            &writer,
-            &importable,
+            writer.actor,
             true,
             &receive,
         )
@@ -1881,18 +1882,23 @@ mod database {
         assert_eq!(resumed.failures.len(), 1);
         let invoice_in = &resumed.documents[0];
         assert!(invoice_in.settled);
-        assert_eq!(invoice_in.document_id, "in-1");
+        assert_eq!(invoice_in.document_id, "FA-2027-0001");
         assert_eq!(invoice_in.sender_participant_id, "0245:2020123456");
         assert_eq!(
             invoice_in.xml_sha256,
             crate::digest::sha256_hex(EXPECTED.as_bytes())
         );
         assert_eq!(invoice_in.xml_bytes, EXPECTED.len() as i64);
-        assert!(
-            invoice_in.import_error.is_empty(),
-            "{}",
-            invoice_in.import_error
-        );
+        assert_eq!(invoice_in.status(), api::ReceivedStatus::Pending, "{}", invoice_in.review_error);
+        assert!(invoice_in.import_id.is_none());
+        assert!(invoice_in.record_id.is_none());
+        assert!(invoice_in.journal_id.is_none());
+        let writes: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM inbox_invoices WHERE schema_id = $1)
+                 OR EXISTS (SELECT 1 FROM xml_imports WHERE schema_id = $1)",
+        )
+        .bind(schema_id).fetch_one(&pool).await.unwrap();
+        assert!(!writes, "Receiving must not run a business mapping");
         assert!(
             !seen
                 .lock()
@@ -1900,18 +1906,6 @@ mod database {
                 .iter()
                 .any(|seen| seen.path == "/sapi/document/receive/in-1")
         );
-        let record = crate::tables_data::get_table_data(
-            &db,
-            common::proto::kompress::tables_data::GetTableDataRequest {
-                profile_name: PROFILE.into(),
-                table_name: "inbox_invoices".into(),
-                id: invoice_in.record_id.unwrap(),
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(record.data["Number"], "FA-2027-0001");
-        assert_eq!(record.data["Seller electronic address"], "2020123456");
         let archived = crate::modules::legal_archive::service::get_entry(
             &db,
             PROFILE,
@@ -1920,7 +1914,9 @@ mod database {
         .await
         .unwrap();
         assert_eq!(archived.content, EXPECTED.as_bytes());
-        assert_eq!(archived.source.unwrap().table_name, "inbox_invoices");
+        let source = archived.source.unwrap();
+        assert_eq!(source.table_name, "e_inbox");
+        assert_eq!(source.record_id, invoice_in.id);
         assert_eq!(
             acknowledged(&seen.lock().unwrap()),
             [
@@ -1935,12 +1931,10 @@ mod database {
         );
 
         // Listed again (an acknowledgement lost on the way), nothing is kept
-        // or imported twice; it is only acknowledged again.
+        // twice. It is only acknowledged again.
         let again = service::receive_documents(
             &db,
-            &mpsc::channel(64).0,
-            &writer,
-            &importable,
+            writer.actor,
             true,
             &receive,
         )
@@ -1981,6 +1975,12 @@ mod database {
         .unwrap();
         assert_eq!(opened.xml, EXPECTED);
         assert_eq!(opened.document.unwrap().provider_document_id, "in-1");
+        let invoice = opened.invoice.unwrap();
+        assert_eq!(invoice.number, "FA-2027-0001");
+        assert_eq!(invoice.supplier_id, "0245:2020123456");
+        assert_eq!(invoice.kind(), api::ReceivedKind::Invoice);
+        assert!(service::delete_channel(&db, PROFILE, CHANNEL).await.is_err());
+        assert!(service::put_channel(&db, configure("", "0245:1111111111")).await.is_err());
         let missing = service::get_received(
             &db,
             &api::GetReceivedDocumentRequest {
@@ -2026,9 +2026,171 @@ mod database {
         assert!(channel.inbound_mapping.is_empty());
     }
 
+    #[sqlx::test(migrations = false)]
+    async fn only_one_approved_receipt_can_create_one_open_journal(pool: sqlx::PgPool) {
+        use api::einvoicing_server::Einvoicing;
+        use common::proto::kompress::accounting as ledger;
+        use crate::modules::accounting;
+
+        let (db, writer) = setup(&pool, &["xml", "einvoicing", "accounting"]).await;
+        let mut tx = db.begin().await.unwrap();
+        let schema_id = service::require_enabled(&mut tx, PROFILE).await.unwrap();
+        crate::ledgers::numeric::provision_quantity_ledger_system_table(&mut tx, schema_id, PROFILE)
+            .await.unwrap();
+        tx.commit().await.unwrap();
+        crate::table_definition::post_table_definition(
+            &db,
+            td::PostTableDefinitionRequest {
+                profile_name: PROFILE.into(),
+                table_name: "accounts".into(),
+                accounting_currency: "EUR".into(),
+                columns: vec![td::ColumnDefinition {
+                    name: "code".into(),
+                    field_type: "account".into(),
+                    ..Default::default()
+                }],
+                row_display_columns: vec!["code".into()],
+                ..Default::default()
+            },
+        ).await.unwrap();
+        for code in ["321", "518", "343"] {
+            insert(&db, PROFILE, "accounts", &[("code", code)]).await;
+        }
+        accounting::configure_accounting_period(
+            &pool,
+            ledger::ConfigureAccountingPeriodRequest {
+                profile_name: PROFILE.into(),
+                period_start: "2027-01-01".into(),
+                period_type: ledger::AccountingPeriodType::Year.into(),
+                ..Default::default()
+            },
+        ).await.unwrap();
+        build_preset(&db).await;
+        let (endpoint, _) = sapi_stub(Box::new(|request, before| {
+            if request.path == "/sapi/document/receive/in-3" {
+                // The same supplier invoice delivered under a different provider id.
+                let body = serde_json::json!({"metadata": listed("in-3"), "payload": EXPECTED, "payloadFormat": "XML"});
+                return (200, body.to_string());
+            }
+            access_point(request, before)
+        })).await;
+        service::put_channel(&db, api::Channel {
+            profile_name: PROFILE.into(),
+            name: CHANNEL.into(),
+            format: FORMAT.into(),
+            mapping: MAPPING.into(),
+            endpoint,
+            protocol: api::Protocol::SapiSk.into(),
+            credentials: HashMap::from([
+                ("client_id".to_string(), "erp".to_string()),
+                ("client_secret".to_string(), "secret".to_string()),
+            ]),
+            participant_id: "0245:2020654321".into(),
+            inbound_mapping: RECEIVED_INVOICE.into(),
+            ..Default::default()
+        }).await.unwrap();
+        let received = service::receive_documents(&db, writer.actor, false, &api::ReceiveDocumentsRequest {
+            profile_name: PROFILE.into(),
+            channel: CHANNEL.into(),
+            archive: false,
+        }).await.unwrap();
+        assert_eq!(received.documents.len(), 3, "{:?}", received.failures);
+        let a = approval(&received.documents[0]);
+        let b = approval(&received.documents[2]);
+        assert_eq!(a.xml_sha256, b.xml_sha256);
+        let mut stale = a.clone();
+        stale.xml_sha256.clear();
+        assert!(incoming::decide(&db, writer.actor, &stale).await.is_err());
+        stale = a.clone();
+        stale.profile_name = "global".into();
+        assert!(incoming::decide(&db, writer.actor, &stale).await.is_err());
+        let (indexer, _rx) = mpsc::channel(8);
+        let mut request = api::CreateReceivedJournalRequest {
+            profile_name: PROFILE.into(),
+            channel: CHANNEL.into(),
+            id: a.id,
+            xml_sha256: a.xml_sha256.clone(),
+            journal_name: "SUPPLIER".into(),
+            accounting_date: "2027-01-10".into(),
+            supplier_account: "321".into(),
+            allocations: [("518", "150.00"), ("343", "34.50")].into_iter().map(|(account, amount)| {
+                api::ReceivedAllocation {
+                    account: account.into(),
+                    amount: Some(common::proto::kompress::common::Money { currency: "EUR".into(), amount: amount.into() }),
+                    description: String::new(),
+                }
+            }).collect(),
+        };
+        let grpc = crate::modules::einvoicing::grpc::EinvoicingService {
+            db_pool: db.clone(),
+            indexer_tx: indexer.clone(),
+        };
+        let error = grpc.decide_received_document(tonic::Request::new(a.clone())).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::Unauthenticated);
+        let error = grpc.create_received_journal(tonic::Request::new(request.clone())).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::Unauthenticated);
+        assert!(incoming::create_journal(&db, &indexer, writer.actor, &request).await.is_err());
+        let (first, second) = tokio::join!(
+            incoming::decide(&db, writer.actor, &a),
+            incoming::decide(&db, writer.actor, &b),
+        );
+        let (approved, duplicate, mut reject) = match (first, second) {
+            (Ok(approved), Err(error)) => (approved, error, b),
+            (Err(error), Ok(approved)) => (approved, error, a),
+            result => panic!("expected exactly one approval, got {result:?}"),
+        };
+        assert_eq!(approved.status(), api::ReceivedStatus::Approved);
+        assert_eq!(approved.decided_by, writer.actor.to_string());
+        assert!(approved.journal_id.is_none());
+        assert_eq!(duplicate.code(), tonic::Code::AlreadyExists);
+        reject.decision = api::ReceivedDecision::Reject.into();
+        assert!(incoming::decide(&db, writer.actor, &reject).await.is_err());
+        reject.reason = "Duplicate".into();
+        let rejected = incoming::decide(&db, writer.actor, &reject).await.unwrap();
+        assert_eq!(rejected.status(), api::ReceivedStatus::Rejected);
+        assert_eq!(rejected.rejection_reason, "Duplicate");
+        request.id = rejected.id;
+        assert!(incoming::create_journal(&db, &indexer, writer.actor, &request).await.is_err());
+        request.id = approved.id;
+        let mut failed = request.clone();
+        failed.allocations[0].account = "999".into();
+        assert!(incoming::create_journal(&db, &indexer, writer.actor, &failed).await.is_err());
+        let relations = {
+            let mut tx = db.begin().await.unwrap();
+            let relations = accounting::relations::resolve_accounting_relations_in_transaction(&mut tx, PROFILE).await.unwrap();
+            tx.rollback().await.unwrap();
+            relations
+        };
+        let journal_count = || sqlx::query_scalar::<_, i64>("SELECT count(*) FROM journal_books WHERE schema_id = $1")
+            .bind(relations.schema_id()).fetch_one(&pool);
+        assert_eq!(journal_count().await.unwrap(), 0);
+        let (posted, again) = tokio::join!(
+            incoming::create_journal(&db, &indexer, writer.actor, &request),
+            incoming::create_journal(&db, &indexer, writer.actor, &request),
+        );
+        let posted = posted.unwrap();
+        assert_eq!(posted, again.unwrap());
+        assert_eq!(posted.status(), api::ReceivedStatus::Journaled);
+        assert_eq!(posted.journaled_by, writer.actor.to_string());
+        request.journal_name = "CHANGED".into();
+        assert!(incoming::create_journal(&db, &indexer, writer.actor, &request).await.is_err());
+        assert_eq!(journal_count().await.unwrap(), 1);
+        let journal = accounting::get_journal(&pool, ledger::GetJournalRequest {
+            profile_name: PROFILE.into(),
+            journal_id: posted.journal_id.unwrap(),
+            include_deleted: false,
+        }).await.unwrap();
+        assert!(!journal.closed);
+        assert_eq!(journal.total_debit, journal.total_credit);
+        assert_eq!(journal.total_credit.unwrap().amount, "184.50");
+        assert_eq!(journal.lines.len(), 3);
+        let supplier = journal.lines.iter().find(|line| line.account == "321").unwrap();
+        assert_eq!(supplier.side(), ledger::JournalSide::Credit);
+    }
+
     /// An invoice with every element Peppol BIS Billing 3.0 allows, each
     /// repeating part twice.
-    const FULL_INVOICE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+    pub(in crate::modules::einvoicing) const FULL_INVOICE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2" xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2" xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
   <cbc:CustomizationID>urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0</cbc:CustomizationID>
   <cbc:ProfileID>urn:fdc:peppol.eu:2017:poacc:billing:01:1.0</cbc:ProfileID>
@@ -2254,7 +2416,7 @@ mod database {
 
     /// A credit note: its own element names, and the due date inside the
     /// payment instructions.
-    const FULL_CREDIT_NOTE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+    pub(in crate::modules::einvoicing) const FULL_CREDIT_NOTE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <CreditNote xmlns="urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2" xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2" xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
   <cbc:CustomizationID>urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0</cbc:CustomizationID>
   <cbc:ProfileID>urn:fdc:peppol.eu:2017:poacc:billing:01:1.0</cbc:ProfileID>
@@ -2645,9 +2807,7 @@ mod database {
 
         let received = service::receive_documents(
             &db,
-            &mpsc::channel(64).0,
-            &writer,
-            &BTreeSet::new(),
+            writer.actor,
             true,
             &api::ReceiveDocumentsRequest {
                 profile_name: PROFILE.into(),
@@ -2865,6 +3025,7 @@ mod database {
             storage::NewReceived {
                 schema_id,
                 channel_id: channel.id,
+                receiver: "0245:2020654321",
                 provider_document_id: "in-1",
                 metadata: &routing,
                 xml: EXPECTED,
@@ -2890,10 +3051,12 @@ mod database {
         storage::settle_received(
             &mut connection,
             storage::Settled {
+                schema_id,
+                channel_id: channel.id,
                 id,
-                import_id: None,
-                record_id: None,
-                import_error: "",
+                xml_sha256: &crate::digest::sha256_hex(EXPECTED.as_bytes()),
+                invoice: Some(&incoming_invoice::parse(EXPECTED).unwrap()),
+                review_error: "",
                 archive_id: None,
             },
         )
@@ -2912,8 +3075,10 @@ mod database {
                 .unwrap();
         assert_eq!(entry.content, EXPECTED.as_bytes());
         assert_eq!(entry.media_type, "application/xml");
-        assert_eq!(entry.title, format!("{CHANNEL} in-1"));
-        assert!(entry.source.is_none());
+        assert_eq!(entry.title, format!("{CHANNEL} FA-2027-0001"));
+        let source = entry.source.unwrap();
+        assert_eq!(source.table_name, "e_inbox");
+        assert_eq!(source.record_id, id);
         assert_eq!(entry.archived_by, writer.actor.to_string());
         let metadata: serde_json::Value = serde_json::from_str(&entry.metadata_json).unwrap();
         assert_eq!(metadata["direction"], "received");

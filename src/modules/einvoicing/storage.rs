@@ -8,6 +8,7 @@ use sqlx::{PgConnection, Row};
 use tonic::Status;
 
 use super::format::{Format, Severity};
+use super::incoming::State;
 use super::protocol::Protocol;
 use super::{channel_not_found, format_not_found, invalid_channel};
 
@@ -145,7 +146,7 @@ pub(crate) struct Channel {
     pub protocol: Protocol,
     pub credentials: BTreeMap<String, String>,
     pub participant_id: String,
-    /// The mapping received documents are imported through, and its table.
+    /// Optional mapping for standalone XML imports. Receiving never applies it.
     pub inbound: Option<(String, i64)>,
 }
 
@@ -261,7 +262,23 @@ pub(crate) async fn save_channel(
         }
         inbound => Some(find_mapping_id(&mut *connection, schema_id, inbound).await?),
     };
-    let stored = find_channel(&mut *connection, schema_id, name).await?;
+    // Serialize even concurrent initial upserts. Receipt persistence takes a
+    // shared lock on the same row after the HTTP response has arrived.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(lower($1), $2))")
+        .bind(name).bind(schema_id)
+        .execute(&mut *connection).await.map_err(crate::error::internal)?;
+    let stored = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{CHANNEL_SELECT} WHERE channel.schema_id = $1 AND lower(channel.name) = lower($2) FOR UPDATE OF channel"
+    )))
+    .bind(schema_id).bind(name)
+    .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?
+    .map(self::channel).transpose()?;
+    if let Some(old) = &stored
+        && (old.protocol != protocol || old.endpoint != endpoint || !old.participant_id.eq_ignore_ascii_case(participant_id))
+        && has_receipts(connection, old.id).await?
+    {
+        return Err(invalid_channel("create a new channel for this receiver or endpoint to keep the original inbox"));
+    }
     let (stored_headers, stored_credentials) = stored
         .map(|channel| (channel.headers, channel.credentials))
         .unwrap_or_default();
@@ -404,6 +421,12 @@ pub(crate) async fn list_channels(
     .collect()
 }
 
+async fn has_receipts(connection: &mut PgConnection, channel_id: i64) -> Result<bool, Status> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM e_inbox WHERE channel_id = $1)")
+        .bind(channel_id)
+        .fetch_one(&mut *connection).await.map_err(crate::error::internal)
+}
+
 pub(crate) async fn delete_channel(
     connection: &mut PgConnection,
     schema_id: i64,
@@ -423,6 +446,9 @@ pub(crate) async fn delete_channel(
     .bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if used {
         return Err(invalid_channel("this channel has issued invoice deliveries"));
+    }
+    if has_receipts(connection, id).await? {
+        return Err(invalid_channel("this channel has received documents"));
     }
     let deleted = sqlx::query!(
         "DELETE FROM einvoicing_channels WHERE schema_id = $1 AND lower(name) = lower($2)",
@@ -766,10 +792,29 @@ pub(crate) async fn deliveries(
 pub(crate) struct NewReceived<'a> {
     pub schema_id: i64,
     pub channel_id: i64,
+    pub receiver: &'a str,
     pub provider_document_id: &'a str,
     pub metadata: &'a serde_json::Value,
     pub xml: &'a str,
     pub archive: bool,
+}
+
+/// A reconfiguration while fetching must not attach old XML to a new route.
+pub(super) async fn lock_receiver(
+    connection: &mut PgConnection,
+    schema_id: i64,
+    expected: &Channel,
+) -> Result<(), Status> {
+    sqlx::query(
+        "SELECT id FROM einvoicing_channels
+         WHERE schema_id = $1 AND id = $2 AND protocol = $3 AND endpoint = $4
+           AND participant_id = $5 FOR SHARE",
+    )
+    .bind(schema_id).bind(expected.id).bind(expected.protocol.as_str())
+    .bind(&expected.endpoint).bind(&expected.participant_id)
+    .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?
+    .ok_or_else(|| invalid_channel("the receiving channel changed during download"))?;
+    Ok(())
 }
 
 /// Keeps a received document unless it is kept already.
@@ -777,18 +822,19 @@ pub(crate) async fn keep_received(
     connection: &mut PgConnection,
     received: NewReceived<'_>,
 ) -> Result<(), Status> {
-    sqlx::query!(
-        "INSERT INTO e_inbox (schema_id, channel_id, provider_document_id, metadata, xml, xml_sha256, archive_requested)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+    sqlx::query(
+        "INSERT INTO e_inbox (schema_id, channel_id, provider_document_id, metadata, xml, xml_sha256, archive_requested, receiver)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          ON CONFLICT (channel_id, provider_document_id) DO NOTHING",
-        received.schema_id,
-        received.channel_id,
-        received.provider_document_id,
-        received.metadata,
-        received.xml,
-        crate::digest::sha256_hex(received.xml.as_bytes()),
-        received.archive,
     )
+    .bind(received.schema_id)
+    .bind(received.channel_id)
+    .bind(received.provider_document_id)
+    .bind(received.metadata)
+    .bind(received.xml)
+    .bind(crate::digest::sha256_hex(received.xml.as_bytes()))
+    .bind(received.archive)
+    .bind(received.receiver)
     .execute(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
@@ -800,7 +846,7 @@ pub(crate) async fn keep_received(
 pub(crate) enum Progress {
     /// Never kept: it has to be fetched.
     New,
-    /// Kept, but the import or the archiving is still to be done.
+    /// Kept, but the review projection or the archiving is still to be done.
     Kept(i64),
     /// Done; only the acknowledgement may be missing.
     Settled,
@@ -827,10 +873,13 @@ pub(crate) async fn received_progress(
 }
 
 /// A kept document a receive took up to finish.
+#[derive(sqlx::FromRow)]
 pub(crate) struct Claimed {
     pub provider_document_id: String,
     pub metadata: serde_json::Value,
     pub xml: String,
+    pub xml_sha256: String,
+    pub receiver: String,
     pub archive: bool,
 }
 
@@ -839,15 +888,16 @@ pub(crate) struct Claimed {
 /// `archive` adds to what was asked when it was kept.
 pub(crate) async fn claim_received(
     connection: &mut PgConnection,
+    schema_id: i64,
+    channel_id: i64,
     id: i64,
     archive: bool,
 ) -> Result<Option<Claimed>, Status> {
-    let row = sqlx::query_as!(
-        Claimed,
-        "SELECT provider_document_id, metadata, xml, archive_requested AS archive FROM e_inbox
-         WHERE id = $1 AND settled_at IS NULL FOR UPDATE SKIP LOCKED",
-        id,
+    let row = sqlx::query_as::<_, Claimed>(
+        "SELECT provider_document_id, metadata, xml, xml_sha256, receiver, archive_requested AS archive FROM e_inbox
+         WHERE id = $1 AND schema_id = $2 AND channel_id = $3 AND settled_at IS NULL FOR UPDATE SKIP LOCKED",
     )
+    .bind(id).bind(schema_id).bind(channel_id)
     .fetch_optional(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
@@ -859,11 +909,12 @@ pub(crate) async fn claim_received(
 
 /// What happened to a kept document.
 pub(crate) struct Settled<'a> {
+    pub schema_id: i64,
+    pub channel_id: i64,
     pub id: i64,
-    /// Its entry in the XML import history.
-    pub import_id: Option<i64>,
-    pub record_id: Option<i64>,
-    pub import_error: &'a str,
+    pub xml_sha256: &'a str,
+    pub invoice: Option<&'a api::ReceivedInvoice>,
+    pub review_error: &'a str,
     pub archive_id: Option<i64>,
 }
 
@@ -872,37 +923,50 @@ pub(crate) async fn settle_received(
     connection: &mut PgConnection,
     settled: Settled<'_>,
 ) -> Result<(), Status> {
-    sqlx::query!(
+    let state = if settled.invoice.is_some() { State::Pending } else { State::Blocked };
+    let identity = settled.invoice.map(super::incoming::identity).transpose()?;
+    let digest = settled.invoice.map(|invoice| {
+        super::incoming::projection_digest(settled.xml_sha256, identity.as_deref(), invoice)
+    }).transpose()?;
+    let result = sqlx::query(
         "UPDATE e_inbox
-         SET import_id = $2, record_id = $3, import_error = $4, archive_id = $5,
-             settled_at = CURRENT_TIMESTAMP
-         WHERE id = $1",
-        settled.id,
-        settled.import_id,
-        settled.record_id,
-        settled.import_error,
-        settled.archive_id,
+         SET invoice = $4, invoice_identity = $5, review_status = $6, review_error = $7,
+             archive_id = $8, invoice_sha256 = $9, settled_at = CURRENT_TIMESTAMP
+         WHERE schema_id = $1 AND channel_id = $2 AND id = $3 AND xml_sha256 = $10 AND settled_at IS NULL",
     )
+    .bind(settled.schema_id).bind(settled.channel_id).bind(settled.id)
+    .bind(settled.invoice.map(sqlx::types::Json)).bind(identity).bind(state)
+    .bind(settled.review_error).bind(settled.archive_id)
+    .bind(digest).bind(settled.xml_sha256)
     .execute(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
+    if result.rows_affected() != 1 {
+        return Err(crate::error::internal("Inbox settlement lost its claim"));
+    }
     Ok(())
 }
 
 const RECEIVED_COLUMNS: &str =
-    "id, provider_document_id, metadata, xml_sha256, octet_length(xml)::BIGINT AS xml_bytes,
+    "id, provider_document_id, metadata, invoice->>'number' AS invoice_number, xml_sha256, octet_length(xml)::BIGINT AS xml_bytes,
      import_id, record_id, import_error, archive_id, received_at, settled_at IS NOT NULL AS settled,
+     review_status, review_error, decided_by, decided_at, rejection_reason, journal_id, journaled_by, journaled_at,
      (SELECT kept.problem_count FROM xml_imports kept WHERE kept.id = import_id) AS problem_count";
 
-fn received_document(channel: &Channel, row: &sqlx::postgres::PgRow) -> api::ReceivedDocument {
+fn received_document(channel: &Channel, row: &sqlx::postgres::PgRow) -> Result<api::ReceivedDocument, Status> {
     let metadata: serde_json::Value = row.get("metadata");
     let field = |name: &str| metadata[name].as_str().unwrap_or_default().to_string();
     let received_at: jiff_sqlx::Timestamp = row.get("received_at");
-    api::ReceivedDocument {
+    let actor = |name: &str| row.get::<Option<uuid::Uuid>, _>(name)
+        .map(|value| value.to_string()).unwrap_or_default();
+    let timestamp = |name: &str| row.get::<Option<jiff_sqlx::Timestamp>, _>(name)
+        .map(|value| value.to_jiff().to_string()).unwrap_or_default();
+    let state: State = row.try_get("review_status").map_err(crate::error::internal)?;
+    Ok(api::ReceivedDocument {
         id: row.get("id"),
         channel: channel.name.clone(),
         provider_document_id: row.get("provider_document_id"),
-        document_id: field("documentId"),
+        document_id: row.get::<Option<String>, _>("invoice_number").unwrap_or_else(|| field("documentId")),
         document_type_id: field("documentTypeId"),
         process_id: field("processId"),
         sender_participant_id: field("senderParticipantId"),
@@ -919,7 +983,15 @@ fn received_document(channel: &Channel, row: &sqlx::postgres::PgRow) -> api::Rec
         archive_id: row.get("archive_id"),
         received_at: received_at.to_jiff().to_string(),
         settled: row.get("settled"),
-    }
+        status: state.proto().into(),
+        review_error: row.get("review_error"),
+        decided_by: actor("decided_by"),
+        decided_at: timestamp("decided_at"),
+        rejection_reason: row.get("rejection_reason"),
+        journal_id: row.get("journal_id"),
+        journaled_by: actor("journaled_by"),
+        journaled_at: timestamp("journaled_at"),
+    })
 }
 
 /// Up to `limit` received documents older than `before_id` (any when None),
@@ -941,10 +1013,7 @@ pub(crate) async fn received_page(
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
-    Ok(rows
-        .iter()
-        .map(|row| received_document(channel, row))
-        .collect())
+    rows.iter().map(|row| received_document(channel, row)).collect()
 }
 
 /// One received document and its XML.
@@ -952,14 +1021,31 @@ pub(crate) async fn received_with_xml(
     connection: &mut PgConnection,
     channel: &Channel,
     id: i64,
-) -> Result<Option<(api::ReceivedDocument, String)>, Status> {
+) -> Result<Option<api::GetReceivedDocumentResponse>, Status> {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {RECEIVED_COLUMNS}, xml FROM e_inbox WHERE channel_id = $1 AND id = $2"
+        "SELECT {RECEIVED_COLUMNS}, xml, invoice, invoice_identity, invoice_sha256
+         FROM e_inbox WHERE channel_id = $1 AND id = $2"
     )))
     .bind(channel.id)
     .bind(id)
     .fetch_optional(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
-    Ok(row.map(|row| (received_document(channel, &row), row.get("xml"))))
+    let Some(row) = row else { return Ok(None) };
+    let mut document = received_document(channel, &row)?;
+    let xml: String = row.get("xml");
+    super::incoming::verify_xml(&xml, &document.xml_sha256)?;
+    let mut invoice = row.try_get::<Option<sqlx::types::Json<api::ReceivedInvoice>>, _>("invoice")
+        .ok().flatten().map(|value| value.0);
+    if document.settled && document.status() != api::ReceivedStatus::Blocked
+        && !super::incoming::projection_matches(
+            &document.xml_sha256, row.get("invoice_identity"), invoice.as_ref(), row.get("invoice_sha256"),
+        )?
+    {
+        // Preserve access to the verified original even if its projection is damaged.
+        document.status = api::ReceivedStatus::Blocked.into();
+        document.review_error = "The stored invoice no longer matches the original receipt.".into();
+        invoice = None;
+    }
+    Ok(Some(api::GetReceivedDocumentResponse { document: Some(document), xml, invoice }))
 }

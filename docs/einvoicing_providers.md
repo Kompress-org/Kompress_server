@@ -31,30 +31,18 @@ Server (`server/src/modules/einvoicing/`):
 | `protocol.rs` (new) | `Protocol` enum: `http_post` (old behaviour) and `sapi_sk`. Each protocol declares its credentials and whether it receives. |
 | `sapi.rs` (new) | SAPI-SK client: OAuth2 client-credentials sign-in, token cache shared across requests (renewed 60 s before expiry and once on 401), `POST /document/send` with `Idempotency-Key`, `X-Peppol-Participant-Id`, SHA-256 `checksum`; routing metadata read from the UBL itself (`cbc:ID`, `cbc:CustomizationID`, `cbc:ProfileID`, `cbc:UBLVersionID`, supplier/customer `cbc:EndpointID@schemeID`); paged inbox listing, fetch, acknowledge; SAPI error model (`category`, `code`, `retryable`) and OAuth errors parsed. |
 | `providers.rs` (new) | Known SAPI-SK access points with base URLs (list below). |
-| `storage.rs`, `service.rs`, `grpc.rs` | Channel has `protocol`, secret `credentials` (never returned, empty keeps stored), `participant_id`, optional `inbound_mapping`. New RPCs `TestChannel`, `ReceiveDocuments`, `ListReceivedDocuments` (paged summaries without XML), `GetReceivedDocument` (one document with its XML), `ListProviders`. Deliveries keep the provider's document id; a success answer that does not confirm the document was taken is recorded as `unconfirmed` and blocks a resend like `accepted`. The inbox is exposed as the `e_inbox` table: `read` there lists and opens received documents, `import` there (plus `import` on the inbound mapping's tables) receives. |
+| `storage.rs`, `service.rs`, `grpc.rs` | Channels select a protocol, credentials and participant ID. Deliveries keep the provider's document ID. The inbox exposes receipts with `ListReceivedDocuments` and the original XML and review details with `GetReceivedDocument`. |
+| `incoming.rs`, `incoming_invoice.rs` | Prepare the invoice for review, record the decision and create a journal on the accountant's request. |
 | `blueprint.rs` | Channels carry protocol, participant and inbound mapping. Older blueprints without `protocol` import as `http_post` (unchanged behaviour). |
 | `presets/sk_efaktura_peppol_bis3.json` | The SK eFaktúra preset channel now uses SAPI-SK. |
 | `migrations/modules/einvoicing/20261017213456_create_einvoicing.sql` | Columns above; `e_inbox` table, unique per (channel, provider document id) so two concurrent receives cannot keep a document twice; `settled_at` and `archive_requested` record how far a received document got. |
 
-Receiving: each waiting document is fetched and **stored first** (raw XML,
-SHA-256, provider metadata, whether the archive was asked). Then, in one
-transaction holding the stored row, it is imported through the inbound XML
-mapping, optionally put in the legal archive, and marked settled. A document
-whose root element is not the inbound mapping's is read by the one other
-mapping into the same table with that root, so credit notes arrive next to
-invoices. A document addressed to another participant than the channel's is
-kept but not imported. Each import is kept in the XML import history, and the
-inbox shows how many values did not fit; a refused import (the same seller,
-number and issue date received again, for one) is recorded there too. Only a settled document is
-acknowledged. A receive that stops halfway leaves the document unsettled and
-unacknowledged; the next receive finishes it from the stored copy without
-fetching it again. A document another receive is finishing right now is
-skipped, neither finished twice nor acknowledged early.
-
-Also: `common/proto/einvoicing.proto`; i18n keys in `server/locales/*`; the
-desktop client (`client-gui2`) gets the protocol/provider picker, credential
-fields, participant ID, inbound mapping, "Test connection", "Receive now" and a
-paged received-documents list, plus the five Tauri commands.
+Receiving stores the XML, SHA-256 and provider metadata first. The server
+then prepares the invoice for review and optionally archives the original.
+It acknowledges the provider only after settlement. An interrupted receive
+resumes from the saved copy. Business mappings are reserved for standalone
+imports. See [incoming invoice review](incoming_invoice_review.md) for the
+permissions, duplicate rules and separate accounting step.
 
 ## How to connect (user steps)
 

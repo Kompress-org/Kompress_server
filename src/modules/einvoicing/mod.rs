@@ -15,6 +15,8 @@ mod blueprint;
 mod capability;
 mod format;
 pub mod grpc;
+mod incoming;
+mod incoming_invoice;
 mod presets;
 mod protocol;
 mod providers;
@@ -31,7 +33,7 @@ pub(crate) use review::{FrozenInvoiceXml, reviewed_invoice_xml};
 pub(crate) const ID: &str = "einvoicing";
 
 /// Received documents, readable like a table. Its grants decide who reads
-/// the inbox (`read`) and who receives into it (`import`).
+/// the inbox (`read`), receives into it (`import`) and decides (`update`).
 pub(crate) const RECEIVED_TABLE: &str = "e_inbox";
 
 fn invalid_format(detail: impl Into<String>) -> tonic::Status {
