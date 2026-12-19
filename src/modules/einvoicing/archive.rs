@@ -20,31 +20,6 @@ fn inbox_entry_not_found() -> Status {
     crate::i18n::status(tonic::Code::NotFound, "server-90993cf45827")
 }
 
-/// The table of the record a delivery sent, for authorization.
-pub(crate) async fn delivery_source_table(
-    db: &DatabaseContext,
-    profile: &str,
-    delivery_id: i64,
-) -> Result<String, Status> {
-    let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let schema_id = require_enabled(&mut tx, profile).await?;
-    let table: Option<String> = sqlx::query_scalar(
-        "SELECT definition.table_name
-         FROM einvoicing_deliveries delivery
-         JOIN einvoicing_channels channel ON channel.id = delivery.channel_id
-         JOIN xml_mappings mapping ON mapping.id = channel.mapping_id
-         JOIN table_definitions definition ON definition.id = mapping.table_id
-         WHERE channel.schema_id = $1 AND delivery.id = $2",
-    )
-    .bind(schema_id)
-    .bind(delivery_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(crate::error::internal)?;
-    tx.rollback().await.map_err(crate::error::internal)?;
-    table.ok_or_else(delivery_not_found)
-}
-
 /// Keeps an accepted delivery's document in the legal archive. A delivery
 /// archived already answers with its entry.
 pub(crate) async fn archive_delivery(
@@ -58,11 +33,10 @@ pub(crate) async fn archive_delivery(
     legal_archive::service::require_enabled(&mut tx, profile).await?;
     let row = sqlx::query(
         "SELECT channel.name AS channel, delivery.record_id, delivery.xml, delivery.archive_id,
-                mapping.table_id
+                delivery.source_table_id, delivery.route
          FROM einvoicing_deliveries delivery
          JOIN einvoicing_channels channel ON channel.id = delivery.channel_id
-         JOIN xml_mappings mapping ON mapping.id = channel.mapping_id
-         WHERE channel.schema_id = $1 AND delivery.id = $2
+         WHERE channel.schema_id = $1 AND delivery.schema_id = $1 AND delivery.id = $2
          FOR UPDATE OF delivery",
     )
     .bind(schema_id)
@@ -79,7 +53,7 @@ pub(crate) async fn archive_delivery(
         });
     }
     let record_id: i64 = row.get("record_id");
-    let table_id: i64 = row.get("table_id");
+    let table_id: i64 = row.get("source_table_id");
     let channel = storage::load_channel(&mut tx, schema_id, row.get("channel")).await?;
     let delivery = storage::deliveries(&mut tx, &channel, Some(record_id))
         .await?
@@ -102,6 +76,14 @@ pub(crate) async fn archive_delivery(
             "server-312324e29784",
         ));
     }
+    if crate::digest::sha256_hex(xml.as_bytes()) != delivery.document_sha256 {
+        return Err(crate::error::data_loss("Delivered invoice XML digest mismatch"));
+    }
+    let mut metadata: serde_json::Value = row.get("route");
+    metadata["provider_document_id"] = delivery.provider_document_id.into();
+    metadata["delivery_id"] = delivery_id.into();
+    metadata["http_status"] = delivery.http_status.into();
+    metadata["response"] = delivery.response.into();
     let archive_id = legal_archive::service::store_on(
         &mut tx,
         schema_id,
@@ -112,17 +94,7 @@ pub(crate) async fn archive_delivery(
             content: xml.into_bytes(),
             search_text: String::new(),
             source: Some((table_id, record_id)),
-            metadata: serde_json::json!({
-                "channel": channel.name,
-                "format": channel.format,
-                "mapping": channel.mapping,
-                "endpoint": channel.endpoint,
-                "protocol": channel.protocol.as_str(),
-                "provider_document_id": delivery.provider_document_id,
-                "delivery_id": delivery_id,
-                "http_status": delivery.http_status,
-                "response": delivery.response,
-            }),
+            metadata,
             archived_by: actor,
         },
     )
