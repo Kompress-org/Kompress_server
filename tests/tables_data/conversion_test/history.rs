@@ -183,7 +183,10 @@ async fn scripted_rate_selectors_keep_manual_pins_until_a_reviewed_reset() {
     ).bind(&f.profile).fetch_one(&f.pool).await.unwrap();
     let mode = "Price in EUR rate mode";
     let rate = "Price in EUR rate";
-    for (target, script) in [(mode, r#"(if #true "rate" "none")"#.to_owned()), (rate, automatic.to_string())] {
+    for (target, script) in [
+        (mode, r#"(if #true "rate" "none")"#.to_owned()),
+        (rate, format!(r#"(decimal "{automatic}")"#)),
+    ] {
         server::table_script::post_table_script(&f.pool, PostTableScriptRequest {
             table_definition_id, target_column: target.into(), script,
             enforcement: ScriptEnforcement::Overridable.to_proto(),
