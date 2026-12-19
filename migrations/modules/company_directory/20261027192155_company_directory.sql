@@ -24,7 +24,8 @@ CREATE TABLE company_directory (
     deleted BOOLEAN NOT NULL DEFAULT FALSE,
     row_revision BIGINT NOT NULL DEFAULT 1,
     version BIGINT NOT NULL DEFAULT 1,
-    content_hash TEXT NOT NULL DEFAULT ''
+    -- Last confirmed absence. An unreachable registry leaves this unchanged.
+    registry_missing BOOLEAN NOT NULL DEFAULT FALSE
 );
 
 -- Database uniqueness arbitrates concurrent SelectCompany requests; manual rows are independent.
