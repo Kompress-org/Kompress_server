@@ -8,7 +8,90 @@ pub(crate) struct Pending {
     fingerprint: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Availability {
+    Present,
+    Missing,
+}
+
 impl CompaniesService {
+    // Sync the directory independently of the records that use it. Even an
+    // unreferenced company, or one used only on sealed rows, keeps its history.
+    async fn sync_directory(&self) -> Result<HashMap<i64, Availability>, Status> {
+        let directories: Vec<(i64, i64, String)> = sqlx::query_as(
+            "SELECT d.id, s.id, s.name FROM table_definitions d JOIN schemas s ON s.id = d.schema_id
+             WHERE d.canonical_table_name = $1 AND NOT d.deleted",
+        ).bind(DIRECTORY_TABLE).fetch_all(&self.pool).await.map_err(db)?;
+        let mut available = HashMap::new();
+        for (table, schema, profile) in directories {
+            let modules = crate::capabilities::for_table(&self.pool, table).await?;
+            let mut sources = Vec::new();
+            if modules.contains(companies_sk::MODULE) {
+                sources.push(CompanySource::SlovakRpo as i32);
+            }
+            if modules.contains(companies_cz::MODULE) {
+                sources.push(CompanySource::CzechAres as i32);
+            }
+            if sources.is_empty() { continue }
+            let mut after = 0;
+            loop {
+                let rows = sqlx::query(
+                    "SELECT * FROM company_directory WHERE schema_id = $1 AND source = ANY($2)
+                     AND id > $3 AND NOT deleted ORDER BY id LIMIT 1000",
+                ).bind(schema).bind(&sources).bind(after).fetch_all(&self.pool).await.map_err(db)?;
+                let mut companies = Vec::with_capacity(rows.len());
+                for row in &rows {
+                    after = row.try_get::<i64, _>("id").map_err(db)?;
+                    let version = row.try_get("version").map_err(db)?;
+                    let hash: String = row.try_get("content_hash").map_err(db)?;
+                    companies.push(Saved {
+                        id: after, revision: row.try_get("row_revision").map_err(db)?,
+                        company_id: after, accepted: version, latest: version, latest_hash: hash.clone(),
+                        key: CompanyKey {
+                            source: row.try_get("source").map_err(db)?,
+                            id: row.try_get("source_id").map_err(db)?,
+                        },
+                        hash, refused: false, current: details(row)?,
+                    });
+                }
+                let registry = latest(self, &companies, LookupMode::Background).await?;
+                for row in &companies {
+                    let mut company = match registry.lookup(row) {
+                        Some(Lookup::Found(company)) => company.clone(),
+                        Some(Lookup::WithoutVat(company)) => {
+                            let mut company = company.clone();
+                            company.vat_id.clone_from(&row.current.vat_id);
+                            company
+                        }
+                        Some(Lookup::Missing) => {
+                            available.insert(row.id, Availability::Missing);
+                            continue;
+                        }
+                        _ => continue,
+                    };
+                    if content_hash(&company)? != row.hash {
+                        // The Czech mirror can lag behind a more recent selection.
+                        if row.key.source() == CompanySource::CzechAres {
+                            let Ok(Lookup::Found(verified)) = czech(self, &row.key).await else { continue };
+                            company = verified;
+                        }
+                        let mut tx = self.pool.begin().await.map_err(db)?;
+                        if let Err(error) = store_company(
+                            &mut tx, &profile, schema, &row.key, &company, Some(row.latest),
+                        ).await {
+                            tracing::warn!(company_id = row.id, %error, "Company synchronization deferred");
+                            continue;
+                        }
+                        tx.commit().await.map_err(db)?;
+                    }
+                    available.insert(row.id, Availability::Present);
+                }
+                if rows.len() < 1000 { break }
+            }
+        }
+        Ok(available)
+    }
+
     pub(crate) fn start_reconciliation(&self) -> tokio::task::JoinHandle<()> {
         let service = self.clone();
         tokio::spawn(async move {
@@ -40,7 +123,7 @@ impl CompaniesService {
         ).bind(DIRECTORY_TABLE).fetch_all(&self.pool).await.map_err(db)?;
         let previous = self.pending.borrow().clone();
         let mut pending = Vec::new();
-        let mut hashes = HashMap::new();
+        let available = self.sync_directory().await?;
         for (profile_name, table_name, link_column) in targets {
             let target = CompanyLinkTarget {
                 profile_name,
@@ -48,7 +131,7 @@ impl CompaniesService {
                 link_column,
             };
             let prior = previous.iter().find(|group| group.target == target);
-            match self.scan_target(&target, prior, &mut hashes).await {
+            match self.scan_target(&target, prior, &available).await {
                 Ok(Some(group)) => pending.push(group),
                 Ok(None) => {}
                 Err(error) => {
@@ -65,7 +148,7 @@ impl CompaniesService {
         &self,
         target: &CompanyLinkTarget,
         prior: Option<&Pending>,
-        hashes: &mut HashMap<(CompanyKey, String, String), Option<String>>,
+        available: &HashMap<i64, Availability>,
     ) -> Result<Option<Pending>, Status> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let link = resolve(&mut tx, target).await?;
@@ -82,39 +165,16 @@ impl CompaniesService {
             };
             let Some(last) = rows.last() else { break };
             after = last.id;
-            let unknown = rows
-                .iter()
-                .filter(|r| !hashes.contains_key(&identity(r)))
-                .cloned()
-                .collect::<Vec<_>>();
-            let registry = latest(self, &unknown, LookupMode::Background).await?;
-            for row in unknown {
-                let key = identity(&row);
-                if hashes.contains_key(&key) {
-                    continue;
-                }
-                let hash = match registry.lookup(&row) {
-                    Some(Lookup::Found(company)) => Some(content_hash(company)?),
-                    Some(Lookup::WithoutVat(company)) => {
-                        // The full Czech export cannot tell us whether DIČ changed.
-                        let mut company = company.clone();
-                        company.vat_id = row.current.vat_id;
-                        Some(content_hash(&company)?)
-                    }
-                    Some(Lookup::Missing) => None,
-                    _ => continue,
-                };
-                hashes.insert(key, hash);
-            }
             for row in &rows {
-                let hash = hashes.get(&identity(row));
-                let changed = match hash {
-                    Some(value) => value.as_ref() != Some(&row.hash),
-                    // A feed outage cannot establish that a previous difference disappeared.
-                    None => prior.is_some_and(|group| group.ids.binary_search(&row.id).is_ok()),
+                let state = available.get(&row.company_id);
+                let changed = match state {
+                    Some(Availability::Present) => !row.refused && row.hash != row.latest_hash,
+                    Some(Availability::Missing) => true,
+                    None => !row.refused && prior.is_some_and(|group| group.ids.binary_search(&row.id).is_ok()),
                 };
                 if changed {
-                    changes.push((row.id, row.snapshot, row.revision, hash.cloned()));
+                    changes.push((row.id, row.company_id, row.accepted, row.latest, row.revision,
+                        state == Some(&Availability::Missing)));
                 }
             }
             if rows.len() < 1000 {
@@ -133,15 +193,6 @@ impl CompaniesService {
             fingerprint,
         }))
     }
-}
-
-// Include the saved identifiers because missing tax feeds are handled per snapshot.
-fn identity(row: &Saved) -> (CompanyKey, String, String) {
-    (
-        row.key.clone(),
-        row.current.vat_id.clone(),
-        row.current.tax_id.clone(),
-    )
 }
 
 async fn visible(
