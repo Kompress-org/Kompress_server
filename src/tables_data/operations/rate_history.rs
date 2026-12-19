@@ -128,6 +128,7 @@ impl Rates {
         table_name: &str,
         visibility: &crate::capabilities::ColumnVisibility,
         id: i64,
+        mutation: crate::capabilities::RowMutation,
         before: &[SavedConversion],
         after: &[SavedConversion],
         proof: &mut Vec<u8>,
@@ -138,7 +139,7 @@ impl Rates {
         let mut effects = Effects::new(role, profile);
         for (index, (column, saved)) in self.columns.iter().zip(after).enumerate() {
             let original = before.get(index);
-            if original == Some(saved) {
+            if mutation == crate::capabilities::RowMutation::Update && original == Some(saved) {
                 continue;
             }
             let old = original.and_then(|row| row.link);

@@ -325,6 +325,7 @@ pub(crate) enum IncomingRow<'a> {
         data: crate::catalog::shared::row_data::PhysicalRow<Cell>,
         stored_instants: std::collections::HashSet<String>,
         original: Option<(i64, super::record_duplicate::OriginalTerms)>,
+        rates: &'a [crate::column_types::conversion::SavedConversion],
         review: super::record_duplicate::LedgerReview<'a>,
     },
     /// Recreate an explicitly selected missing item. All inputs and copied
@@ -585,8 +586,13 @@ async fn post_table_data_attempt(
             script_modes = modes;
             values
         }
-        IncomingRow::Duplicate { data, original, review, stored_instants } => {
+        IncomingRow::Duplicate { data, original, rates, review, stored_instants } => {
             inherited_instants = stored_instants;
+            if original.is_some() && !rates.is_empty() {
+                rate_review = Some(crate::column_types::conversion::RateReview {
+                    duplicate: Some(rates), ..Default::default()
+                });
+            }
             duplicate_terms = original;
             duplicate_review = Some(review);
             data

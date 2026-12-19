@@ -687,6 +687,8 @@ pub(crate) struct RateReview<'a> {
     pub(crate) refresh: HashSet<String>,
     /// A verified row history snapshot, never user-supplied values.
     pub(crate) restore: Option<&'a serde_json::Value>,
+    /// Locked source values of a duplicate retaining the original terms.
+    pub(crate) duplicate: Option<&'a [SavedConversion]>,
     pub(crate) inherited: bool,
 }
 
@@ -752,6 +754,7 @@ pub(crate) async fn plan_settlement<'a>(
     let snapshot = review.and_then(|review| review.restore);
     let mut previous_proofs = HashMap::new();
     let mut restored_proofs = HashMap::new();
+    let mut copied_proofs = HashMap::new();
     let mut refresh = HashSet::new();
     let mut active = HashSet::new();
     for (index, conversion) in conversions.iter().enumerate() {
@@ -772,6 +775,16 @@ pub(crate) async fn plan_settlement<'a>(
         if let Some(id) = historical.filter(|id| !id.is_null()) {
             let proof = id.as_i64().ok_or_else(|| crate::error::internal("Invalid conversion proof in row history"))?;
             restored_proofs.insert(key, proof);
+        }
+        // Compare the final stored inputs after scripts, owner remapping and
+        // currency resolution. A changed basis requires a new quote.
+        if !conversion.inherit_owner_rate
+            && let Some(old) = review.and_then(|review| review.duplicate).and_then(|rows| rows.get(index))
+            && !old.selection_differs(&current[index])
+            && old.amount.is_some() && old.currency.as_deref() != Some(conversion.target.iso_alpha_code)
+        {
+            let proof = copied_proofs.entry(key).or_insert(None);
+            *proof = old.link.or(*proof);
         }
         if current[index].amount.is_some() && current[index].currency.as_deref() != Some(conversion.target.iso_alpha_code) {
             active.insert(key);
@@ -893,6 +906,11 @@ pub(crate) async fn plan_settlement<'a>(
                             }
                         }
                         owner_quote.map(|(_, details)| details.clone())
+                    } else if let Some(&copied) = copied_proofs.get(key) {
+                        match copied {
+                            Some(proof) => Some(pinned_rate(tx, &request, proof).await?),
+                            None => None,
+                        }
                     } else if let Some(proof) = restore.or_else(|| old_proof.filter(|_| !selection_changed && !refresh_requested)) {
                         Some(pinned_rate(tx, &request, proof).await?)
                     } else {

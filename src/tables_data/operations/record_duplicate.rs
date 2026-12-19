@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use common::blueprint::ScriptEnforcement;
-use common::field_type::FieldType;
+use common::field_type::{FieldType, RateMode};
 use common::proto::kompress::table_definition::{ColumnDefinition, LinkMode};
 use common::proto::kompress::tables_data::{
     DuplicateMovement, DuplicateOmission, DuplicateSourceRow,
@@ -25,6 +25,7 @@ use crate::catalog::shared::row_data::{
 };
 use crate::catalog::shared::table_resolution::{require_data_scope, resolve_visible_table};
 use crate::catalog::shared::table_source::{self, quote};
+use crate::column_types::conversion::SavedConversion;
 use crate::db::DatabaseContext;
 use crate::error::internal;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
@@ -177,6 +178,7 @@ impl Writer<'_> {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         mut item: PlannedRow,
+        rates: &[SavedConversion],
         movements: &mut Vec<DuplicateMovement>,
         cache: &mut LinkDisplayCache,
     ) -> Result<PostTableDataResponse, Status> {
@@ -189,6 +191,7 @@ impl Writer<'_> {
             data: item.data,
             stored_instants: item.stored_instants,
             original: (!self.request.refresh_copied).then_some((item.original_id, item.terms)),
+            rates,
             review: LedgerReview { role: self.role, owner_column, movements, omit_postings },
         };
         insert_row_in_transaction(
@@ -397,6 +400,10 @@ async fn plan(
             .collect::<Result<HashMap<_, _>, Status>>()?;
         let copied = copied_roots(&projections)?;
         let links = row_links(tx, table_id).await?;
+        let rates = super::rate_history::Rates::load(tx, table_id, &columns).await?;
+        let selectors = rates.columns.iter().filter(|column| !column.inherit_owner_rate)
+            .flat_map(|column| [&column.rate_mode, &column.rate_date, &column.rate])
+            .collect::<HashSet<_>>();
         let mut editable = HashSet::new();
         let mut types = HashMap::new();
         let mut unique = HashSet::new();
@@ -410,7 +417,7 @@ async fn plan(
                 continue;
             }
             let mapping = columns.iter().find(|c| &c.physical_name == name).ok_or_else(unsupported)?;
-            if !mapping.accepts_record_input() && !mapping.field_type.is_currency() {
+            if !mapping.accepts_record_input() && !mapping.field_type.is_currency() && !selectors.contains(name) {
                 continue;
             }
             if !visible.is_visible(&mapping.display_name) {
@@ -464,6 +471,7 @@ async fn plan(
                 None => None,
             };
             let original = read_stored_row(&row, &required, &types, &columns)?;
+            let original_rates = rates.read(tx, &source, id).await?;
             let mut data = original.clone();
             // Editable unique keys must come from the draft. A child's unique
             // owner key is remapped to the new parent below.
@@ -471,6 +479,13 @@ async fn plan(
                 editable.contains(column) && !unique.contains(column)
                     && scripts.get(column).is_none_or(|(_, rows)| rows.contains(&id))
             });
+            // The applied date in automatic and saved-rate modes is an
+            // output, even if the draft switches to a date selector.
+            for (column, saved) in rates.columns.iter().zip(&original_rates) {
+                if matches!(saved.rate_mode, RateMode::None | RateMode::Rate) {
+                    data.remove(&column.rate_date);
+                }
+            }
             let mut stored_instants = HashSet::new();
             for (name, field_type) in &types {
                 if matches!(field_type, FieldType::Instant(_))
@@ -490,6 +505,21 @@ async fn plan(
                 .collect::<HashMap<_, _>>();
             if parent.is_none() {
                 let supplied = PhysicalRow::from_public(request_cells(request.data.clone())?, &names, &[])?;
+                crate::column_types::conversion::reject_user_writes(&columns, &supplied, &names)?;
+                // Disabling a selector clears its previously copied input.
+                // An explicitly supplied value still goes through validation.
+                for column in &rates.columns {
+                    if let Some(Cell::Text(mode)) = supplied.get(&column.rate_mode)
+                        && let Ok(mode) = RateMode::parse(mode)
+                    {
+                        if matches!(mode, RateMode::None | RateMode::Rate) {
+                            data.remove(&column.rate_date);
+                        }
+                        if matches!(mode, RateMode::None | RateMode::Date) {
+                            data.remove(&column.rate);
+                        }
+                    }
+                }
                 for alias in &request.reset_script_columns {
                     let column = names.physical(alias)?;
                     // Each reset must consume one inherited override. Reject a duplicate
@@ -528,6 +558,19 @@ async fn plan(
                 if data.get(name).and_then(Cell::link_id) != Some(old_id) {
                     continue;
                 }
+                // A custom rate is itself a COPIED link. A new basis or
+                // selector must resolve the current version of that link.
+                if rates.columns.iter().zip(&original_rates).any(|(column, saved)| {
+                    if &column.rate != name { return false }
+                    let changed = |key: &str| data.get(key) != original.get(key);
+                    changed(&column.date) || changed(&column.rate_mode)
+                        || (matches!(saved.rate_mode, RateMode::Date | RateMode::DateAndRate) && changed(&column.rate_date))
+                        || column.row_currency.stored_currency_column().is_some_and(changed)
+                        || matches!(data.get(&column.amount), Some(Cell::Money(value))
+                            if saved.currency.as_deref() != Some(value.currency().iso_alpha_code))
+                }) {
+                    continue;
+                }
                 if let Some(Cell::Integer(version)) = original.get(version_column) {
                     terms.versions.insert(version_column.clone(), (name.clone(), old_id, *version));
                 }
@@ -539,12 +582,14 @@ async fn plan(
                     .unwrap_or(&original[output]);
                 terms.values.insert(output.clone(), (version.clone(), old.clone()));
             }
-            let can_refresh = !terms.versions.is_empty();
+            let can_refresh = !terms.versions.is_empty() || rates.columns.iter().zip(&original_rates)
+                .any(|(column, saved)| !column.inherit_owner_rate && saved.amount.is_some()
+                    && saved.currency.as_deref() != Some(column.target.iso_alpha_code));
             let item = PlannedRow {
                 original_id: id, table_name: source.relation.clone(), owner, data, terms, stored_instants,
             };
             let mut movements = Vec::new();
-            let inserted = writer.apply(tx, item, &mut movements, &mut cache).await?;
+            let inserted = writer.apply(tx, item, &original_rates, &mut movements, &mut cache).await?;
             if parent.is_some() && !request.include_posting_children && !movements.is_empty() {
                 omitted += 1;
                 continue;
@@ -561,6 +606,24 @@ async fn plan(
                 table_name: source.relation.clone(), id, movements, ..Default::default()
             };
             generated.rows.insert((table_id, new_id), -id);
+            if !rates.columns.is_empty() {
+                let saved = rates.read(tx, &source, new_id).await?;
+                let mut proof = Vec::new();
+                reviewed.conversions = rates.review(
+                    tx, role, &request.profile_name, &source.relation, &visible, id,
+                    crate::capabilities::RowMutation::Insert, &original_rates, &saved, &mut proof,
+                ).await?;
+                digest.update(proof);
+                // A copied owner position can contain a nested proof link.
+                // Its identity is local, just like the new owner's identity.
+                for (column, saved) in rates.columns.iter().zip(saved) {
+                    let Some(receipt) = saved.link else { continue };
+                    let target = columns.iter().find(|mapping| mapping.physical_name == column.link)
+                        .and_then(|mapping| links.get(&mapping.id)).ok_or_else(unsupported)?.target;
+                    let local = -(generated.rows.len() as i64) - 1;
+                    generated.rows.insert((target, receipt), local);
+                }
+            }
             if !reviewed.movements.is_empty() {
                 let entries = sqlx::query_scalar::<_, i64>(
                     "SELECT id FROM quantity_ledger WHERE schema_id = $1

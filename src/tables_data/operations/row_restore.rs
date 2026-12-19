@@ -633,7 +633,8 @@ async fn recreate(
     let item = &mut response.items[member.slot.ok_or_else(incomplete)?];
     let restored = table.rates.read(tx, &table.source, id).await?;
     item.conversions = table.rates.review(
-        tx, role, &request.profile_name, &table.target.table_name, &table.visibility, member.id, &[], &restored, proof,
+        tx, role, &request.profile_name, &table.target.table_name, &table.visibility, member.id,
+        crate::capabilities::RowMutation::Insert, &[], &restored, proof,
     ).await?;
     for field in after.fields {
         if common::system_column::is_system_column(&field.physical) || table.rates.proof(&field.physical) { continue }
@@ -1139,11 +1140,15 @@ pub(crate) async fn run(
         let rates = table.rates.read(&mut tx, &table.source, edit.member.id).await?;
         let conversions = table.rates.review(
             &mut tx, role, &request.profile_name, &table.target.table_name, &table.visibility, edit.member.id,
-            &edit.rates_before, &rates, &mut proof,
+            crate::capabilities::RowMutation::Update, &edit.rates_before, &rates, &mut proof,
         ).await?;
-        if !conversions.is_empty() {
+        let changed_groups = super::rate_cascade::changed_groups(
+            &mut tx, &request.profile_name, &table.rates.columns, &edit.rates_before, &rates,
+        ).await?;
+        if !changed_groups.is_empty() {
             super::rate_cascade::validate_restored_children(
                 &mut tx, &request.profile_name, table.target.table_definition_id, edit.member.id, actor, role,
+                &changed_groups,
             ).await?;
         }
         match edit.member.slot {
