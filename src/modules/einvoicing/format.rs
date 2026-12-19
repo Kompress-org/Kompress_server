@@ -245,6 +245,9 @@ impl Format {
                 }
             }
         }
+        if let Some(issue) = super::presets::peppol_reference_issue(document) {
+            issues.push(issue);
+        }
         let due_date = self.deadline.as_ref().and_then(|deadline| {
             let value = deadline
                 .values(document)

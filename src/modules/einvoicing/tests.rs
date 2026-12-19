@@ -255,6 +255,7 @@ mod database {
             node("cbc:Note", "Note"),
             with_default("cbc:DocumentCurrencyCode", "Currency code", "EUR"),
             node("cbc:BuyerReference", "Buyer reference"),
+            node("cac:OrderReference/cbc:ID", "Order reference"),
         ];
         nodes.extend(party("AccountingSupplierParty", "Seller"));
         nodes.extend(party("AccountingCustomerParty", "Buyer"));
@@ -382,10 +383,6 @@ mod database {
                 Warning,
             ),
             required("cbc:DocumentCurrencyCode"),
-            api::Rule {
-                message: "Peppol needs a buyer reference or an order reference".into(),
-                ..super::rule("cbc:BuyerReference", true, &[], Warning)
-            },
         ];
         for party in ["AccountingSupplierParty", "AccountingCustomerParty"] {
             rules.push(required(&format!("cac:{party}")));
@@ -497,6 +494,7 @@ mod database {
                 ("Type code", "text"),
                 ("Currency code", "text"),
                 ("Buyer reference", "text"),
+                ("Order reference", "text"),
                 ("Note", "text"),
                 ("Seller", "link(einvoice_parties)"),
                 ("Buyer", "link(einvoice_parties)"),
@@ -807,6 +805,28 @@ mod database {
     </cac:Price>
   </cac:InvoiceLine>
 </Invoice>"#;
+
+    #[test]
+    fn peppol_requires_a_buyer_or_purchase_order_reference() {
+        let format = super::Format::from_proto(&peppol_format()).unwrap();
+        let reference = "<cbc:BuyerReference>PO-77</cbc:BuyerReference>";
+        let checked = |replacement: &str| {
+            let xml = EXPECTED.replace(reference, replacement);
+            format.check(&super::parse(&xml).unwrap(), date(2027, 1, 10))
+        };
+        assert!(checked(reference).can_send());
+        assert!(checked("<cac:OrderReference><cbc:ID>PO-77</cbc:ID></cac:OrderReference>").can_send());
+        for missing in ["", "<cbc:BuyerReference> </cbc:BuyerReference>",
+            "<cac:OrderReference><cbc:ID> </cbc:ID></cac:OrderReference>"]
+        {
+            let result = checked(missing);
+            assert!(!result.can_send());
+            assert_eq!(result.issues[0].path, "cbc:BuyerReference");
+            assert_eq!(result.issues[0].severity, super::Severity::Error);
+        }
+        let other_contract = EXPECTED.replace(reference, "").replace("billing:3.0", "other");
+        assert!(presets::peppol_reference_issue(&super::parse(&other_contract).unwrap()).is_none());
+    }
 
     /// Accepts one request, answers with `answer` and hands the request back
     /// as text.
