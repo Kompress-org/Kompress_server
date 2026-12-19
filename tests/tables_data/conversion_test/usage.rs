@@ -391,3 +391,49 @@ async fn locking_one_proof_blocks_the_shared_selector_only() {
         [("Price", false), ("Tax", false), ("Fee", true)]
     );
 }
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn a_custom_quote_on_a_header_without_money_appears_once_and_can_be_refreshed() {
+    let f = Fixture::new().await;
+    f.grant_rates().await;
+    f.create("quotes", vec![quote_date(), rate("Sale", "USD", "EUR")]).await.unwrap();
+    let custom = f.custom("2026-11-02", "USD", "1.10").await;
+    let (id, revision) = f.post("quotes", vec![
+        ("Quote date", temporal_cell("2026-11-02")),
+        ("Sale rate mode", text("rate")),
+        ("Sale rate", link(custom)),
+    ]).await.unwrap();
+    let original = f.acceptance("quotes", id, "Sale").await.unwrap();
+    f.put("custom_rates", custom, 1, vec![("foreign_units", crate::common::decimal_cell("2.20"))]).await.unwrap();
+    let before = list(&f, custom, ("", 0)).await.unwrap();
+    assert_eq!(before.current_rate_version, 2);
+    assert_eq!(before.rows.len(), 1);
+    let row = &before.rows[0];
+    assert_eq!(row.record_id, id);
+    assert_eq!(row.state(), State::Editable);
+    assert_eq!(row.amounts.len(), 1);
+    let selected = &row.amounts[0];
+    assert_eq!(selected.rate_column, "Sale");
+    assert!(selected.amount_column.is_empty() && selected.refreshable && !selected.inherit_owner_rate);
+    assert_eq!(selected.custom_rate_version, 1);
+
+    let request = f.review(id, revision, vec![], &[&selected.rate_column]);
+    let preview = f.preview(&request).await.unwrap();
+    assert_eq!(preview.conversions.len(), 1);
+    let change = &preview.conversions[0];
+    assert!(change.amount_column.is_empty());
+    assert_eq!(change.before_rate.as_ref().unwrap().custom_rate_version, Some(1));
+    assert_eq!(change.after_rate.as_ref().unwrap().custom_rate_version, Some(2));
+    assert!(!preview.changes.iter().any(|change| change.column == "Sale"));
+    assert_eq!(list(&f, custom, ("", 0)).await.unwrap(), before);
+    assert_eq!(f.acceptance("quotes", id, "Sale").await, Some(original));
+
+    let updated = f.apply(request, preview).await.unwrap();
+    let after = list(&f, custom, ("", 0)).await.unwrap();
+    assert_eq!(after.rows.len(), 1);
+    assert_eq!(after.rows[0].row_revision, updated);
+    assert_eq!(after.rows[0].amounts[0].custom_rate_version, 2);
+    assert_ne!(f.acceptance("quotes", id, "Sale").await.unwrap(), original);
+    assert_eq!(f.conversion_count().await, 0);
+}

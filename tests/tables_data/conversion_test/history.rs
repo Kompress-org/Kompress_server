@@ -565,3 +565,45 @@ async fn owner_restore_requires_its_items_and_a_duplicate_follows_its_new_owner(
     );
     assert_eq!(f.stored("items", item).await.0.as_deref(), Some("50"));
 }
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn restoring_and_duplicating_a_header_preserves_the_quote_without_a_money_proof() {
+    let f = Fixture::new().await;
+    f.grant_rates().await;
+    f.create("quotes", vec![quote_date(), rate("Sale", "USD", "EUR")]).await.unwrap();
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+    let (id, revision) = f.post("quotes", vec![("Quote date", temporal_cell("2026-11-02"))]).await.unwrap();
+    let original = f.acceptance("quotes", id, "Sale").await.unwrap();
+
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
+    f.refresh(id, revision).await;
+    let replacement = f.acceptance("quotes", id, "Sale").await.unwrap();
+    assert_ne!(original, replacement);
+    let request = f.restore_request(id);
+    let preview = f.restore_preview(&request).await.unwrap();
+    assert_eq!(preview.conversions.len(), 1);
+    let change = &preview.conversions[0];
+    assert_eq!(change.rate_column, "Sale");
+    assert!(change.amount_column.is_empty() && change.before.is_none() && change.after.is_none());
+    let latest = change.before_rate.clone().unwrap();
+    let historical = change.after_rate.clone().unwrap();
+    assert_ne!(latest.official_observation_id, historical.official_observation_id);
+    let restored = f.restore(request, preview).await.unwrap();
+    assert_eq!(f.acceptance("quotes", id, "Sale").await, Some(original));
+
+    for (refresh, quote) in [(false, &historical), (true, &latest)] {
+        let mut copy = f.duplicate_request(id, restored.row_revision);
+        copy.refresh_copied = refresh;
+        let preview = f.duplicate_preview(&copy).await.unwrap();
+        assert!(preview.can_refresh_copied);
+        let change = &preview.rows[0].conversions[0];
+        assert_eq!(change.before_rate.as_ref(), Some(&historical));
+        assert_eq!(change.after_rate.as_ref(), Some(quote));
+        let new_id = f.duplicate(copy, preview).await.unwrap();
+        let accepted = f.acceptance("quotes", new_id, "Sale").await.unwrap();
+        assert_eq!(accepted == original, !refresh);
+    }
+    assert_eq!(f.acceptance("quotes", id, "Sale").await, Some(original));
+    assert_eq!(f.conversion_count().await, 0);
+}

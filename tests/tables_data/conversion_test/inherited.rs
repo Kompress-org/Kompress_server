@@ -396,6 +396,89 @@ async fn a_script_reading_the_old_converted_value_cannot_be_left_stale() {
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
     let err = f.preview(&f.review(parent, revision, vec![], &["Sale"])).await.unwrap_err();
     assert_eq!(message_key(&err), "server-conversion-dependent");
+    let blocker = common::grpc_error::rate_dependency_blocker(&err).unwrap();
+    assert_eq!(blocker.table_name, "items");
+    assert_eq!(blocker.input_column, "Price in EUR");
+    assert_eq!(blocker.calculation_column, "Net");
     assert_eq!(f.stored("items", item).await.0.as_deref(), Some("50"));
+    assert_eq!(f.conversion_count().await, 2);
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn an_amount_free_header_settles_lines_without_local_dates_using_one_accepted_quote() {
+    use common::proto::kompress::exchange_rates::{
+        WaitingConversionsRequest, WaitingReason, exchange_rate_service_server::ExchangeRateService,
+    };
+    use server::modules::exchange_rates::application::grpc::ExchangeRateServiceImpl;
+
+    let f = Fixture::new().await;
+    f.grant_rates().await;
+    f.create("quotes", vec![quote_date(), rate("Sale", "USD", "EUR")]).await.unwrap();
+    owned_columns(&f, "items", "quotes", vec![
+        from_owner("Billing", "USD", "Sale"), converted_price("USD", "Billing"),
+    ]).await.unwrap();
+    let (parent, revision) = f.post("quotes", vec![("Quote date", temporal_cell("2026-11-02"))]).await.unwrap();
+    let line = |amount| vec![("Invoice", link(parent)), ("Price", money_cell(amount, "USD"))];
+    let (first, _) = f.post("items", line("55.00")).await.unwrap();
+    assert_eq!(f.acceptance("quotes", parent, "Sale").await, None);
+    assert_eq!(f.stored("items", first).await, (None, None));
+
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+    let service = ExchangeRateServiceImpl { db_pool: f.pool.pool().clone() };
+    let waiting = || authorized(f.actor, WaitingConversionsRequest { profile_name: f.profile.clone() });
+    let pending = service.list_waiting_conversions(waiting()).await.unwrap().into_inner();
+    assert_eq!(pending.rows.len(), 2);
+    let header = pending.rows.iter().find(|row| row.table_name == "quotes").unwrap();
+    assert_eq!(header.reason(), WaitingReason::Ready);
+    assert_eq!(header.rate_column, "Sale");
+    assert_eq!(header.source_currency, "USD");
+    assert!(header.amount_column_name.is_empty() && header.amount.is_none());
+    let item = pending.rows.iter().find(|row| row.table_name == "items").unwrap();
+    assert_eq!(item.reason(), WaitingReason::Owner);
+    assert_eq!(item.rate_column, "Billing");
+    assert_eq!(item.date, "2026-11-02");
+    assert_eq!(item.amount.as_ref().unwrap(), &common::proto::kompress::common::Money {
+        amount: "55.00".into(), currency: "USD".into(),
+    });
+
+    let request = f.review(parent, revision, vec![], &["Sale"]);
+    let preview = f.preview(&request).await.unwrap();
+    assert_eq!(preview.conversions.len(), 2);
+    let header = preview.conversions.iter().find(|row| row.table_name == "quotes").unwrap();
+    assert!(header.before_waiting && !header.waiting && header.amount_column.is_empty());
+    assert!(header.before.is_none() && header.after.is_none() && header.before_rate.is_none());
+    let accepted = header.after_rate.as_ref().unwrap();
+    assert_eq!(accepted.conversion_basis_date, "2026-11-02");
+    assert_eq!(accepted.rate_date, "2026-10-30");
+    let item = preview.conversions.iter().find(|row| row.table_name == "items").unwrap();
+    assert_eq!(item.rate_column, "Billing");
+    assert_eq!(item.after.as_ref().unwrap().official_observation_id, accepted.official_observation_id);
+    assert_eq!(f.conversion_count().await, 0);
+    let revision = f.apply(request, preview).await.unwrap();
+    let accepted_id = f.acceptance("quotes", parent, "Sale").await.unwrap();
+    let actor: Uuid = sqlx::query_scalar(
+        "SELECT (usage ->> 'selected_by_user_id')::UUID FROM rate_evidence
+         WHERE id = $1 AND schema_id = (SELECT id FROM schemas WHERE name = $2)
+           AND usage ->> 'kind' = 'accepted_rate' AND usage -> 'record_id' = to_jsonb($3::BIGINT)",
+    ).bind(accepted_id).bind(&f.profile).bind(parent).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(actor, f.actor);
+    assert!(service.list_waiting_conversions(waiting()).await.unwrap().into_inner().rows.is_empty());
+    assert_eq!(f.conversion_count().await, 1);
+
+    // A later line must inherit the accepted observation, even after a provider correction.
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
+    let (second, _) = f.post("items", line("22.00")).await.unwrap();
+    for (id, expected) in [(first, "50"), (second, "20")] {
+        assert_eq!(f.acceptance("items", id, "Billing").await, Some(accepted_id));
+        let (amount, proof) = f.stored("items", id).await;
+        assert_eq!(amount.as_deref(), Some(expected));
+        assert_eq!(f.acceptance_of_proof(proof.unwrap()).await, accepted_id);
+    }
+    let forged = f.review(parent, revision, vec![("Sale", link(accepted_id))], &[]);
+    assert_eq!(message_key(&f.preview(&forged).await.unwrap_err()), "server-conversion-generated");
+    let mut injected = line("11.00");
+    injected.push(("Billing", link(accepted_id)));
+    assert_eq!(message_key(&f.post("items", injected).await.unwrap_err()), "server-conversion-generated");
     assert_eq!(f.conversion_count().await, 2);
 }

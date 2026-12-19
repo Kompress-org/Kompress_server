@@ -250,6 +250,32 @@ impl Fixture {
         (row.get("converted"), row.get("link"))
     }
 
+    async fn acceptance(&self, table: &str, id: i64, rate: &str) -> Option<i64> {
+        let names = load_display_to_physical_map(&self.pool, &self.profile, table).await;
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#, names[rate], self.profile, table,
+        )))
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn acceptance_of_proof(&self, proof: i64) -> i64 {
+        sqlx::query_scalar(
+            "SELECT (metadata.usage ->> 'accepted_rate_id')::BIGINT
+             FROM conversions proof
+             JOIN rate_evidence metadata ON metadata.id = proof.metadata_id AND metadata.schema_id = proof.schema_id
+             JOIN schemas profile ON profile.id = proof.schema_id
+             WHERE profile.name = $1 AND proof.id = $2 AND metadata.usage ->> 'kind' = 'record'",
+        )
+        .bind(&self.profile)
+        .bind(proof)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
     async fn conversion_count(&self) -> i64 {
         sqlx::query_scalar(
             "SELECT count(*) FROM conversions conversion
@@ -694,6 +720,14 @@ async fn refresh_resolves_only_the_public_rate_alias_and_binds_all_its_amounts()
     row.extend([("Net", money_cell("110.00", "USD")), ("Tax", money_cell("22.00", "USD"))]);
     let (id, revision) = f.post("quotes", row).await.unwrap();
     let independent = f.stored("quotes", id).await;
+    let payment = f.acceptance("quotes", id, "Payment").await.unwrap();
+    let invoice = f.acceptance("quotes", id, "Invoice").await.unwrap();
+    assert_ne!(invoice, payment);
+    assert_eq!(f.acceptance_of_proof(independent.1.unwrap()).await, payment);
+    for column in ["Net in EUR", "Tax in EUR"] {
+        let proof = f.stored_as("quotes", id, column).await.1.unwrap();
+        assert_eq!(f.acceptance_of_proof(proof).await, invoice);
+    }
     let names = load_display_to_physical_map(&f.pool, &f.profile, "quotes").await;
     let renamed = &names["Quote date"];
     crate::common::set_single_column_alias(&f.pool, crate::common::SingleColumnAliasChange {
@@ -725,7 +759,55 @@ async fn refresh_resolves_only_the_public_rate_alias_and_binds_all_its_amounts()
     assert_eq!(f.stored_as("quotes", id, "Net in EUR").await.0.as_deref(), Some("25"));
     assert_eq!(f.stored_as("quotes", id, "Tax in EUR").await.0.as_deref(), Some("5"));
     assert_eq!(f.stored("quotes", id).await, independent);
+    assert_eq!(f.acceptance("quotes", id, "Payment").await, Some(payment));
+    let refreshed = f.acceptance("quotes", id, renamed).await.unwrap();
+    assert_ne!(refreshed, invoice);
+    for column in ["Net in EUR", "Tax in EUR"] {
+        let proof = f.stored_as("quotes", id, column).await.1.unwrap();
+        assert_eq!(f.acceptance_of_proof(proof).await, refreshed);
+    }
     assert_eq!(f.conversion_count().await, 5);
+}
+
+#[tokio::test]
+#[serial(db)]
+async fn clearing_the_last_amount_still_binds_the_replacement_rate_to_the_review() {
+    let f = Fixture::new().await;
+    f.grant_rates().await;
+    f.quotes().await;
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+    let (id, revision) = f.post("quotes", quote_row("110.00")).await.unwrap();
+    let old = f.acceptance("quotes", id, "Sale").await.unwrap();
+    let proof = f.stored("quotes", id).await.1.unwrap();
+
+    let clear = CellValue { kind: Some(Kind::Empty(Default::default())) };
+    let request = f.review(id, revision, vec![("Price", clear)], &["Sale"]);
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
+    let preview = f.preview(&request).await.unwrap();
+    assert_eq!(preview.conversions.len(), 2);
+    let price = preview.conversions.iter().find(|row| row.amount_column == "Price").unwrap();
+    assert_eq!(price.before.as_ref().unwrap().evidence_id, proof);
+    assert!(price.after.is_none() && !price.waiting);
+    let quote = preview.conversions.iter().find(|row| row.amount_column.is_empty()).unwrap();
+    assert_eq!(quote.rate_column, "Sale");
+    assert_ne!(quote.before_rate.as_ref().unwrap().official_observation_id,
+               quote.after_rate.as_ref().unwrap().official_observation_id);
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "4.40").await;
+    assert_eq!(f.apply(request.clone(), preview).await.unwrap_err().code(), Code::Aborted);
+    assert_eq!(f.acceptance("quotes", id, "Sale").await, Some(old));
+    assert_eq!(f.stored("quotes", id).await.1, Some(proof));
+
+    let preview = f.preview(&request).await.unwrap();
+    let revision = f.apply(request, preview).await.unwrap();
+    let new = f.acceptance("quotes", id, "Sale").await.unwrap();
+    assert_ne!(new, old);
+    assert_eq!(f.stored("quotes", id).await, (None, None));
+    assert_eq!(f.acceptance_of_proof(proof).await, old);
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "5.50").await;
+    f.put("quotes", id, revision, vec![("Price", money_cell("110.00", "USD"))]).await.unwrap();
+    let (amount, proof) = f.stored("quotes", id).await;
+    assert_eq!(amount.as_deref(), Some("25"));
+    assert_eq!(f.acceptance_of_proof(proof.unwrap()).await, new);
 }
 
 #[tokio::test]
@@ -794,6 +876,13 @@ async fn a_table_can_only_declare_a_conversion_it_can_carry() {
         let status = result.unwrap_err();
         assert_eq!(message_key(&status), key, "{status:?}");
     };
+    // A money declaration can never imply a rate, even when only one exists.
+    for missing in ["", "Other"] {
+        let rejected = fixture.create("unbound", vec![
+            quote_date(), rate("Sale", "USD", "EUR"), converted_price("USD", missing),
+        ]).await.unwrap_err();
+        assert_eq!(rejected.code(), Code::InvalidArgument);
+    }
     // No such date column.
     refused(
         fixture.create("a", vec![rate("Sale", "USD", "EUR"), converted_price("USD", "Sale")]).await,
