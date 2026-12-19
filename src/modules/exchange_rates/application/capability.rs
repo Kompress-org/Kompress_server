@@ -1,5 +1,5 @@
 use common::field_type::FieldType;
-use crate::table_definition::models::TableDefinitionRequest;
+use crate::table_definition::models::{ColumnSemantics, TableDefinitionRequest};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
@@ -34,6 +34,33 @@ impl Capability for ExchangeRatesCapability {
 
     fn column_types(&self) -> &'static [ColumnTypeSpec] {
         super::currency_sources::COLUMN_TYPES
+    }
+
+    // Both profile details and the import descriptor must expose only local
+    // selectors as inputs. The accepted quote always belongs to the server.
+    async fn column_metadata(
+        &self,
+        pool: &sqlx::PgPool,
+        table_definition_ids: &[i64],
+    ) -> Result<Vec<(i64, String, ColumnSemantics)>, Status> {
+        let fields = sqlx::query_as::<_, (i64, String, Option<String>)>(
+            "SELECT selection.table_definition_id, field.physical_name,
+                    CASE WHEN field.id <> selection.id THEN selection.display_name END
+             FROM table_definition_rates rate
+             JOIN table_definition_columns selection ON selection.id = rate.rate_column_id
+             JOIN table_definition_columns field ON field.table_definition_id = selection.table_definition_id
+               AND (field.id = selection.id OR (rate.owner_rate_column_id IS NOT NULL
+                    AND field.generated_from_physical_column = selection.physical_name))
+             WHERE selection.table_definition_id = ANY($1)",
+        ).bind(table_definition_ids).fetch_all(pool).await.map_err(crate::error::internal)?;
+        Ok(fields.into_iter().map(|(table, field, parent)| {
+            (table, field, ColumnSemantics {
+                generated: parent.is_some(),
+                read_only: true,
+                renameable: true,
+                generated_from: parent.unwrap_or_default(),
+            })
+        }).collect())
     }
 
     fn uses_definition(&self, request: &crate::table_definition::models::TableDefinitionRequest) -> bool {

@@ -488,23 +488,19 @@ pub async fn get_profile_details(
             let mut column_semantics_by_name = columns
                 .iter()
                 .map(|column| {
-                    let mut semantics = column_semantics(
+                    let semantics = column_semantics(
                         &column.field_type,
                         generated_from
                             .and_then(|parents| parents.get(&column.name))
                             .map(String::as_str),
                     );
-                    if column.exchange_rate.is_some() { semantics.read_only = true; }
                     (column.name.clone(), semantics)
                 })
                 .collect::<HashMap<_, _>>();
             for (name, role) in rate_companions_by_table.remove(&rec.id).unwrap_or_default() {
                 if let Some(semantics) = column_semantics_by_name.get_mut(&name) {
                     semantics.generated = true;
-                    semantics.read_only = matches!(role.as_str(), "converted" | "conversion")
-                        || rates_by_column
-                            .get(&(rec.id, semantics.generated_from.clone()))
-                            .is_some_and(|rate| !rate.owner_rate_column.is_empty());
+                    semantics.read_only = matches!(role.as_str(), "converted" | "conversion");
                 }
             }
             for (column_name, metadata) in module_semantics_by_table

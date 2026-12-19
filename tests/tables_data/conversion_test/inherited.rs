@@ -93,9 +93,20 @@ async fn a_child_uses_the_accepted_owner_quote_and_basis_only_by_explicit_opt_in
     .into_inner();
     for (name, inherited) in [("items", true), ("fees", false)] {
         let table = details.tables.iter().find(|table| table.name == name).unwrap();
+        let descriptor = server::table_structure::get_table_import_descriptor(
+            &f.pool,
+            common::proto::kompress::table_structure::GetTableImportDescriptorRequest {
+                profile_name: f.profile.clone(), table_name: name.into(),
+            },
+        ).await.unwrap();
+        let input = |alias: &str| descriptor.fields.iter().find(|field| field.name == alias).unwrap();
         assert!(table.column_behaviors["Sale"].read_only);
+        assert!(!input("Sale").writable);
+        assert!(input("Sale").accepted_kinds.is_empty());
         for selector in ["Sale rate mode", "Sale rate date", "Sale rate"] {
             assert_eq!(table.column_behaviors[selector].read_only, inherited);
+            assert_eq!(input(selector).writable, !inherited);
+            assert_eq!(input(selector).generated_from, "Sale");
         }
     }
     let items = details.tables.iter().find(|table| table.name == "items").unwrap();
