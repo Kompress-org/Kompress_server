@@ -921,6 +921,21 @@ pub fn money(amount: &str, currency: &str) -> Option<::common::proto::kompress::
     })
 }
 
+pub fn manual_cell(value: ::common::proto::kompress::common::CellValue) -> ::common::proto::kompress::common::CellValue {
+    use ::common::proto::kompress::common::{CellValue, cell_value::Kind};
+    CellValue { kind: Some(Kind::ManualValue(Box::new(value))) }
+}
+
+pub fn automatic_cell() -> ::common::proto::kompress::common::CellValue {
+    use ::common::proto::kompress::common::{CellValue, Empty, cell_value::Kind};
+    CellValue { kind: Some(Kind::AutomaticValue(Empty {})) }
+}
+
+pub fn reset_cell() -> ::common::proto::kompress::common::CellValue {
+    use ::common::proto::kompress::common::{CellValue, Empty, cell_value::Kind};
+    CellValue { kind: Some(Kind::ResetValue(Empty {})) }
+}
+
 pub fn decimal_cell(value: impl ToString) -> ::common::proto::kompress::common::CellValue {
     ::common::proto::kompress::common::CellValue {
         kind: Some(::common::proto::kompress::common::cell_value::Kind::Decimal(value.to_string())),

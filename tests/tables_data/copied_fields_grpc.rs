@@ -8,7 +8,7 @@ use tonic::Code;
 
 use super::{actor, assert_code, authenticated, reload_permissions};
 use super::super::lifecycle_policy_test::{Fixture, column, copied, integer, ledger_goods, projected, text};
-use crate::common::{decimal_cell, link_cell, money_cell};
+use crate::common::{automatic_cell, decimal_cell, link_cell, manual_cell, money_cell, reset_cell};
 
 fn source(request: &CopiedFieldsRequest, column: &str) -> common::proto::kompress::tables_data::LedgerPositionRequest {
     use common::proto::kompress::tables_data::{CopiedFieldOrigin, GetTableDataVersionRequest, LedgerPositionRequest};
@@ -72,7 +72,6 @@ async fn refresh_copy(
 #[tokio::test]
 #[serial_test::serial(db)]
 async fn prod10_issue_keeps_price_and_batch_independent_and_reposts_the_effective_total() {
-    use common::proto::kompress::common::{CellValue, Empty, cell_value::Kind};
     use common::proto::kompress::table_definition::GetProfileDetailsRequest;
     let (f, card) = prod10_card().await;
     let tables = server::table_definition::get_profile_details(&f.pool, crate::common::superadmin_request(
@@ -94,9 +93,8 @@ async fn prod10_issue_keeps_price_and_batch_independent_and_reposts_the_effectiv
     }
 
     prod10_receipt(&f, card).await;
-    let manual = CellValue { kind: Some(Kind::ManualValue(Box::new(money_cell("10.00", "EUR")))) };
     let id = f.post("Vydaj", vec![
-        ("Karta", link_cell(card)), ("Pocet_MJ", decimal_cell("2")), ("Cena", manual),
+        ("Karta", link_cell(card)), ("Pocet_MJ", decimal_cell("2")), ("Cena", manual_cell(money_cell("10.00", "EUR"))),
         ("Spolu", money_cell("20.00", "EUR")),
     ]).await.unwrap();
     f.put("Skladova_karta", card, vec![("PC", money_cell("12.00", "EUR")), ("Sarza", text("B2"))]).await.unwrap();
@@ -107,8 +105,7 @@ async fn prod10_issue_keeps_price_and_batch_independent_and_reposts_the_effectiv
     assert_eq!(f.read("Vydaj", id, "Sarza").await, "B1");
     assert_eq!(f.read("Vydaj", id, "Spolu").await, "20.00");
     assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "60.00");
-    let reset = CellValue { kind: Some(Kind::ResetValue(Box::new(CellValue { kind: Some(Kind::Empty(Empty {})) }))) };
-    f.put("Vydaj", id, vec![("Cena", reset), ("Spolu", money_cell("24.00", "EUR"))]).await.unwrap();
+    f.put("Vydaj", id, vec![("Cena", reset_cell()), ("Spolu", money_cell("24.00", "EUR"))]).await.unwrap();
     assert_eq!(f.read("Vydaj", id, "Cena").await, "12.00");
     assert_eq!(f.read("Vydaj", id, "Spolu").await, "24.00");
     assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "56.00");
@@ -143,7 +140,7 @@ async fn prod10_order_keeps_transaction_terms_while_descriptions_follow_the_cata
     let line = f.post("Tovar", vec![
         ("C.Zakazky", link_cell(order)), ("C.Karty", link_cell(card)),
         ("PocetMJ", decimal_cell("1")), ("NC", money_cell("8.00", "EUR")),
-        ("JPC", money_cell("9.00", "EUR")), ("DPH %", decimal_cell("15")),
+        ("JPC", manual_cell(money_cell("9.00", "EUR"))), ("DPH %", manual_cell(decimal_cell("15"))),
     ]).await.unwrap();
     let product = f.read("Skladova_karta", card, "C.Tovaru").await.parse::<i64>().unwrap();
     f.put("Sk_Osnova", product, vec![("Tovar", text("Steel bolt"))]).await.unwrap();
@@ -202,8 +199,6 @@ async fn prod10_receipt_correction_keeps_the_order_cost_at_its_copied_movement_u
 #[serial_test::serial(db)]
 async fn manual_copy_intent_survives_equal_prices_and_selective_refresh_until_reset() {
     use common::proto::kompress::common::{CellValue, Empty, cell_value::Kind};
-    let manual = |cell| CellValue { kind: Some(Kind::ManualValue(Box::new(cell))) };
-    let reset = |cell| CellValue { kind: Some(Kind::ResetValue(Box::new(cell))) };
     let empty = || CellValue { kind: Some(Kind::Empty(Empty {})) };
     let price = || money_cell("100.00", "EUR");
     let f = Fixture::new().await;
@@ -215,13 +210,15 @@ async fn manual_copy_intent_survives_equal_prices_and_selective_refresh_until_re
     f.define("lines", vec![copied("product", "products"), purchase]).await;
     let product = f.post("products", vec![("amount", price())]).await.unwrap();
     let line = |value| vec![("product", link_cell(product)), ("PURCHASE", value)];
-    let pinned = f.post("lines", line(manual(price()))).await.unwrap();
-    let automatic = f.post("lines", line(price())).await.unwrap();
-    let edited = f.post("lines", line(reset(empty()))).await.unwrap();
+    let pinned = f.post("lines", line(manual_cell(price()))).await.unwrap();
+    let automatic = f.post("lines", line(automatic_cell())).await.unwrap();
+    let edited = f.post("lines", line(reset_cell())).await.unwrap();
     let revision = f.revision("lines", edited).await;
-    f.put("lines", edited, vec![("purchase", manual(price()))]).await.unwrap();
+    f.put("lines", edited, vec![("purchase", manual_cell(price()))]).await.unwrap();
     assert!(f.revision("lines", edited).await > revision);
-    for invalid in [manual(empty()), manual(text("")), reset(price()), reset(text("")), manual(reset(empty()))] {
+    for invalid in [price(), money_cell("99.00", "EUR"), empty(), manual_cell(empty()), manual_cell(text("")),
+        manual_cell(reset_cell()), manual_cell(automatic_cell()), manual_cell(manual_cell(price()))] {
+        assert_code(f.post("lines", line(invalid.clone())).await, Code::InvalidArgument);
         assert_code(f.put("lines", edited, vec![("purchase", invalid)]).await, Code::InvalidArgument);
     }
 
@@ -240,8 +237,10 @@ async fn manual_copy_intent_survives_equal_prices_and_selective_refresh_until_re
         assert_eq!(f.read("lines", id, "purchase").await, if id == automatic { "120.00" } else { "100.00" });
     }
     f.put("products", product, vec![("amount", money_cell("140.00", "EUR"))]).await.unwrap();
-    f.put("lines", pinned, vec![("purchase", reset(empty()))]).await.unwrap();
+    f.put("lines", pinned, vec![("purchase", reset_cell())]).await.unwrap();
     assert_eq!(f.read("lines", pinned, "purchase").await, "120.00");
+    f.put("lines", edited, vec![("purchase", automatic_cell())]).await.unwrap();
+    assert_eq!(f.read("lines", edited, "purchase").await, "120.00");
 }
 
 #[tokio::test]
@@ -269,7 +268,7 @@ async fn switching_products_distinguishes_an_explicit_old_price_from_an_omitted_
     assert!(status.owner_link_column.is_none());
     for id in [negotiated, automatic] {
         let mut data = std::collections::HashMap::from([("PRODUCT".to_owned(), link_cell(second))]);
-        if id == negotiated { data.insert("purchase".into(), money_cell("100.00", "EUR")); }
+        if id == negotiated { data.insert("purchase".into(), manual_cell(money_cell("100.00", "EUR"))); }
         let update = PutTableDataRequest {
             profile_name: f.profile.clone(), table_name: "lines".into(), id, data,
             expected_revision: f.revision("lines", id).await,
@@ -348,7 +347,7 @@ async fn refresh_one_copy_protects_its_generation_and_keeps_the_manual_price() {
     ]).await;
     let prices = |buy, sell| vec![("buy", integer(buy)), ("sell", integer(sell))];
     let product = f.post("products", prices(150, 300)).await.unwrap();
-    let line = f.post("lines", vec![("product", link_cell(product)), ("purchase", integer(130))]).await.unwrap();
+    let line = f.post("lines", vec![("product", link_cell(product)), ("purchase", manual_cell(integer(130)))]).await.unwrap();
     f.put("products", product, prices(200, 400)).await.unwrap();
     let writer = crate::common::data_writer(&f.pool, &f.profile).await;
     let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
@@ -395,7 +394,7 @@ async fn refresh_one_copy_protects_its_generation_and_keeps_the_manual_price() {
     service.apply_copied_fields(authenticated(writer, reset)).await.unwrap();
     assert_eq!(f.read("lines", line, "purchase").await, "250");
     assert_eq!(f.read("lines", line, "sale").await, "300");
-    f.put("lines", line, vec![("purchase", integer(140))]).await.unwrap();
+    f.put("lines", line, vec![("purchase", manual_cell(integer(140)))]).await.unwrap();
     let mut replace = review(&f, line, "purchase", CopiedFieldAction::RefreshReplaceOverride).await;
     let review_replace = service.preview_copied_fields(authenticated(writer, replace.clone())).await.unwrap().into_inner();
     replace.preview_token = review_replace.preview_token;

@@ -712,7 +712,7 @@ async fn registry_refresh_preserves_company_history_and_advances_only_approved_l
             data: HashMap::from([
                 ("Supplier".into(), common::cell_input::accepted_link_value(original.id, original.version).unwrap()),
                 ("Contact".into(), text(contact)),
-                ("Mailing city".into(), text("Local override")),
+                ("Mailing city".into(), crate::common::manual_cell(text("Local override"))),
             ]),
         }, &indexer).await.unwrap();
         ids.push(saved.inserted_id);
