@@ -14,6 +14,8 @@ use crate::column_types::conversion;
 const WAITING_CONVERSIONS_LIMIT: usize = 200;
 
 struct Table {
+    id: i64,
+    role: String,
     name: String,
     source: table_source::TableSource,
     names: ColumnNames,
@@ -30,19 +32,17 @@ async fn tables(
     crate::capabilities::runtime::selection::require_enabled(pool, profile, "exchange_rates")
         .await?;
     let role = rbac::role_of(pool, request).await?;
-    let definitions = sqlx::query!(
+    let definitions = sqlx::query_as::<_, (i64, String, serde_json::Value)>(
         r#"SELECT definition.id, definition.table_name, definition.columns
          FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
          WHERE definition.deleted = FALSE AND profile.name = $1
-           AND EXISTS (SELECT 1 FROM table_definition_conversions conversion
-                       JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
-                       WHERE amount.table_definition_id = definition.id)
+           AND EXISTS (SELECT 1 FROM table_definition_rates rate
+                       JOIN table_definition_columns selection ON selection.id = rate.rate_column_id
+                       WHERE selection.table_definition_id = definition.id)
          ORDER BY definition.id"#,
-        profile,
-    ).fetch_all(pool).await.map_err(crate::error::internal)?;
+    ).bind(profile).fetch_all(pool).await.map_err(crate::error::internal)?;
     let mut tables = Vec::new();
-    'tables: for definition in definitions {
-        let name: String = definition.table_name;
+    'tables: for (id, name, columns) in definitions {
         for action in [rbac::action::READ, rbac::action::UPDATE] {
             match rbac::authorize_table_for_role(pool, &role, profile, &name, action).await {
                 Ok(()) => (),
@@ -50,9 +50,8 @@ async fn tables(
                 Err(error) => return Err(error),
             }
         }
-        let id = definition.id;
-        let columns: Vec<ColumnDefinition> = serde_json::from_value(definition.columns)
-        .map_err(crate::error::internal)?;
+        let columns: Vec<ColumnDefinition> = serde_json::from_value(columns)
+            .map_err(crate::error::internal)?;
         let mappings = load_table_column_mappings(pool, id, &columns)
             .await
             .map_err(crate::error::internal)?;
@@ -61,7 +60,7 @@ async fn tables(
             crate::column_types::row_currency::CurrencySources::load(&mut connection, id, &mappings).await?
         };
         tables.push(Table {
-            name,
+            id, role: role.clone(), name,
             source: table_source::load(pool, id).await?,
             names: ColumnNames::from_mappings(&mappings)?,
             conversions: conversion::load(pool, id, &mappings).await?,
@@ -84,8 +83,8 @@ async fn reason(
     let selection = super::resolve_exchange_rate_selection(selection.clone(), row.date)
         .map_err(super::service::error)?;
     let custom = selection.custom_rate_record_id.is_some();
-    let result = super::convert_with_selection_on_connection(
-        conn, profile, row.amount, CurrencyCode::from_iso(row.target_currency), selection,
+    let result = super::conversion::resolve_rate_on_connection(
+        conn, profile, CurrencyCode::from_iso(row.source_currency), CurrencyCode::from_iso(row.target_currency), &selection,
     ).await;
     match result {
         Ok(_) => Ok(WaitingReason::Ready),
@@ -115,7 +114,7 @@ pub(super) async fn list(
         let mut reasons = std::collections::HashMap::new();
         let remaining = WAITING_CONVERSIONS_LIMIT + 1 - rows.len();
         for row in conversion::waiting_rows(
-            &mut connection,
+            &mut connection, table.id, Some(&table.role),
             &table.conversions,
             &table.currency_sources,
             &table.source,
@@ -137,7 +136,9 @@ pub(super) async fn list(
                 table_name: table.name.clone(),
                 record_id: row.record_id,
                 amount_column_name: row.amount_column_name,
-                amount: Some(common::iso_money::money_to_proto(&row.amount)),
+                amount: row.amount.as_ref().map(common::iso_money::money_to_proto),
+                source_currency: row.source_currency.iso_alpha_code.to_owned(),
+                rate_column: row.rate_column,
                 target_currency: row.target_currency.iso_alpha_code.to_owned(),
                 date: row.date.to_string(),
                 reason: reason.into(),

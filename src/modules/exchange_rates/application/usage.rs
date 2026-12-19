@@ -1,5 +1,5 @@
-//! A saved quote is used only while a live row holds its proof. A later
-//! unrelated edit can advance the row revision without replacing that proof.
+//! Show live uses of an accepted rate, including headers with no amounts.
+//! A later unrelated edit can advance the row revision without replacing a proof.
 use common::proto::kompress::exchange_rates::{
     CustomRateUsageAmount, CustomRateUsageRow, CustomRateUsageState as State,
     ListCustomRateUsageRequest, ListCustomRateUsageResponse,
@@ -74,6 +74,7 @@ struct Amount {
 
 enum Origin {
     Ordinary(ConversionColumn),
+    Acceptance(ConversionColumn),
     Pricing(String),
     Posting(String),
 }
@@ -81,14 +82,15 @@ enum Origin {
 impl Amount {
     fn conversion(&self) -> Option<&ConversionColumn> {
         match &self.origin {
-            Origin::Ordinary(column) => Some(column),
+            Origin::Ordinary(column) | Origin::Acceptance(column) => Some(column),
             Origin::Pricing(_) | Origin::Posting(_) => None,
         }
     }
 
     fn target(&self) -> Option<&str> {
         match &self.origin {
-            Origin::Ordinary(column) => Some(&column.converted),
+            Origin::Ordinary(column) => column.member.as_ref().map(|member| member.converted.as_str()),
+            Origin::Acceptance(_) => None,
             Origin::Pricing(physical) => Some(physical),
             // A posting's evidence refers to the journal line, not the source row.
             Origin::Posting(_) => None,
@@ -142,9 +144,8 @@ impl Record {
                     .filter_map(Amount::conversion)
                     .filter(|c| c.rate == local.rate)
                     .any(|c| {
-                        [&c.rate, &c.link, &c.converted, &c.rate_date]
-                            .into_iter()
-                            .any(|name| self.locked_columns.contains(name))
+                        c.outputs().chain([c.rate.as_str(), c.rate_mode.as_str()])
+                            .any(|name| self.locked_columns.iter().any(|locked| locked == name))
                     });
                 if !locked {
                     state = State::Editable;
@@ -155,7 +156,7 @@ impl Record {
             }
             matched.push(CustomRateUsageAmount {
                 amount_column: amount.alias.clone(),
-                rate_group: column.map(|c| c.rate_group.clone()).unwrap_or_default(),
+                rate_column: column.map(|c| c.rate_column.clone()).unwrap_or_default(),
                 custom_rate_version: version,
                 inherit_owner_rate: inherited,
                 refreshable,
@@ -197,7 +198,7 @@ impl Proofs {
              SELECT live.id, live.row_revision, proof.version
              FROM proofs proof JOIN {} live ON live.proof_id = proof.id
                AND live.id = (proof.usage ->> 'record_id')::BIGINT
-             WHERE live.id > $4 AND proof.usage -> 'table_definition_id' = to_jsonb($5::BIGINT)
+             WHERE live.id > $4 AND NOT proof.is_rate AND proof.usage -> 'table_definition_id' = to_jsonb($5::BIGINT)
                AND proof.usage ->> 'column_physical_name' = $6
              ORDER BY live.id LIMIT $7",
             self.sql, lines.relation,
@@ -270,8 +271,8 @@ impl Proofs {
                 }
                 Ok(())
             };
-            if let Some(column) = conversions.iter().find(|c| c.link == link.physical_name) {
-                add(physical, Origin::Ordinary(column.clone()))?;
+            if let Some(column) = conversions.iter().find(|c| c.member.as_ref().is_some_and(|member| member.link == link.physical_name)) {
+                if visibility.is_visible(&column.rate_column) { add(physical, Origin::Ordinary(column.clone()))?; }
             } else if let Some(posting) = accounting
                 .as_ref()
                 .filter(|posting| posting.debit == physical)
@@ -282,6 +283,16 @@ impl Proofs {
                 }
             } else {
                 add(physical, Origin::Pricing(physical.to_owned()))?;
+            }
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for column in &conversions {
+            if seen.insert(&column.accepted) && visibility.is_visible(&column.rate_column) {
+                amounts.push(Amount {
+                    alias: String::new(),
+                    link: column.accepted.clone(),
+                    origin: Origin::Acceptance(column.clone()),
+                });
             }
         }
         if amounts.is_empty() {
@@ -304,8 +315,15 @@ impl Proofs {
             .enumerate()
             .map(|(index, column)| {
                 let side = match &column.origin {
-                    Origin::Posting(side) => format!(" AND live.{} <> 0", quote(side)),
-                    _ => String::new(),
+                    Origin::Posting(side) => format!(" AND NOT proof.is_rate AND live.{} <> 0", quote(side)),
+                    Origin::Acceptance(rate) => {
+                        let mut clause = " AND proof.is_rate".to_string();
+                        for member in conversions.iter().filter(|c| c.accepted == rate.accepted).filter_map(|c| c.member.as_ref()) {
+                            clause.push_str(&format!(" AND live.{} IS NULL", quote(&member.link)));
+                        }
+                        clause
+                    }
+                    _ => " AND NOT proof.is_rate".to_string(),
                 };
                 format!(
                     "SELECT live.id, {index} AS slot, proof.version
@@ -398,11 +416,13 @@ pub(super) async fn list(
         rates_id,
         rate_id: request.custom_rate_record_id,
         sql: format!(
-            "SELECT conversion.id, evidence.usage,
+            "SELECT COALESCE(conversion.id, evidence.id) AS id, evidence.usage,
+                    evidence.usage ->> 'kind' = 'accepted_rate' AS is_rate,
                     (evidence.provider_evidence ->> 'custom_rate_version')::BIGINT AS version
-             FROM {} evidence JOIN {} conversion ON conversion.metadata_id = evidence.id
-             WHERE evidence.schema_id = $1 AND conversion.schema_id = $1
-               AND evidence.module_id = 'exchange_rates' AND evidence.usage ->> 'kind' = 'record'
+             FROM {} evidence LEFT JOIN {} conversion ON conversion.metadata_id = evidence.id AND conversion.schema_id = $1
+             WHERE evidence.schema_id = $1 AND evidence.module_id = 'exchange_rates'
+               AND ((evidence.usage ->> 'kind' = 'record' AND conversion.id IS NOT NULL)
+                    OR evidence.usage ->> 'kind' = 'accepted_rate')
                AND evidence.provider_evidence ->> 'custom_rate_record_id' IS NOT NULL
                AND evidence.provider_evidence -> 'custom_rate_table_definition_id' = to_jsonb($2::BIGINT)
                AND evidence.provider_evidence -> 'custom_rate_record_id' = to_jsonb($3::BIGINT)",
@@ -416,12 +436,14 @@ pub(super) async fn list(
     };
     let tables = sqlx::query_as::<_, Table>(
         r#"SELECT t.id, t.table_name, COALESCE(root.table_name, t.table_name) AS root_name, t.table_kind,
-                  array_remove(array_agg(col.id), NULL) AS proof_columns
+                  array_remove(array_agg(CASE WHEN col.generated_role = $3 THEN col.id END), NULL) AS proof_columns
            FROM active_table_definitions t
            LEFT JOIN table_definition_links link ON link.source_table_id = t.id AND link.linked_table_id = $2
            LEFT JOIN table_definition_columns col ON col.id = link.column_id AND col.table_definition_id = t.id
            LEFT JOIN active_table_definitions root ON root.id = t.root_table_definition_id AND root.schema_id = t.schema_id
-           WHERE t.schema_id = $1 AND NOT t.is_global AND (col.generated_role = $3 OR t.id = $5)
+           WHERE t.schema_id = $1 AND NOT t.is_global AND (col.generated_role = $3 OR t.id = $5
+               OR EXISTS (SELECT 1 FROM table_definition_rates rate JOIN table_definition_columns c ON c.id = rate.rate_column_id
+                          WHERE c.table_definition_id = t.id))
              AND t.table_name COLLATE "C" >= $4
              AND (t.root_table_definition_id IS NULL OR root.id IS NOT NULL)
            GROUP BY t.id, t.table_name, root.table_name, t.table_kind
