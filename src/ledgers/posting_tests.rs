@@ -841,8 +841,14 @@ async fn subtract_posting_flips_sign_and_recomputes_target_derived_columns(pool:
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn ledger_postings_and_repost_work_through_projected_link_column(pool: sqlx::PgPool) {
+    use crate::auth::{jwt::Claims, rbac};
+    use crate::tables_data::grpc::TablesDataService;
     use common::proto::kompress::table_definition::{LinkMode, LinkedValueDefinition};
+    use common::proto::kompress::tables_data::{
+        OwnerMoveReview, PutTableDataConfirmedRequest, tables_data_server::TablesData,
+    };
 
     crate::db::migrate(&pool).await.unwrap();
     let raw_pool = pool.clone();
@@ -987,20 +993,56 @@ async fn ledger_postings_and_repost_work_through_projected_link_column(pool: sql
     assert_eq!(read(&pool, chair, "stock").await, "9");
     assert_eq!(read(&pool, table, "stock").await, "6");
 
-    // Re-linking `card` moves the posting to the new projected target.
-    put_table_data(
-        &raw_pool,
-        PutTableDataRequest {
-            profile_name: PROFILE.to_string(),
-            table_name: "receipts".to_string(),
-            id: first.inserted_id,
-            data: HashMap::from([("card".to_string(), link(table_card))]),
-            expected_revision: updated.row_revision,
-        },
-        &indexer_tx,
-    )
-    .await
-    .unwrap();
+    // Replacing the copied card changes the projected posting target and requires review.
+    let relink = PutTableDataRequest {
+        profile_name: PROFILE.to_string(),
+        table_name: "receipts".to_string(),
+        id: first.inserted_id,
+        data: HashMap::from([("card".to_string(), link(table_card))]),
+        expected_revision: updated.row_revision,
+    };
+    let receipt = GetTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "receipts".into(), id: first.inserted_id,
+    };
+    let before = get_table_data(&pool, receipt.clone()).await.unwrap().data;
+    let refused = put_table_data(&raw_pool, relink.clone(), &indexer_tx).await.unwrap_err();
+    assert_eq!(refused.code(), Code::FailedPrecondition);
+    assert_eq!(refused.metadata().get("kompress-message-key").unwrap(), "server-link-review-required");
+    assert_eq!(get_table_data(&pool, receipt.clone()).await.unwrap().data, before);
+    assert_eq!(read(&pool, chair, "stock").await, "9");
+    assert_eq!(read(&pool, table, "stock").await, "6");
+
+    let actor = sqlx::query_scalar(
+        "INSERT INTO users (username, role, phone_country) VALUES ('receipt_editor', 'accountant', 'SK') RETURNING id",
+    ).fetch_one(&raw_pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, 'read'), ('accountant', $2, 'update')",
+    ).bind(rbac::profile_object(PROFILE)).bind(rbac::table_object(PROFILE, "receipts"))
+        .execute(&raw_pool).await.unwrap();
+    if rbac::init_rbac(&raw_pool).await.is_err() {
+        rbac::reload(&raw_pool).await.unwrap();
+    }
+    let service = TablesDataService { db_pool: pool.clone(), indexer_tx: indexer_tx.clone() };
+    let request = |preview_token| {
+        let mut request = tonic::Request::new(PutTableDataConfirmedRequest {
+            update: Some(relink.clone()),
+            owner_move: Some(OwnerMoveReview { preview_token, ..Default::default() }),
+            ..Default::default()
+        });
+        request.extensions_mut().insert(Claims { sub: actor, exp: i64::MAX, iat: 0, epoch: 0 });
+        request
+    };
+    let preview = service.preview_owner_move(request(String::new())).await.unwrap().into_inner();
+    assert_eq!(preview.ledgers.len(), 2);
+    for (id, old, new) in [(chair, 9, 0), (table, 6, 15)] {
+        let target = preview.ledgers.iter().find(|row| row.table_name == "goods" && row.id == id).unwrap();
+        assert!(target.changes.iter().any(|change| change.column == "stock"
+            && change.before == Some(integer(old)) && change.after == Some(integer(new))));
+    }
+    assert_eq!(get_table_data(&pool, receipt).await.unwrap().data, before);
+    assert_eq!(read(&pool, chair, "stock").await, "9");
+    assert_eq!(read(&pool, table, "stock").await, "6");
+    service.put_table_data_confirmed(request(preview.preview_token)).await.unwrap();
     assert_eq!(read(&pool, chair, "stock").await, "0");
     assert_eq!(read(&pool, table, "stock").await, "15");
 
