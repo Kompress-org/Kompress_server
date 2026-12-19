@@ -742,8 +742,8 @@ pub(super) async fn delivery_sources(
         "SELECT delivery.id, delivery.source_table_ids, COALESCE(root.table_name, source.table_name)
          FROM einvoicing_deliveries delivery
          JOIN schemas profile ON profile.id = delivery.schema_id
-         JOIN table_definitions source ON source.id = delivery.source_table_id AND source.schema_id = profile.id
-         LEFT JOIN table_definitions root ON root.id = source.root_table_definition_id
+         JOIN active_table_definitions source ON source.id = delivery.source_table_id AND source.schema_id = profile.id
+         LEFT JOIN active_table_definitions root ON root.id = source.root_table_definition_id
          WHERE profile.name = $1 AND delivery.id = ANY($2)",
     )
     .bind(profile).bind(ids)
