@@ -11,7 +11,8 @@ use uuid::Uuid;
 
 use super::incoming_snapshot::{InvoiceV1, Stored};
 use super::{incoming_invoice, service, storage};
-use crate::column_types::money::read_money_proto_in;
+use crate::column_types::money::{self, IsoMoney, money_to_proto, read_money_proto_in};
+use crate::currency_conversion::ConversionResult;
 use crate::db::DatabaseContext;
 use crate::digest::sha256_hex;
 use crate::modules::accounting::{posting, relations};
@@ -238,6 +239,7 @@ fn journal(
         account: supplier.to_owned(),
         side: supplier_side.into(),
         amount: invoice.gross.clone(),
+        conversion_options: request.conversion_options.clone(),
         ..Default::default()
     }];
     let mut allocated = Decimal::ZERO;
@@ -265,7 +267,7 @@ fn journal(
             side: allocation_side.into(),
             amount: split.amount.clone(),
             description: split.description.clone(),
-            ..Default::default()
+            conversion_options: request.conversion_options.clone(),
         });
     }
     if allocated != total {
@@ -287,15 +289,12 @@ fn journal(
     })
 }
 
-pub(super) async fn create_journal(
-    db: &DatabaseContext,
-    indexer: &mpsc::Sender<IndexCommand>,
-    actor: Uuid,
+async fn journal_context(
+    tx: &mut Transaction<'_, Postgres>,
     request: &api::CreateReceivedJournalRequest,
-) -> Result<api::ReceivedDocument, Status> {
-    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+) -> Result<(relations::AccountingRelations, storage::Channel, Review), Status> {
     let (schema_id, channel, review) = lock_review(
-        &mut tx,
+        tx,
         &request.profile_name,
         &request.channel,
         request.id,
@@ -304,24 +303,154 @@ pub(super) async fn create_journal(
     )
     .await?;
     let relations =
-        relations::resolve_accounting_relations_in_transaction(&mut tx, &request.profile_name)
+        relations::resolve_accounting_relations_in_transaction(tx, &request.profile_name)
             .await?;
     if relations.schema_id() != schema_id {
         return Err(crate::error::internal("Inconsistent accounting profile"));
     }
+    Ok((relations, channel, review))
+}
+
+fn approved_journal(
+    review: Review,
+    request: &api::CreateReceivedJournalRequest,
+) -> Result<PostJournalRequest, Status> {
+    if review.review_status != State::Approved {
+        return Err(Status::failed_precondition(
+            "Only an approved invoice without a journal can be posted.",
+        ));
+    }
+    if request.conversion_options.is_none() && !request.rounding_account.is_empty() {
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-invoice-rounding-account"));
+    }
+    journal(&review.invoice.to_proto(), request)
+}
+
+fn review_conversion_again() -> Status {
+    crate::i18n::status(tonic::Code::FailedPrecondition, "server-invoice-conversion-review")
+}
+
+/// One invoice uses one direct quote. The provider may return different
+/// evidence after a correction even when the rounded amounts are identical.
+fn conversion_review(
+    request: &api::CreateReceivedJournalRequest,
+    conversions: &[ConversionResult],
+) -> Result<api::ReceivedJournalConversion, Status> {
+    let (supplier, allocations) = conversions.split_first().ok_or_else(review_conversion_again)?;
+    let rate = &supplier.details;
+    if allocations.len() != request.allocations.len() || allocations.iter().any(|entry| {
+        entry.module_id != supplier.module_id
+            || entry.original.currency() != supplier.original.currency()
+            || entry.converted.currency() != supplier.converted.currency()
+            || entry.details.source_id != rate.source_id
+            || entry.details.rate_date != rate.rate_date
+            || entry.details.source_units != rate.source_units
+            || entry.details.target_units != rate.target_units
+            || entry.details.evidence != rate.evidence
+    }) {
+        return Err(review_conversion_again());
+    }
+    let total = money::sum(
+        supplier.converted.currency().iso_alpha_code,
+        allocations.iter().map(|line| line.converted),
+    )?;
+    let difference = money::subtract(supplier.converted, total)?;
+    let rounding_account = request.rounding_account.trim();
+    if !rounding_account.is_empty() {
+        if difference.amount().is_zero() || rounding_account == request.supplier_account.trim() {
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-invoice-rounding-account"));
+        }
+        posting::AccountNumber::parse(rounding_account).map_err(Status::invalid_argument)?;
+    }
+    let mut review = api::ReceivedJournalConversion {
+        source_id: rate.source_id.clone(),
+        rate_date: rate.rate_date.map(|date| date.to_string()).unwrap_or_default(),
+        original_units: rate.source_units.map(|units| {
+            money_to_proto(&IsoMoney::from_decimal(units, supplier.original.currency()))
+        }),
+        accounting_units: rate.target_units.map(|units| {
+            money_to_proto(&IsoMoney::from_decimal(units, supplier.converted.currency()))
+        }),
+        supplier_amount: Some(money_to_proto(&supplier.converted)),
+        allocation_amounts: allocations.iter().map(|line| money_to_proto(&line.converted)).collect(),
+        difference: Some(money_to_proto(&difference)),
+        rounding_account: rounding_account.to_string(),
+        review_sha256: String::new(),
+    };
+    if difference.amount().is_zero() || !rounding_account.is_empty() {
+        let mut inputs = request.clone();
+        inputs.conversion_review_sha256.clear();
+        let bytes = serde_json::to_vec(&(inputs, &review, supplier.module_id, &rate.evidence))
+            .map_err(crate::error::internal)?;
+        review.review_sha256 = sha256_hex(&bytes);
+    }
+    Ok(review)
+}
+
+pub(super) async fn preview_journal(
+    db: &DatabaseContext,
+    request: &api::CreateReceivedJournalRequest,
+) -> Result<api::ReceivedJournalPreview, Status> {
+    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    let (relations, _, review) = journal_context(&mut tx, request).await?;
+    let post = approved_journal(review, request)?;
+    let accounting_currency = relations::accounting_currency(&mut tx, &relations).await?;
+    let conversion = if request.conversion_options.is_some() {
+        let quotes = posting::preview_journal_conversions(&mut tx, &relations, &post, &accounting_currency).await?;
+        Some(conversion_review(request, &quotes)?)
+    } else {
+        None
+    };
+    tx.rollback().await.map_err(crate::error::database)?;
+    Ok(api::ReceivedJournalPreview { accounting_currency, conversion })
+}
+
+pub(super) async fn create_journal(
+    db: &DatabaseContext,
+    indexer: &mpsc::Sender<IndexCommand>,
+    actor: Uuid,
+    request: &api::CreateReceivedJournalRequest,
+) -> Result<api::ReceivedDocument, Status> {
+    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    let (relations, channel, review) = journal_context(&mut tx, request).await?;
+    let schema_id = relations.schema_id();
     let digest = sha256_hex(&request.encode_to_vec());
     if review.review_status == State::Journaled
         && review.journal_request_sha256.as_ref() == Some(&digest)
     {
         return commit(tx, &channel, request.id).await;
     }
-    if review.review_status != State::Approved {
-        return Err(Status::failed_precondition(
-            "Only an approved invoice without a journal can be posted.",
-        ));
+    let post = approved_journal(review, request)?;
+    if request.conversion_options.is_some() == request.conversion_review_sha256.is_empty() {
+        return Err(review_conversion_again());
     }
-    let post = journal(&review.invoice.to_proto(), request)?;
-    let id = posting::post_journal_in_transaction(&mut tx, post, Some(actor)).await?;
+    let allocation_side = post.lines.get(1).map(JournalLineInput::side)
+        .ok_or_else(|| crate::error::internal("Missing invoice allocation"))?;
+    let (id, conversions) = posting::post_journal_with_conversions(&mut tx, post, Some(actor)).await?;
+    // Check the actual evidence before commit, never a second lookup after posting.
+    if request.conversion_options.is_some() {
+        let reviewed = conversion_review(request, &conversions)?;
+        if reviewed.review_sha256 != request.conversion_review_sha256 {
+            return Err(review_conversion_again());
+        }
+        if !reviewed.rounding_account.is_empty() {
+            let adjustment = PostJournalRequest {
+                profile_name: request.profile_name.clone(),
+                journal_id: Some(id),
+                accounting_date: request.accounting_date.clone(),
+                // An append with no currency uses the journal's accounting currency.
+                lines: vec![JournalLineInput {
+                    account: reviewed.rounding_account,
+                    side: allocation_side.into(),
+                    amount: reviewed.difference,
+                    description: crate::i18n::text("server-invoice-rounding-line"),
+                    conversion_options: None,
+                }],
+                ..Default::default()
+            };
+            posting::post_journal_in_transaction(&mut tx, adjustment, Some(actor)).await?;
+        }
+    }
     // Per-line currency conversion can round differently from the total.
     let balanced: bool = sqlx::query_scalar(
         "SELECT COALESCE(balance = 0, FALSE) FROM journal_books WHERE schema_id = $1 AND id = $2",
@@ -332,9 +461,7 @@ pub(super) async fn create_journal(
     .await
     .map_err(crate::error::internal)?;
     if !balanced {
-        return Err(Status::failed_precondition(
-            "The converted allocations do not balance in the accounting currency.",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-invoice-conversion-balance"));
     }
     sqlx::query(
         "UPDATE e_inbox SET review_status = $4, journal_id = $5, journaled_by = $6,
@@ -374,6 +501,37 @@ mod tests {
             currency: "EUR".into(),
             amount: value.into(),
         })
+    }
+
+    #[test]
+    fn a_revised_quote_invalidates_confirmation_even_at_the_same_rounded_amount() {
+        let mut request = api::CreateReceivedJournalRequest {
+            allocations: vec![api::ReceivedAllocation {
+                account: "518".into(), amount: amount("-12.00"), ..Default::default()
+            }],
+            supplier_account: "321".into(),
+            ..Default::default()
+        };
+        let quote = |revision: i64| ConversionResult {
+            original: money::money("-12.00", "EUR").unwrap(),
+            converted: money::money("-24.00", "USD").unwrap(),
+            module_id: "exchange_rates",
+            details: crate::currency_conversion::ConversionDetails {
+                source_units: Some(Decimal::ONE),
+                target_units: Some(2.into()),
+                evidence: serde_json::json!({ "custom_rate_row_revision": revision }),
+                ..Default::default()
+            },
+        };
+        let preview = conversion_review(&request, &[quote(1), quote(1)]).unwrap();
+        request.conversion_review_sha256 = preview.review_sha256.clone();
+        assert!(!preview.review_sha256.is_empty());
+        assert_eq!(conversion_review(&request, &[quote(1), quote(1)]).unwrap(), preview);
+        assert!(conversion_review(&request, &[quote(1), quote(2)]).is_err());
+        let changed = conversion_review(&request, &[quote(2), quote(2)]).unwrap();
+        assert_ne!(changed.review_sha256, preview.review_sha256);
+        request.rounding_account = "548".into();
+        assert!(conversion_review(&request, &[quote(1), quote(1)]).is_err());
     }
 
     #[test]

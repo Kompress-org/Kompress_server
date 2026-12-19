@@ -16,10 +16,18 @@ Reception never runs a business mapping, script or posting rule. Standalone XML 
 | Receive | `read` and `import` on `e_inbox` |
 | Archive an original | Inbox `read` and legal archive `insert` |
 | Approve or reject | `read` and `update` on `e_inbox` |
-| Create a journal | Inbox `read` and journal `insert` with accounting enabled |
+| Preview or create a journal | Inbox `read` and journal `insert` with accounting enabled |
 
 Only a settled, pending document can be approved or rejected. Rejection requires a reason. Unreadable invoices and participant mismatches stay visible as blocked receipts. The server also blocks review when the combined XML and encoded invoice exceed 109 MiB, reserving room for metadata in the 110 MiB response. Approval reserves the supplier participant, document kind, number and issue date across all channels in the profile. A duplicate receipt can still be rejected. Each decision records its actor and time.
 
 An accountant chooses the journal name, accounting date, supplier account and allocation accounts. Each allocation must use the invoice currency and the sign of the nonzero gross. Together they must equal gross, which can differ from payable because of prepayments or rounding. The supplier side is credit for an invoice and debit for a credit note. Allocations use the opposite side. A negative amount stays on the same side as a contra entry. The accountant selects any VAT accounts explicitly.
 
-Decision and posting requests identify the exact receipt, XML digest and snapshot digest. The server verifies both original and review data under a receipt lock. It records the snapshot digest with the decision and checks that binding again on posting. Posting creates an open journal through the accounting service, verifies balance in the profile currency and links the journal to the approved receipt in one transaction. Failure leaves the receipt approved. An identical retry returns the saved link and a changed request cannot create a second journal.
+Decision, journal preview and posting requests identify the exact receipt, XML digest and snapshot digest. The server verifies both original and review data under a receipt lock. It records the snapshot digest with the decision and checks that binding again on preview and posting. Posting creates an open journal through the accounting service, verifies balance in the profile currency and links the journal to the approved receipt in one transaction. Failure leaves the receipt approved. An identical retry returns the saved link and a changed request cannot create a second journal.
+
+## Foreign invoices
+
+The supplier and allocation accounts use the invoice currency. `PreviewReceivedJournal` returns the profile accounting currency. When it differs, the accountant selects one official or saved exchange rate for all lines with the accounting date as the basis. Preview uses the journal posting rules, including currency rounding. It writes no journal or conversion evidence.
+
+The server converts the supplier amount and each allocation independently. A rounding difference is the converted supplier amount minus the converted allocations. To post a difference, select a rounding account in the accounting currency, preview again and confirm the signed adjustment on the allocation side. For example, at 2.00 USD per 1.00 EUR, 150.01 USD and 34.49 USD convert to 75.01 EUR and 17.25 EUR. The supplier total of 184.50 USD converts to 92.25 EUR. The adjustment for an invoice is a debit of −0.01 EUR.
+
+Confirmation binds the request, converted amounts and provider evidence. A changed rate, allocation or rounding account invalidates the preview. Posting preserves the original money and the accountant's rate evidence on each converted line. The adjustment uses the server-calculated amount and needs no further conversion.

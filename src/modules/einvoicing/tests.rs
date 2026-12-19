@@ -2178,14 +2178,13 @@ pub(super) mod database {
         assert!(channel.inbound_mapping.is_empty());
     }
 
-    #[sqlx::test(migrations = false)]
-    async fn only_one_approved_receipt_can_create_one_open_journal(pool: sqlx::PgPool) {
-        use api::einvoicing_server::Einvoicing;
+    async fn receive_supplier_invoices(
+        db: &DatabaseContext, actor: uuid::Uuid, currency: &'static str,
+    ) -> api::ReceiveDocumentsResponse {
         use common::proto::kompress::accounting as ledger;
         use crate::catalog::shared::cell::Cell;
         use crate::modules::accounting;
 
-        let (db, writer) = setup(&pool, &["xml", "einvoicing", "accounting"]).await;
         let mut tx = db.begin().await.unwrap();
         let schema_id = service::require_enabled(&mut tx, PROFILE).await.unwrap();
         // The XML fixture already created this profile. A table default cannot initialize its books.
@@ -2193,9 +2192,19 @@ pub(super) mod database {
             .await.unwrap();
         crate::ledgers::numeric::provision_quantity_ledger_system_table(&mut tx, schema_id, PROFILE)
             .await.unwrap();
+        if currency != "EUR" {
+            sqlx::query("INSERT INTO rate_sources (schema_id, foreign_currency, source_id, is_default) VALUES ($1, $2, 'ecb', TRUE)")
+                .bind(schema_id).bind(currency).execute(&mut *tx).await.unwrap();
+            sqlx::query(
+                "INSERT INTO exchange_rate_coverage (
+                    source_id, accounting_currency, foreign_currency, status,
+                    verified_from_date, verified_through_date, completed_at
+                 ) VALUES ('ecb', 'EUR', $1, 'complete', DATE '2027-01-01', DATE '2027-12-31', CURRENT_TIMESTAMP)",
+            ).bind(currency).execute(&mut *tx).await.unwrap();
+        }
         tx.commit().await.unwrap();
         crate::table_definition::post_table_definition(
-            &db,
+            db,
             td::PostTableDefinitionRequest {
                 profile_name: PROFILE.into(),
                 table_name: "accounts".into(),
@@ -2209,20 +2218,24 @@ pub(super) mod database {
             },
         ).await.unwrap();
         let (indexer, _rx) = mpsc::channel(64);
-        for code in ["321", "518", "343"] {
+        for code in ["321", "518", "343", "548"] {
             // The account catalog resolves an external text code to its stored integer id.
+            let mut data = HashMap::from([("code".into(), Cell::Text(code.into()).to_proto())]);
+            if code != "548" && currency != "EUR" {
+                data.insert("Account currency".into(), Cell::Text(currency.into()).to_proto());
+            }
             crate::tables_data::post_table_data(
-                &db,
+                db,
                 PostTableDataRequest {
                     profile_name: PROFILE.into(),
                     table_name: "accounts".into(),
-                    data: HashMap::from([("code".into(), Cell::Text(code.into()).to_proto())]),
+                    data,
                 },
                 &indexer,
             ).await.unwrap();
         }
         accounting::configure_accounting_period(
-            &pool,
+            db.pool(),
             ledger::ConfigureAccountingPeriodRequest {
                 profile_name: PROFILE.into(),
                 period_start: "2027-01-01".into(),
@@ -2230,16 +2243,17 @@ pub(super) mod database {
                 ..Default::default()
             },
         ).await.unwrap();
-        build_preset(&db).await;
-        let (endpoint, _) = sapi_stub(Box::new(|request, before| {
-            if request.path == "/sapi/document/receive/in-3" {
+        build_preset(db).await;
+        let (endpoint, _) = sapi_stub(Box::new(move |request, before| {
+            if matches!(request.path.as_str(), "/sapi/document/receive/in-1" | "/sapi/document/receive/in-3") {
                 // The same supplier invoice delivered under a different provider id.
-                let body = serde_json::json!({"metadata": listed("in-3"), "payload": EXPECTED, "payloadFormat": "XML"});
+                let id = request.path.rsplit('/').next().unwrap();
+                let body = serde_json::json!({"metadata": listed(id), "payload": EXPECTED.replace("EUR", currency), "payloadFormat": "XML"});
                 return (200, body.to_string());
             }
             access_point(request, before)
         })).await;
-        service::put_channel(&db, api::Channel {
+        service::put_channel(db, api::Channel {
             profile_name: PROFILE.into(),
             name: CHANNEL.into(),
             format: FORMAT.into(),
@@ -2254,12 +2268,24 @@ pub(super) mod database {
             inbound_mapping: RECEIVED_INVOICE.into(),
             ..Default::default()
         }).await.unwrap();
-        let received = service::receive_documents(&db, writer.actor, false, &api::ReceiveDocumentsRequest {
+        let received = service::receive_documents(db, actor, false, &api::ReceiveDocumentsRequest {
             profile_name: PROFILE.into(),
             channel: CHANNEL.into(),
             archive: false,
         }).await.unwrap();
         assert_eq!(received.documents.len(), 3, "{:?}", received.failures);
+        received
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn only_one_approved_receipt_can_create_one_open_journal(pool: sqlx::PgPool) {
+        use api::einvoicing_server::Einvoicing;
+        use common::proto::kompress::accounting as ledger;
+        use crate::modules::accounting;
+
+        let (db, writer) = setup(&pool, &["xml", "einvoicing", "accounting"]).await;
+        let (indexer, _rx) = mpsc::channel(64);
+        let received = receive_supplier_invoices(&db, writer.actor, "EUR").await;
         let a = approval(&received.documents[0]);
         let b = approval(&received.documents[2]);
         assert_eq!(a.xml_sha256, b.xml_sha256);
@@ -2289,6 +2315,7 @@ pub(super) mod database {
                     description: String::new(),
                 }
             }).collect(),
+            ..Default::default()
         };
         let grpc = crate::modules::einvoicing::grpc::EinvoicingService {
             db_pool: db.clone(),
@@ -2298,6 +2325,9 @@ pub(super) mod database {
         assert_eq!(error.code(), tonic::Code::Unauthenticated);
         let error = grpc.create_received_journal(tonic::Request::new(request.clone())).await.unwrap_err();
         assert_eq!(error.code(), tonic::Code::Unauthenticated);
+        let error = grpc.preview_received_journal(tonic::Request::new(request.clone())).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::Unauthenticated);
+        assert!(incoming::preview_journal(&db, &request).await.is_err());
         assert!(incoming::create_journal(&db, &indexer, writer.actor, &request).await.is_err());
         let (first, second) = tokio::join!(
             incoming::decide(&db, writer.actor, &a),
@@ -2321,8 +2351,18 @@ pub(super) mod database {
         request.id = rejected.id;
         assert!(incoming::create_journal(&db, &indexer, writer.actor, &request).await.is_err());
         request.id = approved.id;
+        request.snapshot_sha256 = approved.snapshot_sha256.clone();
+        let relations = {
+            let mut tx = db.begin().await.unwrap();
+            let relations = accounting::relations::resolve_accounting_relations_in_transaction(&mut tx, PROFILE).await.unwrap();
+            tx.rollback().await.unwrap();
+            relations
+        };
+        let schema_id = relations.schema_id();
         let mut stale_review = request.clone();
         stale_review.snapshot_sha256 = received.documents[1].snapshot_sha256.clone();
+        let stale_preview = incoming::preview_journal(&db, &stale_review).await.unwrap_err();
+        assert_eq!(stale_preview.code(), tonic::Code::FailedPrecondition);
         let stale_error = incoming::create_journal(&db, &indexer, writer.actor, &stale_review).await.unwrap_err();
         assert_eq!(stale_error.code(), tonic::Code::FailedPrecondition);
         let decided_hash: String = sqlx::query_scalar(
@@ -2330,15 +2370,19 @@ pub(super) mod database {
         )
         .bind(schema_id).bind(approved.id).fetch_one(&pool).await.unwrap();
         assert_eq!(decided_hash, approved.snapshot_sha256);
+        let preview = incoming::preview_journal(&db, &request).await.unwrap();
+        assert_eq!(preview.accounting_currency, "EUR");
+        assert!(preview.conversion.is_none());
+        let mut domestic = request.clone();
+        domestic.rounding_account = "548".into();
+        assert!(incoming::preview_journal(&db, &domestic).await.is_err());
+        assert!(incoming::create_journal(&db, &indexer, writer.actor, &domestic).await.is_err());
+        domestic.rounding_account.clear();
+        domestic.conversion_options = Some(Default::default());
+        assert!(incoming::preview_journal(&db, &domestic).await.is_err());
         let mut failed = request.clone();
         failed.allocations[0].account = "999".into();
         assert!(incoming::create_journal(&db, &indexer, writer.actor, &failed).await.is_err());
-        let relations = {
-            let mut tx = db.begin().await.unwrap();
-            let relations = accounting::relations::resolve_accounting_relations_in_transaction(&mut tx, PROFILE).await.unwrap();
-            tx.rollback().await.unwrap();
-            relations
-        };
         let journal_count = || sqlx::query_scalar::<_, i64>("SELECT count(*) FROM journal_books WHERE schema_id = $1")
             .bind(relations.schema_id()).fetch_one(&pool);
         assert_eq!(journal_count().await.unwrap(), 0);
@@ -2384,6 +2428,99 @@ pub(super) mod database {
         assert_eq!(journal.lines.len(), 3);
         let supplier = journal.lines.iter().find(|line| line.account == "321").unwrap();
         assert_eq!(supplier.side(), ledger::JournalSide::Credit);
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn foreign_receipt_posts_reviewed_conversions_and_signed_rounding_once(pool: sqlx::PgPool) {
+        use common::proto::kompress::accounting as ledger;
+        use common::proto::kompress::exchange_rates::{ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource};
+        use crate::catalog::shared::cell::Cell;
+        use crate::modules::{accounting, exchange_rates};
+
+        crate::app::install_exchange_rate_sources().unwrap();
+        let (db, writer) = setup(&pool, &["xml", "einvoicing", "accounting", "exchange_rates"]).await;
+        let (indexer, _rx) = mpsc::channel(64);
+        let received = receive_supplier_invoices(&db, writer.actor, "USD").await;
+        let a = approval(&received.documents[0]);
+        incoming::decide(&db, writer.actor, &a).await.unwrap();
+        let mut request = api::CreateReceivedJournalRequest {
+            profile_name: PROFILE.into(),
+            channel: CHANNEL.into(),
+            id: a.id,
+            xml_sha256: a.xml_sha256.clone(),
+            snapshot_sha256: a.snapshot_sha256.clone(),
+            journal_name: "USD".into(),
+            accounting_date: "2027-01-11".into(),
+            supplier_account: "321".into(),
+            allocations: [("518", "150.01"), ("343", "34.49")].into_iter().map(|(account, amount)| {
+                api::ReceivedAllocation {
+                    account: account.into(),
+                    amount: Some(common::proto::kompress::common::Money { currency: "USD".into(), amount: amount.into() }),
+                    description: String::new(),
+                }
+            }).collect(),
+            ..Default::default()
+        };
+        let preview = incoming::preview_journal(&db, &request).await.unwrap();
+        assert_eq!(preview.accounting_currency, "EUR");
+        assert!(preview.conversion.is_none());
+        assert!(incoming::create_journal(&db, &indexer, writer.actor, &request).await.is_err());
+        request.conversion_options = Some(exchange_rates::conversion_options(ExchangeRateSelection {
+            date_rule: ExchangeRateDateRule::PreviousPublication.into(),
+            source: ExchangeRateSource::SavedCustom.into(),
+            ..Default::default()
+        }).unwrap());
+        assert!(incoming::preview_journal(&db, &request).await.is_err());
+        crate::tables_data::post_table_data(&db, PostTableDataRequest {
+            profile_name: PROFILE.into(),
+            table_name: "custom_rates".into(),
+            data: HashMap::from([
+                ("rate_date".into(), Cell::Temporal("2027-01-08".into()).to_proto()),
+                ("accounting_currency".into(), Cell::Text("EUR".into()).to_proto()),
+                ("accounting_units".into(), Cell::Decimal(1.into()).to_proto()),
+                ("foreign_currency".into(), Cell::Text("USD".into()).to_proto()),
+                ("foreign_units".into(), Cell::Decimal(2.into()).to_proto()),
+            ]),
+        }, &indexer).await.unwrap();
+        let preview = incoming::preview_journal(&db, &request).await.unwrap().conversion.unwrap();
+        assert_eq!(preview.rate_date, "2027-01-08");
+        assert_eq!(preview.supplier_amount.unwrap().amount, "92.25");
+        assert_eq!(preview.allocation_amounts[0].amount, "75.01");
+        assert_eq!(preview.allocation_amounts[1].amount, "17.25");
+        assert_eq!(preview.difference.unwrap().amount, "-0.01");
+        assert!(preview.review_sha256.is_empty());
+        assert!(incoming::create_journal(&db, &indexer, writer.actor, &request).await.is_err());
+        request.rounding_account = "548".into();
+        let preview = incoming::preview_journal(&db, &request).await.unwrap().conversion.unwrap();
+        assert_eq!(preview.rounding_account, "548");
+        assert!(!preview.review_sha256.is_empty());
+        request.conversion_review_sha256 = preview.review_sha256;
+        let mut stale = request.clone();
+        stale.allocations[0].description = "Change after review".into();
+        assert!(incoming::create_journal(&db, &indexer, writer.actor, &stale).await.is_err());
+        let evidence_count = || sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM rate_evidence WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)",
+        ).bind(PROFILE).fetch_one(&pool);
+        assert_eq!(evidence_count().await.unwrap(), 0);
+        let posted = incoming::create_journal(&db, &indexer, writer.actor, &request).await.unwrap();
+        let retry = incoming::create_journal(&db, &indexer, writer.actor, &request).await.unwrap();
+        assert_eq!(retry, posted);
+        assert_eq!(evidence_count().await.unwrap(), 3);
+        let journal = accounting::get_journal(&pool, ledger::GetJournalRequest {
+            profile_name: PROFILE.into(), journal_id: posted.journal_id.unwrap(), include_deleted: false,
+        }).await.unwrap();
+        assert_eq!(journal.lines.len(), 4);
+        assert_eq!(journal.total_debit, journal.total_credit);
+        assert_eq!(journal.total_credit.unwrap().amount, "92.25");
+        let rounding = journal.lines.iter().find(|line| line.account == "548").unwrap();
+        assert_eq!(rounding.side(), ledger::JournalSide::Debit);
+        assert_eq!(rounding.amount.as_ref().unwrap().currency, "EUR");
+        assert_eq!(rounding.amount.as_ref().unwrap().amount, "-0.01");
+        assert!(rounding.original.is_none());
+        for line in journal.lines.iter().filter(|line| line.account != "548") {
+            assert_eq!(line.original.as_ref().unwrap().currency, "USD");
+            assert!(line.conversion_evidence_id > 0);
+        }
     }
 
     /// An invoice with every element Peppol BIS Billing 3.0 allows, each
