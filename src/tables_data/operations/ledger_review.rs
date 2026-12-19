@@ -157,6 +157,9 @@ impl Effects {
             let new = receipt(after);
             let rate_waiting = |row: &Snapshot| {
                 let currency = column.fixed_currency.as_deref().or_else(|| {
+                    if let Some(field) = column.row_currency.source_currency_field() {
+                        return row.source_currencies.get(field).map(String::as_str);
+                    }
                     match row.values.get(column.row_currency.stored_currency_column()?) {
                         Some(Cell::Text(code)) => Some(code.as_str()),
                         _ => None,

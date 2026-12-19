@@ -56,6 +56,7 @@ pub(super) struct Table {
 pub(super) struct Snapshot {
     pub(super) revision: i64,
     pub(super) values: PhysicalRow<Cell>,
+    pub(super) source_currencies: HashMap<String, String>,
     pub(super) copies: HashMap<String, super::link_projections::StoredCopy>,
     scripts: BTreeMap<String, bool>,
 }
@@ -148,9 +149,18 @@ impl Table {
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {} FROM {} live WHERE id = $1 AND NOT deleted", self.select, self.source.read_sql(),
         ))).bind(id).fetch_optional(&mut **tx).await.map_err(internal)?.ok_or_else(row_history::missing)?;
+        // A linked currency is selected separately and survives even when every amount is empty.
+        let mut source_currencies = HashMap::new();
+        for (field, key) in crate::column_types::row_currency::source_currency_fields(&self.columns) {
+            let alias = crate::column_types::row_currency::currency_alias(key);
+            if let Some(code) = row.try_get::<Option<String>, _>(alias.as_str()).map_err(internal)? {
+                source_currencies.insert(field.to_owned(), code);
+            }
+        }
         Ok(Snapshot {
             revision: row.try_get("row_revision").map_err(internal)?,
             values: read_stored_row(&row, &self.required, &self.types, &self.columns)?,
+            source_currencies,
             scripts: super::script_overrides::manual_modes(tx, self.id, id).await?,
             copies: super::copied_fields::overrides(tx, self.id, id).await?,
         })
