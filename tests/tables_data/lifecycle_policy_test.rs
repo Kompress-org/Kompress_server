@@ -74,8 +74,8 @@ async fn script_mode_survives_equal_values_until_an_explicit_reset() {
         enforcement: common::blueprint::ScriptEnforcement::Overridable.to_proto(),
         ..Default::default()
     }).await.unwrap();
-    let manual = |cell| Value { kind: Some(Kind::ManualScript(Box::new(cell))) };
-    let reset = |cell| Value { kind: Some(Kind::ResetScript(Box::new(cell))) };
+    let manual = |cell| Value { kind: Some(Kind::ManualValue(Box::new(cell))) };
+    let reset = |cell| Value { kind: Some(Kind::ResetValue(Box::new(cell))) };
     let id = f.post(&table, vec![("base", integer(15)), ("DISCOUNT", manual(integer(15)))]).await.unwrap();
     let read = || get_table_data(&f.pool, GetTableDataRequest {
         profile_name: f.profile.clone(), table_name: table.clone(), id,

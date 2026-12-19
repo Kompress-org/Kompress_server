@@ -2612,7 +2612,8 @@ server-cell-invalid-link = Invalid link for column '{ $v0 }': id and version mus
 server-cell-invalid-money = Invalid money for column '{ $v0 }': { $v1 }
 server-cell-invalid-text = Invalid input for column '{ $v0 }': { $v1 }
 server-cell-kind-missing = Column '{ $v0 }' requires a value kind.
-server-cell-script-mode = Column '{ $v0 }' only accepts a manual value or a reset when its formula allows overrides.
+server-cell-script-mode = Column '{ $v0 }' only accepts a manual value or a reset for an overridable formula or copy.
+server-cell-copy-mode = To override the copy in '{ $v0 }', enter a value. To reset it, send an empty cell.
 server-cell-money-currency = Money for column '{ $v0 }' must be in { $v1 }, but received { $v2 }.
 
 server-company-directory-immutable = Registry company snapshots and source identities cannot be edited

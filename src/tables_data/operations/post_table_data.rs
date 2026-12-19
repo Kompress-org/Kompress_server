@@ -17,7 +17,7 @@ use crate::steel::execution;
 use crate::table_validation::runtime::{load_runtime_validations, validate_post_input};
 
 use crate::catalog::shared::cell::Cell;
-use super::script_overrides::ScriptWrite;
+use super::script_overrides::OverrideWrite;
 use crate::catalog::shared::column_mapping::{
     CompanionColumns, dangling_link_status, duplicate_value_status, load_table_column_mappings,
 };
@@ -299,7 +299,7 @@ fn post_request_hash(
                     None => hasher.update([0]),
                 }
             }
-            Some(Kind::ManualScript(_) | Kind::ResetScript(_)) => {
+            Some(Kind::ManualValue(_) | Kind::ResetValue(_)) => {
                 use prost::Message;
                 hasher.update([9]);
                 hash_bytes(&mut hasher, &value.encode_to_vec());
@@ -565,7 +565,7 @@ async fn post_table_data_attempt(
     let mut restore_terms = None;
     let mut inherited_instants = std::collections::HashSet::new();
     let mut duplicate_review = None;
-    let mut script_modes = HashMap::new();
+    let mut write_modes = HashMap::new();
     let mut import_links = None;
     let mut reference_match = common::proto::kompress::tables_data::ImportReferenceMatch::Key;
     let mut data = match input {
@@ -580,7 +580,7 @@ async fn post_table_data_attempt(
         }
         IncomingRow::Public(data) => {
             let (values, modes) = super::script_overrides::write_cells(data, &column_names)?;
-            script_modes = modes;
+            write_modes = modes;
             values
         }
         IncomingRow::Duplicate { data, original, review, stored_instants } => {
@@ -790,20 +790,19 @@ async fn post_table_data_attempt(
     let mut link_version_writes = link_writes.versions;
     let mut projection_writes = link_writes.projections;
     let overridable = super::link_projections::overridable_values(&mut **tx, table_def.id).await?;
+    // The duplicate planner only supplies stored overrides and deliberate replacements.
+    if let Some(inputs) = &duplicate_inputs {
+        for value in &overridable {
+            if inputs.get(&value.output).is_some_and(|cell| !cell.is_empty()) {
+                write_modes.insert(value.output.clone(), OverrideWrite::Manual);
+            }
+        }
+    }
     let mut copied_values = super::link_projections::settle_overrides(
-        &overridable, &projection_writes, None, &mut data, &column_mappings,
+        &overridable, &projection_writes, None, &mut data, &column_mappings, &write_modes,
     )?;
     if let Some(plan) = restore_terms {
         plan.settle(&mut data, None, &mut copied_values);
-    }
-    if let Some(inputs) = &duplicate_inputs {
-        // Retained duplicate inputs contain the original stored overrides.
-        // An equal current copy must not erase the user's manual decision.
-        for value in &overridable {
-            if let Some(manual) = inputs.get(&value.output).filter(|cell| !cell.is_empty()) {
-                data.insert(value.output.clone(), manual.clone());
-            }
-        }
     }
     let copies_overridden = overridable.iter().any(|value| data.contains_key(&value.output));
     let derived_model = crate::table_script::derived::DerivedModel::load(&mut *tx, table_def.id).await?;
@@ -903,7 +902,7 @@ async fn post_table_data_attempt(
     })
     .collect::<Result<Vec<_>, Status>>()?;
     let script_fetch_ms = phase_start.elapsed().as_millis();
-    super::script_overrides::validate_modes(&script_modes, &column_names, |name| {
+    super::script_overrides::validate_modes(&write_modes, &column_names, &overridable, |name| {
         scripts.iter().any(|script| script.target_column == name && script.enforcement == ScriptEnforcement::Overridable)
     })?;
 
@@ -943,7 +942,7 @@ async fn post_table_data_attempt(
                     && computed == ComputedValues::Server
                     && duplicate_review.is_none()
                     && restore_terms.is_none()
-                    && !script_modes.contains_key(&target_column)
+                    && !write_modes.contains_key(&target_column)
                     && !script_record.enforcement.is_strict() =>
             {
                 None
@@ -1028,9 +1027,9 @@ async fn post_table_data_attempt(
         )?;
         // Duplicated and restored rows only supply manual inputs. A formula
         // giving the same result today does not make the value automatic.
-        let manual = match script_modes.get(&target_column) {
-            Some(ScriptWrite::Manual) => true,
-            Some(ScriptWrite::Reset) => false,
+        let manual = match write_modes.get(&target_column) {
+            Some(OverrideWrite::Manual) => true,
+            Some(OverrideWrite::Reset) => false,
             None => !matches || restore_terms.is_some() || duplicate_review.is_some(),
         };
         if manual && script_record.enforcement == ScriptEnforcement::Overridable {

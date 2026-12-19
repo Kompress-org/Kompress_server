@@ -36,6 +36,52 @@ async fn review(f: &Fixture, id: i64, column: &str, action: CopiedFieldAction) -
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn manual_copy_intent_survives_equal_prices_and_selective_refresh_until_reset() {
+    use common::proto::kompress::common::{CellValue, Empty, cell_value::Kind};
+    let manual = |cell| CellValue { kind: Some(Kind::ManualValue(Box::new(cell))) };
+    let reset = |cell| CellValue { kind: Some(Kind::ResetValue(Box::new(cell))) };
+    let empty = || CellValue { kind: Some(Kind::Empty(Empty {})) };
+    let price = || money_cell("100.00", "EUR");
+    let f = Fixture::new().await;
+    let mut amount = column("amount", "money");
+    amount.currency = "EUR".into();
+    f.define("products", vec![amount]).await;
+    let mut purchase = projected("purchase", "product", "amount", LinkMode::Copied);
+    purchase.linked_value.as_mut().unwrap().overridable = true;
+    f.define("lines", vec![copied("product", "products"), purchase]).await;
+    let product = f.post("products", vec![("amount", price())]).await.unwrap();
+    let line = |value| vec![("product", link_cell(product)), ("PURCHASE", value)];
+    let pinned = f.post("lines", line(manual(price()))).await.unwrap();
+    let automatic = f.post("lines", line(price())).await.unwrap();
+    let edited = f.post("lines", line(reset(empty()))).await.unwrap();
+    let revision = f.revision("lines", edited).await;
+    f.put("lines", edited, vec![("purchase", manual(price()))]).await.unwrap();
+    assert!(f.revision("lines", edited).await > revision);
+    for invalid in [manual(empty()), manual(text("")), reset(price()), reset(text("")), manual(reset(empty()))] {
+        assert_code(f.put("lines", edited, vec![("purchase", invalid)]).await, Code::InvalidArgument);
+    }
+
+    f.put("products", product, vec![("amount", money_cell("120.00", "EUR"))]).await.unwrap();
+    let writer = crate::common::data_writer(&f.pool, &f.profile).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    for id in [pinned, edited, automatic] {
+        let mut request = review(&f, id, "purchase", CopiedFieldAction::Refresh).await;
+        let preview = service.preview_copied_fields(authenticated(writer, request.clone())).await.unwrap().into_inner();
+        let field = &preview.fields[0];
+        assert_eq!(field.copied, Some(price()));
+        assert_eq!(field.manual, (id != automatic).then(price));
+        assert_eq!(field.latest, Some(money_cell("120.00", "EUR")));
+        request.preview_token = preview.preview_token;
+        service.apply_copied_fields(authenticated(writer, request)).await.unwrap();
+        assert_eq!(f.read("lines", id, "purchase").await, if id == automatic { "120.00" } else { "100.00" });
+    }
+    f.put("products", product, vec![("amount", money_cell("140.00", "EUR"))]).await.unwrap();
+    f.put("lines", pinned, vec![("purchase", reset(empty()))]).await.unwrap();
+    assert_eq!(f.read("lines", pinned, "purchase").await, "120.00");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn switching_products_distinguishes_an_explicit_old_price_from_an_omitted_price() {
     let f = Fixture::new().await;
     let mut price = column("price", "money");

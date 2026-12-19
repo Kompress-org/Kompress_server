@@ -18,7 +18,7 @@ use uuid::Uuid;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::catalog::shared::cell::Cell;
-use super::script_overrides::ScriptWrite;
+use super::script_overrides::OverrideWrite;
 use crate::catalog::shared::column_mapping::{
     CompanionColumns, dangling_link_status, duplicate_value_status, load_table_column_mappings,
 };
@@ -570,7 +570,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     let mut column_names =
         crate::catalog::shared::row_data::ColumnNames::from_mappings(&column_mappings)?;
     value_bindings.add_input_names(&mut column_names)?;
-    let (mut data, script_modes) = super::script_overrides::write_cells(
+    let (mut data, write_modes) = super::script_overrides::write_cells(
         std::mem::take(&mut request.data), &column_names,
     )?;
     validate_user_maintained_system_table_write(
@@ -705,7 +705,8 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     })
     .collect::<Result<Vec<_>, Status>>()?;
 
-    super::script_overrides::validate_modes(&script_modes, &column_names, |name| {
+    let overridable = super::link_projections::overridable_values(&mut **tx, table_def.id).await?;
+    super::script_overrides::validate_modes(&write_modes, &column_names, &overridable, |name| {
         scripts.iter().any(|script| script.target_column == name && script.enforcement == ScriptEnforcement::Overridable)
     })?;
     let mut required_columns = std::collections::HashSet::new();
@@ -853,11 +854,10 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     }
     let mut link_version_writes = link_writes.versions;
     let mut projection_writes = link_writes.projections;
-    let overridable = super::link_projections::overridable_values(&mut **tx, table_def.id).await?;
     let stored_copies =
         super::link_projections::stored_copies(&mut **tx, table_def.id, &overridable, &[record_id]).await?;
     let mut copied_values = super::link_projections::settle_overrides(
-        &overridable, &projection_writes, stored_copies.get(&record_id), &mut data, &column_mappings,
+        &overridable, &projection_writes, stored_copies.get(&record_id), &mut data, &column_mappings, &write_modes,
     )?;
     if let Some(plan) = terms {
         plan.settle(&mut data, stored_copies.get(&record_id), &mut copied_values);
@@ -1083,8 +1083,8 @@ pub(super) async fn put_table_data_attempt_with_transaction(
                     (!refresh).then_some((current, ComparedValueSource::StoredRow))
                 }
             };
-            let mode = script_modes.get(&target_column);
-            if mode == Some(&ScriptWrite::Reset)
+            let mode = write_modes.get(&target_column);
+            if mode == Some(&OverrideWrite::Reset)
                 && let Some((value, source)) = &kept
                 && !values_match(value, &script_output, target_mapping, *source)?
             {
@@ -1097,8 +1097,8 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             let effective = match kept {
                 Some((value, source))
                     if saved_manual == Some(true)
-                        || mode == Some(&ScriptWrite::Manual)
-                        || (mode != Some(&ScriptWrite::Reset) && stored_overrides.contains(&target_column))
+                        || mode == Some(&OverrideWrite::Manual)
+                        || (mode != Some(&OverrideWrite::Reset) && stored_overrides.contains(&target_column))
                         || !values_match(&value, &script_output, target_mapping, source)? =>
                 {
                     override_changes.push((

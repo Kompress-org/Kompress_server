@@ -730,17 +730,18 @@ pub(crate) async fn stored_copies(
     Ok(copies)
 }
 
-/// Settles the overridable values of a write. A value written empty or equal
-/// to its copy stores NULL, so the row reads the copy; one left out keeps the
-/// stored override, even across a change of source. Leaves in `data`
-/// only the overrides that change and returns what each value reads.
-pub(crate) fn settle_overrides(
+/// Explicit manual values stay manual even when equal to the copy. A plain
+/// value may be an echo from the form. Omission retains any stored override.
+/// Leave only changed overrides in `data` and return what each field reads.
+pub(super) fn settle_overrides(
     values: &[OverridableValue],
     projections: &[ProjectionWrite],
     stored: Option<&HashMap<String, StoredCopy>>,
     data: &mut PhysicalRow<Cell>,
     mappings: &[crate::catalog::shared::column_mapping::TableColumnMapping],
+    modes: &HashMap<String, super::script_overrides::OverrideWrite>,
 ) -> Result<HashMap<String, Cell>, Status> {
+    use super::script_overrides::OverrideWrite;
     let mut effective = HashMap::new();
     for value in values {
         let projection = projections
@@ -756,18 +757,23 @@ pub(crate) fn settle_overrides(
             .iter()
             .find(|mapping| mapping.physical_name == value.output)
             .ok_or_else(|| crate::error::internal(format!("Linked value '{}' has no column mapping", value.output)))?;
-        let kept = match data.get(&value.output) {
+        let kept = match (modes.get(&value.output), data.get(&value.output)) {
+            (Some(OverrideWrite::Manual), Some(written)) if !written.is_empty() => written.clone(),
+            (Some(OverrideWrite::Reset), Some(Cell::Empty)) => Cell::Empty,
+            (Some(_), _) => return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument, "server-cell-copy-mode", &[("v0", value.display.clone())],
+            )),
             // A grid save can echo the negotiated price just as the source
             // catches up to it. Only an explicit reset removes that override.
-            Some(written) if !current.is_empty() && written.same_value(&current) => current.clone(),
+            (None, Some(written)) if !current.is_empty() && written.same_value(&current) => current.clone(),
             // An explicit price can match the old copy after a source change.
             // Compare it only to the copy that will back this write.
-            Some(written) if written.is_empty()
+            (None, Some(written)) if written.is_empty()
                 || super::computed_value::values_match(
                     written, &copied, mapping, super::computed_value::ComparedValueSource::Request,
                 )? => Cell::Empty,
-            Some(written) => written.clone(),
-            None => current.clone(),
+            (None, Some(written)) => written.clone(),
+            (None, None) => current.clone(),
         };
         if kept.same_value(&current) {
             data.remove(&value.output);

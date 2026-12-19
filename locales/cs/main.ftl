@@ -2612,7 +2612,8 @@ server-cell-invalid-link = Neplatný odkaz pro sloupec „{ $v0 }“: id a verze
 server-cell-invalid-money = Neplatná peněžní hodnota pro sloupec „{ $v0 }“: { $v1 }
 server-cell-invalid-text = Neplatný vstup pro sloupec „{ $v0 }“: { $v1 }
 server-cell-kind-missing = Sloupec „{ $v0 }“ vyžaduje druh hodnoty.
-server-cell-script-mode = Ruční hodnotu ve sloupci „{ $v0 }“ lze nastavit nebo zrušit jen tehdy, když vzorec povoluje přepsání.
+server-cell-script-mode = Ruční hodnotu ve sloupci „{ $v0 }“ lze nastavit nebo zrušit jen tehdy, když vzorec nebo kopie povoluje přepsání.
+server-cell-copy-mode = Chcete-li přepsat kopii ve sloupci „{ $v0 }“, zadejte hodnotu. Chcete-li ji obnovit, pošlete prázdnou buňku.
 server-cell-money-currency = Peněžní hodnota pro sloupec „{ $v0 }“ musí být v měně { $v1 }, ale má měnu { $v2 }.
 
 server-company-directory-immutable = Snímky registrových firem a identity zdrojů nelze upravovat

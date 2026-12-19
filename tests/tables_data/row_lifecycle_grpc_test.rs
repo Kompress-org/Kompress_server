@@ -1864,7 +1864,7 @@ async fn restore_manual_script_inputs_and_return_to_the_formula_on_a_later_resto
     }).await.unwrap();
     let id = f.post("orders", vec![("base", integer(10)), ("discount", integer(15))]).await.unwrap();
     f.snapshot("orders", id).await.unwrap();
-    let reset = CellValue { kind: Some(Kind::ResetScript(Box::new(integer(10)))) };
+    let reset = CellValue { kind: Some(Kind::ResetValue(Box::new(integer(10)))) };
     f.put("orders", id, vec![("discount", reset)]).await.unwrap();
 
     let writer = crate::common::data_writer(&f.pool, &f.profile).await;

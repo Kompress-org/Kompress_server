@@ -44,7 +44,7 @@ impl Cell {
         };
         Ok(match value.kind {
             None => return Err(error("server-cell-kind-missing", None)),
-            Some(Kind::ManualScript(_) | Kind::ResetScript(_)) => return Err(error("server-cell-script-mode", None)),
+            Some(Kind::ManualValue(_) | Kind::ResetValue(_)) => return Err(error("server-cell-script-mode", None)),
             Some(Kind::Empty(_)) => Self::Empty,
             Some(Kind::Text(text)) => Self::Text(text),
             Some(Kind::Boolean(value)) => Self::Boolean(value),

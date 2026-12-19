@@ -15,7 +15,7 @@ use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ScriptWrite {
+pub(super) enum OverrideWrite {
     Manual,
     Reset,
 }
@@ -25,18 +25,18 @@ pub(super) enum ScriptWrite {
 pub(super) fn write_cells(
     input: HashMap<String, common::proto::kompress::common::CellValue>,
     names: &ColumnNames,
-) -> Result<(PhysicalRow<Cell>, HashMap<String, ScriptWrite>), Status> {
+) -> Result<(PhysicalRow<Cell>, HashMap<String, OverrideWrite>), Status> {
     use common::proto::kompress::common::cell_value::Kind;
     let mut modes = HashMap::new();
     let mut values = HashMap::with_capacity(input.len());
     for (column, value) in PhysicalRow::from_public(input, names, &[])?.into_inner() {
         let value = match value.kind {
-            Some(Kind::ManualScript(value)) => {
-                modes.insert(column.clone(), ScriptWrite::Manual);
+            Some(Kind::ManualValue(value)) => {
+                modes.insert(column.clone(), OverrideWrite::Manual);
                 *value
             }
-            Some(Kind::ResetScript(value)) => {
-                modes.insert(column.clone(), ScriptWrite::Reset);
+            Some(Kind::ResetValue(value)) => {
+                modes.insert(column.clone(), OverrideWrite::Reset);
                 *value
             }
             _ => value,
@@ -48,12 +48,13 @@ pub(super) fn write_cells(
 }
 
 pub(super) fn validate_modes(
-    modes: &HashMap<String, ScriptWrite>,
+    modes: &HashMap<String, OverrideWrite>,
     names: &ColumnNames,
-    overridable: impl Fn(&str) -> bool,
+    copies: &[super::link_projections::OverridableValue],
+    overridable_script: impl Fn(&str) -> bool,
 ) -> Result<(), Status> {
     for name in modes.keys() {
-        if !overridable(name) {
+        if !copies.iter().any(|copy| &copy.output == name) && !overridable_script(name) {
             return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-cell-script-mode",
                 &[("v0", names.alias(name)?.to_owned())]));
         }
@@ -270,22 +271,22 @@ mod tests {
     use common::proto::kompress::common::{CellValue, cell_value::Kind};
 
     #[test]
-    fn script_modes_use_current_public_aliases_and_reject_duplicates() {
+    fn write_modes_use_current_public_aliases_and_reject_duplicates() {
         let mut names = ColumnNames::default();
         names.insert("Renamed", "col_42").unwrap();
         names.insert("col_42", "col_99").unwrap();
-        let manual = CellValue { kind: Some(Kind::ManualScript(Box::new(CellValue {
+        let manual = CellValue { kind: Some(Kind::ManualValue(Box::new(CellValue {
             kind: Some(Kind::Integer(15)),
         }))) };
         let (values, modes) = write_cells(HashMap::from([("RENAMED".into(), manual.clone())]), &names).unwrap();
         assert_eq!(values["col_42"], Cell::Integer(15));
-        assert!(modes.get("col_42") == Some(&ScriptWrite::Manual));
+        assert!(modes.get("col_42") == Some(&OverrideWrite::Manual));
         assert!(write_cells(HashMap::from([
             ("Renamed".into(), manual.clone()), ("renamed".into(), manual.clone()),
         ]), &names).is_err());
         assert!(write_cells(HashMap::from([("old".into(), manual.clone())]), &names).is_err());
         let (_, modes) = write_cells(HashMap::from([("col_42".into(), manual)]), &names).unwrap();
         assert!(modes.contains_key("col_99"));
-        assert!(validate_modes(&modes, &names, |name| name == "col_42").is_err());
+        assert!(validate_modes(&modes, &names, &[], |name| name == "col_42").is_err());
     }
 }
