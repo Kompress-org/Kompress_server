@@ -4,7 +4,7 @@ use common::proto::kompress::table_definition::{
 };
 use server::table_definition::grpc::TableDefinitionService;
 
-fn grouped(currency: &str, group: &str, inherited: bool) -> ColumnDefinition {
+pub(super) fn grouped(currency: &str, group: &str, inherited: bool) -> ColumnDefinition {
     let mut price = converted_price(currency, "EUR");
     let conversion = price.conversion.as_mut().unwrap();
     conversion.rate_group = group.into();
@@ -12,12 +12,23 @@ fn grouped(currency: &str, group: &str, inherited: bool) -> ColumnDefinition {
     price
 }
 
-async fn owned(f: &Fixture, table: &str, amount: ColumnDefinition) -> Result<(), tonic::Status> {
+pub(super) async fn owned(f: &Fixture, table: &str, amount: ColumnDefinition) -> Result<(), tonic::Status> {
+    owned_columns(f, table, "quotes", vec![amount]).await
+}
+
+async fn owned_columns(
+    f: &Fixture,
+    table: &str,
+    parent: &str,
+    amounts: Vec<ColumnDefinition>,
+) -> Result<(), tonic::Status> {
+    let mut columns = vec![column("Invoice", &format!("link({parent})")), quote_date()];
+    columns.extend(amounts);
     let request = CreateOwnedTableRequest {
         definition: Some(PostTableDefinitionRequest {
             profile_name: f.profile.clone(),
             table_name: table.into(),
-            columns: vec![column("Invoice", "link(quotes)"), quote_date(), amount],
+            columns,
             ..Default::default()
         }),
         owner_link_column: "Invoice".into(),
@@ -147,4 +158,206 @@ async fn a_waiting_owner_never_allows_the_child_to_pick_a_newer_publication() {
     assert_eq!(reason("quotes"), WaitingReason::Ready);
     assert_eq!(reason("items"), WaitingReason::Owner);
     assert_eq!(f.conversion_count().await, 0);
+}
+
+pub(super) fn line(owner: i64, amount: &str) -> Vec<(&'static str, CellValue)> {
+    let mut row = quote_row(amount);
+    row.push(("Invoice", link(owner)));
+    row
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn a_first_settlement_reaches_only_the_explicit_owner_tree_and_inherited_group() {
+    let f = Fixture::new().await;
+    f.create("quotes", vec![quote_date(), grouped("USD", "Sale", false), column("Note", "text")])
+        .await.unwrap();
+    let mut tax = grouped("USD", "Sale", true);
+    tax.name = "Tax".into();
+    let mut local = grouped("USD", "Local", false);
+    local.name = "Fee".into();
+    owned_columns(&f, "items", "quotes", vec![
+        grouped("USD", "Sale", true), tax, local, column("Reference", "link(quotes)"),
+    ]).await.unwrap();
+    owned_columns(&f, "parts", "items", vec![grouped("USD", "Sale", true)]).await.unwrap();
+    let (parent, revision) = f.post("quotes", quote_row("110.00")).await.unwrap();
+    let (other, _) = f.post("quotes", quote_row("220.00")).await.unwrap();
+    let mut row = line(parent, "55.00");
+    row.extend([("Tax", money_cell("11.00", "USD")), ("Fee", money_cell("22.00", "USD"))]);
+    let (item, _) = f.post("items", row).await.unwrap();
+    let (part, _) = f.post("parts", line(item, "33.00")).await.unwrap();
+    let mut unrelated = line(other, "44.00");
+    unrelated.push(("Reference", link(parent)));
+    let (other_item, _) = f.post("items", unrelated).await.unwrap();
+    assert_eq!(f.conversion_count().await, 0);
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+    let revision = f.put("quotes", parent, revision, vec![]).await.unwrap();
+    assert_eq!(f.stored("quotes", parent).await.0.as_deref(), Some("100"));
+    assert_eq!(f.stored("items", item).await.0.as_deref(), Some("50"));
+    assert_eq!(f.stored_as("items", item, "Tax in EUR").await.0.as_deref(), Some("10"));
+    assert_eq!(f.stored("parts", part).await.0.as_deref(), Some("30"));
+    assert_eq!(f.stored_as("items", item, "Fee in EUR").await, (None, None));
+    assert_eq!(f.stored("items", other_item).await, (None, None));
+    assert_eq!(f.conversion_count().await, 4);
+
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
+    f.put("quotes", parent, revision, vec![("Note", text("No refresh"))]).await.unwrap();
+    assert_eq!(f.conversion_count().await, 4);
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn refresh_reviews_each_child_proof_and_rejects_a_stale_descendant() {
+    use common::proto::kompress::tables_data::GetTableDataVersionRequest;
+    let f = Fixture::new().await;
+    f.grant_rates().await;
+    f.create("quotes", vec![quote_date(), grouped("USD", "Sale", false)]).await.unwrap();
+    owned_columns(&f, "items", "quotes", vec![grouped("USD", "Sale", true), column("Note", "text")])
+        .await.unwrap();
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+    let (parent, revision) = f.post("quotes", quote_row("110.00")).await.unwrap();
+    let (item, item_revision) = f.post("items", line(parent, "55.00")).await.unwrap();
+    let old_parent = f.stored("quotes", parent).await;
+    let old_child = f.stored("items", item).await;
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
+
+    let request = f.review(parent, revision, vec![], &["Price"]);
+    let stale = f.preview(&request).await.unwrap();
+    assert_eq!(stale.conversions.len(), 2);
+    assert_eq!(f.conversion_count().await, 2);
+    assert_eq!(f.stored("items", item).await, old_child);
+    f.put("items", item, item_revision, vec![("Note", text("Changed during review"))]).await.unwrap();
+    assert_eq!(f.apply(request.clone(), stale).await.unwrap_err().code(), Code::Aborted);
+    assert_eq!(f.stored("quotes", parent).await, old_parent);
+    assert_eq!(f.stored("items", item).await, old_child);
+
+    let preview = f.preview(&request).await.unwrap();
+    let change = preview.conversions.iter().find(|row| row.table_name == "items").unwrap();
+    assert_eq!(change.id, item);
+    assert_eq!(change.before.as_ref().unwrap().evidence_id, old_child.1.unwrap());
+    let after = change.after.as_ref().unwrap();
+    assert_eq!(after.evidence_id, 0);
+    assert_eq!(after.converted.as_ref().unwrap().amount, "25.00");
+    let child_revision = after.row_revision;
+    f.apply(request, preview).await.unwrap();
+    let changed = f.stored("items", item).await;
+    assert_eq!(changed.0.as_deref(), Some("25"));
+    assert_ne!(changed.1, old_child.1);
+    assert_eq!(f.conversion_count().await, 4);
+    let current = f.service.get_table_data(authorized(f.actor, GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "items".into(), id: item,
+    })).await.unwrap().into_inner();
+    assert_eq!(current.data["row_revision"], child_revision.to_string());
+
+    let saved = |table: &str, id, version| server::tables_data::get_table_data_version_for_timezone(
+        &f.pool, GetTableDataVersionRequest {
+            profile_name: f.profile.clone(), table_name: table.into(), id, version,
+        }, "UTC",
+    );
+    let parent_version = saved("quotes", parent, 1).await.unwrap();
+    assert_eq!(parent_version.data["Price in EUR conversion"], old_parent.1.unwrap().to_string());
+    let membership = parent_version.owned_children.unwrap();
+    let original = &membership.groups[0].rows[0];
+    assert_eq!(original.id, item);
+    let child_version = saved("items", item, original.version).await.unwrap();
+    assert_eq!(child_version.data["Price in EUR conversion"], old_child.1.unwrap().to_string());
+    assert_eq!(child_version.data["Note"], "Changed during review");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn a_locked_child_or_missing_update_grant_prevents_partial_owner_settlement() {
+    let f = Fixture::new().await;
+    f.grant_rates().await;
+    f.create("quotes", vec![quote_date(), grouped("USD", "Sale", false)]).await.unwrap();
+    owned(&f, "items", grouped("USD", "Sale", true)).await.unwrap();
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+    let (parent, revision) = f.post("quotes", quote_row("110.00")).await.unwrap();
+    let (first, _) = f.post("items", line(parent, "55.00")).await.unwrap();
+    let (second, child_revision) = f.post("items", line(parent, "22.00")).await.unwrap();
+    let before = f.stored("quotes", parent).await;
+    let child = f.stored("items", first).await;
+    publish_ecb_rate(&f.pool, "2026-11-02", "USD", "2.20").await;
+    let request = f.review(parent, revision, vec![("Quote date", temporal_cell("2026-11-03"))], &[]);
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('quote_writer', $1, 'deny_update')")
+        .bind(format!("data:{}/items", f.profile)).execute(&f.pool).await.unwrap();
+    server::auth::rbac::reload(&f.pool).await.unwrap();
+    assert_eq!(f.preview(&request).await.unwrap_err().code(), Code::PermissionDenied);
+    sqlx::query("DELETE FROM role_permissions WHERE role = 'quote_writer' AND action = 'deny_update'")
+        .execute(&f.pool).await.unwrap();
+    server::auth::rbac::reload(&f.pool).await.unwrap();
+    let preview = f.preview(&request).await.unwrap();
+    assert_eq!(preview.conversions.len(), 3);
+    server::tables_data::freeze_row(
+        &f.pool, &f.profile, "items", second, child_revision, Some(f.actor), "Approved",
+    ).await.unwrap();
+    assert_eq!(f.apply(request, preview).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(f.stored("quotes", parent).await, before);
+    assert_eq!(f.stored("items", first).await, child);
+    assert_eq!(f.conversion_count().await, 3);
+
+    // Replacing an amount at an unchanged quote does not edit its locked children.
+    let amount = f.review(parent, revision, vec![("Price", money_cell("220.00", "USD"))], &[]);
+    let preview = f.preview(&amount).await.unwrap();
+    assert_eq!(preview.conversions.len(), 1);
+    f.apply(amount, preview).await.unwrap();
+    assert_eq!(f.stored("items", first).await, child);
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn a_new_owner_basis_replaces_proofs_even_with_the_same_observation_and_empty_anchor() {
+    let f = Fixture::new().await;
+    f.grant_rates().await;
+    let empty = |inherited| ColumnDefinition {
+        name: "Discount".into(),
+        ..grouped("USD", "Sale", inherited)
+    };
+    f.create("quotes", vec![quote_date(), empty(false), grouped("USD", "Sale", false)])
+        .await.unwrap();
+    owned_columns(&f, "items", "quotes", vec![empty(true), grouped("USD", "Sale", true)])
+        .await.unwrap();
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+    let (parent, revision) = f.post("quotes", quote_row("110.00")).await.unwrap();
+    let (item, _) = f.post("items", line(parent, "55.00")).await.unwrap();
+    let request = f.review(parent, revision, vec![("Quote date", temporal_cell("2026-11-01"))], &[]);
+    let preview = f.preview(&request).await.unwrap();
+    let child = preview.conversions.iter().find(|row| row.table_name == "items").unwrap();
+    let old = child.before.as_ref().unwrap();
+    let new = child.after.as_ref().unwrap();
+    assert_eq!(old.official_observation_id, new.official_observation_id);
+    assert_eq!(old.converted, new.converted);
+    assert_eq!(old.conversion_basis_date, "2026-11-02");
+    assert_eq!(new.conversion_basis_date, "2026-11-01");
+    f.apply(request, preview).await.unwrap();
+    assert_eq!(f.conversion_count().await, 4);
+    assert_eq!(f.stored_as("items", item, "Discount in EUR").await, (None, None));
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn a_script_reading_the_old_converted_value_cannot_be_left_stale() {
+    use common::proto::kompress::table_script::PostTableScriptRequest;
+    let f = Fixture::new().await;
+    f.grant_rates().await;
+    f.create("quotes", vec![quote_date(), grouped("USD", "Sale", false)]).await.unwrap();
+    let derived = ColumnDefinition { currency: "EUR".into(), ..column("Net", "money") };
+    owned_columns(&f, "items", "quotes", vec![grouped("USD", "Sale", true), derived]).await.unwrap();
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+    let (parent, revision) = f.post("quotes", quote_row("110.00")).await.unwrap();
+    let (item, _) = f.post("items", line(parent, "55.00")).await.unwrap();
+    let table_definition_id = sqlx::query_scalar(
+        "SELECT t.id FROM active_table_definitions t JOIN schemas s ON s.id = t.schema_id
+         WHERE s.name = $1 AND t.table_name = 'items'",
+    ).bind(&f.profile).fetch_one(&f.pool).await.unwrap();
+    server::table_script::post_table_script(&f.pool, PostTableScriptRequest {
+        table_definition_id, target_column: "Net".into(),
+        script: r#"(steel_get_column "Price in EUR")"#.into(),
+        ..Default::default()
+    }).await.unwrap();
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
+    let err = f.preview(&f.review(parent, revision, vec![], &["Price"])).await.unwrap_err();
+    assert_eq!(message_key(&err), "server-conversion-dependent");
+    assert_eq!(f.stored("items", item).await.0.as_deref(), Some("50"));
+    assert_eq!(f.conversion_count().await, 2);
 }
