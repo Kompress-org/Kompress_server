@@ -13,7 +13,7 @@ use crate::table_definition::child_references;
 use crate::table_definition::models;
 use crate::table_definition::operations::add_table_columns::ChildReferenceCreation;
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
-use crate::table_definition::operations::post_table_definition::validate_column_alias;
+use crate::table_definition::operations::post_table_definition::{resolve_money_currency, validate_column_alias};
 use crate::table_definition::recipe::{self, LinkedSource, TableRecipe};
 use common::alias::{canonical_alias, canonical_table_name};
 use common::blueprint::{
@@ -509,6 +509,11 @@ fn validate_declaration_columns(table: &TableDeclaration) -> Result<(), Status> 
         }
         match &column.linked_value {
             Some(linked) => {
+                if column.conversion.is_some() {
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument, "server-template-368b98705f38", &[("v0", column.name.clone())],
+                    ));
+                }
                 validate_column_alias(&linked.source_column)?;
                 if !table.columns.iter().any(|candidate| {
                     canonical_alias(&candidate.name) == canonical_alias(&linked.link_column)
@@ -728,6 +733,39 @@ fn validate_declaration_references(
     Ok(())
 }
 
+// A plan has no physical column IDs yet. Match the same currency identities
+// the writer will resolve, including a locked source with two display names.
+#[derive(PartialEq)]
+enum GroupCurrency {
+    Fixed(String),
+    Column(String),
+    Source(common::row_currency::CurrencySource),
+}
+
+fn group_currency(column: &models::ColumnDeclaration, default: Option<&str>) -> Result<GroupCurrency, Status> {
+    let currency = crate::column_types::row_currency::from_declaration(&column.field_type, column.row_currency.as_ref())?;
+    Ok(match currency.currency_key() {
+        Some(common::row_currency::CurrencyKey::Column(name)) => GroupCurrency::Column(canonical_alias(name)),
+        Some(common::row_currency::CurrencyKey::Source(source)) => GroupCurrency::Source(common::row_currency::CurrencySource {
+            link_column: canonical_alias(&source.link_column),
+            source_column: canonical_alias(&source.source_column),
+        }),
+        None => GroupCurrency::Fixed(resolve_money_currency(
+            (!column.currency.is_empty()).then_some(column.currency.as_str()), default, &column.name,
+        )?),
+    })
+}
+
+fn declared_owner<'a>(table: &TableDeclaration, alias: &str, tables: &'a [TableDeclaration]) -> Result<&'a TableDeclaration, Status> {
+    table.columns.iter()
+        .find(|column| canonical_alias(&column.name) == canonical_alias(alias))
+        .filter(|column| column.linked_value.is_none())
+        .and_then(|column| column.field_type.as_ref()?.link_target())
+        .and_then(|target| find_declaration(tables, table.global, target))
+        .filter(|parent| parent.global == table.global)
+        .ok_or_else(crate::table_definition::lifecycle_policy::invalid_owner)
+}
+
 fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
     crate::reporting::blueprint::validate(&blueprint.reports)?;
     let selected = crate::capabilities::registry().selected(&blueprint.modules)?;
@@ -842,13 +880,7 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
             }
             continue;
         };
-        let parent = table.columns.iter()
-            .find(|column| canonical_alias(&column.name) == canonical_alias(alias))
-            .filter(|column| column.linked_value.is_none())
-            .and_then(|column| column.field_type.as_ref()?.link_target())
-            .and_then(|target| find_declaration(&blueprint.tables, table.global, target))
-            .filter(|parent| parent.global == table.global)
-            .ok_or_else(crate::table_definition::lifecycle_policy::invalid_owner)?;
+        let parent = declared_owner(table, alias, &blueprint.tables)?;
         for rate in inherited {
             if !parent.columns.iter().filter_map(|column| column.conversion.as_ref())
                 .any(|candidate| candidate.rate_group == rate.rate_group && candidate.target_currency == rate.target_currency)
@@ -1954,6 +1986,8 @@ async fn plan_in_tx(
     let accounting_currency = prospective
         .plan_accounting_currency(tx, target_schema_id, &blueprint.profile.settings)
         .await?;
+    let mut group_currencies = HashMap::new();
+    let mut inherited_groups = Vec::new();
     for table in &blueprint.tables {
         let own_columns = table
             .columns
@@ -1975,12 +2009,41 @@ async fn plan_in_tx(
                 .into_iter()
                 .map(|column| column.definition)
                 .collect::<Vec<_>>();
+        let default = table.default_currency.as_deref().or_else(|| accounting_currency.map(|currency| currency.iso_alpha_code));
+        for column in &expanded {
+            let Some(rate) = column.conversion.as_ref().filter(|rate| !rate.rate_group.is_empty()) else { continue };
+            let key = (table_key(table), rate.rate_group.clone());
+            let source = group_currency(column, default)?;
+            if let Some(first) = group_currencies.get(&key) {
+                if *first != source {
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument, "server-conversion-group", &[("v0", rate.rate_group.clone())],
+                    ));
+                }
+                continue;
+            }
+            if rate.inherit_owner_rate && let Some(alias) = &table.lifecycle_policy.owner_link_column {
+                let owner = declared_owner(table, alias, &blueprint.tables)?;
+                inherited_groups.push((key.clone(), (table_key(owner), rate.rate_group.clone())));
+            }
+            group_currencies.insert(key, source);
+        }
         for conversion in &declared {
             crate::column_types::conversion::validate_declared(
                 conversion,
                 &expanded,
                 accounting_currency.map(|currency| currency.iso_alpha_code),
             )?;
+        }
+    }
+    for (child, owner) in inherited_groups {
+        let parent = group_currencies.get(&owner)
+            .ok_or_else(|| crate::column_types::inherited_rate::invalid(&owner.1))?;
+        if let (Some(GroupCurrency::Fixed(child_currency)), GroupCurrency::Fixed(owner_currency)) =
+            (group_currencies.get(&child), parent)
+            && child_currency != owner_currency
+        {
+            return Err(crate::column_types::inherited_rate::invalid(&owner.1));
         }
     }
     let modules = prospective

@@ -452,7 +452,9 @@ pub(crate) async fn execute_add_columns(
         for column in &prepared.conversions {
             let group = &column.rate_group;
             if group.is_empty() || !existing.iter().any(|other| other.rate_group == *group) { continue; }
-            if prepared.recipe_aliases.iter().any(|alias| {
+            // Blueprint creation may add posting columns in a later batch,
+            // replaying the selector aliases already applied to the group.
+            if matches!(prepared.child_reference_creation, ChildReferenceCreation::Immediate) && prepared.recipe_aliases.iter().any(|alias| {
                 ["rate mode", "rate date", "rate"].into_iter().any(|suffix| alias.generated_name.trim() == format!("{group} {suffix}"))
             }) {
                 return Err(crate::i18n::status_args(tonic::Code::InvalidArgument,

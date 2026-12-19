@@ -91,6 +91,7 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
         || column.rounding != MoneyRounding::None as i32
         || column.quantity_ledger
         || !column.currency.trim().is_empty()
+        || column.conversion.is_some()
         || column.boolean_ledger != 0
         || column.accounting.is_some()
     {

@@ -315,7 +315,7 @@ async fn portable_conversion_round_trip_and_copy() {
             link.unwrap()
         );
     }
-    for mutation in ["missing", "optional", "text", "currency"] {
+    for mutation in ["missing", "optional", "text", "currency", "mixed_group", "row_currency"] {
         let mut invalid = blueprint.clone();
         let table = invalid["tables"]
             .as_array_mut()
@@ -337,6 +337,12 @@ async fn portable_conversion_round_trip_and_copy() {
             "text" => column(table, "Quote date")["field_type"] = "text".into(),
             // Neither side is the accounting currency.
             "currency" => column(table, "Price")["conversion"]["target_currency"] = "CZK".into(),
+            "mixed_group" => column(table, "Tax")["currency"] = "CZK".into(),
+            "row_currency" => {
+                let tax = column(table, "Tax");
+                tax.as_object_mut().unwrap().remove("currency");
+                tax["row_currency"] = serde_json::json!({"fill": {"kind": "manual"}});
+            }
             _ => unreachable!(),
         }
         let invalid_json = invalid.to_string();
