@@ -16,6 +16,7 @@ use crate::catalog::shared::{
 };
 use crate::column_types::conversion::{self, ConversionColumn};
 use crate::error::internal;
+use crate::modules::accounting::posting::{ManualConversionLines, manual_conversion_lines};
 use crate::table_definition::{
     managed_table::ManagedTableKind,
     models::companion_role,
@@ -178,6 +179,54 @@ struct Proofs {
 }
 
 impl Proofs {
+    async fn manual_rows(
+        &self,
+        conn: &mut PgConnection,
+        table: &Table,
+        lines: &ManualConversionLines,
+        after: i64,
+        limit: usize,
+    ) -> Result<Vec<CustomRateUsageRow>, Status> {
+        let mappings = load_table_column_mappings(&mut *conn, table.id, &[])
+            .await
+            .map_err(internal)?;
+        let names = ColumnNames::from_mappings(&mappings)?;
+        let alias = names.alias(lines.amount_column)?;
+        let rows = sqlx::query_as::<_, (i64, i64, i64)>(sqlx::AssertSqlSafe(format!(
+            "WITH proofs AS ({})
+             SELECT live.id, live.row_revision, proof.version
+             FROM proofs proof JOIN {} live ON live.proof_id = proof.id
+               AND live.id = (proof.usage ->> 'record_id')::BIGINT
+             WHERE live.id > $4 AND proof.usage -> 'table_definition_id' = to_jsonb($5::BIGINT)
+               AND proof.usage ->> 'column_physical_name' = $6
+             ORDER BY live.id LIMIT $7",
+            self.sql, lines.relation,
+        )))
+        .bind(self.schema_id)
+        .bind(self.rates_id)
+        .bind(self.rate_id)
+        .bind(after)
+        .bind(table.id)
+        .bind(lines.amount_column)
+        .bind(limit as i64)
+        .fetch_all(conn)
+        .await
+        .map_err(internal)?;
+        Ok(rows.into_iter().map(|(record_id, row_revision, custom_rate_version)| {
+            CustomRateUsageRow {
+                table_name: table.table_name.clone(),
+                record_id,
+                row_revision,
+                state: State::ReadOnly.into(),
+                amounts: vec![CustomRateUsageAmount {
+                    amount_column: alias.to_owned(),
+                    custom_rate_version,
+                    ..Default::default()
+                }],
+            }
+        }).collect())
+    }
+
     async fn rows(
         &self,
         conn: &mut PgConnection,
@@ -360,21 +409,32 @@ pub(super) async fn list(
             metadata.physical_relation(), conversions.physical_relation(),
         ),
     };
+    let manual = if modules.contains("accounting") {
+        manual_conversion_lines(&mut tx, profile, role, conversions_id).await?
+    } else {
+        None
+    };
     let tables = sqlx::query_as::<_, Table>(
         r#"SELECT t.id, t.table_name, COALESCE(root.table_name, t.table_name) AS root_name, t.table_kind,
-                  array_agg(link.column_id) AS proof_columns
+                  array_remove(array_agg(col.id), NULL) AS proof_columns
            FROM active_table_definitions t
-           JOIN table_definition_links link ON link.source_table_id = t.id AND link.linked_table_id = $2
-           JOIN table_definition_columns col ON col.id = link.column_id AND col.table_definition_id = t.id
+           LEFT JOIN table_definition_links link ON link.source_table_id = t.id AND link.linked_table_id = $2
+           LEFT JOIN table_definition_columns col ON col.id = link.column_id AND col.table_definition_id = t.id
            LEFT JOIN active_table_definitions root ON root.id = t.root_table_definition_id AND root.schema_id = t.schema_id
-           WHERE t.schema_id = $1 AND NOT t.is_global AND col.generated_role = $3
+           WHERE t.schema_id = $1 AND NOT t.is_global AND (col.generated_role = $3 OR t.id = $5)
              AND t.table_name COLLATE "C" >= $4
              AND (t.root_table_definition_id IS NULL OR root.id IS NOT NULL)
            GROUP BY t.id, t.table_name, root.table_name, t.table_kind
            ORDER BY t.table_name COLLATE "C""#,
     )
-    .bind(rates.schema_id).bind(conversions_id).bind(companion_role::CONVERSION).bind(&request.after_table_name)
-    .fetch_all(&mut *tx).await.map_err(internal)?;
+    .bind(rates.schema_id)
+    .bind(conversions_id)
+    .bind(companion_role::CONVERSION)
+    .bind(&request.after_table_name)
+    .bind(manual.as_ref().map(|lines| lines.table_id))
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(internal)?;
     let mut rows = Vec::new();
     for table in tables {
         let object = rbac::table_object(profile, &table.root_name);
@@ -389,7 +449,9 @@ pub(super) async fn list(
             0
         };
         let remaining = PAGE_SIZE + 1 - rows.len();
-        rows.extend(
+        let page = if let Some(lines) = manual.as_ref().filter(|lines| lines.table_id == table.id) {
+            proofs.manual_rows(&mut tx, &table, lines, after, remaining).await?
+        } else {
             proofs
                 .rows(
                     &mut tx,
@@ -399,8 +461,9 @@ pub(super) async fn list(
                     after,
                     remaining,
                 )
-                .await?,
-        );
+                .await?
+        };
+        rows.extend(page);
         if rows.len() > PAGE_SIZE {
             break;
         }

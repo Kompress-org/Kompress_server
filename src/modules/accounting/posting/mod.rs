@@ -10,6 +10,7 @@ pub use journal::{
     soft_delete_journal_line,
 };
 pub(crate) use journal::{
+    ManualConversionLines, manual_conversion_lines,
     close_journal_in_transaction, journal_id_for_source, post_journal_in_transaction,
     refresh_journal_totals, reopen_journal_in_transaction,
 };

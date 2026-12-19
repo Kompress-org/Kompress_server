@@ -53,6 +53,46 @@ pub(super) const MAX_JOURNAL_NAME_LENGTH: usize = 10;
 const DEFAULT_JOURNAL_PAGE_SIZE: i32 = 50;
 const MAX_JOURNAL_PAGE_SIZE: i32 = 500;
 
+pub(crate) struct ManualConversionLines {
+    pub table_id: i64,
+    pub amount_column: &'static str,
+    pub relation: String,
+}
+
+/// Managed postings carry their proof on the source record. A manual posting
+/// has no such record, so only its current, unreversed line counts as a use.
+pub(crate) async fn manual_conversion_lines(
+    tx: &mut Transaction<'_, Postgres>,
+    profile: &str,
+    role: &str,
+    conversions_table_id: i64,
+) -> Result<Option<ManualConversionLines>, Status> {
+    use crate::auth::rbac;
+
+    match rbac::authorize_journal_for_role(role, profile, rbac::action::READ) {
+        Ok(()) => {}
+        Err(error) if error.code() == tonic::Code::PermissionDenied => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let Some(relations) = find_accounting_relations_in_transaction(tx, profile).await? else {
+        return Ok(None);
+    };
+    let table_id = journal_lines_definition_id(tx, &relations).await?;
+    let schema_id = relations.schema_id();
+    Ok(Some(ManualConversionLines {
+        table_id,
+        amount_column: JOURNAL_LINE_AMOUNT_COLUMN,
+        relation: format!(
+            "(SELECT line.id, line.row_revision, line.conversion_evidence_id AS proof_id
+              FROM journal_lines line
+              WHERE line.schema_id = {schema_id} AND NOT line.deleted AND line.source_table_definition_id IS NULL
+                AND line.conversion_table_definition_id = {conversions_table_id} AND line.reverses_line_id IS NULL
+                AND NOT EXISTS (SELECT 1 FROM journal_lines reversal
+                                WHERE reversal.schema_id = {schema_id} AND reversal.reverses_line_id = line.id))"
+        ),
+    }))
+}
+
 pub(super) struct PreparedJournalAmount {
     pub(super) amount: IsoMoney,
     pub(super) original: Option<IsoMoney>,
