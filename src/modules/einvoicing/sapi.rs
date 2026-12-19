@@ -73,6 +73,21 @@ pub(super) fn participant(document: &XmlElement, party: &str) -> Result<String, 
 }
 
 impl Metadata {
+    pub(super) fn for_sender(
+        document: &XmlElement,
+        created: jiff::Timestamp,
+        participant_id: &str,
+    ) -> Result<Self, String> {
+        let metadata = Self::of(document, created)?;
+        if !participant_id.is_empty() && !metadata.sender_participant_id.eq_ignore_ascii_case(participant_id) {
+            return Err(format!(
+                "the document is sent by {}, but the channel sends for {}",
+                metadata.sender_participant_id, participant_id
+            ));
+        }
+        Ok(metadata)
+    }
+
     /// Reads the routing out of a Peppol UBL invoice or credit note.
     pub(crate) fn of(document: &XmlElement, created: jiff::Timestamp) -> Result<Self, String> {
         let namespace = document
@@ -439,6 +454,18 @@ impl<'a> Sapi<'a> {
             }
         };
         if !status.is_success() {
+            // SAPI-PROC-005 means the provider cannot verify whether the
+            // document went out. A fresh delivery could duplicate it.
+            if status == StatusCode::UNPROCESSABLE_ENTITY
+                && serde_json::from_str::<Value>(&body).is_ok_and(|value| value["error"]["code"] == "SAPI-PROC-005")
+            {
+                return Outcome {
+                    status: DeliveryStatus::Unconfirmed,
+                    http_status: i32::from(status.as_u16()),
+                    provider_document_id: String::new(),
+                    response: truncate(body),
+                };
+            }
             return Failure::answered(status, &body).outcome(truncate(body));
         }
         // Success without an answer that says the document was taken: it may
