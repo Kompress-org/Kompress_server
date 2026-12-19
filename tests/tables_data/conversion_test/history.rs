@@ -403,6 +403,37 @@ async fn restore_replays_the_selected_publication_date_through_a_renamed_selecto
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn restoring_or_duplicating_lines_cannot_keep_a_stale_owner_aggregate() {
+    use super::inherited::{grouped, line, owned};
+    use super::scripts::{script, total};
+    let f = Fixture::new().await;
+    f.grant_rates().await;
+    f.create("quotes", vec![quote_date(), grouped("USD", "Sale", false), total()])
+        .await.unwrap();
+    owned(&f, "items", grouped("USD", "Sale", true)).await.unwrap();
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+    let (id, revision) = f.post("quotes", quote_row("110.00")).await.unwrap();
+    let (item, _) = f.post("items", line(id, "55.00")).await.unwrap();
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
+    let revision = f.refresh(id, revision).await;
+    script(
+        &f,
+        "quotes",
+        r#"(steel_related_aggregate "sum" "items" "Price in EUR" "items")"#,
+    ).await;
+    let mut request = f.restore_request(id);
+    request.include_owned = true;
+    let error = f.restore_preview(&request).await.unwrap_err();
+    assert_eq!(message_key(&error), "server-conversion-dependent");
+    let error = f.duplicate_preview(&f.duplicate_request(id, revision)).await.unwrap_err();
+    assert_eq!(message_key(&error), "server-conversion-dependent");
+    assert_eq!(f.stored("quotes", id).await.0.as_deref(), Some("50"));
+    assert_eq!(f.stored("items", item).await.0.as_deref(), Some("25"));
+    assert_eq!(f.conversion_count().await, 4);
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn owner_restore_requires_its_items_and_a_duplicate_follows_its_new_owner() {
     use super::inherited::{grouped, line, owned};
     let f = Fixture::new().await;

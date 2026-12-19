@@ -159,14 +159,42 @@ pub(super) async fn after_settlement(
     if groups.is_empty() {
         return Ok(());
     }
+    let changed = changed_columns(conversions, before, &after);
+    let role = effects.as_deref().map(|effects| effects.role.clone());
+    Cascade {
+        profile: context.profile_name,
+        actor: context.actor,
+        role,
+        purpose: Purpose::Settle(effects),
+    }
+    .visit(tx, table_id, context.record_id, &groups, &changed)
+    .await
+}
+
+fn changed_columns(
+    conversions: &[ConversionColumn],
+    before: &[SavedConversion],
+    after: &[SavedConversion],
+) -> BTreeSet<String> {
     let mut changed = BTreeSet::new();
-    for ((column, old), new) in conversions.iter().zip(before).zip(&after) {
+    for (index, (column, new)) in conversions.iter().zip(after).enumerate() {
+        let Some(old) = before.get(index) else {
+            // A new line also affects a total if its conversion is waiting.
+            if new.amount.is_some() {
+                changed.insert(column.amount.clone());
+                changed.insert(column.converted.clone());
+            }
+            continue;
+        };
         for (name, differs) in [
             (
                 &column.amount,
                 old.amount != new.amount || old.currency != new.currency,
             ),
-            (&column.converted, old.converted != new.converted),
+            (
+                &column.converted,
+                old.converted != new.converted || old.amount.is_some() != new.amount.is_some(),
+            ),
             (&column.link, old.link != new.link),
             (&column.date, old.date != new.date),
             (&column.rate_mode, old.rate_mode != new.rate_mode),
@@ -181,15 +209,7 @@ pub(super) async fn after_settlement(
             }
         }
     }
-    let role = effects.as_deref().map(|effects| effects.role.clone());
-    Cascade {
-        profile: context.profile_name,
-        actor: context.actor,
-        role,
-        purpose: Purpose::Settle(effects),
-    }
-    .visit(tx, table_id, context.record_id, &groups, &changed)
-    .await
+    changed
 }
 
 pub(super) async fn validate_restored_children(
@@ -342,7 +362,7 @@ impl Cascade<'_> {
                     .as_ref()
                     .is_some_and(|inputs| !inputs.is_disjoint(&changed))
                 {
-                    return Err(dependent(&table));
+                    return Err(dependent(&table.name));
                 }
 
                 let before = if effects.is_some() {
@@ -408,11 +428,11 @@ impl Cascade<'_> {
     }
 }
 
-fn dependent(table: &Table) -> Status {
+fn dependent(table: &str) -> Status {
     crate::i18n::status_args(
         Code::FailedPrecondition,
         "server-conversion-dependent",
-        &[("v0", table.name.clone())],
+        &[("v0", table.to_owned())],
     )
 }
 
@@ -456,6 +476,58 @@ pub(super) fn guard_calculations(
     Ok(())
 }
 
+async fn aggregate_inputs(
+    tx: &mut Transaction<'_, Postgres>,
+    table: i64,
+    owner: Option<i64>,
+) -> Result<BTreeSet<String>, Status> {
+    let mut inputs = BTreeSet::new();
+    let aggregates: Vec<sqlx::types::Json<ScriptDependencyContext>> = sqlx::query_scalar(
+        "SELECT dependency.context_info FROM script_dependencies dependency
+         JOIN table_scripts script ON script.id = dependency.script_id
+         WHERE dependency.target_table_id = $1 AND dependency.dependency_type = $2
+           AND ($3::BIGINT IS NULL OR script.table_definitions_id = $3)",
+    ).bind(table).bind(DependencyKind::RelatedAggregate.as_str()).bind(owner)
+        .fetch_all(&mut **tx).await.map_err(internal)?;
+    for aggregate in aggregates {
+        if let ScriptDependencyContext::RelatedAggregate {
+            column: Some(name), ..
+        } = aggregate.0
+        {
+            inputs.insert(name);
+        }
+    }
+    Ok(inputs)
+}
+
+/// Restore and duplicate write the owner first. Their final inherited quote
+/// can already match, while the aggregate still holds the old line total.
+pub(super) async fn guard_owner_aggregates(
+    tx: &mut Transaction<'_, Postgres>,
+    table: i64,
+    name: &str,
+    columns: &[ConversionColumn],
+    before: &[SavedConversion],
+    after: &[SavedConversion],
+) -> Result<(), Status> {
+    let changed = changed_columns(columns, before, after);
+    if changed.is_empty() {
+        return Ok(());
+    }
+    let Some((owner, _)) = row_locks::owner_link(tx, table).await? else {
+        return Ok(());
+    };
+    let inputs = aggregate_inputs(tx, table, Some(owner)).await?;
+    if !inputs.is_empty() {
+        let model = DerivedModel::load(tx, table).await?;
+        let required = crate::table_script::derived::effective_requirements(&model.columns, inputs);
+        if changed.into_iter().any(|key| required.contains_key(&Input::SameRow(key))) {
+            return Err(dependent(name));
+        }
+    }
+    Ok(())
+}
+
 /// The ordinary writer has finished its scripts and postings. Until those
 /// effects can be included in this review, reject an affected dependency
 /// instead of saving a result computed from the old quote.
@@ -468,42 +540,20 @@ async fn dependent_inputs(
     let model = DerivedModel::load(tx, table.id).await?;
     let postings = crate::ledgers::posting::load(&mut **tx, table.id).await?;
     let mut inputs = calculation_inputs(&model, &postings);
-    // A total on the owner can also read a row from this collection.
-    let aggregates: Vec<sqlx::types::Json<ScriptDependencyContext>> = sqlx::query_scalar(
-        "SELECT context_info FROM script_dependencies WHERE target_table_id = $1 AND dependency_type = $2",
-    ).bind(table.id).bind(DependencyKind::RelatedAggregate.as_str())
-        .fetch_all(&mut **tx).await.map_err(internal)?;
-    for aggregate in aggregates {
-        if let ScriptDependencyContext::RelatedAggregate {
-            column: Some(name), ..
-        } = aggregate.0
-        {
-            inputs.insert(name);
-        }
-    }
-    // Follow dependent values backwards, including a projected value read by
-    // a script or used as a posting input. Ignore independent projections.
-    for name in model.ordered_outputs()?.iter().rev() {
-        if !inputs.contains(name) {
-            continue;
-        }
-        let Some(column) = model.columns.iter().find(|column| &column.output == name) else {
-            continue;
-        };
-        for input in &column.inputs {
-            match input {
-                Input::SameRow(name) => {
-                    inputs.insert(name.clone());
-                }
-                Input::LinkedRow {
-                    link_column,
-                    column,
-                } if link_column == owner_link && owner_changed.contains(column) => {
-                    return Err(dependent(table));
-                }
-                Input::LinkedRow { .. } => {}
+    inputs.extend(aggregate_inputs(tx, table.id, None).await?);
+    let required = crate::table_script::derived::effective_requirements(&model.columns, inputs);
+    let mut same_row = BTreeSet::new();
+    for input in required.into_keys() {
+        match input {
+            Input::SameRow(name) => {
+                same_row.insert(name);
             }
+            Input::LinkedRow { link_column, column }
+                if link_column == owner_link && owner_changed.contains(&column) => {
+                return Err(dependent(&table.name));
+            }
+            Input::LinkedRow { .. } => {}
         }
     }
-    Ok(inputs)
+    Ok(same_row)
 }

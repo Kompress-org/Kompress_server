@@ -608,6 +608,11 @@ async fn plan(
             generated.rows.insert((table_id, new_id), -id);
             if !rates.columns.is_empty() {
                 let saved = rates.read(tx, &source, new_id).await?;
+                if parent.is_some() {
+                    super::rate_cascade::guard_owner_aggregates(
+                        tx, table_id, &source.relation, &rates.columns, &[], &saved,
+                    ).await?;
+                }
                 let mut proof = Vec::new();
                 reviewed.conversions = rates.review(
                     tx, role, &request.profile_name, &source.relation, &visible, id,

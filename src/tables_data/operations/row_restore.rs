@@ -632,6 +632,9 @@ async fn recreate(
     }
     let item = &mut response.items[member.slot.ok_or_else(incomplete)?];
     let restored = table.rates.read(tx, &table.source, id).await?;
+    super::rate_cascade::guard_owner_aggregates(
+        tx, table_id, &table.target.table_name, &table.rates.columns, &[], &restored,
+    ).await?;
     item.conversions = table.rates.review(
         tx, role, &request.profile_name, &table.target.table_name, &table.visibility, member.id,
         crate::capabilities::RowMutation::Insert, &[], &restored, proof,
@@ -1143,6 +1146,12 @@ pub(crate) async fn run(
         let (after, changes) = edit.actual_changes(&mut tx).await?;
         let table = &edit.member.table;
         let rates = table.rates.read(&mut tx, &table.source, edit.member.id).await?;
+        if edit.member.slot.is_some() {
+            super::rate_cascade::guard_owner_aggregates(
+                &mut tx, table.target.table_definition_id, &table.target.table_name,
+                &table.rates.columns, &edit.rates_before, &rates,
+            ).await?;
+        }
         let conversions = table.rates.review(
             &mut tx, role, &request.profile_name, &table.target.table_name, &table.visibility, edit.member.id,
             crate::capabilities::RowMutation::Update, &edit.rates_before, &rates, &mut proof,
