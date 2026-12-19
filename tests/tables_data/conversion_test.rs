@@ -455,6 +455,48 @@ async fn mode_inputs_and_saved_rate_pair_and_dates_are_checked() {
 
 #[tokio::test]
 #[serial(db)]
+async fn reading_a_saved_custom_quote_or_its_evidence_requires_the_custom_table() {
+    use common::proto::kompress::exchange_rates::{
+        ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource, ListConversionEvidenceRequest,
+        PreviewDirectConversionRequest, exchange_rate_service_server::ExchangeRateService,
+    };
+    use server::modules::exchange_rates::application::grpc::ExchangeRateServiceImpl;
+
+    let f = Fixture::new().await;
+    f.quotes().await;
+    f.grant_rates().await;
+    let rate = f.custom("2026-11-02", "USD", "1.10").await;
+    let mut row = quote_row("110.00");
+    row.extend([("Price in EUR rate mode", text("rate")), ("Price in EUR rate", link(rate))]);
+    let (id, _) = f.post("quotes", row).await.unwrap();
+    let service = ExchangeRateServiceImpl { db_pool: f.pool.pool().clone() };
+    let lookup = ListConversionEvidenceRequest {
+        profile_name: f.profile.clone(), table_name: "quotes".into(), record_id: id,
+        column_name: "Price in EUR".into(), evidence_id: f.stored("quotes", id).await.1,
+        ..Default::default()
+    };
+    let evidence = service.list_conversion_evidence(authorized(f.actor, lookup.clone())).await.unwrap().into_inner();
+    assert_eq!(evidence.evidence[0].custom_rate_record_id, Some(rate));
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('quote_writer', $1, 'deny_read')")
+        .bind(format!("data:{}/custom_rates", f.profile)).execute(&f.pool).await.unwrap();
+    server::auth::rbac::reload(&f.pool).await.unwrap();
+    let error = service.list_conversion_evidence(authorized(f.actor, lookup)).await.unwrap_err();
+    assert_eq!(error.code(), Code::PermissionDenied);
+    let preview = PreviewDirectConversionRequest {
+        profile_name: f.profile.clone(), conversion_basis_date: "2026-11-02".into(),
+        target_currency: Some("EUR".into()), original: evidence.evidence[0].original.clone(),
+        exchange_rate_selection: Some(ExchangeRateSelection {
+            source: ExchangeRateSource::SavedCustom.into(),
+            date_rule: ExchangeRateDateRule::PreviousPublication.into(),
+            custom_rate_record_id: Some(rate), ..Default::default()
+        }),
+    };
+    let error = service.preview_direct_conversion(authorized(f.actor, preview)).await.unwrap_err();
+    assert_eq!(error.code(), Code::PermissionDenied);
+}
+
+#[tokio::test]
+#[serial(db)]
 async fn every_written_conversion_input_needs_review_and_the_proposed_choice_must_be_valid() {
     let f = Fixture::new().await;
     f.quotes().await;

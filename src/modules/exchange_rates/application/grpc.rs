@@ -1,7 +1,7 @@
 use common::proto::kompress::common::Empty;
 use common::proto::kompress::exchange_rates::exchange_rate_service_server::ExchangeRateService;
 use common::proto::kompress::exchange_rates::{
-    GetProfileExchangeRateSettingsRequest, ListConversionEvidenceRequest,
+    ExchangeRateSource, GetProfileExchangeRateSettingsRequest, ListConversionEvidenceRequest,
     ListConversionEvidenceResponse, ListRateSourcesResponse, PreviewDirectConversionRequest,
     PreviewDirectConversionResponse, ProfileExchangeRateSettings, RateSourceProvider,
 };
@@ -42,8 +42,14 @@ impl ExchangeRateService for ExchangeRateServiceImpl {
         &self,
         request: Request<PreviewDirectConversionRequest>,
     ) -> Result<Response<PreviewDirectConversionResponse>, Status> {
-        rbac::authorize_exchange_rates(&self.db_pool, &request, &request.get_ref().profile_name)
-            .await?;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let query = request.get_ref();
+        rbac::guard::authorize_exchange_rates_for_role(&role, &query.profile_name)?;
+        if query.exchange_rate_selection.as_ref().is_some_and(|choice| choice.source() == ExchangeRateSource::SavedCustom) {
+            rbac::authorize_table_for_role(
+                &self.db_pool, &role, &query.profile_name, super::CUSTOM_EXCHANGE_RATES_TABLE_NAME, rbac::action::READ,
+            ).await?;
+        }
         let result = crate::modules::exchange_rates::preview_direct_conversion(
             &self.db_pool,
             request.into_inner(),
@@ -56,10 +62,9 @@ impl ExchangeRateService for ExchangeRateServiceImpl {
         &self,
         request: Request<ListConversionEvidenceRequest>,
     ) -> Result<Response<ListConversionEvidenceResponse>, Status> {
-        rbac::authorize_exchange_rates(&self.db_pool, &request, &request.get_ref().profile_name)
-            .await?;
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let query = request.get_ref();
+        rbac::guard::authorize_exchange_rates_for_role(&role, &query.profile_name)?;
         rbac::authorize_table_for_role(
             &self.db_pool, &role, &query.profile_name, &query.table_name, rbac::action::READ,
         ).await?;
@@ -68,6 +73,15 @@ impl ExchangeRateService for ExchangeRateServiceImpl {
             request.into_inner(),
         )
         .await?;
+        // A custom proof includes the saved note as well as the price.
+        // Enforce the same catalogue permission as the edit review.
+        let custom_tables = result.evidence.iter().filter_map(|row| row.custom_rate_table_definition_id)
+            .collect::<std::collections::BTreeSet<_>>();
+        for table in custom_tables {
+            if !rbac::may_read_table_definition(&self.db_pool, &role, table).await? {
+                return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-289a253ce037"));
+            }
+        }
         Ok(Response::new(result))
     }
 
