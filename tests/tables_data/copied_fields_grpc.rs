@@ -37,7 +37,9 @@ async fn review(f: &Fixture, id: i64, column: &str, action: CopiedFieldAction) -
 async fn prod10_card() -> (Fixture, i64) {
     use crate::table_definition::portable_profile_blueprint_test::import_rok2017_profile;
     let mut f = Fixture::new().await;
-    f.profile = import_rok2017_profile(&f.pool, "rok_2017_prod10.kompress-profile.json").await;
+    let (profile, suggestions) = import_rok2017_profile(&f.pool, "rok_2017_prod10.kompress-profile.json").await;
+    assert!(suggestions.is_empty(), "prod10 already uses copied values: {suggestions:?}");
+    f.profile = profile;
     let product = f.post("Sk_Osnova", vec![("C.Tovaru", integer(1)), ("Tovar", text("Bolt"))]).await.unwrap();
     let card = f.post("Skladova_karta", vec![
         ("C.Karty", text("A")), ("C.Tovaru", link_cell(product)), ("Sarza", text("B1")),

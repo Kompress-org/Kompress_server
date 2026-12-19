@@ -2,7 +2,7 @@ use crate::common::{setup_isolated_db, superadmin_request, unique_profile_name};
 use common::carry::{CarryDestination, CarryRule, CarryRules, CarryTransfer};
 use common::proto::kompress::carry_rules::SetCarryRulesRequest;
 use common::proto::kompress::table_definition::{
-    ColumnDefinition, ExportProfileBlueprintRequest, GetProfileDetailsRequest,
+    BlueprintCopySuggestion, BlueprintTableRef, ColumnDefinition, ExportProfileBlueprintRequest, GetProfileDetailsRequest,
     ImportProfileBlueprintRequest, PlanProfileBlueprintImportRequest, PostTableDefinitionRequest,
 };
 use server::auth::{error::AuthError, rbac};
@@ -24,7 +24,10 @@ async fn ensure_rbac(pool: &DatabaseContext) {
     }
 }
 
-pub(crate) async fn import_rok2017_profile(pool: &DatabaseContext, file: &str) -> String {
+pub(crate) async fn import_rok2017_profile(
+    pool: &DatabaseContext,
+    file: &str,
+) -> (String, Vec<BlueprintCopySuggestion>) {
     use common::proto::kompress::table_definition::{
         ModuleScope, SetModuleConfigurationRequest, module_scope, table_definition_server::TableDefinition,
     };
@@ -55,7 +58,7 @@ pub(crate) async fn import_rok2017_profile(pool: &DatabaseContext, file: &str) -
         expected_plan_sha256: plan.plan_sha256,
         keep_existing_tables: Vec::new(),
     }, actor).await.expect("import production profile including script validation");
-    target
+    (target, plan.copy_suggestions)
 }
 
 #[tokio::test]
@@ -63,7 +66,16 @@ pub(crate) async fn import_rok2017_profile(pool: &DatabaseContext, file: &str) -
 async fn prod9_import_keeps_the_receipt_owner_live_and_the_batch_overridable() {
     use common::proto::kompress::table_definition::LinkMode;
     let pool = setup_isolated_db().await;
-    let target = import_rok2017_profile(&pool, "rok_2017_prod9.kompress-profile.json").await;
+    let (target, suggestions) = import_rok2017_profile(&pool, "rok_2017_prod9.kompress-profile.json").await;
+    let copy = |column: &str, source: &str| BlueprintCopySuggestion {
+        table: Some(BlueprintTableRef { name: "Vydaj".into(), global: false }),
+        column: column.into(),
+        link_column: "Karta".into(),
+        source_table: Some(BlueprintTableRef { name: "Skladova_karta".into(), global: false }),
+        source_column: source.into(),
+        overridable: true,
+    };
+    assert_eq!(suggestions, vec![copy("Cena", "PC"), copy("Sarza", "Sarza")]);
     let tables = get_profile_details(
         &pool, superadmin_request(GetProfileDetailsRequest { profile_name: target }),
     ).await.unwrap().into_inner().tables;
