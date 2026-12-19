@@ -326,6 +326,30 @@ async fn every_mode_converts_and_keeps_the_actual_rate_date() {
 
 #[tokio::test]
 #[serial(db)]
+async fn adding_a_missing_group_amount_keeps_the_accepted_official_observation() {
+    let f = Fixture::new().await;
+    let amount = |name: &str| {
+        let mut column = converted_price("USD", "EUR");
+        column.name = name.into();
+        column.conversion.as_mut().unwrap().rate_group = "Invoice".into();
+        column
+    };
+    f.create("quotes", vec![quote_date(), amount("Tax"), amount("Price")]).await.unwrap();
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+    let (id, revision) = f.post("quotes", quote_row("110.00")).await.unwrap();
+    let original = f.stored("quotes", id).await;
+    assert_eq!(original.0.as_deref(), Some("100"));
+    assert_eq!(f.stored_as("quotes", id, "Tax in EUR").await, (None, None));
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
+    let revision = f.put("quotes", id, revision, vec![("Tax", money_cell("11.00", "USD"))]).await.unwrap();
+    assert_eq!(f.stored("quotes", id).await, original);
+    assert_eq!(f.stored_as("quotes", id, "Tax in EUR").await.0.as_deref(), Some("10"));
+    assert_eq!(f.conversion_count().await, 2);
+    assert_eq!(f.put("quotes", id, revision, Vec::new()).await.unwrap(), revision);
+}
+
+#[tokio::test]
+#[serial(db)]
 async fn missing_publications_wait_and_retry_on_each_save() {
     let f = Fixture::new().await;
     f.quotes().await;

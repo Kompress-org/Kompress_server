@@ -2651,6 +2651,7 @@ server-conversion-target = '{ $v0 }' sa nedá prepočítať na { $v2 }: suma ale
 server-conversion-no-rate-pair = { $v0 } sa nedá prepočítať na { $v1 }: jedna z mien musí byť účtovná mena { $v2 }.
 server-conversion-generated = '{ $v0 }' vypĺňa server pri uložení riadka.
 server-conversion-no-date = '{ $v0 }' potrebuje na prepočet dátum v '{ $v1 }'.
+server-conversion-replacement-unavailable = Pre { $v0 } nie je dostupný nový kurz. Pôvodný prepočet sa zachoval.
 server-conversion-group = Každý spoločný kurz musí mať vlastný názov. Sumy s kurzom „{ $v0 }“ musia mať rovnaký menový pár, stĺpec dátumu a nastavenie vlastníka.
 server-conversion-group-removal = Pred odstránením sumy, ktorá určuje kurz „{ $v0 }“, odstráňte ostatné sumy používajúce tento kurz.
 server-conversion-removal = '{ $v0 }' sa nedá odstrániť: závisí od neho prepočet stĺpca '{ $v1 }'.

@@ -47,7 +47,7 @@ pub struct ConversionRequest {
 }
 
 /// Provider-owned explanation. Labels are for display and auditing, never dispatch.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ConversionDetails {
     pub source_id: String,
     pub method: String,
@@ -171,6 +171,14 @@ async fn quote_with_provider(
         ));
     }
     let quote = provider.quote(connection, request).await?;
+    checked_quote(request, module_id, quote)
+}
+
+fn checked_quote(
+    request: &ConversionRequest,
+    module_id: &'static str,
+    quote: ConversionQuote,
+) -> Result<ConversionResult, Status> {
     if quote.converted.currency() != request.target_currency {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,
@@ -226,6 +234,36 @@ async fn convert_with_provider(
     module_id: &'static str,
     provider: &impl CurrencyConversion,
 ) -> Result<ConversionReceipt, Status> {
+    let schema_id = validate_target(tx, request, &context).await?;
+    let result = quote_with_provider(&mut **tx, request, module_id, provider).await?;
+    record_result(tx, request, context, provider, schema_id, result).await
+}
+
+/// Row settlement has already selected a rate for every amount in the group.
+/// Record that exact quote even if a newer publication has since arrived.
+pub(crate) async fn record_row_quote(
+    tx: &mut Transaction<'_, Postgres>,
+    request: &ConversionRequest,
+    context: ConversionContext,
+    quote: ConversionQuote,
+) -> Result<ConversionReceipt, Status> {
+    let selected = crate::capabilities::for_profile_on(&mut **tx, &request.profile_name).await?;
+    let (module_id, provider) = selected.currency_conversion()?;
+    if request.options.as_ref().is_some_and(|options| options.module_id != module_id) {
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition, "server-template-6dbee4dab302", &[("v0", module_id.to_string())],
+        ));
+    }
+    let schema_id = validate_target(tx, request, &context).await?;
+    let result = checked_quote(request, module_id, quote)?;
+    record_result(tx, request, context, &provider, schema_id, result).await
+}
+
+async fn validate_target(
+    tx: &mut Transaction<'_, Postgres>,
+    request: &ConversionRequest,
+    context: &ConversionContext,
+) -> Result<i64, Status> {
     let schema_id = crate::catalog::repo::profiles::id_by_name(&mut **tx, &request.profile_name)
         .await
         .map_err(db)?
@@ -274,7 +312,17 @@ async fn convert_with_provider(
             }
         }
     };
-    let result = quote_with_provider(&mut **tx, request, module_id, provider).await?;
+    Ok(schema_id)
+}
+
+async fn record_result(
+    tx: &mut Transaction<'_, Postgres>,
+    request: &ConversionRequest,
+    context: ConversionContext,
+    provider: &impl CurrencyConversion,
+    schema_id: i64,
+    result: ConversionResult,
+) -> Result<ConversionReceipt, Status> {
     let record = provider.record(tx, request, &context, &result).await?;
     if record.record_id <= 0 || record.table_definition_id <= 0 {
         return Err(crate::i18n::status(

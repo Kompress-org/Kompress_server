@@ -26,7 +26,7 @@ use custom_table::{
     duplicate_custom_rate_status, validate_custom_rate_post_input, validate_custom_rate_put_input,
 };
 pub use evidence::list_conversion_evidence;
-pub(crate) use evidence::review_evidence;
+pub(crate) use evidence::{apply_rate, pinned_rate, review_evidence};
 pub use options::conversion_options;
 pub use preview::preview_direct_conversion;
 pub use profile::provision_profile;

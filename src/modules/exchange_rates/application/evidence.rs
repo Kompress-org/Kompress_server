@@ -1,11 +1,13 @@
 use common::proto::kompress::exchange_rates::{
     ConversionEvidence, ListConversionEvidenceRequest, ListConversionEvidenceResponse,
 };
+use jiff_sqlx::ToSqlx;
 use sqlx::PgPool;
 use sqlx::Row;
 use tonic::Status;
 
-use crate::column_types::money::format_decimal;
+use crate::column_types::money::{format_decimal, round_money};
+use crate::currency_conversion::{ConversionDetails, ConversionQuote, ConversionRequest};
 use crate::column_types::stored_money::read_money;
 
 const DEFAULT_EVIDENCE_LIMIT: i32 = 100;
@@ -22,6 +24,52 @@ const EVIDENCE_COLUMNS: &str = r#"evidence.id, evidence.original_amount, evidenc
             metadata.method AS determination_method, metadata.rounding AS rounding_method,
             metadata.reason AS selection_reason, metadata.provider_evidence::JSONB,
             (metadata.usage::JSONB ->> 'row_revision')::BIGINT AS row_revision"#;
+
+/// The link is read from the row, its verified snapshot or its explicit owner.
+/// A public evidence ID is never accepted as a rate selection.
+pub(crate) async fn pinned_rate(
+    conn: &mut sqlx::PgConnection, request: &ConversionRequest, id: i64,
+) -> Result<ConversionDetails, Status> {
+    let (_, conversions) = super::storage::source(&mut *conn, &request.profile_name, super::storage::CONVERSIONS)
+        .await?.ok_or_else(|| crate::error::internal("Conversions table is missing"))?;
+    let (_, metadata) = super::storage::source(&mut *conn, &request.profile_name, super::storage::METADATA)
+        .await?.ok_or_else(|| crate::error::internal("Conversion metadata table is missing"))?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {EVIDENCE_COLUMNS}
+         FROM {} evidence JOIN {} metadata ON metadata.id = evidence.metadata_id
+         WHERE evidence.id = $1 AND evidence.original_currency = $2 AND evidence.converted_currency = $3
+           AND metadata.basis_date = $4 AND metadata.module_id = 'exchange_rates'",
+        conversions.read_sql(), metadata.read_sql(),
+    )))
+    .bind(id).bind(request.original.currency().iso_alpha_code).bind(request.target_currency.iso_alpha_code)
+    .bind(request.basis_date.to_sqlx())
+    .fetch_optional(conn).await.map_err(row_read_error)?
+    .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-link-review-required"))?;
+    Ok(ConversionDetails {
+        source_id: row.try_get("source_id").map_err(row_read_error)?,
+        method: row.try_get("determination_method").map_err(row_read_error)?,
+        context: row.try_get("conversion_context").map_err(row_read_error)?,
+        rate_date: row.try_get::<Option<jiff_sqlx::Date>, _>("rate_date").map_err(row_read_error)?.map(|date| date.to_jiff()),
+        target_units: crate::column_types::stored_decimal::read_optional(&row, "accounting_units").map_err(row_read_error)?,
+        source_units: crate::column_types::stored_decimal::read_optional(&row, "foreign_units").map_err(row_read_error)?,
+        reason: row.try_get("selection_reason").map_err(row_read_error)?,
+        evidence: row.try_get("provider_evidence").map_err(row_read_error)?,
+    })
+}
+
+pub(crate) fn apply_rate(
+    request: &ConversionRequest, details: &ConversionDetails,
+) -> Result<ConversionQuote, Status> {
+    let (Some(target_units), Some(source_units)) = (details.target_units, details.source_units) else {
+        return Err(crate::error::internal("The selected rate has no units"));
+    };
+    // Units in the evidence are oriented to this conversion, including reverse quotes.
+    let converted = super::DirectQuote::new(
+        super::CurrencyCode::from_iso(request.target_currency), target_units,
+        super::CurrencyCode::from_iso(request.original.currency()), source_units,
+    ).and_then(|quote| quote.convert(request.original)).map_err(super::service::error)?;
+    Ok(ConversionQuote { converted: round_money(converted, request.rounding), details: details.clone() })
+}
 
 pub(crate) async fn review_evidence(
     conn: &mut sqlx::PgConnection, profile: &str, id: i64,

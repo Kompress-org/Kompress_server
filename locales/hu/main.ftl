@@ -2651,6 +2651,7 @@ server-conversion-target = A(z) '{ $v0 }' nem váltható át { $v2 } pénznemre:
 server-conversion-no-rate-pair = A(z) { $v0 } nem váltható át { $v1 } pénznemre: az egyiknek a(z) { $v2 } számviteli pénznemnek kell lennie.
 server-conversion-generated = A(z) '{ $v0 }' oszlopot a szerver tölti ki a sor mentésekor.
 server-conversion-no-date = A(z) '{ $v0 }' átváltásához dátum kell a(z) '{ $v1 }' oszlopban.
+server-conversion-replacement-unavailable = Nincs új árfolyam ehhez a mezőhöz: { $v0 }. A korábbi átváltás megmaradt.
 server-conversion-group = Minden közös árfolyamnak külön neve legyen. A(z) „{ $v0 }” árfolyamhoz tartozó összegek devizapárja, dátumoszlopa és tulajdonosi beállítása legyen azonos.
 server-conversion-group-removal = A(z) „{ $v0 }” árfolyamot meghatározó összeg törlése előtt törölje a többi, ezt az árfolyamot használó összeget.
 server-conversion-removal = A(z) '{ $v0 }' nem távolítható el: a(z) '{ $v1 }' átváltása függ tőle.

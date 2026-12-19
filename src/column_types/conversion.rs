@@ -29,7 +29,7 @@ use crate::column_types::stored_decimal;
 use common::row_currency::RowCurrency;
 use crate::column_types::row_currency::{CurrencySources, currency_alias, currency_sql};
 use crate::currency_conversion::{
-    ConversionContext, ConversionPurpose, ConversionRequest, ConversionTarget,
+    ConversionContext, ConversionDetails, ConversionPurpose, ConversionQuote, ConversionRequest, ConversionTarget,
     CurrencyConversionOptions, RecordReference,
 };
 use crate::table_definition::managed_table::link_version_column_name;
@@ -540,8 +540,13 @@ impl SavedConversion {
     }
 
     fn inputs_differ(&self, other: &Self) -> bool {
-        self.amount != other.amount || self.currency != other.currency || self.date != other.date
-            || self.rate_mode != other.rate_mode || self.rate_date != other.rate_date || self.rate != other.rate || self.rate_version != other.rate_version
+        self.amount != other.amount || self.rate_date != other.rate_date || self.selection_differs(other)
+    }
+
+    fn selection_differs(&self, other: &Self) -> bool {
+        self.currency != other.currency || self.date != other.date
+            || self.rate_mode != other.rate_mode || self.rate != other.rate || self.rate_version != other.rate_version
+            || (matches!(self.rate_mode, RateMode::Date | RateMode::DateAndRate) && self.rate_date != other.rate_date)
     }
 }
 
@@ -674,12 +679,22 @@ pub(crate) struct SaveContext<'a> {
     pub(crate) actor: Option<Uuid>,
 }
 
+#[derive(Default)]
+pub(crate) struct RateReview<'a> {
+    /// Physical amount columns explicitly selected for a fresh quote.
+    pub(crate) refresh: HashSet<String>,
+    /// A verified row history snapshot, never user-supplied values.
+    pub(crate) restore: Option<&'a serde_json::Value>,
+    pub(crate) inherited: bool,
+}
+
 enum PlannedWrite {
     Clear {
         rate_date: Option<Date>,
     },
     Convert {
         request: ConversionRequest,
+        quote: ConversionQuote,
     },
 }
 
@@ -712,6 +727,7 @@ pub(crate) async fn plan_settlement<'a>(
     currency_sources: &CurrencySources,
     context: &SaveContext<'_>,
     before: Option<&[SavedConversion]>,
+    review: Option<&RateReview<'_>>,
 ) -> Result<SettlementPlan<'a>, Status> {
     if conversions.is_empty() {
         return Ok(SettlementPlan {
@@ -728,10 +744,28 @@ pub(crate) async fn plan_settlement<'a>(
             r#"SELECT EXISTS (SELECT 1 FROM table_accounting_definitions WHERE table_definition_id = $1) AS "exists!""#,
             context.table_definition_id,
         ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-    // Written conversions outside accounting are final; waiting rows try again on every save.
+    // A selector belongs to one amount or one named group. Index the previous
+    // proof before iterating, since the first member can be empty or newly added.
+    let mut previous_proofs = HashMap::new();
+    let mut restored_proofs = HashMap::new();
+    let mut refresh = HashSet::new();
+    let mut active = HashSet::new();
     for (index, conversion) in conversions.iter().enumerate() {
+        let key = conversion.rate_mode.as_str();
+        if review.is_some_and(|review| review.refresh.contains(&conversion.amount)) {
+            refresh.insert(key);
+        }
+        if let Some(snapshot) = review.and_then(|review| review.restore)
+            && let Some(proof) = snapshot.get(&conversion.link).and_then(serde_json::Value::as_i64)
+        {
+            restored_proofs.insert(key, proof);
+        }
+        if current[index].amount.is_some() && current[index].currency.as_deref() != Some(conversion.target.iso_alpha_code) {
+            active.insert(key);
+        }
         if let Some(previous) = before.and_then(|before| before.get(index)) {
             if let Some(proof) = previous.link {
+                previous_proofs.insert(key, proof);
                 let final_error = || -> Result<Status, Status> {
                     Ok(crate::i18n::status_args(
                         Code::FailedPrecondition,
@@ -740,22 +774,30 @@ pub(crate) async fn plan_settlement<'a>(
                           ("v1", proof.to_string())],
                     ))
                 };
-                if !accounting_source && previous.inputs_differ(&current[index]) {
+                if !accounting_source && review.is_none() && previous.inputs_differ(&current[index]) {
                     return Err(final_error()?);
                 }
             }
         }
     }
+    let mut quotes: HashMap<&str, Option<ConversionDetails>> = HashMap::new();
     let mut writes = Vec::new();
     let mut changed_columns = std::collections::BTreeSet::new();
     for (index, (conversion, saved)) in conversions.iter().zip(&current).enumerate() {
         let previous = before.and_then(|before| before.get(index));
-        if previous.is_some_and(|previous| previous.link.is_some()
-            && (!accounting_source || !previous.inputs_differ(saved))) {
+        let key = conversion.rate_mode.as_str();
+        let refresh_requested = refresh.contains(key);
+        let restore = restored_proofs.get(key).copied();
+        let old_proof = previous_proofs.get(key).copied();
+        let selection_changed = previous.is_some_and(|old| old.selection_differs(saved));
+        if !refresh_requested && restore.is_none() && previous.is_some_and(|old| old.link.is_some() && !old.inputs_differ(saved)) {
             continue;
         }
+        if conversion.inherit_owner_rate {
+            return Err(group_error(&conversion.rate_group));
+        }
         let names = |name: &str| Ok(context.names.alias(name)?.to_string());
-        let rate_date = if saved.link.is_some() && matches!(saved.rate_mode, RateMode::None | RateMode::Rate) {
+        let rate_date = if old_proof.is_some() && matches!(saved.rate_mode, RateMode::None | RateMode::Rate) {
             None
         } else { saved.rate_date };
         let options = if let (Some(date), Some(currency)) = (saved.date, saved.currency.as_deref()) {
@@ -769,9 +811,9 @@ pub(crate) async fn plan_settlement<'a>(
         };
         match outcome(conversion, saved, names)? {
             Outcome::Empty => {
-                let rate_date = matches!(saved.rate_mode, RateMode::Date | RateMode::DateAndRate)
-                    .then_some(saved.rate_date)
-                    .flatten();
+                let rate_date = if active.contains(key) || matches!(saved.rate_mode, RateMode::Date | RateMode::DateAndRate) {
+                    saved.rate_date
+                } else { None };
                 if (None, None, rate_date) != (saved.converted, saved.link, saved.rate_date) {
                     if saved.converted.is_some() {
                         changed_columns.insert(conversion.converted.clone());
@@ -800,9 +842,26 @@ pub(crate) async fn plan_settlement<'a>(
                     purpose: ConversionPurpose::RowValue,
                     options,
                 };
-                let Some(quoted) = crate::currency_conversion::quote_row(tx, &request).await? else {
+                use crate::modules::exchange_rates::application::{apply_rate, pinned_rate};
+                if !quotes.contains_key(key) {
+                    let pin = restore.or_else(|| old_proof.filter(|_| !selection_changed && !refresh_requested));
+                    let details = match pin {
+                        Some(proof) => Some(pinned_rate(&mut **tx, &request, proof).await?),
+                        None => crate::currency_conversion::quote_row(tx, &request).await?.map(|quote| quote.details),
+                    };
+                    quotes.insert(key, details);
+                }
+                let Some(details) = &quotes[key] else {
+                    if old_proof.is_some() {
+                        return Err(status("server-conversion-replacement-unavailable", [names(&conversion.amount)?]));
+                    }
                     continue;
                 };
+                let quoted = apply_rate(&request, details)?;
+                if previous.is_some_and(|old| !old.inputs_differ(saved)) && let Some(proof) = saved.link {
+                    let original = pinned_rate(&mut **tx, &request, proof).await?;
+                    if original == quoted.details { continue; }
+                }
                 if Some(*quoted.converted.amount()) != saved.converted {
                     changed_columns.insert(conversion.converted.clone());
                 }
@@ -810,7 +869,7 @@ pub(crate) async fn plan_settlement<'a>(
                 if quoted.details.rate_date != saved.rate_date {
                     changed_columns.insert(conversion.rate_date.clone());
                 }
-                writes.push((conversion, PlannedWrite::Convert { request }));
+                writes.push((conversion, PlannedWrite::Convert { request, quote: quoted }));
             }
         }
     }
@@ -834,11 +893,11 @@ pub(crate) async fn apply_settlement(
     for (conversion, planned) in plan.writes {
         let write = match planned {
             PlannedWrite::Clear { rate_date } => (None, None, rate_date),
-            PlannedWrite::Convert { request } => {
+            PlannedWrite::Convert { request, quote } => {
                 let actor = context.actor.ok_or_else(|| {
                     crate::error::internal("Currency conversion requires an acting user")
                 })?;
-                let receipt = crate::currency_conversion::convert(
+                let receipt = crate::currency_conversion::record_row_quote(
                     tx,
                     &request,
                     ConversionContext {
@@ -850,6 +909,7 @@ pub(crate) async fn apply_settlement(
                             column_physical_name: conversion.converted.clone(),
                         }),
                     },
+                    quote,
                 )
                 .await?;
                 (
@@ -861,33 +921,35 @@ pub(crate) async fn apply_settlement(
         };
         writes.push((conversion, write));
     }
-    let assignments = writes
-        .iter()
-        .enumerate()
-        .map(|(index, (conversion, _))| {
-            let first = index * 4 + 2;
-            format!(
-                "{} = ${first}, {} = ${}, {} = ${}, {} = ${}",
-                quote_identifier(&conversion.converted),
-                quote_identifier(&conversion.link),
-                first + 1,
-                quote_identifier(&link_version_column_name(&conversion.link)),
-                first + 2,
-                quote_identifier(&conversion.rate_date),
-                first + 3,
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
+    let mut assignments = Vec::new();
+    let mut dates = std::collections::BTreeMap::new();
+    for (index, (conversion, (_, proof, date))) in writes.iter().enumerate() {
+        let first = index * 3 + 2;
+        assignments.push(format!(
+            "{} = ${first}, {} = ${}, {} = ${}",
+            quote_identifier(&conversion.converted), quote_identifier(&conversion.link), first + 1,
+            quote_identifier(&link_version_column_name(&conversion.link)), first + 2,
+        ));
+        // Empty members must not clear the selected date of another amount.
+        let selected = dates.entry(conversion.rate_date.clone()).or_insert(*date);
+        if proof.is_some() { *selected = *date; }
+    }
+    for (index, column) in dates.keys().enumerate() {
+        assignments.push(format!("{} = ${}", quote_identifier(column), writes.len() * 3 + 2 + index));
+    }
     let sql = format!(
-        "UPDATE {} SET {assignments} WHERE id = $1 AND ({})",
+        "UPDATE {} SET {} WHERE id = $1 AND ({})",
         context.source.physical_relation(),
+        assignments.join(", "),
         context.source.scope_predicate(),
     );
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(context.record_id);
-    for (_, (converted, link, date)) in writes {
+    for (_, (converted, link, _)) in writes {
         // Recorded conversions never change, so every link is to their first version.
-        query = query.bind(converted).bind(link).bind(link.map(|_| 1_i64)).bind(date.map(|date| date.to_sqlx()));
+        query = query.bind(converted).bind(link).bind(link.map(|_| 1_i64));
+    }
+    for date in dates.into_values() {
+        query = query.bind(date.map(|date| date.to_sqlx()));
     }
     query.execute(&mut **tx).await.map_err(|error| {
         crate::tables_data::row_locks::immutability_status(&error)
@@ -905,7 +967,7 @@ pub(crate) async fn settle(
     context: SaveContext<'_>,
     before: Option<Vec<SavedConversion>>,
 ) -> Result<(), Status> {
-    let plan = plan_settlement(tx, conversions, currency_sources, &context, before.as_deref()).await?;
+    let plan = plan_settlement(tx, conversions, currency_sources, &context, before.as_deref(), None).await?;
     apply_settlement(tx, plan, &context).await
 }
 

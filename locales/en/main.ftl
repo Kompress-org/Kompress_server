@@ -2651,6 +2651,7 @@ server-conversion-target = '{ $v0 }' cannot convert to { $v2 }: the amount or th
 server-conversion-no-rate-pair = { $v0 } cannot convert to { $v1 }: one of them must be the accounting currency { $v2 }.
 server-conversion-generated = '{ $v0 }' is filled by the server when the row is saved.
 server-conversion-no-date = '{ $v0 }' needs a date in '{ $v1 }' to convert.
+server-conversion-replacement-unavailable = No replacement rate is available for { $v0 }. The previous conversion was kept.
 server-conversion-group = Give each shared rate a distinct name. Amounts using '{ $v0 }' must share the same currency pair, date column and owner setting.
 server-conversion-group-removal = Remove all amounts using '{ $v0 }' before removing the amount that defines its exchange rate.
 server-conversion-removal = Cannot remove '{ $v0 }': the conversion of '{ $v1 }' depends on it.

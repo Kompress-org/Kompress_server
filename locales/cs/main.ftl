@@ -2651,6 +2651,7 @@ server-conversion-target = '{ $v0 }' nelze přepočítat na { $v2 }: částka ne
 server-conversion-no-rate-pair = { $v0 } nelze přepočítat na { $v1 }: jedna z měn musí být účetní měna { $v2 }.
 server-conversion-generated = '{ $v0 }' vyplňuje server při uložení řádku.
 server-conversion-no-date = '{ $v0 }' potřebuje k přepočtu datum v '{ $v1 }'.
+server-conversion-replacement-unavailable = Pro { $v0 } není dostupný nový kurz. Původní přepočet byl zachován.
 server-conversion-group = Každý sdílený kurz musí mít vlastní název. Částky s kurzem „{ $v0 }“ musí mít stejný měnový pár, sloupec data a nastavení vlastníka.
 server-conversion-group-removal = Před odstraněním částky, která určuje kurz „{ $v0 }“, odstraňte ostatní částky používající tento kurz.
 server-conversion-removal = '{ $v0 }' nelze odstranit: závisí na něm přepočet sloupce '{ $v1 }'.
