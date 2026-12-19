@@ -95,6 +95,34 @@ pub(super) async fn insert(
         ));
     }
     let details = &result.details;
+    if let Some(rate_id) = details.evidence["custom_rate_record_id"].as_i64() {
+        let version = details.evidence["custom_rate_version"].as_i64()
+            .ok_or_else(|| crate::error::internal("Custom rate version is missing"))?;
+        let (table_id, rates) = source(&mut **tx, &request.profile_name, super::CUSTOM_EXCHANGE_RATES_TABLE_NAME)
+            .await?.ok_or_else(|| crate::error::internal("Custom rate table is missing"))?;
+        let revision = details.evidence["custom_rate_row_revision"].as_i64()
+            .ok_or_else(|| crate::error::internal("Custom rate revision is missing"))?;
+        // A posting can use a rate without a COPIED column. Protect that same
+        // generation, and reject a concurrent in-place edit before committing.
+        let current = sqlx::query_as::<_, (i64, i64)>(sqlx::AssertSqlSafe(format!(
+            "SELECT version, row_revision FROM {} WHERE id = $1 AND {} FOR SHARE",
+            rates.physical_relation(), rates.scope_predicate(),
+        ))).bind(rate_id).fetch_one(&mut **tx).await.map_err(db)?;
+        if current.0 == version {
+            if current.1 != revision {
+                return Err(crate::i18n::status(tonic::Code::Aborted, "server-copied-fields-stale"));
+            }
+            crate::tables_data::operations::row_versioning::protect_version_links(
+                tx, &std::collections::BTreeSet::from([(table_id, rate_id, version)]),
+            ).await?;
+        } else {
+            let saved = super::super::rates::custom::rate_by_id(&mut **tx, &request.profile_name, rate_id, Some(version))
+                .await.map_err(super::service::error)?;
+            if saved.is_none_or(|rate| rate.row_revision != revision) {
+                return Err(crate::i18n::status(tonic::Code::Aborted, "server-copied-fields-stale"));
+            }
+        }
+    }
     let usage = serde_json::to_value(&context.target).map_err(json_error)?;
     let selection = serde_json::json!({
         "purpose": request.purpose,

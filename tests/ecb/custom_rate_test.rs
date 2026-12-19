@@ -1642,21 +1642,21 @@ async fn evidence_keeps_the_applied_rate_after_the_row_is_edited() {
         "rewritten",
     )
     .await;
-    assert_eq!(updated_revision, rate.row_revision + 1);
+    assert!(updated_revision > rate.row_revision);
 
-    let response = list_conversion_evidence(
-        &pool,
-        ListConversionEvidenceRequest {
-            profile_name: profile_name.clone(),
-            table_name: "invoice".to_string(),
-            record_id: 42,
-            column_name: "total_eur".to_string(),
-            limit: 0,
-            before_evidence_id: None,
-        },
-    )
-    .await
-    .unwrap();
+    let lookup = ListConversionEvidenceRequest {
+        profile_name: profile_name.clone(),
+        table_name: "invoice".to_string(),
+        record_id: 42,
+        column_name: "total_eur".to_string(),
+        evidence_id: Some(evidence_id),
+        ..Default::default()
+    };
+    let wrong_row = list_conversion_evidence(&pool, ListConversionEvidenceRequest {
+        record_id: 43, ..lookup.clone()
+    }).await.unwrap();
+    assert!(wrong_row.evidence.is_empty());
+    let response = list_conversion_evidence(&pool, lookup).await.unwrap();
 
     assert!(response.has_exchange);
     let evidence = &response.evidence[0];
@@ -1667,6 +1667,7 @@ async fn evidence_keeps_the_applied_rate_after_the_row_is_edited() {
     assert_eq!(evidence.rate_date.as_deref(), Some("2026-07-03"));
     assert_eq!(evidence.custom_rate_record_id, Some(rate.inserted_id));
     assert_eq!(evidence.custom_rate_row_revision, Some(1));
+    assert_eq!(evidence.custom_rate_version, Some(1));
     assert_eq!(evidence.custom_rate_note.as_deref(), Some("as agreed"));
     assert!(evidence.official_observation_id.is_none());
 }

@@ -160,6 +160,7 @@ async fn quote(
                 "custom_rate_table_definition_id": custom.map(|value| value.table_definition_id),
                 "custom_rate_record_id": custom.map(|value| value.record_id),
                 "custom_rate_row_revision": custom.map(|value| value.row_revision),
+                "custom_rate_version": custom.map(|value| value.version),
                 "custom_rate_note": custom.map(|value| &value.note),
             }),
         },

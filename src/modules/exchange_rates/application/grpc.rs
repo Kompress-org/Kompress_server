@@ -58,6 +58,11 @@ impl ExchangeRateService for ExchangeRateServiceImpl {
     ) -> Result<Response<ListConversionEvidenceResponse>, Status> {
         rbac::authorize_exchange_rates(&self.db_pool, &request, &request.get_ref().profile_name)
             .await?;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let query = request.get_ref();
+        rbac::authorize_table_for_role(
+            &self.db_pool, &role, &query.profile_name, &query.table_name, rbac::action::READ,
+        ).await?;
         let result = crate::modules::exchange_rates::list_conversion_evidence(
             &self.db_pool,
             request.into_inner(),

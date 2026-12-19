@@ -16,6 +16,7 @@ pub struct CustomRateObservation {
     pub table_definition_id: i64,
     pub record_id: i64,
     pub row_revision: i64,
+    pub version: i64,
     pub rate_date: Date,
     pub quote: DirectQuote,
     pub note: String,
@@ -73,7 +74,7 @@ async fn custom_rate_on_connection(
         .await
         .map_err(ExchangeRateError::Internal)?;
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT id, row_revision, accounting_units, foreign_units, COALESCE(note, '') AS note
+        r#"SELECT id, row_revision, version, accounting_units, foreign_units, COALESCE(note, '') AS note
            FROM {} rates WHERE rate_date = $1 AND accounting_currency = $2
              AND foreign_currency = $3 AND deleted = FALSE"#,
         source.read_sql(),
@@ -94,6 +95,7 @@ async fn custom_rate_on_connection(
         table_definition_id: definition_id,
         record_id: row.try_get("id")?,
         row_revision: row.try_get("row_revision")?,
+        version: row.try_get("version")?,
         rate_date,
         quote,
         note: row.try_get::<Option<String>, _>("note")?.unwrap_or_default(),
@@ -125,7 +127,7 @@ pub(crate) async fn rate_by_id(
     let definition_id = definition_id(connection, profile_name).await?;
     let source = crate::catalog::shared::table_source::load(&mut *connection, definition_id)
         .await.map_err(ExchangeRateError::Internal)?;
-    let fields = ["id", "row_revision", "rate_date", "accounting_currency", "accounting_units", "foreign_currency", "foreign_units", "note"]
+    let fields = ["id", "row_revision", "version", "rate_date", "accounting_currency", "accounting_units", "foreign_currency", "foreign_units", "note"]
         .iter().map(|field| format!("CASE WHEN $2::BIGINT IS NULL OR rates.version = $2 THEN rates.{field} ELSE saved_row.{field} END AS {field}"))
         .collect::<Vec<_>>().join(", ");
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -143,6 +145,7 @@ pub(crate) async fn rate_by_id(
         table_definition_id: definition_id,
         record_id,
         row_revision: row.try_get("row_revision")?,
+        version: row.try_get("version")?,
         rate_date: row.try_get::<jiff_sqlx::Date, _>("rate_date")?.to_jiff(),
         quote: DirectQuote::new(
             CurrencyCode::from_stored_code(row.try_get::<String, _>("accounting_currency")?.as_str())?,

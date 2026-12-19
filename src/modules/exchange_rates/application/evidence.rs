@@ -113,9 +113,8 @@ pub async fn list_conversion_evidence(
             "server-f2dddd061a2a",
         ));
     }
-    if request
-        .before_evidence_id
-        .is_some_and(|evidence_id| evidence_id <= 0)
+    if request.before_evidence_id.is_some_and(|id| id <= 0)
+        || request.evidence_id.is_some_and(|id| id <= 0 || request.before_evidence_id.is_some())
     {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
@@ -199,6 +198,7 @@ pub async fn list_conversion_evidence(
             ON metadata.id = evidence.metadata_id
         WHERE {predicate}
             AND ($4::BIGINT IS NULL OR evidence.id < $4)
+            AND ($6::BIGINT IS NULL OR evidence.id = $6)
         ORDER BY evidence.id DESC
         LIMIT $5"#,
     )))
@@ -207,6 +207,7 @@ pub async fn list_conversion_evidence(
     .bind(physical_column_name)
     .bind(request.before_evidence_id)
     .bind(fetch_limit)
+    .bind(request.evidence_id)
     .fetch_all(db_pool)
     .await
     .map_err(|error| {
@@ -293,6 +294,7 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<ConversionEvidence, Sta
             .as_i64(),
         custom_rate_record_id: provider_evidence["custom_rate_record_id"].as_i64(),
         custom_rate_row_revision: provider_evidence["custom_rate_row_revision"].as_i64(),
+        custom_rate_version: provider_evidence["custom_rate_version"].as_i64(),
         custom_rate_note: super::preview::evidence_text(&provider_evidence, "custom_rate_note"),
         selection_reason: row.try_get("selection_reason").map_err(row_read_error)?,
         selected_by_user_id: row

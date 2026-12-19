@@ -935,6 +935,7 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
             column_name: "total_eur".to_string(),
             limit: 0,
             before_evidence_id: None,
+            evidence_id: None,
         },
     )
     .await
