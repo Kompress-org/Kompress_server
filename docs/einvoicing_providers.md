@@ -44,6 +44,29 @@ resumes from the saved copy. Business mappings are reserved for standalone
 imports. See [incoming invoice review](incoming_invoice_review.md) for the
 permissions, duplicate rules and separate accounting step.
 
+## Recovering an outgoing submission
+
+The server saves the XML and attempt before transmission, then records the
+provider response before archiving. Acceptance means the provider took the
+submission for processing. If the requested archive is still missing, use
+**Archive saved XML** in Deliveries. It reuses the saved bytes and never
+sends the invoice. Retrying an existing archive returns the same entry.
+
+An uncertain result blocks a different issued revision. An exact retry is
+available for a failed SAPI submission while that issue is still current,
+its route and request bytes match, and the original 24 hour key lifetime has
+more than the 10 minute submission timeout remaining. Each retry has its own
+history row. Standalone sends and plain HTTP have no such replay guarantee.
+
+For unresolved submissions, verify the result with the original provider.
+Refresh Deliveries and record their decision and supporting reference. Supply
+the provider document ID for a SAPI acceptance. A pending attempt becomes
+eligible for verification after 15 minutes. Time alone never releases it.
+Reconciliation requires read access to every original source and update
+access to the source root. The server records the editor, timestamp, prior
+status and evidence. Only a verified refusal releases the reservation for
+a new send. An accepted issued invoice remains protected across revisions.
+
 ## How to connect (user steps)
 
 1. Apply the "SK eFaktúra" preset (or create a channel).

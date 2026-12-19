@@ -73,6 +73,15 @@ pub(super) fn participant(document: &XmlElement, party: &str) -> Result<String, 
 }
 
 impl Metadata {
+    pub(super) fn submission(&self, xml: &str) -> String {
+        json!({
+            "metadata": self,
+            "payload": xml,
+            "payloadFormat": "XML",
+            "checksum": crate::digest::sha256_hex(xml.as_bytes()),
+        }).to_string()
+    }
+
     pub(super) fn for_sender(
         document: &XmlElement,
         created: jiff::Timestamp,
@@ -378,11 +387,15 @@ impl<'a> Sapi<'a> {
         &self,
         method: Method,
         url: Url,
+        deadline: Option<tokio::time::Instant>,
         build: impl Fn(RequestBuilder) -> RequestBuilder,
     ) -> Result<(StatusCode, String), Failure> {
         let mut renewed = false;
         loop {
             let token = self.token().await?;
+            if deadline.is_some_and(|end| tokio::time::Instant::now() >= end) {
+                return Err(Failure::local("Submission time limit reached"));
+            }
             let response = build(
                 self.request(method.clone(), url.clone())
                     .bearer_auth(&token),
@@ -414,7 +427,7 @@ impl<'a> Sapi<'a> {
         participant: &str,
     ) -> Result<String, Failure> {
         let (status, body) = self
-            .call(method, url, |request| {
+            .call(method, url, None, |request| {
                 request.header("X-Peppol-Participant-Id", participant)
             })
             .await?;
@@ -435,22 +448,17 @@ impl<'a> Sapi<'a> {
     pub(crate) async fn send(
         &self,
         metadata: &Metadata,
-        xml: &str,
+        submission: &str,
         idempotency_key: Uuid,
+        deadline: tokio::time::Instant,
     ) -> Outcome {
-        let body = json!({
-            "metadata": metadata,
-            "payload": xml,
-            "payloadFormat": "XML",
-            "checksum": crate::digest::sha256_hex(xml.as_bytes()),
-        });
         let answer = match self.url(&["document", "send"]) {
             Ok(url) => {
-                self.call(Method::POST, url, |request| {
+                self.call(Method::POST, url, Some(deadline), |request| {
                     let request = request
                         .header("Idempotency-Key", idempotency_key.to_string())
                         .header("X-Peppol-Participant-Id", &metadata.sender_participant_id);
-                    json_body(request, &body)
+                    request.header(CONTENT_TYPE, "application/json").body(submission.to_owned())
                 })
                 .await
             }
