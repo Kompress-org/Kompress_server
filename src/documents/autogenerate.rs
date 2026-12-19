@@ -20,6 +20,9 @@ use crate::tables_data::row_locks;
 
 use super::{repo, templates};
 
+mod invoice_xml;
+pub(crate) use invoice_xml::render_invoice_xml;
+
 struct Binding {
     scope: String,
     relative: String,

@@ -1,12 +1,13 @@
 use std::collections::BTreeSet;
 
+use common::proto::kompress::document_data::DocumentRevisionRequest;
 use common::proto::kompress::einvoicing::{einvoicing_server::Einvoicing, *};
 use jiff::civil::Date;
 use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
-use super::{archive, presets, providers, service};
+use super::{archive, presets, providers, service, storage};
 use crate::auth::rbac::{self, action};
 use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
@@ -30,26 +31,38 @@ impl EinvoicingService {
         Ok(())
     }
 
-    /// Reading the channel's mapping tables is what rendering a document
-    /// needs. Returns the user and their date today.
+    /// An exact revision is authorized by its original sources even when
+    /// the channel has changed. Only editors may dispatch an issued invoice.
     async fn authorize_document<T>(
         &self,
         request: &Request<T>,
         profile: &str,
         channel: &str,
+        revision: Option<&DocumentRevisionRequest>,
+        root_action: &str,
     ) -> Result<(Uuid, Date), Status> {
-        rbac::role_of(&self.db_pool, request).await?;
-        let mapping = service::channel_mapping(&self.db_pool, profile, channel).await?;
-        let mut actor = None;
-        let template =
-            crate::modules::xml::service::template(&self.db_pool, profile, &mapping).await?;
-        for table in template.read_tables() {
-            actor = Some(
-                authorize_table_action(&self.db_pool, request, profile, table, action::READ)
-                    .await?,
-            );
-        }
-        let actor = actor.ok_or_else(|| crate::error::internal("XML mapping has no tables"))?;
+        let role = rbac::role_of(&self.db_pool, request).await?;
+        let actor = if let Some(revision) = revision {
+            if revision.profile_name != profile {
+                return Err(super::invalid_channel("the document belongs to another profile"));
+            }
+            let documents = crate::documents::grpc::DocumentDataServiceImpl {
+                db_pool: self.db_pool.pool().clone(),
+            };
+            let snapshot = documents.require_document(&role, profile, revision.document_id, revision.expected_version_number).await?;
+            let root = snapshot.source_records.first()
+                .ok_or_else(|| crate::error::internal("missing invoice source"))?;
+            authorize_table_action(&self.db_pool, request, profile, &root.table_name, root_action).await?
+        } else {
+            let mapping = service::channel_mapping(&self.db_pool, profile, channel).await?;
+            let template =
+                crate::modules::xml::service::template(&self.db_pool, profile, &mapping).await?;
+            let mut actor = None;
+            for table in template.read_tables() {
+                actor = Some(authorize_table_action(&self.db_pool, request, profile, table, action::READ).await?);
+            }
+            actor.ok_or_else(|| crate::error::internal("XML mapping has no tables"))?
+        };
         let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
         let today = jiff::Timestamp::now()
             .in_tz(&preferences.timezone)
@@ -169,17 +182,11 @@ impl Einvoicing for EinvoicingService {
     ) -> Result<Response<CheckDocumentResponse>, Status> {
         let input = request.get_ref();
         let (_, today) = self
-            .authorize_document(&request, &input.profile_name, &input.channel)
+            .authorize_document(&request, &input.profile_name, &input.channel,
+                input.document_revision.as_ref(), action::READ)
             .await?;
         Ok(Response::new(
-            service::check_document(
-                &self.db_pool,
-                &input.profile_name,
-                &input.channel,
-                input.record_id,
-                today,
-            )
-            .await?,
+            service::check_document(&self.db_pool, input, today).await?,
         ))
     }
 
@@ -189,7 +196,8 @@ impl Einvoicing for EinvoicingService {
     ) -> Result<Response<SendDocumentResponse>, Status> {
         let input = request.get_ref();
         let (actor, today) = self
-            .authorize_document(&request, &input.profile_name, &input.channel)
+            .authorize_document(&request, &input.profile_name, &input.channel,
+                input.document_revision.as_ref(), action::UPDATE)
             .await?;
         if input.archive {
             authorize_table_action(
@@ -211,17 +219,16 @@ impl Einvoicing for EinvoicingService {
         request: Request<ListDeliveriesRequest>,
     ) -> Result<Response<ListDeliveriesResponse>, Status> {
         let input = request.get_ref();
-        self.authorize_document(&request, &input.profile_name, &input.channel)
+        self.authorize_document(&request, &input.profile_name, &input.channel, None, action::READ)
             .await?;
-        Ok(Response::new(ListDeliveriesResponse {
-            deliveries: service::list_deliveries(
-                &self.db_pool,
-                &input.profile_name,
-                &input.channel,
-                input.record_id,
-            )
-            .await?,
-        }))
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let mut deliveries = service::list_deliveries(
+            &self.db_pool, &input.profile_name, &input.channel, input.record_id,
+        ).await?;
+        let ids = deliveries.iter().map(|delivery| delivery.id).collect::<Vec<_>>();
+        let visible = storage::visible_delivery_ids(&self.db_pool, &role, &input.profile_name, &ids).await?;
+        deliveries.retain(|delivery| visible.contains(&delivery.id));
+        Ok(Response::new(ListDeliveriesResponse { deliveries }))
     }
 
     async fn test_channel(
@@ -355,17 +362,13 @@ impl Einvoicing for EinvoicingService {
             action::INSERT,
         )
         .await?;
-        let table =
-            archive::delivery_source_table(&self.db_pool, &input.profile_name, input.delivery_id)
-                .await?;
-        authorize_table_action(
-            &self.db_pool,
-            &request,
-            &input.profile_name,
-            &table,
-            action::READ,
-        )
-        .await?;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let visible = storage::visible_delivery_ids(
+            &self.db_pool, &role, &input.profile_name, &[input.delivery_id],
+        ).await?;
+        if !visible.contains(&input.delivery_id) {
+            return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-1888a4035671"));
+        }
         Ok(Response::new(
             archive::archive_delivery(
                 &self.db_pool,

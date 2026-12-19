@@ -19,12 +19,14 @@ mod presets;
 mod protocol;
 mod providers;
 mod received;
+mod review;
 mod sapi;
 mod service;
 mod storage;
 mod transport;
 
 pub(crate) use capability::EinvoicingCapability;
+pub(crate) use review::{FrozenInvoiceXml, reviewed_invoice_xml};
 
 pub(crate) const ID: &str = "einvoicing";
 
