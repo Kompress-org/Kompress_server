@@ -47,7 +47,7 @@ impl FrozenInvoiceXml {
     }
 }
 
-pub(super) async fn check_content(
+pub(super) fn check_content(
     channel: &Channel,
     format: &Format,
     content: &str,
@@ -57,27 +57,18 @@ pub(super) async fn check_content(
     let mut checked = format.check(&document, today);
     if let Some(issues) = incoming_invoice::validate_outgoing(&document, channel.protocol) {
         checked.issues.extend(issues);
-        match official::validate(content).await {
-            Ok(report) => checked.official = Some(report),
-            // A missing validator blocks issue and delivery. Keep previously
-            // issued XML and its original report available for inspection.
-            Err(error) => checked.issues.push(Issue {
-                severity: Severity::Error,
-                path: channel.name.clone(),
-                message: error.message().to_string(),
-            }),
-        }
+        checked.requires_provider = true;
     }
     Ok((checked, document))
 }
 
-pub(super) async fn validate(
+pub(super) fn validate(
     channel: &Channel,
     format: &Format,
     content: &str,
     today: Date,
 ) -> Result<Checked, Status> {
-    let (mut checked, document) = check_content(channel, format, content, today).await?;
+    let (mut checked, document) = check_content(channel, format, content, today)?;
     if channel.protocol == Protocol::SapiSk && checked.can_send() {
         let routing =
             sapi::Metadata::for_sender(&document, jiff::Timestamp::now(), &channel.participant_id);
@@ -110,18 +101,15 @@ pub(super) async fn preview(
     let xml = documents::render_invoice_xml(tx, draft, &channel.mapping)
         .await
         .map_err(documents::status)?;
-    let checked = validate(channel, format, &xml, today).await?;
-    let xml_sha256 = sha256_hex(xml.as_bytes());
-    let (validation, validation_sha256) = checked.official.as_ref()
-        .map(|report| report.seal(&xml_sha256)).transpose()?.unzip();
+    let checked = validate(channel, format, &xml, today)?;
     let invoice = FrozenInvoiceXml {
         channel_id: channel.id,
         channel: channel.name.clone(),
-        xml_sha256,
+        xml_sha256: sha256_hex(xml.as_bytes()),
         routing_sha256: routing_sha256(channel)?,
         xml,
-        validation,
-        validation_sha256,
+        validation: None,
+        validation_sha256: None,
     };
     let review = serde_json::to_vec(&(
         draft.schema_id,
@@ -132,7 +120,6 @@ pub(super) async fn preview(
         &invoice.xml_sha256,
         &invoice.routing_sha256,
         format.to_proto(),
-        &invoice.validation_sha256,
     ))
     .map_err(crate::error::internal)?;
     let review_sha256 = if checked.can_send() {
@@ -165,7 +152,17 @@ pub(crate) async fn reviewed_invoice_xml(
             "server-eaf7a715ee6a",
         ));
     }
-    Ok(result.invoice)
+    // Advisory diagnostics can change between review and issue. Keep only the
+    // issue-time evidence and leave it out of the XML and routing identity.
+    let mut invoice = result.invoice;
+    if result.checked.requires_provider
+        && let Some(report) = official::validate(&invoice.xml).await
+        && let Some((bytes, digest)) = report.seal(&invoice.xml_sha256)
+    {
+        invoice.validation = Some(bytes);
+        invoice.validation_sha256 = Some(digest);
+    }
+    Ok(invoice)
 }
 
 #[test]
@@ -210,8 +207,8 @@ fn an_issued_route_allows_credentials_to_rotate_but_pins_the_destination() {
     assert!(!invoice.routed_to(&channel).unwrap());
 }
 
-#[tokio::test]
-async fn official_unit_code_errors_block_a_locally_balanced_http_invoice() {
+#[test]
+fn balanced_peppol_xml_requires_a_provider_regardless_of_local_diagnostics() {
     use common::proto::kompress::einvoicing as api;
     use super::received::INVOICE;
     use super::tests::database::EXPECTED;
@@ -236,11 +233,14 @@ async fn official_unit_code_errors_block_a_locally_balanced_http_invoice() {
         ..Default::default()
     }).unwrap();
     let xml = EXPECTED.replace(r#"unitCode="HUR""#, r#"unitCode="INVALID""#);
-    let checked = validate(&channel, &format, &xml, jiff::civil::date(2027, 1, 10)).await.unwrap();
+    let checked = validate(&channel, &format, &xml, jiff::civil::date(2027, 1, 10)).unwrap();
     assert!(checked.issues.is_empty(), "{:?}", checked.issues);
+    assert!(checked.can_send());
+    assert!(checked.requires_provider);
+
+    let invalid = xml.replace(">12.00</cbc:PriceAmount>", ">15.00</cbc:PriceAmount>");
+    let checked = validate(&channel, &format, &invalid, jiff::civil::date(2027, 1, 10)).unwrap();
+    assert!(checked.requires_provider);
     assert!(!checked.can_send());
-    let report = checked.official.unwrap().to_proto();
-    assert!(report.issues.iter().any(|issue| issue.rule_id == "BR-CL-23"
-        && issue.layer() == api::OfficialLayer::En16931
-        && issue.severity() == api::Severity::Error));
+    assert!(checked.issues.iter().any(|issue| issue.severity == Severity::Error));
 }
