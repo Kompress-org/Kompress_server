@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 use tonic::Status;
 use uuid::Uuid;
 
-use super::incoming_snapshot::{InvoiceV1, Stored};
+use super::incoming_snapshot::{InvoiceV1, InvoiceV2, Stored, Unreadable, VerifiedReview};
 use super::{incoming_invoice, service, storage};
 use crate::column_types::money::{self, IsoMoney, money_to_proto, read_money_proto_in};
 use crate::currency_conversion::ConversionResult;
@@ -49,11 +49,15 @@ pub(super) fn verify_xml(xml: &str, digest: &str) -> Result<(), Status> {
     Ok(())
 }
 
-pub(super) fn project(receipt: &storage::Claimed) -> Result<InvoiceV1, Status> {
+pub(super) fn project(receipt: &storage::Claimed) -> Result<InvoiceV2, Status> {
     let invoice = incoming_invoice::parse(&receipt.xml)?;
     // GetReceivedDocument also carries the original XML. Leave space for
     // receipt metadata within the service's 110 MiB response limit.
-    if receipt.xml.len() + invoice.to_proto().encoded_len() > 109 * 1024 * 1024 {
+    let warnings = api::ReceivedDocument {
+        vat_differences: invoice.vat_differences.iter().map(|item| item.to_proto()).collect(),
+        ..Default::default()
+    };
+    if receipt.xml.len() + invoice.to_proto().encoded_len() + warnings.encoded_len() > 109 * 1024 * 1024 {
         return Err(Status::resource_exhausted(
             "Invoice too large for interactive review.",
         ));
@@ -86,7 +90,46 @@ struct Review {
     decided_by: Option<Uuid>,
     rejection_reason: String,
     invoice: Box<InvoiceV1>,
+    vat_differences: Vec<api::ReceivedVatDifference>,
     journal_request_sha256: Option<String>,
+}
+
+/// Acknowledgements use the existing decision and posting actors, times and
+/// evidence bindings. Neither a stale list flag nor an incomplete decision is actionable.
+pub(super) fn verify_review(
+    row: &sqlx::postgres::PgRow,
+    evidence: &Stored,
+    xml_sha256: &str,
+    state: State,
+) -> Result<VerifiedReview, Unreadable> {
+    let review = evidence.verify(xml_sha256, state)?;
+    let warning = !review.vat_differences.is_empty();
+    let approved = warning && matches!(state, State::Approved | State::Journaled);
+    let posted = warning && state == State::Journaled;
+    if row.get::<bool, _>("vat_acknowledged") != approved
+        || row.get::<bool, _>("journal_vat_acknowledged") != posted
+        || (approved && (row.get::<Option<Uuid>, _>("decided_by").is_none()
+            || row.get::<Option<jiff_sqlx::Timestamp>, _>("decided_at").is_none()))
+        || (posted && (row.get::<Option<Uuid>, _>("journaled_by").is_none()
+            || row.get::<Option<jiff_sqlx::Timestamp>, _>("journaled_at").is_none()
+            || row.get::<Option<i64>, _>("journal_id").is_none()
+            || row.get::<Option<&str>, _>("journal_request_sha256").is_none()))
+    {
+        return Err(Unreadable::Damaged);
+    }
+    Ok(review)
+}
+
+fn require_vat_acknowledgement(required: bool, confirmed: bool) -> Result<(), Status> {
+    match (required, confirmed) {
+        (true, false) => Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition, "server-receipt-vat-acknowledge",
+        )),
+        (false, true) => Err(crate::i18n::status(
+            tonic::Code::InvalidArgument, "server-receipt-vat-unexpected",
+        )),
+        _ => Ok(()),
+    }
 }
 
 async fn lock_review(
@@ -100,8 +143,9 @@ async fn lock_review(
     let schema_id = service::require_enabled(tx, profile).await?;
     let channel = storage::load_channel(tx, schema_id, name).await?;
     let row = sqlx::query(
-        "SELECT review_status, decided_by, rejection_reason, invoice_snapshot, invoice_identity, invoice_sha256,
+        "SELECT review_status, decided_by, decided_at, rejection_reason, invoice_snapshot, invoice_identity, invoice_sha256,
                 invoice_number, decided_snapshot_sha256, review_error, journal_request_sha256,
+                has_vat_rounding, vat_acknowledged, journal_vat_acknowledged, journaled_by, journaled_at, journal_id,
                 xml, xml_sha256, settled_at IS NOT NULL AS settled
          FROM e_inbox WHERE schema_id = $1 AND channel_id = $2 AND id = $3 FOR UPDATE",
     )
@@ -119,9 +163,9 @@ async fn lock_review(
     let review_status = row.try_get("review_status").map_err(crate::error::internal)?;
     let evidence = Stored::from_row(&row).map_err(crate::error::internal)?;
     let stale = || crate::i18n::status(tonic::Code::FailedPrecondition, "server-receipt-review-again");
-    let invoice = evidence.verify(xml_sha256, review_status)
-        .map_err(|error| error.status())?
-        .ok_or_else(stale)?;
+    let verified = verify_review(&row, &evidence, xml_sha256, review_status)
+        .map_err(|error| error.status())?;
+    let invoice = verified.invoice.ok_or_else(stale)?;
     if xml_sha256 != expected || evidence.invoice_sha256.as_deref() != Some(expected_snapshot) {
         return Err(stale());
     }
@@ -130,6 +174,7 @@ async fn lock_review(
         decided_by: row.get("decided_by"),
         rejection_reason: row.get("rejection_reason"),
         invoice,
+        vat_differences: verified.vat_differences,
         journal_request_sha256: row.get("journal_request_sha256"),
     };
     Ok((schema_id, channel, review))
@@ -173,6 +218,10 @@ pub(super) async fn decide(
         &request.snapshot_sha256,
     )
     .await?;
+    require_vat_acknowledgement(
+        next == State::Approved && !review.vat_differences.is_empty(),
+        request.acknowledge_vat_rounding,
+    )?;
     if review.review_status == next
         && review.decided_by == Some(actor)
         && review.rejection_reason == reason
@@ -186,7 +235,7 @@ pub(super) async fn decide(
     }
     sqlx::query(
         "UPDATE e_inbox SET review_status = $4, decided_by = $5, decided_at = CURRENT_TIMESTAMP,
-                            rejection_reason = $6, decided_snapshot_sha256 = invoice_sha256
+                            rejection_reason = $6, decided_snapshot_sha256 = invoice_sha256, vat_acknowledged = $7
          WHERE schema_id = $1 AND channel_id = $2 AND id = $3",
     )
     .bind(schema_id)
@@ -195,6 +244,7 @@ pub(super) async fn decide(
     .bind(next)
     .bind(actor)
     .bind(reason)
+    .bind(request.acknowledge_vat_rounding)
     .execute(&mut *tx)
     .await
     .map_err(|error| {
@@ -312,7 +362,7 @@ async fn journal_context(
 }
 
 fn approved_journal(
-    review: Review,
+    review: &Review,
     request: &api::CreateReceivedJournalRequest,
 ) -> Result<PostJournalRequest, Status> {
     if review.review_status != State::Approved {
@@ -380,6 +430,8 @@ fn conversion_review(
     if difference.amount().is_zero() || !rounding_account.is_empty() {
         let mut inputs = request.clone();
         inputs.conversion_review_sha256.clear();
+        // This confirmation is given only after the accountant sees the preview.
+        inputs.acknowledge_vat_rounding = false;
         let bytes = serde_json::to_vec(&(inputs, &review, supplier.module_id, &rate.evidence))
             .map_err(crate::error::internal)?;
         review.review_sha256 = sha256_hex(&bytes);
@@ -393,7 +445,8 @@ pub(super) async fn preview_journal(
 ) -> Result<api::ReceivedJournalPreview, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let (relations, _, review) = journal_context(&mut tx, request).await?;
-    let post = approved_journal(review, request)?;
+    require_vat_acknowledgement(false, request.acknowledge_vat_rounding)?;
+    let post = approved_journal(&review, request)?;
     let accounting_currency = relations::accounting_currency(&mut tx, &relations).await?;
     let conversion = if request.conversion_options.is_some() {
         let quotes = posting::preview_journal_conversions(&mut tx, &relations, &post, &accounting_currency).await?;
@@ -402,7 +455,9 @@ pub(super) async fn preview_journal(
         None
     };
     tx.rollback().await.map_err(crate::error::database)?;
-    Ok(api::ReceivedJournalPreview { accounting_currency, conversion })
+    Ok(api::ReceivedJournalPreview {
+        accounting_currency, conversion, vat_differences: review.vat_differences,
+    })
 }
 
 pub(super) async fn create_journal(
@@ -414,13 +469,14 @@ pub(super) async fn create_journal(
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let (relations, channel, review) = journal_context(&mut tx, request).await?;
     let schema_id = relations.schema_id();
+    require_vat_acknowledgement(!review.vat_differences.is_empty(), request.acknowledge_vat_rounding)?;
     let digest = sha256_hex(&request.encode_to_vec());
     if review.review_status == State::Journaled
         && review.journal_request_sha256.as_ref() == Some(&digest)
     {
         return commit(tx, &channel, request.id).await;
     }
-    let post = approved_journal(review, request)?;
+    let post = approved_journal(&review, request)?;
     if request.conversion_options.is_some() == request.conversion_review_sha256.is_empty() {
         return Err(review_conversion_again());
     }
@@ -465,7 +521,7 @@ pub(super) async fn create_journal(
     }
     sqlx::query(
         "UPDATE e_inbox SET review_status = $4, journal_id = $5, journaled_by = $6,
-                            journaled_at = CURRENT_TIMESTAMP, journal_request_sha256 = $7
+                            journaled_at = CURRENT_TIMESTAMP, journal_request_sha256 = $7, journal_vat_acknowledged = $8
          WHERE schema_id = $1 AND channel_id = $2 AND id = $3",
     )
     .bind(schema_id)
@@ -475,6 +531,7 @@ pub(super) async fn create_journal(
     .bind(id)
     .bind(actor)
     .bind(digest)
+    .bind(request.acknowledge_vat_rounding)
     .execute(&mut *tx)
     .await
     .map_err(crate::error::database)?;
@@ -606,18 +663,18 @@ mod tests {
 
         let seal = |invoice| Stored::seal(&receipt.xml_sha256, Some(invoice), "").unwrap();
         let original = seal(project(&receipt).unwrap());
-        let invoice = original.verify(&receipt.xml_sha256, State::Pending).unwrap().unwrap();
+        let invoice = original.verify(&receipt.xml_sha256, State::Pending).unwrap().invoice.unwrap();
         assert_eq!(invoice.to_proto(), project(&receipt).unwrap().to_proto());
         assert!(matches!(original.verify("another XML", State::Pending), Err(Unreadable::Damaged)));
-        let mut invoice = *invoice;
-        invoice.gross = Amount(read_money_proto_in(amount("1.00").as_ref(), "EUR").unwrap());
+        let mut invoice = project(&receipt).unwrap();
+        invoice.invoice.gross = Amount(read_money_proto_in(amount("1.00").as_ref(), "EUR").unwrap());
         let mut changed = seal(invoice);
         assert_eq!(changed.invoice_identity, original.invoice_identity);
         assert_ne!(changed.invoice_sha256, original.invoice_sha256);
         changed.invoice_sha256 = original.invoice_sha256;
         assert!(matches!(changed.verify(&receipt.xml_sha256, State::Pending), Err(Unreadable::Damaged)));
         let mut credit = project(&receipt).unwrap();
-        credit.kind = Kind::CreditNote;
+        credit.invoice.kind = Kind::CreditNote;
         assert_ne!(seal(credit).invoice_identity, original.invoice_identity);
         for field in ["senderParticipantId", "receiverParticipantId"] {
             receipt.metadata = serde_json::json!({ (field): "0245:1111111111" });
