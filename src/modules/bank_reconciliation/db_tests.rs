@@ -218,7 +218,7 @@ impl Bank {
                 table_name: table.into(),
                 data: values
                     .iter()
-                    .map(|(name, value)| (name.to_string(), invoice_value(name, value)))
+                    .map(|(name, value)| (name.to_string(), invoice_value(name, value).into()))
                     .collect(),
             },
             &self.indexer,
@@ -257,7 +257,7 @@ impl Bank {
                 profile_name: PROFILE.into(),
                 table_name: "invoices".into(),
                 id: invoice,
-                data: HashMap::from([(name.into(), invoice_value(name, value))]),
+                data: common::cell_input::value_writes([(name.into(), invoice_value(name, value))]),
                 expected_revision: self.revision(invoice).await,
             },
             &self.indexer,
@@ -394,7 +394,7 @@ async fn harmless_edits_keep_a_match_and_money_edits_or_deletes_are_refused(pool
             profile_name: PROFILE.into(),
             table_name: "invoices".into(),
             id: invoice,
-            data: HashMap::from([(
+            data: common::cell_input::value_writes([(
                 "deleted".into(),
                 Value {
                     kind: Some(Kind::Boolean(true)),

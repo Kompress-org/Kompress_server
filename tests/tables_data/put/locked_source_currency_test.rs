@@ -3,7 +3,7 @@
 
 use crate::common::{setup_isolated_db, unique_profile_name};
 use common::proto::kompress::common::cell_value::Kind;
-use common::proto::kompress::common::{CellValue as Value, CurrencyFill, LinkValue, Money};
+use common::proto::kompress::common::{CellValue as Value, CellWrite, CurrencyFill, LinkValue, Money};
 use common::proto::kompress::table_definition::{
     ColumnDefinition, DeleteTableRequest, PostTableDefinitionRequest,
     PutTableDefinitionRequest, RowCurrencyDefinition,
@@ -39,10 +39,10 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
     }
 }
 
-fn row(values: &[(&str, Kind)]) -> HashMap<String, Value> {
+fn row(values: &[(&str, Kind)]) -> HashMap<String, CellWrite> {
     values
         .iter()
-        .map(|(name, kind)| (name.to_string(), Value { kind: Some(kind.clone()) }))
+        .map(|(name, kind)| (name.to_string(), Value { kind: Some(kind.clone()) }.into()))
         .collect()
 }
 
@@ -302,7 +302,7 @@ async fn a_source_currency_is_read_only_and_has_no_column() {
     let refused = put_table_data(&pool, PutTableDataRequest {
         profile_name: profile_name.clone(), table_name: "invoices".to_string(),
         id: invoice.inserted_id, expected_revision: invoice.row_revision,
-        data: HashMap::from([("mena".to_string(), Value { kind: Some(Kind::Empty(Default::default())) })]),
+        data: row(&[("mena", Kind::Empty(Default::default()))]),
     }, &indexer_tx).await.expect_err("a derived field is not a writable column");
     assert_eq!(refused.code(), tonic::Code::InvalidArgument);
     let mappings = server::catalog::shared::column_mapping::load_table_column_mappings(
@@ -393,7 +393,7 @@ async fn source_money_requires_its_link_and_rejects_a_different_currency() {
     ] {
         let mut data = row(&[("price", Kind::Money(Money { amount: "10.50".into(), currency: currency.into() }))]);
         if let Some(id) = link {
-            data.insert("customer".into(), Value { kind: Some(Kind::Link(LinkValue { id, version: None })) });
+            data.insert("customer".into(), Value { kind: Some(Kind::Link(LinkValue { id, version: None })) }.into());
         }
         let result = post_table_data(&pool, PostTableDataRequest {
             profile_name: profile.clone(), table_name: "invoices".into(), data,

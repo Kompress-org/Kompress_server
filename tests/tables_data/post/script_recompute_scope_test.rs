@@ -1,3 +1,4 @@
+use common::cell_input::value_writes;
 use common::proto::kompress::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
@@ -15,7 +16,6 @@ use server::tables_data::save_row_version;
 use server::tables_data::get_table_data;
 use server::tables_data::post_table_data;
 use server::tables_data::put_table_data;
-use std::collections::HashMap;
 use tokio::sync::mpsc;
 
 fn number_value(value: i64) -> Value {
@@ -184,7 +184,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
         PostTableDataRequest {
             profile_name: profile.to_string(),
             table_name: "item".to_string(),
-            data: HashMap::from([("price".to_string(), number_value(10))]),
+            data: value_writes([("price".to_string(), number_value(10))]),
         },
         &indexer_tx,
     )
@@ -196,7 +196,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
         PostTableDataRequest {
             profile_name: profile.to_string(),
             table_name: "invoice_line".to_string(),
-            data: HashMap::from([
+            data: value_writes([
                 ("quantity".to_string(), number_value(2)),
                 ("total".to_string(), number_value(20)),
                 ("item".to_string(), crate::common::link_cell(item.inserted_id)),
@@ -226,7 +226,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
             profile_name: profile.to_string(),
             table_name: "item".to_string(),
             id: item.inserted_id,
-            data: HashMap::from([("price".to_string(), number_value(12))]),
+            data: value_writes([("price".to_string(), number_value(12))]),
             expected_revision: archived.row_revision,
         },
         &indexer_tx,
@@ -241,7 +241,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
             profile_name: profile.to_string(),
             table_name: "invoice_line".to_string(),
             id: line.inserted_id,
-            data: HashMap::from([
+            data: value_writes([
                 ("quantity".to_string(), number_value(3)),
                 ("total".to_string(), number_value(30)),
             ]),

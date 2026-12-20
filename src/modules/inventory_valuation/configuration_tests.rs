@@ -234,7 +234,7 @@ pub(super) fn settings_request(profile: &str, currency: &str) -> data::PostTable
     data::PostTableDataRequest {
         profile_name: profile.into(),
         table_name: super::tables::SETTINGS.into(),
-        data: values,
+        data: common::cell_input::value_writes(values),
         ..Default::default()
     }
 }
@@ -393,7 +393,7 @@ async fn enabling_inventory_does_not_require_settings_for_unrelated_document_wri
         data::PostTableDataRequest {
             profile_name: "inventory_first".into(),
             table_name: "notes".into(),
-            data: HashMap::from([(
+            data: common::cell_input::value_writes([(
                 "text".into(),
                 Value {
                     kind: Some(Kind::Text("Unrelated document".into())),

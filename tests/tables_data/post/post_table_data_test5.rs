@@ -127,7 +127,7 @@ async fn test_integer_boundary_values_comprehensive(#[future] integer_robustness
         let request = PostTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.integer_only_table.clone(),
-            data,
+            data: value_writes(data),
         };
 
         let result = post_table_data(&context.pool, request, &indexer_tx).await;
@@ -191,7 +191,7 @@ async fn test_bigint_boundary_values_comprehensive(#[future] integer_robustness_
         let request = PostTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.bigint_only_table.clone(),
-            data,
+            data: value_writes(data),
         };
 
         let result = post_table_data(&context.pool, request, &indexer_tx).await;
@@ -251,7 +251,7 @@ async fn test_integer_overflow_rejection_i32(#[future] integer_robustness_contex
         let request = PostTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.integer_only_table.clone(),
-            data,
+            data: value_writes(data),
         };
 
         let result = post_table_data(&context.pool, request, &indexer_tx).await;
@@ -293,7 +293,7 @@ async fn test_bigint_overflow_rejection_i64(#[future] integer_robustness_context
         let request = PostTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.bigint_only_table.clone(),
-            data,
+            data: value_writes(data),
         };
 
         let result = post_table_data(&context.pool, request, &indexer_tx).await;
@@ -343,7 +343,7 @@ async fn test_bigint_successful_roundtrip_values(#[future] integer_robustness_co
         let request = PostTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.bigint_only_table.clone(),
-            data,
+            data: value_writes(data),
         };
 
         let result = post_table_data(&context.pool, request, &indexer_tx).await;
@@ -400,7 +400,7 @@ async fn test_mixed_integer_types_in_same_table(#[future] integer_robustness_con
         let request = PostTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.mixed_integer_table.clone(),
-            data,
+            data: value_writes(data),
         };
 
         let result = post_table_data(&context.pool, request, &indexer_tx).await;
@@ -458,7 +458,7 @@ async fn test_wrong_type_for_mixed_integer_columns(#[future] integer_robustness_
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.mixed_integer_table.clone(),
-        data,
+        data: value_writes(data),
     };
 
     let result = post_table_data(&context.pool, request, &indexer_tx).await;
@@ -495,7 +495,7 @@ async fn test_float_precision_edge_cases(#[future] integer_robustness_context: I
         let request = PostTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.integer_only_table.clone(),
-            data,
+            data: value_writes(data),
         };
 
         let result = post_table_data(&context.pool, request, &indexer_tx).await;
@@ -526,7 +526,7 @@ async fn test_null_integer_handling_comprehensive(#[future] integer_robustness_c
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.mixed_integer_table.clone(),
-        data,
+        data: value_writes(data),
     };
 
     let result = post_table_data(&context.pool, request, &indexer_tx).await;
@@ -590,7 +590,7 @@ async fn test_concurrent_mixed_integer_inserts(#[future] integer_robustness_cont
             let request = PostTableDataRequest {
                 profile_name: context.profile_name.clone(),
                 table_name: context.mixed_integer_table.clone(),
-                data,
+                data: value_writes(data),
             };
 
             post_table_data(&context.pool, request, &indexer_tx).await
@@ -648,7 +648,7 @@ async fn test_rapid_integer_inserts_stress(#[future] integer_robustness_context:
         let request = PostTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.mixed_integer_table.clone(),
-            data,
+            data: value_writes(data),
         };
 
         let result = post_table_data(&context.pool, request, &indexer_tx).await;

@@ -150,7 +150,7 @@ impl Fixture {
             table_name: table.into(),
             data: data
                 .into_iter()
-                .map(|(name, cell)| (name.to_string(), cell))
+                .map(|(name, cell)| (name.to_string(), cell.into()))
                 .collect(),
         }
     }

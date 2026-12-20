@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use common::proto::kompress::bank_reconciliation as api;
 use common::proto::kompress::tables_data::{DeleteTableDataRequest, PutTableDataRequest};
-use common::proto::kompress::common::CellValue;
+use common::proto::kompress::common::CellWrite;
 use prost::Message;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tokio::sync::mpsc;
@@ -429,7 +429,7 @@ async fn public_record<const N: usize>(
     profile: &str,
     table: &str,
     fields: [(&str, Cell); N],
-) -> Result<HashMap<String, CellValue>, Status> {
+) -> Result<HashMap<String, CellWrite>, Status> {
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         pool, profile, table,
     ).await?;
@@ -456,7 +456,7 @@ fn public_record_data<const N: usize>(
     fields: [(&str, Cell); N],
     names: &ColumnNames,
     aliases: &crate::catalog::shared::option_aliases::OutputAliases,
-) -> Result<HashMap<String, CellValue>, Status> {
+) -> Result<HashMap<String, CellWrite>, Status> {
     let mut data = HashMap::new();
     for (physical, value) in fields {
         let name = names.alias(physical)?.to_string();
@@ -471,7 +471,7 @@ fn public_record_data<const N: usize>(
             ),
             value => value,
         };
-        data.insert(name, value.to_proto());
+        data.insert(name, value.to_proto().into());
     }
     Ok(data)
 }
@@ -480,7 +480,7 @@ async fn binding_record(
     pool: &PgPool,
     profile: &str,
     binding: &api::Binding,
-) -> Result<HashMap<String, CellValue>, Status> {
+) -> Result<HashMap<String, CellWrite>, Status> {
     let bank = match api::Bank::try_from(binding.bank) {
         Ok(api::Bank::Vub) => "vub",
         Ok(api::Bank::Slsp) => "slsp",
@@ -515,7 +515,7 @@ async fn source_record(
     profile: &str,
     binding_id: i64,
     source: &api::SourceBinding,
-) -> Result<HashMap<String, CellValue>, Status> {
+) -> Result<HashMap<String, CellWrite>, Status> {
     let kind = match model::kind(source.kind)? {
         api::SourceKind::Payment => "payment",
         api::SourceKind::Invoice => "invoice",
@@ -745,17 +745,17 @@ mod tests {
             &names,
             &aliases,
         ).unwrap();
-        assert_eq!(data["bank"], Cell::Text("Business account".into()).to_proto());
-        assert_eq!(data["Bank choice"], Cell::Text("My bank".into()).to_proto());
+        assert_eq!(data["bank"], CellWrite::from(Cell::Text("Business account".into()).to_proto()));
+        assert_eq!(data["Bank choice"], CellWrite::from(Cell::Text("My bank".into()).to_proto()));
         let physical = crate::catalog::shared::row_data::PhysicalRow::from_public(
             data, &names, &[],
         ).unwrap();
-        assert_eq!(physical["name"], Cell::Text("Business account".into()).to_proto());
+        assert_eq!(physical["name"], CellWrite::from(Cell::Text("Business account".into()).to_proto()));
         assert!(public_record_data([("unknown", Cell::Text("value".into()))], &names, &aliases).is_err());
         names.insert("Link", "account_link_column_id").unwrap();
         let empty = public_record_data([("account_link_column_id", optional("").unwrap())], &names, &aliases)
             .unwrap();
-        assert_eq!(empty["Link"], Cell::Empty.to_proto());
+        assert_eq!(empty["Link"], CellWrite::from(Cell::Empty.to_proto()));
         assert!(names.insert("BANK", "another_column").is_err());
     }
 }

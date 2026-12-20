@@ -16,13 +16,14 @@ CREATE TABLE table_scripts (
     UNIQUE(table_definitions_id, target_column)
 );
 
--- A row value that differs from what its overridable script computes.
-CREATE TABLE table_row_script_overrides (
+-- Presence marks manual intent, even for NULL or a value identical to its source.
+-- The typed value lives on the row. Copies retain their independent source pins.
+CREATE TABLE table_row_value_overrides (
     table_definition_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE CASCADE,
     row_id BIGINT NOT NULL,
     target_column TEXT NOT NULL,
-    expected_value TEXT NOT NULL,
-    actual_value TEXT NOT NULL,
+    script_baseline JSONB,
+    overridden_by UUID,
     overridden_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (table_definition_id, row_id, target_column)
 );

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use common::cell_input::value_writes;
 use common::proto::kompress::accounting::financial_reports_server::FinancialReports;
 use common::proto::kompress::accounting::*;
 use common::proto::kompress::table_definition::{
@@ -125,7 +126,7 @@ async fn setup_with_period_type(
             PostTableDataRequest {
                 profile_name: profile.clone(),
                 table_name: "my_accounts".into(),
-                data: HashMap::from([
+                data: value_writes([
                     ("account".into(), text(account)),
                     ("Classification renamed".into(), text(class)),
                     ("Expected side renamed".into(), text("either")),
@@ -143,7 +144,7 @@ async fn setup_with_period_type(
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "pl_rules".into(),
-            data: HashMap::from([("result_account".into(), crate::common::link_cell(result_account))]),
+            data: value_writes([("result_account".into(), crate::common::link_cell(result_account))]),
         },
         &indexer,
     )
@@ -645,7 +646,7 @@ async fn financial_reports_restore_complete_technical_closing() {
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "my_accounts".into(),
-            data: HashMap::from([("Account number renamed".into(), text("701"))]),
+            data: value_writes([("Account number renamed".into(), text("701"))]),
         },
         &indexer,
     )
@@ -1117,7 +1118,7 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
             PostTableDataRequest {
                 profile_name: profile.clone(),
                 table_name: "my_accounts".into(),
-                data: HashMap::from([
+                data: value_writes([
                     ("Account number renamed".into(), text(account)),
                     ("Classification renamed".into(), text(class)),
                 ]),
@@ -1246,7 +1247,7 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
             table_name: "pl_rules".into(),
             id: rule_id,
             expected_revision: rule.row_version,
-            data: HashMap::from([("result_account".into(), crate::common::link_cell(destination))]),
+            data: value_writes([("result_account".into(), crate::common::link_cell(destination))]),
         },
         &indexer,
     )
@@ -1385,7 +1386,7 @@ async fn profit_loss_rules_use_alias_resolution_and_validate_the_linked_account(
     let request = |data| PostTableDataRequest {
         profile_name: profile.clone(),
         table_name: "pl_rules".into(),
-        data,
+        data: value_writes(data),
     };
     for data in [
         HashMap::from([("result_account".into(), crate::common::link_cell(result_account))]),
@@ -1598,7 +1599,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "my_accounts".into(),
-            data: HashMap::from([
+            data: value_writes([
                 ("Account number renamed".into(), text("421")),
                 ("Classification renamed".into(), text("P")),
                 ("Expected side renamed".into(), text("either")),
@@ -1612,7 +1613,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
     let request = PostTableDataRequest {
         profile_name: profile.clone(),
         table_name: "transfer_settings".into(),
-        data: HashMap::from([(
+        data: value_writes([(
             "unrestricted_transfers".into(),
             Value {
                 kind: Some(Kind::Boolean(false)),
@@ -1677,7 +1678,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
         table_name: "transfer_settings".into(),
         id: created.inserted_id,
         expected_revision: loaded.data["row_revision"].parse::<i64>().unwrap(),
-        data: HashMap::from([(
+        data: value_writes([(
             "unrestricted_transfers".into(),
             Value {
                 kind: Some(Kind::Boolean(true)),
@@ -1763,7 +1764,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
                 PostTableDataRequest {
                     profile_name: profile.clone(),
                     table_name: "closing_accounts".into(),
-                    data,
+                    data: value_writes(data),
                 },
                 &indexer
             )
@@ -1779,7 +1780,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
             PostTableDataRequest {
                 profile_name: profile.clone(),
                 table_name: "closing_accounts".into(),
-                data: HashMap::from([("1".into(), crate::common::link_cell(account))]),
+                data: value_writes([("1".into(), crate::common::link_cell(account))]),
             },
             &indexer,
         )
@@ -1862,7 +1863,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
             table_name: "transfer_settings".into(),
             id: created.inserted_id,
             expected_revision: loaded.data["row_revision"].parse::<i64>().unwrap(),
-            data: HashMap::from([(
+            data: value_writes([(
                 "unrestricted_transfers".into(),
                 Value {
                     kind: Some(Kind::Boolean(false)),

@@ -848,7 +848,7 @@ async fn account_currency_is_provisioned_only_when_both_modules_are_enabled(pool
         PostTableDataRequest {
             profile_name: "first".into(),
             table_name: "accounts".into(),
-            data: HashMap::from([(
+            data: common::cell_input::value_writes([(
                 "code".into(),
                 common::proto::kompress::common::CellValue {
                     kind: Some(common::proto::kompress::common::cell_value::Kind::Text("311".into())),
@@ -984,7 +984,7 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
         PostTableDataRequest {
             profile_name: "books".into(),
             table_name: "accounts".into(),
-            data: HashMap::from([
+            data: common::cell_input::value_writes([
                 ("code".into(), text("311")),
                 ("note".into(), text("before")),
                 ("original_amount".into(), text("ordinary text")),
@@ -999,7 +999,7 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
         PostTableDataRequest {
             profile_name: "books".into(),
             table_name: "links".into(),
-            data: HashMap::from([("entry".into(), crate::catalog::shared::cell::Cell::Link { id: inserted.inserted_id, version: None }.to_proto())]),
+            data: common::cell_input::value_writes([("entry".into(), crate::catalog::shared::cell::Cell::Link { id: inserted.inserted_id, version: None }.to_proto())]),
         },
         &indexer,
     )
@@ -1027,7 +1027,7 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
             profile_name: "books".into(),
             table_name: "accounts".into(),
             id: inserted.inserted_id,
-            data: HashMap::from([("note".into(), text("after"))]),
+            data: common::cell_input::value_writes([("note".into(), text("after"))]),
             expected_revision: saved_version.row_revision,
         },
         &indexer,

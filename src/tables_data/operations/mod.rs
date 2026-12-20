@@ -22,7 +22,8 @@ pub(crate) mod row_history;
 pub mod row_lifecycle;
 pub(crate) mod row_restore;
 pub mod row_versioning;
-pub(crate) mod script_overrides;
+pub(crate) mod value_overrides;
+mod write_pipeline;
 
 use super::retry::{
     TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,

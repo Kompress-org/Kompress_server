@@ -1,4 +1,5 @@
 use crate::common::{resolve_db_column_name, reviewed_update, setup_isolated_db, test_profile_name};
+use common::cell_input::value_writes;
 use common::proto::kompress::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, GetProfileDetailsRequest, LinkedValueDefinition,
     MoneyRounding, PostTableDefinitionRequest, SetColumnRequiredRequest, LinkMode, CopyProfileRequest,
@@ -147,7 +148,7 @@ async fn link_projection_is_inferred_virtual_and_read_only(#[future] pool: Datab
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "orders".into(),
-            data: HashMap::from([("customer".into(), row_id(customer_id))]),
+            data: value_writes([("customer".into(), row_id(customer_id))]),
         },
         &indexer,
     )
@@ -229,7 +230,7 @@ async fn link_projection_is_inferred_virtual_and_read_only(#[future] pool: Datab
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "orders".into(),
-            data: HashMap::from([("customer".into(), row_id(i64::MAX))]),
+            data: value_writes([("customer".into(), row_id(i64::MAX))]),
         },
         &indexer,
     )
@@ -243,7 +244,7 @@ async fn link_projection_is_inferred_virtual_and_read_only(#[future] pool: Datab
         PostTableDataRequest {
             profile_name: profile,
             table_name: "orders".into(),
-            data: HashMap::from([
+            data: value_writes([
                 ("customer".into(), row_id(customer_id)),
                 (
                     "customer_name".into(),
@@ -302,7 +303,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "warehouses".into(),
-            data: HashMap::from([
+            data: value_writes([
                 ("name".into(), text("Main")),
                 ("address.v2".into(), text("Old address")),
             ]),
@@ -316,7 +317,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "orders".into(),
-            data: HashMap::from([
+            data: value_writes([
                 ("primary.link".into(), row_id(source.inserted_id)),
                 ("secondary.link".into(), row_id(source.inserted_id)),
             ]),
@@ -333,7 +334,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
             table_name: "warehouses".into(),
             id: source.inserted_id,
             expected_revision: source.row_revision,
-            data: HashMap::from([("address.v2".into(), text("New address"))]),
+            data: value_writes([("address.v2".into(), text("New address"))]),
         },
         &indexer,
     )
@@ -431,7 +432,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "orders".into(),
-            data: HashMap::from([("primary.link".into(), row_id(source.inserted_id))]),
+            data: value_writes([("primary.link".into(), row_id(source.inserted_id))]),
         },
         &indexer,
     )
@@ -443,7 +444,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "orders".into(),
-            data: HashMap::from([("secondary.link".into(), row_id(source.inserted_id))]),
+            data: value_writes([("secondary.link".into(), row_id(source.inserted_id))]),
         },
         &indexer,
     )
@@ -456,7 +457,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
             table_name: "orders".into(),
             id: required_insert.inserted_id,
             expected_revision: required_insert.row_revision,
-            data: HashMap::from([(
+            data: value_writes([(
                 "secondary.link".into(),
                 Value {
                     kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})),
@@ -476,7 +477,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
             table_name: "orders".into(),
             id: owner.inserted_id,
             expected_revision: revision,
-            data: HashMap::from([("primary.link".into(), row_id(source.inserted_id))]),
+            data: value_writes([("primary.link".into(), row_id(source.inserted_id))]),
         },
         &indexer,
     )
@@ -507,7 +508,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
             table_name: "warehouses".into(),
             id: source.inserted_id,
             expected_revision: archived_again.row_revision,
-            data: HashMap::from([
+            data: value_writes([
                 ("address.v2".into(), text("Newest address")),
                 ("name".into(), text("Renamed warehouse")),
             ]),
@@ -521,7 +522,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
         table_name: "orders".into(),
         id: owner.inserted_id,
         expected_revision: revision,
-        data: HashMap::from([("primary.link".into(), selection(source.inserted_id, 2))]),
+        data: value_writes([("primary.link".into(), selection(source.inserted_id, 2))]),
     };
     assert_eq!(
         put_table_data(&pool, request.clone(), &indexer)
@@ -544,7 +545,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     let accepted = reviewed_update(
         &pool,
         PutTableDataRequest {
-            data: HashMap::from([("primary.link".into(), selection(source.inserted_id, 3))]),
+            data: value_writes([("primary.link".into(), selection(source.inserted_id, 3))]),
             ..request.clone()
         },
     )
@@ -576,7 +577,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
         &pool,
         PutTableDataRequest {
             expected_revision: accepted.row_revision,
-            data: HashMap::from([("primary_address".into(), text("spoofed"))]),
+            data: value_writes([("primary_address".into(), text("spoofed"))]),
             ..request.clone()
         },
         &indexer,
@@ -588,7 +589,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
         &pool,
         PutTableDataRequest {
             expected_revision: accepted.row_revision,
-            data: HashMap::from([(
+            data: value_writes([(
                 "primary.link".into(),
                 Value {
                     kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})),
@@ -610,7 +611,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "warehouses".into(),
-            data: HashMap::from([
+            data: value_writes([
                 ("name".into(), text("Other warehouse")),
                 ("address.v2".into(), text("Other address")),
             ]),
@@ -626,7 +627,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
             table_name: "orders".into(),
             id: owner.inserted_id,
             expected_revision: cleared.data["row_revision"].parse().unwrap(),
-            data: HashMap::from([("primary.link".into(), row_id(other.inserted_id))]),
+            data: value_writes([("primary.link".into(), row_id(other.inserted_id))]),
         },
     )
     .await
@@ -762,7 +763,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "empty_orders".into(),
-            data: HashMap::from([("warehouse".into(), row_id(other.inserted_id))]),
+            data: value_writes([("warehouse".into(), row_id(other.inserted_id))]),
         },
         &indexer,
     )
@@ -850,7 +851,7 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "partners".into(),
-            data: HashMap::from([("name".into(), text("Original partner"))]),
+            data: value_writes([("name".into(), text("Original partner"))]),
         },
         &indexer,
     )
@@ -880,7 +881,7 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "projection_sources".into(),
-            data: HashMap::from([
+            data: value_writes([
                 ("phone".into(), text("+421905123456")),
                 ("phone_ext".into(), text("123")),
                 ("iban".into(), text("DE89370400440532013000")),
@@ -915,7 +916,7 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
             table_name: "partners".into(),
             id: partner.inserted_id,
             expected_revision: archived_partner.row_revision,
-            data: HashMap::from([("name".into(), text("New partner"))]),
+            data: value_writes([("name".into(), text("New partner"))]),
         },
         &indexer,
     )
@@ -991,7 +992,7 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "copies".into(),
-            data: HashMap::from([
+            data: value_writes([
                 ("source".into(), row_id(source.inserted_id)),
                 ("calculated".into(), crate::common::decimal_cell("13")),
             ]),
@@ -1074,7 +1075,7 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
                 table_name: "copies".into(),
                 id: copy.inserted_id,
                 expected_revision: copy.row_revision,
-                data: HashMap::from([(name.into(), text("spoofed"))]),
+                data: value_writes([(name.into(), text("spoofed"))]),
             },
             &indexer,
         )
@@ -1089,7 +1090,7 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
             table_name: "copies".into(),
             id: copy.inserted_id,
             expected_revision: copy.row_revision,
-            data: HashMap::from([("calculated".into(), crate::common::decimal_cell("13"))]),
+            data: value_writes([("calculated".into(), crate::common::decimal_cell("13"))]),
         },
         &indexer,
     )
@@ -1115,7 +1116,7 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
         &pool,
         PostTableDataRequest {
             profile_name: profile.clone(), table_name: "chained".into(),
-            data: HashMap::from([("copy".into(), row_id(copy.inserted_id))]),
+            data: value_writes([("copy".into(), row_id(copy.inserted_id))]),
         },
         &indexer,
     ).await.unwrap();
@@ -1143,7 +1144,7 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "backfilled".into(),
-            data: HashMap::from([("source".into(), row_id(source.inserted_id))]),
+            data: value_writes([("source".into(), row_id(source.inserted_id))]),
         },
         &indexer,
     )
@@ -1178,7 +1179,7 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
             table_name: "projection_sources".into(),
             id: source.inserted_id,
             expected_revision: archived_source.row_revision,
-            data: HashMap::from([
+            data: value_writes([
                 ("phone".into(), text("+421905654321")),
                 ("phone_ext".into(), text("999")),
             ]),
@@ -1237,7 +1238,7 @@ async fn linked_sources_support_scripts_companions_and_fk_versions(
             table_name: "backfilled".into(),
             id: backfilled.inserted_id,
             expected_revision: saved.data["row_revision"].parse().unwrap(),
-            data: HashMap::from([(
+            data: value_writes([(
                 "source".into(),
                 Value {
                     kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})),
@@ -1324,7 +1325,7 @@ async fn lookups_chain_adresar_table1_table2(#[future] pool: DatabaseContext) {
     let insert = |name: &str, data: HashMap<String, Value>| PostTableDataRequest {
         profile_name: profile.clone(),
         table_name: name.into(),
-        data,
+        data: value_writes(data),
     };
     let acme = post_table_data(&pool, insert("adresar", HashMap::from([("name".into(), text("Acme"))])), &indexer)
         .await
@@ -1379,7 +1380,7 @@ async fn cross_table_lookups_keep_each_hops_saved_version(#[future] pool: Databa
     ])).await.unwrap();
     let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
     let insert = |name: &str, data: HashMap<String, Value>| PostTableDataRequest {
-        profile_name: profile.clone(), table_name: name.into(), data,
+        profile_name: profile.clone(), table_name: name.into(), data: value_writes(data),
     };
     let directory = post_table_data(&pool, insert("directory", HashMap::from([
         ("street".into(), text("Old street")),
@@ -1412,7 +1413,7 @@ async fn cross_table_lookups_keep_each_hops_saved_version(#[future] pool: Databa
     put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "directory".into(), id: directory.inserted_id,
         expected_revision: archived.row_revision,
-        data: HashMap::from([("street".into(), text("New street"))]),
+        data: value_writes([("street".into(), text("New street"))]),
     }, &indexer).await.unwrap();
     assert_eq!(get_table_data(&pool, load("adresar", adresar.inserted_id)).await.unwrap().data["ulica"], "Old street");
     assert_eq!(get_table_data(&pool, load("tovar", tovar.inserted_id)).await.unwrap().data["ulica"], "Old street");
@@ -1424,7 +1425,7 @@ async fn cross_table_lookups_keep_each_hops_saved_version(#[future] pool: Databa
     reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "adresar".into(), id: adresar.inserted_id,
         expected_revision: archived.row_revision,
-        data: HashMap::from([("firma".into(), selection(directory.inserted_id, 2))]),
+        data: value_writes([("firma".into(), selection(directory.inserted_id, 2))]),
     }).await.unwrap();
     assert_eq!(get_table_data(&pool, load("adresar", adresar.inserted_id)).await.unwrap().data["ulica"], "New street");
     let saved = get_table_data(&pool, load("tovar", tovar.inserted_id)).await.unwrap();
@@ -1438,7 +1439,7 @@ async fn cross_table_lookups_keep_each_hops_saved_version(#[future] pool: Databa
     reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "tovar".into(), id: tovar.inserted_id,
         expected_revision: archived.row_revision,
-        data: HashMap::from([("odberatel".into(), selection(adresar.inserted_id, 2))]),
+        data: value_writes([("odberatel".into(), selection(adresar.inserted_id, 2))]),
     }).await.unwrap();
     assert_eq!(get_table_data(&pool, load("tovar", tovar.inserted_id)).await.unwrap().data["ulica"], "New street");
 }
@@ -1472,11 +1473,11 @@ async fn cross_table_lookup_cycle_rolls_back_definition(#[future] pool: Database
     let (indexer, _receiver) = mpsc::channel::<IndexCommand>(8);
     let first = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "first".into(),
-        data: HashMap::from([("name".into(), text("Still readable"))]),
+        data: value_writes([("name".into(), text("Still readable"))]),
     }, &indexer).await.unwrap();
     let second = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "second".into(),
-        data: HashMap::from([("parent".into(), row_id(first.inserted_id))]),
+        data: value_writes([("parent".into(), row_id(first.inserted_id))]),
     }, &indexer).await.unwrap();
     let second = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: "second".into(), id: second.inserted_id,
@@ -1511,16 +1512,16 @@ async fn link_mode_controls_values_resolution_and_labels(
     let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
     let target = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "targets".into(),
-        data: HashMap::from([("name".into(), text("Old name"))]),
+        data: value_writes([("name".into(), text("Old name"))]),
     }, &indexer).await.unwrap();
     let owner = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "owners".into(),
-        data: HashMap::from([("target".into(), row_id(target.inserted_id))]),
+        data: value_writes([("target".into(), row_id(target.inserted_id))]),
     }, &indexer).await.unwrap();
     put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "targets".into(), id: target.inserted_id,
         expected_revision: target.row_revision,
-        data: HashMap::from([("name".into(), text("New name"))]),
+        data: value_writes([("name".into(), text("New name"))]),
     }, &indexer).await.unwrap();
     let owner = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: "owners".into(), id: owner.inserted_id,
@@ -1570,7 +1571,7 @@ async fn copied_link_freezes_lookup_values_and_nested_labels(#[future] pool: Dat
     ], "odberatel")).await.unwrap();
     let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
     let insert = |name: &str, data: HashMap<String, Value>| PostTableDataRequest {
-        profile_name: profile.clone(), table_name: name.into(), data,
+        profile_name: profile.clone(), table_name: name.into(), data: value_writes(data),
     };
     let country = post_table_data(&pool, insert("krajiny", HashMap::from([
         ("nazov".into(), text("Old country")),
@@ -1588,7 +1589,7 @@ async fn copied_link_freezes_lookup_values_and_nested_labels(#[future] pool: Dat
     put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "krajiny".into(), id: country.inserted_id,
         expected_revision: archived.row_revision,
-        data: HashMap::from([("nazov".into(), text("New country"))]),
+        data: value_writes([("nazov".into(), text("New country"))]),
     }, &indexer).await.unwrap();
     let load = |name: &str, id: i64| GetTableDataRequest {
         profile_name: profile.clone(), table_name: name.into(), id,
@@ -1610,7 +1611,7 @@ async fn copied_link_freezes_lookup_values_and_nested_labels(#[future] pool: Dat
     put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "adresar".into(), id: address.inserted_id,
         expected_revision: archived.row_revision,
-        data: HashMap::from([("poznamka".into(), text("Changed"))]),
+        data: value_writes([("poznamka".into(), text("Changed"))]),
     }, &indexer).await.unwrap();
     let saved = get_table_data(&pool, load("faktura", invoice.inserted_id)).await.unwrap();
     assert_eq!(saved.data["nazov_krajiny"], "Old country");
@@ -1696,11 +1697,11 @@ async fn deletion_checks_lookup_references_at_any_version(
     let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
     let target = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "targets".into(),
-        data: HashMap::from([("name".into(), text("Target"))]),
+        data: value_writes([("name".into(), text("Target"))]),
     }, &indexer).await.unwrap();
     post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "owners".into(),
-        data: HashMap::from([("target".into(), row_id(target.inserted_id))]),
+        data: value_writes([("target".into(), row_id(target.inserted_id))]),
     }, &indexer).await.unwrap();
     let delete = |revision| common::proto::kompress::tables_data::DeleteTableDataRequest {
         profile_name: profile.clone(), table_name: "targets".into(),
@@ -1804,14 +1805,14 @@ async fn temporal_linked_values_stay_typed_under_database_display_settings(
     let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
     let target = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "targets".into(),
-        data: HashMap::from([
+        data: value_writes([
             ("day".into(), crate::common::temporal_cell("2024-02-29")),
             ("moment".into(), crate::common::temporal_cell("2026-03-29T01:30:00.123456")),
         ]),
     }, &indexer).await.unwrap();
     let owner = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "owners".into(),
-        data: HashMap::from([("target".into(), row_id(target.inserted_id))]),
+        data: value_writes([("target".into(), row_id(target.inserted_id))]),
     }, &indexer).await.unwrap();
 
     let owner_table_id: i64 = sqlx::query_scalar(
@@ -1924,7 +1925,7 @@ async fn linked_row_money_keeps_its_currency_at_the_selected_version(
         for currency in ["USD", "EUR"] {
             accounts.push(post_table_data(&pool, PostTableDataRequest {
                 profile_name: profile.clone(), table_name: "currencies".into(),
-                data: HashMap::from([("currency".into(), text(currency))]),
+                data: value_writes([("currency".into(), text(currency))]),
             }, &indexer).await.unwrap().inserted_id);
         }
     }
@@ -1960,7 +1961,7 @@ async fn linked_row_money_keeps_its_currency_at_the_selected_version(
     }).await.unwrap();
     let product = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "products".into(),
-        data: HashMap::from([
+        data: value_writes([
             ("price".into(), crate::common::money_cell("10.5", "USD")),
             if source_currency { ("account".into(), row_id(accounts[0])) }
             else { ("denomination".into(), text("USD")) },
@@ -1968,7 +1969,7 @@ async fn linked_row_money_keeps_its_currency_at_the_selected_version(
     }, &indexer).await.unwrap();
     let owner = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "prices".into(),
-        data: HashMap::from([("product".into(), row_id(product.inserted_id))]),
+        data: value_writes([("product".into(), row_id(product.inserted_id))]),
     }, &indexer).await.unwrap();
     for changed in [false, true] {
         if changed {
@@ -1979,7 +1980,7 @@ async fn linked_row_money_keeps_its_currency_at_the_selected_version(
             put_table_data(&pool, PutTableDataRequest {
                 profile_name: profile.clone(), table_name: "products".into(), id: product.inserted_id,
                 expected_revision: archived.row_revision,
-                data: HashMap::from([
+                data: value_writes([
                     ("price".into(), crate::common::money_cell("20.5", "EUR")),
                     if source_currency { ("account".into(), row_id(accounts[1])) }
                     else { ("denomination".into(), text("EUR")) },
@@ -2009,7 +2010,7 @@ async fn linked_row_money_keeps_its_currency_at_the_selected_version(
     put_table_data(&pool, PutTableDataRequest {
         profile_name: profile, table_name: "prices".into(), id: owner.inserted_id,
         expected_revision: owner.row_revision,
-        data: HashMap::from([("note".into(), text("Updated owner"))]),
+        data: value_writes([("note".into(), text("Updated owner"))]),
     }, &indexer).await.unwrap();
 }
 
@@ -2054,17 +2055,17 @@ async fn lookup_ledger_follows_postings_while_copied_paths_keep_their_own_moveme
     }).await.unwrap();
     let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
     let product = post_table_data(&pool, PostTableDataRequest {
-        profile_name: profile.clone(), table_name: "products".into(), data: HashMap::from([("name".into(), text("Bolt"))]),
+        profile_name: profile.clone(), table_name: "products".into(), data: value_writes([("name".into(), text("Bolt"))]),
     }, &indexer).await.unwrap();
     let balance = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "balances".into(),
-        data: HashMap::from([("product".into(), row_id(product.inserted_id))]),
+        data: value_writes([("product".into(), row_id(product.inserted_id))]),
     }, &indexer).await.unwrap();
     let mut copies = Vec::new();
     for amount in ["3", "7"] {
         post_table_data(&pool, PostTableDataRequest {
             profile_name: profile.clone(), table_name: "delivery".into(),
-            data: HashMap::from([
+            data: value_writes([
                 ("product".into(), row_id(product.inserted_id)),
                 ("quantity".into(), crate::common::decimal_cell(amount)),
                 ("processed".into(), crate::common::decimal_cell(amount)),
@@ -2085,7 +2086,7 @@ async fn lookup_ledger_follows_postings_while_copied_paths_keep_their_own_moveme
         ] {
             let copy = post_table_data(&pool, PostTableDataRequest {
                 profile_name: profile.clone(), table_name: table.into(),
-                data: HashMap::from([("target".into(), row_id(id))]),
+                data: value_writes([("target".into(), row_id(id))]),
             }, &indexer).await.unwrap();
             copies.push((table, copy.inserted_id, field, target.data["stock"].clone()));
         }
@@ -2210,7 +2211,7 @@ async fn copied_links_preserve_labels_and_values_across_lookup_chains(
     post_table_definition(&pool, table("invoices", invoice_columns, "address")).await.unwrap();
     let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
     let insert = |name: &str, data: HashMap<String, Value>| PostTableDataRequest {
-        profile_name: profile.clone(), table_name: name.into(), data,
+        profile_name: profile.clone(), table_name: name.into(), data: value_writes(data),
     };
     let country = post_table_data(&pool, insert("countries", HashMap::from([("name".into(), text("Oldland"))])), &indexer).await.unwrap();
     let address = post_table_data(&pool, insert("addresses", HashMap::from([
@@ -2224,7 +2225,7 @@ async fn copied_links_preserve_labels_and_values_across_lookup_chains(
     }, uuid::Uuid::nil()).await.unwrap();
     let put = |name: &str, id: i64, revision: i64, column: &str, value: &str| PutTableDataRequest {
         profile_name: profile.clone(), table_name: name.into(), id, expected_revision: revision,
-        data: HashMap::from([(column.into(), text(value))]),
+        data: value_writes([(column.into(), text(value))]),
     };
 
     let updated = put_table_data(&pool, put("countries", country.inserted_id, saved_country.row_revision, "name", "Midland"), &indexer)
@@ -2271,7 +2272,7 @@ async fn a_historical_order_keeps_its_price_after_the_live_order_switches_produc
     }).await.unwrap();
     let (indexer, _receiver) = mpsc::channel::<IndexCommand>(32);
     let insert = |table: &str, name: &str, value: Value| PostTableDataRequest {
-        profile_name: profile.clone(), table_name: table.into(), data: HashMap::from([(name.into(), value)]),
+        profile_name: profile.clone(), table_name: table.into(), data: value_writes([(name.into(), value)]),
     };
     let chair = post_table_data(&pool, insert("products", "price", text("150")), &indexer).await.unwrap();
     let desk = post_table_data(&pool, insert("products", "price", text("200")), &indexer).await.unwrap();
@@ -2283,14 +2284,14 @@ async fn a_historical_order_keeps_its_price_after_the_live_order_switches_produc
     reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "orders".into(),
         id: order.inserted_id, expected_revision: saved.row_revision,
-        data: HashMap::from([("product".into(), row_id(desk.inserted_id))]),
+        data: value_writes([("product".into(), row_id(desk.inserted_id))]),
     }).await.unwrap();
 
     // Only the saved order still names the chair.
     put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "products".into(),
         id: chair.inserted_id, expected_revision: chair.row_revision,
-        data: HashMap::from([("price".into(), text("300"))]),
+        data: value_writes([("price".into(), text("300"))]),
     }, &indexer).await.unwrap();
     let old = server::tables_data::get_table_data_version_for_timezone(
         &pool, common::proto::kompress::tables_data::GetTableDataVersionRequest {
@@ -2359,15 +2360,15 @@ async fn copied_linked_value_reads_the_saved_version_through_a_lookup_link(#[fut
     let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
     let card = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "cards".into(),
-        data: HashMap::from([("name".into(), text("Old name")), ("price".into(), text("10"))]),
+        data: value_writes([("name".into(), text("Old name")), ("price".into(), text("10"))]),
     }, &indexer).await.unwrap();
     let item = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "items".into(),
-        data: HashMap::from([("card".into(), row_id(card.inserted_id)), ("result".into(), text("10"))]),
+        data: value_writes([("card".into(), row_id(card.inserted_id)), ("result".into(), text("10"))]),
     }, &indexer).await.unwrap();
     let put = |revision: i64, column: &str, value: &str| PutTableDataRequest {
         profile_name: profile.clone(), table_name: "cards".into(), id: card.inserted_id,
-        expected_revision: revision, data: HashMap::from([(column.into(), text(value))]),
+        expected_revision: revision, data: value_writes([(column.into(), text(value))]),
     };
 
     let renamed = put_table_data(&pool, put(card.row_revision, "name", "New name"), &indexer).await.unwrap();
@@ -2417,7 +2418,7 @@ async fn only_a_copied_linked_value_can_be_overridable(#[future] pool: DatabaseC
 async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
     #[future] pool: DatabaseContext,
 ) {
-    use crate::common::{automatic_cell, manual_cell, reset_cell};
+    use crate::common::{automatic_cell, manual_cell};
     let pool = pool.await;
     let profile = test_profile_name(&pool).await;
     let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
@@ -2461,26 +2462,26 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
         },
     ).await.unwrap();
 
-    let insert = |table: &str, data: HashMap<String, Value>| PostTableDataRequest {
+    let insert = |table: &str, data: HashMap<String, common::proto::kompress::common::CellWrite>| PostTableDataRequest {
         profile_name: profile.clone(), table_name: table.into(), data,
     };
     let load = |id: i64| GetTableDataRequest {
         profile_name: profile.clone(), table_name: "lines".into(), id,
     };
     let card = post_table_data(&pool, insert("cards", HashMap::from([
-        ("name".into(), text("A")), ("price".into(), crate::common::decimal_cell("10")),
+        ("name".into(), text("A").into()), ("price".into(), crate::common::decimal_cell("10").into()),
     ])), &indexer).await.unwrap();
     let other_card = post_table_data(&pool, insert("cards", HashMap::from([
-        ("name".into(), text("B")), ("price".into(), crate::common::decimal_cell("7")),
+        ("name".into(), text("B").into()), ("price".into(), crate::common::decimal_cell("7").into()),
     ])), &indexer).await.unwrap();
 
     // Both omission and Automatic use the copy on insert.
     let copied = post_table_data(&pool, insert("lines", HashMap::from([
-        ("card".into(), row_id(card.inserted_id)), ("total".into(), crate::common::decimal_cell("20")),
+        ("card".into(), row_id(card.inserted_id).into()), ("total".into(), crate::common::decimal_cell("20").into()),
     ])), &indexer).await.unwrap();
     let automatic = post_table_data(&pool, insert("lines", HashMap::from([
-        ("card".into(), row_id(card.inserted_id)), ("price".into(), automatic_cell()),
-        ("total".into(), crate::common::decimal_cell("20")),
+        ("card".into(), row_id(card.inserted_id).into()), ("price".into(), automatic_cell()),
+        ("total".into(), crate::common::decimal_cell("20").into()),
     ])), &indexer).await.unwrap();
     for line in [&copied, &automatic] {
         assert!(line.value_overrides.is_empty());
@@ -2492,8 +2493,8 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
 
     // The script reads the manual price, which is returned with its saved copy.
     let overridden = post_table_data(&pool, insert("lines", HashMap::from([
-        ("card".into(), row_id(card.inserted_id)), ("price".into(), manual_cell(crate::common::decimal_cell("23"))),
-        ("total".into(), crate::common::decimal_cell("46")),
+        ("card".into(), row_id(card.inserted_id).into()), ("price".into(), manual_cell(crate::common::decimal_cell("23"))),
+        ("total".into(), crate::common::decimal_cell("46").into()),
     ])), &indexer).await.unwrap();
     assert_eq!(stored_override(&pool, &profile, &price_physical, overridden.inserted_id).await.as_deref(), Some("23"));
     let assert_override = |overrides: &[common::proto::kompress::tables_data::ValueOverride], expected: &str| {
@@ -2501,7 +2502,7 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
         assert_eq!(overrides[0].column, "price");
         assert_eq!(overrides[0].expected_value, expected);
         assert_eq!(overrides[0].actual_value, "23");
-        assert!(overrides[0].overridden_at.is_empty());
+        assert!(!overrides[0].overridden_at.is_empty());
         assert_eq!(overrides[0].source(), common::proto::kompress::tables_data::OverrideSource::CopiedLinkedValue);
     };
     assert_override(&overridden.value_overrides, "10");
@@ -2518,7 +2519,7 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
     put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "cards".into(), id: card.inserted_id,
         expected_revision: archived.row_revision,
-        data: HashMap::from([("price".into(), crate::common::decimal_cell("12"))]),
+        data: value_writes([("price".into(), crate::common::decimal_cell("12"))]),
     }, &indexer).await.unwrap();
     assert_eq!(get_table_data(&pool, load(copied.inserted_id)).await.unwrap().data["price"], "10");
     let loaded = get_table_data(&pool, load(overridden.inserted_id)).await.unwrap();
@@ -2530,7 +2531,7 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
     let accepted = reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
         expected_revision: overridden.row_revision,
-        data: HashMap::from([("card".into(), selection(card.inserted_id, 2))]),
+        data: value_writes([("card".into(), selection(card.inserted_id, 2))]),
     }).await.unwrap();
     assert_override(&accepted.value_overrides, "12");
     let loaded = get_table_data(&pool, load(overridden.inserted_id)).await.unwrap();
@@ -2539,7 +2540,7 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
     reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "lines".into(), id: copied.inserted_id,
         expected_revision: copied.row_revision,
-        data: HashMap::from([
+        data: value_writes([
             ("card".into(), selection(card.inserted_id, 2)),
             ("total".into(), crate::common::decimal_cell("24")),
         ]),
@@ -2558,7 +2559,7 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
             expected_revision: revision,
             data: HashMap::from([
                 ("price".into(), manual_cell(crate::common::decimal_cell(price))),
-                ("total".into(), crate::common::decimal_cell(total)),
+                ("total".into(), crate::common::decimal_cell(total).into()),
             ]),
         }, &indexer).await.unwrap();
         revision = save_row_version(&pool, SaveRowVersionRequest {
@@ -2571,7 +2572,7 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
         expected_revision: revision,
         data: HashMap::from([
             ("price".into(), manual_cell(crate::common::decimal_cell("23"))),
-            ("total".into(), crate::common::decimal_cell("46")),
+            ("total".into(), crate::common::decimal_cell("46").into()),
         ]),
     }, &indexer).await.unwrap();
     assert_override(&updated.value_overrides, "12");
@@ -2598,8 +2599,8 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
         profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
         expected_revision: updated.row_revision,
         data: HashMap::from([
-            ("price".into(), reset_cell()),
-            ("total".into(), crate::common::decimal_cell("24")),
+            ("price".into(), automatic_cell()),
+            ("total".into(), crate::common::decimal_cell("24").into()),
         ]),
     }, &indexer).await.unwrap();
     assert!(reset.value_overrides.is_empty());
@@ -2614,14 +2615,14 @@ async fn an_overridable_copied_value_keeps_its_override_when_its_link_moves(
         expected_revision: reset.row_revision,
         data: HashMap::from([
             ("price".into(), manual_cell(crate::common::decimal_cell("30"))),
-            ("total".into(), crate::common::decimal_cell("60")),
+            ("total".into(), crate::common::decimal_cell("60").into()),
         ]),
     }, &indexer).await.unwrap();
     assert_eq!(stored_override(&pool, &profile, &price_physical, overridden.inserted_id).await.as_deref(), Some("30"));
     let moved = reviewed_update(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "lines".into(), id: overridden.inserted_id,
         expected_revision: overridden_again.row_revision,
-        data: HashMap::from([("card".into(), row_id(other_card.inserted_id))]),
+        data: value_writes([("card".into(), row_id(other_card.inserted_id))]),
     }).await.unwrap();
     assert_eq!(moved.value_overrides.len(), 1);
     assert_eq!(moved.value_overrides[0].expected_value, "7");
