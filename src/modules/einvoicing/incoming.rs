@@ -27,6 +27,7 @@ pub(super) enum State {
     Rejected,
     Journaled,
     Blocked,
+    ClosedWithoutPosting,
 }
 
 impl State {
@@ -37,6 +38,7 @@ impl State {
             Self::Rejected => api::ReceivedStatus::Rejected,
             Self::Journaled => api::ReceivedStatus::Journaled,
             Self::Blocked => api::ReceivedStatus::Blocked,
+            Self::ClosedWithoutPosting => api::ReceivedStatus::ClosedWithoutPosting,
         }
     }
 }
@@ -108,9 +110,11 @@ fn project(receipt: &storage::Claimed) -> Result<InvoiceV3, Status> {
 
 struct Review {
     review_status: State,
+    revision: i64,
+    snapshot: Vec<u8>,
     decided_by: Option<Uuid>,
     rejection_reason: String,
-    invoice: api::ReceivedInvoice,
+    invoice: Option<api::ReceivedInvoice>,
     validation: api::ReceivedValidation,
     vat_differences: Vec<api::ReceivedVatDifference>,
     discrepancies: Vec<api::ReceivedDiscrepancy>,
@@ -118,6 +122,25 @@ struct Review {
 }
 
 impl Review {
+    // The same snapshot can be approved again after a withdrawal. The revision
+    // binds both the decision and any subsequent posting to this review cycle.
+    fn require_revision(&self, revision: i64) -> Result<(), Status> {
+        if revision != self.revision {
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-receipt-review-again"));
+        }
+        Ok(())
+    }
+
+    fn follows(&self, revision: i64) -> bool {
+        revision > 0 && revision == self.revision - 1
+    }
+
+    fn invoice(&self) -> Result<&api::ReceivedInvoice, Status> {
+        self.invoice.as_ref().ok_or_else(|| {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-receipt-review-again")
+        })
+    }
+
     fn needs_refresh(&self) -> bool {
         use api::ReceivedValidation::{V1Passed, V2Passed, V2VatRounding};
         self.review_status == State::Pending && matches!(self.validation, V1Passed | V2Passed | V2VatRounding)
@@ -133,22 +156,24 @@ pub(super) fn verify_review(
     state: State,
 ) -> Result<VerifiedReview, Unreadable> {
     let review = evidence.verify(xml_sha256, state)?;
-    let approved = matches!(state, State::Approved | State::Journaled);
+    let approved = matches!(state, State::Approved | State::Journaled | State::ClosedWithoutPosting);
+    let decided = approved || state == State::Rejected;
     let posted = state == State::Journaled;
-    let warning = evidence.has_vat_rounding || evidence.has_calculation_warning;
-    if row.get::<bool, _>("vat_acknowledged") != (approved && evidence.has_vat_rounding)
+    if row.get::<i64, _>("review_revision") < 1
+        || row.get::<bool, _>("vat_acknowledged") != (approved && evidence.has_vat_rounding)
         || row.get::<bool, _>("journal_vat_acknowledged") != (posted && evidence.has_vat_rounding)
         || row.get::<bool, _>("calculation_acknowledged") != (approved && evidence.has_calculation_warning)
         || row.get::<bool, _>("journal_calculation_acknowledged") != (posted && evidence.has_calculation_warning)
-        || (state == State::Pending && (row.get::<Option<Uuid>, _>("decided_by").is_some()
-            || row.get::<Option<jiff_sqlx::Timestamp>, _>("decided_at").is_some()
-            || row.get::<Option<i64>, _>("journal_id").is_some()))
-        || (approved && warning && (row.get::<Option<Uuid>, _>("decided_by").is_none()
-            || row.get::<Option<jiff_sqlx::Timestamp>, _>("decided_at").is_none()))
-        || (posted && warning && (row.get::<Option<Uuid>, _>("journaled_by").is_none()
-            || row.get::<Option<jiff_sqlx::Timestamp>, _>("journaled_at").is_none()
-            || row.get::<Option<i64>, _>("journal_id").is_none()
-            || row.get::<Option<&str>, _>("journal_request_sha256").is_none()))
+        || row.get::<Option<Uuid>, _>("decided_by").is_some() != decided
+        || row.get::<Option<jiff_sqlx::Timestamp>, _>("decided_at").is_some() != decided
+        || row.get::<&str, _>("rejection_reason").trim().is_empty() == (state == State::Rejected)
+        || row.get::<Option<Uuid>, _>("journaled_by").is_some() != posted
+        || row.get::<Option<jiff_sqlx::Timestamp>, _>("journaled_at").is_some() != posted
+        || row.get::<Option<i64>, _>("journal_id").is_some() != posted
+        || row.get::<Option<&str>, _>("journal_request_sha256").is_some() != posted
+        || (state == State::ClosedWithoutPosting && review.invoice.as_ref().is_none_or(|invoice| {
+            accounting(invoice, review.validation) != api::ReceivedAccounting::NoImpact
+        }))
     {
         return Err(Unreadable::Damaged);
     }
@@ -190,7 +215,7 @@ async fn lock_review(
     let schema_id = service::require_enabled(tx, profile).await?;
     let channel = storage::load_channel(tx, schema_id, name).await?;
     let row = sqlx::query(
-        "SELECT review_status, decided_by, decided_at, rejection_reason, invoice_snapshot, invoice_identity, invoice_sha256,
+        "SELECT review_status, review_revision, decided_by, decided_at, rejection_reason, invoice_snapshot, invoice_identity, invoice_sha256,
                 invoice_number, decided_snapshot_sha256, review_error, journal_request_sha256,
                 has_vat_rounding, vat_acknowledged, journal_vat_acknowledged, journaled_by, journaled_at, journal_id,
                 has_calculation_warning, calculation_acknowledged, journal_calculation_acknowledged,
@@ -213,17 +238,16 @@ async fn lock_review(
     let stale = || crate::i18n::status(tonic::Code::FailedPrecondition, "server-receipt-review-again");
     let verified = verify_review(&row, &evidence, xml_sha256, review_status)
         .map_err(|error| error.status())?;
-    let invoice = verified.invoice.ok_or_else(stale)?;
-    if review_status == State::Blocked || xml_sha256 != expected
-        || evidence.invoice_sha256.as_deref() != Some(expected_snapshot)
-    {
+    if xml_sha256 != expected || evidence.invoice_sha256.as_deref() != Some(expected_snapshot) {
         return Err(stale());
     }
     let review = Review {
         review_status,
+        revision: row.get("review_revision"),
+        snapshot: evidence.invoice_snapshot.ok_or_else(stale)?,
         decided_by: row.get("decided_by"),
         rejection_reason: row.get("rejection_reason"),
-        invoice,
+        invoice: verified.invoice,
         validation: verified.validation,
         vat_differences: verified.vat_differences,
         discrepancies: verified.discrepancies,
@@ -245,8 +269,8 @@ async fn commit(
     Ok(document)
 }
 
-/// Only an undecided receipt whose original review lacked prices can be refreshed.
-/// Serialize this against approval and rejection on the same inbox row.
+/// A blocked receipt may have no projected invoice at all. Verify the frozen
+/// result first, then evaluate the original XML and routing data again.
 pub(super) async fn refresh(
     db: &DatabaseContext,
     actor: Uuid,
@@ -257,10 +281,15 @@ pub(super) async fn refresh(
         &mut tx, &request.profile_name, &request.channel, request.id,
         &request.xml_sha256, &request.snapshot_sha256,
     ).await?;
-    if !review.needs_refresh() {
+    review.require_revision(request.review_revision)?;
+    let kind = if review.review_status == State::Blocked {
+        api::ReceivedHistoryKind::Rechecked
+    } else if review.needs_refresh() {
+        api::ReceivedHistoryKind::Refreshed
+    } else {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-receipt-refresh-unavailable"));
-    }
-    drop(review);
+    };
+    let Review { snapshot, .. } = review;
     let original = sqlx::query_as::<_, storage::Claimed>(
         "SELECT provider_document_id, metadata, xml, xml_sha256, receiver, archive_requested AS archive
          FROM e_inbox WHERE schema_id = $1 AND channel_id = $2 AND id = $3",
@@ -270,19 +299,12 @@ pub(super) async fn refresh(
     let (invoice, error) = evaluate(&original)?;
     let state = initial_state(invoice.as_ref());
     let evidence = Stored::seal(&original.xml_sha256, invoice, &error)?;
-    sqlx::query(
-        "INSERT INTO e_inbox_review_history
-             (inbox_id, source_xml_sha256, prior_snapshot, prior_sha256, replacement_sha256, refreshed_by)
-         SELECT id, xml_sha256, invoice_snapshot, invoice_sha256, $4, $5
-         FROM e_inbox WHERE schema_id = $1 AND channel_id = $2 AND id = $3",
-    )
-    .bind(schema_id).bind(channel.id).bind(request.id)
-    .bind(&evidence.invoice_sha256).bind(actor)
-    .execute(&mut *tx).await.map_err(crate::error::database)?;
+    let validation = evidence.v3_validation(state);
     sqlx::query(
         "UPDATE e_inbox SET invoice_snapshot = $4, invoice_identity = $5, invoice_sha256 = $6,
                             invoice_number = $7, review_status = $8, review_error = $9,
-                            has_vat_rounding = $10, has_calculation_warning = $11
+                            has_vat_rounding = $10, has_calculation_warning = $11,
+                            review_revision = review_revision + 1
          WHERE schema_id = $1 AND channel_id = $2 AND id = $3",
     )
     .bind(schema_id).bind(channel.id).bind(request.id)
@@ -290,7 +312,18 @@ pub(super) async fn refresh(
     .bind(evidence.invoice_number).bind(state).bind(evidence.review_error)
     .bind(evidence.has_vat_rounding).bind(evidence.has_calculation_warning)
     .execute(&mut *tx).await.map_err(crate::error::database)?;
+    storage::append_history(
+        &mut tx, schema_id, channel.id, request.id, kind, Some(actor), "", Some(&snapshot), validation,
+    ).await?;
     commit(tx, &channel, request.id).await
+}
+
+fn required_reason(reason: &str) -> Result<&str, Status> {
+    let reason = reason.trim();
+    if reason.is_empty() || reason.contains('\0') || reason.chars().count() > 1000 {
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-receipt-reason"));
+    }
+    Ok(reason)
 }
 
 pub(super) async fn decide(
@@ -298,10 +331,13 @@ pub(super) async fn decide(
     actor: Uuid,
     request: &api::DecideReceivedDocumentRequest,
 ) -> Result<api::ReceivedDocument, Status> {
-    let reason = request.reason.trim();
-    let next = match api::ReceivedDecision::try_from(request.decision) {
-        Ok(api::ReceivedDecision::Approve) if reason.is_empty() => State::Approved,
-        Ok(api::ReceivedDecision::Reject) if !reason.is_empty() => State::Rejected,
+    let (next, kind, reason) = match api::ReceivedDecision::try_from(request.decision) {
+        Ok(api::ReceivedDecision::Approve) if request.reason.trim().is_empty() => {
+            (State::Approved, api::ReceivedHistoryKind::Approved, "")
+        }
+        Ok(api::ReceivedDecision::Reject) => {
+            (State::Rejected, api::ReceivedHistoryKind::Rejected, required_reason(&request.reason)?)
+        }
         _ => {
             return Err(Status::invalid_argument(
                 "Approve the invoice or reject it with a reason.",
@@ -330,20 +366,23 @@ pub(super) async fn decide(
         request.acknowledge_calculation_warning,
     )?;
     if review.review_status == next
+        && review.follows(request.review_revision)
         && review.decided_by == Some(actor)
         && review.rejection_reason == reason
     {
         return commit(tx, &channel, request.id).await;
     }
+    review.require_revision(request.review_revision)?;
     if review.review_status != State::Pending {
         return Err(Status::failed_precondition(
             "Only a pending, readable invoice can be decided.",
         ));
     }
     sqlx::query(
-        "UPDATE e_inbox SET review_status = $4, decided_by = $5, decided_at = CURRENT_TIMESTAMP,
+        "UPDATE e_inbox SET review_status = $4, decided_by = $5, decided_at = statement_timestamp(),
                             rejection_reason = $6, decided_snapshot_sha256 = invoice_sha256,
-                            vat_acknowledged = $7, calculation_acknowledged = $8
+                            vat_acknowledged = $7, calculation_acknowledged = $8,
+                            review_revision = review_revision + 1
          WHERE schema_id = $1 AND channel_id = $2 AND id = $3",
     )
     .bind(schema_id)
@@ -365,6 +404,123 @@ pub(super) async fn decide(
             crate::error::database(error)
         }
     })?;
+    storage::append_history(
+        &mut tx, schema_id, channel.id, request.id, kind, Some(actor), reason, None, review.validation,
+    ).await?;
+    commit(tx, &channel, request.id).await
+}
+
+pub(super) async fn withdraw(
+    db: &DatabaseContext,
+    actor: Uuid,
+    request: &api::WithdrawReceivedDecisionRequest,
+) -> Result<api::ReceivedDocument, Status> {
+    let reason = required_reason(&request.reason)?;
+    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    let (schema_id, channel, review) = lock_review(
+        &mut tx, &request.profile_name, &request.channel, request.id,
+        &request.xml_sha256, &request.snapshot_sha256,
+    ).await?;
+    review.require_revision(request.review_revision)?;
+    if !matches!(review.review_status, State::Approved | State::Rejected) {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-receipt-withdraw-unavailable"));
+    }
+    sqlx::query(
+        "UPDATE e_inbox SET review_status = $4, decided_by = NULL, decided_at = NULL,
+                            decided_snapshot_sha256 = NULL, rejection_reason = '',
+                            vat_acknowledged = FALSE, calculation_acknowledged = FALSE,
+                            review_revision = review_revision + 1
+         WHERE schema_id = $1 AND channel_id = $2 AND id = $3",
+    )
+    .bind(schema_id).bind(channel.id).bind(request.id).bind(State::Pending)
+    .execute(&mut *tx).await.map_err(crate::error::database)?;
+    storage::append_history(
+        &mut tx, schema_id, channel.id, request.id, api::ReceivedHistoryKind::Withdrawn,
+        Some(actor), reason, None, review.validation,
+    ).await?;
+    commit(tx, &channel, request.id).await
+}
+
+/// A prepayment can reduce the amount due to zero. Offsetting entries can
+/// reduce even gross to zero while still requiring accounting treatment.
+pub(super) fn accounting(
+    invoice: &api::ReceivedInvoice,
+    validation: api::ReceivedValidation,
+) -> api::ReceivedAccounting {
+    use api::ReceivedAccounting::{Journal, NeedsReview, NoImpact};
+    use common::proto::kompress::common::Money;
+
+    let Ok(gross) = read_money_proto_in(invoice.gross.as_ref(), &invoice.currency) else {
+        return NeedsReview;
+    };
+    if !gross.amount().is_zero() {
+        return Journal;
+    }
+    let zero = |amount: &Money| {
+        read_money_proto_in(Some(amount), &invoice.currency).is_ok_and(|value| value.amount().is_zero())
+    };
+    let adjustment_is_zero = |item: &api::ReceivedAdjustment| {
+        item.amount.as_ref().is_some_and(zero) && item.base.as_ref().is_none_or(zero)
+    };
+    if validation == api::ReceivedValidation::V3Passed
+        && invoice.net.as_ref().is_some_and(zero)
+        && invoice.tax.as_ref().is_some_and(zero)
+        && invoice.payable.as_ref().is_some_and(zero)
+        && invoice.prepaid.as_ref().is_none_or(zero)
+        && invoice.rounding.as_ref().is_none_or(zero)
+        && invoice.allowances.as_ref().is_none_or(zero)
+        && invoice.charges.as_ref().is_none_or(zero)
+        && invoice.adjustments.iter().all(adjustment_is_zero)
+        && !invoice.vat_breakdown.is_empty()
+        && invoice.vat_breakdown.iter().all(|vat| {
+            vat.taxable.as_ref().is_some_and(zero) && vat.tax.as_ref().is_some_and(zero)
+        })
+        && !invoice.lines.is_empty()
+        && invoice.lines.iter().all(|line| {
+            line.net.as_ref().is_some_and(zero)
+                && line.unit_price.as_ref().is_some_and(zero)
+                && line.gross_price.as_ref().is_none_or(zero)
+                && line.price_discount.as_ref().is_none_or(zero)
+                && line.adjustments.iter().all(adjustment_is_zero)
+        })
+    {
+        NoImpact
+    } else {
+        NeedsReview
+    }
+}
+
+pub(super) async fn close_without_posting(
+    db: &DatabaseContext,
+    actor: Uuid,
+    request: &api::CloseReceivedWithoutPostingRequest,
+) -> Result<api::ReceivedDocument, Status> {
+    let reason = required_reason(&request.reason)?;
+    if !request.confirm_no_impact {
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-receipt-close-confirm"));
+    }
+    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    let (schema_id, channel, review) = lock_review(
+        &mut tx, &request.profile_name, &request.channel, request.id,
+        &request.xml_sha256, &request.snapshot_sha256,
+    ).await?;
+    review.require_revision(request.review_revision)?;
+    if review.review_status != State::Approved
+        || accounting(review.invoice()?, review.validation) != api::ReceivedAccounting::NoImpact
+    {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-receipt-close-unavailable"));
+    }
+    accounting_relations(&mut tx, &request.profile_name, schema_id).await?;
+    sqlx::query(
+        "UPDATE e_inbox SET review_status = $4, review_revision = review_revision + 1
+         WHERE schema_id = $1 AND channel_id = $2 AND id = $3",
+    )
+    .bind(schema_id).bind(channel.id).bind(request.id).bind(State::ClosedWithoutPosting)
+    .execute(&mut *tx).await.map_err(crate::error::database)?;
+    storage::append_history(
+        &mut tx, schema_id, channel.id, request.id, api::ReceivedHistoryKind::ClosedWithoutPosting,
+        Some(actor), reason, None, review.validation,
+    ).await?;
     commit(tx, &channel, request.id).await
 }
 
@@ -461,19 +617,27 @@ async fn journal_context(
         &request.snapshot_sha256,
     )
     .await?;
-    let relations =
-        relations::resolve_accounting_relations_in_transaction(tx, &request.profile_name)
-            .await?;
+    let relations = accounting_relations(tx, &request.profile_name, schema_id).await?;
+    Ok((relations, channel, review))
+}
+
+async fn accounting_relations(
+    tx: &mut Transaction<'_, Postgres>,
+    profile: &str,
+    schema_id: i64,
+) -> Result<relations::AccountingRelations, Status> {
+    let relations = relations::resolve_accounting_relations_in_transaction(tx, profile).await?;
     if relations.schema_id() != schema_id {
         return Err(crate::error::internal("Inconsistent accounting profile"));
     }
-    Ok((relations, channel, review))
+    Ok(relations)
 }
 
 fn approved_journal(
     review: &Review,
     request: &api::CreateReceivedJournalRequest,
 ) -> Result<PostJournalRequest, Status> {
+    review.require_revision(request.review_revision)?;
     if review.review_status != State::Approved {
         return Err(Status::failed_precondition(
             "Only an approved invoice without a journal can be posted.",
@@ -482,7 +646,7 @@ fn approved_journal(
     if request.conversion_options.is_none() && !request.rounding_account.is_empty() {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-invoice-rounding-account"));
     }
-    journal(&review.invoice, request)
+    journal(review.invoice()?, request)
 }
 
 fn review_conversion_again() -> Status {
@@ -585,6 +749,7 @@ pub(super) async fn create_journal(
     require_calculation_acknowledgement(!review.discrepancies.is_empty(), request.acknowledge_calculation_warning)?;
     let digest = sha256_hex(&request.encode_to_vec());
     if review.review_status == State::Journaled
+        && review.follows(request.review_revision)
         && review.journal_request_sha256.as_ref() == Some(&digest)
     {
         return commit(tx, &channel, request.id).await;
@@ -634,8 +799,9 @@ pub(super) async fn create_journal(
     }
     sqlx::query(
         "UPDATE e_inbox SET review_status = $4, journal_id = $5, journaled_by = $6,
-                            journaled_at = CURRENT_TIMESTAMP, journal_request_sha256 = $7,
-                            journal_vat_acknowledged = $8, journal_calculation_acknowledged = $9
+                            journaled_at = statement_timestamp(), journal_request_sha256 = $7,
+                            journal_vat_acknowledged = $8, journal_calculation_acknowledged = $9,
+                            review_revision = review_revision + 1
          WHERE schema_id = $1 AND channel_id = $2 AND id = $3",
     )
     .bind(schema_id)
@@ -650,6 +816,10 @@ pub(super) async fn create_journal(
     .execute(&mut *tx)
     .await
     .map_err(crate::error::database)?;
+    storage::append_history(
+        &mut tx, schema_id, channel.id, request.id, api::ReceivedHistoryKind::Journaled,
+        Some(actor), "", None, review.validation,
+    ).await?;
     let document = commit(tx, &channel, request.id).await?;
     notify_indexer(
         indexer,
