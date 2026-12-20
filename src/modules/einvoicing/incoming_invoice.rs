@@ -1,5 +1,5 @@
-//! Read a supplier invoice or credit note from the original UBL. Reconcile
-//! the declared amounts for review without repricing lines or altering values.
+//! Read Peppol invoices and credit notes from the original UBL for both
+//! receipt and issuance. Validation never changes the declared amounts.
 
 use std::collections::{HashMap, HashSet};
 
@@ -10,7 +10,12 @@ use jiff::civil::Date;
 use rust_decimal::{Decimal, RoundingStrategy};
 use tonic::Status;
 
+use super::format::{Issue, Severity};
 use super::incoming_snapshot::{Amount, Difference, InvoiceV1, InvoiceV2, Kind, LineV1, VatV1};
+use super::invoice_validation::{
+    Address, Adjustment, AdjustmentKind, Direction, InvoiceV3, PartyDetails, Payment, Pricing,
+    Rule, Validator, add,
+};
 use super::received::{CAC, CBC, CREDIT_NOTE, INVOICE};
 use crate::modules::xml::{self, XmlElement, invalid_document};
 
@@ -83,20 +88,25 @@ impl<'a> Node<'a> {
     }
 
     fn money(self, currency: &str) -> Result<IsoMoney, Status> {
+        let money = self.price(currency)?;
+        if money.amount().scale() > 2 {
+            return Err(invalid_document(format!(
+                "too many decimals in {}",
+                self.0.name.local
+            )));
+        }
+        Ok(money)
+    }
+
+    // The two-decimal limits on totals do not apply to unit prices.
+    fn price(self, currency: &str) -> Result<IsoMoney, Status> {
         if self.attribute("currencyID")? != currency {
             return Err(invalid_document(format!(
                 "wrong currency on {}",
                 self.0.name.local
             )));
         }
-        let amount = self.decimal()?;
-        if amount.scale() > 2 {
-            return Err(invalid_document(format!(
-                "too many decimals in {}",
-                self.0.name.local
-            )));
-        }
-        let money = money_from_decimal(amount, currency).map_err(invalid_document)?;
+        let money = money_from_decimal(self.decimal()?, currency).map_err(invalid_document)?;
         if !can_pad_to_currency(&money) {
             return Err(invalid_document("amount exceeds currency precision"));
         }
@@ -116,27 +126,6 @@ impl<'a> Node<'a> {
             .map(|node| node.money(currency))
             .transpose()
     }
-}
-
-// Decimal can reduce scale to fit a sum. Reject that case as well as overflow.
-fn add(left: IsoMoney, right: IsoMoney) -> Result<IsoMoney, Status> {
-    if left.currency() != right.currency() {
-        return Err(invalid_document("mixed currencies in invoice totals"));
-    }
-    let a = left.amount().normalize();
-    let b = right.amount().normalize();
-    let sum = a
-        .checked_add(b)
-        .filter(|sum| sum.scale() >= a.scale().max(b.scale()))
-        .ok_or_else(|| invalid_document("invoice amounts exceed decimal precision"))?;
-    Ok(IsoMoney::from_decimal(sum, left.currency()))
-}
-
-fn check(name: &str, declared: IsoMoney, computed: IsoMoney) -> Result<(), Status> {
-    if declared != computed {
-        return Err(invalid_document(format!("{name} does not reconcile")));
-    }
-    Ok(())
 }
 
 fn date(text: &str) -> Result<Date, Status> {
@@ -160,7 +149,36 @@ fn due_date(root: Node<'_>) -> Result<String, Status> {
     Ok(due.map(|date| date.to_string()).unwrap_or_default())
 }
 
-fn party(root: Node<'_>, role: &'static str) -> Result<(String, String), Status> {
+fn address(node: Node<'_>) -> Result<Address, Status> {
+    let field = |name| node.optional_value(name).map(|value| value.unwrap_or_default().into());
+    Ok(Address {
+        street: field("StreetName")?,
+        additional_street: field("AdditionalStreetName")?,
+        lines: node.children(CAC, "AddressLine")
+            .map(|line| line.value("Line").map(str::to_owned))
+            .collect::<Result<_, _>>()?,
+        city: field("CityName")?,
+        postal_zone: field("PostalZone")?,
+        subdivision: field("CountrySubentity")?,
+        country: node.optional(CAC, "Country")?
+            .map(|country| country.value("IdentificationCode"))
+            .transpose()?.unwrap_or_default().into(),
+    })
+}
+
+fn payment(node: Node<'_>) -> Result<Payment, Status> {
+    let account = node.optional(CAC, "PayeeFinancialAccount")?;
+    Ok(Payment {
+        code: node.value("PaymentMeansCode")?.into(),
+        account_id: account.map(|account| account.value("ID"))
+            .transpose()?.unwrap_or_default().into(),
+        account_name: account.map(|account| account.optional_value("Name"))
+            .transpose()?.flatten().unwrap_or_default().into(),
+        reference: node.optional_value("PaymentID")?.unwrap_or_default().into(),
+    })
+}
+
+fn party(root: Node<'_>, role: &'static str) -> Result<(String, String, PartyDetails), Status> {
     let party = root.one(CAC, role)?.one(CAC, "Party")?;
     let name = party
         .one(CAC, "PartyLegalEntity")?
@@ -170,7 +188,31 @@ fn party(root: Node<'_>, role: &'static str) -> Result<(String, String), Status>
     if scheme.contains(':') || scheme.contains(char::is_whitespace) {
         return Err(invalid_document("invalid participant scheme"));
     }
-    Ok((name.into(), format!("{scheme}:{}", endpoint.text()?)))
+    Ok((name.into(), format!("{scheme}:{}", endpoint.text()?), party_details(party)?))
+}
+
+fn party_details(party: Node<'_>) -> Result<PartyDetails, Status> {
+    let mut vat_ids = Vec::new();
+    for taxation in party.children(CAC, "PartyTaxScheme") {
+        if taxation.one(CAC, "TaxScheme")?.value("ID")? == "VAT" {
+            vat_ids.push(taxation.value("CompanyID")?.into());
+        }
+    }
+    Ok(PartyDetails {
+        vat_ids,
+        address: party.optional(CAC, "PostalAddress")?.map(address).transpose()?,
+    })
+}
+
+fn party_name(node: Node<'_>) -> Result<String, Status> {
+    node.one(CAC, "PartyName")?.value("Name").map(str::to_owned)
+}
+
+fn delivery_address(delivery: Node<'_>) -> Result<Option<Address>, Status> {
+    let Some(location) = delivery.optional(CAC, "DeliveryLocation")? else {
+        return Ok(None);
+    };
+    location.optional(CAC, "Address")?.map(address).transpose()
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -219,7 +261,7 @@ impl<'a> Vat<'a> {
             .ok_or_else(|| invalid_document("VAT calculation exceeds decimal precision"))
     }
 
-    fn difference(self, taxable: IsoMoney, declared: IsoMoney) -> Result<Option<Difference>, Status> {
+    fn tax(self, taxable: IsoMoney, declared: IsoMoney, direction: Direction) -> Result<Tax, Status> {
         let exact = self.exact_tax(taxable)?;
         let currency = taxable.currency();
         let calculated = IsoMoney::from_decimal(
@@ -227,22 +269,23 @@ impl<'a> Vat<'a> {
             currency,
         );
         if declared == calculated {
-            return Ok(None);
+            return Ok(Tax::Exact);
         }
         // These two nearest rounding modes disagree only at a midpoint.
         // Compare both to the same exact product, never to a cent tolerance.
         let even = exact.round_dp_with_strategy(2, RoundingStrategy::MidpointNearestEven);
-        if !self.rate.is_some_and(|rate| rate > Decimal::ZERO)
+        if direction == Direction::Outgoing
+            || !self.rate.is_some_and(|rate| rate > Decimal::ZERO)
             || declared.currency() != currency
             || *declared.amount() != even
             || (!even.is_zero() && even.is_sign_negative() != exact.is_sign_negative())
             || currency.exponent < 2
             || !can_pad_to_currency(&calculated)
         {
-            return Err(invalid_document("VAT category tax does not reconcile"));
+            return Ok(Tax::Mismatch(calculated));
         }
         let difference = add(declared, -calculated)?;
-        Ok(Some(Difference {
+        Ok(Tax::Midpoint(Difference {
             category: self.category.into(),
             rate: self.rate_text(),
             taxable: Amount(taxable),
@@ -262,21 +305,93 @@ impl<'a> Vat<'a> {
     }
 }
 
+enum Tax {
+    Exact,
+    Midpoint(Difference),
+    Mismatch(IsoMoney),
+}
+
+fn adjustment(node: Node<'_>, currency: &str, vat: Vat<'_>) -> Result<Adjustment, Status> {
+    let kind = match node.value("ChargeIndicator")? {
+        "true" => AdjustmentKind::Charge,
+        "false" => AdjustmentKind::Allowance,
+        _ => return Err(invalid_document("invalid ChargeIndicator")),
+    };
+    let base = node.optional_amount("BaseAmount", currency)?;
+    let percentage = node.optional(CBC, "MultiplierFactorNumeric")?.map(Node::decimal).transpose()?;
+    if base.is_some() != percentage.is_some() {
+        return Err(invalid_document("AllowanceCharge requires BaseAmount and MultiplierFactorNumeric together"));
+    }
+    Ok(Adjustment {
+        kind,
+        amount: Amount(node.amount("Amount", currency)?),
+        base: base.map(Amount),
+        percentage,
+        reason: node.optional_value("AllowanceChargeReason")?.unwrap_or_default().into(),
+        reason_code: node.optional_value("AllowanceChargeReasonCode")?.unwrap_or_default().into(),
+        vat_category: vat.category.into(),
+        vat_rate: vat.rate_text(),
+    })
+}
+
+fn pricing(
+    line: Node<'_>, id: &str, currency: &str, unit: &str, vat: Vat<'_>,
+) -> Result<Pricing, Status> {
+    let price = line.one(CAC, "Price")?;
+    let unit_price = price.one(CBC, "PriceAmount")?.price(currency)?;
+    if *unit_price.amount() < Decimal::ZERO {
+        return Err(invalid_document("negative PriceAmount"));
+    }
+    let mut base_quantity = Decimal::ONE;
+    if let Some(base) = price.optional(CBC, "BaseQuantity")? {
+        base_quantity = base.decimal()?;
+        if base.0.attributes.iter().any(|(name, _)| name.namespace.is_none() && name.local == "unitCode")
+            && base.attribute("unitCode")? != unit
+        {
+            return Err(invalid_document("BaseQuantity unitCode differs from the quantity unit"));
+        }
+    }
+    let (price_discount, gross_price) = match price.optional(CAC, "AllowanceCharge")? {
+        Some(discount) => {
+            if discount.value("ChargeIndicator")? != "false" {
+                return Err(invalid_document("a price may have a discount but no charge"));
+            }
+            let amount = discount.one(CBC, "Amount")?.price(currency)?;
+            let gross = discount.optional(CBC, "BaseAmount")?
+                .map(|node| node.price(currency)).transpose()?;
+            if *amount.amount() < Decimal::ZERO || gross.is_some_and(|value| *value.amount() < Decimal::ZERO) {
+                return Err(invalid_document("negative gross price or price discount"));
+            }
+            (Some(Amount(amount)), gross.map(Amount))
+        }
+        None => (None, None),
+    };
+    let adjustments = line.children(CAC, "AllowanceCharge")
+        .map(|node| adjustment(node, currency, vat))
+        .collect::<Result<_, _>>()?;
+    Ok(Pricing {
+        line_id: id.into(), unit_price: Amount(unit_price), base_quantity,
+        vat_category: vat.category.into(), gross_price, price_discount, adjustments,
+    })
+}
+
 fn vat_total<'a>(
     root: Node<'a>,
     net: IsoMoney,
     mut taxable: HashMap<Vat<'a>, IsoMoney>,
+    direction: Direction,
+    checks: &mut Validator,
 ) -> Result<(IsoMoney, Vec<VatV1>, Vec<Difference>), Status> {
     let currency = net.currency().iso_alpha_code;
     let zero = IsoMoney::from_decimal(Decimal::ZERO, net.currency());
     let mut accounting = root.optional_value("TaxCurrencyCode")?;
     let mut document = None;
-    for total in root.children(CAC, "TaxTotal") {
+    for (index, total) in root.children(CAC, "TaxTotal").enumerate() {
         let amount = total.one(CBC, "TaxAmount")?;
         let code = amount.attribute("currencyID")?;
         let tax = amount.money(code)?;
         if code == currency && document.is_none() {
-            document = Some((total, tax));
+            document = Some((total, tax, format!("cac:TaxTotal[{}]", index + 1)));
         } else if code != currency
             && accounting == Some(code)
             && total.children(CAC, "TaxSubtotal").next().is_none()
@@ -291,27 +406,32 @@ fn vat_total<'a>(
             "missing VAT total in the accounting currency",
         ));
     }
-    let (total, tax) =
+    let (total, tax, path) =
         document.ok_or_else(|| invalid_document("missing VAT in document currency"))?;
     let mut breakdown = Vec::new();
     let mut differences = Vec::new();
     let mut categories = HashSet::new();
     let mut sum_tax = zero;
     let mut sum_net = zero;
-    for part in total.children(CAC, "TaxSubtotal") {
+    for (index, part) in total.children(CAC, "TaxSubtotal").enumerate() {
+        let group = format!("{path}/cac:TaxSubtotal[{}]", index + 1);
         let vat = Vat::read(part.one(CAC, "TaxCategory")?)?;
         if !categories.insert(vat) {
             return Err(invalid_document("duplicate VAT category and rate"));
         }
         let base = part.amount("TaxableAmount", currency)?;
         let amount = part.amount("TaxAmount", currency)?;
-        check(
-            "VAT taxable amount",
+        checks.check(
+            Rule::VatTaxable, format!("{group}/cbc:TaxableAmount"),
             base,
             taxable.remove(&vat).unwrap_or(zero),
         )?;
-        if let Some(difference) = vat.difference(base, amount)? {
-            differences.push(difference);
+        match vat.tax(base, amount, direction)? {
+            Tax::Exact => {}
+            Tax::Midpoint(difference) => differences.push(difference),
+            Tax::Mismatch(calculated) => {
+                checks.check(Rule::VatTax, format!("{group}/cbc:TaxAmount"), amount, calculated)?;
+            }
         }
         sum_net = add(sum_net, base)?;
         sum_tax = add(sum_tax, amount)?;
@@ -325,14 +445,51 @@ fn vat_total<'a>(
     if breakdown.is_empty() || !taxable.is_empty() {
         return Err(invalid_document("missing VAT category in breakdown"));
     }
-    check("VAT taxable total", sum_net, net)?;
-    check("VAT total", sum_tax, tax)?;
+    checks.check(Rule::VatTaxable, format!("{path}/cac:TaxSubtotal/cbc:TaxableAmount"), sum_net, net)?;
+    checks.check(Rule::VatTotal, format!("{path}/cbc:TaxAmount"), tax, sum_tax)?;
     Ok((tax, breakdown, differences))
 }
 
-pub(super) fn parse(xml: &str) -> Result<InvoiceV2, Status> {
+pub(super) fn parse(xml: &str) -> Result<InvoiceV3, Status> {
     let document = xml::parse(xml)?;
-    let root = Node(&document);
+    if let Some(issue) = super::presets::peppol_reference_issue(&document) {
+        return Err(invalid_document(issue.message));
+    }
+    let mut path = String::new();
+    read(&document, Direction::Incoming, &mut path).map_err(|error| {
+        if path.is_empty() {
+            error
+        } else {
+            Status::new(error.code(), format!("{path}: {}", error.message()))
+        }
+    })
+}
+
+pub(super) fn validate_outgoing(document: &XmlElement, require_peppol: bool) -> Vec<Issue> {
+    const BILLING: &str = "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0";
+    let ubl = matches!(
+        (document.name.namespace.as_deref(), document.name.local.as_str()),
+        (Some(INVOICE), "Invoice") | (Some(CREDIT_NOTE), "CreditNote")
+    );
+    if !require_peppol && !(ubl && Node(document).children(CBC, "CustomizationID")
+        .any(|id| id.0.text.trim().starts_with(BILLING)))
+    {
+        return Vec::new();
+    }
+    let mut path = document.name.local.clone();
+    match read(document, Direction::Outgoing, &mut path) {
+        Ok(invoice) => invoice.discrepancies.into_iter().map(|issue| issue.outgoing_issue()).collect(),
+        Err(error) => vec![Issue {
+            severity: Severity::Error,
+            path,
+            message: error.message().to_owned(),
+        }],
+    }
+}
+
+fn read(document: &XmlElement, direction: Direction, path: &mut String) -> Result<InvoiceV3, Status> {
+    let root = Node(document);
+    let mut checks = Validator::new(direction);
     let (kind, line_name, quantity_name) = match (
         document.name.namespace.as_deref(),
         document.name.local.as_str(),
@@ -368,18 +525,21 @@ pub(super) fn parse(xml: &str) -> Result<InvoiceV2, Status> {
     for name in ["CustomizationID", "ProfileID", "UBLVersionID"] {
         root.optional_value(name)?;
     }
-    if let Some(issue) = super::presets::peppol_reference_issue(&document) {
-        return Err(invalid_document(issue.message));
-    }
-    let (supplier, supplier_id) = party(root, "AccountingSupplierParty")?;
-    let (customer, customer_id) = party(root, "AccountingCustomerParty")?;
+    let (supplier, supplier_id, supplier_details) = party(root, "AccountingSupplierParty")?;
+    let (customer, customer_id, customer_details) = party(root, "AccountingCustomerParty")?;
+    let representative = root.optional(CAC, "TaxRepresentativeParty")?;
+    let payee_name = root.optional(CAC, "PayeeParty")?.map(party_name).transpose()?.unwrap_or_default();
+    let delivery_address = root.optional(CAC, "Delivery")?.map(delivery_address).transpose()?.flatten();
+    let payments = root.children(CAC, "PaymentMeans").map(payment).collect::<Result<_, _>>()?;
     let currency = root.value("DocumentCurrencyCode")?;
     let zero = money_from_decimal(Decimal::ZERO, currency).map_err(invalid_document)?;
     let mut taxable = HashMap::new();
     let mut lines = Vec::new();
+    let mut prices = Vec::new();
     let mut line_ids = HashSet::new();
     let mut line_total = zero;
-    for line in root.children(CAC, line_name) {
+    for (index, line) in root.children(CAC, line_name).enumerate() {
+        *path = format!("cac:{line_name}[{}]", index + 1);
         let id = line.value("ID")?;
         if !line_ids.insert(id) {
             return Err(invalid_document("duplicate invoice line ID"));
@@ -392,15 +552,20 @@ pub(super) fn parse(xml: &str) -> Result<InvoiceV2, Status> {
             _ => name.into(),
         };
         let vat = Vat::read(item.one(CAC, "ClassifiedTaxCategory")?)?;
-        // Line extension already includes this line's own allowances and charges.
+        let units = quantity.decimal()?;
+        let unit = quantity.attribute("unitCode")?;
+        let price = pricing(line, id, currency, unit, vat)?;
         let amount = line.amount("LineExtensionAmount", currency)?;
+        checks.line(&format!("{path}/"), &price, units, amount)?;
+        prices.push(price);
+        // The supplier's declared amounts drive all subsequent reconciliations.
         line_total = add(line_total, amount)?;
         vat.record(&mut taxable, amount)?;
         lines.push(LineV1 {
             id: id.into(),
             description,
-            quantity: format_decimal(&quantity.decimal()?),
-            unit: quantity.attribute("unitCode")?.into(),
+            quantity: format_decimal(&units),
+            unit: unit.into(),
             net: Amount(amount),
             vat_rate: vat.rate_text(),
         });
@@ -409,24 +574,17 @@ pub(super) fn parse(xml: &str) -> Result<InvoiceV2, Status> {
         return Err(invalid_document("missing invoice lines"));
     }
 
-    let mut allowance_sum = zero;
-    let mut charge_sum = zero;
-    for adjustment in root.children(CAC, "AllowanceCharge") {
-        let amount = adjustment.amount("Amount", currency)?;
-        let vat = Vat::read(adjustment.one(CAC, "TaxCategory")?)?;
-        match adjustment.value("ChargeIndicator")? {
-            "true" | "1" => {
-                charge_sum = add(charge_sum, amount)?;
-                vat.record(&mut taxable, amount)?;
-            }
-            "false" | "0" => {
-                allowance_sum = add(allowance_sum, amount)?;
-                vat.record(&mut taxable, -amount)?;
-            }
-            _ => return Err(invalid_document("invalid ChargeIndicator")),
-        }
+    let mut adjustments = Vec::new();
+    for (index, node) in root.children(CAC, "AllowanceCharge").enumerate() {
+        *path = format!("cac:AllowanceCharge[{}]", index + 1);
+        let vat = Vat::read(node.one(CAC, "TaxCategory")?)?;
+        let item = adjustment(node, currency, vat)?;
+        vat.record(&mut taxable, item.signed())?;
+        adjustments.push(item);
     }
+    let (allowance_sum, charge_sum) = checks.adjustments(&adjustments, "", "", zero)?;
 
+    *path = "cac:LegalMonetaryTotal".into();
     let totals = root.one(CAC, "LegalMonetaryTotal")?;
     let allowances = totals.optional_amount("AllowanceTotalAmount", currency)?;
     let charges = totals.optional_amount("ChargeTotalAmount", currency)?;
@@ -435,26 +593,31 @@ pub(super) fn parse(xml: &str) -> Result<InvoiceV2, Status> {
     let prepaid = totals.optional_amount("PrepaidAmount", currency)?;
     let rounding = totals.optional_amount("PayableRoundingAmount", currency)?;
     let payable = totals.amount("PayableAmount", currency)?;
-    check(
-        "LineExtensionAmount",
+    checks.check(
+        Rule::LineTotal, "cac:LegalMonetaryTotal/cbc:LineExtensionAmount",
         totals.amount("LineExtensionAmount", currency)?,
         line_total,
     )?;
-    check(
-        "AllowanceTotalAmount",
+    checks.check(
+        Rule::AllowanceTotal, "cac:LegalMonetaryTotal/cbc:AllowanceTotalAmount",
         allowances.unwrap_or(zero),
         allowance_sum,
     )?;
-    check("ChargeTotalAmount", charges.unwrap_or(zero), charge_sum)?;
-    check(
-        "TaxExclusiveAmount",
+    checks.check(
+        Rule::ChargeTotal, "cac:LegalMonetaryTotal/cbc:ChargeTotalAmount",
+        charges.unwrap_or(zero), charge_sum,
+    )?;
+    checks.check(
+        Rule::Net, "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount",
         net,
         add(add(line_total, -allowance_sum)?, charge_sum)?,
     )?;
-    let (tax, vat_breakdown, vat_differences) = vat_total(root, net, taxable)?;
-    check("TaxInclusiveAmount", gross, add(net, tax)?)?;
-    check(
-        "PayableAmount",
+    *path = "cac:TaxTotal".into();
+    let (tax, vat_breakdown, vat_differences) = vat_total(root, net, taxable, direction, &mut checks)?;
+    *path = "cac:LegalMonetaryTotal".into();
+    checks.check(Rule::Gross, "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount", gross, add(net, tax)?)?;
+    checks.check(
+        Rule::Payable, "cac:LegalMonetaryTotal/cbc:PayableAmount",
         payable,
         add(
             add(gross, -prepaid.unwrap_or(zero))?,
@@ -462,6 +625,7 @@ pub(super) fn parse(xml: &str) -> Result<InvoiceV2, Status> {
         )?,
     )?;
 
+    *path = document.name.local.clone();
     let mut prior_invoice_numbers = Vec::new();
     for reference in root.children(CAC, "BillingReference") {
         let previous = reference.one(CAC, "InvoiceDocumentReference")?;
@@ -498,7 +662,19 @@ pub(super) fn parse(xml: &str) -> Result<InvoiceV2, Status> {
         allowances: allowances.map(Amount),
         charges: charges.map(Amount),
     };
-    Ok(InvoiceV2 { invoice, vat_differences })
+    Ok(InvoiceV3 {
+        review: InvoiceV2 { invoice, vat_differences },
+        supplier_details,
+        customer_details,
+        payee_name,
+        tax_representative: representative.map(party_name).transpose()?.unwrap_or_default(),
+        representative_details: representative.map(party_details).transpose()?,
+        delivery_address,
+        payments,
+        adjustments,
+        pricing: prices,
+        discrepancies: checks.discrepancies,
+    })
 }
 
 #[cfg(test)]
@@ -508,9 +684,16 @@ mod tests {
     use common::proto::kompress::einvoicing as api;
     use crate::modules::einvoicing::tests::database::{EXPECTED, FULL_CREDIT_NOTE, FULL_INVOICE};
 
+    fn blocked(xml: &str) -> bool {
+        parse(xml).map(|invoice| invoice.blocked()).unwrap_or(true)
+    }
+
     #[test]
     fn reviews_original_references_lines_and_document_currency_totals() {
-        let invoice = parse(FULL_INVOICE).unwrap().to_proto();
+        let review = parse(FULL_INVOICE).unwrap();
+        assert!(review.consistent());
+        assert!(review.discrepancies.is_empty());
+        let invoice = review.to_proto();
         assert_eq!(invoice.kind(), api::ReceivedKind::Invoice);
         assert_eq!(invoice.number, "INV-7");
         assert_eq!(invoice.issue_date, "2027-01-10");
@@ -526,6 +709,35 @@ mod tests {
         assert_eq!(invoice.lines[0].quantity, "2");
         assert_eq!(invoice.lines[0].unit, "H87");
         assert_eq!(invoice.lines[0].net.as_ref().unwrap().amount, "100.00");
+        let line = &invoice.lines[0];
+        assert_eq!(line.unit_price.as_ref().unwrap().amount, "50.00");
+        assert_eq!(line.base_quantity, "1");
+        assert_eq!(line.vat_category, "S");
+        assert_eq!(line.gross_price.as_ref().unwrap().amount, "60.00");
+        assert_eq!(line.price_discount.as_ref().unwrap().amount, "10.00");
+        assert_eq!(line.adjustments[0].kind(), api::AdjustmentKind::Allowance);
+        assert_eq!(line.adjustments[0].base.as_ref().unwrap().amount, "100.00");
+        assert_eq!(line.adjustments[0].percentage, "5");
+        assert_eq!(line.adjustments[0].amount.as_ref().unwrap().amount, "5.00");
+        assert_eq!(line.adjustments[0].reason_code, "95");
+        assert_eq!(line.adjustments[1].kind(), api::AdjustmentKind::Charge);
+        assert_eq!(line.adjustments[1].reason, "Packing");
+        assert_eq!(invoice.adjustments[1].reason, "Freight");
+        assert_eq!(invoice.supplier_vat_ids, ["SK2020123456"]);
+        assert_eq!(invoice.customer_vat_ids, ["SK2020654321"]);
+        assert_eq!(invoice.supplier_address.unwrap().lines, ["Gate B"]);
+        assert_eq!(invoice.customer_address.unwrap().additional_street, "Hall");
+        assert_eq!(invoice.tax_representative, "Representative");
+        assert_eq!(invoice.representative_vat_ids, ["SK2022222222"]);
+        assert_eq!(invoice.representative_address.unwrap().city, "Žilina");
+        assert_eq!(invoice.delivery_address.unwrap().street, "Store 5");
+        assert_eq!(invoice.payee_name, "Factor");
+        assert_eq!(invoice.payments.len(), 2);
+        assert_eq!(invoice.payments[0].account_id, "SK3112000000198742637541");
+        assert_eq!(invoice.payments[0].account_name, "Seller account");
+        assert_eq!(invoice.payments[0].reference, "VS7");
+        assert_eq!(invoice.payments[1].code, "48");
+        assert!(invoice.payments[1].account_id.is_empty());
         assert_eq!(invoice.net.unwrap().amount, "110.00");
         assert_eq!(invoice.allowances.unwrap().amount, "10.00");
         assert_eq!(invoice.charges.unwrap().amount, "10.00");
@@ -539,6 +751,113 @@ mod tests {
         assert_eq!(invoice.prepaid.unwrap().amount, "5.00");
         assert_eq!(invoice.rounding.unwrap().amount, "0.70");
         assert_eq!(invoice.payable.unwrap().amount, "131.00");
+    }
+
+    #[test]
+    fn raw_price_tolerance_is_inclusive_only_for_received_line_and_percentage_amounts() {
+        for (price, expected, warning) in [
+            ("11.998", "119.98", true),
+            ("12.002", "120.02", true),
+            ("12.00201", "120.02", false),
+            ("11.99799", "119.98", false),
+            ("15.00", "150.00", false),
+        ] {
+            let xml = EXPECTED.replace(">12.00</cbc:PriceAmount>", &format!(">{price}</cbc:PriceAmount>"));
+            let invoice = parse(&xml).unwrap();
+            assert_eq!(invoice.blocked(), !warning);
+            assert_eq!(invoice.has_warnings(), warning);
+            assert!(invoice.consistent());
+            let findings = invoice.discrepancies();
+            assert_eq!(findings.len(), 1);
+            assert_eq!(findings[0].rule(), api::InvoiceRule::LineNet);
+            assert_eq!(findings[0].line_id, "1");
+            assert_eq!(findings[0].declared.as_ref().unwrap().amount, "120.00");
+            assert_eq!(findings[0].calculated.as_ref().unwrap().amount, expected);
+            let sent = validate_outgoing(&xml::parse(&xml).unwrap(), false);
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].severity, Severity::Error);
+            assert_eq!(sent[0].path, "cac:InvoiceLine[1]/cbc:LineExtensionAmount");
+            assert!(sent[0].message.contains(expected));
+        }
+        for (percent, warning) in [("5.02", true), ("5.02001", false)] {
+            let xml = FULL_INVOICE.replace(">5</cbc:MultiplierFactorNumeric>", &format!(">{percent}</cbc:MultiplierFactorNumeric>"));
+            let invoice = parse(&xml).unwrap();
+            assert_eq!(invoice.blocked(), !warning);
+            assert_eq!(invoice.has_warnings(), warning);
+            assert_eq!(invoice.discrepancies()[0].rule(), api::InvoiceRule::Adjustment);
+            assert_eq!(invoice.discrepancies()[0].line_id, "1");
+            assert_eq!(validate_outgoing(&xml::parse(&xml).unwrap(), false)[0].severity, Severity::Error);
+        }
+        let xml = FULL_INVOICE.replace(">10</cbc:MultiplierFactorNumeric>", ">9.99</cbc:MultiplierFactorNumeric>");
+        let invoice = parse(&xml).unwrap();
+        assert!(invoice.has_warnings() && !invoice.blocked());
+        assert!(invoice.discrepancies()[0].line_id.is_empty());
+        let xml = FULL_INVOICE.replace(">60.00</cbc:BaseAmount>", ">60.01</cbc:BaseAmount>");
+        let invoice = parse(&xml).unwrap();
+        assert!(invoice.blocked() && !invoice.has_warnings());
+        assert_eq!(invoice.discrepancies()[0].rule(), api::InvoiceRule::Price);
+    }
+
+    #[test]
+    fn reconciles_fractional_prices_and_signed_quantities_without_rounding_unit_prices() {
+        let divided = EXPECTED
+            .replace(">10</cbc:InvoicedQuantity>", ">360</cbc:InvoicedQuantity>")
+            .replace(">12.00</cbc:PriceAmount>", ">1.00001</cbc:PriceAmount><cbc:BaseQuantity>3</cbc:BaseQuantity>");
+        let review = parse(&divided).unwrap();
+        assert!(review.discrepancies.is_empty());
+        let invoice = review.to_proto();
+        assert_eq!(invoice.lines[0].unit_price.as_ref().unwrap().amount, "1.00001");
+        assert_eq!(invoice.lines[0].base_quantity, "3");
+        assert!(validate_outgoing(&xml::parse(&divided).unwrap(), false).is_empty());
+        let signed = FULL_CREDIT_NOTE
+            .replace(">10.00<", ">-10.00<")
+            .replace(">2.30<", ">-2.30<")
+            .replace(">12.30<", ">-12.30<")
+            .replace(">1</cbc:CreditedQuantity>", ">-3</cbc:CreditedQuantity>")
+            .replace(">-10.00</cbc:PriceAmount>", ">10</cbc:PriceAmount><cbc:BaseQuantity>3</cbc:BaseQuantity>");
+        assert!(parse(&signed).unwrap().discrepancies.is_empty());
+        assert!(validate_outgoing(&xml::parse(&signed).unwrap(), true).is_empty());
+        let changed = signed.replace(">10</cbc:PriceAmount>", ">10.015</cbc:PriceAmount>");
+        let finding = parse(&changed).unwrap().discrepancies().remove(0);
+        assert_eq!(finding.severity(), api::Severity::Warning);
+        assert_eq!(finding.calculated.unwrap().amount, "-10.02");
+        assert_eq!(finding.difference.unwrap().amount, "0.02");
+    }
+
+    #[test]
+    fn rejects_missing_or_ambiguous_prices_and_incomplete_adjustments() {
+        for (old, new) in [
+            ("<cbc:PriceAmount currencyID=\"EUR\">50.00</cbc:PriceAmount>", ""),
+            (">50.00</cbc:PriceAmount>", ">-50.00</cbc:PriceAmount>"),
+            ("EUR\">50.00</cbc:PriceAmount>", "USD\">50.00</cbc:PriceAmount>"),
+            (">1</cbc:BaseQuantity>", ">0</cbc:BaseQuantity>"),
+            (">1</cbc:BaseQuantity>", ">-1</cbc:BaseQuantity>"),
+            ("BaseQuantity unitCode=\"H87\"", "BaseQuantity unitCode=\"C62\""),
+            ("</cbc:BaseQuantity>", "</cbc:BaseQuantity><cbc:BaseQuantity>1</cbc:BaseQuantity>"),
+            ("<cbc:MultiplierFactorNumeric>5</cbc:MultiplierFactorNumeric>", ""),
+            ("<cbc:BaseAmount currencyID=\"EUR\">100.00</cbc:BaseAmount>", ""),
+            (">false</cbc:ChargeIndicator>", ">0</cbc:ChargeIndicator>"),
+            (">60.00</cbc:BaseAmount>", ">-60.00</cbc:BaseAmount>"),
+        ] {
+            let xml = FULL_INVOICE.replacen(old, new, 1);
+            assert_ne!(xml, FULL_INVOICE);
+            assert!(parse(&xml).is_err(), "{old}");
+            assert!(!validate_outgoing(&xml::parse(&xml).unwrap(), true).is_empty(), "{old}");
+        }
+        let xml = FULL_INVOICE.replace("false</cbc:ChargeIndicator>", "true</cbc:ChargeIndicator>");
+        let issues = validate_outgoing(&xml::parse(&xml).unwrap(), true);
+        assert_eq!(issues[0].path, "cac:InvoiceLine[1]");
+    }
+
+    #[test]
+    fn peppol_extensions_and_sapi_cannot_bypass_validation_by_changing_the_identifier() {
+        let invalid = EXPECTED.replace(">12.00</cbc:PriceAmount>", ">15.00</cbc:PriceAmount>");
+        let extension = invalid.replace("billing:3.0", "billing:3.0#conformant#example");
+        assert!(!validate_outgoing(&xml::parse(&extension).unwrap(), false).is_empty());
+        let other = xml::parse(&invalid.replace("billing:3.0", "other")).unwrap();
+        assert!(validate_outgoing(&other, false).is_empty());
+        assert!(!validate_outgoing(&other, true).is_empty());
+        assert!(validate_outgoing(&xml::parse("<Invoice/>").unwrap(), false).is_empty());
     }
 
     #[test]
@@ -625,7 +944,7 @@ mod tests {
         ] {
             let xml = FULL_INVOICE.replacen(old, new, 1);
             assert_ne!(xml, FULL_INVOICE);
-            assert!(parse(&xml).is_err(), "accepted change to {old}");
+            assert!(blocked(&xml), "accepted change to {old}");
         }
     }
 
@@ -639,11 +958,11 @@ mod tests {
         let different_rate = EXPECTED.replacen(">23</cbc:Percent>", ">22</cbc:Percent>", 1);
         assert!(parse(&different_rate).is_err());
         let wrong_tax = EXPECTED.replace(">23</cbc:Percent>", ">22</cbc:Percent>");
-        assert!(parse(&wrong_tax).is_err());
+        assert!(parse(&wrong_tax).unwrap().blocked());
         let zero_rate = EXPECTED
             .replace(">S</cbc:ID>", ">Z</cbc:ID>")
             .replace(">23</cbc:Percent>", ">0</cbc:Percent>");
-        assert!(parse(&zero_rate).is_err());
+        assert!(parse(&zero_rate).unwrap().blocked());
         let exempt = zero_rate
             .replace(">34.50<", ">0<")
             .replace(">184.50<", ">150<");
@@ -698,10 +1017,10 @@ mod tests {
             credit("1.50", "0.34", "1.84").replace("EUR", "JPY"),
             credit("1.50", "0.01", "1.51").replace(">S<", ">Z<").replace(">23<", ">0<"),
         ] {
-            assert!(parse(&invalid).is_err());
+            assert!(parse(&invalid).unwrap().blocked());
         }
         let tiny = credit("0.10", "0.00", "0.10").replace(">23<", ">5<");
-        let warning = parse(&tiny).unwrap().vat_differences.remove(0).to_proto();
+        let warning = parse(&tiny).unwrap().vat_differences[0].to_proto();
         assert_eq!(warning.difference.unwrap().amount, "-0.01");
     }
 
@@ -746,7 +1065,7 @@ mod tests {
             (">2.46</cbc:TaxInclusiveAmount>", ">2.48</cbc:TaxInclusiveAmount>"),
             (">2.46</cbc:PayableAmount>", ">2.48</cbc:PayableAmount>"),
         ] {
-            assert!(parse(&xml.replace(field, wrong)).is_err(), "{field}");
+            assert!(parse(&xml.replace(field, wrong)).unwrap().blocked(), "{field}");
         }
     }
 
@@ -761,13 +1080,17 @@ mod tests {
             let base = eur(Decimal::new(sign * 150, 2));
             let away = eur(Decimal::new(sign * 35, 2));
             let even = eur(Decimal::new(sign * 34, 2));
-            assert!(vat.difference(base, away).unwrap().is_none());
-            let warning = vat.difference(base, even).unwrap().unwrap();
+            assert!(matches!(vat.tax(base, away, Direction::Incoming).unwrap(), Tax::Exact));
+            let Tax::Midpoint(warning) = vat.tax(base, even, Direction::Incoming).unwrap() else {
+                panic!("expected a signed VAT warning");
+            };
             assert_eq!(warning.declared.0, even);
             assert_eq!(warning.calculated.0, away);
             assert_eq!(warning.difference.0, eur(Decimal::new(-sign, 2)));
-            assert!(vat.difference(base, -even).is_err());
-            assert!(vat.difference(base, eur(Decimal::new(sign * 33, 2))).is_err());
+            for wrong in [-even, eur(Decimal::new(sign * 33, 2))] {
+                assert!(matches!(vat.tax(base, wrong, Direction::Incoming).unwrap(), Tax::Mismatch(_)));
+            }
+            assert!(matches!(vat.tax(base, even, Direction::Outgoing).unwrap(), Tax::Mismatch(_)));
         }
         let max = eur(Decimal::MAX);
         assert!(add(max, eur(Decimal::new(1, 2))).is_err());

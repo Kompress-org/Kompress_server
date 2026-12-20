@@ -8,7 +8,7 @@ use tonic::Status;
 use super::format::{Checked, Format, Issue, Severity};
 use super::protocol::Protocol;
 use super::storage::{self, Channel};
-use super::{sapi, service};
+use super::{incoming_invoice, sapi, service};
 use crate::digest::sha256_hex;
 use crate::documents::{self, DocumentDataSnapshotRow};
 use crate::modules::xml;
@@ -45,6 +45,19 @@ impl FrozenInvoiceXml {
     }
 }
 
+pub(super) fn check_content(
+    channel: &Channel,
+    format: &Format,
+    document: &xml::XmlElement,
+    today: Date,
+) -> Checked {
+    let mut checked = format.check(document, today);
+    checked.issues.extend(incoming_invoice::validate_outgoing(
+        document, channel.protocol == Protocol::SapiSk,
+    ));
+    checked
+}
+
 pub(super) fn validate(
     channel: &Channel,
     format: &Format,
@@ -52,7 +65,7 @@ pub(super) fn validate(
     today: Date,
 ) -> Result<Checked, Status> {
     let document = xml::parse(content)?;
-    let mut checked = format.check(&document, today);
+    let mut checked = check_content(channel, format, &document, today);
     if channel.protocol == Protocol::SapiSk && checked.can_send() {
         let routing =
             sapi::Metadata::for_sender(&document, jiff::Timestamp::now(), &channel.participant_id);

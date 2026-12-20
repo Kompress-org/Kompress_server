@@ -256,7 +256,7 @@ async fn prepare(
     }).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     let (xml, table_id) = xml::service::export_template_on(tx, schema_id, &template, record_id).await?;
     let already_sent = storage::already_sent(tx, channel.id, record_id).await?;
-    let checked = format.check(&xml::parse(&xml)?, today);
+    let checked = review::check_content(&channel, &format, &xml::parse(&xml)?, today);
     Ok(Prepared {
         schema_id,
         channel: Some(channel),
@@ -752,12 +752,7 @@ impl Inbox<'_> {
                 ));
             }
         }
-        super::incoming::verify_xml(&claimed.xml, &claimed.xml_sha256)?;
-        let (invoice, review_error) = match super::incoming::project(&claimed) {
-            Ok(invoice) => (Some(invoice), String::new()),
-            Err(status) if status.code() == tonic::Code::Internal => return Err(status),
-            Err(status) => (None, status.message().to_string()),
-        };
+        let (invoice, review_error) = super::incoming::evaluate(&claimed)?;
         let archive_id = if claimed.archive {
             Some(super::archive::store_received(
                 &mut tx, self.schema_id, channel, id, &claimed,

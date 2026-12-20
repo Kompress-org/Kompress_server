@@ -977,7 +977,7 @@ pub(crate) struct Settled<'a> {
     pub channel_id: i64,
     pub id: i64,
     pub xml_sha256: &'a str,
-    pub invoice: Option<super::incoming_snapshot::InvoiceV2>,
+    pub invoice: Option<super::invoice_validation::InvoiceV3>,
     pub review_error: &'a str,
     pub archive_id: Option<i64>,
 }
@@ -987,7 +987,7 @@ pub(crate) async fn settle_received(
     connection: &mut PgConnection,
     settled: Settled<'_>,
 ) -> Result<(), Status> {
-    let state = if settled.invoice.is_some() { State::Pending } else { State::Blocked };
+    let state = super::incoming::initial_state(settled.invoice.as_ref());
     let evidence = super::incoming_snapshot::Stored::seal(
         settled.xml_sha256, settled.invoice, settled.review_error,
     )?;
@@ -995,14 +995,14 @@ pub(crate) async fn settle_received(
         "UPDATE e_inbox
          SET invoice_snapshot = $4, invoice_identity = $5, review_status = $6, review_error = $7,
              archive_id = $8, invoice_sha256 = $9, invoice_number = $11, has_vat_rounding = $12,
-             settled_at = CURRENT_TIMESTAMP
+             has_calculation_warning = $13, settled_at = CURRENT_TIMESTAMP
          WHERE schema_id = $1 AND channel_id = $2 AND id = $3 AND xml_sha256 = $10 AND settled_at IS NULL",
     )
     .bind(settled.schema_id).bind(settled.channel_id).bind(settled.id)
     .bind(evidence.invoice_snapshot).bind(evidence.invoice_identity).bind(state)
     .bind(evidence.review_error).bind(settled.archive_id)
     .bind(evidence.invoice_sha256).bind(settled.xml_sha256).bind(evidence.invoice_number)
-    .bind(evidence.has_vat_rounding)
+    .bind(evidence.has_vat_rounding).bind(evidence.has_calculation_warning)
     .execute(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
@@ -1017,6 +1017,7 @@ const RECEIVED_COLUMNS: &str =
      import_id, record_id, import_error, archive_id, received_at, settled_at IS NOT NULL AS settled,
      review_status, review_error, decided_by, decided_at, rejection_reason, journal_id, journaled_by, journaled_at,
      has_vat_rounding, vat_acknowledged, journal_vat_acknowledged,
+     has_calculation_warning, calculation_acknowledged, journal_calculation_acknowledged, refreshed_by, refreshed_at,
      (SELECT kept.problem_count FROM xml_imports kept WHERE kept.id = import_id) AS problem_count";
 
 fn received_document(channel: &Channel, row: &sqlx::postgres::PgRow) -> Result<api::ReceivedDocument, Status> {
@@ -1029,6 +1030,7 @@ fn received_document(channel: &Channel, row: &sqlx::postgres::PgRow) -> Result<a
         .map(|value| value.to_jiff().to_string()).unwrap_or_default();
     let state: State = row.try_get("review_status").map_err(crate::error::internal)?;
     let acknowledged = row.get::<bool, _>("vat_acknowledged");
+    let calculation_acknowledged = row.get::<bool, _>("calculation_acknowledged");
     Ok(api::ReceivedDocument {
         id: row.get("id"),
         channel: channel.name.clone(),
@@ -1058,6 +1060,12 @@ fn received_document(channel: &Channel, row: &sqlx::postgres::PgRow) -> Result<a
         vat_differences: Vec::new(),
         vat_acknowledged_by: if acknowledged { actor("decided_by") } else { String::new() },
         vat_acknowledged_at: if acknowledged { timestamp("decided_at") } else { String::new() },
+        has_calculation_warning: row.get("has_calculation_warning"),
+        discrepancies: Vec::new(),
+        calculation_acknowledged_by: if calculation_acknowledged { actor("decided_by") } else { String::new() },
+        calculation_acknowledged_at: if calculation_acknowledged { timestamp("decided_at") } else { String::new() },
+        refreshed_by: actor("refreshed_by"),
+        refreshed_at: timestamp("refreshed_at"),
         decided_by: actor("decided_by"),
         decided_at: timestamp("decided_at"),
         rejection_reason: row.get("rejection_reason"),
@@ -1077,6 +1085,7 @@ pub(crate) async fn received_page(
 ) -> Result<Vec<api::ReceivedDocument>, Status> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {RECEIVED_COLUMNS} FROM e_inbox
+         LEFT JOIN e_inbox_review_history ON inbox_id = e_inbox.id AND replacement_sha256 = invoice_sha256
          WHERE channel_id = $1 AND ($2::BIGINT IS NULL OR id < $2)
          ORDER BY id DESC LIMIT $3"
     )))
@@ -1098,7 +1107,9 @@ pub(crate) async fn received_with_xml(
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {RECEIVED_COLUMNS}, xml, invoice_snapshot, invoice_identity, invoice_sha256,
                 decided_snapshot_sha256, journal_request_sha256
-         FROM e_inbox WHERE channel_id = $1 AND id = $2"
+         FROM e_inbox
+         LEFT JOIN e_inbox_review_history ON inbox_id = e_inbox.id AND replacement_sha256 = invoice_sha256
+         WHERE channel_id = $1 AND id = $2"
     )))
     .bind(channel.id)
     .bind(id)
@@ -1122,7 +1133,8 @@ pub(crate) async fn received_with_xml(
                 document.snapshot_sha256 = evidence.invoice_sha256.unwrap_or_default();
                 document.validation = review.validation.into();
                 document.vat_differences = review.vat_differences;
-                invoice = review.invoice.map(|invoice| invoice.to_proto());
+                document.discrepancies = review.discrepancies;
+                invoice = review.invoice;
             }
             Err(error) => {
                 // Keep the original and the recorded decision visible. No action
@@ -1134,6 +1146,8 @@ pub(crate) async fn received_with_xml(
                 document.review_error = crate::i18n::text(error.message_key());
                 document.vat_acknowledged_by.clear();
                 document.vat_acknowledged_at.clear();
+                document.calculation_acknowledged_by.clear();
+                document.calculation_acknowledged_at.clear();
             }
         }
     }

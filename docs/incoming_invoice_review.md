@@ -4,7 +4,7 @@ Receiving a SAPI document saves the original XML, its SHA-256, routing metadata 
 
 The client limits incoming SAPI control responses to 1 MiB, the document envelope to 109 MiB and its decoded XML to 100 MiB. Bounds apply while reading chunks even without a content length. An invalid envelope, wrong payload format, NUL in the payload or metadata, or a mismatched optional checksum leaves the document with the provider. A valid envelope carrying XML that fails invoice validation becomes a blocked receipt.
 
-The server stores the exact review bytes in `invoice_snapshot`. The first byte selects the format. Version 1 stores JSON containing the original XML hash, supplier document identity and the result of the local invoice and participant checks. A successful result carries the structured invoice, including each amount and currency. A blocked result carries its original diagnostic. New receipts use version 2, which also records VAT rounding differences. Existing version 1 decisions and diagnostics stay intact. These checks cover the supported UBL fields, totals, VAT breakdown and routing. They do not establish full Peppol conformance.
+The server stores the exact review bytes in `invoice_snapshot`. The first byte selects the format. Version 1 stores JSON containing the original XML hash, supplier document identity and the result of the local invoice and participant checks. Version 2 also records VAT rounding differences. New receipts use version 3, which adds price evidence, payment and party details, and calculation results. Existing version 1 and 2 decisions and diagnostics stay intact.
 
 The server hashes the stored bytes once. It verifies those bytes before decoding them and converting the data to the current API. The list omits the review digest. Open the receipt to obtain its verified `snapshot_sha256`. If a version is unsupported or the evidence is damaged, the verified XML and recorded decision remain available and no decision or journal can be submitted. Future formats need a separate decoder. Keep the existing decoder and the original evidence intact.
 
@@ -15,10 +15,26 @@ Reception never runs a business mapping, script or posting rule. Standalone XML 
 | List and open receipts | `read` on `e_inbox` |
 | Receive | `read` and `import` on `e_inbox` |
 | Archive an original | Inbox `read` and legal archive `insert` |
-| Approve or reject | `read` and `update` on `e_inbox` |
+| Refresh a pending review, approve or reject | `read` and `update` on `e_inbox` |
 | Preview or create a journal | Inbox `read` and journal `insert` with accounting enabled |
 
 Only a settled, pending document can be approved or rejected. Rejection requires a reason. Unreadable invoices and participant mismatches stay visible as blocked receipts. The server also blocks review when the combined XML and encoded invoice exceed 109 MiB, reserving room for metadata in the 110 MiB response. Approval reserves the supplier participant, document kind, number and issue date across all channels in the profile. A duplicate receipt can still be rejected. Each decision records its actor and time.
+
+A pending version 1 or 2 receipt lacks price evidence. The reviewer can reject it with a reason or select **Check prices from original XML** before approving. `RefreshReceivedDocument` verifies the receipt, XML digest and previous snapshot digest under the same lock used for decisions. It checks the unchanged XML, saves the previous snapshot bytes, both review digests, XML digest, actor and time in `e_inbox_review_history`, and installs a version 3 review in one transaction. The new review is pending or blocked. The reviewer must open the new evidence before approving. Refresh is unavailable for blocked or already decided receipts. Approved historical receipts keep their original evidence for accounting.
+
+## Invoice calculations and review
+
+The incoming review and its PDF preview use the same verified snapshot. They show net unit prices and the quantities those prices cover, discounts already included in prices, line and document adjustments, VAT categories and amounts, and the supplier's totals. When supplied, they also show party addresses and VAT IDs, the tax representative, delivery address, payee, and each payment method with its account name, account number or IBAN and reference.
+
+The server uses the same calculations for received invoices (380), credit notes (381) and outgoing Peppol XML. It keeps unit price precision throughout the calculation. The price base quantity defaults to one, must be positive, and must use the line unit when a unit is supplied. The net price already includes any price discount. For a line, multiply quantity by net price, divide by the price base quantity and round to two decimals. Add line charges and subtract line allowances. For percentage adjustments, compare the declared amount with the base multiplied by the percentage divided by 100.
+
+For incoming lines and percentage adjustments only, an amount differing from the rounded calculation can be reviewed if it is within 0.02 of the unrounded result. The inbox displays `has_calculation_warning`. The detail and PDF identify the affected field and line, supplier amount, Kompress calculation and signed difference (supplier minus Kompress). Approval and journal creation each require explicit `acknowledge_calculation_warning` for these warnings, separate from VAT confirmation. Journal preview repeats the calculations for review. Approval and posting preserve the supplier's amounts and record each confirmation with the actor and time.
+
+A larger discrepancy blocks approval. For example, ten units at 12.00 EUR per unit without adjustments require a line net of 120.00 EUR. A declared 150.00 EUR stays visible alongside the 30.00 EUR discrepancy, even if all document totals agree with the supplier's line. The line sum, document allowances and charges, net, VAT bases and totals, gross, and payable after prepayments and rounding must reconcile exactly. VAT rounding has its own policy below.
+
+Outgoing Peppol XML must match the rounded calculations exactly, including VAT. The document preview identifies discrepancies, invalid XML cannot be issued, and send checks also apply to standalone submissions. These local checks cover supported UBL fields, calculations and routing. They do not establish full Peppol conformance.
+
+## Accounting
 
 An accountant chooses the journal name, accounting date, supplier account and allocation accounts. Each allocation must use the invoice currency and the sign of the nonzero gross. Together they must equal gross, which can differ from payable because of prepayments or rounding. The supplier side is credit for an invoice and debit for a credit note. Allocations use the opposite side. A negative amount stays on the same side as a contra entry. The accountant selects any VAT accounts explicitly.
 

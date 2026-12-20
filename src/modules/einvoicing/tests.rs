@@ -134,7 +134,7 @@ pub(super) mod database {
     const CBC: &str = "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2";
     const FORMAT: &str = "Peppol BIS Billing 3.0 (SK eFaktúra)";
     const MAPPING: &str = "Peppol invoice";
-    const CHANNEL: &str = "eFaktúra";
+    pub(in crate::modules::einvoicing) const CHANNEL: &str = "eFaktúra";
 
     fn node(path: &str, column: &str) -> xml_api::XmlMappingNode {
         xml_api::XmlMappingNode {
@@ -465,7 +465,7 @@ pub(super) mod database {
 
     /// Builds the SK eFaktúra setup through the generic APIs only. The bundled
     /// preset is this profile's blueprint.
-    async fn build_preset(db: &DatabaseContext) {
+    pub(in crate::modules::einvoicing) async fn build_preset(db: &DatabaseContext) {
         create_table(
             db,
             "einvoice_parties",
@@ -872,6 +872,12 @@ pub(super) mod database {
     /// The invoice `EXPECTED` renders, in `profile`'s preset tables, sent by
     /// `seller` (its electronic address).
     async fn fill_invoice(db: &DatabaseContext, profile: &str, seller: &str) -> i64 {
+        fill_invoice_with_travel_price(db, profile, seller, "30.00").await
+    }
+
+    async fn fill_invoice_with_travel_price(
+        db: &DatabaseContext, profile: &str, seller: &str, price: &str,
+    ) -> i64 {
         let seller = insert_party(
             db,
             profile,
@@ -929,7 +935,7 @@ pub(super) mod database {
         let invoice_id = invoice.to_string();
         for line in [
             ["1", "Consulting", "10", "HUR", "12.00", "120.00"],
-            ["2", "Travel", "1", "", "30.00", "30.00"],
+            ["2", "Travel", "1", "", price, "30.00"],
         ] {
             insert(
                 db,
@@ -1391,7 +1397,7 @@ pub(super) mod database {
         (status, body.to_string())
     }
 
-    fn listed(id: &str) -> serde_json::Value {
+    pub(in crate::modules::einvoicing) fn listed(id: &str) -> serde_json::Value {
         serde_json::json!({
             "documentId": id,
             "documentTypeId": "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2::Invoice##urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0::2.1",
@@ -1619,6 +1625,7 @@ pub(super) mod database {
             decision: api::ReceivedDecision::Approve.into(),
             reason: String::new(),
             acknowledge_vat_rounding: false,
+            acknowledge_calculation_warning: false,
         }
     }
 
@@ -1932,7 +1939,7 @@ pub(super) mod database {
         let credit_note = &received.documents[0];
         assert!(credit_note.settled);
         assert_eq!(credit_note.status(), api::ReceivedStatus::Pending, "{}", credit_note.review_error);
-        assert_eq!(credit_note.validation(), api::ReceivedValidation::V2Passed);
+        assert_eq!(credit_note.validation(), api::ReceivedValidation::V3Passed);
         assert!(!credit_note.snapshot_sha256.is_empty());
         assert!(credit_note.import_id.is_none());
         assert!(credit_note.record_id.is_none());
@@ -1957,7 +1964,7 @@ pub(super) mod database {
         assert!(misdirected.record_id.is_none());
         assert!(misdirected.import_id.is_none());
         assert_eq!(misdirected.status(), api::ReceivedStatus::Blocked);
-        assert_eq!(misdirected.validation(), api::ReceivedValidation::V2Blocked);
+        assert_eq!(misdirected.validation(), api::ReceivedValidation::V3Blocked);
         let error = &misdirected.review_error;
         assert!(error.contains("0245:1111111111"), "{error}");
         let blocked = incoming::decide(&db, writer.actor, &approval(misdirected)).await.unwrap_err();
@@ -2192,6 +2199,12 @@ pub(super) mod database {
     async fn receive_supplier_invoices(
         db: &DatabaseContext, actor: uuid::Uuid, currency: &'static str,
     ) -> api::ReceiveDocumentsResponse {
+        receive_supplier_pair(db, actor, currency, EXPECTED.replace("EUR", currency), midpoint_invoice(currency)).await
+    }
+
+    async fn receive_supplier_pair(
+        db: &DatabaseContext, actor: uuid::Uuid, currency: &'static str, first: String, second: String,
+    ) -> api::ReceiveDocumentsResponse {
         use common::proto::kompress::accounting as ledger;
         use crate::catalog::shared::cell::Cell;
         use crate::modules::accounting;
@@ -2258,13 +2271,13 @@ pub(super) mod database {
         let (endpoint, _) = sapi_stub(Box::new(move |request, before| {
             if matches!(request.path.as_str(), "/sapi/document/receive/in-2" | "/sapi/document/receive/gone") {
                 let id = request.path.rsplit('/').next().unwrap();
-                let body = serde_json::json!({"metadata": listed(id), "payload": midpoint_invoice(currency), "payloadFormat": "XML"});
+                let body = serde_json::json!({"metadata": listed(id), "payload": second, "payloadFormat": "XML"});
                 return (200, body.to_string());
             }
             if matches!(request.path.as_str(), "/sapi/document/receive/in-1" | "/sapi/document/receive/in-3") {
                 // The same supplier invoice delivered under a different provider id.
                 let id = request.path.rsplit('/').next().unwrap();
-                let body = serde_json::json!({"metadata": listed(id), "payload": EXPECTED.replace("EUR", currency), "payloadFormat": "XML"});
+                let body = serde_json::json!({"metadata": listed(id), "payload": first, "payloadFormat": "XML"});
                 return (200, body.to_string());
             }
             access_point(request, before)
@@ -2453,6 +2466,83 @@ pub(super) mod database {
     }
 
     #[sqlx::test(migrations = false)]
+    async fn a_line_warning_needs_two_confirmations_and_blocks_outgoing_delivery(pool: sqlx::PgPool) {
+        use common::proto::kompress::accounting as ledger;
+        use crate::modules::accounting;
+        use tonic::Code;
+
+        let (db, writer) = setup(&pool, &["xml", "einvoicing", "accounting"]).await;
+        let (indexer, _rx) = mpsc::channel(64);
+        let price = |value| EXPECTED.replace(">30.00</cbc:PriceAmount>", value);
+        let warned = price(">30.01</cbc:PriceAmount>");
+        let invalid = price(">30.03</cbc:PriceAmount>").replace("FA-2027-0001", "FA-2027-0002");
+        let received = receive_supplier_pair(&db, writer.actor, "EUR", warned.clone(), invalid).await;
+        let receipt = &received.documents[0];
+        assert_eq!(receipt.status(), api::ReceivedStatus::Pending);
+        assert_eq!(receipt.validation(), api::ReceivedValidation::V3Warnings);
+        assert!(receipt.has_calculation_warning);
+        assert!(!receipt.has_vat_rounding);
+        let opened = service::get_received(&db, &api::GetReceivedDocumentRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), id: receipt.id,
+        }).await.unwrap();
+        assert_eq!(opened.xml, warned);
+        let line = &opened.invoice.as_ref().unwrap().lines[1];
+        assert_eq!(line.unit_price.as_ref().unwrap().amount, "30.01");
+        assert_eq!(line.net.as_ref().unwrap().amount, "30.00");
+        let detail = opened.document.unwrap();
+        assert_eq!(detail.discrepancies.len(), 1);
+        let issue = &detail.discrepancies[0];
+        assert_eq!(issue.rule(), api::InvoiceRule::LineNet);
+        assert_eq!(issue.severity(), api::Severity::Warning);
+        assert_eq!(issue.line_id, "2");
+        assert_eq!(issue.difference.as_ref().unwrap().amount, "-0.01");
+
+        let blocked = &received.documents[1];
+        assert_eq!(blocked.validation(), api::ReceivedValidation::V3Blocked);
+        assert_eq!(blocked.status(), api::ReceivedStatus::Blocked);
+        assert_eq!(blocked.discrepancies[0].severity(), api::Severity::Error);
+        let mut override_attempt = approval(blocked);
+        override_attempt.acknowledge_calculation_warning = true;
+        assert!(incoming::decide(&db, writer.actor, &override_attempt).await.is_err());
+        let request = supplier_journal(blocked, "EUR", "150.00", "34.50");
+        assert!(incoming::preview_journal(&db, &request).await.is_err());
+        assert!(incoming::create_journal(&db, &indexer, writer.actor, &request).await.is_err());
+
+        let mut decision = approval(&detail);
+        assert_eq!(incoming::decide(&db, writer.actor, &decision).await.unwrap_err().code(), Code::FailedPrecondition);
+        decision.acknowledge_calculation_warning = true;
+        let approved = incoming::decide(&db, writer.actor, &decision).await.unwrap();
+        assert_eq!(approved.calculation_acknowledged_by, writer.actor.to_string());
+        assert_eq!(approved.calculation_acknowledged_at, approved.decided_at);
+        let mut request = supplier_journal(&approved, "EUR", "150.00", "34.50");
+        let preview = incoming::preview_journal(&db, &request).await.unwrap();
+        assert_eq!(preview.discrepancies, detail.discrepancies);
+        let missing = incoming::create_journal(&db, &indexer, writer.actor, &request).await.unwrap_err();
+        assert_eq!(missing.code(), Code::FailedPrecondition);
+        request.acknowledge_calculation_warning = true;
+        assert_eq!(incoming::preview_journal(&db, &request).await.unwrap_err().code(), Code::InvalidArgument);
+        let posted = incoming::create_journal(&db, &indexer, writer.actor, &request).await.unwrap();
+        assert_eq!(posted.discrepancies, detail.discrepancies);
+        assert_eq!(posted.status(), api::ReceivedStatus::Journaled);
+        let journal = accounting::get_journal(&pool, ledger::GetJournalRequest {
+            profile_name: PROFILE.into(), journal_id: posted.journal_id.unwrap(), include_deleted: false,
+        }).await.unwrap();
+        assert_eq!(journal.total_credit.unwrap().amount, "184.50");
+        let expense = journal.lines.iter().find(|line| line.account == "518").unwrap();
+        assert_eq!(expense.amount.as_ref().unwrap().amount, "150.00");
+
+        let record_id = fill_invoice_with_travel_price(&db, PROFILE, "2020123456", "30.01").await;
+        let result = service::send_document(&db, &api::SendDocumentRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id, ..Default::default()
+        }, Some(writer.actor), date(2027, 1, 10)).await.unwrap();
+        assert!(result.delivery.is_none());
+        let check = result.check.unwrap();
+        assert!(!check.can_send);
+        assert!(check.issues.iter().any(|issue| issue.path == "cac:InvoiceLine[2]/cbc:LineExtensionAmount"
+            && issue.severity() == api::Severity::Error));
+    }
+
+    #[sqlx::test(migrations = false)]
     async fn vat_midpoint_requires_separate_confirmations_and_posts_the_supplier_amounts(pool: sqlx::PgPool) {
         use common::proto::kompress::accounting as ledger;
         use crate::modules::accounting;
@@ -2463,7 +2553,7 @@ pub(super) mod database {
         let received = receive_supplier_invoices(&db, writer.actor, "EUR").await;
         let receipt = &received.documents[1];
         assert_eq!(receipt.status(), api::ReceivedStatus::Pending);
-        assert_eq!(receipt.validation(), api::ReceivedValidation::V2VatRounding);
+        assert_eq!(receipt.validation(), api::ReceivedValidation::V3Warnings);
         assert!(receipt.has_vat_rounding);
         assert!(receipt.vat_acknowledged_by.is_empty());
         let page = service::list_received(&db, &api::ListReceivedDocumentsRequest {
@@ -2553,11 +2643,17 @@ pub(super) mod database {
     }
 
     fn midpoint_journal(document: &api::ReceivedDocument, currency: &str) -> api::CreateReceivedJournalRequest {
+        supplier_journal(document, currency, "151.50", "34.84")
+    }
+
+    fn supplier_journal(
+        document: &api::ReceivedDocument, currency: &str, net: &str, tax: &str,
+    ) -> api::CreateReceivedJournalRequest {
         api::CreateReceivedJournalRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), id: document.id,
             xml_sha256: document.xml_sha256.clone(), snapshot_sha256: document.snapshot_sha256.clone(),
             accounting_date: "2027-01-11".into(), journal_name: "MIDPOINT".into(), supplier_account: "321".into(),
-            allocations: [("518", "151.50"), ("343", "34.84")].into_iter().map(|(account, amount)| {
+            allocations: [("518", net), ("343", tax)].into_iter().map(|(account, amount)| {
                 api::ReceivedAllocation {
                     account: account.into(),
                     amount: Some(common::proto::kompress::common::Money { currency: currency.into(), amount: amount.into() }),
