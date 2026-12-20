@@ -45,26 +45,39 @@ Review and issuance use the built-in checks and [optional local checks](peppol_v
 Only an explicit send transmits the invoice to the selected provider. Direct HTTP
 delivery remains available for independent XML contracts. An invoice or credit
 note claiming Peppol Billing by its customization or process ID needs SAPI for
-delivery, even when local validation is disabled.
+delivery, even when local validation is disabled. On drafts and issued invoices,
+`CheckDocument` sets `requires_provider_validation` for SAPI channels. Reviewers
+can see this requirement without permission to list channels.
 
 1. Kompress posts the exact UTF-8 XML as `application/xml` to
    `/document/validate` under the configured SAPI base URL. It uses the same
    OAuth client and sender participant ID as submission. SAPI requests never
    follow redirects or switch to another provider.
 2. The provider must return HTTP 200 with a JSON object containing `valid: true`.
-   The optional `errors` and `warnings` arrays may be null. Each finding includes
-   `ruleId`, `message`, `severity` and an optional `location`. An error in either
-   array blocks delivery, including an SK CIUS `ERROR` reported as a warning
-   by [MRP](https://test.ap.mrp.sk/manual/integrators/send.html). Other warnings
-   appear in the send result. A rejection leaves the issued XML unchanged.
-3. If confirmation is unavailable, the response is malformed, or the check
-   exceeds 30 seconds, retry after checking the connection and provider
-   support. Validation creates no pending delivery and consumes no retry key.
+   The optional `errors` and `warnings` arrays may be null. Each finding supplies
+   `ruleId`, `message`, `severity` (`ERROR` or `WARNING`) and an optional
+   `location`. Any entry in `errors` blocks delivery, as does an `ERROR` anywhere
+   in `warnings`, including SK CIUS errors from
+   [MRP](https://test.ap.mrp.sk/manual/integrators/send.html). A `false` verdict
+   blocks delivery even without listed errors. The issued XML stays unchanged.
+3. Kompress accepts `requestId`, `traceId`, `correlationId`, `timestamp`, a
+   `metadata` object and additional finding context. A conflicting `error` or
+   `status`, duplicate decision fields or an unreadable report block delivery.
+   The validation response limit is 1 MiB and the timeout is 30 seconds.
+   If confirmation is unavailable, check the connection and provider support
+   before retrying. For an unreadable report, contact the provider.
+   Validation creates no pending delivery and consumes no retry key.
 4. Kompress releases the database transaction during validation, then rechecks
    the XML, channel, credentials, source records and eligibility under lock.
    Any change to the submission requires a new send. Only then can it reserve
    the delivery and send the validated bytes to `/document/send`. A retry
    must pass validation again.
+
+The send result shows up to 100 provider findings, with errors first and the
+provider's order preserved within each severity. `provider_findings_omitted`
+counts the remaining findings on both successful and blocked sends. An ellipsis
+marks a shortened rule ID, location or message. These display limits never
+affect the validation decision.
 
 For MRP, create a [SAPI client](https://ap.mrp.sk/manual/users/nastavenia/sapi-klienti.html)
 for each company and use the [integration guide](https://test.ap.mrp.sk/manual/integrators/)

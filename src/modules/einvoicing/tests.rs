@@ -1036,6 +1036,7 @@ pub(super) mod database {
         assert!(checked.issues.is_empty(), "{:?}", checked.issues);
         assert_eq!(checked.due_date, "2027-01-20");
         assert!(checked.can_send);
+        assert!(checked.requires_provider_validation);
         let late = service::check_document(&db, &check, date(2027, 1, 21))
             .await
             .unwrap();
@@ -1091,12 +1092,14 @@ pub(super) mod database {
         assert!(blocked.delivery.is_none());
         let blocked = blocked.check.unwrap();
         assert!(!blocked.can_send);
+        assert!(!blocked.requires_provider_validation);
         assert!(blocked.issues.iter().any(|issue| issue.path == CHANNEL && issue.severity() == api::Severity::Error));
         assert!(service::list_deliveries(&db, customer, CHANNEL, invoice).await.unwrap().is_empty());
         let expected = private_invoice_contract(&db, customer).await;
         let sent = service::send_document(&db, &send, None, date(2027, 1, 10))
             .await
             .unwrap();
+        assert!(!sent.check.unwrap().requires_provider_validation);
         let delivery = sent.delivery.unwrap();
         assert_eq!(delivery.status, api::DeliveryStatus::Accepted as i32);
         assert_eq!(delivery.http_status, 202);
@@ -1527,11 +1530,19 @@ pub(super) mod database {
                     let attempt = earlier.iter().filter(|old| old.path == request.path).count();
                     match attempt {
                         0 => (200, r#"{"valid":false,"errors":[{"severity":"ERROR","ruleId":"BR-01","message":"Missing ID","location":"/Invoice"}]}"#.into()),
-                        1 => (200, r#"{"valid":true,"warnings":[{"severity":"ERROR","ruleId":"SK-04","message":"Missing VAT ID"}]}"#.into()),
                         2 => (503, r#"{"valid":true}"#.into()),
                         3 => (200, r#"{"valid":null}"#.into()),
                         4 => (200, "not a report".into()),
-                        _ => (200, r#"{"valid":true,"warnings":[{"severity":"WARNING","ruleId":"SK-02","message":"Review address"}]}"#.into()),
+                        5 => (200, r#"{"valid":true,"error":{"code":"SAPI-VAL-001"}}"#.into()),
+                        6 => (200, serde_json::json!({"valid":true, "requestId":"x".repeat(1024 * 1024)}).to_string()),
+                        _ => {
+                            let warning = serde_json::json!({"severity":"WARNING","ruleId":"SK-02","message":"Review address"});
+                            let mut warnings = vec![warning; 103];
+                            if attempt == 1 {
+                                warnings.push(serde_json::json!({"severity":"ERROR","ruleId":"SK-04","message":"Missing VAT ID"}));
+                            }
+                            (200, serde_json::json!({"valid":true,"requestId":"stub","warnings":warnings}).to_string())
+                        }
                     }
                 }
                 "/sapi/document/send" => (202, serde_json::json!({"documentId": ID, "status": "ACCEPTED"}).to_string()),
@@ -1544,30 +1555,44 @@ pub(super) mod database {
             ..Default::default()
         };
         let today = date(2027, 1, 10);
-        service::check_document(&db, &api::CheckDocumentRequest {
+        let preview = service::check_document(&db, &api::CheckDocumentRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: invoice,
             ..Default::default()
         }, today).await.unwrap();
+        assert!(preview.requires_provider_validation);
+        assert_eq!(preview.provider_findings_omitted, 0);
         assert!(seen.lock().unwrap().is_empty());
-        for path in ["SAPI BR-01 /Invoice", "SAPI SK-04"] {
+        for (path, omitted) in [("SAPI BR-01 /Invoice", 0), ("SAPI SK-04", 4)] {
             let result = service::send_document(&db, &send, None, today).await.unwrap();
             assert!(result.delivery.is_none());
             let check = result.check.unwrap();
             assert!(!check.can_send);
+            assert!(check.requires_provider_validation);
+            assert_eq!(check.provider_findings_omitted, omitted);
             assert!(check.issues.iter().any(|issue| issue.path == path && issue.severity() == api::Severity::Error));
         }
-        for _ in 0..3 {
+        for expected in [
+            "server-invoice-provider-unavailable",
+            "server-invoice-provider-invalid-report",
+            "server-invoice-provider-invalid-report",
+            "server-invoice-provider-invalid-report",
+            "server-invoice-provider-unavailable",
+        ] {
             let error = service::send_document(&db, &send, None, today).await.unwrap_err();
             assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-            assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-invoice-provider-unavailable");
+            assert_eq!(error.metadata().get("kompress-message-key").unwrap(), expected);
         }
         assert!(service::list_deliveries(&db, PROFILE, CHANNEL, invoice).await.unwrap().is_empty());
         assert!(seen.lock().unwrap().iter().all(|request| request.path != "/sapi/document/send"));
         let sent = service::send_document(&db, &send, None, today).await.unwrap();
         assert_eq!(sent.delivery.unwrap().provider_document_id, ID);
-        assert!(sent.check.unwrap().issues.iter().any(|issue| {
+        let check = sent.check.unwrap();
+        assert!(check.can_send);
+        assert!(check.requires_provider_validation);
+        assert_eq!(check.provider_findings_omitted, 3);
+        assert_eq!(check.issues.iter().filter(|issue| {
             issue.path == "SAPI SK-02" && issue.severity() == api::Severity::Warning
-        }));
+        }).count(), 100);
         let log = seen.lock().unwrap();
         let submitted: serde_json::Value = serde_json::from_str(&log.last().unwrap().body).unwrap();
         assert_eq!(log.last().unwrap().path, "/sapi/document/send");

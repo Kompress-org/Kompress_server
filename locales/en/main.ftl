@@ -3257,6 +3257,7 @@ server-invoice-provider-required = Select a SAPI channel with provider validatio
 server-local-validators-invalid = Select each listed validator at most once. Local checks require at least one selected validator.
 server-local-validators-changed = The local validator settings or list changed. Reload the settings and try again.
 server-invoice-provider-rejected = The provider rejected this invoice during validation. No invoice was sent.
+server-invoice-provider-invalid-report = Kompress could not read the provider's validation report. Nothing was sent. Contact the provider.
 server-invoice-provider-unavailable = The provider could not confirm that the invoice is valid. Nothing was sent. Check the connection and validation support, then retry.
 server-invoice-provider-changed = The invoice or channel changed during validation. Review the invoice again before sending.
 server-receipt-checksum = The XML does not match the checksum from the invoice provider.

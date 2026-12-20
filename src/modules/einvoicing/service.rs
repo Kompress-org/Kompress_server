@@ -162,6 +162,9 @@ impl Prepared {
             review_sha256: self.review_sha256.clone(),
             official_validation: self.checked.official.as_ref().map(|report| report.to_proto()),
             issued_official_validation: self.issued_validation.as_ref().map(|report| report.to_proto()),
+            requires_provider_validation: self.channel.as_ref()
+                .is_some_and(|channel| channel.protocol == Protocol::SapiSk),
+            provider_findings_omitted: 0,
         };
         // A direct HTTP channel can still preview and issue XML, but cannot
         // deliver Peppol Billing without validation by the selected provider.
@@ -177,6 +180,29 @@ impl Prepared {
         }
         response
     }
+}
+
+#[test]
+fn provider_validation_follows_the_prepared_channel_for_drafts_and_issues() {
+    let mut prepared = Prepared {
+        schema_id: 1, table_id: 2, source_table_ids: vec![2], record_id: 3,
+        channel: Some(Channel {
+            id: 4, name: "Invoices".into(), format: "BIS".into(), mapping: "UBL".into(), table_id: 2,
+            endpoint: "https://sender.invalid".into(), headers: Default::default(), protocol: Protocol::SapiSk,
+            credentials: Default::default(), participant_id: "0245:1234567890".into(), inbound: None,
+        }),
+        xml: "<Invoice/>".into(),
+        checked: Checked { issues: vec![], due_date: None, requires_provider: true, official: None },
+        issued_validation: None, already_sent: false, review_sha256: "draft".into(), issued_at: None,
+    };
+    assert!(prepared.response().requires_provider_validation);
+    prepared.review_sha256.clear();
+    prepared.issued_at = Some(jiff::Timestamp::now());
+    assert!(prepared.response().requires_provider_validation);
+    prepared.channel.as_mut().unwrap().protocol = Protocol::HttpPost;
+    assert!(!prepared.response().requires_provider_validation);
+    prepared.channel = None;
+    assert!(!prepared.response().requires_provider_validation);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -379,10 +405,14 @@ pub(crate) async fn send_document(
             // Do not hold a run lock or database connection across a remote
             // check. Re-read under lock before reserving this exact submission.
             tx.rollback().await.map_err(crate::error::internal)?;
-            let findings = sapi.validate(&metadata.sender_participant_id, &prepared.xml).await?;
-            if findings.iter().any(|issue| issue.severity == Severity::Error) {
-                check.can_send = false;
-                check.issues.extend(findings.iter().map(Issue::to_proto));
+            let validation = sapi.validate(&metadata.sender_participant_id, &prepared.xml).await?;
+            let apply_validation = |check: &mut api::CheckDocumentResponse| {
+                check.can_send &= validation.accepted;
+                check.issues.extend(validation.issues.iter().map(Issue::to_proto));
+                check.provider_findings_omitted = validation.omitted;
+            };
+            if !validation.accepted {
+                apply_validation(&mut check);
                 return Ok(unsent(check));
             }
             drop(check);
@@ -393,7 +423,7 @@ pub(crate) async fn send_document(
             tx = locked;
             check = current.response();
             drop(current);
-            check.issues.extend(findings.iter().map(Issue::to_proto));
+            apply_validation(&mut check);
             if blocked(&check) {
                 return Ok(unsent(check));
             }

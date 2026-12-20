@@ -3257,6 +3257,7 @@ server-invoice-provider-required = A Peppol számla küldéséhez válasszon oly
 server-local-validators-invalid = A listán szereplő ellenőrzőprogramokat legfeljebb egyszer válassza ki. A helyi ellenőrzéshez legalább egy programot ki kell választania.
 server-local-validators-changed = A helyi ellenőrzőprogramok beállításai vagy a lista megváltozott. Töltse be újra a beállításokat, és próbálja újra.
 server-invoice-provider-rejected = A szolgáltató az ellenőrzés során elutasította a számlát. A számlát nem küldtük el.
+server-invoice-provider-invalid-report = A szolgáltató ellenőrzési jelentését nem sikerült feldolgozni. A számlát nem küldtük el. Forduljon a szolgáltatóhoz.
 server-invoice-provider-unavailable = A szolgáltató nem igazolta a számla érvényességét. A számlát nem küldtük el. Ellenőrizze a kapcsolatot és az ellenőrzés támogatását, majd próbálja újra.
 server-invoice-provider-changed = A számla vagy a csatorna az ellenőrzés közben megváltozott. Küldés előtt ellenőrizze újra a számlát.
 server-receipt-checksum = Az XML nem egyezik meg a számlaszolgáltatótól kapott ellenőrzőösszeggel.

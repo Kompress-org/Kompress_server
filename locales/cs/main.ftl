@@ -3257,6 +3257,7 @@ server-invoice-provider-required = Pro odeslání faktury přes Peppol vyberte k
 server-local-validators-invalid = Každý validátor ze seznamu vyberte nejvýše jednou. Pro místní kontrolu vyberte alespoň jeden validátor.
 server-local-validators-changed = Nastavení nebo seznam místních validátorů se změnil. Načtěte nastavení znovu a opakujte akci.
 server-invoice-provider-rejected = Poskytovatel při ověření zamítl fakturu. Faktura nebyla odeslána.
+server-invoice-provider-invalid-report = Výsledek ověření od poskytovatele se nepodařilo zpracovat. Nic se neodeslalo. Kontaktujte poskytovatele.
 server-invoice-provider-unavailable = Poskytovatel nepotvrdil platnost faktury. Nic se neodeslalo. Zkontrolujte připojení a podporu ověřování a zkuste to znovu.
 server-invoice-provider-changed = Během ověřování se změnila faktura nebo kanál. Před odesláním fakturu znovu zkontrolujte.
 server-receipt-checksum = Soubor XML neodpovídá kontrolnímu součtu od poskytovatele faktur.

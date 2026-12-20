@@ -380,11 +380,12 @@ impl SendAnswer {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "UPPERCASE")]
-enum ValidationSeverity {
-    Error,
-    Warning,
+fn validation_severity<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Severity, D::Error> {
+    match String::deserialize(input)?.as_str() {
+        "ERROR" => Ok(Severity::Error),
+        "WARNING" => Ok(Severity::Warning),
+        _ => Err(serde::de::Error::custom("invalid SAPI validation severity")),
+    }
 }
 
 #[derive(Deserialize)]
@@ -393,51 +394,114 @@ struct Finding {
     rule_id: String,
     message: String,
     location: Option<String>,
-    severity: ValidationSeverity,
+    #[serde(deserialize_with = "validation_severity")]
+    severity: Severity,
+    #[serde(flatten)]
+    context: BTreeMap<String, Value>,
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Validation {
     valid: bool,
     errors: Option<Vec<JsonObject<Finding>>>,
     warnings: Option<Vec<JsonObject<Finding>>>,
+    #[serde(flatten)]
+    extra: BTreeMap<String, Value>,
+}
+
+// Ignore provider context only when it carries no alternative decision.
+fn safe_context(name: &str, value: &Value) -> bool {
+    let decisions = ["valid", "isValid", "status", "error", "isError", "errors", "warnings", "severity"];
+    if name.contains('\0') || decisions.iter().any(|field| field.eq_ignore_ascii_case(name)) {
+        return false;
+    }
+    match value {
+        Value::String(text) => !text.contains('\0'),
+        Value::Object(object) => object.iter().all(|(key, value)| safe_context(key, value)),
+        Value::Array(values) => values.iter().all(|value| safe_context("", value)),
+        _ => true,
+    }
+}
+
+fn validation_metadata(extra: &BTreeMap<String, Value>) -> bool {
+    extra.iter().all(|(name, value)| {
+        let allowed = match name.as_str() {
+            "requestId" | "traceId" | "correlationId" | "timestamp" => value.is_string() || value.is_number(),
+            "metadata" => value.is_object(),
+            _ => return false,
+        };
+        (allowed || value.is_null()) && safe_context(name, value)
+    })
+}
+
+fn display_text(text: &str, limit: usize) -> String {
+    let mut shown: String = text.chars().take(limit).collect();
+    if shown.len() < text.len() {
+        shown.pop();
+        shown.push('…');
+    }
+    shown
+}
+
+pub(super) struct ValidationResult {
+    pub(super) accepted: bool,
+    pub(super) issues: Vec<Issue>,
+    pub(super) omitted: u32,
 }
 
 impl Validation {
-    fn parse(body: &str) -> Option<Vec<Issue>> {
+    fn parse(body: &str) -> Option<ValidationResult> {
+        const LIMIT: usize = 100;
         let JsonObject(report) = serde_json::from_str::<JsonObject<Self>>(body).ok()?;
-        let bounded = |text: &str, max| !text.contains('\0') && text.chars().count() <= max;
-        let mut issues = Vec::new();
+        if !validation_metadata(&report.extra) {
+            return None;
+        }
+        let mut errors = Vec::new();
+        let mut warnings = Vec::new();
+        let mut has_error = false;
+        let mut total = 0usize;
         for (is_error, findings) in [(true, report.errors), (false, report.warnings)] {
             for JsonObject(finding) in findings.unwrap_or_default() {
                 let rule = finding.rule_id.trim();
                 let location = finding.location.as_deref().unwrap_or_default().trim();
-                if issues.len() >= 100 || rule.is_empty() || finding.message.trim().is_empty()
-                    || !bounded(rule, 128) || !bounded(location, 1024) || !bounded(&finding.message, 2048)
+                if rule.is_empty() || finding.message.trim().is_empty()
+                    || rule.contains('\0') || location.contains('\0') || finding.message.contains('\0')
+                    || !finding.context.iter().all(|(name, value)| safe_context(name, value))
                 {
                     return None;
                 }
                 // MRP also returns SK CIUS errors in the warnings array.
-                let severity = match finding.severity {
-                    ValidationSeverity::Warning if !is_error => Severity::Warning,
-                    _ => Severity::Error,
+                let (severity, shown) = match finding.severity {
+                    Severity::Warning if !is_error => (Severity::Warning, &mut warnings),
+                    _ => {
+                        has_error = true;
+                        (Severity::Error, &mut errors)
+                    }
                 };
-                issues.push(Issue {
+                total += 1;
+                if shown.len() == LIMIT {
+                    continue;
+                }
+                let rule = display_text(rule, 128);
+                let location = display_text(location, 1024);
+                shown.push(Issue {
                     severity,
                     path: format!("SAPI {rule} {location}").trim_end().to_string(),
-                    message: finding.message,
+                    message: display_text(&finding.message, 2048),
                 });
             }
         }
-        if !report.valid && !issues.iter().any(|issue| issue.severity == Severity::Error) {
-            issues.push(Issue {
+        let mut issues = errors;
+        issues.extend(warnings.into_iter().take(LIMIT - issues.len()));
+        let omitted = u32::try_from(total - issues.len()).ok()?;
+        if !report.valid && !has_error {
+            issues.insert(0, Issue {
                 severity: Severity::Error,
                 path: "SAPI".into(),
                 message: crate::i18n::text("server-invoice-provider-rejected"),
             });
         }
-        Some(issues)
+        Some(ValidationResult { accepted: report.valid && !has_error, issues, omitted })
     }
 }
 
@@ -643,7 +707,7 @@ impl<'a> Sapi<'a> {
     /// Validate the identical payload without submitting it or consuming a
     /// delivery key. Only an explicit answer from this provider can authorize
     /// submission. Keep non-protocol responses and OAuth errors private.
-    pub(super) async fn validate(&self, participant: &str, xml: &str) -> Result<Vec<Issue>, tonic::Status> {
+    pub(super) async fn validate(&self, participant: &str, xml: &str) -> Result<ValidationResult, tonic::Status> {
         let call = async {
             let url = self.url(&["document", "validate"])?;
             let policy = CallPolicy::Bounded { limit: MAX_CONTROL_RESPONSE };
@@ -657,7 +721,9 @@ impl<'a> Sapi<'a> {
         let Ok(Ok((StatusCode::OK, body))) = tokio::time::timeout(VALIDATION_TIMEOUT, call).await else {
             return Err(unavailable());
         };
-        Validation::parse(&body).ok_or_else(unavailable)
+        Validation::parse(&body).ok_or_else(|| {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-invoice-provider-invalid-report")
+        })
     }
 
     /// Hands a document to the access point. A 202 confirms technical
@@ -799,6 +865,7 @@ impl<'a> Sapi<'a> {
 #[cfg(test)]
 mod tests {
     use super::{DeliveryStatus, SendAnswer, Severity, Validation, bounded_body, inbox_body, received_payload};
+    use serde_json::json;
 
     #[test]
     fn provider_acceptance_needs_a_provider_identifier() {
@@ -819,9 +886,18 @@ mod tests {
         for body in [
             "{}", "true", "[true,null,null]", r#"{"valid":"true"}"#,
             r#"{"valid":null}"#, r#"{"valid":false,"valid":true}"#,
+            r#"{"valid":true,"errors":null,"errors":[]}"#,
+            r#"{"valid":true,"warnings":[],"warnings":null}"#,
             r#"{"valid":true,"error":"service unavailable"}"#,
+            r#"{"valid":true,"status":"REJECTED"}"#,
+            r#"{"valid":true,"isValid":false}"#,
+            r#"{"valid":true,"metadata":{"trace":"\u0000"}}"#,
+            r#"{"valid":true,"metadata":{"valid":false}}"#,
             r#"{"valid":true,"warnings":[["SK-01","x",null,"WARNING"]]}"#,
             r#"{"valid":true,"warnings":[{"ruleId":"SK-01","message":"x","severity":"UNKNOWN"}]}"#,
+            r#"{"valid":true,"warnings":[{"ruleId":"SK-01","message":"x","severity":{"WARNING":null}}]}"#,
+            r#"{"valid":true,"warnings":[{"ruleId":"SK-01","message":"x","severity":"ERROR","severity":"WARNING"}]}"#,
+            r#"{"valid":true,"warnings":[{"ruleId":"SK-01","message":"x","severity":"WARNING","error":true}]}"#,
         ] {
             assert!(Validation::parse(body).is_none(), "{body}");
         }
@@ -830,10 +906,65 @@ mod tests {
             r#"{"valid":true,"errors":[{"ruleId":"BR-01","message":"Missing ID","severity":"WARNING"}]}"#,
             r#"{"valid":true,"warnings":[{"ruleId":"SK-04","message":"Missing VAT ID","severity":"ERROR"}]}"#,
         ] {
-            let issues = Validation::parse(body).unwrap();
-            assert_eq!(issues[0].severity, Severity::Error, "{body}");
+            let result = Validation::parse(body).unwrap();
+            assert!(!result.accepted, "{body}");
+            assert_eq!(result.issues[0].severity, Severity::Error, "{body}");
+            assert_eq!(result.omitted, 0);
         }
-        assert!(Validation::parse(r#"{"valid":true,"errors":null,"warnings":null}"#).unwrap().is_empty());
+        let result = Validation::parse(r#"{"valid":true,"errors":null,"warnings":null}"#).unwrap();
+        assert!(result.accepted);
+        assert!(result.issues.is_empty());
+    }
+
+    #[test]
+    fn validation_accepts_tracing_metadata_and_bounds_only_the_displayed_text() {
+        let report = json!({
+            "valid": true, "requestId": "123", "timestamp": "2027-01-10T10:00:00Z",
+            "traceId": "456", "metadata": {"provider": "stub"},
+            "warnings": [{
+                "severity": "WARNING", "ruleId": "Ž".repeat(129),
+                "location": "Č".repeat(1025), "message": "ň".repeat(2049),
+                "source": "SK", "field": "VAT", "context": {"line": 7}
+            }]
+        });
+        let result = Validation::parse(&report.to_string()).unwrap();
+        assert!(result.accepted);
+        assert_eq!(result.omitted, 0);
+        assert_eq!(result.issues[0].path, format!("SAPI {}… {}…", "Ž".repeat(127), "Č".repeat(1023)));
+        assert_eq!(result.issues[0].message, format!("{}…", "ň".repeat(2047)));
+        for field in ["ruleId", "location", "message", "source"] {
+            let mut unsafe_report = report.clone();
+            unsafe_report["warnings"][0][field] = format!("{}\0", "x".repeat(3000)).into();
+            assert!(Validation::parse(&unsafe_report.to_string()).is_none(), "{field}");
+        }
+    }
+
+    #[test]
+    fn validation_prioritizes_late_errors_and_checks_even_omitted_findings() {
+        let warnings: Vec<_> = (0..105).map(|i| json!({
+            "severity": "WARNING", "ruleId": format!("W{i}"), "message": "Review"
+        })).collect();
+        let mut report = json!({"valid": false, "warnings": warnings});
+        let rejected = Validation::parse(&report.to_string()).unwrap();
+        assert!(!rejected.accepted);
+        assert_eq!(rejected.issues.len(), 101);
+        assert_eq!(rejected.issues[0].severity, Severity::Error);
+        assert_eq!(rejected.issues[100].path, "SAPI W99");
+        assert_eq!(rejected.omitted, 5);
+
+        report["valid"] = true.into();
+        report["warnings"][102]["severity"] = "ERROR".into();
+        report["warnings"][103]["severity"] = "ERROR".into();
+        let result = Validation::parse(&report.to_string()).unwrap();
+        assert!(!result.accepted);
+        assert_eq!(result.issues.len(), 100);
+        assert_eq!(result.issues[0].path, "SAPI W102");
+        assert_eq!(result.issues[1].path, "SAPI W103");
+        assert_eq!(result.issues[2].path, "SAPI W0");
+        assert_eq!(result.issues[99].path, "SAPI W97");
+        assert_eq!(result.omitted, 5);
+        report["warnings"][104]["message"] = " ".into();
+        assert!(Validation::parse(&report.to_string()).is_none());
     }
 
     #[test]
