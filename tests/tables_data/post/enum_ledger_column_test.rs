@@ -1,3 +1,4 @@
+use common::cell_input::value_writes;
 use common::proto::kompress::common::CellValue as Value;
 use common::proto::kompress::common::cell_value::Kind;
 use common::proto::kompress::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
@@ -11,7 +12,6 @@ use server::search::IndexCommand;
 use server::table_definition::post_table_definition;
 use server::table_script::post_table_script;
 use server::tables_data::{delete_table_data, get_table_data, post_table_data, put_table_data};
-use std::collections::HashMap;
 use tokio::sync::mpsc;
 use tonic::Code;
 
@@ -98,7 +98,7 @@ async fn post_move(
         PostTableDataRequest {
             profile_name: PROFILE.to_string(),
             table_name: "moves".to_string(),
-            data: HashMap::from([
+            data: value_writes([
                 ("goods".to_string(), crate::common::link_cell(goods_id)),
                 ("stage".to_string(), text(stage)),
                 ("moved_on".to_string(), day(moved_on)),
@@ -155,7 +155,7 @@ async fn enum_ledger_holds_the_latest_dated_push(pool: sqlx::PgPool) {
         PostTableDataRequest {
             profile_name: PROFILE.to_string(),
             table_name: "goods".to_string(),
-            data: HashMap::from([("name".to_string(), text("Chair"))]),
+            data: value_writes([("name".to_string(), text("Chair"))]),
         },
         &indexer_tx,
     )
@@ -169,7 +169,7 @@ async fn enum_ledger_holds_the_latest_dated_push(pool: sqlx::PgPool) {
         PostTableDataRequest {
             profile_name: PROFILE.to_string(),
             table_name: "goods".to_string(),
-            data: HashMap::from([("state".to_string(), text("shipped"))]),
+            data: value_writes([("state".to_string(), text("shipped"))]),
         },
         &indexer_tx,
     )
@@ -205,7 +205,7 @@ async fn enum_ledger_holds_the_latest_dated_push(pool: sqlx::PgPool) {
             profile_name: PROFILE.to_string(),
             table_name: "moves".to_string(),
             id: returned.inserted_id,
-            data: HashMap::from([
+            data: value_writes([
                 ("stage".to_string(), text("received")),
                 ("moved_on".to_string(), day("2026-11-05")),
                 ("pushed".to_string(), text("received")),

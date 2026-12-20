@@ -660,7 +660,7 @@ pub(super) mod database {
                             {
                                 let column = columns.iter().find(|column| column.display_name == *name).unwrap();
                                 crate::catalog::shared::cell::Cell::parse(value, &column.field_type, column.currency.as_deref(), name).unwrap().to_proto()
-                            },
+                            }.into(),
                         )
                     })
                     .collect(),
@@ -2240,7 +2240,7 @@ pub(super) mod database {
                 PostTableDataRequest {
                     profile_name: PROFILE.into(),
                     table_name: "accounts".into(),
-                    data,
+                    data: common::cell_input::value_writes(data),
                 },
                 &indexer,
             ).await.unwrap();
@@ -2612,7 +2612,7 @@ pub(super) mod database {
         crate::tables_data::post_table_data(&db, PostTableDataRequest {
             profile_name: PROFILE.into(),
             table_name: "custom_rates".into(),
-            data: HashMap::from([
+            data: common::cell_input::value_writes([
                 ("rate_date".into(), Cell::Temporal("2027-01-08".into()).to_proto()),
                 ("accounting_currency".into(), Cell::Text("EUR".into()).to_proto()),
                 ("accounting_units".into(), Cell::Decimal(1.into()).to_proto()),

@@ -15,7 +15,7 @@ use crate::db::DatabaseContext;
 use common::proto::kompress::tables_data::{
     GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
 };
-use common::proto::kompress::common::CellValue;
+use common::proto::kompress::common::CellWrite;
 use sqlx::PgConnection;
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
@@ -27,6 +27,7 @@ pub(super) struct Mapping {
     pub resource: Resource,
     pub table_name: String,
     pub columns: Vec<TableColumnMapping>,
+    overridable: HashSet<String>,
 }
 
 impl Mapping {
@@ -40,7 +41,11 @@ impl Mapping {
         let mut connection = db.acquire().await.map_err(crate::error::internal)?;
         let (table_name, columns) =
             check(&mut connection, schema, currency, resource, &binding).await?;
+        let overridable = crate::tables_data::operations::value_overrides::targets(
+            &mut *connection, binding.table_id,
+        ).await?.into_keys().collect();
         Ok(Self {
+            overridable,
             schema,
             currency,
             binding,
@@ -189,7 +194,7 @@ impl Mapping {
         &self,
         db: &DatabaseContext,
         data: &Fields,
-    ) -> Result<HashMap<String, CellValue>, Status> {
+    ) -> Result<HashMap<String, CellWrite>, Status> {
         let mut result = HashMap::new();
         for binding in &self.binding.fields {
             let Some(value) = data.get(&binding.field) else {
@@ -231,7 +236,12 @@ impl Mapping {
                     },
                 },
             };
-            result.insert(column.display_name.clone(), cell.to_proto());
+            let write = if self.overridable.contains(&column.physical_name) {
+                CellWrite::manual(cell.to_proto())
+            } else {
+                cell.to_proto().into()
+            };
+            result.insert(column.display_name.clone(), write);
         }
         Ok(result)
     }

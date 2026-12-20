@@ -83,7 +83,7 @@ async fn post_source(
         PostTableDataRequest {
             profile_name: profile.into(),
             table_name: "rate_sources".into(),
-            data,
+            data: common::cell_input::value_writes(data),
         },
         &indexer,
     )
@@ -111,7 +111,7 @@ async fn make_default(
             profile_name: profile.into(),
             table_name: "rate_sources".into(),
             id,
-            data: HashMap::from([("is_default".to_string(), flag(true))]),
+            data: common::cell_input::value_writes([("is_default".to_string(), flag(true))]),
             expected_revision: revision(pool, id).await,
         },
         &indexer,

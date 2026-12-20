@@ -46,7 +46,7 @@ async fn post_row(
     let request = PostTableDataRequest {
         profile_name: profile_name.to_string(),
         table_name: table.to_string(),
-        data: data.into_iter().map(|(name, value)| (name.to_string(), value)).collect(),
+        data: data.into_iter().map(|(name, value)| (name.to_string(), value.into())).collect(),
     };
     match actor {
         Some(actor) => server::tables_data::post_table_data_idempotent_for_timezone(
@@ -428,7 +428,7 @@ async fn set_manual_revaluation(pool: &DatabaseContext, profile_name: &str, acco
                 profile_name: profile_name.to_string(),
                 table_name: "fx_rules".to_string(),
                 data: [
-                    ("account", crate::common::link_cell(account_id)),
+                    ("account", crate::common::link_cell(account_id).into()),
                     ("mode", text("manual")),
                 ]
                 .into_iter()
@@ -2352,7 +2352,7 @@ async fn carry_forward_closed_source_rule_edit_reverses_and_reposts() {
         common::proto::kompress::tables_data::PutTableDataRequest {
             profile_name: f.profile.clone(), table_name: LINES.into(), id: rule.line_id,
             expected_revision: revision,
-            data: [("target_account".into(), crate::common::link_cell(target))].into_iter().collect(),
+            data: common::cell_input::value_writes([("target_account".into(), crate::common::link_cell(target))]),
         }, f.actor, &indexer, "Europe/Bratislava", Some("SK"), vec![f.profile.clone()],
     ).await.unwrap();
     let postings = f.postings().await;

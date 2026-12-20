@@ -13,7 +13,6 @@ use server::table_script::post_table_script;
 use server::tables_data::{
     get_table_data, post_table_data, post_table_data_idempotent_for_timezone,
 };
-use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{Barrier, mpsc};
 use tonic::Code;
@@ -186,7 +185,7 @@ async fn setup_quantity_tables(
         PostTableDataRequest {
             profile_name: PROFILE.to_string(),
             table_name: PRODUCT_TABLE.to_string(),
-            data: HashMap::from([(
+            data: common::cell_input::value_writes([(
                 "name".to_string(),
                 Value {
                     kind: Some(Kind::Text("Product".to_string())),
@@ -204,7 +203,7 @@ fn delivery_request(product_id: i64, quantity: i64, processed: i64) -> PostTable
     PostTableDataRequest {
         profile_name: PROFILE.to_string(),
         table_name: DELIVERY_TABLE.to_string(),
-        data: HashMap::from([
+        data: common::cell_input::value_writes([
             ("quantity".to_string(), number_value(quantity)),
             ("processed".to_string(), number_value(processed)),
             ("product".to_string(), crate::common::link_cell(product_id)),

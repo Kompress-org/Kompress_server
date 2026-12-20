@@ -6,6 +6,7 @@
 //! nothing answers to, and a name two rows answer to.
 
 use crate::common::{setup_isolated_db, unique_profile_name};
+use common::cell_input::value_writes;
 use common::proto::kompress::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::kompress::tables_data::tables_data_server::TablesData;
 use common::proto::kompress::tables_data::{
@@ -161,7 +162,7 @@ async fn insert_parent(context: &LinkedTables, values: &[(&str, &str)]) -> i64 {
         PostTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: PARENT_TABLE.to_string(),
-            data,
+            data: value_writes(data),
         },
         &indexer_tx,
     )
@@ -187,7 +188,7 @@ async fn insert_child_link(
         PostTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: CHILD_TABLE.to_string(),
-            data,
+            data: value_writes(data),
         },
         &indexer_tx,
     )
@@ -375,7 +376,7 @@ fn import_request<T>(actor_id: Uuid, message: T) -> Request<T> {
 #[tokio::test]
 #[serial_test::serial(db)]
 async fn staged_import_preserves_explicit_copy_and_script_modes_even_for_equal_values() {
-    use crate::common::{automatic_cell, link_cell, manual_cell, reset_cell};
+    use crate::common::{automatic_cell, link_cell, manual_cell};
     use crate::tables_data::lifecycle_policy_test::{Fixture, projected};
     use common::proto::kompress::table_definition::LinkMode;
     use common::proto::kompress::table_script::PostTableScriptRequest;
@@ -414,40 +415,46 @@ async fn staged_import_preserves_explicit_copy_and_script_modes_even_for_equal_v
         import_id: import_id.clone(), table_name: "lines".into(), rows,
         expected_table_revision: descriptor.table_revision,
     });
-    let row = |fields: Vec<(&str, Value)>| {
-        let mut data = HashMap::from([("card".to_string(), link_cell(card))]);
+    let row = |fields: Vec<(&str, common::proto::kompress::common::CellWrite)>| {
+        let mut data = HashMap::from([("card".to_string(), link_cell(card).into())]);
         data.extend(fields.into_iter().map(|(name, value)| (name.to_owned(), value)));
         TableDataImportRow { data, ..Default::default() }
     };
     for (name, value) in [
-        ("batch", text("A")), ("label", text("A")), ("batch", manual_cell(text(""))),
-        ("label", manual_cell(automatic_cell())), ("card", reset_cell()),
+        ("batch", text("A").into()), ("label", text("A").into()),
+        ("label", Default::default()), ("card", automatic_cell()),
     ] {
         let error = service.stage_table_data_import(stage(vec![row(vec![(name, value)])])).await.unwrap_err();
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
     }
     service.stage_table_data_import(stage(vec![
         row(vec![("batch", manual_cell(text("A"))), ("label", manual_cell(text("A")))]),
-        row(vec![("batch", automatic_cell()), ("label", reset_cell())]),
+        row(vec![("batch", automatic_cell()), ("label", automatic_cell())]),
         row(Vec::new()),
+        row(vec![("batch", manual_cell(text(""))), ("label", manual_cell(text("")))]),
     ])).await.unwrap();
     let committed = service.commit_table_data_import(import_request(actor, CommitTableDataImportRequest { import_id }))
         .await.unwrap().into_inner();
-    assert_eq!(committed.inserted_rows, 3);
+    assert_eq!(committed.inserted_rows, 4);
     let ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         "SELECT id FROM {} WHERE NOT deleted ORDER BY id", f.relation("lines"),
     ))).fetch_all(&*f.pool).await.unwrap();
-    assert_eq!(ids.len(), 3);
+    assert_eq!(ids.len(), 4);
     for (index, id) in ids.into_iter().enumerate() {
         let saved = get_table_data(&f.pool, GetTableDataRequest {
             profile_name: f.profile.clone(), table_name: "lines".into(), id,
         }).await.unwrap();
-        assert_eq!(saved.data["batch"], "A");
-        assert_eq!(saved.data["label"], "A");
-        if index == 0 {
+        let expected = if index == 3 { "" } else { "A" };
+        assert_eq!(saved.data["batch"], expected);
+        assert_eq!(saved.data["label"], expected);
+        if index == 0 || index == 3 {
             assert_eq!(saved.value_overrides.len(), 2);
             for (name, source) in [("batch", OverrideSource::CopiedLinkedValue), ("label", OverrideSource::Script)] {
-                assert!(saved.value_overrides.iter().any(|entry| entry.column == name && entry.source() == source));
+                let entry = saved.value_overrides.iter().find(|entry| entry.column == name).unwrap();
+                assert_eq!(entry.source(), source);
+                assert_eq!(entry.overridden_by, Some(actor.to_string()));
+                assert!(!entry.overridden_at.is_empty());
+                assert_eq!(entry.actual_value, expected);
             }
         } else {
             assert!(saved.value_overrides.is_empty());
@@ -476,7 +483,7 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
         PostTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: CHILD_TABLE.to_string(),
-            data: HashMap::from([
+            data: value_writes([
                 ("label".to_string(), text("product name")),
                 (LINK_ALIAS.to_string(), crate::common::link_cell(parent_id)),
             ]),
@@ -615,7 +622,7 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
             profile_name: read.profile_name.clone(),
             table_name: read.table_name.clone(),
             id: read.id,
-            data: HashMap::from([("label".to_string(), text("updated product"))]),
+            data: value_writes([("label".to_string(), text("updated product"))]),
             expected_revision: archived.row_revision,
         },
         &service.indexer_tx,
@@ -677,7 +684,7 @@ async fn resolved_table_reads_find_global_tables_and_reject_missing_names() {
         PostTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: table_name.clone(),
-            data: HashMap::from([("name".to_string(), text("global value"))]),
+            data: value_writes([("name".to_string(), text("global value"))]),
         },
         &indexer_tx,
     )
@@ -757,7 +764,7 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
         data.insert("label".to_string(), text(label));
         data.insert(LINK_ALIAS.to_string(), text(link));
         TableDataImportRow {
-            data,
+            data: value_writes(data),
             reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key as i32,
             link_matches: Vec::new(),
         }
@@ -816,7 +823,7 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
     .unwrap();
     for payload in payloads {
         let staged = <TableDataImportRow as prost::Message>::decode(
-            payload.strip_prefix(b"physical-columns-v1\0").unwrap(),
+            payload.strip_prefix(b"physical-columns-v2\0").unwrap(),
         )
         .unwrap();
         assert!(
@@ -985,7 +992,7 @@ async fn staged_import_matches_a_link_by_a_target_column() {
                     import_id: import_id.clone(),
                     table_name: CHILD_TABLE.to_string(),
                     rows: vec![TableDataImportRow {
-                        data: HashMap::from([
+                        data: value_writes([
                             ("label".to_string(), text("target column import")),
                             (LINK_ALIAS.to_string(), text(link)),
                         ]),
@@ -1052,7 +1059,7 @@ async fn import_refuses_a_changed_table_definition_at_stage_and_commit() {
         indexer_tx,
     };
     let row = || TableDataImportRow {
-        data: HashMap::from([
+        data: value_writes([
             ("label".to_string(), text("one")),
             (LINK_ALIAS.to_string(), text("aaa")),
         ]),
@@ -1186,7 +1193,7 @@ async fn ownership_is_required_in_the_import_descriptor_and_at_commit() {
         import_id: import_id.clone(), table_name: CHILD_TABLE.into(),
         expected_table_revision: descriptor.table_revision,
         rows: vec![TableDataImportRow {
-            data: HashMap::from([("label".into(), text("orphan"))]),
+            data: value_writes([("label".into(), text("orphan"))]),
             ..Default::default()
         }],
     })).await.unwrap();
@@ -1252,7 +1259,7 @@ async fn staged_import_accepts_unspecified_optional_links_in_both_matching_modes
                 data.insert(LINK_ALIAS.into(), value);
             }
             rows.push(TableDataImportRow {
-                data,
+                data: value_writes(data),
                 link_matches: if display {
                     vec![ImportLinkMatch {
                         link_column: LINK_ALIAS.into(),
@@ -1326,12 +1333,12 @@ async fn staged_import_checks_a_copied_link_by_its_display_value() {
     let company_id = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile_name.clone(),
         table_name: "companies".to_string(),
-        data: HashMap::from([("name".to_string(), text("Firma ABC s.r.o."))]),
+        data: value_writes([("name".to_string(), text("Firma ABC s.r.o."))]),
     }, &indexer_tx).await.expect("company must be insertable").inserted_id;
     let order_id = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile_name.clone(),
         table_name: "orders".to_string(),
-        data: HashMap::from([
+        data: value_writes([
             ("number".to_string(), text("1003")),
             ("customer".to_string(), Value {
                 kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id: company_id, version: None })),
@@ -1362,7 +1369,7 @@ async fn staged_import_checks_a_copied_link_by_its_display_value() {
                 import_id: import_id.clone(),
                 table_name: "lines".to_string(),
                 rows: vec![TableDataImportRow {
-                    data: HashMap::from([
+                    data: value_writes([
                         ("label".to_string(), text(customer)),
                         ("order".to_string(), text("1003")),
                         ("customer".to_string(), text(customer)),
@@ -1424,15 +1431,15 @@ async fn lookup_and_copied_chain_labels_agree_across_reads_and_import_matching()
     }
     let leaf = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "leaves".into(),
-        data: HashMap::from([("name".into(), text("Old"))]),
+        data: value_writes([("name".into(), text("Old"))]),
     }, &indexer_tx).await.unwrap();
     let middle = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "middle".into(),
-        data: HashMap::from([("leaf".into(), crate::common::link_cell(leaf.inserted_id))]),
+        data: value_writes([("leaf".into(), crate::common::link_cell(leaf.inserted_id))]),
     }, &indexer_tx).await.unwrap();
     let chain = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "chains".into(),
-        data: HashMap::from([
+        data: value_writes([
             ("live".into(), crate::common::link_cell(middle.inserted_id)),
             ("saved".into(), crate::common::link_cell(middle.inserted_id)),
         ]),
@@ -1443,7 +1450,7 @@ async fn lookup_and_copied_chain_labels_agree_across_reads_and_import_matching()
     }, actor).await.unwrap();
     server::tables_data::put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "leaves".into(), id: leaf.inserted_id,
-        expected_revision: archived.row_revision, data: HashMap::from([("name".into(), text("New"))]),
+        expected_revision: archived.row_revision, data: value_writes([("name".into(), text("New"))]),
     }, &indexer_tx).await.unwrap();
     let current_middle = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: "chains".into(), id: chain.inserted_id,
@@ -1459,7 +1466,7 @@ async fn lookup_and_copied_chain_labels_agree_across_reads_and_import_matching()
     server::tables_data::put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "middle".into(), id: middle.inserted_id,
         expected_revision: archived.row_revision,
-        data: HashMap::from([("leaf".into(), Value { kind: Some(Kind::Link(common::proto::kompress::common::LinkValue {
+        data: value_writes([("leaf".into(), Value { kind: Some(Kind::Link(common::proto::kompress::common::LinkValue {
             id: leaf.inserted_id, version: Some(current_leaf.row_version),
         })) })]),
     }, &indexer_tx).await.unwrap();
@@ -1481,7 +1488,7 @@ async fn lookup_and_copied_chain_labels_agree_across_reads_and_import_matching()
         import_id: import_id.clone(), table_name: "chain_refs".into(),
         expected_table_revision: import_contract_revision(&pool, &profile, "chain_refs").await,
         rows: vec![TableDataImportRow {
-            data: HashMap::from([("chain".into(), text(&label))]),
+            data: value_writes([("chain".into(), text(&label))]),
             link_matches: vec![ImportLinkMatch { link_column: "chain".into(), by: Some(By::DisplayValue(Default::default())) }],
             reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key as i32,
         }],
@@ -1508,7 +1515,7 @@ async fn money_and_temporal_labels_match_the_same_canonical_values_as_reads() {
     let (indexer, _receiver) = mpsc::channel(32);
     let parent = post_table_data(&context.pool, PostTableDataRequest {
         profile_name: context.profile_name.clone(), table_name: PARENT_TABLE.into(),
-        data: HashMap::from([
+        data: value_writes([
             ("label".into(), text("Receipt")),
             ("total".into(), crate::common::money_cell("10.5", "EUR")),
             ("day".into(), crate::common::temporal_cell("2024-02-29")),
@@ -1536,7 +1543,7 @@ async fn money_and_temporal_labels_match_the_same_canonical_values_as_reads() {
             import_id: import_id.clone(), table_name: CHILD_TABLE.into(),
             expected_table_revision: import_contract_revision(&context.pool, &context.profile_name, CHILD_TABLE).await,
             rows: vec![TableDataImportRow {
-                data: HashMap::from([("label".into(), text("one column")), (LINK_ALIAS.into(), text(value))]),
+                data: value_writes([("label".into(), text("one column")), (LINK_ALIAS.into(), text(value))]),
                 link_matches: vec![ImportLinkMatch { link_column: LINK_ALIAS.into(), by: Some(By::TargetColumn(column.into())) }],
                 reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key as i32,
             }],
@@ -1546,7 +1553,7 @@ async fn money_and_temporal_labels_match_the_same_canonical_values_as_reads() {
     }
     post_table_data(&context.pool, PostTableDataRequest {
         profile_name: context.profile_name.clone(), table_name: PARENT_TABLE.into(),
-        data: HashMap::from([
+        data: value_writes([
             ("label".into(), text("Receipt")),
             ("total".into(), crate::common::money_cell("10.5", "EUR")),
             ("day".into(), crate::common::temporal_cell("2024-02-29")),

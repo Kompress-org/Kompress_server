@@ -8,7 +8,6 @@ use server::db::DatabaseContext;
 use server::search::IndexCommand;
 use server::table_definition::{delete_profile, delete_table, post_table_definition};
 use server::tables_data::post_table_data;
-use std::collections::HashMap;
 use tonic::Code;
 use uuid::Uuid;
 
@@ -108,7 +107,7 @@ async fn deleting_a_nonempty_account_catalogue_is_rejected_without_unregistering
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "chart_of_accounts".to_string(),
-            data: HashMap::from([(
+            data: common::cell_input::value_writes([(
                 "account".to_string(),
                 Value {
                     kind: Some(Kind::Text("100".to_string())),
@@ -328,7 +327,7 @@ async fn profile_deletion_names_user_tables_that_contain_data_and_changes_nothin
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "used_orders".to_string(),
-            data: HashMap::from([(
+            data: common::cell_input::value_writes([(
                 "name".to_string(),
                 Value {
                     kind: Some(Kind::Text("keep me".to_string())),

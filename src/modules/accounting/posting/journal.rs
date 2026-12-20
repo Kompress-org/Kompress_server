@@ -1970,7 +1970,7 @@ mod tests {
                 PostTableDataRequest {
                     profile_name: "company".into(),
                     table_name: "accounts".into(),
-                    data: std::collections::HashMap::from([(
+                    data: common::cell_input::value_writes([(
                         "code".into(),
                         common::proto::kompress::common::CellValue {
                             kind: Some(common::proto::kompress::common::cell_value::Kind::Text(code.into())),

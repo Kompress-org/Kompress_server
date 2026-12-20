@@ -443,7 +443,7 @@ async fn failed_later_pool_rolls_back_all_events_quantities_and_activation(pool:
         PostTableDataRequest {
             profile_name: "inventory_first".into(),
             table_name: "items".into(),
-            data: std::collections::HashMap::from([(
+            data: common::cell_input::value_writes([(
                 "name".into(),
                 common::proto::kompress::common::CellValue {
                     kind: Some(common::proto::kompress::common::cell_value::Kind::Text(

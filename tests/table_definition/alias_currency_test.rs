@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use crate::common::{
     enable_profile_modules, setup_isolated_db, superadmin_request, unique_profile_name,
 };
+use common::cell_input::value_writes;
 use common::proto::kompress::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, ColumnPresentation, CopyProfileRequest,
     ExportProfileBlueprintRequest, GetProfileDetailsRequest, ImportProfileBlueprintRequest,
@@ -262,7 +263,7 @@ impl MoneyFixture {
             PostTableDataRequest {
                 profile_name: self.profile.clone(),
                 table_name: TABLE.into(),
-                data,
+                data: value_writes(data),
             },
             &self.indexer,
         )
@@ -479,7 +480,7 @@ impl MoneyFixture {
                     rows: rows
                         .into_iter()
                         .map(|data| TableDataImportRow {
-                            data,
+                            data: value_writes(data),
                             reference_match:
                                 common::proto::kompress::tables_data::ImportReferenceMatch::Key
                                     as i32,
@@ -599,7 +600,7 @@ impl MoneyFixture {
             PostTableDataRequest {
                 profile_name: self.profile.clone(),
                 table_name: TABLE.into(),
-                data,
+                data: value_writes(data),
             },
             &self.indexer,
         )
@@ -698,7 +699,7 @@ async fn cached_money_renames_preserve_identity_values_metadata_and_scripts() {
             table_name: TABLE.into(),
             id: inserted.inserted_id,
             expected_revision: inserted.row_revision,
-            data,
+            data: value_writes(data),
         },
         &fixture.indexer,
     )
@@ -770,7 +771,7 @@ async fn staged_money_imports_resolve_renamed_aliases_once_and_match_direct_writ
     ]) {
         let staged = <TableDataImportRow as prost::Message>::decode(
             payload
-                .strip_prefix(b"physical-columns-v1\0")
+                .strip_prefix(b"physical-columns-v2\0")
                 .expect("staged keys must be marked physical"),
         )
         .unwrap();
@@ -780,7 +781,7 @@ async fn staged_money_imports_resolve_renamed_aliases_once_and_match_direct_writ
             .zip(amounts)
             .map(|(column, amount)| (column.physical.clone(), crate::common::money_cell(amount, column.currency.as_deref().unwrap())))
             .collect();
-        assert_eq!(staged.data, expected);
+        assert_eq!(staged.data, value_writes(expected));
     }
     let committed = fixture
         .service()
@@ -832,7 +833,7 @@ async fn money_write_paths_reject_stale_duplicate_unknown_and_unmapped_names_ato
             PostTableDataRequest {
                 profile_name: fixture.profile.clone(),
                 table_name: TABLE.into(),
-                data: data.clone(),
+                data: value_writes(data.clone()),
             },
             &fixture.indexer,
         )
@@ -851,7 +852,7 @@ async fn money_write_paths_reject_stale_duplicate_unknown_and_unmapped_names_ato
                 table_name: TABLE.into(),
                 id: inserted.inserted_id,
                 expected_revision: inserted.row_revision,
-                data: data.clone(),
+                data: value_writes(data.clone()),
             },
             &fixture.indexer,
         )
@@ -1286,7 +1287,7 @@ async fn malformed_money_is_rejected_before_scripts_in_post_and_put() {
                 PostTableDataRequest {
                     profile_name: fixture.profile.clone(),
                     table_name: TABLE.into(),
-                    data: data.clone(),
+                    data: value_writes(data.clone()),
                 },
                 &fixture.indexer,
             )
@@ -1310,7 +1311,7 @@ async fn malformed_money_is_rejected_before_scripts_in_post_and_put() {
                     table_name: TABLE.into(),
                     id: inserted.inserted_id,
                     expected_revision: inserted.row_revision,
-                    data,
+                    data: value_writes(data),
                 },
                 &fixture.indexer,
             )
@@ -1365,7 +1366,7 @@ async fn tables_without_money_columns_keep_defaults_for_the_first_money_addition
             PostTableDataRequest {
                 profile_name: fixture.profile.clone(),
                 table_name: table.into(),
-                data: HashMap::from([("Note".into(), text("keep this row"))]),
+                data: value_writes([("Note".into(), text("keep this row"))]),
             },
             &fixture.indexer,
         )
@@ -1423,7 +1424,7 @@ async fn tables_without_money_columns_keep_defaults_for_the_first_money_addition
                 table_name: table.into(),
                 id: inserted.inserted_id,
                 expected_revision: inserted.row_revision,
-                data: HashMap::from([
+                data: value_writes([
                     ("Inherited".into(), crate::common::money_cell("12.3455", expected_currency)),
                     ("Explicit".into(), crate::common::money_cell("12.3455", "KWD")),
                 ]),

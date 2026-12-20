@@ -984,7 +984,7 @@ async fn account_number_search_uses_catalog_column_and_current_alias() {
             PostTableDataRequest {
                 profile_name: profile_name.clone(),
                 table_name: "accounts".into(),
-                data: HashMap::from([(
+                data: common::cell_input::value_writes([(
                     "account".into(),
                     Value {
                         kind: Some(Kind::Text(path.into())),
@@ -1128,7 +1128,7 @@ mod linked_index {
     ) -> (i64, i64) {
         let row = post_table_data(pool, PostTableDataRequest {
             profile_name: profile.into(), table_name: table.into(),
-            data: data.iter().map(|(key, value)| ((*key).into(), value.clone())).collect(),
+            data: data.iter().map(|(key, value)| ((*key).into(), value.clone().into())).collect(),
         }, sender).await.unwrap();
         (row.inserted_id, row.row_revision)
     }
@@ -1217,7 +1217,7 @@ mod linked_index {
         }
         let updated = put_table_data(&pool, PutTableDataRequest {
             profile_name: profile.clone(), table_name: "customers".into(), id: customer, expected_revision: saved_version.row_revision,
-            data: HashMap::from([("private_note".into(), value("Unshown"))]),
+            data: common::cell_input::value_writes([("private_note".into(), value("Unshown"))]),
         }, &sender).await.unwrap();
         synchronize_search_index(&pool).await.unwrap();
         let generations = sqlx::query_scalar::<_, i64>("SELECT generation FROM search_index_outbox WHERE profile_name = $1 AND table_name IN ('copied_invoices', 'lookup_invoices')")
@@ -1236,7 +1236,7 @@ mod linked_index {
         put_table_data(&pool, PutTableDataRequest {
             profile_name: profile.clone(), table_name: "customers".into(), id: customer,
             expected_revision: updated.row_revision,
-            data: HashMap::from([("name".into(), value("Newname")), ("ico".into(), value("ICObeta"))]),
+            data: common::cell_input::value_writes([("name".into(), value("Newname")), ("ico".into(), value("ICObeta"))]),
         }, &sender).await.unwrap();
         synchronize_search_index(&pool).await.unwrap();
         for (name, id) in &owners {
@@ -1293,7 +1293,7 @@ mod linked_index {
         // The order's label stays "Acme"; only the linked id changes.
         put_table_data(&pool, PutTableDataRequest {
             profile_name: profile.clone(), table_name: "orders".into(), id: order,
-            expected_revision: revision, data: HashMap::from([("customer".into(), link(second))]),
+            expected_revision: revision, data: common::cell_input::value_writes([("customer".into(), link(second))]),
         }, &sender).await.unwrap();
         synchronize_search_index(&pool).await.unwrap();
         assert!(hits(&pool, &profile, Some("invoices"), "Firstico").await.is_empty());
@@ -1317,7 +1317,7 @@ mod linked_index {
         assert_eq!(hits(&pool, &profile, Some("invoices"), "Oldland").await, [("invoices".into(), invoice)]);
         put_table_data(&pool, PutTableDataRequest {
             profile_name: profile.clone(), table_name: "countries".into(), id: country,
-            expected_revision: revision, data: HashMap::from([("name".into(), value("Newland"))]),
+            expected_revision: revision, data: common::cell_input::value_writes([("name".into(), value("Newland"))]),
         }, &sender).await.unwrap();
         synchronize_search_index(&pool).await.unwrap();
         assert!(hits(&pool, &profile, Some("invoices"), "Oldland").await.is_empty());
@@ -1355,7 +1355,7 @@ mod linked_index {
         let saved_version = save_row_version(&pool, save_version_request("customers", customer, customer_revision), uuid::Uuid::nil()).await.unwrap();
         put_table_data(&pool, PutTableDataRequest {
             profile_name: profile.clone(), table_name: "customers".into(), id: customer,
-            expected_revision: saved_version.row_revision, data: HashMap::from([("name".into(), value("Newname"))]),
+            expected_revision: saved_version.row_revision, data: common::cell_input::value_writes([("name".into(), value("Newname"))]),
         }, &sender).await.unwrap();
         synchronize_search_index(&pool).await.unwrap();
         for (scope, query, shown) in [

@@ -1,6 +1,7 @@
 use server::db::DatabaseContext;
 // tests/common/mod.rs
 
+use common::cell_input::value_writes;
 use rand::RngExt;
 use rand::distr::Alphanumeric;
 use server::auth::{jwt::Claims, middleware::AuthenticatedUser, rbac};
@@ -602,7 +603,7 @@ pub async fn configure_rate_sources_fixture(pool: &DatabaseContext, profile_name
             PostTableDataRequest {
                 profile_name: profile_name.to_string(),
                 table_name: "rate_sources".into(),
-                data: HashMap::from([
+                data: value_writes([
                     ("foreign_currency".into(), text(currency)),
                     ("source_id".into(), text("ecb")),
                     (
@@ -768,7 +769,7 @@ pub async fn create_account_fixture(
         PostTableDataRequest {
             profile_name: request.profile_name.clone(),
             table_name: "chart_of_accounts".to_string(),
-            data,
+            data: value_writes(data),
         },
         &indexer_tx,
     )
@@ -871,7 +872,7 @@ pub async fn close_balance_only_fixture(
                 PostTableDataRequest {
                     profile_name: profile.clone(),
                     table_name: table,
-                    data: HashMap::from([
+                    data: value_writes([
                         (account_alias, text("999999")),
                         (alias, text("P")),
                     ]),
@@ -886,7 +887,7 @@ pub async fn close_balance_only_fixture(
                 PostTableDataRequest {
                     profile_name: profile,
                     table_name: "pl_rules".into(),
-                    data: HashMap::from([("result_account".into(), link_cell(result))]),
+                    data: value_writes([("result_account".into(), link_cell(result))]),
                 },
                 &indexer,
             )
@@ -921,19 +922,12 @@ pub fn money(amount: &str, currency: &str) -> Option<::common::proto::kompress::
     })
 }
 
-pub fn manual_cell(value: ::common::proto::kompress::common::CellValue) -> ::common::proto::kompress::common::CellValue {
-    use ::common::proto::kompress::common::{CellValue, cell_value::Kind};
-    CellValue { kind: Some(Kind::ManualValue(Box::new(value))) }
+pub fn manual_cell(value: ::common::proto::kompress::common::CellValue) -> ::common::proto::kompress::common::CellWrite {
+    ::common::proto::kompress::common::CellWrite::manual(value)
 }
 
-pub fn automatic_cell() -> ::common::proto::kompress::common::CellValue {
-    use ::common::proto::kompress::common::{CellValue, Empty, cell_value::Kind};
-    CellValue { kind: Some(Kind::AutomaticValue(Empty {})) }
-}
-
-pub fn reset_cell() -> ::common::proto::kompress::common::CellValue {
-    use ::common::proto::kompress::common::{CellValue, Empty, cell_value::Kind};
-    CellValue { kind: Some(Kind::ResetValue(Empty {})) }
+pub fn automatic_cell() -> ::common::proto::kompress::common::CellWrite {
+    ::common::proto::kompress::common::CellWrite::automatic()
 }
 
 pub fn decimal_cell(value: impl ToString) -> ::common::proto::kompress::common::CellValue {
@@ -981,7 +975,7 @@ pub async fn saved_rate_fixture(pool: &DatabaseContext, profile: &str, date: &st
     let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
     server::tables_data::post_table_data(pool, common::proto::kompress::tables_data::PostTableDataRequest {
         profile_name: profile.into(), table_name: "custom_rates".into(),
-        data: std::collections::HashMap::from([
+        data: value_writes([
             ("rate_date".into(), temporal_cell(date)),
             ("accounting_currency".into(), text("EUR")), ("accounting_units".into(), decimal("1")),
             ("foreign_currency".into(), text(currency)), ("foreign_units".into(), decimal(units)),

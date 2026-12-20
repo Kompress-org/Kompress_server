@@ -7,7 +7,7 @@ mod staging;
 pub(crate) use apply::commit;
 pub(crate) use staging::{abort, begin, profile_for_actor, stage, staged_tables_for_actor};
 
-const PHYSICAL_ROW_FORMAT: &[u8] = b"physical-columns-v1\0";
+const PHYSICAL_ROW_FORMAT: &[u8] = b"physical-columns-v2\0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case", no_pg_array)]
@@ -59,7 +59,7 @@ mod tests {
     #[test]
     fn stored_import_rows_require_the_physical_name_format() {
         let row = common::proto::kompress::tables_data::TableDataImportRow {
-            data: std::collections::HashMap::from([(
+            data: common::cell_input::value_writes([(
                 "1".to_string(),
                 common::proto::kompress::common::CellValue {
                     kind: Some(common::proto::kompress::common::cell_value::Kind::Text(

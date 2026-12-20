@@ -2,6 +2,7 @@
 //! only by asking for it, so two accounting cases on the same day can be converted
 //! differently and on purpose. Asking for nothing always means the ECB reference rate.
 
+use common::cell_input::value_writes;
 use common::proto::kompress::accounting::{JournalLineInput, JournalSide, PostJournalRequest};
 use common::proto::kompress::exchange_rates::{
     ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource, ListConversionEvidenceRequest,
@@ -117,7 +118,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
             PostTableDataRequest {
                 profile_name: profile_name.clone(),
                 table_name: "chart_of_accounts".into(),
-                data,
+                data: value_writes(data),
             },
             &indexer,
         )
@@ -148,7 +149,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "chart_of_accounts".into(),
-            data: HashMap::from([
+            data: value_writes([
                 ("account".into(), string_value("431")),
                 ("Statement class".into(), string_value("P")),
             ]),
@@ -164,7 +165,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "pl_rules".into(),
-            data: HashMap::from([("result_account".into(), crate::common::link_cell(result))]),
+            data: value_writes([("result_account".into(), crate::common::link_cell(result))]),
         },
         &indexer,
     )
@@ -240,7 +241,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
             PostTableDataRequest {
                 profile_name: profile_name.clone(),
                 table_name: "fx_rules".into(),
-                data: incomplete
+                data: value_writes(incomplete)
             },
             &indexer
         )
@@ -252,7 +253,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "fx_rules".into(),
-            data: automatic.clone(),
+            data: value_writes(automatic.clone()),
         },
         &indexer,
     )
@@ -264,7 +265,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
             PostTableDataRequest {
                 profile_name: profile_name.clone(),
                 table_name: "fx_rules".into(),
-                data: automatic
+                data: value_writes(automatic)
             },
             &indexer
         )
@@ -280,7 +281,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "fx_rules".into(),
-            data: manual,
+            data: value_writes(manual),
         },
         &indexer,
     )
@@ -842,7 +843,7 @@ async fn disabled_module_keeps_custom_rates_readable_but_rejects_writes() {
             profile_name: profile_name.clone(),
             table_name: "custom_rates".into(),
             id: rate.inserted_id,
-            data: HashMap::from([("note".into(), string_value("changed"))]),
+            data: value_writes([("note".into(), string_value("changed"))]),
             expected_revision: rate.row_revision,
         },
         &indexer,
@@ -917,7 +918,7 @@ async fn post_custom_rate(
         PostTableDataRequest {
             profile_name: profile_name.to_string(),
             table_name: "custom_rates".to_string(),
-            data,
+            data: value_writes(data),
         },
         &indexer_tx,
     )
@@ -952,7 +953,7 @@ async fn update_custom_rate(
             profile_name: profile_name.to_string(),
             table_name: "custom_rates".to_string(),
             id: rate_id,
-            data: HashMap::from([
+            data: value_writes([
                 (
                     "foreign_units".to_string(),
                     decimal_value(units_per_eur.to_string()),
@@ -1477,7 +1478,7 @@ async fn updating_a_rate_into_an_active_duplicate_is_refused() {
             profile_name,
             table_name: "custom_rates".to_string(),
             id: monday.inserted_id,
-            data: HashMap::from([(
+            data: value_writes([(
                 "rate_date".to_string(),
                 temporal_value(date(FRIDAY).to_string()),
             )]),
@@ -1891,7 +1892,7 @@ async fn profit_loss_transfer_clears_and_reverses_foreign_income_at_recorded_boo
             PostTableDataRequest {
                 profile_name: profile.clone(),
                 table_name: "chart_of_accounts".into(),
-                data: HashMap::from([
+                data: value_writes([
                     ("account".into(), string_value(name)),
                     ("Class".into(), string_value(class)),
                     ("Account currency".into(), string_value(currency)),
@@ -1911,7 +1912,7 @@ async fn profit_loss_transfer_clears_and_reverses_foreign_income_at_recorded_boo
             PostTableDataRequest {
                 profile_name: profile.clone(),
                 table_name: "fx_rules".into(),
-                data: HashMap::from([
+                data: value_writes([
                     ("account".into(), crate::common::link_cell(id(name))),
                     ("mode".into(), string_value("manual")),
                 ]),
@@ -1926,7 +1927,7 @@ async fn profit_loss_transfer_clears_and_reverses_foreign_income_at_recorded_boo
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "pl_rules".into(),
-            data: HashMap::from([(
+            data: value_writes([(
                 "result_account".into(),
                 crate::common::link_cell(id("431")),
             )]),
@@ -2054,7 +2055,7 @@ async fn revaluation_rules_use_shared_storage_with_profile_scoped_links_and_sear
             PostTableDataRequest {
                 profile_name: profile.clone(),
                 table_name: "fx_rules".into(),
-                data: HashMap::from([
+                data: value_writes([
                     ("account".into(), crate::common::link_cell(account)),
                     ("mode".into(), string_value("manual")),
                 ]),
@@ -2070,7 +2071,7 @@ async fn revaluation_rules_use_shared_storage_with_profile_scoped_links_and_sear
                 table_name: "fx_rules".into(),
                 id: rule.inserted_id,
                 expected_revision: rule.row_revision,
-                data: HashMap::from([("reason".into(), string_value("Reviewed manually"))]),
+                data: value_writes([("reason".into(), string_value("Reviewed manually"))]),
             },
             &indexer,
         )
@@ -2154,7 +2155,7 @@ async fn revaluation_rules_use_shared_storage_with_profile_scoped_links_and_sear
         PostTableDataRequest {
             profile_name: second,
             table_name: "fx_rules".into(),
-            data: HashMap::from([
+            data: value_writes([
                 ("account".into(), crate::common::link_cell(accounts[0])),
                 ("mode".into(), string_value("manual")),
             ]),

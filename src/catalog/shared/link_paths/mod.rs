@@ -14,14 +14,17 @@ pub(crate) use matching::*;
 pub(crate) struct CompiledSource {
     pub(crate) live: String,
     snapshot: String,
-    /// Live rows whose overridable values hold the stored override, NULL when
-    /// none, next to the copied value as [`copied_column`].
+    /// Live rows with the raw manual cell, explicit mode and underlying copy.
     pub(crate) overrides: Option<String>,
 }
 
 /// The column an override-reading source names an overridable value's copied value.
 pub(crate) fn copied_column(output: &str) -> String {
     format!("{output}:copied")
+}
+
+pub(crate) fn manual_column(output: &str) -> String {
+    format!("{output}:manual")
 }
 
 /// A selective refresh overrides the shared link position for just one
@@ -209,8 +212,8 @@ fn compile_table(
     let mut pending = table.projections.iter().collect::<Vec<_>>();
     let mut select = format!("SELECT * FROM {physical} WHERE {}", owner.scope_predicate());
     let mut snapshot_select = format!("SELECT * FROM jsonb_populate_record(NULL::{physical}, link_snapshot.value)");
-    // An overridable value's column is stored, so its copied value gets
-    // another name until the stored override, when not NULL, replaces it.
+    // Keep the copied value separate until the mode selects which cell
+    // the row reads. A manual NULL must hide even a nonempty source.
     let mut overridden = Vec::new();
     let mut kept = Vec::new();
     while !pending.is_empty() {
@@ -384,6 +387,18 @@ fn compile_table(
         };
         let mut live_columns = format!("{} AS {}", projected(&source, &output, &sql_type, false)?, quote(&copied));
         let mut frozen_columns = format!("{} AS {}", projected(&source, &output, &sql_type, true)?, quote(&copied));
+        if row.overridable {
+            let key = output.replace('\'', "''");
+            let marker = quote(&manual_column(&output));
+            live_columns.push_str(&format!(
+                ", EXISTS (SELECT 1 FROM table_row_value_overrides entry
+                           WHERE entry.table_definition_id = {table_id} AND entry.row_id = {owner_alias}.id
+                             AND entry.target_column = '{key}') AS {marker}"
+            ));
+            frozen_columns.push_str(&format!(
+                ", (link_snapshot.value -> '$manual' -> '{key}' = 'true'::jsonb) AS {marker}"
+            ));
+        }
         if let Some(output_version) = output_version {
             kept.push(output_version.clone());
             let source_version = row.source_version.clone()
@@ -404,14 +419,14 @@ fn compile_table(
     };
     let overrides = (!overridden.is_empty()).then(|| relation(&select));
     if !overridden.is_empty() {
-        let coalesced = overridden.iter().map(|output| format!(
-            " || jsonb_build_object('{}', COALESCE(link_overrides.{}, link_overrides.{}))",
-            output.replace('\'', "''"), quote(output), quote(&copied_column(output)),
+        let selected = overridden.iter().map(|output| format!(
+            " || jsonb_build_object('{}', CASE WHEN link_overrides.{} THEN link_overrides.{} ELSE link_overrides.{} END)",
+            output.replace('\'', "''"), quote(&manual_column(output)), quote(output), quote(&copied_column(output)),
         )).collect::<String>();
         let kept = kept.iter().map(|output| format!(", link_overrides.{}", quote(output))).collect::<String>();
         let apply = |inner: &str| format!(
             "SELECT resolved.*{kept} FROM ({inner}) link_overrides \
-             CROSS JOIN LATERAL jsonb_populate_record(NULL::{physical}, to_jsonb(link_overrides){coalesced}) resolved"
+             CROSS JOIN LATERAL jsonb_populate_record(NULL::{physical}, to_jsonb(link_overrides){selected}) resolved"
         );
         select = apply(&select);
         snapshot_select = apply(&snapshot_select);
@@ -519,7 +534,11 @@ pub(crate) fn current_snapshot(source: &TableSource, table_id: i64, alias: &str)
     }
     let held = suspension_sql(source.schema_id, table_id, &format!("{alias}.id"));
     let copied = copied_positions_sql(table_id, &format!("{alias}.id"));
-    format!("to_jsonb({alias}) || jsonb_build_object('$suspended_lookups', {held}, '$copied_positions', {copied})")
+    let manual = format!(
+        "(SELECT jsonb_object_agg(entry.target_column, TRUE) FROM table_row_value_overrides entry
+          WHERE entry.table_definition_id = {table_id} AND entry.row_id = {alias}.id)"
+    );
+    format!("to_jsonb({alias}) || jsonb_build_object('$suspended_lookups', {held}, '$copied_positions', {copied}, '$manual', {manual})")
 }
 
 /// Prefer the immutable snapshot even while a protected row still uses its

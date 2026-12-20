@@ -90,7 +90,7 @@ impl Fixture {
                 table_name: table.to_string(),
                 data: data
                     .into_iter()
-                    .map(|(name, value)| (name.to_string(), value))
+                    .map(|(name, value)| (name.to_string(), value.into()))
                     .collect(),
             },
             &self.indexer,
@@ -109,7 +109,7 @@ impl Fixture {
                 id,
                 data: data
                     .into_iter()
-                    .map(|(name, value)| (name.to_string(), value))
+                    .map(|(name, value)| (name.to_string(), value.into()))
                     .collect(),
                 expected_revision,
             },
