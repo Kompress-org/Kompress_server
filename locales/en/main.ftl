@@ -3244,9 +3244,12 @@ server-receipt-vat-unexpected = VAT rounding can be acknowledged only when appro
 server-receipt-calculation-blocked = The invoice amounts do not reconcile. Review the highlighted differences.
 server-receipt-calculation-acknowledge = Review the calculation differences and confirm the supplier’s amounts before continuing.
 server-receipt-calculation-unexpected = Confirm calculation differences only when approving or posting an invoice with a calculation warning.
-server-receipt-refresh-required = Check the original XML against the current Peppol rules before approving this invoice.
-server-receipt-refresh-unavailable = Only pending or blocked invoices without a current Peppol report can be rechecked.
-server-receipt-official-blocked = Invoice validation failed. Review the errors in the Peppol report.
+server-receipt-refresh-required = Review the original XML again to verify unit prices before approving this invoice.
+server-receipt-refresh-unavailable = You can recheck blocked invoices and pending invoices previously reviewed without unit prices.
+server-receipt-reason = Enter a reason between 1 and 1000 characters long.
+server-receipt-withdraw-unavailable = You can withdraw an approval or rejection only before posting or closing the invoice.
+server-receipt-close-unavailable = Only an approved invoice with no accounting impact can be closed without posting.
+server-receipt-close-confirm = Confirm that this invoice has no accounting impact.
 server-invoice-calculation = Declared { $declared }, calculated { $calculated }, difference { $difference }.
 server-receipt-too-large = The response from the invoice provider exceeds the size limit.
 server-receipt-envelope = The provider returned an invalid XML document envelope.
@@ -3455,6 +3458,3 @@ server-row-restore-limit = This restore includes more than 1,000 items. Restore 
 
 server-data-menu-invalid = The DataMenu layout is invalid.
 server-data-menu-conflict = DataMenu changed on another device. Reload before saving.
-
-server-peppol-validator-unavailable = Peppol validation could not finish. Retry or ask the administrator to check the local validator and its rules.
-server-peppol-validation-size = The XML exceeds the Peppol validator size limit.

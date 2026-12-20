@@ -3244,9 +3244,12 @@ server-receipt-vat-unexpected = Rozdiel zo zaokrúhlenia DPH môžete potvrdiť 
 server-receipt-calculation-blocked = Sumy na faktúre nesúhlasia. Skontrolujte zvýraznené rozdiely.
 server-receipt-calculation-acknowledge = Pred pokračovaním skontrolujte rozdiely vo výpočte a potvrďte sumy dodávateľa.
 server-receipt-calculation-unexpected = Rozdiely vo výpočte môžete potvrdiť iba pri schvaľovaní alebo účtovaní faktúry s týmto upozornením.
-server-receipt-refresh-required = Pred schválením faktúry skontrolujte pôvodné XML podľa aktuálnych pravidiel Peppol.
-server-receipt-refresh-unavailable = Kontrolu môžete zopakovať iba pri čakajúcich alebo zablokovaných faktúrach bez aktuálnej správy o kontrole Peppol.
-server-receipt-official-blocked = Kontrola faktúry zlyhala. Skontrolujte chyby v správe o kontrole Peppol.
+server-receipt-refresh-required = Pred schválením faktúry znova skontrolujte pôvodné XML a overte jednotkové ceny.
+server-receipt-refresh-unavailable = Znova môžete skontrolovať zablokované faktúry a čakajúce faktúry, ktoré boli skontrolované bez jednotkových cien.
+server-receipt-reason = Zadajte dôvod v rozsahu 1 až 1000 znakov.
+server-receipt-withdraw-unavailable = Schválenie alebo zamietnutie môžete odvolať iba pred zaúčtovaním alebo uzavretím faktúry.
+server-receipt-close-unavailable = Bez zaúčtovania môžete uzavrieť iba schválenú faktúru bez vplyvu na účtovníctvo.
+server-receipt-close-confirm = Potvrďte, že táto faktúra nemá vplyv na účtovníctvo.
 server-invoice-calculation = Uvedená suma { $declared }, vypočítaná suma { $calculated }, rozdiel { $difference }.
 server-receipt-too-large = Odpoveď od poskytovateľa faktúr prekračuje povolenú veľkosť.
 server-receipt-envelope = Poskytovateľ vrátil neplatnú obálku dokladu XML.
@@ -3455,6 +3458,3 @@ server-row-restore-limit = Obnova zahŕňa viac ako 1 000 položiek. Obnovte men
 
 server-data-menu-invalid = Rozloženie DataMenu je neplatné.
 server-data-menu-conflict = DataMenu sa zmenilo na inom zariadení. Pred uložením ho znova načítajte.
-
-server-peppol-validator-unavailable = Overenie podľa pravidiel Peppol sa nepodarilo dokončiť. Skúste to znova alebo požiadajte správcu o kontrolu miestneho validátora a jeho pravidiel.
-server-peppol-validation-size = XML prekračuje povolenú veľkosť pre validátor Peppol.

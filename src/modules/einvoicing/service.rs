@@ -652,12 +652,7 @@ pub(crate) async fn receive_documents(
             error,
         };
         match inbox.take_up(&id).await {
-            Ok(Taken::Finished(mut document)) => {
-                // A batch can include thousands of reports. Fetch the full
-                // diagnostics with the invoice and its XML on detail reads.
-                document.official_validation = None;
-                response.documents.push(document);
-            }
+            Ok(Taken::Finished(document)) => response.documents.push(document),
             Ok(Taken::Settled) => {}
             Ok(Taken::Busy) => continue,
             Err(error) => {
@@ -721,6 +716,7 @@ impl Inbox<'_> {
                 let received = NewReceived {
                     schema_id: self.schema_id,
                     channel_id: self.channel.id,
+                    actor: self.actor,
                     receiver: &self.channel.participant_id,
                     provider_document_id: id,
                     metadata: &metadata,
@@ -766,11 +762,11 @@ impl Inbox<'_> {
                 ));
             }
         }
-        let (state, evidence) = super::incoming::evaluate(&claimed).await?;
+        let (invoice, review_error) = super::incoming::evaluate(&claimed)?;
         let archive_id = if claimed.archive {
             Some(super::archive::store_received(
                 &mut tx, self.schema_id, channel, id, &claimed,
-                evidence.invoice_number.as_deref(), &evidence.review_error, Some(self.actor),
+                invoice.as_ref().map(|value| value.number.as_str()), &review_error, Some(self.actor),
             ).await?)
         } else {
             None
@@ -782,14 +778,18 @@ impl Inbox<'_> {
                 channel_id: channel.id,
                 id,
                 xml_sha256: &claimed.xml_sha256,
-                state,
-                evidence,
+                invoice,
+                review_error: &review_error,
                 archive_id,
             },
         )
         .await?;
-        drop(claimed);
-        super::incoming::commit(tx, channel, id).await.map(Some)
+        let document = storage::received_with_xml(&mut tx, channel, id)
+            .await?
+            .and_then(|found| found.document)
+            .ok_or_else(|| crate::error::internal("the received document is missing"))?;
+        tx.commit().await.map_err(crate::error::internal)?;
+        Ok(Some(document))
     }
 }
 
@@ -798,14 +798,18 @@ impl Inbox<'_> {
 const RECEIVED_PAGE: i64 = 50;
 const RECEIVED_PAGE_MAX: i64 = 200;
 
+fn received_page_size(page_size: i32) -> i64 {
+    match i64::from(page_size) {
+        size if size <= 0 => RECEIVED_PAGE,
+        size => size.min(RECEIVED_PAGE_MAX),
+    }
+}
+
 pub(crate) async fn list_received(
     db: &DatabaseContext,
     request: &api::ListReceivedDocumentsRequest,
 ) -> Result<api::ListReceivedDocumentsResponse, Status> {
-    let limit = match i64::from(request.page_size) {
-        size if size <= 0 => RECEIVED_PAGE,
-        size => size.min(RECEIVED_PAGE_MAX),
-    };
+    let limit = received_page_size(request.page_size);
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
     let channel = storage::load_channel(&mut tx, schema_id, &request.channel).await?;
@@ -836,7 +840,38 @@ pub(crate) async fn get_received(
     let channel = storage::load_channel(&mut tx, schema_id, &request.channel).await?;
     let found = storage::received_with_xml(&mut tx, &channel, request.id).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
-    found.ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-5e2a9c7d1b84"))
+    let mut detail = found.ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-5e2a9c7d1b84"))?;
+    if let Some(document) = &mut detail.document
+        && !document.snapshot_sha256.is_empty()
+    {
+        // Local advice belongs to this view. The stored review and its history
+        // remain governed by the invoice calculations and participant checks.
+        document.official_validation = super::official::validate(&detail.xml).await
+            .map(|report| report.to_proto());
+    }
+    Ok(detail)
+}
+
+pub(crate) async fn list_received_history(
+    db: &DatabaseContext,
+    request: &api::ListReceivedHistoryRequest,
+) -> Result<api::ListReceivedHistoryResponse, Status> {
+    let limit = received_page_size(request.page_size);
+    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
+    let channel = storage::load_channel(&mut tx, schema_id, &request.channel).await?;
+    let before = (request.before_revision != 0).then_some(request.before_revision);
+    let mut events = storage::received_history_page(
+        &mut tx, schema_id, channel.id, request.id, before, limit + 1,
+    ).await?;
+    tx.rollback().await.map_err(crate::error::internal)?;
+    let next_before_revision = if events.len() as i64 > limit {
+        events.truncate(limit as usize);
+        events.last().map(|event| event.revision).unwrap_or_default()
+    } else {
+        0
+    };
+    Ok(api::ListReceivedHistoryResponse { events, next_before_revision })
 }
 
 pub(crate) async fn list_deliveries(

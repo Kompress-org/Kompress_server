@@ -9,13 +9,11 @@ use tonic::Status;
 
 use super::incoming::State;
 use super::invoice_validation::InvoiceV3;
-use super::official::Report;
 use crate::digest::sha256_hex;
 
 const VERSION_1: u8 = 1;
 const VERSION_2: u8 = 2;
 const VERSION_3: u8 = 3;
-const VERSION_4: u8 = 4;
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -262,34 +260,11 @@ struct SnapshotV3 {
     validation: ValidationV3,
 }
 
-// Keep the full report even when no invoice can be projected. Its release,
-// diagnostics and the supplier's original XML digest share one decision hash.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SnapshotV4 {
-    review: SnapshotV3,
-    official: Report,
-}
-
 pub(super) struct VerifiedReview {
     pub invoice: Option<api::ReceivedInvoice>,
     pub validation: api::ReceivedValidation,
     pub vat_differences: Vec<api::ReceivedVatDifference>,
     pub discrepancies: Vec<api::ReceivedDiscrepancy>,
-    pub official: Option<Report>,
-}
-
-impl VerifiedReview {
-    pub fn needs_refresh(&self, state: State) -> Result<bool, Status> {
-        // A later release cannot invalidate an existing business decision.
-        if !matches!(state, State::Pending | State::Blocked) {
-            return Ok(false);
-        }
-        match &self.official {
-            Some(report) => Ok(!report.current()?),
-            None => Ok(true),
-        }
-    }
 }
 
 #[derive(sqlx::FromRow)]
@@ -329,20 +304,17 @@ impl Unreadable {
 }
 
 impl Stored {
-    pub fn seal(
-        xml_sha256: &str, invoice: Option<InvoiceV3>, error: &str, official: Report,
-    ) -> Result<(State, Self), Status> {
+    pub fn seal(xml_sha256: &str, invoice: Option<InvoiceV3>, error: &str) -> Result<Self, Status> {
         let invoice_identity = invoice.as_ref().map(|value| value.identity()).transpose()?;
         let invoice_number = invoice.as_ref().map(|value| value.number.clone());
         let has_vat_rounding = invoice.as_ref().is_some_and(|value| !value.vat_differences.is_empty());
         let has_calculation_warning = invoice.as_ref().is_some_and(InvoiceV3::has_warnings);
-        let blocked = official.blocked() || invoice.as_ref().is_none_or(InvoiceV3::blocked);
         let validation = match invoice {
-            Some(invoice) if blocked && !error.is_empty() => {
+            Some(invoice) if invoice.blocked() && !error.is_empty() => {
                 ValidationV3::Inconsistent(Box::new(invoice), error.into())
             }
-            Some(invoice) if !blocked && error.is_empty() => {
-                if has_calculation_warning || has_vat_rounding || official.has_warnings() {
+            Some(invoice) if !invoice.blocked() && error.is_empty() => {
+                if has_calculation_warning || has_vat_rounding {
                     ValidationV3::Warnings(Box::new(invoice))
                 } else {
                     ValidationV3::Passed(Box::new(invoice))
@@ -355,21 +327,17 @@ impl Stored {
                 ));
             }
         };
-        let mut bytes = vec![VERSION_4];
+        let mut bytes = vec![VERSION_3];
         serde_json::to_writer(
             &mut bytes,
-            &SnapshotV4 {
-                review: SnapshotV3 {
-                    xml_sha256: xml_sha256.into(),
-                    identity: invoice_identity.clone(),
-                    validation,
-                },
-                official,
+            &SnapshotV3 {
+                xml_sha256: xml_sha256.into(),
+                identity: invoice_identity.clone(),
+                validation,
             },
         )
         .map_err(crate::error::internal)?;
-        let state = if blocked { State::Blocked } else { State::Pending };
-        Ok((state, Self {
+        Ok(Self {
             invoice_sha256: Some(sha256_hex(&bytes)),
             invoice_snapshot: Some(bytes),
             invoice_identity,
@@ -378,37 +346,44 @@ impl Stored {
             review_error: error.into(),
             has_vat_rounding,
             has_calculation_warning,
-        }))
+        })
     }
 
-    fn verify_priced(
-        &self, saved: SnapshotV3, official: Option<Report>, xml_sha256: &str, state: State,
+    /// For recording a freshly sealed result. Existing evidence always goes
+    /// through verify, including when its previous evaluation was blocked.
+    pub(super) fn v3_validation(&self, state: State) -> api::ReceivedValidation {
+        if state == State::Blocked {
+            api::ReceivedValidation::V3Blocked
+        } else if self.has_vat_rounding || self.has_calculation_warning {
+            api::ReceivedValidation::V3Warnings
+        } else {
+            api::ReceivedValidation::V3Passed
+        }
+    }
+
+    fn verify_v3(
+        &self, body: &[u8], xml_sha256: &str, state: State,
     ) -> Result<VerifiedReview, Unreadable> {
         use api::ReceivedValidation as ResultKind;
         use Unreadable::Damaged;
 
+        let saved: SnapshotV3 = serde_json::from_slice(body).map_err(|_| Damaged)?;
         if saved.xml_sha256 != xml_sha256 || saved.identity != self.invoice_identity {
             return Err(Damaged);
         }
-        let (passed, warnings, blocked) = if official.is_some() {
-            (ResultKind::V4Passed, ResultKind::V4Warnings, ResultKind::V4Blocked)
-        } else {
-            (ResultKind::V3Passed, ResultKind::V3Warnings, ResultKind::V3Blocked)
-        };
-        let money_warning = self.has_vat_rounding || self.has_calculation_warning;
-        let flagged = money_warning || official.as_ref().is_some_and(Report::has_warnings);
+        let flagged = self.has_vat_rounding || self.has_calculation_warning;
         let (invoice, validation, error) = match saved.validation {
-            ValidationV3::Passed(invoice) if !flagged => (invoice, passed, None),
-            ValidationV3::Warnings(invoice) if flagged => (invoice, warnings, None),
+            ValidationV3::Passed(invoice) if !flagged => (invoice, ResultKind::V3Passed, None),
+            ValidationV3::Warnings(invoice) if flagged => (invoice, ResultKind::V3Warnings, None),
             ValidationV3::Inconsistent(invoice, error) if !error.is_empty() => {
-                (invoice, blocked, Some(error))
+                (invoice, ResultKind::V3Blocked, Some(error))
             }
             ValidationV3::Blocked(error)
                 if state == State::Blocked && !error.is_empty() && error == self.review_error
-                    && !money_warning && self.invoice_number.is_none() && self.invoice_identity.is_none() =>
+                    && !flagged && self.invoice_number.is_none() && self.invoice_identity.is_none() =>
             {
                 return Ok(VerifiedReview {
-                    invoice: None, validation: blocked, official,
+                    invoice: None, validation: ResultKind::V3Blocked,
                     vat_differences: Vec::new(), discrepancies: Vec::new(),
                 });
             }
@@ -416,7 +391,7 @@ impl Stored {
         };
         if error.is_some() != (state == State::Blocked)
             || error.as_deref().unwrap_or_default() != self.review_error
-            || (invoice.blocked() || official.as_ref().is_some_and(Report::blocked)) != error.is_some()
+            || invoice.blocked() != error.is_some()
             || invoice.has_warnings() != self.has_calculation_warning
             || invoice.vat_differences.is_empty() == self.has_vat_rounding
             || Some(&invoice.number) != self.invoice_number.as_ref()
@@ -428,7 +403,6 @@ impl Stored {
         Ok(VerifiedReview {
             invoice: Some(invoice.to_proto()),
             validation,
-            official,
             vat_differences: invoice.vat_differences.iter().map(Difference::to_proto).collect(),
             discrepancies: invoice.discrepancies(),
         })
@@ -446,7 +420,7 @@ impl Stored {
 
         let bytes = self.invoice_snapshot.as_deref().ok_or(Damaged)?;
         let digest = self.invoice_sha256.as_deref().ok_or(Damaged)?;
-        let decided = matches!(state, State::Approved | State::Rejected | State::Journaled);
+        let decided = matches!(state, State::Approved | State::Rejected | State::Journaled | State::ClosedWithoutPosting);
         if sha256_hex(bytes) != digest
             || self.decided_snapshot_sha256.as_deref() != decided.then_some(digest)
         {
@@ -481,14 +455,7 @@ impl Stored {
                 };
                 (saved.xml_sha256, saved.identity, validation, outcome)
             }
-            VERSION_3 => {
-                let saved = serde_json::from_slice(body).map_err(|_| Damaged)?;
-                return self.verify_priced(saved, None, xml_sha256, state);
-            }
-            VERSION_4 => {
-                let saved: SnapshotV4 = serde_json::from_slice(body).map_err(|_| Damaged)?;
-                return self.verify_priced(saved.review, Some(saved.official), xml_sha256, state);
-            }
+            VERSION_3 => return self.verify_v3(body, xml_sha256, state),
             _ => return Err(UnsupportedVersion),
         };
         if source != xml_sha256 || identity != self.invoice_identity || self.has_calculation_warning
@@ -506,7 +473,7 @@ impl Stored {
                     return Err(Damaged);
                 }
                 Ok(VerifiedReview {
-                    invoice: Some(invoice.to_proto()), validation, vat_differences, discrepancies: Vec::new(), official: None,
+                    invoice: Some(invoice.to_proto()), validation, vat_differences, discrepancies: Vec::new(),
                 })
             }
             Err(error) => {
@@ -519,7 +486,7 @@ impl Stored {
                     return Err(Damaged);
                 }
                 Ok(VerifiedReview {
-                    invoice: None, validation, vat_differences: Vec::new(), discrepancies: Vec::new(), official: None,
+                    invoice: None, validation, vat_differences: Vec::new(), discrepancies: Vec::new(),
                 })
             }
         }
@@ -531,101 +498,6 @@ mod tests {
     use super::super::incoming_invoice;
     use super::super::tests::database::{EXPECTED, FULL_CREDIT_NOTE};
     use super::*;
-
-    fn legacy_v3(xml_sha256: &str, invoice: InvoiceV3, error: &str) -> Stored {
-        let identity = invoice.identity().unwrap();
-        let number = invoice.number.clone();
-        let has_vat_rounding = !invoice.vat_differences.is_empty();
-        let has_calculation_warning = invoice.has_warnings();
-        let validation = if invoice.blocked() {
-            ValidationV3::Inconsistent(Box::new(invoice), error.into())
-        } else if has_vat_rounding || has_calculation_warning {
-            ValidationV3::Warnings(Box::new(invoice))
-        } else {
-            ValidationV3::Passed(Box::new(invoice))
-        };
-        let mut bytes = vec![VERSION_3];
-        serde_json::to_writer(&mut bytes, &SnapshotV3 {
-            xml_sha256: xml_sha256.into(), identity: Some(identity.clone()), validation,
-        }).unwrap();
-        Stored {
-            invoice_sha256: Some(sha256_hex(&bytes)),
-            invoice_snapshot: Some(bytes),
-            invoice_identity: Some(identity),
-            invoice_number: Some(number),
-            decided_snapshot_sha256: None,
-            review_error: error.into(),
-            has_vat_rounding,
-            has_calculation_warning,
-        }
-    }
-
-    fn report(severity: &str) -> Report {
-        serde_json::from_value(serde_json::json!({
-            "version": "3.1.0",
-            "issues": [{
-                "layer": "peppol", "severity": severity, "rule_id": "SK-R-002",
-                "location": "/Invoice/AccountingSupplierParty", "message": "Missing street"
-            }]
-        })).unwrap()
-    }
-
-    #[test]
-    fn official_findings_are_bound_to_the_review_and_do_not_create_money_warnings() {
-        let digest = sha256_hex(EXPECTED.as_bytes());
-        let invoice = || Some(incoming_invoice::parse(EXPECTED).unwrap());
-        let (state, mut stored) = Stored::seal(&digest, invoice(), "", report("warning")).unwrap();
-        assert!(state == State::Pending);
-        assert!(!stored.has_vat_rounding && !stored.has_calculation_warning);
-        let review = stored.verify(&digest, state).unwrap();
-        assert_eq!(review.validation, api::ReceivedValidation::V4Warnings);
-        assert!(review.discrepancies.is_empty() && review.vat_differences.is_empty());
-        let recorded = review.official.unwrap().to_proto();
-        assert_eq!(recorded.version, "3.1.0");
-        assert_eq!(recorded.issues[0].rule_id, "SK-R-002");
-        assert_eq!(recorded.issues[0].severity(), api::Severity::Warning);
-        stored.decided_snapshot_sha256 = stored.invoice_sha256.clone();
-        assert!(stored.verify(&digest, State::Approved).is_ok());
-
-        // The supplier data and XML digest are unchanged. Replacing only the
-        // report must invalidate the decision, even with a new snapshot hash.
-        let bytes = stored.invoice_snapshot.as_mut().unwrap();
-        let at = bytes.windows(5).position(|part| part == b"3.1.0").unwrap();
-        bytes.splice(at..at + 5, b"3.0.22".iter().copied());
-        stored.invoice_sha256 = Some(sha256_hex(bytes));
-        assert!(matches!(stored.verify(&digest, State::Approved), Err(Unreadable::Damaged)));
-
-        assert!(Stored::seal(&digest, invoice(), "", report("error")).is_err());
-        let (state, mut fatal) = Stored::seal(&digest, invoice(), "invalid", report("error")).unwrap();
-        assert!(state == State::Blocked);
-        assert_eq!(fatal.invoice_identity, stored.invoice_identity);
-        let review = fatal.verify(&digest, state).unwrap();
-        assert_eq!(review.validation, api::ReceivedValidation::V4Blocked);
-        assert!(review.official.unwrap().blocked());
-        assert_eq!(review.invoice.unwrap().gross.unwrap().amount, "184.50");
-        fatal.decided_snapshot_sha256 = fatal.invoice_sha256.clone();
-        assert!(matches!(fatal.verify(&digest, State::Approved), Err(Unreadable::Damaged)));
-    }
-
-    #[test]
-    fn a_new_rule_release_requires_review_only_before_a_decision() {
-        let digest = sha256_hex(EXPECTED.as_bytes());
-        let old_version = if Report::passed().to_proto().version == "3.0.22" { "3.1.0" } else { "3.0.22" };
-        let report = serde_json::from_value(serde_json::json!({
-            "version": old_version, "issues": [],
-        })).unwrap();
-        let (state, mut stored) = Stored::seal(
-            &digest, Some(incoming_invoice::parse(EXPECTED).unwrap()), "", report,
-        ).unwrap();
-        let pending = stored.verify(&digest, state).unwrap();
-        assert!(pending.needs_refresh(state).unwrap());
-        stored.decided_snapshot_sha256 = stored.invoice_sha256.clone();
-        for state in [State::Approved, State::Rejected, State::Journaled] {
-            let decided = stored.verify(&digest, state).unwrap();
-            assert!(!decided.needs_refresh(state).unwrap());
-            assert_eq!(decided.official.unwrap().to_proto().version, old_version);
-        }
-    }
 
     #[test]
     fn v1_evidence_is_read_verbatim_without_regenerating_api_or_reparsing_xml() {
@@ -767,11 +639,9 @@ mod tests {
             let digest = sha256_hex(xml.as_bytes());
             let invoice = incoming_invoice::parse(&xml).unwrap();
             let error = if state == State::Blocked { "invalid amount" } else { "" };
-            let mut stored = legacy_v3(&digest, invoice, error);
+            let mut stored = Stored::seal(&digest, Some(invoice), error).unwrap();
             let review = stored.verify(&digest, state).unwrap();
             assert_eq!(review.validation, validation);
-            assert!(review.official.is_none());
-            assert!(review.needs_refresh(state).unwrap());
             assert_eq!(review.discrepancies.len(), 1);
             let discrepancy = &review.discrepancies[0];
             assert_eq!(discrepancy.rule(), api::InvoiceRule::LineNet);
@@ -791,7 +661,8 @@ mod tests {
     #[test]
     fn decision_is_bound_to_the_exact_review_even_if_the_snapshot_hash_is_replaced() {
         let xml = sha256_hex(EXPECTED.as_bytes());
-        let mut review = legacy_v3(&xml, incoming_invoice::parse(EXPECTED).unwrap(), "");
+        let mut review =
+            Stored::seal(&xml, Some(incoming_invoice::parse(EXPECTED).unwrap()), "").unwrap();
         review.decided_snapshot_sha256 = review.invoice_sha256.clone();
         assert_eq!(review.verify(&xml, State::Approved).unwrap().validation, api::ReceivedValidation::V3Passed);
         let bytes = review.invoice_snapshot.as_mut().unwrap();
@@ -811,10 +682,9 @@ mod tests {
 
     #[test]
     fn blocked_reviews_retain_the_original_error_and_distinguish_unknown_versions() {
-        let (_, mut stored) = Stored::seal("xml", None, "wrong receiver", report("error")).unwrap();
+        let mut stored = Stored::seal("xml", None, "wrong receiver").unwrap();
         let review = stored.verify("xml", State::Blocked).unwrap();
-        assert_eq!(review.validation, api::ReceivedValidation::V4Blocked);
-        assert!(review.official.unwrap().blocked());
+        assert_eq!(review.validation, api::ReceivedValidation::V3Blocked);
         assert!(review.invoice.is_none());
         assert!(matches!(
             stored.verify("xml", State::Pending),
@@ -826,60 +696,12 @@ mod tests {
             Err(Unreadable::Damaged)
         ));
         let bytes = stored.invoice_snapshot.as_mut().unwrap();
-        bytes[0] = 5;
+        bytes[0] = 4;
         stored.invoice_sha256 = Some(sha256_hex(bytes));
         assert!(matches!(
             stored.verify("xml", State::Blocked),
             Err(Unreadable::UnsupportedVersion)
         ));
-    }
-
-    #[sqlx::test(migrations = false)]
-    async fn blocked_v3_without_a_projection_can_refresh_but_cannot_be_approved_directly(pool: sqlx::PgPool) {
-        use super::super::{incoming, service, storage};
-        use super::super::tests::database::{CHANNEL, build_preset, listed};
-        use crate::modules::xml::tests::database::{PROFILE, setup};
-
-        let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
-        build_preset(&db).await;
-        let mut connection = db.acquire().await.unwrap();
-        let schema = service::require_enabled(&mut connection, PROFILE).await.unwrap();
-        let channel = storage::load_channel(&mut connection, schema, CHANNEL).await.unwrap();
-        drop(connection);
-        let xml_sha256 = sha256_hex(EXPECTED.as_bytes());
-        let mut bytes = vec![VERSION_3];
-        serde_json::to_writer(&mut bytes, &SnapshotV3 {
-            xml_sha256: xml_sha256.clone(), identity: None,
-            validation: ValidationV3::Blocked("unsupported field".into()),
-        }).unwrap();
-        let digest = sha256_hex(&bytes);
-        let id: i64 = sqlx::query_scalar(
-            "INSERT INTO e_inbox (schema_id, channel_id, provider_document_id, metadata, xml, xml_sha256,
-                                  receiver, invoice_snapshot, invoice_sha256, review_status, review_error, settled_at)
-             VALUES ($1, $2, 'blocked', $3, $4, $5, '0245:2020654321', $6, $7, 'blocked', 'unsupported field', CURRENT_TIMESTAMP)
-             RETURNING id",
-        )
-        .bind(schema).bind(channel.id).bind(listed("blocked")).bind(EXPECTED).bind(&xml_sha256)
-        .bind(&bytes).bind(&digest).fetch_one(&pool).await.unwrap();
-        let detail = service::get_received(&db, &api::GetReceivedDocumentRequest {
-            profile_name: PROFILE.into(), channel: CHANNEL.into(), id,
-        }).await.unwrap();
-        assert!(detail.invoice.is_none());
-        assert!(detail.document.unwrap().validation_refresh_required);
-        let approval = api::DecideReceivedDocumentRequest {
-            profile_name: PROFILE.into(), channel: CHANNEL.into(), id,
-            xml_sha256: xml_sha256.clone(), snapshot_sha256: digest.clone(),
-            decision: api::ReceivedDecision::Approve.into(),
-            ..Default::default()
-        };
-        assert!(incoming::decide(&db, writer.actor, &approval).await.is_err());
-        let refreshed = incoming::refresh(&db, writer.actor, &api::RefreshReceivedDocumentRequest {
-            profile_name: PROFILE.into(), channel: CHANNEL.into(), id, xml_sha256, snapshot_sha256: digest,
-        }).await.unwrap();
-        assert_eq!(refreshed.status(), api::ReceivedStatus::Pending);
-        assert!(refreshed.official_validation.unwrap().issues.is_empty());
-        assert!(refreshed.decided_by.is_empty() && refreshed.journal_id.is_none());
-        assert!(incoming::decide(&db, writer.actor, &approval).await.is_err());
     }
 
     #[sqlx::test(migrations = false)]
@@ -894,15 +716,10 @@ mod tests {
         let schema = service::require_enabled(&mut connection, PROFILE).await.unwrap();
         let channel = storage::load_channel(&mut connection, schema, CHANNEL).await.unwrap();
         drop(connection);
-        for version in [VERSION_1, VERSION_2, VERSION_3] {
-            let xml = match version {
-                VERSION_2 => EXPECTED.replace("12.00</cbc:PriceAmount>", "15.00</cbc:PriceAmount>"),
-                // V3 parsed this invoice, but never ran official EN 16931 validation.
-                VERSION_3 => EXPECTED.replace("SK2020123456", "2020123456"),
-                _ => EXPECTED.to_string(),
-            };
+        for (version, price) in [(VERSION_1, "12.00"), (VERSION_2, "15.00")] {
+            let xml = EXPECTED.replace("12.00</cbc:PriceAmount>", &format!("{price}</cbc:PriceAmount>"));
             let xml_sha256 = sha256_hex(xml.as_bytes());
-            // V1 and V2 accepted the declared line total without checking price.
+            // Both historical validators accepted the declared line total without checking price.
             let invoice = incoming_invoice::parse(EXPECTED).unwrap().review;
             let identity = invoice.identity().unwrap();
             let number = invoice.number.clone();
@@ -913,48 +730,49 @@ mod tests {
                     identity: Some(identity.clone()),
                     validation: Validation::InvoiceAndParticipantsV1Passed(Box::new(invoice.invoice)),
                 }).unwrap();
-            } else if version == VERSION_2 {
+            } else {
                 serde_json::to_writer(&mut initial, &SnapshotV2 {
                     xml_sha256: xml_sha256.clone(),
                     identity: Some(identity.clone()),
                     validation: ValidationV2::Passed(Box::new(invoice)),
                 }).unwrap();
-            } else {
-                let expected = legacy_v3(&xml_sha256, incoming_invoice::parse(&xml).unwrap(), "");
-                initial = expected.invoice_snapshot.unwrap();
             }
             let digest = sha256_hex(&initial);
             let provider = format!("legacy-{version}");
+            let mut tx = db.begin().await.unwrap();
             let id: i64 = sqlx::query_scalar(
                 "INSERT INTO e_inbox (schema_id, channel_id, provider_document_id, metadata, xml, xml_sha256,
-                                      receiver, invoice_snapshot, invoice_sha256, invoice_number, invoice_identity, settled_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, '0245:2020654321', $7, $8, $9, $10, CURRENT_TIMESTAMP)
+                                      receiver, invoice_snapshot, invoice_sha256, invoice_number, invoice_identity,
+                                      received_by, settled_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, '0245:2020654321', $7, $8, $9, $10, $11, CURRENT_TIMESTAMP)
                  RETURNING id",
             )
             .bind(schema).bind(channel.id).bind(&provider).bind(listed(&provider)).bind(&xml).bind(&xml_sha256)
-            .bind(&initial).bind(&digest).bind(number).bind(identity)
-            .fetch_one(&pool).await.unwrap();
-            let opened = service::get_received(&db, &api::GetReceivedDocumentRequest {
-                profile_name: PROFILE.into(), channel: CHANNEL.into(), id,
-            }).await.unwrap().document.unwrap();
-            assert!(opened.validation_refresh_required);
-            assert!(opened.official_validation.is_none());
+            .bind(&initial).bind(&digest).bind(number).bind(identity).bind(writer.actor)
+            .fetch_one(&mut *tx).await.unwrap();
+            let validation = if version == VERSION_1 {
+                api::ReceivedValidation::V1Passed
+            } else {
+                api::ReceivedValidation::V2Passed
+            };
+            storage::append_history(
+                &mut tx, schema, channel.id, id, api::ReceivedHistoryKind::Received, None, "", None, validation,
+            ).await.unwrap();
+            tx.commit().await.unwrap();
             let mut approval = api::DecideReceivedDocumentRequest {
                 profile_name: PROFILE.into(), channel: CHANNEL.into(), id,
-                xml_sha256: xml_sha256.clone(), snapshot_sha256: digest.clone(),
+                xml_sha256: xml_sha256.clone(), snapshot_sha256: digest.clone(), review_revision: 1,
                 decision: api::ReceivedDecision::Approve.into(),
                 ..Default::default()
             };
             assert!(incoming::decide(&db, writer.actor, &approval).await.is_err());
             let mut request = api::RefreshReceivedDocumentRequest {
                 profile_name: PROFILE.into(), channel: CHANNEL.into(), id,
-                xml_sha256: xml_sha256.clone(), snapshot_sha256: "stale".into(),
+                xml_sha256: xml_sha256.clone(), snapshot_sha256: "stale".into(), review_revision: 1,
             };
             assert!(incoming::refresh(&db, writer.actor, &request).await.is_err());
             request.snapshot_sha256 = digest.clone();
             let current = incoming::refresh(&db, writer.actor, &request).await.unwrap();
-            assert!(!current.validation_refresh_required);
-            let official = current.official_validation.as_ref().unwrap();
             assert_ne!(current.snapshot_sha256, digest);
             assert_eq!(current.refreshed_by, writer.actor.to_string());
             assert!(!current.refreshed_at.is_empty());
@@ -963,31 +781,29 @@ mod tests {
             assert!(incoming::decide(&db, writer.actor, &approval).await.is_err());
             approval.snapshot_sha256 = current.snapshot_sha256.clone();
             request.snapshot_sha256 = current.snapshot_sha256.clone();
+            approval.review_revision = current.review_revision;
+            request.review_revision = current.review_revision;
             if version == VERSION_1 {
                 assert_eq!(current.status(), api::ReceivedStatus::Pending);
-                assert_eq!(current.validation(), api::ReceivedValidation::V4Passed);
-                assert!(official.issues.is_empty());
+                assert_eq!(current.validation(), api::ReceivedValidation::V3Passed);
                 assert!(incoming::refresh(&db, writer.actor, &request).await.is_err());
                 let approved = incoming::decide(&db, writer.actor, &approval).await.unwrap();
                 assert_eq!(approved.status(), api::ReceivedStatus::Approved);
             } else {
                 assert_eq!(current.status(), api::ReceivedStatus::Blocked);
-                assert_eq!(current.validation(), api::ReceivedValidation::V4Blocked);
-                if version == VERSION_2 {
-                    assert_eq!(current.discrepancies[0].rule(), api::InvoiceRule::LineNet);
-                } else {
-                    assert!(current.discrepancies.is_empty());
-                    assert!(official.issues.iter().any(|issue| issue.rule_id == "BR-CO-09"
-                        && issue.layer() == api::OfficialLayer::En16931
-                        && issue.severity() == api::Severity::Error));
-                }
+                assert_eq!(current.validation(), api::ReceivedValidation::V3Blocked);
+                assert_eq!(current.discrepancies[0].rule(), api::InvoiceRule::LineNet);
                 assert!(incoming::decide(&db, writer.actor, &approval).await.is_err());
+                let rechecked = incoming::refresh(&db, writer.actor, &request).await.unwrap();
+                assert_eq!(rechecked.status(), api::ReceivedStatus::Blocked);
+                assert_eq!(rechecked.snapshot_sha256, current.snapshot_sha256);
+                assert_eq!(rechecked.review_revision, current.review_revision + 1);
             }
             assert!(incoming::refresh(&db, writer.actor, &request).await.is_err());
             let rows = sqlx::query_as::<_, (String, String, Vec<u8>, String, String)>(
                 "SELECT xml, source_xml_sha256, prior_snapshot, prior_sha256, replacement_sha256
                  FROM e_inbox JOIN e_inbox_review_history ON inbox_id = id
-                 WHERE schema_id = $1 AND channel_id = $2 AND id = $3",
+                 WHERE schema_id = $1 AND channel_id = $2 AND id = $3 AND prior_snapshot IS NOT NULL",
             )
             .bind(schema).bind(channel.id).bind(id)
             .fetch_all(&pool).await.unwrap();
