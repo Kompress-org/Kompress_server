@@ -349,6 +349,18 @@ impl Stored {
         })
     }
 
+    /// For recording a freshly sealed result. Existing evidence always goes
+    /// through verify, including when its previous evaluation was blocked.
+    pub(super) fn v3_validation(&self, state: State) -> api::ReceivedValidation {
+        if state == State::Blocked {
+            api::ReceivedValidation::V3Blocked
+        } else if self.has_vat_rounding || self.has_calculation_warning {
+            api::ReceivedValidation::V3Warnings
+        } else {
+            api::ReceivedValidation::V3Passed
+        }
+    }
+
     fn verify_v3(
         &self, body: &[u8], xml_sha256: &str, state: State,
     ) -> Result<VerifiedReview, Unreadable> {
@@ -408,7 +420,7 @@ impl Stored {
 
         let bytes = self.invoice_snapshot.as_deref().ok_or(Damaged)?;
         let digest = self.invoice_sha256.as_deref().ok_or(Damaged)?;
-        let decided = matches!(state, State::Approved | State::Rejected | State::Journaled);
+        let decided = matches!(state, State::Approved | State::Rejected | State::Journaled | State::ClosedWithoutPosting);
         if sha256_hex(bytes) != digest
             || self.decided_snapshot_sha256.as_deref() != decided.then_some(digest)
         {
@@ -727,25 +739,36 @@ mod tests {
             }
             let digest = sha256_hex(&initial);
             let provider = format!("legacy-{version}");
+            let mut tx = db.begin().await.unwrap();
             let id: i64 = sqlx::query_scalar(
                 "INSERT INTO e_inbox (schema_id, channel_id, provider_document_id, metadata, xml, xml_sha256,
-                                      receiver, invoice_snapshot, invoice_sha256, invoice_number, invoice_identity, settled_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, '0245:2020654321', $7, $8, $9, $10, CURRENT_TIMESTAMP)
+                                      receiver, invoice_snapshot, invoice_sha256, invoice_number, invoice_identity,
+                                      received_by, settled_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, '0245:2020654321', $7, $8, $9, $10, $11, CURRENT_TIMESTAMP)
                  RETURNING id",
             )
             .bind(schema).bind(channel.id).bind(&provider).bind(listed(&provider)).bind(&xml).bind(&xml_sha256)
-            .bind(&initial).bind(&digest).bind(number).bind(identity)
-            .fetch_one(&pool).await.unwrap();
+            .bind(&initial).bind(&digest).bind(number).bind(identity).bind(writer.actor)
+            .fetch_one(&mut *tx).await.unwrap();
+            let validation = if version == VERSION_1 {
+                api::ReceivedValidation::V1Passed
+            } else {
+                api::ReceivedValidation::V2Passed
+            };
+            storage::append_history(
+                &mut tx, schema, channel.id, id, api::ReceivedHistoryKind::Received, None, "", None, validation,
+            ).await.unwrap();
+            tx.commit().await.unwrap();
             let mut approval = api::DecideReceivedDocumentRequest {
                 profile_name: PROFILE.into(), channel: CHANNEL.into(), id,
-                xml_sha256: xml_sha256.clone(), snapshot_sha256: digest.clone(),
+                xml_sha256: xml_sha256.clone(), snapshot_sha256: digest.clone(), review_revision: 1,
                 decision: api::ReceivedDecision::Approve.into(),
                 ..Default::default()
             };
             assert!(incoming::decide(&db, writer.actor, &approval).await.is_err());
             let mut request = api::RefreshReceivedDocumentRequest {
                 profile_name: PROFILE.into(), channel: CHANNEL.into(), id,
-                xml_sha256: xml_sha256.clone(), snapshot_sha256: "stale".into(),
+                xml_sha256: xml_sha256.clone(), snapshot_sha256: "stale".into(), review_revision: 1,
             };
             assert!(incoming::refresh(&db, writer.actor, &request).await.is_err());
             request.snapshot_sha256 = digest.clone();
@@ -758,6 +781,8 @@ mod tests {
             assert!(incoming::decide(&db, writer.actor, &approval).await.is_err());
             approval.snapshot_sha256 = current.snapshot_sha256.clone();
             request.snapshot_sha256 = current.snapshot_sha256.clone();
+            approval.review_revision = current.review_revision;
+            request.review_revision = current.review_revision;
             if version == VERSION_1 {
                 assert_eq!(current.status(), api::ReceivedStatus::Pending);
                 assert_eq!(current.validation(), api::ReceivedValidation::V3Passed);
@@ -769,12 +794,16 @@ mod tests {
                 assert_eq!(current.validation(), api::ReceivedValidation::V3Blocked);
                 assert_eq!(current.discrepancies[0].rule(), api::InvoiceRule::LineNet);
                 assert!(incoming::decide(&db, writer.actor, &approval).await.is_err());
+                let rechecked = incoming::refresh(&db, writer.actor, &request).await.unwrap();
+                assert_eq!(rechecked.status(), api::ReceivedStatus::Blocked);
+                assert_eq!(rechecked.snapshot_sha256, current.snapshot_sha256);
+                assert_eq!(rechecked.review_revision, current.review_revision + 1);
             }
             assert!(incoming::refresh(&db, writer.actor, &request).await.is_err());
             let rows = sqlx::query_as::<_, (String, String, Vec<u8>, String, String)>(
                 "SELECT xml, source_xml_sha256, prior_snapshot, prior_sha256, replacement_sha256
                  FROM e_inbox JOIN e_inbox_review_history ON inbox_id = id
-                 WHERE schema_id = $1 AND channel_id = $2 AND id = $3",
+                 WHERE schema_id = $1 AND channel_id = $2 AND id = $3 AND prior_snapshot IS NOT NULL",
             )
             .bind(schema).bind(channel.id).bind(id)
             .fetch_all(&pool).await.unwrap();

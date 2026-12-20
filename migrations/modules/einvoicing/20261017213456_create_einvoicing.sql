@@ -112,6 +112,7 @@ CREATE TABLE e_inbox (
     has_vat_rounding BOOLEAN NOT NULL DEFAULT FALSE,
     has_calculation_warning BOOLEAN NOT NULL DEFAULT FALSE,
     review_status TEXT NOT NULL DEFAULT 'pending',
+    review_revision BIGINT NOT NULL DEFAULT 1,
     review_error TEXT NOT NULL DEFAULT '',
     decided_by UUID,
     decided_at TIMESTAMPTZ,
@@ -126,6 +127,7 @@ CREATE TABLE e_inbox (
     journaled_by UUID,
     journaled_at TIMESTAMPTZ,
     archive_id BIGINT,
+    received_by UUID NOT NULL,
     received_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     settled_at TIMESTAMPTZ
 );
@@ -134,20 +136,30 @@ CREATE TABLE e_inbox (
 CREATE UNIQUE INDEX einvoicing_received_document_key ON e_inbox (channel_id, provider_document_id);
 -- Preserve every provider receipt. Only one can be approved for this supplier document.
 CREATE UNIQUE INDEX einvoicing_approved_invoice_key ON e_inbox (schema_id, invoice_identity)
-    WHERE review_status IN ('approved', 'journaled');
+    WHERE review_status IN ('approved', 'journaled', 'closed_without_posting');
 CREATE INDEX einvoicing_received_channel_idx ON e_inbox (channel_id, id DESC);
 CREATE INDEX einvoicing_received_schema_idx ON e_inbox (schema_id, id DESC);
 
 CREATE INDEX einvoicing_received_import_idx ON e_inbox (import_id);
 
--- A refreshed review supersedes the pending snapshot, never the received XML.
+-- One event per committed review revision. A re-check may yield the same digest.
 CREATE TABLE e_inbox_review_history (
     inbox_id BIGINT NOT NULL REFERENCES e_inbox(id) ON DELETE CASCADE,
+    revision BIGINT NOT NULL,
+    kind INTEGER NOT NULL,
+    review_status TEXT NOT NULL,
+    validation INTEGER NOT NULL,
+    actor UUID NOT NULL,
+    occurred_at TIMESTAMPTZ NOT NULL,
+    reason TEXT NOT NULL,
+    review_error TEXT NOT NULL,
+    vat_acknowledged BOOLEAN NOT NULL,
+    calculation_acknowledged BOOLEAN NOT NULL,
+    journal_id BIGINT,
     source_xml_sha256 TEXT NOT NULL,
-    prior_snapshot BYTEA NOT NULL,
-    prior_sha256 TEXT NOT NULL,
+    -- Preserve the superseded bytes on refresh. Other events refer to their digest.
+    prior_snapshot BYTEA,
+    prior_sha256 TEXT,
     replacement_sha256 TEXT NOT NULL,
-    refreshed_by UUID NOT NULL,
-    refreshed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (inbox_id, replacement_sha256)
+    PRIMARY KEY (inbox_id, revision)
 );

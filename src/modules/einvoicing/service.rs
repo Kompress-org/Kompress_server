@@ -707,6 +707,7 @@ impl Inbox<'_> {
                 let received = NewReceived {
                     schema_id: self.schema_id,
                     channel_id: self.channel.id,
+                    actor: self.actor,
                     receiver: &self.channel.participant_id,
                     provider_document_id: id,
                     metadata: &metadata,
@@ -788,14 +789,18 @@ impl Inbox<'_> {
 const RECEIVED_PAGE: i64 = 50;
 const RECEIVED_PAGE_MAX: i64 = 200;
 
+fn received_page_size(page_size: i32) -> i64 {
+    match i64::from(page_size) {
+        size if size <= 0 => RECEIVED_PAGE,
+        size => size.min(RECEIVED_PAGE_MAX),
+    }
+}
+
 pub(crate) async fn list_received(
     db: &DatabaseContext,
     request: &api::ListReceivedDocumentsRequest,
 ) -> Result<api::ListReceivedDocumentsResponse, Status> {
-    let limit = match i64::from(request.page_size) {
-        size if size <= 0 => RECEIVED_PAGE,
-        size => size.min(RECEIVED_PAGE_MAX),
-    };
+    let limit = received_page_size(request.page_size);
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
     let channel = storage::load_channel(&mut tx, schema_id, &request.channel).await?;
@@ -827,6 +832,28 @@ pub(crate) async fn get_received(
     let found = storage::received_with_xml(&mut tx, &channel, request.id).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
     found.ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-5e2a9c7d1b84"))
+}
+
+pub(crate) async fn list_received_history(
+    db: &DatabaseContext,
+    request: &api::ListReceivedHistoryRequest,
+) -> Result<api::ListReceivedHistoryResponse, Status> {
+    let limit = received_page_size(request.page_size);
+    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
+    let channel = storage::load_channel(&mut tx, schema_id, &request.channel).await?;
+    let before = (request.before_revision != 0).then_some(request.before_revision);
+    let mut events = storage::received_history_page(
+        &mut tx, schema_id, channel.id, request.id, before, limit + 1,
+    ).await?;
+    tx.rollback().await.map_err(crate::error::internal)?;
+    let next_before_revision = if events.len() as i64 > limit {
+        events.truncate(limit as usize);
+        events.last().map(|event| event.revision).unwrap_or_default()
+    } else {
+        0
+    };
+    Ok(api::ListReceivedHistoryResponse { events, next_before_revision })
 }
 
 pub(crate) async fn list_deliveries(
