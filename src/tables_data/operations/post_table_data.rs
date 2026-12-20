@@ -902,6 +902,8 @@ async fn post_table_data_attempt(
             });
         }
     }
+    let mut linked_inputs = crate::steel::snapshot::LinkedInputs::default();
+    derived_model.check_presence(&mut *tx, table_def.id, &validations, &script_data, &mut linked_inputs).await?;
     let order = derived_model.ordered_outputs()?;
     scripts.sort_by_key(|script| order.iter().position(|output| output == &script.target_column));
     let mut ledger_effects_by_script = Vec::new();
