@@ -16,6 +16,7 @@ use super::invoice_validation::{
     Address, Adjustment, AdjustmentKind, Direction, InvoiceV3, PartyDetails, Payment, Pricing,
     Rule, Validator, add,
 };
+use super::protocol::Protocol;
 use super::received::{CAC, CBC, CREDIT_NOTE, INVOICE};
 use crate::modules::xml::{self, XmlElement, invalid_document};
 
@@ -465,26 +466,29 @@ pub(super) fn parse(xml: &str) -> Result<InvoiceV3, Status> {
     })
 }
 
-pub(super) fn validate_outgoing(document: &XmlElement, require_peppol: bool) -> Vec<Issue> {
+fn claims_billing(document: &XmlElement) -> bool {
     const BILLING: &str = "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0";
-    let ubl = matches!(
-        (document.name.namespace.as_deref(), document.name.local.as_str()),
-        (Some(INVOICE), "Invoice") | (Some(CREDIT_NOTE), "CreditNote")
-    );
-    if !require_peppol && !(ubl && Node(document).children(CBC, "CustomizationID")
-        .any(|id| id.0.text.trim().starts_with(BILLING)))
-    {
-        return Vec::new();
+    const PROFILE: &str = "urn:fdc:peppol.eu:2017:poacc:billing:";
+    let node = Node(document);
+    node.children(CBC, "CustomizationID").any(|id| id.0.text.trim().starts_with(BILLING))
+        || node.children(CBC, "ProfileID").any(|id| id.0.text.trim().starts_with(PROFILE))
+}
+
+/// None means this channel and document are outside Peppol Billing.
+/// A clean local result still requires the official validation pass.
+pub(super) fn validate_outgoing(document: &XmlElement, protocol: Protocol) -> Option<Vec<Issue>> {
+    if protocol != Protocol::SapiSk && !claims_billing(document) {
+        return None;
     }
     let mut path = document.name.local.clone();
-    match read(document, Direction::Outgoing, &mut path) {
+    Some(match read(document, Direction::Outgoing, &mut path) {
         Ok(invoice) => invoice.discrepancies.into_iter().map(|issue| issue.outgoing_issue()).collect(),
         Err(error) => vec![Issue {
             severity: Severity::Error,
             path,
             message: error.message().to_owned(),
         }],
-    }
+    })
 }
 
 fn read(document: &XmlElement, direction: Direction, path: &mut String) -> Result<InvoiceV3, Status> {
@@ -773,7 +777,7 @@ mod tests {
             assert_eq!(findings[0].line_id, "1");
             assert_eq!(findings[0].declared.as_ref().unwrap().amount, "120.00");
             assert_eq!(findings[0].calculated.as_ref().unwrap().amount, expected);
-            let sent = validate_outgoing(&xml::parse(&xml).unwrap(), false);
+            let sent = validate_outgoing(&xml::parse(&xml).unwrap(), Protocol::HttpPost).unwrap();
             assert_eq!(sent.len(), 1);
             assert_eq!(sent[0].severity, Severity::Error);
             assert_eq!(sent[0].path, "cac:InvoiceLine[1]/cbc:LineExtensionAmount");
@@ -786,7 +790,7 @@ mod tests {
             assert_eq!(invoice.has_warnings(), warning);
             assert_eq!(invoice.discrepancies()[0].rule(), api::InvoiceRule::Adjustment);
             assert_eq!(invoice.discrepancies()[0].line_id, "1");
-            assert_eq!(validate_outgoing(&xml::parse(&xml).unwrap(), false)[0].severity, Severity::Error);
+            assert_eq!(validate_outgoing(&xml::parse(&xml).unwrap(), Protocol::HttpPost).unwrap()[0].severity, Severity::Error);
         }
         let xml = FULL_INVOICE.replace(">10</cbc:MultiplierFactorNumeric>", ">9.99</cbc:MultiplierFactorNumeric>");
         let invoice = parse(&xml).unwrap();
@@ -808,7 +812,7 @@ mod tests {
         let invoice = review.to_proto();
         assert_eq!(invoice.lines[0].unit_price.as_ref().unwrap().amount, "1.00001");
         assert_eq!(invoice.lines[0].base_quantity, "3");
-        assert!(validate_outgoing(&xml::parse(&divided).unwrap(), false).is_empty());
+        assert!(validate_outgoing(&xml::parse(&divided).unwrap(), Protocol::HttpPost).unwrap().is_empty());
         let signed = FULL_CREDIT_NOTE
             .replace(">10.00<", ">-10.00<")
             .replace(">2.30<", ">-2.30<")
@@ -816,7 +820,7 @@ mod tests {
             .replace(">1</cbc:CreditedQuantity>", ">-3</cbc:CreditedQuantity>")
             .replace(">-10.00</cbc:PriceAmount>", ">10</cbc:PriceAmount><cbc:BaseQuantity>3</cbc:BaseQuantity>");
         assert!(parse(&signed).unwrap().discrepancies.is_empty());
-        assert!(validate_outgoing(&xml::parse(&signed).unwrap(), true).is_empty());
+        assert!(validate_outgoing(&xml::parse(&signed).unwrap(), Protocol::SapiSk).unwrap().is_empty());
         let changed = signed.replace(">10</cbc:PriceAmount>", ">10.015</cbc:PriceAmount>");
         let finding = parse(&changed).unwrap().discrepancies().remove(0);
         assert_eq!(finding.severity(), api::Severity::Warning);
@@ -842,10 +846,10 @@ mod tests {
             let xml = FULL_INVOICE.replacen(old, new, 1);
             assert_ne!(xml, FULL_INVOICE);
             assert!(parse(&xml).is_err(), "{old}");
-            assert!(!validate_outgoing(&xml::parse(&xml).unwrap(), true).is_empty(), "{old}");
+            assert!(!validate_outgoing(&xml::parse(&xml).unwrap(), Protocol::SapiSk).unwrap().is_empty(), "{old}");
         }
         let xml = FULL_INVOICE.replace("false</cbc:ChargeIndicator>", "true</cbc:ChargeIndicator>");
-        let issues = validate_outgoing(&xml::parse(&xml).unwrap(), true);
+        let issues = validate_outgoing(&xml::parse(&xml).unwrap(), Protocol::SapiSk).unwrap();
         assert_eq!(issues[0].path, "cac:InvoiceLine[1]");
     }
 
@@ -853,11 +857,13 @@ mod tests {
     fn peppol_extensions_and_sapi_cannot_bypass_validation_by_changing_the_identifier() {
         let invalid = EXPECTED.replace(">12.00</cbc:PriceAmount>", ">15.00</cbc:PriceAmount>");
         let extension = invalid.replace("billing:3.0", "billing:3.0#conformant#example");
-        assert!(!validate_outgoing(&xml::parse(&extension).unwrap(), false).is_empty());
-        let other = xml::parse(&invalid.replace("billing:3.0", "other")).unwrap();
-        assert!(validate_outgoing(&other, false).is_empty());
-        assert!(!validate_outgoing(&other, true).is_empty());
-        assert!(validate_outgoing(&xml::parse("<Invoice/>").unwrap(), false).is_empty());
+        assert!(!validate_outgoing(&xml::parse(&extension).unwrap(), Protocol::HttpPost).unwrap().is_empty());
+        let changed = invalid.replace("billing:3.0", "other");
+        assert!(!validate_outgoing(&xml::parse(&changed).unwrap(), Protocol::HttpPost).unwrap().is_empty());
+        let other = xml::parse(&changed.replace("billing:01:1.0", "other")).unwrap();
+        assert!(validate_outgoing(&other, Protocol::HttpPost).is_none());
+        assert!(!validate_outgoing(&other, Protocol::SapiSk).unwrap().is_empty());
+        assert!(validate_outgoing(&xml::parse("<Invoice/>").unwrap(), Protocol::HttpPost).is_none());
     }
 
     #[test]

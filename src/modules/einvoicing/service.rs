@@ -128,6 +128,7 @@ struct Prepared {
     record_id: i64,
     xml: String,
     checked: Checked,
+    issued_validation: Option<super::official::Report>,
     already_sent: bool,
     review_sha256: String,
     issued_at: Option<jiff::Timestamp>,
@@ -152,6 +153,8 @@ impl Prepared {
                 || self.channel.as_ref().is_some_and(|channel| delivery_problem(channel).is_none())),
             already_sent: self.already_sent,
             review_sha256: self.review_sha256.clone(),
+            official_validation: self.checked.official.as_ref().map(|report| report.to_proto()),
+            issued_official_validation: self.issued_validation.as_ref().map(|report| report.to_proto()),
         }
     }
 }
@@ -194,6 +197,9 @@ async fn prepare(
             if channel_name != saved.channel {
                 return Err(invalid_channel("the channel does not match the issued invoice"));
             }
+            let issued_validation = super::official::Report::issued(
+                &saved.xml_sha256, saved.validation.as_deref(), saved.validation_sha256.as_deref(),
+            )?;
             // Viewing an issue requires only the original source grants. Its
             // bytes survive a disabled module, deleted channel or new routing.
             let modules = crate::capabilities::for_profile_on(tx, profile).await?;
@@ -203,7 +209,7 @@ async fn prepare(
                 && saved.routed_to(channel)?
             {
                 let (_, format) = storage::load_format(tx, &channel.format).await?;
-                review::validate(channel, &format, &saved.xml, today)?
+                review::validate(channel, &format, &saved.xml, today).await?
             } else {
                 let message = "the issued invoice's delivery channel was removed or changed";
                 if operation == Operation::Send {
@@ -216,6 +222,7 @@ async fn prepare(
                         message: message.to_string(),
                     }],
                     due_date: None,
+                    official: None,
                 }
             };
             if snapshot.history.iter().any(|edition| edition.finalized && edition.last_revision > snapshot.version_number) {
@@ -230,7 +237,7 @@ async fn prepare(
             }
             return Ok(Prepared {
                 schema_id, channel, table_id, source_table_ids, record_id, xml: saved.xml, checked, already_sent,
-                review_sha256: String::new(), issued_at: snapshot.finalized_at,
+                review_sha256: String::new(), issued_at: snapshot.finalized_at, issued_validation,
             });
         }
         if operation == Operation::Send {
@@ -244,6 +251,7 @@ async fn prepare(
         return Ok(Prepared {
             schema_id, channel: Some(channel), table_id, source_table_ids, record_id, xml: preview.invoice.xml,
             checked: preview.checked, already_sent, review_sha256: preview.review_sha256, issued_at: None,
+            issued_validation: None,
         });
     }
     let schema_id = require_enabled(tx, profile).await?;
@@ -256,7 +264,7 @@ async fn prepare(
     }).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     let (xml, table_id) = xml::service::export_template_on(tx, schema_id, &template, record_id).await?;
     let already_sent = storage::already_sent(tx, channel.id, record_id).await?;
-    let checked = review::check_content(&channel, &format, &xml::parse(&xml)?, today);
+    let (checked, _) = review::check_content(&channel, &format, &xml, today).await?;
     Ok(Prepared {
         schema_id,
         channel: Some(channel),
@@ -265,6 +273,7 @@ async fn prepare(
         record_id,
         xml,
         checked,
+        issued_validation: None,
         already_sent,
         review_sha256: String::new(),
         issued_at: None,
@@ -643,7 +652,12 @@ pub(crate) async fn receive_documents(
             error,
         };
         match inbox.take_up(&id).await {
-            Ok(Taken::Finished(document)) => response.documents.push(document),
+            Ok(Taken::Finished(mut document)) => {
+                // A batch can include thousands of reports. Fetch the full
+                // diagnostics with the invoice and its XML on detail reads.
+                document.official_validation = None;
+                response.documents.push(document);
+            }
             Ok(Taken::Settled) => {}
             Ok(Taken::Busy) => continue,
             Err(error) => {
@@ -752,11 +766,11 @@ impl Inbox<'_> {
                 ));
             }
         }
-        let (invoice, review_error) = super::incoming::evaluate(&claimed)?;
+        let (state, evidence) = super::incoming::evaluate(&claimed).await?;
         let archive_id = if claimed.archive {
             Some(super::archive::store_received(
                 &mut tx, self.schema_id, channel, id, &claimed,
-                invoice.as_ref().map(|value| value.number.as_str()), &review_error, Some(self.actor),
+                evidence.invoice_number.as_deref(), &evidence.review_error, Some(self.actor),
             ).await?)
         } else {
             None
@@ -768,18 +782,14 @@ impl Inbox<'_> {
                 channel_id: channel.id,
                 id,
                 xml_sha256: &claimed.xml_sha256,
-                invoice,
-                review_error: &review_error,
+                state,
+                evidence,
                 archive_id,
             },
         )
         .await?;
-        let document = storage::received_with_xml(&mut tx, channel, id)
-            .await?
-            .and_then(|found| found.document)
-            .ok_or_else(|| crate::error::internal("the received document is missing"))?;
-        tx.commit().await.map_err(crate::error::internal)?;
-        Ok(Some(document))
+        drop(claimed);
+        super::incoming::commit(tx, channel, id).await.map(Some)
     }
 }
 

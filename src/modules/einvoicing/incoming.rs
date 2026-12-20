@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::incoming_snapshot::{Stored, Unreadable, VerifiedReview};
 use super::invoice_validation::InvoiceV3;
-use super::{incoming_invoice, service, storage};
+use super::{incoming_invoice, official, service, storage};
 use crate::column_types::money::{self, IsoMoney, money_to_proto, read_money_proto_in};
 use crate::currency_conversion::ConversionResult;
 use crate::db::DatabaseContext;
@@ -50,32 +50,33 @@ pub(super) fn verify_xml(xml: &str, digest: &str) -> Result<(), Status> {
     Ok(())
 }
 
-pub(super) fn initial_state(invoice: Option<&InvoiceV3>) -> State {
-    match invoice {
-        Some(value) if !value.blocked() => State::Pending,
-        _ => State::Blocked,
-    }
-}
-
-pub(super) fn evaluate(receipt: &storage::Claimed) -> Result<(Option<InvoiceV3>, String), Status> {
+pub(super) async fn evaluate(receipt: &storage::Claimed) -> Result<(State, Stored), Status> {
     verify_xml(&receipt.xml, &receipt.xml_sha256)?;
-    match project(receipt) {
+    // Infrastructure failures leave the original receipt available for retry.
+    // A completed validation, including a failed one, is part of the evidence.
+    let official = official::validate(&receipt.xml).await?;
+    let (invoice, error) = match project(receipt, &official) {
         Ok(invoice) if invoice.blocked() => {
-            Ok((Some(invoice), crate::i18n::text("server-receipt-calculation-blocked")))
+            (Some(invoice), crate::i18n::text("server-receipt-calculation-blocked"))
         }
-        Ok(invoice) => Ok((Some(invoice), String::new())),
-        Err(status) if status.code() == tonic::Code::Internal => Err(status),
-        Err(status) => Ok((None, status.message().to_string())),
-    }
+        Ok(invoice) if official.blocked() => {
+            (Some(invoice), crate::i18n::text("server-receipt-official-blocked"))
+        }
+        Ok(invoice) => (Some(invoice), String::new()),
+        Err(status) if status.code() == tonic::Code::Internal => return Err(status),
+        Err(status) => (None, status.message().to_string()),
+    };
+    Stored::seal(&receipt.xml_sha256, invoice, &error, official)
 }
 
-fn project(receipt: &storage::Claimed) -> Result<InvoiceV3, Status> {
+fn project(receipt: &storage::Claimed, official: &official::Report) -> Result<InvoiceV3, Status> {
     let invoice = incoming_invoice::parse(&receipt.xml)?;
     // GetReceivedDocument also carries the original XML. Leave space for
     // receipt metadata within the service's 110 MiB response limit.
     let warnings = api::ReceivedDocument {
         vat_differences: invoice.vat_differences.iter().map(|item| item.to_proto()).collect(),
         discrepancies: invoice.discrepancies(),
+        official_validation: Some(official.to_proto()),
         ..Default::default()
     };
     if receipt.xml.len() + invoice.to_proto().encoded_len() + warnings.encoded_len() > 109 * 1024 * 1024 {
@@ -110,17 +111,18 @@ struct Review {
     review_status: State,
     decided_by: Option<Uuid>,
     rejection_reason: String,
-    invoice: api::ReceivedInvoice,
-    validation: api::ReceivedValidation,
+    invoice: Option<api::ReceivedInvoice>,
+    needs_refresh: bool,
     vat_differences: Vec<api::ReceivedVatDifference>,
     discrepancies: Vec<api::ReceivedDiscrepancy>,
     journal_request_sha256: Option<String>,
 }
 
 impl Review {
-    fn needs_refresh(&self) -> bool {
-        use api::ReceivedValidation::{V1Passed, V2Passed, V2VatRounding};
-        self.review_status == State::Pending && matches!(self.validation, V1Passed | V2Passed | V2VatRounding)
+    fn invoice(&self) -> Result<&api::ReceivedInvoice, Status> {
+        self.invoice.as_ref().ok_or_else(|| {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-receipt-review-again")
+        })
     }
 }
 
@@ -213,18 +215,15 @@ async fn lock_review(
     let stale = || crate::i18n::status(tonic::Code::FailedPrecondition, "server-receipt-review-again");
     let verified = verify_review(&row, &evidence, xml_sha256, review_status)
         .map_err(|error| error.status())?;
-    let invoice = verified.invoice.ok_or_else(stale)?;
-    if review_status == State::Blocked || xml_sha256 != expected
-        || evidence.invoice_sha256.as_deref() != Some(expected_snapshot)
-    {
+    if xml_sha256 != expected || evidence.invoice_sha256.as_deref() != Some(expected_snapshot) {
         return Err(stale());
     }
     let review = Review {
         review_status,
         decided_by: row.get("decided_by"),
         rejection_reason: row.get("rejection_reason"),
-        invoice,
-        validation: verified.validation,
+        needs_refresh: verified.needs_refresh(review_status)?,
+        invoice: verified.invoice,
         vat_differences: verified.vat_differences,
         discrepancies: verified.discrepancies,
         journal_request_sha256: row.get("journal_request_sha256"),
@@ -232,7 +231,7 @@ async fn lock_review(
     Ok((schema_id, channel, review))
 }
 
-async fn commit(
+pub(super) async fn commit(
     mut tx: Transaction<'_, Postgres>,
     channel: &storage::Channel,
     id: i64,
@@ -241,11 +240,20 @@ async fn commit(
         .await?
         .and_then(|found| found.document)
         .ok_or_else(|| crate::error::internal("Inbox receipt disappeared"))?;
+    // A detail read intentionally returns damaged receipts for inspection.
+    // A write must roll back instead of committing an unreadable review.
+    match document.validation() {
+        api::ReceivedValidation::UnsupportedVersion => return Err(Unreadable::UnsupportedVersion.status()),
+        api::ReceivedValidation::Damaged | api::ReceivedValidation::Unspecified => {
+            return Err(Unreadable::Damaged.status());
+        }
+        _ => {}
+    }
     tx.commit().await.map_err(crate::error::database)?;
     Ok(document)
 }
 
-/// Only an undecided receipt whose original review lacked prices can be refreshed.
+/// A pending or blocked receipt may lack a report for the active release.
 /// Serialize this against approval and rejection on the same inbox row.
 pub(super) async fn refresh(
     db: &DatabaseContext,
@@ -257,7 +265,7 @@ pub(super) async fn refresh(
         &mut tx, &request.profile_name, &request.channel, request.id,
         &request.xml_sha256, &request.snapshot_sha256,
     ).await?;
-    if !review.needs_refresh() {
+    if !review.needs_refresh {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-receipt-refresh-unavailable"));
     }
     drop(review);
@@ -267,9 +275,8 @@ pub(super) async fn refresh(
     )
     .bind(schema_id).bind(channel.id).bind(request.id)
     .fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
-    let (invoice, error) = evaluate(&original)?;
-    let state = initial_state(invoice.as_ref());
-    let evidence = Stored::seal(&original.xml_sha256, invoice, &error)?;
+    let (state, evidence) = evaluate(&original).await?;
+    drop(original);
     sqlx::query(
         "INSERT INTO e_inbox_review_history
              (inbox_id, source_xml_sha256, prior_snapshot, prior_sha256, replacement_sha256, refreshed_by)
@@ -318,7 +325,10 @@ pub(super) async fn decide(
         &request.snapshot_sha256,
     )
     .await?;
-    if next == State::Approved && review.needs_refresh() {
+    if review.review_status == State::Blocked {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-receipt-review-again"));
+    }
+    if next == State::Approved && review.needs_refresh {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-receipt-refresh-required"));
     }
     require_vat_acknowledgement(
@@ -482,7 +492,7 @@ fn approved_journal(
     if request.conversion_options.is_none() && !request.rounding_account.is_empty() {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-invoice-rounding-account"));
     }
-    journal(&review.invoice, request)
+    journal(review.invoice()?, request)
 }
 
 fn review_conversion_again() -> Status {
@@ -776,24 +786,25 @@ mod tests {
         };
         use super::super::incoming_snapshot::{Amount, Kind, Unreadable};
 
-        let seal = |invoice| Stored::seal(&receipt.xml_sha256, Some(invoice), "").unwrap();
-        let original = seal(project(&receipt).unwrap());
+        let report = official::Report::passed();
+        let seal = |invoice| Stored::seal(&receipt.xml_sha256, Some(invoice), "", report.clone()).unwrap().1;
+        let original = seal(project(&receipt, &report).unwrap());
         let invoice = original.verify(&receipt.xml_sha256, State::Pending).unwrap().invoice.unwrap();
-        assert_eq!(invoice, project(&receipt).unwrap().to_proto());
+        assert_eq!(invoice, project(&receipt, &report).unwrap().to_proto());
         assert!(matches!(original.verify("another XML", State::Pending), Err(Unreadable::Damaged)));
-        let mut invoice = project(&receipt).unwrap();
+        let mut invoice = project(&receipt, &report).unwrap();
         invoice.review.invoice.gross = Amount(read_money_proto_in(amount("1.00").as_ref(), "EUR").unwrap());
         let mut changed = seal(invoice);
         assert_eq!(changed.invoice_identity, original.invoice_identity);
         assert_ne!(changed.invoice_sha256, original.invoice_sha256);
         changed.invoice_sha256 = original.invoice_sha256;
         assert!(matches!(changed.verify(&receipt.xml_sha256, State::Pending), Err(Unreadable::Damaged)));
-        let mut credit = project(&receipt).unwrap();
+        let mut credit = project(&receipt, &report).unwrap();
         credit.review.invoice.kind = Kind::CreditNote;
         assert_ne!(seal(credit).invoice_identity, original.invoice_identity);
         for field in ["senderParticipantId", "receiverParticipantId"] {
             receipt.metadata = serde_json::json!({ (field): "0245:1111111111" });
-            assert!(project(&receipt).is_err());
+            assert!(project(&receipt, &report).is_err());
         }
         assert!(verify_xml("<corrupted/>", &receipt.xml_sha256).is_err());
     }

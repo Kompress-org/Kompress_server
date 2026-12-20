@@ -178,6 +178,8 @@ CREATE TABLE doc_draft_cycles (
     invoice_channel_id BIGINT,
     invoice_channel TEXT,
     invoice_routing_sha256 TEXT,
+    invoice_validation BYTEA,
+    invoice_validation_sha256 TEXT,
     finalized_at TIMESTAMPTZ,
     discarded_at TIMESTAMPTZ,
     PRIMARY KEY (schema_id, document_run_id, first_revision),

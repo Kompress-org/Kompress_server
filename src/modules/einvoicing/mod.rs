@@ -19,6 +19,7 @@ mod incoming;
 mod incoming_invoice;
 mod incoming_snapshot;
 mod invoice_validation;
+mod official;
 mod presets;
 mod protocol;
 mod providers;

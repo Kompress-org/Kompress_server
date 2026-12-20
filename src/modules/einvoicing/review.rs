@@ -8,7 +8,7 @@ use tonic::Status;
 use super::format::{Checked, Format, Issue, Severity};
 use super::protocol::Protocol;
 use super::storage::{self, Channel};
-use super::{incoming_invoice, sapi, service};
+use super::{incoming_invoice, official, sapi, service};
 use crate::digest::sha256_hex;
 use crate::documents::{self, DocumentDataSnapshotRow};
 use crate::modules::xml;
@@ -20,6 +20,8 @@ pub(crate) struct FrozenInvoiceXml {
     pub xml: String,
     pub xml_sha256: String,
     pub routing_sha256: String,
+    pub validation: Option<Vec<u8>>,
+    pub validation_sha256: Option<String>,
 }
 
 // Credentials can rotate without changing where the invoice goes. Never put
@@ -45,27 +47,37 @@ impl FrozenInvoiceXml {
     }
 }
 
-pub(super) fn check_content(
+pub(super) async fn check_content(
     channel: &Channel,
     format: &Format,
-    document: &xml::XmlElement,
+    content: &str,
     today: Date,
-) -> Checked {
-    let mut checked = format.check(document, today);
-    checked.issues.extend(incoming_invoice::validate_outgoing(
-        document, channel.protocol == Protocol::SapiSk,
-    ));
-    checked
+) -> Result<(Checked, xml::XmlElement), Status> {
+    let document = xml::parse(content)?;
+    let mut checked = format.check(&document, today);
+    if let Some(issues) = incoming_invoice::validate_outgoing(&document, channel.protocol) {
+        checked.issues.extend(issues);
+        match official::validate(content).await {
+            Ok(report) => checked.official = Some(report),
+            // A missing validator blocks issue and delivery. Keep previously
+            // issued XML and its original report available for inspection.
+            Err(error) => checked.issues.push(Issue {
+                severity: Severity::Error,
+                path: channel.name.clone(),
+                message: error.message().to_string(),
+            }),
+        }
+    }
+    Ok((checked, document))
 }
 
-pub(super) fn validate(
+pub(super) async fn validate(
     channel: &Channel,
     format: &Format,
     content: &str,
     today: Date,
 ) -> Result<Checked, Status> {
-    let document = xml::parse(content)?;
-    let mut checked = check_content(channel, format, &document, today);
+    let (mut checked, document) = check_content(channel, format, content, today).await?;
     if channel.protocol == Protocol::SapiSk && checked.can_send() {
         let routing =
             sapi::Metadata::for_sender(&document, jiff::Timestamp::now(), &channel.participant_id);
@@ -98,13 +110,18 @@ pub(super) async fn preview(
     let xml = documents::render_invoice_xml(tx, draft, &channel.mapping)
         .await
         .map_err(documents::status)?;
-    let checked = validate(channel, format, &xml, today)?;
+    let checked = validate(channel, format, &xml, today).await?;
+    let xml_sha256 = sha256_hex(xml.as_bytes());
+    let (validation, validation_sha256) = checked.official.as_ref()
+        .map(|report| report.seal(&xml_sha256)).transpose()?.unzip();
     let invoice = FrozenInvoiceXml {
         channel_id: channel.id,
         channel: channel.name.clone(),
-        xml_sha256: sha256_hex(xml.as_bytes()),
+        xml_sha256,
         routing_sha256: routing_sha256(channel)?,
         xml,
+        validation,
+        validation_sha256,
     };
     let review = serde_json::to_vec(&(
         draft.schema_id,
@@ -115,6 +132,7 @@ pub(super) async fn preview(
         &invoice.xml_sha256,
         &invoice.routing_sha256,
         format.to_proto(),
+        &invoice.validation_sha256,
     ))
     .map_err(crate::error::internal)?;
     let review_sha256 = if checked.can_send() {
@@ -171,6 +189,8 @@ fn an_issued_route_allows_credentials_to_rotate_but_pins_the_destination() {
         routing_sha256: routing_sha256(&channel).unwrap(),
         xml: "<Invoice/>".into(),
         xml_sha256: sha256_hex(b"<Invoice/>"),
+        validation: None,
+        validation_sha256: None,
     };
     channel
         .credentials
@@ -188,4 +208,39 @@ fn an_issued_route_allows_credentials_to_rotate_but_pins_the_destination() {
     assert!(!invoice.routed_to(&changed).unwrap());
     channel.endpoint = "https://another.invalid".into();
     assert!(!invoice.routed_to(&channel).unwrap());
+}
+
+#[tokio::test]
+async fn official_unit_code_errors_block_a_locally_balanced_http_invoice() {
+    use common::proto::kompress::einvoicing as api;
+    use super::received::INVOICE;
+    use super::tests::database::EXPECTED;
+
+    let channel = Channel {
+        id: 1,
+        name: "invoice".into(),
+        format: "BIS".into(),
+        mapping: "UBL".into(),
+        table_id: 17,
+        endpoint: "https://sender.invalid".into(),
+        headers: Default::default(),
+        protocol: Protocol::HttpPost,
+        credentials: Default::default(),
+        participant_id: String::new(),
+        inbound: None,
+    };
+    let format = Format::from_proto(&api::Format {
+        name: "BIS".into(),
+        root_element: "Invoice".into(),
+        namespaces: vec![api::Namespace { prefix: String::new(), uri: INVOICE.into() }],
+        ..Default::default()
+    }).unwrap();
+    let xml = EXPECTED.replace(r#"unitCode="HUR""#, r#"unitCode="INVALID""#);
+    let checked = validate(&channel, &format, &xml, jiff::civil::date(2027, 1, 10)).await.unwrap();
+    assert!(checked.issues.is_empty(), "{:?}", checked.issues);
+    assert!(!checked.can_send());
+    let report = checked.official.unwrap().to_proto();
+    assert!(report.issues.iter().any(|issue| issue.rule_id == "BR-CL-23"
+        && issue.layer() == api::OfficialLayer::En16931
+        && issue.severity() == api::Severity::Error));
 }

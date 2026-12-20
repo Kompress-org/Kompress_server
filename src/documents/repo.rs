@@ -391,8 +391,11 @@ pub(crate) async fn invoice_revision_on(
     let Some(summary) = &snapshot.invoice_xml else {
         return Ok((snapshot, None));
     };
-    let (xml, channel_id, routing_sha256): (String, i64, String) = sqlx::query_as(
-        "SELECT invoice_xml, invoice_channel_id, invoice_routing_sha256 FROM doc_draft_cycles
+    let (xml, channel_id, routing_sha256, validation, validation_sha256) = sqlx::query_as::<
+        _, (String, i64, String, Option<Vec<u8>>, Option<String>),
+    >(
+        "SELECT invoice_xml, invoice_channel_id, invoice_routing_sha256, invoice_validation, invoice_validation_sha256
+         FROM doc_draft_cycles
          WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3
            AND finalized_at IS NOT NULL AND discarded_at IS NULL",
     ).bind(context.schema_id).bind(run).bind(version).fetch_one(&mut **tx).await?;
@@ -405,6 +408,8 @@ pub(crate) async fn invoice_revision_on(
         xml,
         xml_sha256: summary.xml_sha256.clone(),
         routing_sha256,
+        validation,
+        validation_sha256,
     };
     Ok((snapshot, Some(frozen)))
 }
@@ -458,7 +463,8 @@ async fn mark_finalized(
     let at: jiff_sqlx::Timestamp = sqlx::query_scalar(
         "UPDATE doc_draft_cycles SET finalized_at = CURRENT_TIMESTAMP, issued_sources = $4,
              issued_output = $5, output_sha256 = $6, invoice_xml = $7, invoice_xml_sha256 = $8,
-             invoice_channel_id = $9, invoice_channel = $10, invoice_routing_sha256 = $11
+             invoice_channel_id = $9, invoice_channel = $10, invoice_routing_sha256 = $11,
+             invoice_validation = $12, invoice_validation_sha256 = $13
          WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3
            AND finalized_at IS NULL AND discarded_at IS NULL RETURNING finalized_at",
     ).bind(context.schema_id).bind(draft.document_run_id).bind(draft.version_number)
@@ -466,6 +472,8 @@ async fn mark_finalized(
         .bind(invoice.map(|value| &value.xml)).bind(invoice.map(|value| &value.xml_sha256))
         .bind(invoice.map(|value| value.channel_id)).bind(invoice.map(|value| &value.channel))
         .bind(invoice.map(|value| &value.routing_sha256))
+        .bind(invoice.and_then(|value| value.validation.as_deref()))
+        .bind(invoice.and_then(|value| value.validation_sha256.as_deref()))
         .fetch_one(&mut **tx).await?;
     // Links to doc_runs pin the issue number, independent of the number of draft saves.
     if draft.document_version == 1 {

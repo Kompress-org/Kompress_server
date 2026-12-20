@@ -3244,8 +3244,9 @@ server-receipt-vat-unexpected = VAT rounding can be acknowledged only when appro
 server-receipt-calculation-blocked = The invoice amounts do not reconcile. Review the highlighted differences.
 server-receipt-calculation-acknowledge = Review the calculation differences and confirm the supplier’s amounts before continuing.
 server-receipt-calculation-unexpected = Confirm calculation differences only when approving or posting an invoice with a calculation warning.
-server-receipt-refresh-required = Review the original XML again to verify unit prices before approving this invoice.
-server-receipt-refresh-unavailable = Only pending invoices reviewed without unit prices can be refreshed.
+server-receipt-refresh-required = Check the original XML against the current Peppol rules before approving this invoice.
+server-receipt-refresh-unavailable = Only pending or blocked invoices without a current Peppol report can be rechecked.
+server-receipt-official-blocked = Invoice validation failed. Review the errors in the Peppol report.
 server-invoice-calculation = Declared { $declared }, calculated { $calculated }, difference { $difference }.
 server-receipt-too-large = The response from the invoice provider exceeds the size limit.
 server-receipt-envelope = The provider returned an invalid XML document envelope.
@@ -3454,3 +3455,6 @@ server-row-restore-limit = This restore includes more than 1,000 items. Restore 
 
 server-data-menu-invalid = The DataMenu layout is invalid.
 server-data-menu-conflict = DataMenu changed on another device. Reload before saving.
+
+server-peppol-validator-unavailable = Peppol validation could not finish. Retry or ask the administrator to check the local validator and its rules.
+server-peppol-validation-size = The XML exceeds the Peppol validator size limit.

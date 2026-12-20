@@ -972,25 +972,22 @@ pub(crate) async fn claim_received(
 }
 
 /// What happened to a kept document.
-pub(crate) struct Settled<'a> {
+pub(super) struct Settled<'a> {
     pub schema_id: i64,
     pub channel_id: i64,
     pub id: i64,
     pub xml_sha256: &'a str,
-    pub invoice: Option<super::invoice_validation::InvoiceV3>,
-    pub review_error: &'a str,
+    pub state: State,
+    pub evidence: super::incoming_snapshot::Stored,
     pub archive_id: Option<i64>,
 }
 
 /// The document is settled from now on.
-pub(crate) async fn settle_received(
+pub(super) async fn settle_received(
     connection: &mut PgConnection,
     settled: Settled<'_>,
 ) -> Result<(), Status> {
-    let state = super::incoming::initial_state(settled.invoice.as_ref());
-    let evidence = super::incoming_snapshot::Stored::seal(
-        settled.xml_sha256, settled.invoice, settled.review_error,
-    )?;
+    let evidence = settled.evidence;
     let result = sqlx::query(
         "UPDATE e_inbox
          SET invoice_snapshot = $4, invoice_identity = $5, review_status = $6, review_error = $7,
@@ -999,7 +996,7 @@ pub(crate) async fn settle_received(
          WHERE schema_id = $1 AND channel_id = $2 AND id = $3 AND xml_sha256 = $10 AND settled_at IS NULL",
     )
     .bind(settled.schema_id).bind(settled.channel_id).bind(settled.id)
-    .bind(evidence.invoice_snapshot).bind(evidence.invoice_identity).bind(state)
+    .bind(evidence.invoice_snapshot).bind(evidence.invoice_identity).bind(settled.state)
     .bind(evidence.review_error).bind(settled.archive_id)
     .bind(evidence.invoice_sha256).bind(settled.xml_sha256).bind(evidence.invoice_number)
     .bind(evidence.has_vat_rounding).bind(evidence.has_calculation_warning)
@@ -1056,6 +1053,8 @@ fn received_document(channel: &Channel, row: &sqlx::postgres::PgRow) -> Result<a
         review_error: row.get("review_error"),
         snapshot_sha256: String::new(),
         validation: api::ReceivedValidation::Unspecified.into(),
+        official_validation: None,
+        validation_refresh_required: false,
         has_vat_rounding: row.get("has_vat_rounding"),
         vat_differences: Vec::new(),
         vat_acknowledged_by: if acknowledged { actor("decided_by") } else { String::new() },
@@ -1132,6 +1131,8 @@ pub(crate) async fn received_with_xml(
             Ok(review) => {
                 document.snapshot_sha256 = evidence.invoice_sha256.unwrap_or_default();
                 document.validation = review.validation.into();
+                document.validation_refresh_required = review.needs_refresh(state)?;
+                document.official_validation = review.official.as_ref().map(|report| report.to_proto());
                 document.vat_differences = review.vat_differences;
                 document.discrepancies = review.discrepancies;
                 invoice = review.invoice;

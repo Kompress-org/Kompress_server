@@ -44,6 +44,28 @@ resumes from the saved copy. Business mappings are reserved for standalone
 imports. See [incoming invoice review](incoming_invoice_review.md) for the
 permissions, duplicate rules and separate accounting step.
 
+## Official validation
+
+Install the [local validator and pinned rule files](../peppol/README.md)
+on the server. It validates UBL 2.1, EN 16931 and Peppol BIS Billing for
+every SAPI-SK invoice and credit note. An HTTP channel also runs these
+checks when either the customization or process ID declares Peppol Billing.
+Independent XML formats keep their own checks. The provider can still
+apply additional requirements.
+
+The [Peppol releases](https://docs.peppol.eu/poacc/billing/3.0/2026-Q4/release-notes/)
+switch from 3.0.22 to 3.1.0 at midnight in Bratislava on 22 February 2027.
+The validation date determines the release, regardless of invoice date.
+The Slovak SK-R-001 through SK-R-007 rules are warnings in 3.1.0.
+Each report shows up to 100 findings, with errors first. Errors block
+issue and delivery. A validator outage also prevents either operation.
+
+The draft review covers the release and its findings. A change requires
+a fresh review. The finalized revision keeps the checked XML and original
+report together. On delivery Kompress checks those exact bytes again using
+the current rules. A new finding can prevent delivery while leaving the
+issued XML and original report unchanged.
+
 ## Recovering an outgoing submission
 
 The server saves the XML and attempt before transmission, then records the
@@ -127,11 +149,11 @@ raw XML in one POST with static headers (API key, Bearer). Anything else needs a
 protocol adapter like `sapi.rs` (about 400 lines). Adding one is a new `Protocol`
 variant plus its client; nothing else in the module changes.
 
-## Still not covered (unchanged from the gap list)
+## Still not covered
 
-Full XSD/Schematron validation (left to the access point), VAT totals computed by the server, reporting to Finančná správa
-(done by the certified provider in the 5-corner model), Peppol delivery status,
-archive hash chain/retention rules.
+The certified provider handles reporting to Finančná správa. Tracking
+reporting and delivery outcomes and verifying archive retention remain
+separate work.
 
 ## Tests
 

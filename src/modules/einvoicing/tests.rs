@@ -440,9 +440,9 @@ pub(super) mod database {
         ));
         api::Format {
             name: FORMAT.into(),
-            description: "Peppol BIS Billing 3.0 invoice as the Slovak eFaktúra requires it. \
-                          Checks the places the ERP fills; the access point runs the full \
-                          schematron validation."
+            description: "Peppol BIS Billing 3.0 invoice for Slovak eFaktúra. Kompress checks \
+                          the mapped fields, UBL schema and official EN 16931 and Peppol rules \
+                          before issue and delivery."
                 .into(),
             root_element: "Invoice".into(),
             namespaces: [("", UBL), ("cac", CAC), ("cbc", CBC)]
@@ -1013,6 +1013,7 @@ pub(super) mod database {
             .unwrap();
         assert_eq!(checked.xml, EXPECTED);
         assert!(checked.issues.is_empty(), "{:?}", checked.issues);
+        assert!(checked.official_validation.as_ref().unwrap().issues.is_empty());
         assert_eq!(checked.due_date, "2027-01-20");
         assert!(checked.can_send);
         let late = service::check_document(&db, &check, date(2027, 1, 21))
@@ -1939,7 +1940,9 @@ pub(super) mod database {
         let credit_note = &received.documents[0];
         assert!(credit_note.settled);
         assert_eq!(credit_note.status(), api::ReceivedStatus::Pending, "{}", credit_note.review_error);
-        assert_eq!(credit_note.validation(), api::ReceivedValidation::V3Passed);
+        assert_eq!(credit_note.validation(), api::ReceivedValidation::V4Passed);
+        assert!(credit_note.official_validation.is_none());
+        assert!(!credit_note.validation_refresh_required);
         assert!(!credit_note.snapshot_sha256.is_empty());
         assert!(credit_note.import_id.is_none());
         assert!(credit_note.record_id.is_none());
@@ -1954,9 +1957,9 @@ pub(super) mod database {
             },
         )
         .await
-        .unwrap()
-        .invoice
         .unwrap();
+        assert!(credit.document.unwrap().official_validation.unwrap().issues.is_empty());
+        let credit = credit.invoice.unwrap();
         assert_eq!(credit.number, "CN-7");
         assert_eq!(credit.kind(), api::ReceivedKind::CreditNote);
         let misdirected = &received.documents[1];
@@ -1964,7 +1967,12 @@ pub(super) mod database {
         assert!(misdirected.record_id.is_none());
         assert!(misdirected.import_id.is_none());
         assert_eq!(misdirected.status(), api::ReceivedStatus::Blocked);
-        assert_eq!(misdirected.validation(), api::ReceivedValidation::V3Blocked);
+        assert_eq!(misdirected.validation(), api::ReceivedValidation::V4Blocked);
+        let detail = service::get_received(&db, &api::GetReceivedDocumentRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), id: misdirected.id,
+        }).await.unwrap();
+        assert!(detail.invoice.is_none());
+        assert!(detail.document.unwrap().official_validation.is_some());
         let error = &misdirected.review_error;
         assert!(error.contains("0245:1111111111"), "{error}");
         let blocked = incoming::decide(&db, writer.actor, &approval(misdirected)).await.unwrap_err();
@@ -2122,6 +2130,7 @@ pub(super) mod database {
         let all = service::list_received(&db, &page(0, 0)).await.unwrap();
         assert_eq!(ids(&all.documents), ["in-3", "in-2", "in-1"]);
         assert!(all.documents.iter().all(|document| document.snapshot_sha256.is_empty()));
+        assert!(all.documents.iter().all(|document| document.official_validation.is_none()));
         assert_eq!(all.next_before_id, 0);
         let opened = service::get_received(
             &db,
@@ -2479,7 +2488,7 @@ pub(super) mod database {
         let received = receive_supplier_pair(&db, writer.actor, "EUR", warned.clone(), invalid).await;
         let receipt = &received.documents[0];
         assert_eq!(receipt.status(), api::ReceivedStatus::Pending);
-        assert_eq!(receipt.validation(), api::ReceivedValidation::V3Warnings);
+        assert_eq!(receipt.validation(), api::ReceivedValidation::V4Warnings);
         assert!(receipt.has_calculation_warning);
         assert!(!receipt.has_vat_rounding);
         let opened = service::get_received(&db, &api::GetReceivedDocumentRequest {
@@ -2490,6 +2499,7 @@ pub(super) mod database {
         assert_eq!(line.unit_price.as_ref().unwrap().amount, "30.01");
         assert_eq!(line.net.as_ref().unwrap().amount, "30.00");
         let detail = opened.document.unwrap();
+        assert!(detail.official_validation.as_ref().unwrap().issues.is_empty());
         assert_eq!(detail.discrepancies.len(), 1);
         let issue = &detail.discrepancies[0];
         assert_eq!(issue.rule(), api::InvoiceRule::LineNet);
@@ -2498,7 +2508,7 @@ pub(super) mod database {
         assert_eq!(issue.difference.as_ref().unwrap().amount, "-0.01");
 
         let blocked = &received.documents[1];
-        assert_eq!(blocked.validation(), api::ReceivedValidation::V3Blocked);
+        assert_eq!(blocked.validation(), api::ReceivedValidation::V4Blocked);
         assert_eq!(blocked.status(), api::ReceivedStatus::Blocked);
         assert_eq!(blocked.discrepancies[0].severity(), api::Severity::Error);
         let mut override_attempt = approval(blocked);
@@ -2512,6 +2522,7 @@ pub(super) mod database {
         assert_eq!(incoming::decide(&db, writer.actor, &decision).await.unwrap_err().code(), Code::FailedPrecondition);
         decision.acknowledge_calculation_warning = true;
         let approved = incoming::decide(&db, writer.actor, &decision).await.unwrap();
+        assert_eq!(approved.official_validation, detail.official_validation);
         assert_eq!(approved.calculation_acknowledged_by, writer.actor.to_string());
         assert_eq!(approved.calculation_acknowledged_at, approved.decided_at);
         let mut request = supplier_journal(&approved, "EUR", "150.00", "34.50");
@@ -2553,7 +2564,7 @@ pub(super) mod database {
         let received = receive_supplier_invoices(&db, writer.actor, "EUR").await;
         let receipt = &received.documents[1];
         assert_eq!(receipt.status(), api::ReceivedStatus::Pending);
-        assert_eq!(receipt.validation(), api::ReceivedValidation::V3Warnings);
+        assert_eq!(receipt.validation(), api::ReceivedValidation::V4Warnings);
         assert!(receipt.has_vat_rounding);
         assert!(receipt.vat_acknowledged_by.is_empty());
         let page = service::list_received(&db, &api::ListReceivedDocumentsRequest {
@@ -3018,12 +3029,19 @@ pub(super) mod database {
   <cac:BillingReference><cac:InvoiceDocumentReference><cbc:ID>INV-7</cbc:ID><cbc:IssueDate>2027-01-10</cbc:IssueDate></cac:InvoiceDocumentReference></cac:BillingReference>
   <cac:AccountingSupplierParty><cac:Party>
     <cbc:EndpointID schemeID="0245">2020123456</cbc:EndpointID>
-    <cac:PostalAddress><cac:Country><cbc:IdentificationCode>SK</cbc:IdentificationCode></cac:Country></cac:PostalAddress>
+    <cac:PostalAddress>
+      <cbc:StreetName>Hlavná 1</cbc:StreetName><cbc:CityName>Bratislava</cbc:CityName><cbc:PostalZone>81101</cbc:PostalZone>
+      <cac:Country><cbc:IdentificationCode>SK</cbc:IdentificationCode></cac:Country>
+    </cac:PostalAddress>
+    <cac:PartyTaxScheme><cbc:CompanyID>SK2020123456</cbc:CompanyID><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:PartyTaxScheme>
     <cac:PartyLegalEntity><cbc:RegistrationName>Seller s.r.o.</cbc:RegistrationName></cac:PartyLegalEntity>
   </cac:Party></cac:AccountingSupplierParty>
   <cac:AccountingCustomerParty><cac:Party>
     <cbc:EndpointID schemeID="0245">2020654321</cbc:EndpointID>
-    <cac:PostalAddress><cac:Country><cbc:IdentificationCode>SK</cbc:IdentificationCode></cac:Country></cac:PostalAddress>
+    <cac:PostalAddress>
+      <cbc:StreetName>Dlhá 2</cbc:StreetName><cbc:CityName>Košice</cbc:CityName><cbc:PostalZone>04001</cbc:PostalZone>
+      <cac:Country><cbc:IdentificationCode>SK</cbc:IdentificationCode></cac:Country>
+    </cac:PostalAddress>
     <cac:PartyLegalEntity><cbc:RegistrationName>Buyer a.s.</cbc:RegistrationName></cac:PartyLegalEntity>
   </cac:Party></cac:AccountingCustomerParty>
   <cac:PaymentMeans>
@@ -3674,15 +3692,20 @@ pub(super) mod database {
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
 
         let mut connection = db.acquire().await.unwrap();
+        let xml_sha256 = crate::digest::sha256_hex(EXPECTED.as_bytes());
+        let (state, evidence) = super::super::incoming_snapshot::Stored::seal(
+            &xml_sha256, Some(incoming_invoice::parse(EXPECTED).unwrap()), "",
+            super::super::official::Report::passed(),
+        ).unwrap();
         storage::settle_received(
             &mut connection,
             storage::Settled {
                 schema_id,
                 channel_id: channel.id,
                 id,
-                xml_sha256: &crate::digest::sha256_hex(EXPECTED.as_bytes()),
-                invoice: Some(incoming_invoice::parse(EXPECTED).unwrap()),
-                review_error: "",
+                xml_sha256: &xml_sha256,
+                state,
+                evidence,
                 archive_id: None,
             },
         )

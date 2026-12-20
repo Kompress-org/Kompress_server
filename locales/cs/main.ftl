@@ -3244,8 +3244,9 @@ server-receipt-vat-unexpected = Rozdíl ze zaokrouhlení DPH lze potvrdit pouze 
 server-receipt-calculation-blocked = Částky na faktuře nesouhlasí. Zkontrolujte zvýrazněné rozdíly.
 server-receipt-calculation-acknowledge = Než budete pokračovat, zkontrolujte rozdíly ve výpočtu a potvrďte částky dodavatele.
 server-receipt-calculation-unexpected = Rozdíly ve výpočtu lze potvrdit pouze při schvalování nebo účtování faktury s tímto upozorněním.
-server-receipt-refresh-required = Před schválením faktury znovu zkontrolujte původní XML a ověřte jednotkové ceny.
-server-receipt-refresh-unavailable = Kontrolu lze zopakovat pouze u čekajících faktur, které byly zkontrolovány bez jednotkových cen.
+server-receipt-refresh-required = Před schválením faktury zkontrolujte původní XML podle aktuálních pravidel Peppol.
+server-receipt-refresh-unavailable = Kontrolu lze zopakovat pouze u čekajících nebo zablokovaných faktur bez aktuální zprávy o kontrole Peppol.
+server-receipt-official-blocked = Kontrola faktury selhala. Zkontrolujte chyby ve zprávě o kontrole Peppol.
 server-invoice-calculation = Uvedená částka { $declared }, vypočtená částka { $calculated }, rozdíl { $difference }.
 server-receipt-too-large = Odpověď od poskytovatele faktur překračuje povolenou velikost.
 server-receipt-envelope = Poskytovatel vrátil neplatnou obálku dokladu XML.
@@ -3454,3 +3455,6 @@ server-row-restore-limit = Obnovení zahrnuje více než 1 000 položek. Obnovte
 
 server-data-menu-invalid = Rozložení DataMenu je neplatné.
 server-data-menu-conflict = DataMenu se změnilo na jiném zařízení. Před uložením ho znovu načtěte.
+
+server-peppol-validator-unavailable = Ověření podle pravidel Peppol se nepodařilo dokončit. Zkuste to znovu nebo požádejte správce o kontrolu místního validátoru a jeho pravidel.
+server-peppol-validation-size = XML překračuje povolenou velikost pro validátor Peppol.

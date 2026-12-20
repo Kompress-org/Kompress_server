@@ -3244,8 +3244,9 @@ server-receipt-vat-unexpected = Az áfa kerekítési különbözete csak ilyen f
 server-receipt-calculation-blocked = A számlán szereplő összegek nem egyeznek. Ellenőrizze a kiemelt eltéréseket.
 server-receipt-calculation-acknowledge = A folytatás előtt ellenőrizze a számítási eltéréseket, és erősítse meg a szállító által megadott összegeket.
 server-receipt-calculation-unexpected = A számítási eltérések csak ilyen figyelmeztetéssel rendelkező számla jóváhagyásakor vagy könyvelésekor erősíthetők meg.
-server-receipt-refresh-required = A számla jóváhagyása előtt ellenőrizze újra az egységárakat az eredeti XML alapján.
-server-receipt-refresh-unavailable = Csak azok a függőben lévő számlák ellenőrizhetők újra, amelyeknél az egységárakat még nem ellenőrizték.
+server-receipt-refresh-required = A számla jóváhagyása előtt ellenőrizze az eredeti XML fájlt az aktuális Peppol szabályok szerint.
+server-receipt-refresh-unavailable = Csak az aktuális Peppol jelentéssel még nem rendelkező függőben lévő vagy zárolt számlák ellenőrizhetők újra.
+server-receipt-official-blocked = A számla ellenőrzése sikertelen. Nézze át a Peppol jelentésben szereplő hibákat.
 server-invoice-calculation = Megadott összeg { $declared }, számított összeg { $calculated }, eltérés { $difference }.
 server-receipt-too-large = A számlaszolgáltató válasza meghaladja a méretkorlátot.
 server-receipt-envelope = A szolgáltató érvénytelen XML dokumentumborítékot küldött.
@@ -3454,3 +3455,6 @@ server-row-restore-limit = A visszaállítás több mint 1000 tételt érint. Ki
 
 server-data-menu-invalid = A DataMenu elrendezése érvénytelen.
 server-data-menu-conflict = A DataMenu egy másik eszközön módosult. Mentés előtt töltse be újra.
+
+server-peppol-validator-unavailable = A Peppol ellenőrzés nem fejeződött be. Próbálja újra, vagy kérje meg a rendszergazdát, hogy ellenőrizze a helyi ellenőrzőprogramot és a szabályait.
+server-peppol-validation-size = Az XML mérete meghaladja a Peppol ellenőrzőprogram méretkorlátját.
