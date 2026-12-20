@@ -1172,6 +1172,7 @@ fn received_document(channel: &Channel, row: &sqlx::postgres::PgRow) -> Result<a
         review_error: row.get("review_error"),
         snapshot_sha256: String::new(),
         validation: api::ReceivedValidation::Unspecified.into(),
+        official_validation: None,
         has_vat_rounding: row.get("has_vat_rounding"),
         vat_differences: Vec::new(),
         vat_acknowledged_by: if acknowledged { actor("decided_by") } else { String::new() },
