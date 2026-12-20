@@ -94,7 +94,7 @@ pub(crate) struct Checked {
     pub issues: Vec<Issue>,
     pub due_date: Option<Date>,
     pub(super) requires_provider: bool,
-    pub(super) official: Option<super::official::Report>,
+    pub(super) official: Option<super::local_validation::Report>,
 }
 
 impl Checked {

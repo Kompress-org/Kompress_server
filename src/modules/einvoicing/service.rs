@@ -128,7 +128,7 @@ struct Prepared {
     record_id: i64,
     xml: String,
     checked: Checked,
-    issued_validation: Option<super::official::Report>,
+    issued_validation: Option<super::local_validation::Report>,
     already_sent: bool,
     review_sha256: String,
     issued_at: Option<jiff::Timestamp>,
@@ -217,7 +217,7 @@ async fn prepare(
             if channel_name != saved.channel {
                 return Err(invalid_channel("the channel does not match the issued invoice"));
             }
-            let issued_validation = super::official::Report::issued(
+            let issued_validation = super::local_validation::Report::issued(
                 &saved.xml_sha256, saved.validation.as_deref(), saved.validation_sha256.as_deref(),
             )?;
             // Viewing an issue requires only the original source grants. Its

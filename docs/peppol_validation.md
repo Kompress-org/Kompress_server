@@ -6,6 +6,11 @@ It cannot approve or block issuance, send a document, or override the built-in
 calculation and routing rules. A [provider check](einvoicing_providers.md)
 is still required before sending a Peppol document.
 
+The [server integration](../src/modules/einvoicing/local_validation/) manages
+validator settings, tests programs and records reports. The optional
+`kompress-peppol-check` executable has its own Cargo workspace under
+`peppol-validator/` in the Kompress repository.
+
 ## Configuration
 
 Set `KOMPRESS_PEPPOL_VALIDATORS` in the server environment to the absolute
@@ -35,7 +40,8 @@ identifier derived from the path.
    the list after restarting the server. An available file still needs a test.
 2. Choose **Test all** or **Test** on one program, including any backup.
    Testing works even with local checks disabled. Each program receives only
-   a synthetic invoice and a copy without its buyer reference. It must return
+   a [synthetic invoice](../src/modules/einvoicing/local_validation/validator_sample.xml)
+   and a copy without its buyer reference. It must return
    no issues for the first and the Peppol error `PEPPOL-EN16931-R003` for the
    second. The test never contacts a postman or uses a customer invoice.
    A pass applies to the current rules release. Retest after changing the

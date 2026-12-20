@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
-use super::{archive, incoming, presets, providers, service, storage, validators};
+use super::{archive, incoming, local_validation, presets, providers, service, storage};
 use crate::auth::rbac::{self, action};
 use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
@@ -108,7 +108,7 @@ impl Einvoicing for EinvoicingService {
         request: Request<GetLocalValidatorSettingsRequest>,
     ) -> Result<Response<LocalValidatorSettings>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::VALIDATION).await?;
-        Ok(Response::new(validators::settings(&self.db_pool).await?))
+        Ok(Response::new(local_validation::get_settings(&self.db_pool).await?))
     }
 
     async fn set_local_validator_settings(
@@ -116,7 +116,9 @@ impl Einvoicing for EinvoicingService {
         request: Request<SetLocalValidatorSettingsRequest>,
     ) -> Result<Response<LocalValidatorSettings>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::VALIDATION).await?;
-        Ok(Response::new(validators::save(&self.db_pool, request.into_inner()).await?))
+        Ok(Response::new(
+            local_validation::save_settings(&self.db_pool, request.into_inner()).await?,
+        ))
     }
 
     async fn test_local_validator(
@@ -124,7 +126,9 @@ impl Einvoicing for EinvoicingService {
         request: Request<TestLocalValidatorRequest>,
     ) -> Result<Response<TestLocalValidatorResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::VALIDATION).await?;
-        Ok(Response::new(validators::test(&request.get_ref().id).await?))
+        Ok(Response::new(
+            local_validation::test_validator(&request.get_ref().id).await?,
+        ))
     }
 
     async fn put_format(

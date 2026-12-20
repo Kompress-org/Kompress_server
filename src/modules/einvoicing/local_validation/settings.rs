@@ -6,7 +6,9 @@ use common::proto::kompress::einvoicing as api;
 use sqlx::PgPool;
 use tonic::{Code, Status};
 
-use super::official::{self, Release};
+use super::probe::{availability, probe};
+use super::report::{Release, Report};
+use super::runner;
 use crate::digest::sha256_hex;
 
 struct Entry {
@@ -108,7 +110,7 @@ impl Catalog {
             validators.push(api::LocalValidator {
                 id: entry.id.clone(),
                 name,
-                status: official::availability(&entry.path).await.into(),
+                status: availability(&entry.path).await.into(),
             });
         }
         Ok(api::LocalValidatorSettings {
@@ -163,27 +165,31 @@ impl Catalog {
         let release = Release::current()?;
         Ok(api::TestLocalValidatorResponse {
             id: entry.id.clone(),
-            status: official::probe(&entry.path, release).await.into(),
+            status: probe(&entry.path, release).await.into(),
             rules_version: release.version().into(),
         })
     }
 }
 
-pub(super) async fn settings(db: &PgPool) -> Result<api::LocalValidatorSettings, Status> {
+pub(in crate::modules::einvoicing) async fn get_settings(
+    db: &PgPool,
+) -> Result<api::LocalValidatorSettings, Status> {
     let preferences = Preferences::read(db)
         .await
         .map_err(crate::error::database)?;
     Catalog::configured().settings(&preferences).await
 }
 
-pub(super) async fn save(
+pub(in crate::modules::einvoicing) async fn save_settings(
     db: &PgPool,
     request: api::SetLocalValidatorSettingsRequest,
 ) -> Result<api::LocalValidatorSettings, Status> {
     Catalog::configured().save(db, request).await
 }
 
-pub(super) async fn test(id: &str) -> Result<api::TestLocalValidatorResponse, Status> {
+pub(in crate::modules::einvoicing) async fn test_validator(
+    id: &str,
+) -> Result<api::TestLocalValidatorResponse, Status> {
     Catalog::configured().test(id).await
 }
 
@@ -218,8 +224,8 @@ impl LocalValidators {
         )
     }
 
-    pub(super) async fn validate(self, xml: &str) -> Option<official::Report> {
-        official::validate(xml, self.0).await
+    pub(in crate::modules::einvoicing) async fn validate(self, xml: &str) -> Option<Report> {
+        runner::validate(xml, self.0).await
     }
 }
 
