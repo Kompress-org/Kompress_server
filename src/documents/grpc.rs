@@ -6,6 +6,7 @@ use tonic::{Request, Response, Status};
 
 use super::{repo, templates};
 use crate::auth::{jwt::Claims, rbac};
+use crate::modules::einvoicing::InvoiceIssue;
 
 pub struct DocumentDataServiceImpl {
     pub db_pool: PgPool,
@@ -237,6 +238,16 @@ impl DocumentDataService for DocumentDataServiceImpl {
         let request = revision.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-22104cfc3a60"))?;
         self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number)
             .await?;
+        let invoice_xml = if let Some(review) = invoice_xml {
+            let issue = InvoiceIssue::prepare(&self.db_pool, &request, review).await;
+            if issue.requires_reauthorization() {
+                self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number)
+                    .await?;
+            }
+            Some(issue)
+        } else {
+            None
+        };
         let finalized_at = repo::finalize_with_outputs(
             &self.db_pool, request.into(), actor, pdf, invoice_xml,
         ).await.map_err(repo::status)?;

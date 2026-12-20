@@ -86,6 +86,10 @@ fn read_issues<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<Diagnostic>, D
 }
 
 impl Report {
+    pub(in crate::modules::einvoicing) fn is_current(&self, now: Timestamp) -> bool {
+        Some(self.version) == Release::at(now)
+    }
+
     pub(super) fn from_output(bytes: &[u8], release: Release) -> Result<Self, Health> {
         let JsonObject(report) = serde_json::from_slice::<JsonObject<Report<String>>>(bytes)
             .map_err(|_| Health::InvalidReport)?;
@@ -163,6 +167,9 @@ mod tests {
         let after = "2027-02-21T23:00:00Z".parse().unwrap();
         assert_eq!(Release::at(before).unwrap(), Release::Bis3022);
         assert_eq!(Release::at(after).unwrap(), Release::Bis310);
+        let report = Report { version: Release::Bis3022, issues: Vec::new() };
+        assert!(report.is_current(before));
+        assert!(!report.is_current(after));
     }
 
     fn warning() -> Report {

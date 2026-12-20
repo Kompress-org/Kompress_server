@@ -197,6 +197,15 @@ pub(in crate::modules::einvoicing) async fn test_validator(
 pub(crate) struct LocalValidators(Vec<PathBuf>);
 
 impl LocalValidators {
+    #[cfg(all(test, unix))]
+    pub(in crate::modules::einvoicing) fn test_helper(dir: &std::path::Path, body: &str) -> Self {
+        Self(vec![runner::executable(dir, "validate", body)])
+    }
+
+    pub(in crate::modules::einvoicing) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub(crate) async fn load(db: &PgPool) -> Self {
         Self::from_catalog(db, &Catalog::configured()).await
     }

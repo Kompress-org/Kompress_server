@@ -31,8 +31,8 @@ mod storage;
 mod transport;
 
 pub(crate) use capability::EinvoicingCapability;
-pub(crate) use local_validation::LocalValidators;
-pub(crate) use review::{FrozenInvoiceXml, reviewed_invoice_xml};
+use local_validation::LocalValidators;
+pub(crate) use review::{FrozenInvoiceXml, InvoiceIssue};
 
 pub(crate) const ID: &str = "einvoicing";
 

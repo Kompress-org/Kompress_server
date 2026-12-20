@@ -1,8 +1,8 @@
 //! One reviewed XML representation of a document revision.
 
-use common::proto::kompress::document_data::InvoiceXmlReview;
+use common::proto::kompress::document_data::{DocumentRevisionRequest, InvoiceXmlReview};
 use jiff::civil::Date;
-use sqlx::{Postgres, Transaction};
+use sqlx::{PgPool, Postgres, Transaction};
 use tonic::Status;
 
 use super::format::{Checked, Format, Issue, Severity};
@@ -13,7 +13,10 @@ use crate::digest::sha256_hex;
 use crate::documents::{self, DocumentDataSnapshotRow};
 use crate::modules::xml;
 
-#[derive(Clone, Debug)]
+#[cfg(all(test, unix))]
+mod issue_tests;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FrozenInvoiceXml {
     pub channel_id: i64,
     pub channel: String,
@@ -134,36 +137,120 @@ pub(super) async fn preview(
     })
 }
 
-/// Called in the same transaction that verifies and freezes the document.
-pub(crate) async fn reviewed_invoice_xml(
+fn stale_review() -> Status {
+    crate::i18n::status(tonic::Code::Aborted, "server-eaf7a715ee6a")
+}
+
+enum ReviewPhase {
+    Prepare,
+    Issue,
+}
+
+async fn reviewed_preview(
     tx: &mut Transaction<'_, Postgres>,
     draft: &DocumentDataSnapshotRow,
     review: &InvoiceXmlReview,
-    validators: LocalValidators,
-) -> Result<FrozenInvoiceXml, Status> {
+    phase: ReviewPhase,
+) -> Result<Preview, Status> {
     let schema = service::require_enabled(tx, &draft.profile_name).await?;
-    storage::lock_channel(tx, schema, &review.channel).await?;
+    if schema != draft.schema_id {
+        return Err(stale_review());
+    }
+    if matches!(phase, ReviewPhase::Issue) {
+        storage::lock_channel(tx, schema, &review.channel).await?;
+    }
     let channel = storage::load_channel(tx, schema, &review.channel).await?;
     let (_, format) = storage::load_format(tx, &channel.format).await?;
     // The local date affects deadline warnings only.
     let result = preview(tx, draft, &channel, &format, jiff::Zoned::now().date()).await?;
     if review.review_sha256.is_empty() || result.review_sha256 != review.review_sha256 {
-        return Err(crate::i18n::status(
-            tonic::Code::Aborted,
-            "server-eaf7a715ee6a",
-        ));
+        return Err(stale_review());
     }
-    // Advisory diagnostics can change between review and issue. Keep only the
-    // issue-time evidence and leave it out of the XML and routing identity.
-    let mut invoice = result.invoice;
-    if result.checked.requires_provider
-        && let Some(report) = validators.validate(&invoice.xml).await
-        && let Some((bytes, digest)) = report.seal(&invoice.xml_sha256)
-    {
-        invoice.validation = Some(bytes);
-        invoice.validation_sha256 = Some(digest);
+    Ok(result)
+}
+
+/// Only the server can pair a helper response with its input.
+pub(crate) struct InvoiceIssue {
+    review: InvoiceXmlReview,
+    local: Option<Preview>,
+}
+
+impl InvoiceIssue {
+    pub(crate) async fn prepare(
+        db: &PgPool,
+        revision: &DocumentRevisionRequest,
+        review: InvoiceXmlReview,
+    ) -> Self {
+        Self::with_validators(db, revision, review, LocalValidators::load(db).await).await
     }
-    Ok(invoice)
+
+    async fn with_validators(
+        db: &PgPool,
+        revision: &DocumentRevisionRequest,
+        review: InvoiceXmlReview,
+        validators: LocalValidators,
+    ) -> Self {
+        let mut local = if validators.is_empty() {
+            None
+        } else {
+            Self::candidate(db, revision, &review).await
+        };
+        if let Some(result) = &mut local {
+            result.checked.official = validators.validate(&result.invoice.xml).await;
+        }
+        Self { review, local }
+    }
+
+    // This read is advisory. Leave all errors and stale-source refreshes to
+    // the locked issue transaction, which must also work without a helper.
+    async fn candidate(
+        db: &PgPool,
+        revision: &DocumentRevisionRequest,
+        review: &InvoiceXmlReview,
+    ) -> Option<Preview> {
+        let mut tx = db.begin().await.ok()?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *tx).await.ok()?;
+        let (draft, _) = documents::invoice_revision_on(&mut tx, revision).await.ok()?;
+        if draft.state != documents::DocumentState::Draft {
+            return None;
+        }
+        let result = reviewed_preview(&mut tx, &draft, review, ReviewPhase::Prepare).await.ok()?;
+        tx.rollback().await.ok()?;
+        result.checked.requires_provider.then_some(result)
+    }
+
+    pub(crate) fn requires_reauthorization(&self) -> bool {
+        // Even a failed helper may have taken time while permissions changed.
+        self.local.is_some()
+    }
+
+    /// Called in the same transaction that verifies and freezes the document.
+    pub(crate) async fn freeze(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+        draft: &DocumentDataSnapshotRow,
+    ) -> Result<FrozenInvoiceXml, Status> {
+        let current = reviewed_preview(tx, draft, &self.review, ReviewPhase::Issue).await?;
+        let Some(local) = self.local else {
+            return Ok(current.invoice);
+        };
+        // The review covers the revision and format rules. Also compare the
+        // exact UTF-8 bytes, digest, channel and route before adding evidence.
+        if local.review_sha256 != current.review_sha256 || local.invoice != current.invoice {
+            return Err(stale_review());
+        }
+        let mut invoice = current.invoice;
+        if current.checked.requires_provider
+            && let Some(report) = local.checked.official
+            && report.is_current(jiff::Timestamp::now())
+            && let Some((bytes, digest)) = report.seal(&invoice.xml_sha256)
+        {
+            invoice.validation = Some(bytes);
+            invoice.validation_sha256 = Some(digest);
+        }
+        Ok(invoice)
+    }
 }
 
 #[test]
