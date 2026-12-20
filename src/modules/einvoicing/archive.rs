@@ -12,7 +12,7 @@ use super::storage;
 use crate::db::DatabaseContext;
 use crate::modules::legal_archive;
 
-fn delivery_not_found() -> Status {
+pub(super) fn delivery_not_found() -> Status {
     crate::i18n::status(tonic::Code::NotFound, "server-66739c16a360")
 }
 
@@ -84,6 +84,9 @@ pub(crate) async fn archive_delivery(
     metadata["delivery_id"] = delivery_id.into();
     metadata["http_status"] = delivery.http_status.into();
     metadata["response"] = delivery.response.into();
+    if let Some(resolution) = delivery.reconciliation {
+        metadata["reconciliation"] = serde_json::to_value(resolution).map_err(crate::error::internal)?;
+    }
     let archive_id = legal_archive::service::store_on(
         &mut tx,
         schema_id,

@@ -1,6 +1,6 @@
 //! Formats, channels, deliveries and received documents in the database.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use common::proto::kompress::document_data::DocumentRevisionRequest;
 use common::proto::kompress::einvoicing as api;
@@ -441,11 +441,11 @@ pub(crate) async fn delete_channel(
     .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?
     .ok_or_else(|| channel_not_found(name))?;
     let used: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM einvoicing_deliveries WHERE channel_id = $1 AND document_run_id IS NOT NULL)",
+        "SELECT EXISTS (SELECT 1 FROM einvoicing_deliveries WHERE channel_id = $1)",
     )
     .bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if used {
-        return Err(invalid_channel("this channel has issued invoice deliveries"));
+        return Err(invalid_channel("this channel has invoice deliveries"));
     }
     if has_receipts(connection, id).await? {
         return Err(invalid_channel("this channel has received documents"));
@@ -476,7 +476,7 @@ pub(crate) enum DeliveryStatus {
 }
 
 impl DeliveryStatus {
-    fn as_str(self) -> &'static str {
+    pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::Pending => "pending",
             Self::Accepted => "accepted",
@@ -550,42 +550,72 @@ pub(crate) struct BeginDelivery<'a> {
     pub channel: &'a Channel,
     pub schema_id: i64,
     pub table_id: i64,
+    pub source_table_ids: &'a [i64],
     pub record_id: i64,
     pub revision: Option<&'a DocumentRevisionRequest>,
     pub xml: &'a str,
     pub document_sha256: &'a str,
+    pub request_sha256: &'a str,
     pub archive_requested: bool,
 }
 
-/// Records a send as pending before anything leaves, so the document is kept
-/// even when the send never finishes. A retry of the same issued revision
-/// reuses its SAPI key. A concurrent reservation returns None.
+pub(crate) struct Reservation {
+    pub id: i64,
+    pub key: uuid::Uuid,
+    pub retry: bool,
+}
+
+/// Transfer the unique reservation only for an exact issued SAPI replay.
+/// The original key's lifetime never restarts. Allow the full send timeout
+/// before its expiry, even for an attempt that failed almost immediately.
 pub(crate) async fn begin_delivery(
     connection: &mut PgConnection,
     delivery: BeginDelivery<'_>,
-) -> Result<Option<(i64, uuid::Uuid)>, Status> {
-    sqlx::query_as(
+) -> Result<Option<Reservation>, Status> {
+    let mut tx = sqlx::Connection::begin(connection).await.map_err(crate::error::internal)?;
+    let sapi = delivery.channel.protocol == Protocol::SapiSk;
+    let previous = if sapi && let Some(revision) = delivery.revision {
+        sqlx::query_as::<_, (uuid::Uuid, jiff_sqlx::Timestamp, bool)>(
+            "UPDATE einvoicing_deliveries SET retried = TRUE
+             WHERE schema_id = $1 AND source_table_id = $2 AND record_id = $3 AND channel_id = $4
+               AND document_run_id = $5 AND document_revision = $6 AND document_sha256 = $7
+               AND request_sha256 = $8 AND status = 'failed' AND NOT retried
+               AND retry_until > clock_timestamp() + INTERVAL '10 minutes'
+             RETURNING idempotency_key, retry_until, archive_requested",
+        )
+        .bind(delivery.schema_id).bind(delivery.table_id).bind(delivery.record_id)
+        .bind(delivery.channel.id).bind(revision.document_id).bind(revision.expected_version_number)
+        .bind(delivery.document_sha256).bind(delivery.request_sha256)
+        .fetch_optional(&mut *tx).await.map_err(crate::error::internal)?
+    } else {
+        None
+    };
+    let retry = previous.is_some();
+    let (key, deadline, archive) = match previous {
+        Some((key, deadline, archive)) => (key, Some(deadline), archive),
+        None => (uuid::Uuid::new_v4(), None, false),
+    };
+    let id = sqlx::query_scalar(
         "INSERT INTO einvoicing_deliveries
              (channel_id, record_id, status, xml, document_sha256, archive_requested,
-              schema_id, source_table_id, document_run_id, document_revision, idempotency_key, route)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-                 COALESCE((SELECT idempotency_key FROM einvoicing_deliveries
-                           WHERE channel_id = $1 AND record_id = $2 AND document_sha256 = $5
-                             AND document_run_id = $9 AND document_revision = $10
-                           ORDER BY id DESC LIMIT 1), $11), $12)
-         ON CONFLICT DO NOTHING RETURNING id, idempotency_key",
+              schema_id, source_table_id, document_run_id, document_revision, idempotency_key, route,
+              request_sha256, source_table_ids, retry_until, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+                 CASE WHEN $15 THEN COALESCE($16, clock_timestamp() + INTERVAL '24 hours') END,
+                 clock_timestamp())
+         ON CONFLICT DO NOTHING RETURNING id",
     )
     .bind(delivery.channel.id)
     .bind(delivery.record_id)
     .bind(DeliveryStatus::Pending.as_str())
     .bind(delivery.xml)
     .bind(delivery.document_sha256)
-    .bind(delivery.archive_requested)
+    .bind(delivery.archive_requested || archive)
     .bind(delivery.schema_id)
     .bind(delivery.table_id)
     .bind(delivery.revision.map(|revision| revision.document_id))
     .bind(delivery.revision.map(|revision| revision.expected_version_number))
-    .bind(uuid::Uuid::new_v4())
+    .bind(key)
     .bind(serde_json::json!({
         "channel": delivery.channel.name,
         "format": delivery.channel.format,
@@ -594,9 +624,19 @@ pub(crate) async fn begin_delivery(
         "protocol": delivery.channel.protocol,
         "document_revision": delivery.revision,
     }))
-    .fetch_optional(&mut *connection)
+    .bind(delivery.request_sha256)
+    .bind(delivery.source_table_ids)
+    .bind(sapi && delivery.revision.is_some())
+    .bind(deadline)
+    .fetch_optional(&mut *tx)
     .await
-    .map_err(crate::error::internal)
+    .map_err(crate::error::internal)?;
+    let Some(id) = id else {
+        tx.rollback().await.map_err(crate::error::database)?;
+        return Ok(None);
+    };
+    tx.commit().await.map_err(crate::error::database)?;
+    Ok(Some(Reservation { id, key, retry }))
 }
 
 /// What a pending send came to.
@@ -606,7 +646,6 @@ pub(crate) struct FinishDelivery<'a> {
     pub http_status: i32,
     pub response: &'a str,
     pub provider_document_id: &'a str,
-    pub archive_id: Option<i64>,
 }
 
 pub(crate) async fn finish_delivery(
@@ -615,15 +654,14 @@ pub(crate) async fn finish_delivery(
 ) -> Result<(), Status> {
     let updated = sqlx::query(
         "UPDATE einvoicing_deliveries
-         SET status = $2, http_status = $3, response = $4, provider_document_id = $5, archive_id = $6
-         WHERE id = $1",
+         SET status = $2, http_status = $3, response = $4, provider_document_id = $5
+         WHERE id = $1 AND status = 'pending'",
     )
     .bind(delivery.id)
     .bind(delivery.status.as_str())
     .bind(delivery.http_status)
     .bind(delivery.response)
     .bind(delivery.provider_document_id)
-    .bind(delivery.archive_id)
     .execute(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
@@ -681,9 +719,11 @@ pub(super) async fn invoice_dispatched(
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM einvoicing_deliveries
                         WHERE schema_id = $1 AND source_table_id = $2 AND record_id = $3
+                          AND NOT retried
                           AND (status IN ('pending', 'accepted', 'unconfirmed')
-                               OR (status = 'failed' AND (document_run_id, document_revision)
-                                   IS DISTINCT FROM ($4::BIGINT, $5::INTEGER))))",
+                               OR (status = 'failed' AND (
+                                   (document_run_id, document_revision) IS DISTINCT FROM ($4::BIGINT, $5::INTEGER)
+                                   OR retry_until IS NULL OR retry_until <= clock_timestamp() + INTERVAL '10 minutes'))))",
     )
     .bind(schema_id).bind(table_id).bind(record_id)
     .bind(revision.document_id).bind(revision.expected_version_number)
@@ -692,30 +732,25 @@ pub(super) async fn invoice_dispatched(
 
 /// A channel can be repointed to different tables. Authorize the sources
 /// that actually supplied each archived or listed invoice.
-pub(super) async fn visible_delivery_ids(
+pub(super) async fn delivery_sources(
     pool: &sqlx::PgPool,
     role: &str,
     profile: &str,
     ids: &[i64],
-) -> Result<BTreeSet<i64>, Status> {
-    let rows = sqlx::query_as::<_, (i64, Vec<i64>)>(
-        "SELECT delivery.id,
-                CASE WHEN delivery.document_run_id IS NULL THEN ARRAY[delivery.source_table_id]
-                     ELSE ARRAY(SELECT DISTINCT (source->>'table_def_id')::BIGINT
-                                FROM jsonb_array_elements(cycle.issued_sources) source)
-                END
+) -> Result<BTreeMap<i64, Option<String>>, Status> {
+    let rows = sqlx::query_as::<_, (i64, Vec<i64>, String)>(
+        "SELECT delivery.id, delivery.source_table_ids, COALESCE(root.table_name, source.table_name)
          FROM einvoicing_deliveries delivery
          JOIN schemas profile ON profile.id = delivery.schema_id
-         LEFT JOIN doc_draft_cycles cycle ON cycle.schema_id = delivery.schema_id
-            AND cycle.document_run_id = delivery.document_run_id
-            AND cycle.last_revision = delivery.document_revision AND cycle.finalized_at IS NOT NULL
+         JOIN active_table_definitions source ON source.id = delivery.source_table_id AND source.schema_id = profile.id
+         LEFT JOIN active_table_definitions root ON root.id = source.root_table_definition_id
          WHERE profile.name = $1 AND delivery.id = ANY($2)",
     )
     .bind(profile).bind(ids)
     .fetch_all(pool).await.map_err(crate::error::internal)?;
     let mut permissions = BTreeMap::new();
-    let mut visible = BTreeSet::new();
-    for (id, sources) in rows {
+    let mut visible = BTreeMap::new();
+    for (id, sources, root) in rows {
         let mut allowed = !sources.is_empty();
         for table in sources {
             if let std::collections::btree_map::Entry::Vacant(entry) = permissions.entry(table) {
@@ -726,9 +761,7 @@ pub(super) async fn visible_delivery_ids(
                 break;
             }
         }
-        if allowed {
-            visible.insert(id);
-        }
+        visible.insert(id, allowed.then_some(root));
     }
     Ok(visible)
 }
@@ -746,6 +779,16 @@ struct DeliveryRow {
     document_sha256: String,
     provider_document_id: String,
     archive_id: Option<i64>,
+    archive_requested: bool,
+    idempotency_key: uuid::Uuid,
+    retried: bool,
+    can_reconcile: bool,
+    protocol: String,
+    endpoint: String,
+    previous_status: Option<String>,
+    resolution_evidence: Option<String>,
+    resolved_by: Option<uuid::Uuid>,
+    resolved_at: Option<jiff_sqlx::Timestamp>,
     created_at: jiff_sqlx::Timestamp,
 }
 
@@ -756,7 +799,11 @@ pub(crate) async fn deliveries(
 ) -> Result<Vec<api::Delivery>, Status> {
     let rows = sqlx::query_as::<_, DeliveryRow>(
         "SELECT delivery.id, record_id, status, http_status, response, document_sha256, provider_document_id,
-                archive_id, delivery.created_at, profile.name AS profile_name, document_run_id, document_revision
+                archive_id, archive_requested, delivery.created_at, profile.name AS profile_name, document_run_id,
+                document_revision, idempotency_key, retried, previous_status, resolution_evidence, resolved_by, resolved_at,
+                delivery.route->>'protocol' AS protocol, delivery.route->>'endpoint' AS endpoint,
+                NOT retried AND (status IN ('failed', 'unconfirmed')
+                    OR (status = 'pending' AND delivery.created_at < clock_timestamp() - INTERVAL '15 minutes')) AS can_reconcile
          FROM einvoicing_deliveries delivery
          JOIN schemas profile ON profile.id = delivery.schema_id
          WHERE channel_id = $1 AND ($2::BIGINT IS NULL OR record_id = $2)
@@ -784,6 +831,23 @@ pub(crate) async fn deliveries(
                 created_at: row.created_at.to_jiff().to_string(),
                 provider_document_id: row.provider_document_id,
                 archive_id: row.archive_id,
+                archive_requested: row.archive_requested,
+                retried: row.retried,
+                can_reconcile: row.can_reconcile,
+                submission_key: row.idempotency_key.to_string(),
+                protocol: Protocol::parse(&row.protocol)?.to_proto() as i32,
+                submission_origin: reqwest::Url::parse(&row.endpoint)
+                    .map(|url| url.origin().ascii_serialization()).unwrap_or_default(),
+                reconciliation: match (row.previous_status, row.resolution_evidence, row.resolved_by, row.resolved_at) {
+                    (Some(status), Some(evidence), Some(actor), Some(at)) => Some(api::DeliveryReconciliation {
+                        previous_status: DeliveryStatus::parse(&status)?.to_proto() as i32,
+                        evidence,
+                        decided_by: actor.to_string(),
+                        decided_at: at.to_jiff().to_string(),
+                    }),
+                    (None, None, None, None) => None,
+                    _ => return Err(crate::error::data_loss("Incomplete delivery reconciliation")),
+                },
             })
         })
         .collect()

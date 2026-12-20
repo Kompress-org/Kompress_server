@@ -49,12 +49,20 @@ CREATE TABLE einvoicing_deliveries (
     channel_id BIGINT NOT NULL REFERENCES einvoicing_channels(id) ON DELETE CASCADE,
     schema_id BIGINT NOT NULL,
     source_table_id BIGINT NOT NULL,
+    source_table_ids BIGINT[] NOT NULL,
     record_id BIGINT NOT NULL,
     document_run_id BIGINT,
     document_revision INTEGER,
     idempotency_key UUID NOT NULL,
+    request_sha256 TEXT NOT NULL,
+    retry_until TIMESTAMPTZ,
+    retried BOOLEAN NOT NULL DEFAULT FALSE,
     route JSONB NOT NULL,
     status TEXT NOT NULL,
+    previous_status TEXT,
+    resolution_evidence TEXT,
+    resolved_by UUID,
+    resolved_at TIMESTAMPTZ,
     http_status INTEGER NOT NULL DEFAULT 0,
     response TEXT NOT NULL DEFAULT '',
     document_sha256 TEXT NOT NULL,
@@ -71,7 +79,12 @@ CREATE INDEX einvoicing_deliveries_record_idx ON einvoicing_deliveries (channel_
 -- before calling the provider, including while its answer is uncertain.
 CREATE UNIQUE INDEX einvoicing_issued_send_idx
     ON einvoicing_deliveries (schema_id, source_table_id, record_id)
-    WHERE document_run_id IS NOT NULL AND status IN ('pending', 'accepted', 'unconfirmed');
+    WHERE document_run_id IS NOT NULL AND NOT retried
+      AND status IN ('pending', 'accepted', 'failed', 'unconfirmed');
+
+CREATE UNIQUE INDEX einvoicing_standalone_send_idx
+    ON einvoicing_deliveries (channel_id, source_table_id, record_id)
+    WHERE document_run_id IS NULL AND status IN ('pending', 'failed', 'unconfirmed');
 
 CREATE INDEX einvoicing_channels_inbound_mapping_idx ON einvoicing_channels (inbound_mapping_id);
 

@@ -69,6 +69,20 @@ impl EinvoicingService {
         Ok((actor, today))
     }
 
+    /// Resolve the original source for an action on a historical delivery.
+    async fn delivery_source<T>(
+        &self,
+        request: &Request<T>,
+        profile: &str,
+        delivery_id: i64,
+    ) -> Result<String, Status> {
+        let role = rbac::role_of(&self.db_pool, request).await?;
+        storage::delivery_sources(&self.db_pool, &role, profile, &[delivery_id]).await?
+            .remove(&delivery_id)
+            .ok_or_else(archive::delivery_not_found)?
+            .ok_or_else(|| crate::i18n::status(tonic::Code::PermissionDenied, "server-1888a4035671"))
+    }
+
     /// The inbox is its own table, apart from what the channel sends.
     async fn authorize_inbox<T>(
         &self,
@@ -204,16 +218,32 @@ impl Einvoicing for EinvoicingService {
         request: Request<ListDeliveriesRequest>,
     ) -> Result<Response<ListDeliveriesResponse>, Status> {
         let input = request.get_ref();
-        self.authorize_document(&request, &input.profile_name, &input.channel, None, action::READ)
-            .await?;
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let mut deliveries = service::list_deliveries(
             &self.db_pool, &input.profile_name, &input.channel, input.record_id,
         ).await?;
         let ids = deliveries.iter().map(|delivery| delivery.id).collect::<Vec<_>>();
-        let visible = storage::visible_delivery_ids(&self.db_pool, &role, &input.profile_name, &ids).await?;
-        deliveries.retain(|delivery| visible.contains(&delivery.id));
+        let visible = storage::delivery_sources(&self.db_pool, &role, &input.profile_name, &ids).await?;
+        deliveries.retain(|delivery| matches!(visible.get(&delivery.id), Some(Some(_))));
+        for delivery in deliveries.iter_mut().filter(|delivery| delivery.can_reconcile) {
+            if let Some(Some(root)) = visible.get(&delivery.id) {
+                let object = rbac::table_object(&input.profile_name, root);
+                delivery.can_reconcile = !rbac::allowed_table_actions(&role, &object, false, &[action::UPDATE])?.is_empty();
+            }
+        }
         Ok(Response::new(ListDeliveriesResponse { deliveries }))
+    }
+
+    async fn reconcile_delivery(
+        &self,
+        request: Request<ReconcileDeliveryRequest>,
+    ) -> Result<Response<Delivery>, Status> {
+        let input = request.get_ref();
+        let table = self.delivery_source(&request, &input.profile_name, input.delivery_id).await?;
+        let actor = authorize_table_action(
+            &self.db_pool, &request, &input.profile_name, &table, action::UPDATE,
+        ).await?;
+        Ok(Response::new(service::reconcile_delivery(&self.db_pool, input, actor).await?))
     }
 
     async fn test_channel(
@@ -327,13 +357,7 @@ impl Einvoicing for EinvoicingService {
             action::INSERT,
         )
         .await?;
-        let role = rbac::role_of(&self.db_pool, &request).await?;
-        let visible = storage::visible_delivery_ids(
-            &self.db_pool, &role, &input.profile_name, &[input.delivery_id],
-        ).await?;
-        if !visible.contains(&input.delivery_id) {
-            return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-1888a4035671"));
-        }
+        self.delivery_source(&request, &input.profile_name, input.delivery_id).await?;
         Ok(Response::new(
             archive::archive_delivery(
                 &self.db_pool,

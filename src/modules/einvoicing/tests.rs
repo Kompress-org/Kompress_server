@@ -974,6 +974,18 @@ pub(super) mod database {
             .unwrap()
     }
 
+    fn not_accepted(profile: &str, delivery: &api::Delivery) -> api::ReconcileDeliveryRequest {
+        api::ReconcileDeliveryRequest {
+            profile_name: profile.into(),
+            delivery_id: delivery.id,
+            document_sha256: delivery.document_sha256.clone(),
+            expected_status: delivery.status,
+            resolution: api::DeliveryResolution::NotAccepted.into(),
+            evidence: "Provider support confirmed no submission, ticket 87".into(),
+            provider_document_id: delivery.provider_document_id.clone(),
+        }
+    }
+
     /// A customer imports the bundled preset into an empty profile, fills in
     /// an invoice, checks it and sends it. Nothing in the module knows UBL.
     #[sqlx::test(migrations = false)]
@@ -1105,6 +1117,11 @@ pub(super) mod database {
                 .unwrap();
             assert_eq!(delivery.status, status as i32, "{answer}");
             assert_eq!(delivery.response, answer);
+            if status == api::DeliveryStatus::Failed {
+                assert!(service::send_document(&db, &resend, None, date(2027, 1, 10))
+                    .await.unwrap().delivery.is_none());
+                service::reconcile_delivery(&db, &not_accepted(customer, &delivery), writer.actor).await.unwrap();
+            }
         }
         let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let unreachable = format!("http://{}/", closed.local_addr().unwrap());
@@ -1119,6 +1136,7 @@ pub(super) mod database {
             .unwrap();
         assert_eq!(delivery.status, api::DeliveryStatus::Failed as i32);
         assert_eq!(delivery.http_status, 0);
+        service::reconcile_delivery(&db, &not_accepted(customer, &delivery), writer.actor).await.unwrap();
         let deliveries = service::list_deliveries(&db, customer, CHANNEL, 0)
             .await
             .unwrap();
@@ -1208,12 +1226,14 @@ pub(super) mod database {
         let channel = storage::load_channel(&mut connection, schema_id, CHANNEL)
             .await
             .unwrap();
-        let (pending, _) = storage::begin_delivery(
+        let storage::Reservation { id: pending, .. } = storage::begin_delivery(
             &mut connection,
             storage::BeginDelivery {
                 channel: &channel,
                 schema_id,
                 table_id: channel.table_id,
+                source_table_ids: &[channel.table_id],
+                request_sha256: "http",
                 revision: None,
                 record_id: incomplete,
                 xml: EXPECTED,
@@ -1244,7 +1264,6 @@ pub(super) mod database {
                 http_status: 202,
                 response: "202 Accepted",
                 provider_document_id: "",
-                archive_id: None,
             },
         )
         .await
@@ -1464,7 +1483,8 @@ pub(super) mod database {
         ]);
         let metadata = Metadata::of(&super::parse(EXPECTED).unwrap(), jiff::Timestamp::now()).unwrap();
         let result = Sapi::new(&url, &credentials, &Default::default())
-            .send(&metadata, EXPECTED, uuid::Uuid::new_v4()).await;
+            .send(&metadata, &metadata.submission(EXPECTED), uuid::Uuid::new_v4(),
+                tokio::time::Instant::now() + std::time::Duration::from_secs(30)).await;
         assert_eq!(result.status, storage::DeliveryStatus::Unconfirmed);
         assert_eq!(result.http_status, 422);
     }
@@ -1472,7 +1492,7 @@ pub(super) mod database {
     #[sqlx::test(migrations = false)]
     async fn issued_delivery_reservation_guards_the_invoice_and_reuses_the_retry_key(pool: sqlx::PgPool) {
         use common::proto::kompress::document_data::DocumentRevisionRequest;
-        let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
+        let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
         build_preset(&db).await;
         let mut a = db.acquire().await.unwrap();
         let mut b = db.acquire().await.unwrap();
@@ -1485,26 +1505,33 @@ pub(super) mod database {
             expected_version_number: 2, ..revision.clone()
         };
         let hash = crate::digest::sha256_hex(EXPECTED.as_bytes());
+        let sources = [channel.table_id];
         let attempt = || storage::BeginDelivery {
             channel: &channel, schema_id, table_id: channel.table_id, record_id: 42,
+            source_table_ids: &sources, request_sha256: "exact SAPI body",
             revision: Some(&revision), xml: EXPECTED, document_sha256: &hash, archive_requested: false,
         };
         let (first, second) = tokio::join!(
             storage::begin_delivery(&mut a, attempt()),
             storage::begin_delivery(&mut b, attempt()),
         );
-        let (id, key) = first.unwrap().xor(second.unwrap()).expect("one reservation");
+        let storage::Reservation { id, key, retry } = first.unwrap().xor(second.unwrap()).expect("one reservation");
+        assert!(!retry);
         assert!(storage::invoice_dispatched(&mut a, schema_id, channel.table_id, 42, &revision).await.unwrap());
         let finish = |id, status| storage::FinishDelivery {
-            id, status, http_status: 0, response: "", provider_document_id: "", archive_id: None,
+            id, status, http_status: 0, response: "", provider_document_id: "",
         };
         storage::finish_delivery(&mut a, finish(id, storage::DeliveryStatus::Failed)).await.unwrap();
         assert!(!storage::invoice_dispatched(&mut a, schema_id, channel.table_id, 42, &revision).await.unwrap());
         assert!(storage::invoice_dispatched(&mut a, schema_id, channel.table_id, 42, &layout).await.unwrap());
-        let (retry, retry_key) = storage::begin_delivery(&mut a, attempt()).await.unwrap().unwrap();
-        assert_ne!(id, retry);
-        assert_eq!(key, retry_key);
-        storage::finish_delivery(&mut a, finish(retry, storage::DeliveryStatus::Unconfirmed)).await.unwrap();
+        assert!(storage::begin_delivery(&mut a, storage::BeginDelivery {
+            request_sha256: "changed envelope", ..attempt()
+        }).await.unwrap().is_none());
+        let retry = storage::begin_delivery(&mut a, attempt()).await.unwrap().unwrap();
+        assert!(retry.retry);
+        assert_ne!(id, retry.id);
+        assert_eq!(key, retry.key);
+        storage::finish_delivery(&mut a, finish(retry.id, storage::DeliveryStatus::Unconfirmed)).await.unwrap();
         assert!(storage::invoice_dispatched(&mut a, schema_id, channel.table_id, 42, &revision).await.unwrap());
         assert!(storage::begin_delivery(&mut a, storage::BeginDelivery {
             revision: Some(&layout), ..attempt()
@@ -1512,6 +1539,74 @@ pub(super) mod database {
         let listed = storage::deliveries(&mut a, &channel, Some(42)).await.unwrap();
         assert_eq!(listed.len(), 2);
         assert!(listed.iter().all(|delivery| delivery.document_revision.as_ref() == Some(&revision)));
+        assert!(listed[1].retried && !listed[1].can_reconcile);
+        assert!(listed[0].can_reconcile);
+        drop(b);
+        let decision = not_accepted(PROFILE, &listed[0]);
+        assert!(service::reconcile_delivery(&db, &not_accepted(PROFILE, &listed[1]), writer.actor).await.is_err());
+        let settled = service::reconcile_delivery(&db, &decision, writer.actor).await.unwrap();
+        assert_eq!(settled.status(), api::DeliveryStatus::Rejected);
+        assert_eq!(settled.reconciliation.unwrap().decided_by, writer.actor.to_string());
+        assert!(!storage::invoice_dispatched(&mut a, schema_id, channel.table_id, 42, &layout).await.unwrap());
+        let next = storage::begin_delivery(&mut a, storage::BeginDelivery {
+            revision: Some(&layout), ..attempt()
+        }).await.unwrap().unwrap();
+        assert_ne!(next.key, key);
+        storage::finish_delivery(&mut a, finish(next.id, storage::DeliveryStatus::Failed)).await.unwrap();
+        sqlx::query("UPDATE einvoicing_deliveries SET retry_until = CURRENT_TIMESTAMP WHERE id = $1")
+            .bind(next.id).execute(&mut *a).await.unwrap();
+        assert!(storage::invoice_dispatched(&mut a, schema_id, channel.table_id, 42, &layout).await.unwrap());
+        assert!(storage::begin_delivery(&mut a, storage::BeginDelivery {
+            revision: Some(&layout), ..attempt()
+        }).await.unwrap().is_none());
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn interrupted_send_requires_staleness_and_verified_provider_evidence(pool: sqlx::PgPool) {
+        let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
+        build_preset(&db).await;
+        let mut connection = db.acquire().await.unwrap();
+        let schema_id = service::require_enabled(&mut connection, PROFILE).await.unwrap();
+        let channel = storage::load_channel(&mut connection, schema_id, CHANNEL).await.unwrap();
+        let hash = crate::digest::sha256_hex(EXPECTED.as_bytes());
+        let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
+            channel: &channel, schema_id, table_id: channel.table_id, record_id: 7,
+            revision: None, xml: EXPECTED, document_sha256: &hash, archive_requested: true,
+            source_table_ids: &[channel.table_id], request_sha256: "test",
+        }).await.unwrap().unwrap();
+        drop(connection);
+        let pending = service::list_deliveries(&db, PROFILE, CHANNEL, 7).await.unwrap().remove(0);
+        assert!(!pending.can_reconcile);
+        let mut decision = not_accepted(PROFILE, &pending);
+        assert!(service::reconcile_delivery(&db, &decision, writer.actor).await.is_err());
+        sqlx::query("UPDATE einvoicing_deliveries SET created_at = CURRENT_TIMESTAMP - INTERVAL '16 minutes' WHERE id = $1")
+            .bind(reservation.id).execute(&pool).await.unwrap();
+        decision.resolution = api::DeliveryResolution::Accepted.into();
+        decision.evidence = "Provider portal, case 45".into();
+        assert!(service::reconcile_delivery(&db, &decision, writer.actor).await.is_err());
+        decision.provider_document_id = "provider-45".into();
+        for invalid in [
+            api::ReconcileDeliveryRequest { evidence: " ".into(), ..decision.clone() },
+            api::ReconcileDeliveryRequest { document_sha256: "stale".into(), ..decision.clone() },
+            api::ReconcileDeliveryRequest { expected_status: api::DeliveryStatus::Failed.into(), ..decision.clone() },
+            api::ReconcileDeliveryRequest { resolution: i32::MAX, ..decision.clone() },
+        ] {
+            assert!(service::reconcile_delivery(&db, &invalid, writer.actor).await.is_err());
+        }
+        let (first, second) = tokio::join!(
+            service::reconcile_delivery(&db, &decision, writer.actor),
+            service::reconcile_delivery(&db, &decision, writer.actor),
+        );
+        let accepted = first.ok().xor(second.ok()).expect("one decision");
+        assert_eq!(accepted.status(), api::DeliveryStatus::Accepted);
+        assert_eq!(accepted.provider_document_id, "provider-45");
+        assert!(accepted.archive_requested && accepted.archive_id.is_none());
+        let audit = accepted.reconciliation.unwrap();
+        assert_eq!(audit.previous_status(), api::DeliveryStatus::Pending);
+        assert_eq!(audit.evidence, decision.evidence);
+        assert_eq!(audit.decided_by, writer.actor.to_string());
+        assert!(!audit.decided_at.is_empty());
+        assert!(service::delete_channel(&db, PROFILE, CHANNEL).await.is_err());
     }
 
     fn approval(document: &api::ReceivedDocument) -> api::DecideReceivedDocumentRequest {
@@ -1681,6 +1776,9 @@ pub(super) mod database {
             assert_eq!(delivery.status, status as i32, "{code}");
             assert!(delivery.response.contains(code), "{}", delivery.response);
             assert!(delivery.provider_document_id.is_empty());
+            if status == api::DeliveryStatus::Failed {
+                service::reconcile_delivery(&db, &not_accepted(PROFILE, &delivery), writer.actor).await.unwrap();
+            }
         }
 
         // A success that does not say the document was taken may still have
@@ -1694,6 +1792,9 @@ pub(super) mod database {
             assert_eq!(delivery.status, api::DeliveryStatus::Unconfirmed as i32);
             assert_eq!(delivery.http_status, 202);
             assert_eq!(delivery.provider_document_id, provider_document_id);
+            assert!(service::send_document(&db, &resend, None, date(2027, 1, 10))
+                .await.unwrap().delivery.is_none());
+            service::reconcile_delivery(&db, &not_accepted(PROFILE, &delivery), writer.actor).await.unwrap();
         }
 
         // A document of another company is not sent for this one.
@@ -2889,6 +2990,41 @@ pub(super) mod database {
         .unwrap();
     }
 
+    #[sqlx::test(migrations = false)]
+    async fn archive_failure_preserves_provider_acceptance_and_retry_never_sends(pool: sqlx::PgPool) {
+        let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
+        build_preset(&db).await;
+        let invoice = fill_invoice(&db, PROFILE, "2020123456").await;
+        let (endpoint, seen) = sapi_stub(Box::new(access_point)).await;
+        service::put_channel(&db, api::Channel {
+            profile_name: PROFILE.into(), name: CHANNEL.into(), format: FORMAT.into(), mapping: MAPPING.into(),
+            endpoint, protocol: api::Protocol::SapiSk.into(), participant_id: "0245:2020123456".into(),
+            credentials: HashMap::from([
+                ("client_id".to_string(), "erp".to_string()), ("client_secret".to_string(), "secret".to_string()),
+            ]),
+            ..Default::default()
+        }).await.unwrap();
+        // Simulate an archive storage outage after the provider has received the XML.
+        sqlx::query("ALTER TABLE legal_archive ADD CONSTRAINT archive_unavailable CHECK (FALSE) NOT VALID")
+            .execute(&pool).await.unwrap();
+        let send = api::SendDocumentRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: invoice,
+            archive: true, ..Default::default()
+        };
+        let response = service::send_document(&db, &send, Some(writer.actor), date(2027, 1, 10)).await.unwrap();
+        let delivery = response.delivery.unwrap();
+        assert_eq!(delivery.status(), api::DeliveryStatus::Accepted);
+        assert_eq!(delivery.provider_document_id, "doc_1");
+        assert!(delivery.archive_requested && delivery.archive_id.is_none());
+        let listed = service::list_deliveries(&db, PROFILE, CHANNEL, invoice).await.unwrap();
+        assert_eq!(listed, vec![delivery.clone()]);
+        sqlx::query("ALTER TABLE legal_archive DROP CONSTRAINT archive_unavailable").execute(&pool).await.unwrap();
+        let archived = archive::archive_delivery(&db, PROFILE, delivery.id, Some(writer.actor)).await.unwrap();
+        let again = archive::archive_delivery(&db, PROFILE, delivery.id, Some(writer.actor)).await.unwrap();
+        assert_eq!(archived.archive_id, again.archive_id);
+        assert_eq!(seen.lock().unwrap().iter().filter(|request| request.path == "/sapi/document/send").count(), 1);
+    }
+
     /// A document sent without the archive is archived afterwards exactly as
     /// it went out, and only once.
     #[sqlx::test(migrations = false)]
@@ -2958,12 +3094,14 @@ pub(super) mod database {
         let channel = storage::load_channel(&mut connection, schema_id, CHANNEL)
             .await
             .unwrap();
-        let (pending, _) = storage::begin_delivery(
+        let storage::Reservation { id: pending, .. } = storage::begin_delivery(
             &mut connection,
             storage::BeginDelivery {
                 channel: &channel,
                 schema_id,
                 table_id: channel.table_id,
+                source_table_ids: &[channel.table_id],
+                request_sha256: "sapi",
                 revision: None,
                 record_id: 1,
                 xml: EXPECTED,
@@ -2989,7 +3127,6 @@ pub(super) mod database {
                 http_status: 400,
                 response: "400 Bad Request",
                 provider_document_id: "",
-                archive_id: None,
             },
         )
         .await
