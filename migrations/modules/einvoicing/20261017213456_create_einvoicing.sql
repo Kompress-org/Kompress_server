@@ -110,16 +110,19 @@ CREATE TABLE e_inbox (
     invoice_identity TEXT,
     invoice_sha256 TEXT,
     has_vat_rounding BOOLEAN NOT NULL DEFAULT FALSE,
+    has_calculation_warning BOOLEAN NOT NULL DEFAULT FALSE,
     review_status TEXT NOT NULL DEFAULT 'pending',
     review_error TEXT NOT NULL DEFAULT '',
     decided_by UUID,
     decided_at TIMESTAMPTZ,
     decided_snapshot_sha256 TEXT,
     vat_acknowledged BOOLEAN NOT NULL DEFAULT FALSE,
+    calculation_acknowledged BOOLEAN NOT NULL DEFAULT FALSE,
     rejection_reason TEXT NOT NULL DEFAULT '',
     journal_id BIGINT,
     journal_request_sha256 TEXT,
     journal_vat_acknowledged BOOLEAN NOT NULL DEFAULT FALSE,
+    journal_calculation_acknowledged BOOLEAN NOT NULL DEFAULT FALSE,
     journaled_by UUID,
     journaled_at TIMESTAMPTZ,
     archive_id BIGINT,
@@ -136,3 +139,15 @@ CREATE INDEX einvoicing_received_channel_idx ON e_inbox (channel_id, id DESC);
 CREATE INDEX einvoicing_received_schema_idx ON e_inbox (schema_id, id DESC);
 
 CREATE INDEX einvoicing_received_import_idx ON e_inbox (import_id);
+
+-- A refreshed review supersedes the pending snapshot, never the received XML.
+CREATE TABLE e_inbox_review_history (
+    inbox_id BIGINT NOT NULL REFERENCES e_inbox(id) ON DELETE CASCADE,
+    source_xml_sha256 TEXT NOT NULL,
+    prior_snapshot BYTEA NOT NULL,
+    prior_sha256 TEXT NOT NULL,
+    replacement_sha256 TEXT NOT NULL,
+    refreshed_by UUID NOT NULL,
+    refreshed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (inbox_id, replacement_sha256)
+);
