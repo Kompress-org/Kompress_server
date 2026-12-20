@@ -338,6 +338,14 @@
             "path": "cac:OrderReference/cbc:ID"
           },
           {
+            "column": "Original invoice number",
+            "path": "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Original issue date",
+            "path": "cac:BillingReference/cac:InvoiceDocumentReference/cbc:IssueDate"
+          },
+          {
             "column": "Electronic address",
             "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID",
             "via_column": "Seller"
@@ -743,6 +751,14 @@
         {
           "field_type": "text",
           "name": "Order reference"
+        },
+        {
+          "field_type": "text",
+          "name": "Original invoice number"
+        },
+        {
+          "field_type": "date",
+          "name": "Original issue date"
         },
         {
           "field_type": "text",

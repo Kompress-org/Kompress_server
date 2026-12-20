@@ -256,6 +256,8 @@ pub(super) mod database {
             with_default("cbc:DocumentCurrencyCode", "Currency code", "EUR"),
             node("cbc:BuyerReference", "Buyer reference"),
             node("cac:OrderReference/cbc:ID", "Order reference"),
+            node("cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID", "Original invoice number"),
+            node("cac:BillingReference/cac:InvoiceDocumentReference/cbc:IssueDate", "Original issue date"),
         ];
         nodes.extend(party("AccountingSupplierParty", "Seller"));
         nodes.extend(party("AccountingCustomerParty", "Buyer"));
@@ -495,6 +497,8 @@ pub(super) mod database {
                 ("Currency code", "text"),
                 ("Buyer reference", "text"),
                 ("Order reference", "text"),
+                ("Original invoice number", "text"),
+                ("Original issue date", "date"),
                 ("Note", "text"),
                 ("Seller", "link(einvoice_parties)"),
                 ("Buyer", "link(einvoice_parties)"),
@@ -878,6 +882,12 @@ pub(super) mod database {
     async fn fill_invoice_with_travel_price(
         db: &DatabaseContext, profile: &str, seller: &str, price: &str,
     ) -> i64 {
+        fill_document(db, profile, seller, price, "FA-2027-0001", None).await
+    }
+
+    async fn fill_document(
+        db: &DatabaseContext, profile: &str, seller: &str, price: &str, number: &str, original: Option<&str>,
+    ) -> i64 {
         let seller = insert_party(
             db,
             profile,
@@ -915,11 +925,14 @@ pub(super) mod database {
             profile,
             "einvoices",
             &[
-                ("Number", "FA-2027-0001"),
-                ("Issue date", "2027-01-05"),
+                ("Number", number),
+                ("Type code", if original.is_some() { "384" } else { "" }),
+                ("Original invoice number", original.unwrap_or_default()),
+                ("Original issue date", if original.is_some() { "2027-01-05" } else { "" }),
+                ("Issue date", if original.is_some() { "2027-01-10" } else { "2027-01-05" }),
                 ("Due date", "2027-01-19"),
                 ("Delivery date", "2027-01-05"),
-                ("Buyer reference", "PO-77"),
+                ("Buyer reference", if original.is_some() { "PO-78" } else { "PO-77" }),
                 ("Seller", &seller.to_string()),
                 ("Buyer", &buyer.to_string()),
                 ("IBAN", "SK3112000000198742637541"),
@@ -1029,6 +1042,7 @@ pub(super) mod database {
             record_id: invoice,
             document_revision: None,
             resend: false,
+            correction_review_sha256: String::new(),
             archive: false,
         };
         let error = service::send_document(&db, &send, None, date(2027, 1, 10))
@@ -1236,6 +1250,7 @@ pub(super) mod database {
         let storage::Reservation { id: pending, .. } = storage::begin_delivery(
             &mut connection,
             storage::BeginDelivery {
+                evidence: Default::default(),
                 channel: &channel,
                 schema_id,
                 table_id: channel.table_id,
@@ -1514,6 +1529,7 @@ pub(super) mod database {
         let hash = crate::digest::sha256_hex(EXPECTED.as_bytes());
         let sources = [channel.table_id];
         let attempt = || storage::BeginDelivery {
+            evidence: Default::default(),
             channel: &channel, schema_id, table_id: channel.table_id, record_id: 42,
             source_table_ids: &sources, request_sha256: "exact SAPI body",
             revision: Some(&revision), xml: EXPECTED, document_sha256: &hash, archive_requested: false,
@@ -1577,6 +1593,7 @@ pub(super) mod database {
         let channel = storage::load_channel(&mut connection, schema_id, CHANNEL).await.unwrap();
         let hash = crate::digest::sha256_hex(EXPECTED.as_bytes());
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
+            evidence: Default::default(),
             channel: &channel, schema_id, table_id: channel.table_id, record_id: 7,
             revision: None, xml: EXPECTED, document_sha256: &hash, archive_requested: true,
             source_table_ids: &[channel.table_id], request_sha256: "test",
@@ -1627,6 +1644,7 @@ pub(super) mod database {
             reason: String::new(),
             acknowledge_vat_rounding: false,
             acknowledge_calculation_warning: false,
+            acknowledge_payment_change: false,
         }
     }
 
@@ -1768,6 +1786,7 @@ pub(super) mod database {
             record_id: invoice,
             document_revision: None,
             resend: false,
+            correction_review_sha256: String::new(),
             archive: false,
         };
         let delivery = service::send_document(&db, &send, None, date(2027, 1, 10))
@@ -3398,6 +3417,7 @@ pub(super) mod database {
                 record_id: invoice,
                 document_revision: None,
                 resend: false,
+                correction_review_sha256: String::new(),
                 archive: false,
             },
             None,
@@ -3486,6 +3506,90 @@ pub(super) mod database {
     }
 
     #[sqlx::test(migrations = false)]
+    async fn standalone_correction_requires_a_review_of_the_exact_original_and_changes(pool: sqlx::PgPool) {
+        use super::super::review::Sources;
+
+        let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
+        build_preset(&db).await;
+        http_channel(&db, "202 Accepted").await;
+        let today = date(2027, 1, 10);
+        let original = fill_invoice(&db, PROFILE, "2020123456").await;
+        let correction = fill_document(&db, PROFILE, "2020123456", "30.00", "FIX-1", Some("FA-2027-0001")).await;
+        let check = |id| api::CheckDocumentRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: id, ..Default::default()
+        };
+        let send = |id, hash: &str| api::SendDocumentRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: id, resend: true,
+            correction_review_sha256: hash.into(), ..Default::default()
+        };
+        // A live original row alone is not evidence.
+        let missing = service::check_document(&db, &check(correction), today).await.unwrap();
+        assert!(!missing.can_send && missing.correction.is_none() && missing.review_sha256.is_empty());
+        let sent = service::send_document(&db, &send(original, ""), None, today).await.unwrap();
+        let source = sent.delivery.unwrap();
+        assert_eq!(source.status(), api::DeliveryStatus::Accepted);
+        let (schema_id, table_id, key, tables): (i64, i64, String, Vec<i64>) = sqlx::query_as(
+            "SELECT schema_id, source_table_id, invoice_number_key, source_table_ids
+             FROM einvoicing_deliveries WHERE id = $1",
+        ).bind(source.id).fetch_one(&pool).await.unwrap();
+        let mut connection = db.acquire().await.unwrap();
+        for sources in [
+            Sources { schema_id, table_id, record_id: original, tables: &tables },
+            Sources { schema_id, table_id, record_id: correction, tables: &[table_id] },
+            Sources { schema_id: -1, table_id, record_id: correction, tables: &tables },
+        ] {
+            assert!(storage::original_invoice(&mut connection, &sources, &key, None).await.unwrap().is_none());
+        }
+        drop(connection);
+        http_channel(&db, "202 Accepted").await;
+        let prior = service::check_document(&db, &check(correction), today).await.unwrap();
+        assert!(prior.can_send, "{:?}", prior.issues);
+        http_channel(&db, "202 Accepted").await;
+        let preview = service::check_document(&db, &check(correction), today).await.unwrap();
+        assert!(preview.can_send, "{:?}", preview.issues);
+        assert!(preview.xml.contains("<cbc:InvoiceTypeCode>384</cbc:InvoiceTypeCode>"));
+        assert_eq!(preview.review_sha256.len(), 64);
+        let diff = preview.correction.unwrap();
+        assert_eq!(diff.original_number, "FA-2027-0001");
+        assert_eq!(diff.original_issue_date, "2027-01-05");
+        assert_eq!(diff.original_xml_sha256, crate::digest::sha256_hex(EXPECTED.as_bytes()));
+        assert_eq!(diff.changes.len(), 1);
+        assert_eq!(diff.changes[0].before, "PO-77");
+        assert_eq!(diff.changes[0].after, "PO-78");
+        assert_ne!(prior.review_sha256, preview.review_sha256);
+        for invalid in [send(correction, ""), send(correction, &prior.review_sha256), send(original, &preview.review_sha256)] {
+            let blocked = service::send_document(&db, &invalid, None, today).await.unwrap();
+            assert!(blocked.delivery.is_none() && !blocked.check.unwrap().can_send);
+        }
+        let reviewed = send(correction, &preview.review_sha256);
+        let result = service::send_document(&db, &reviewed, None, today).await.unwrap();
+        let delivery = result.delivery.unwrap();
+        assert_eq!(delivery.status(), api::DeliveryStatus::Accepted);
+        let (payload, linked): (String, String) = sqlx::query_as(
+            "SELECT xml, corrects_xml_sha256 FROM einvoicing_deliveries WHERE id = $1",
+        ).bind(delivery.id).fetch_one(&pool).await.unwrap();
+        assert_eq!(payload, preview.xml);
+        assert_eq!(linked, diff.original_xml_sha256);
+        assert!(service::send_document(&db, &reviewed, None, today).await.unwrap().delivery.is_none());
+        // An ordinary invoice cannot reuse the same pair's correction number.
+        let conflict = fill_document(&db, PROFILE, "2020123456", "30.00", "FIX-1", None).await;
+        assert!(!service::check_document(&db, &check(conflict), today).await.unwrap().can_send);
+        let unrelated = fill_document(&db, PROFILE, "2020123457", "30.00", "FIX-1", None).await;
+        assert!(service::check_document(&db, &check(unrelated), today).await.unwrap().can_send);
+        let reused = fill_document(&db, PROFILE, "2020123456", "30.00", "FA-2027-0001", Some("OTHER")).await;
+        let checked = service::check_document(&db, &check(reused), today).await.unwrap();
+        assert!(checked.issues.iter().any(|issue| issue.message == crate::i18n::text("server-correction-number")));
+
+        http_channel(&db, "202 Accepted").await;
+        let second = fill_invoice(&db, PROFILE, "2020123456").await;
+        let sent = service::send_document(&db, &send(second, ""), None, today).await.unwrap();
+        assert_eq!(sent.delivery.unwrap().status(), api::DeliveryStatus::Accepted);
+        let ambiguous = fill_document(&db, PROFILE, "2020123456", "30.00", "FIX-2", Some("FA-2027-0001")).await;
+        let checked = service::check_document(&db, &check(ambiguous), today).await.unwrap();
+        assert!(!checked.can_send && checked.correction.is_none());
+    }
+
+    #[sqlx::test(migrations = false)]
     async fn archive_failure_preserves_provider_acceptance_and_retry_never_sends(pool: sqlx::PgPool) {
         let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
@@ -3534,6 +3638,7 @@ pub(super) mod database {
             record_id: invoice,
             document_revision: None,
             resend: false,
+            correction_review_sha256: String::new(),
             archive: false,
         };
         let sent = service::send_document(&db, &send, None, date(2027, 1, 10))
@@ -3592,6 +3697,7 @@ pub(super) mod database {
         let storage::Reservation { id: pending, .. } = storage::begin_delivery(
             &mut connection,
             storage::BeginDelivery {
+                evidence: Default::default(),
                 channel: &channel,
                 schema_id,
                 table_id: channel.table_id,

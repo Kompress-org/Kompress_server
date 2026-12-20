@@ -1,0 +1,605 @@
+//! Slovak BT-3 = 384 is a new document describing nonfinancial changes to
+//! an original invoice. Compare the full XML, including data outside the
+//! review projection. Neither reconciliation nor equal totals suffice.
+
+use std::collections::{BTreeMap, HashMap};
+
+use common::proto::kompress::einvoicing as api;
+use jiff::civil::Date;
+use serde::{Deserialize, Serialize};
+use tonic::Status;
+
+use super::incoming_invoice::{Node, date, party};
+use super::received::{CAC, CBC, INVOICE};
+use crate::digest::sha256_hex;
+use crate::i18n;
+use crate::modules::xml::{self, XmlElement, invalid_document};
+
+#[derive(Debug)]
+pub(super) struct Original {
+    pub number: String,
+    pub issue_date: Date,
+    pub supplier_id: String,
+    pub customer_id: String,
+}
+
+#[derive(Debug)]
+pub(super) struct Reference {
+    pub number: String,
+    pub issue_date: Date,
+    pub supplier_id: String,
+    pub customer_id: String,
+    pub original_number: String,
+    pub original_issue_date: Option<Date>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Change {
+    pub path: String,
+    pub before: String,
+    pub after: String,
+    pub payment_sensitive: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Correction {
+    pub original_number: String,
+    pub original_issue_date: String,
+    pub original_xml_sha256: String,
+    pub changes: Vec<Change>,
+}
+
+impl Correction {
+    pub(super) fn payment_sensitive(&self) -> bool {
+        self.changes.iter().any(|change| change.payment_sensitive)
+    }
+
+    pub(super) fn to_proto(&self) -> api::InvoiceCorrection {
+        api::InvoiceCorrection {
+            original_number: self.original_number.clone(),
+            original_issue_date: self.original_issue_date.clone(),
+            original_xml_sha256: self.original_xml_sha256.clone(),
+            changes: self
+                .changes
+                .iter()
+                .map(|change| api::CorrectionChange {
+                    path: change.path.clone(),
+                    before: change.before.clone(),
+                    after: change.after.clone(),
+                    payment_sensitive: change.payment_sensitive,
+                })
+                .collect(),
+        }
+    }
+}
+
+fn invoice(document: &XmlElement) -> bool {
+    document.name.namespace.as_deref() == Some(INVOICE) && document.name.local == "Invoice"
+}
+
+pub(super) fn is_correction(document: &XmlElement) -> bool {
+    invoice(document)
+        && Node(document)
+            .children(CBC, "InvoiceTypeCode")
+            .any(|code| code.0.text.trim() == "384")
+}
+
+fn header(root: Node<'_>, domestic: bool) -> Result<Original, Status> {
+    let (_, supplier_id, supplier) = party(root, "AccountingSupplierParty")?;
+    let (_, customer_id, customer) = party(root, "AccountingCustomerParty")?;
+    if domestic
+        && [supplier, customer].iter().any(|party| {
+            party
+                .address
+                .as_ref()
+                .is_none_or(|address| address.country != "SK")
+        })
+    {
+        return Err(invalid_document(i18n::text("server-correction-domestic")));
+    }
+    Ok(Original {
+        number: root.value("ID")?.to_owned(),
+        issue_date: date(root.value("IssueDate")?)?,
+        supplier_id,
+        customer_id,
+    })
+}
+
+pub(super) fn read_original(document: &XmlElement) -> Result<Option<Original>, Status> {
+    let root = Node(document);
+    if invoice(document) && root.optional_value("InvoiceTypeCode")? == Some("380") {
+        return header(root, false).map(Some);
+    }
+    Ok(None)
+}
+
+pub(super) fn reference(xml: &str) -> Result<Option<Reference>, Status> {
+    let document = xml::parse(xml)?;
+    is_correction(&document)
+        .then(|| read_reference(&document))
+        .transpose()
+}
+
+pub(super) fn read_reference(document: &XmlElement) -> Result<Reference, Status> {
+    let root = Node(document);
+    if !invoice(document) || root.value("InvoiceTypeCode")? != "384" {
+        return Err(invalid_document(i18n::text("server-correction-type")));
+    }
+    let correction = header(root, true)?;
+    let reference = root.one(CAC, "BillingReference")?;
+    let target = reference.one(CAC, "InvoiceDocumentReference")?;
+    let number = target.value("ID")?;
+    let issue_date = target.optional_value("IssueDate")?.map(date).transpose()?;
+    // Only the preceding invoice ID and its optional date may be added in
+    // this branch. Other UBL reference children must not escape comparison.
+    if reference.0.children.len() != 1
+        || target.0.children.len() != 1 + usize::from(issue_date.is_some())
+        || !reference.0.attributes.is_empty()
+        || !target.0.attributes.is_empty()
+        || !reference.0.text.trim().is_empty()
+        || !target.0.text.trim().is_empty()
+        || target
+            .0
+            .children
+            .iter()
+            .any(|child| !child.attributes.is_empty())
+    {
+        return Err(invalid_document(i18n::text("server-correction-reference")));
+    }
+    if number.len() > 4096 {
+        return Err(invalid_document(i18n::text("server-correction-reference-length")));
+    }
+    if number == correction.number || issue_date.is_some_and(|date| date > correction.issue_date) {
+        return Err(invalid_document(i18n::text("server-correction-number-date")));
+    }
+    Ok(Reference {
+        number: correction.number,
+        issue_date: correction.issue_date,
+        supplier_id: correction.supplier_id,
+        customer_id: correction.customer_id,
+        original_number: number.into(),
+        original_issue_date: issue_date,
+    })
+}
+
+// Only descend into recognised UBL containers. The same local name in an
+// invoice line, tax breakdown, another namespace or extension stays protected.
+#[derive(Clone, Copy)]
+enum Scope {
+    Invoice,
+    PartyRole,
+    Party,
+    Address,
+    AddressLine,
+    LegalEntity,
+    PartyName,
+    Contact,
+    Order,
+    Payment,
+    Account,
+}
+
+enum Field {
+    Protected,
+    Header,
+    Reference,
+    Text,
+    PaymentText,
+    Branch(Scope),
+}
+
+fn classify(scope: Scope, child: &XmlElement) -> Field {
+    use Scope::*;
+    match (
+        scope,
+        child.name.namespace.as_deref(),
+        child.name.local.as_str(),
+    ) {
+        (Invoice, Some(CBC), "ID" | "InvoiceTypeCode" | "IssueDate") => Field::Header,
+        (Invoice, Some(CAC), "BillingReference") => Field::Reference,
+        (Invoice, Some(CBC), "Note" | "BuyerReference") => Field::Text,
+        (Invoice, Some(CAC), "OrderReference") => Field::Branch(Order),
+        (Order, Some(CBC), "ID" | "SalesOrderID") => Field::Text,
+        (Invoice, Some(CAC), "AccountingSupplierParty" | "AccountingCustomerParty") => {
+            Field::Branch(PartyRole)
+        }
+        (PartyRole, Some(CAC), "Party") => Field::Branch(Party),
+        (Party, Some(CAC), "PartyLegalEntity") => Field::Branch(LegalEntity),
+        (LegalEntity, Some(CBC), "RegistrationName") => Field::Text,
+        (Party, Some(CAC), "PartyName") => Field::Branch(PartyName),
+        (PartyName, Some(CBC), "Name") => Field::Text,
+        (Party, Some(CAC), "Contact") => Field::Branch(Contact),
+        (Contact, Some(CBC), "Name" | "Telephone" | "ElectronicMail") => Field::Text,
+        (Party, Some(CAC), "PostalAddress") => Field::Branch(Address),
+        (
+            Address,
+            Some(CBC),
+            "StreetName" | "AdditionalStreetName" | "CityName" | "PostalZone" | "CountrySubentity",
+        ) => Field::Text,
+        (Address, Some(CAC), "AddressLine") => Field::Branch(AddressLine),
+        (AddressLine, Some(CBC), "Line") => Field::Text,
+        (Invoice, Some(CAC), "PaymentMeans") => Field::Branch(Payment),
+        (Payment, Some(CBC), "PaymentID") => Field::PaymentText,
+        (Payment, Some(CAC), "PayeeFinancialAccount") => Field::Branch(Account),
+        (Account, Some(CBC), "ID" | "Name") => Field::PaymentText,
+        _ => Field::Protected,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Side {
+    Original,
+    Correction,
+}
+
+type Values = BTreeMap<String, (String, bool)>;
+
+// Remove only the fields accounted for by the lookup and change list.
+// The remaining tree must match in full, including attributes and order.
+fn extract(
+    element: &mut XmlElement,
+    scope: Scope,
+    path: &str,
+    values: &mut Values,
+    side: Side,
+) -> Result<(), Status> {
+    let mut ordinals = HashMap::new();
+    for mut child in std::mem::take(&mut element.children) {
+        let field = classify(scope, &child);
+        match field {
+            Field::Protected => {}
+            Field::Header => child.text.clear(),
+            Field::Reference if matches!(side, Side::Correction) => continue,
+            Field::Reference => {
+                return Err(invalid_document(i18n::text("server-correction-chain")));
+            }
+            Field::Branch(_) | Field::Text | Field::PaymentText => {
+                let prefix = if child.name.namespace.as_deref() == Some(CAC) {
+                    "cac"
+                } else {
+                    "cbc"
+                };
+                let name = format!("{prefix}:{}", child.name.local);
+                let index = ordinals.entry(name.clone()).or_insert(0_u32);
+                *index += 1;
+                let mut here = format!("{path}/{name}");
+                if *index > 1 {
+                    here.push_str(&format!("[{index}]"));
+                }
+                if let Field::Branch(next) = field {
+                    extract(&mut child, next, &here, values, side)?;
+                    if matches!(
+                        next,
+                        Scope::Order | Scope::Contact | Scope::PartyName | Scope::AddressLine
+                    ) && child.children.is_empty()
+                        && child.attributes.is_empty()
+                        && child.text.trim().is_empty()
+                    {
+                        continue;
+                    }
+                } else {
+                    let text = Node(&child).text()?;
+                    if text.len() > 4096 || values.len() >= 128 {
+                        return Err(invalid_document(i18n::text("server-correction-size")));
+                    }
+                    values.insert(here, (text.into(), matches!(field, Field::PaymentText)));
+                    if child.attributes.is_empty() {
+                        continue;
+                    }
+                    child.text.clear();
+                }
+            }
+        }
+        element.children.push(child);
+    }
+    Ok(())
+}
+
+fn same_protected_data(original: &XmlElement, corrected: &XmlElement) -> bool {
+    if original.name.namespace != corrected.name.namespace
+        || original.name.local != corrected.name.local
+        || original.children.len() != corrected.children.len()
+        || original.attributes.len() != corrected.attributes.len()
+        || !original.attributes.iter().all(|(name, value)| {
+            corrected.attributes.iter().any(|(other, actual)| {
+                name.namespace == other.namespace && name.local == other.local && value == actual
+            })
+        })
+    {
+        return false;
+    }
+    if original.text.trim() != corrected.text.trim() {
+        let name = original.name.local.as_str();
+        let numeric = original.name.namespace.as_deref() == Some(CBC)
+            && (name.ends_with("Amount")
+                || matches!(
+                    name,
+                    "InvoicedQuantity" | "BaseQuantity" | "Percent" | "MultiplierFactorNumeric"
+                ));
+        if !numeric
+            || !matches!((Node(original).decimal(), Node(corrected).decimal()), (Ok(a), Ok(b)) if a == b)
+        {
+            return false;
+        }
+    }
+    original
+        .children
+        .iter()
+        .zip(&corrected.children)
+        .all(|(a, b)| same_protected_data(a, b))
+}
+
+pub(super) fn compare(original_xml: &str, correction_xml: &str) -> Result<Correction, Status> {
+    let mut original = xml::parse(original_xml)?;
+    let mut corrected = xml::parse(correction_xml)?;
+    if !invoice(&original) || Node(&original).value("InvoiceTypeCode")? != "380" {
+        return Err(invalid_document(i18n::text("server-correction-original-type")));
+    }
+    let source = header(Node(&original), true)?;
+    let reference = read_reference(&corrected)?;
+    if source.number != reference.original_number
+        || source.issue_date > reference.issue_date
+        || reference
+            .original_issue_date
+            .is_some_and(|day| day != source.issue_date)
+        || source.supplier_id != reference.supplier_id
+        || source.customer_id != reference.customer_id
+    {
+        return Err(invalid_document(i18n::text("server-correction-mismatch")));
+    }
+    let mut before = Values::new();
+    let mut after = Values::new();
+    extract(
+        &mut original,
+        Scope::Invoice,
+        "Invoice",
+        &mut before,
+        Side::Original,
+    )?;
+    extract(
+        &mut corrected,
+        Scope::Invoice,
+        "Invoice",
+        &mut after,
+        Side::Correction,
+    )?;
+    if !same_protected_data(&original, &corrected) {
+        return Err(invalid_document(i18n::text("server-correction-protected")));
+    }
+
+    let mut changes = Vec::new();
+    for (path, (old, payment_sensitive)) in before {
+        let new = after
+            .remove(&path)
+            .map(|(value, _)| value)
+            .unwrap_or_default();
+        if old != new {
+            changes.push(Change {
+                path,
+                before: old,
+                after: new,
+                payment_sensitive,
+            });
+        }
+    }
+    for (path, (value, payment_sensitive)) in after {
+        changes.push(Change {
+            path,
+            before: String::new(),
+            after: value,
+            payment_sensitive,
+        });
+    }
+    if changes.is_empty() {
+        return Err(invalid_document(i18n::text("server-correction-unchanged")));
+    }
+    Ok(Correction {
+        original_number: source.number,
+        original_issue_date: source.issue_date.to_string(),
+        original_xml_sha256: sha256_hex(original_xml.as_bytes()),
+        changes,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{incoming_invoice, protocol::Protocol, tests::database::EXPECTED};
+    use super::*;
+
+    const SOURCE: &str = "FA-2027-0001";
+    const REFERENCE: &str = "<cac:BillingReference><cac:InvoiceDocumentReference><cbc:ID>FA-2027-0001</cbc:ID><cbc:IssueDate>2027-01-05</cbc:IssueDate></cac:InvoiceDocumentReference></cac:BillingReference>";
+
+    fn corrected() -> String {
+        EXPECTED
+            .replace(SOURCE, "OP-2027-0002")
+            .replace(">380<", ">384<")
+            .replacen("2027-01-05", "2027-01-07", 1)
+            .replace(
+                "<cac:AccountingSupplierParty>",
+                &format!("{REFERENCE}<cac:AccountingSupplierParty>"),
+            )
+            .replace("81101", "81102")
+    }
+
+    #[test]
+    fn typed_correction_retains_the_original_financial_view_and_exposes_only_real_changes() {
+        let xml = corrected()
+            .replace("12.00</cbc:PriceAmount>", "12.0</cbc:PriceAmount>")
+            .replace("10</cbc:InvoicedQuantity>", "10.000</cbc:InvoicedQuantity>")
+            .replace("SK3112000000198742637541", "SK8975000000000012345671")
+            .replace("20270001", "20270002")
+            .replace("xmlns:cbc=", "xmlns:basic=")
+            .replace("cbc:", "basic:");
+        let baseline = read_original(&xml::parse(EXPECTED).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(baseline.number, SOURCE);
+        assert!(read_original(&xml::parse(&xml).unwrap()).unwrap().is_none());
+        assert!(reference(EXPECTED).unwrap().is_none());
+        let target = reference(&xml).unwrap().unwrap();
+        assert_eq!(target.number, "OP-2027-0002");
+        assert_eq!(target.original_issue_date, Some(baseline.issue_date));
+        let linked = compare(EXPECTED, &xml).unwrap();
+        assert_eq!(linked.original_xml_sha256, sha256_hex(EXPECTED.as_bytes()));
+        assert!(linked.payment_sensitive());
+        let view = linked.to_proto();
+        assert_eq!(view.original_number, SOURCE);
+        assert_eq!(view.original_issue_date, "2027-01-05");
+        assert_eq!(view.changes.len(), 3);
+        assert_eq!(
+            view.changes
+                .iter()
+                .filter(|change| change.payment_sensitive)
+                .count(),
+            2
+        );
+        let postal = view
+            .changes
+            .iter()
+            .find(|change| !change.payment_sensitive)
+            .unwrap();
+        assert!(postal.path.ends_with("/cbc:PostalZone"));
+        assert_eq!((&*postal.before, &*postal.after), ("81101", "81102"));
+        let projected = incoming_invoice::parse(&xml).unwrap().to_proto();
+        assert_eq!(projected.kind(), api::ReceivedKind::Correction);
+        assert_eq!(projected.prior_invoice_numbers, [SOURCE]);
+        assert_eq!(
+            projected.payable,
+            incoming_invoice::parse(EXPECTED)
+                .unwrap()
+                .to_proto()
+                .payable
+        );
+        let doc = xml::parse(&xml).unwrap();
+        assert!(
+            incoming_invoice::validate_outgoing(&doc, Protocol::HttpPost)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn same_day_and_optional_preceding_date_are_supported_but_the_reference_is_required() {
+        let xml = corrected().replace("2027-01-07", "2027-01-05").replace(
+            REFERENCE,
+            &REFERENCE.replace("<cbc:IssueDate>2027-01-05</cbc:IssueDate>", ""),
+        );
+        let result = compare(EXPECTED, &xml).unwrap();
+        assert!(!result.payment_sensitive());
+        assert_eq!(result.changes.len(), 1);
+        for invalid in [
+            xml.replace("<cbc:ID>FA-2027-0001</cbc:ID>", ""),
+            xml.replace("OP-2027-0002", SOURCE),
+            xml.replace("2027-01-05", "2027-01-04"),
+            xml.replace(SOURCE, "INV-UNKNOWN"),
+            corrected().replace(REFERENCE, ""),
+            corrected().replace(REFERENCE, &REFERENCE.repeat(2)),
+            corrected().replace(REFERENCE, &REFERENCE.replace("2027-01-05", "2027-01-04")),
+            corrected().replace(
+                REFERENCE,
+                &REFERENCE.replace(
+                    "</cac:BillingReference>",
+                    "<cbc:ID>extra</cbc:ID></cac:BillingReference>",
+                ),
+            ),
+            corrected().replace("81102", "81101"),
+        ] {
+            assert!(compare(EXPECTED, &invalid).is_err());
+        }
+        let prior = EXPECTED.replace(
+            "<cac:AccountingSupplierParty>",
+            &format!("{REFERENCE}<cac:AccountingSupplierParty>"),
+        );
+        assert!(compare(&prior, &corrected()).is_err());
+        assert!(compare(&corrected(), &xml).is_err());
+    }
+
+    #[test]
+    fn domestic_and_financial_constraints_cannot_be_bypassed_by_equal_totals() {
+        for (old, new) in [
+            (">SK<", ">CZ<"),
+            ("2020123456", "2020999999"),
+            ("2020654321", "2020999011"),
+            ("SK2020123456", "SK2020888888"),
+            ("12345678", "12340000"),
+            (">23<", ">20<"),
+            (">10</cbc:InvoicedQuantity>", ">20</cbc:InvoicedQuantity>"),
+            (">12.00<", ">12.000001<"),
+            ("unitCode=\"HUR\"", "unitCode=\"C62\""),
+            ("currencyID=\"EUR\"", "currencyID=\"USD\""),
+            (">34.50<", ">35.50<"),
+            (">184.50<", ">183.50<"),
+            ("2027-01-19", "2027-01-20"),
+            ("Consulting", "Replaced line"),
+            (
+                "2027-01-05</cbc:ActualDeliveryDate>",
+                "2027-01-04</cbc:ActualDeliveryDate>",
+            ),
+            ("<cbc:PaymentMeansCode>30", "<cbc:PaymentMeansCode>31"),
+            (
+                "<cac:Price>",
+                "<cac:Price><cbc:BaseQuantity>2</cbc:BaseQuantity>",
+            ),
+            ("<cac:Item>", "<cac:AllowanceCharge/><cac:Item>"),
+            ("<cbc:CityName>", "<cbc:CityName unexpected=\"1\">"),
+            (
+                "<cac:TaxTotal>",
+                "<other:Note xmlns:other=\"different\">x</other:Note><cac:TaxTotal>",
+            ),
+        ] {
+            let xml = corrected().replacen(old, new, 1);
+            assert_ne!(xml, corrected(), "fixture needs {old}");
+            assert!(compare(EXPECTED, &xml).is_err(), "{old}");
+        }
+        let balanced = corrected()
+            .replace(">10</cbc:InvoicedQuantity>", ">20</cbc:InvoicedQuantity>")
+            .replace(">12.00<", ">6.00<");
+        assert!(!incoming_invoice::parse(&balanced).unwrap().blocked());
+        assert!(compare(EXPECTED, &balanced).is_err());
+        let foreign = |xml: &str| xml.replace(">SK<", ">DE<");
+        assert!(compare(&foreign(EXPECTED), &foreign(&corrected())).is_err());
+    }
+
+    #[test]
+    fn added_and_removed_optional_fields_are_visible_without_relaxing_the_whitelist() {
+        let note = "<cbc:Note>Original text</cbc:Note>";
+        let source = EXPECTED.replace(
+            "<cbc:DocumentCurrencyCode>",
+            &format!("{note}<cbc:DocumentCurrencyCode>"),
+        );
+        let email = "<cac:Contact><cbc:ElectronicMail>a@b.sk</cbc:ElectronicMail></cac:Contact>";
+        let next = corrected().replacen("</cac:Party>", &format!("{email}</cac:Party>"), 1);
+        let result = compare(&source, &next).unwrap();
+        assert!(
+            result
+                .changes
+                .iter()
+                .any(|change| change.after == "a@b.sk" && change.before.is_empty())
+        );
+        assert!(
+            result
+                .changes
+                .iter()
+                .any(|change| change.before == "Original text" && change.after.is_empty())
+        );
+        assert!(compare(&source, &next.replace("a@b.sk", &"x".repeat(4097))).is_err());
+        assert!(compare(&source, &next.replace(email, &email.repeat(130))).is_err());
+    }
+
+    #[test]
+    fn a_correction_without_profile_ids_still_enters_http_validation() {
+        let xml = corrected()
+            .replace("billing:3.0", "other")
+            .replace("billing:01:1.0", "other");
+        let doc = xml::parse(&xml).unwrap();
+        assert!(incoming_invoice::validate_outgoing(&doc, Protocol::HttpPost).is_some());
+        let invalid = xml::parse(&xml.replace(REFERENCE, "")).unwrap();
+        assert!(
+            !incoming_invoice::validate_outgoing(&invalid, Protocol::HttpPost)
+                .unwrap()
+                .is_empty()
+        );
+    }
+}

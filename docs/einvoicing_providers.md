@@ -49,7 +49,8 @@ permissions, duplicate rules and separate accounting step.
 Install the [local validator and pinned rule files](../peppol/README.md)
 on the server. It validates UBL 2.1, EN 16931 and Peppol BIS Billing for
 every SAPI-SK invoice and credit note. An HTTP channel also runs these
-checks when either the customization or process ID declares Peppol Billing.
+checks when either the customization or process ID declares Peppol Billing
+or the UBL invoice has type 384.
 Independent XML formats keep their own checks. The provider can still
 apply additional requirements.
 
@@ -65,6 +66,29 @@ a fresh review. The finalized revision keeps the checked XML and original
 report together. On delivery Kompress checks those exact bytes again using
 the current rules. A new finding can prevent delivery while leaving the
 issued XML and original report unchanged.
+
+## Sending a Slovak non-financial correction
+
+Create a separate invoice row with its own number and issue date. Set
+`Type code` to `384`, enter the 380 invoice's `Original invoice number`
+(BT-25) and optionally its `Original issue date` (BT-26). The SK preset
+maps these to the invoice document reference under `cac:BillingReference`.
+Add the same fields to custom mappings. Keep the original row intact.
+Exclude 384 rows from any custom automatic posting rules on these tables.
+A non-financial correction does not create another amount owed.
+
+Kompress compares the correction against exactly one issued 380 XML or
+accepted standalone 380 send in this profile. Both parties must be Slovak
+and their electronic addresses must match. Use the same source table and
+include all original source tables in the current authorized selection.
+Missing or ambiguous originals, changed amounts and unsupported changes
+block the correction. Review each before and after value, especially any
+bank details, before issuing or sending.
+
+Issuing a document freezes the comparison and original XML digest with
+the new revision. For a standalone send, pass the checked
+`review_sha256` in `correction_review_sha256`. Changes to the XML,
+destination, validation report or comparison require another review.
 
 ## Recovering an outgoing submission
 

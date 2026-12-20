@@ -13,6 +13,7 @@
 pub(crate) mod archive;
 mod blueprint;
 mod capability;
+mod correction;
 mod format;
 pub mod grpc;
 mod incoming;

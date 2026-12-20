@@ -66,6 +66,9 @@ CREATE TABLE einvoicing_deliveries (
     http_status INTEGER NOT NULL DEFAULT 0,
     response TEXT NOT NULL DEFAULT '',
     document_sha256 TEXT NOT NULL,
+    invoice_number_key TEXT,
+    invoice_issue_date DATE,
+    corrects_xml_sha256 TEXT,
     provider_document_id TEXT NOT NULL DEFAULT '',
     xml TEXT NOT NULL DEFAULT '',
     archive_requested BOOLEAN NOT NULL DEFAULT FALSE,
@@ -74,6 +77,16 @@ CREATE TABLE einvoicing_deliveries (
 );
 
 CREATE INDEX einvoicing_deliveries_record_idx ON einvoicing_deliveries (channel_id, record_id);
+
+CREATE INDEX einvoicing_delivery_invoice_reference
+    ON einvoicing_deliveries (schema_id, invoice_number_key, invoice_issue_date)
+    WHERE invoice_number_key IS NOT NULL;
+
+-- A correction keeps its own number even when sent via another mapping or record.
+CREATE UNIQUE INDEX einvoicing_correction_send_idx
+    ON einvoicing_deliveries (schema_id, invoice_number_key)
+    WHERE corrects_xml_sha256 IS NOT NULL AND NOT retried
+      AND status IN ('pending', 'accepted', 'failed', 'unconfirmed');
 
 -- A new layout or channel is still the same invoice. Reserve the send
 -- before calling the provider, including while its answer is uncertain.
@@ -118,6 +131,8 @@ CREATE TABLE e_inbox (
     decided_snapshot_sha256 TEXT,
     vat_acknowledged BOOLEAN NOT NULL DEFAULT FALSE,
     calculation_acknowledged BOOLEAN NOT NULL DEFAULT FALSE,
+    correction_original_id BIGINT REFERENCES e_inbox(id),
+    payment_change_acknowledged BOOLEAN NOT NULL DEFAULT FALSE,
     rejection_reason TEXT NOT NULL DEFAULT '',
     journal_id BIGINT,
     journal_request_sha256 TEXT,
@@ -134,6 +149,8 @@ CREATE TABLE e_inbox (
 CREATE UNIQUE INDEX einvoicing_received_document_key ON e_inbox (channel_id, provider_document_id);
 -- Preserve every provider receipt. Only one can be approved for this supplier document.
 CREATE UNIQUE INDEX einvoicing_approved_invoice_key ON e_inbox (schema_id, invoice_identity)
+    WHERE review_status IN ('approved', 'journaled', 'correction_accepted');
+CREATE INDEX einvoicing_original_number_idx ON e_inbox USING HASH (invoice_number)
     WHERE review_status IN ('approved', 'journaled');
 CREATE INDEX einvoicing_received_channel_idx ON e_inbox (channel_id, id DESC);
 CREATE INDEX einvoicing_received_schema_idx ON e_inbox (schema_id, id DESC);

@@ -21,10 +21,10 @@ use super::received::{CAC, CBC, CREDIT_NOTE, INVOICE};
 use crate::modules::xml::{self, XmlElement, invalid_document};
 
 #[derive(Clone, Copy)]
-struct Node<'a>(&'a XmlElement);
+pub(super) struct Node<'a>(pub(super) &'a XmlElement);
 
 impl<'a> Node<'a> {
-    fn children(self, ns: &'static str, name: &'static str) -> impl Iterator<Item = Self> {
+    pub(super) fn children(self, ns: &'static str, name: &'static str) -> impl Iterator<Item = Self> {
         self.0.children.iter().filter_map(move |child| {
             (child.name.namespace.as_deref() == Some(ns) && child.name.local == name)
                 .then_some(Self(child))
@@ -40,7 +40,7 @@ impl<'a> Node<'a> {
         Ok(first)
     }
 
-    fn one(self, ns: &'static str, name: &'static str) -> Result<Self, Status> {
+    pub(super) fn one(self, ns: &'static str, name: &'static str) -> Result<Self, Status> {
         self.optional(ns, name)?
             .ok_or_else(|| invalid_document(format!("missing {name}")))
     }
@@ -55,7 +55,7 @@ impl<'a> Node<'a> {
             .ok_or_else(|| invalid_document(format!("missing {}/{key}", self.0.name.local)))
     }
 
-    fn text(self) -> Result<&'a str, Status> {
+    pub(super) fn text(self) -> Result<&'a str, Status> {
         let text = self.0.text.trim();
         if self.0.has_element_children() || text.is_empty() {
             return Err(invalid_document(format!(
@@ -66,15 +66,15 @@ impl<'a> Node<'a> {
         Ok(text)
     }
 
-    fn value(self, name: &'static str) -> Result<&'a str, Status> {
+    pub(super) fn value(self, name: &'static str) -> Result<&'a str, Status> {
         self.one(CBC, name)?.text()
     }
 
-    fn optional_value(self, name: &'static str) -> Result<Option<&'a str>, Status> {
+    pub(super) fn optional_value(self, name: &'static str) -> Result<Option<&'a str>, Status> {
         self.optional(CBC, name)?.map(Node::text).transpose()
     }
 
-    fn decimal(self) -> Result<Decimal, Status> {
+    pub(super) fn decimal(self) -> Result<Decimal, Status> {
         let value = self.text()?;
         if !value
             .bytes()
@@ -129,7 +129,7 @@ impl<'a> Node<'a> {
     }
 }
 
-fn date(text: &str) -> Result<Date, Status> {
+pub(super) fn date(text: &str) -> Result<Date, Status> {
     text.parse::<Date>()
         .ok()
         .filter(|date| date.to_string() == text)
@@ -179,7 +179,7 @@ fn payment(node: Node<'_>) -> Result<Payment, Status> {
     })
 }
 
-fn party(root: Node<'_>, role: &'static str) -> Result<(String, String, PartyDetails), Status> {
+pub(super) fn party(root: Node<'_>, role: &'static str) -> Result<(String, String, PartyDetails), Status> {
     let party = root.one(CAC, role)?.one(CAC, "Party")?;
     let name = party
         .one(CAC, "PartyLegalEntity")?
@@ -477,7 +477,7 @@ fn claims_billing(document: &XmlElement) -> bool {
 /// None means this channel and document are outside Peppol Billing.
 /// A clean local result still requires the official validation pass.
 pub(super) fn validate_outgoing(document: &XmlElement, protocol: Protocol) -> Option<Vec<Issue>> {
-    if protocol != Protocol::SapiSk && !claims_billing(document) {
+    if protocol != Protocol::SapiSk && !claims_billing(document) && !super::correction::is_correction(document) {
         return None;
     }
     let mut path = document.name.local.clone();
@@ -499,12 +499,17 @@ fn read(document: &XmlElement, direction: Direction, path: &mut String) -> Resul
         document.name.local.as_str(),
     ) {
         (Some(INVOICE), "Invoice")
-            if root.value("InvoiceTypeCode")? == "380"
+            if matches!(root.value("InvoiceTypeCode")?, "380" | "384")
                 && root.optional(CBC, "CreditNoteTypeCode")?.is_none()
                 && root.children(CAC, "CreditNoteLine").next().is_none() =>
         {
             (
-                Kind::Invoice,
+                if super::correction::is_correction(document) {
+                    super::correction::read_reference(document)?;
+                    Kind::Correction
+                } else {
+                    Kind::Invoice
+                },
                 "InvoiceLine",
                 "InvoicedQuantity",
             )
@@ -521,9 +526,7 @@ fn read(document: &XmlElement, direction: Direction, path: &mut String) -> Resul
             )
         }
         _ => {
-            return Err(invalid_document(
-                "expected a UBL invoice (380) or credit note (381)",
-            ));
+            return Err(invalid_document(crate::i18n::text("server-peppol-document-type")));
         }
     };
     for name in ["CustomizationID", "ProfileID", "UBLVersionID"] {

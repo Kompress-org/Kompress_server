@@ -4,12 +4,14 @@ use std::collections::BTreeMap;
 
 use common::proto::kompress::document_data::DocumentRevisionRequest;
 use common::proto::kompress::einvoicing as api;
+use jiff_sqlx::ToSqlx;
 use sqlx::{PgConnection, Row};
 use tonic::Status;
 
 use super::format::{Format, Severity};
 use super::incoming::State;
 use super::protocol::Protocol;
+use super::review;
 use super::{channel_not_found, format_not_found, invalid_channel};
 
 pub(crate) async fn save_format(
@@ -545,6 +547,96 @@ pub(super) async fn lock_channel(
     Ok(())
 }
 
+/// Only one original may match. Count distinct source records and payloads
+/// before opening the XML, even if a candidate uses inaccessible tables.
+/// Multiple successful submissions of identical bytes are one original.
+pub(super) async fn original_invoice(
+    connection: &mut PgConnection,
+    sources: &review::Sources<'_>,
+    number_key: &str,
+    date: Option<jiff::civil::Date>,
+) -> Result<Option<String>, Status> {
+    let rows = sqlx::query_as::<_, (i64, i64, String, bool, Option<i64>, Option<i32>, Option<i64>)>(
+        "WITH candidates AS (
+             SELECT (issued_sources->0->>'table_def_id')::BIGINT AS source_table_id,
+                    (issued_sources->0->>'record_id')::BIGINT AS record_id, invoice_xml_sha256 AS digest,
+                    NOT EXISTS (SELECT 1 FROM jsonb_array_elements(issued_sources) source
+                                WHERE ((source->>'table_def_id')::BIGINT = ANY($4)) IS NOT TRUE) AS readable,
+                    document_run_id, last_revision, NULL::BIGINT AS delivery_id
+             FROM doc_draft_cycles
+             WHERE schema_id = $1 AND invoice_number_key = $2 AND ($3::DATE IS NULL OR invoice_issue_date = $3)
+               AND corrects_xml_sha256 IS NULL AND finalized_at IS NOT NULL AND discarded_at IS NULL
+             UNION ALL
+             SELECT source_table_id, record_id, document_sha256, cardinality(source_table_ids) > 0 AND source_table_ids <@ $4,
+                    NULL, NULL, id
+             FROM einvoicing_deliveries
+             WHERE schema_id = $1 AND invoice_number_key = $2 AND ($3::DATE IS NULL OR invoice_issue_date = $3)
+               AND corrects_xml_sha256 IS NULL AND document_run_id IS NULL AND status = 'accepted'
+         )
+         SELECT DISTINCT ON (source_table_id, record_id, digest)
+                source_table_id, record_id, digest, readable, document_run_id, last_revision, delivery_id
+         FROM candidates
+         ORDER BY source_table_id, record_id, digest, readable DESC, document_run_id, last_revision, delivery_id
+         LIMIT 2",
+    )
+    .bind(sources.schema_id).bind(number_key).bind(date.map(|date| date.to_sqlx())).bind(sources.tables)
+    .fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+    let [(table, record, digest, true, run, revision, delivery)] = rows.as_slice() else {
+        return Ok(None);
+    };
+    if *table != sources.table_id || *record == sources.record_id {
+        return Ok(None);
+    }
+    let xml: Option<String> = match (run, revision, delivery) {
+        (Some(run), Some(revision), None) => sqlx::query_scalar(
+            "SELECT invoice_xml FROM doc_draft_cycles
+             WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3
+               AND finalized_at IS NOT NULL AND discarded_at IS NULL",
+        )
+        .bind(sources.schema_id).bind(run).bind(revision)
+        .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?,
+        (None, None, Some(id)) => sqlx::query_scalar(
+            "SELECT xml FROM einvoicing_deliveries WHERE schema_id = $1 AND id = $2 AND status = 'accepted'",
+        )
+        .bind(sources.schema_id).bind(id)
+        .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?,
+        _ => return Ok(None),
+    };
+    Ok(xml.filter(|xml| crate::digest::sha256_hex(xml.as_bytes()) == *digest))
+}
+
+/// Serialize number assignment across issuance and standalone sends. Existing
+/// invoice reissues retain their own policy, but cannot reuse a correction ID.
+pub(super) async fn number_conflicts(
+    connection: &mut PgConnection,
+    schema_id: i64,
+    number_key: &str,
+    original_key: Option<&str>,
+    kind: review::NumberUse,
+) -> Result<bool, Status> {
+    use review::NumberUse::{Invoice, NewCorrection};
+    let mut keys = [Some(number_key), original_key];
+    keys.sort_unstable();
+    for key in keys.into_iter().flatten() {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, $2))")
+            .bind(key).bind(schema_id)
+            .execute(&mut *connection).await.map_err(crate::error::internal)?;
+    }
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM doc_draft_cycles
+                        WHERE schema_id = $1 AND invoice_number_key = $2
+                          AND finalized_at IS NOT NULL AND discarded_at IS NULL
+                          AND ($3 OR (corrects_xml_sha256 IS NULL) = $4))
+             OR EXISTS (SELECT 1 FROM einvoicing_deliveries
+                        WHERE schema_id = $1 AND invoice_number_key = $2
+                          AND NOT retried AND status IN ('pending', 'accepted', 'failed', 'unconfirmed')
+                          AND ($3 OR (corrects_xml_sha256 IS NULL) = $4))",
+    )
+    .bind(schema_id).bind(number_key)
+    .bind(matches!(kind, NewCorrection)).bind(!matches!(kind, Invoice))
+    .fetch_one(connection).await.map_err(crate::error::internal)
+}
+
 /// A send about to happen, with the exact document that goes out.
 pub(crate) struct BeginDelivery<'a> {
     pub channel: &'a Channel,
@@ -556,6 +648,7 @@ pub(crate) struct BeginDelivery<'a> {
     pub xml: &'a str,
     pub document_sha256: &'a str,
     pub request_sha256: &'a str,
+    pub(super) evidence: review::Evidence,
     pub archive_requested: bool,
 }
 
@@ -599,10 +692,11 @@ pub(crate) async fn begin_delivery(
         "INSERT INTO einvoicing_deliveries
              (channel_id, record_id, status, xml, document_sha256, archive_requested,
               schema_id, source_table_id, document_run_id, document_revision, idempotency_key, route,
-              request_sha256, source_table_ids, retry_until, created_at)
+              request_sha256, source_table_ids, retry_until, created_at,
+              invoice_number_key, invoice_issue_date, corrects_xml_sha256)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
                  CASE WHEN $15 THEN COALESCE($16, clock_timestamp() + INTERVAL '24 hours') END,
-                 clock_timestamp())
+                 clock_timestamp(), $17, $18, $19)
          ON CONFLICT DO NOTHING RETURNING id",
     )
     .bind(delivery.channel.id)
@@ -628,6 +722,9 @@ pub(crate) async fn begin_delivery(
     .bind(delivery.source_table_ids)
     .bind(sapi && delivery.revision.is_some())
     .bind(deadline)
+    .bind(delivery.evidence.number_key.as_deref())
+    .bind(delivery.evidence.issue_date.map(|date| date.to_sqlx()))
+    .bind(delivery.evidence.original_sha256())
     .fetch_optional(&mut *tx)
     .await
     .map_err(crate::error::internal)?;
@@ -1055,6 +1152,9 @@ fn received_document(channel: &Channel, row: &sqlx::postgres::PgRow) -> Result<a
         validation: api::ReceivedValidation::Unspecified.into(),
         official_validation: None,
         validation_refresh_required: false,
+        correction: None,
+        correction_original_id: None,
+        payment_change_acknowledged: false,
         has_vat_rounding: row.get("has_vat_rounding"),
         vat_differences: Vec::new(),
         vat_acknowledged_by: if acknowledged { actor("decided_by") } else { String::new() },
@@ -1105,7 +1205,7 @@ pub(crate) async fn received_with_xml(
 ) -> Result<Option<api::GetReceivedDocumentResponse>, Status> {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {RECEIVED_COLUMNS}, xml, invoice_snapshot, invoice_identity, invoice_sha256,
-                decided_snapshot_sha256, journal_request_sha256
+                decided_snapshot_sha256, journal_request_sha256, correction_original_id, payment_change_acknowledged
          FROM e_inbox
          LEFT JOIN e_inbox_review_history ON inbox_id = e_inbox.id AND replacement_sha256 = invoice_sha256
          WHERE channel_id = $1 AND id = $2"
@@ -1131,7 +1231,12 @@ pub(crate) async fn received_with_xml(
             Ok(review) => {
                 document.snapshot_sha256 = evidence.invoice_sha256.unwrap_or_default();
                 document.validation = review.validation.into();
-                document.validation_refresh_required = review.needs_refresh(state)?;
+                document.validation_refresh_required = review.needs_recheck(state, &xml)?;
+                if let Some(link) = review.original() {
+                    document.correction = Some(link.comparison.to_proto());
+                    document.correction_original_id = Some(link.id);
+                    document.payment_change_acknowledged = row.get("payment_change_acknowledged");
+                }
                 document.official_validation = review.official.as_ref().map(|report| report.to_proto());
                 document.vat_differences = review.vat_differences;
                 document.discrepancies = review.discrepancies;

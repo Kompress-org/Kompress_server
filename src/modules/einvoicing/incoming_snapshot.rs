@@ -7,6 +7,7 @@ use common::proto::kompress::einvoicing as api;
 use serde::{Deserialize, Serialize};
 use tonic::Status;
 
+use super::correction::Correction;
 use super::incoming::State;
 use super::invoice_validation::InvoiceV3;
 use super::official::Report;
@@ -16,12 +17,14 @@ const VERSION_1: u8 = 1;
 const VERSION_2: u8 = 2;
 const VERSION_3: u8 = 3;
 const VERSION_4: u8 = 4;
+const VERSION_5: u8 = 5;
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Kind {
     Invoice,
     CreditNote,
+    Correction,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -80,7 +83,12 @@ impl InvoiceV1 {
     fn identity(&self) -> Result<String, Status> {
         let key = serde_json::to_vec(&(
             self.supplier_id.to_ascii_lowercase(),
-            self.kind,
+            // A correction has its own invoice number. It cannot reserve a
+            // second copy of the same supplier invoice under a different kind.
+            match self.kind {
+                Kind::Correction => Kind::Invoice,
+                kind => kind,
+            },
             self.number.trim(),
             &self.issue_date,
         ))
@@ -95,6 +103,7 @@ impl InvoiceV1 {
             kind: match self.kind {
                 Kind::Invoice => api::ReceivedKind::Invoice,
                 Kind::CreditNote => api::ReceivedKind::CreditNote,
+                Kind::Correction => api::ReceivedKind::Correction,
             }
             .into(),
             number: self.number.clone(),
@@ -271,12 +280,55 @@ struct SnapshotV4 {
     official: Report,
 }
 
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Original {
+    pub id: i64,
+    pub snapshot_sha256: String,
+    pub comparison: Correction,
+}
+
+impl Original {
+    fn consistent(&self, invoice: &InvoiceV3) -> bool {
+        let valid_hash = |value: &str| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit());
+        let comparison = &self.comparison;
+        self.id > 0
+            && valid_hash(&self.snapshot_sha256)
+            && valid_hash(&comparison.original_xml_sha256)
+            && !comparison.original_number.trim().is_empty()
+            && comparison.original_number != invoice.number
+            && invoice.prior_invoice_numbers.as_slice() == std::slice::from_ref(&comparison.original_number)
+            && matches!(
+                (comparison.original_issue_date.parse::<jiff::civil::Date>(), invoice.issue_date.parse::<jiff::civil::Date>()),
+                (Ok(original), Ok(correction)) if original <= correction
+            )
+            && !comparison.changes.is_empty()
+            && comparison.changes.iter().all(|change| !change.path.is_empty() && change.before != change.after)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum CorrectionReview {
+    Unmatched,
+    Invalid,
+    Linked(Original),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SnapshotV5 {
+    invoice: SnapshotV4,
+    correction: CorrectionReview,
+}
+
 pub(super) struct VerifiedReview {
     pub invoice: Option<api::ReceivedInvoice>,
     pub validation: api::ReceivedValidation,
     pub vat_differences: Vec<api::ReceivedVatDifference>,
     pub discrepancies: Vec<api::ReceivedDiscrepancy>,
     pub official: Option<Report>,
+    pub correction: Option<CorrectionReview>,
 }
 
 impl VerifiedReview {
@@ -285,9 +337,27 @@ impl VerifiedReview {
         if !matches!(state, State::Pending | State::Blocked) {
             return Ok(false);
         }
+        if matches!(self.correction, Some(CorrectionReview::Unmatched)) {
+            return Ok(true);
+        }
         match &self.official {
             Some(report) => Ok(!report.current()?),
             None => Ok(true),
+        }
+    }
+
+    pub fn needs_recheck(&self, state: State, xml: &str) -> Result<bool, Status> {
+        // Earlier parsers blocked 384 before recording a projection.
+        Ok(self.needs_refresh(state)? || (state == State::Blocked
+            && self.validation == api::ReceivedValidation::V4Blocked
+            && self.invoice.is_none()
+            && crate::modules::xml::parse(xml).is_ok_and(|doc| super::correction::is_correction(&doc))))
+    }
+
+    pub fn original(&self) -> Option<&Original> {
+        match &self.correction {
+            Some(CorrectionReview::Linked(original)) => Some(original),
+            _ => None,
         }
     }
 }
@@ -332,11 +402,22 @@ impl Stored {
     pub fn seal(
         xml_sha256: &str, invoice: Option<InvoiceV3>, error: &str, official: Report,
     ) -> Result<(State, Self), Status> {
+        Self::seal_review(xml_sha256, invoice, error, official, None)
+    }
+
+    pub fn seal_review(
+        xml_sha256: &str, invoice: Option<InvoiceV3>, error: &str, official: Report,
+        correction: Option<CorrectionReview>,
+    ) -> Result<(State, Self), Status> {
+        if invoice.as_ref().is_some_and(|value| matches!(value.kind, Kind::Correction) != correction.is_some()) {
+            return Err(crate::error::internal("Inconsistent correction evidence"));
+        }
         let invoice_identity = invoice.as_ref().map(|value| value.identity()).transpose()?;
         let invoice_number = invoice.as_ref().map(|value| value.number.clone());
         let has_vat_rounding = invoice.as_ref().is_some_and(|value| !value.vat_differences.is_empty());
         let has_calculation_warning = invoice.as_ref().is_some_and(InvoiceV3::has_warnings);
-        let blocked = official.blocked() || invoice.as_ref().is_none_or(InvoiceV3::blocked);
+        let blocked = official.blocked() || invoice.as_ref().is_none_or(InvoiceV3::blocked)
+            || matches!(correction, Some(CorrectionReview::Unmatched | CorrectionReview::Invalid));
         let validation = match invoice {
             Some(invoice) if blocked && !error.is_empty() => {
                 ValidationV3::Inconsistent(Box::new(invoice), error.into())
@@ -355,19 +436,22 @@ impl Stored {
                 ));
             }
         };
-        let mut bytes = vec![VERSION_4];
-        serde_json::to_writer(
-            &mut bytes,
-            &SnapshotV4 {
-                review: SnapshotV3 {
-                    xml_sha256: xml_sha256.into(),
-                    identity: invoice_identity.clone(),
-                    validation,
-                },
-                official,
+        let invoice = SnapshotV4 {
+            review: SnapshotV3 {
+                xml_sha256: xml_sha256.into(),
+                identity: invoice_identity.clone(),
+                validation,
             },
-        )
-        .map_err(crate::error::internal)?;
+            official,
+        };
+        let mut bytes = Vec::new();
+        if let Some(correction) = correction {
+            bytes.push(VERSION_5);
+            serde_json::to_writer(&mut bytes, &SnapshotV5 { invoice, correction })
+        } else {
+            bytes.push(VERSION_4);
+            serde_json::to_writer(&mut bytes, &invoice)
+        }.map_err(crate::error::internal)?;
         let state = if blocked { State::Blocked } else { State::Pending };
         Ok((state, Self {
             invoice_sha256: Some(sha256_hex(&bytes)),
@@ -382,7 +466,8 @@ impl Stored {
     }
 
     fn verify_priced(
-        &self, saved: SnapshotV3, official: Option<Report>, xml_sha256: &str, state: State,
+        &self, saved: SnapshotV3, official: Option<Report>, correction: Option<CorrectionReview>,
+        xml_sha256: &str, state: State,
     ) -> Result<VerifiedReview, Unreadable> {
         use api::ReceivedValidation as ResultKind;
         use Unreadable::Damaged;
@@ -390,7 +475,9 @@ impl Stored {
         if saved.xml_sha256 != xml_sha256 || saved.identity != self.invoice_identity {
             return Err(Damaged);
         }
-        let (passed, warnings, blocked) = if official.is_some() {
+        let (passed, warnings, blocked) = if correction.is_some() {
+            (ResultKind::V5Passed, ResultKind::V5Warnings, ResultKind::V5Blocked)
+        } else if official.is_some() {
             (ResultKind::V4Passed, ResultKind::V4Warnings, ResultKind::V4Blocked)
         } else {
             (ResultKind::V3Passed, ResultKind::V3Warnings, ResultKind::V3Blocked)
@@ -405,18 +492,30 @@ impl Stored {
             }
             ValidationV3::Blocked(error)
                 if state == State::Blocked && !error.is_empty() && error == self.review_error
+                    && matches!(correction, None | Some(CorrectionReview::Invalid))
                     && !money_warning && self.invoice_number.is_none() && self.invoice_identity.is_none() =>
             {
                 return Ok(VerifiedReview {
-                    invoice: None, validation: blocked, official,
+                    invoice: None, validation: blocked, official, correction,
                     vat_differences: Vec::new(), discrepancies: Vec::new(),
                 });
             }
             _ => return Err(Damaged),
         };
-        if error.is_some() != (state == State::Blocked)
+        let bad_link = match &correction {
+            Some(CorrectionReview::Linked(original)) => {
+                if !original.consistent(&invoice) {
+                    return Err(Damaged);
+                }
+                false
+            }
+            Some(CorrectionReview::Unmatched | CorrectionReview::Invalid) => true,
+            None => false,
+        };
+        if matches!(invoice.kind, Kind::Correction) != correction.is_some()
+            || error.is_some() != (state == State::Blocked)
             || error.as_deref().unwrap_or_default() != self.review_error
-            || (invoice.blocked() || official.as_ref().is_some_and(Report::blocked)) != error.is_some()
+            || (invoice.blocked() || official.as_ref().is_some_and(Report::blocked) || bad_link) != error.is_some()
             || invoice.has_warnings() != self.has_calculation_warning
             || invoice.vat_differences.is_empty() == self.has_vat_rounding
             || Some(&invoice.number) != self.invoice_number.as_ref()
@@ -429,6 +528,7 @@ impl Stored {
             invoice: Some(invoice.to_proto()),
             validation,
             official,
+            correction,
             vat_differences: invoice.vat_differences.iter().map(Difference::to_proto).collect(),
             discrepancies: invoice.discrepancies(),
         })
@@ -446,13 +546,18 @@ impl Stored {
 
         let bytes = self.invoice_snapshot.as_deref().ok_or(Damaged)?;
         let digest = self.invoice_sha256.as_deref().ok_or(Damaged)?;
-        let decided = matches!(state, State::Approved | State::Rejected | State::Journaled);
+        let decided = matches!(state, State::Approved | State::Rejected | State::Journaled | State::CorrectionAccepted);
         if sha256_hex(bytes) != digest
             || self.decided_snapshot_sha256.as_deref() != decided.then_some(digest)
         {
             return Err(Damaged);
         }
         let (&version, body) = bytes.split_first().ok_or(Damaged)?;
+        if (state == State::CorrectionAccepted && version != VERSION_5)
+            || (version == VERSION_5 && matches!(state, State::Approved | State::Journaled))
+        {
+            return Err(Damaged);
+        }
         let (source, identity, validation, outcome) = match version {
             VERSION_1 => {
                 let saved: SnapshotV1 = serde_json::from_slice(body).map_err(|_| Damaged)?;
@@ -483,11 +588,17 @@ impl Stored {
             }
             VERSION_3 => {
                 let saved = serde_json::from_slice(body).map_err(|_| Damaged)?;
-                return self.verify_priced(saved, None, xml_sha256, state);
+                return self.verify_priced(saved, None, None, xml_sha256, state);
             }
             VERSION_4 => {
                 let saved: SnapshotV4 = serde_json::from_slice(body).map_err(|_| Damaged)?;
-                return self.verify_priced(saved.review, Some(saved.official), xml_sha256, state);
+                return self.verify_priced(saved.review, Some(saved.official), None, xml_sha256, state);
+            }
+            VERSION_5 => {
+                let saved: SnapshotV5 = serde_json::from_slice(body).map_err(|_| Damaged)?;
+                return self.verify_priced(
+                    saved.invoice.review, Some(saved.invoice.official), Some(saved.correction), xml_sha256, state,
+                );
             }
             _ => return Err(UnsupportedVersion),
         };
@@ -498,7 +609,7 @@ impl Stored {
         }
         match outcome {
             Ok((invoice, vat_differences)) => {
-                if state == State::Blocked
+                if state == State::Blocked || matches!(invoice.kind, Kind::Correction)
                     || !self.review_error.is_empty()
                     || Some(&invoice.number) != self.invoice_number.as_ref()
                     || Some(invoice.identity().map_err(|_| Damaged)?) != self.invoice_identity
@@ -506,7 +617,8 @@ impl Stored {
                     return Err(Damaged);
                 }
                 Ok(VerifiedReview {
-                    invoice: Some(invoice.to_proto()), validation, vat_differences, discrepancies: Vec::new(), official: None,
+                    invoice: Some(invoice.to_proto()), validation, vat_differences, discrepancies: Vec::new(),
+                    official: None, correction: None,
                 })
             }
             Err(error) => {
@@ -519,7 +631,8 @@ impl Stored {
                     return Err(Damaged);
                 }
                 Ok(VerifiedReview {
-                    invoice: None, validation, vat_differences: Vec::new(), discrepancies: Vec::new(), official: None,
+                    invoice: None, validation, vat_differences: Vec::new(), discrepancies: Vec::new(),
+                    official: None, correction: None,
                 })
             }
         }
@@ -826,7 +939,7 @@ mod tests {
             Err(Unreadable::Damaged)
         ));
         let bytes = stored.invoice_snapshot.as_mut().unwrap();
-        bytes[0] = 5;
+        bytes[0] = 6;
         stored.invoice_sha256 = Some(sha256_hex(bytes));
         assert!(matches!(
             stored.verify("xml", State::Blocked),
