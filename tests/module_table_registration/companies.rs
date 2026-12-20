@@ -1,4 +1,5 @@
 use super::*;
+use common::cell_input::value_writes;
 use common::proto::kompress::companies::{companies_server::Companies, *};
 use server::modules::companies::grpc::CompaniesService;
 
@@ -102,7 +103,7 @@ async fn company_sources_follow_modules_enabled_later_and_manual_scope_is_separa
             data::PostTableDataRequest {
                 profile_name: "directories".into(),
                 table_name: "company_directory".into(),
-                data: HashMap::from([
+                data: value_writes([
                     ("name".into(), text("Shared name")),
                     ("country_code".into(), text(country)),
                     ("source".into(), crate::test_support::integer_cell(CompanySource::Gleif as i64)),
@@ -145,7 +146,7 @@ async fn company_sources_follow_modules_enabled_later_and_manual_scope_is_separa
         .bind(manual_id).fetch_one(&pool).await.unwrap();
     let update = |data| data::PutTableDataRequest {
         profile_name: "directories".into(), table_name: "company_directory".into(),
-        id: manual_id, expected_revision: manual_revision, data,
+        id: manual_id, expected_revision: manual_revision, data: value_writes(data),
     };
     assert_eq!(rows.put_table_data(request(writer, update(HashMap::from([
         ("source".into(), crate::test_support::integer_cell(CompanySource::Gleif as i64)),
@@ -204,7 +205,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
         data::PostTableDataRequest {
             profile_name: "first".into(),
             table_name: "company_directory".into(),
-            data: HashMap::from([
+            data: value_writes([
                 ("name".into(), text("Manual company")),
                 ("registration_number".into(), text("00123456")),
                 ("country_code".into(), text("SK")),
@@ -387,7 +388,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
         data::PostTableDataRequest {
             profile_name: "first".into(),
             table_name: "orders".into(),
-            data: HashMap::from([("Company".into(), crate::test_support::link_cell(first.id))]),
+            data: value_writes([("Company".into(), crate::test_support::link_cell(first.id))]),
         },
         &indexer,
     )
@@ -419,7 +420,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
         .bind(id).fetch_one(&pool).await.unwrap();
     server::tables_data::put_table_data(&db, data::PutTableDataRequest {
         profile_name: "first".into(), table_name: "company_directory".into(),
-        id, expected_revision: revision, data: HashMap::from([("name".into(), text("Updated manually"))]),
+        id, expected_revision: revision, data: value_writes([("name".into(), text("Updated manually"))]),
     }, &indexer).await.unwrap();
     let changes = service.list_company_updates(request(actor, ListCompanyUpdatesRequest {
         target: Some(CompanyLinkTarget {
@@ -439,7 +440,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_reuse_directory_ro
         data::PostTableDataRequest {
             profile_name: "first".into(),
             table_name: "orders".into(),
-            data: HashMap::from([(
+            data: value_writes([(
                 "Company".into(),
                 common::proto::kompress::common::CellValue {
                     kind: Some(common::proto::kompress::common::cell_value::Kind::Empty(common::proto::kompress::common::Empty {})),
@@ -515,7 +516,7 @@ async fn global_tables_link_to_the_global_company_directory(pool: PgPool) {
         data::PostTableDataRequest {
             profile_name: "global".into(),
             table_name: "company_directory".into(),
-            data: HashMap::from([
+            data: value_writes([
                 ("name".into(), text("Global company")),
                 ("country_code".into(), text("SK")),
             ]),
@@ -561,7 +562,7 @@ async fn global_tables_link_to_the_global_company_directory(pool: PgPool) {
             profile_name: "global".into(),
             table_name: "partners".into(),
             // The GUI sends the chosen source together with the company.
-            data: HashMap::from([
+            data: value_writes([
                 ("Company".into(), crate::test_support::link_cell(selection.id)),
                 ("Company source".into(), text("Manual entry")),
             ]),
@@ -731,9 +732,9 @@ async fn registry_refresh_preserves_company_history_and_advances_only_approved_l
         let saved = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
             profile_name: "global".into(), table_name: "partners".into(),
             data: HashMap::from([
-                ("Supplier".into(), common::cell_input::accepted_link_value(original.id, original.version).unwrap()),
-                ("Supplier source".into(), text("Slovakia (RPO)")),
-                ("Contact".into(), text(contact)),
+                ("Supplier".into(), common::cell_input::accepted_link_value(original.id, original.version).unwrap().into()),
+                ("Supplier source".into(), text("Slovakia (RPO)").into()),
+                ("Contact".into(), text(contact).into()),
                 ("Mailing city".into(), crate::test_support::manual_cell(text("Local override"))),
             ]),
         }, &indexer).await.unwrap();
@@ -783,8 +784,8 @@ async fn registry_refresh_preserves_company_history_and_advances_only_approved_l
     assert_eq!(first.next_after_row_id, ids[0]);
     let stale_selection = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
         profile_name: "global".into(), table_name: "partners".into(),
-        data: HashMap::from([
-            ("Supplier".into(), common::cell_input::accepted_link_value(original.id, original.version).unwrap()),
+        data: value_writes([
+            ("Supplier".into(), common::cell_input::accepted_link_value(original.id, original.version).unwrap().into()),
             ("Contact".into(), text("Stale selection")),
         ]),
     }, &indexer).await;
@@ -974,10 +975,10 @@ async fn review_company_acceptance(pool: PgPool, scripted_supplier: bool) {
     let (indexer, _receiver) = tokio::sync::mpsc::channel(16);
     let company = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
         profile_name: "first".into(), table_name: "company_directory".into(),
-        data: HashMap::from([("name".into(), text("Before")), ("country_code".into(), text("SK"))]),
+        data: value_writes([("name".into(), text("Before")), ("country_code".into(), text("SK"))]),
     }, &indexer).await.unwrap();
-    let mut supplier = crate::test_support::link_cell(company.inserted_id);
-    if scripted_supplier {
+    let supplier = crate::test_support::link_cell(company.inserted_id);
+    let supplier = if scripted_supplier {
         server::table_script::post_table_script(&pool, common::proto::kompress::table_script::PostTableScriptRequest {
             table_definition_id: table_id,
             target_column: "Supplier".into(),
@@ -990,22 +991,24 @@ async fn review_company_acceptance(pool: PgPool, scripted_supplier: bool) {
             profile_name: "first".into(), table_name: "orders".into(),
             data: HashMap::from([
                 ("Supplier".into(), crate::test_support::automatic_cell()),
-                ("Label".into(), text("Before")),
+                ("Label".into(), text("Before").into()),
             ]),
         }, &indexer).await.unwrap();
-        supplier = crate::test_support::manual_cell(supplier);
-    }
+        crate::test_support::manual_cell(supplier)
+    } else {
+        supplier.into()
+    };
     let order = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
         profile_name: "first".into(), table_name: "orders".into(),
         data: HashMap::from([
             ("Supplier".into(), supplier),
-            ("Label".into(), text("Before")),
+            ("Label".into(), text("Before").into()),
         ]),
     }, &indexer).await.unwrap();
     server::tables_data::put_table_data(&db, data::PutTableDataRequest {
         profile_name: "first".into(), table_name: "company_directory".into(),
         id: company.inserted_id, expected_revision: company.row_revision,
-        data: HashMap::from([("name".into(), text("After"))]),
+        data: value_writes([("name".into(), text("After"))]),
     }, &indexer).await.unwrap();
 
     let actor = crate::test_support::data_writer(&pool, "first").await;

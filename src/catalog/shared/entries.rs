@@ -24,6 +24,8 @@ pub(crate) async fn remove_catalog_columns(
     .execute(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
+    sqlx::query("DELETE FROM table_row_value_overrides WHERE table_definition_id = $1 AND target_column = ANY($2)")
+        .bind(table_id).bind(physical_names).execute(&mut **tx).await.map_err(crate::error::internal)?;
     sqlx::query!("DELETE FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = ANY($2)", table_id, physical_names)
         .execute(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(())

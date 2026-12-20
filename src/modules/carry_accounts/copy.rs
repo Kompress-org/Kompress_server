@@ -82,7 +82,7 @@ pub async fn copy_closing_rules(
                     alias,
                     CellValue {
                         kind: Some(Kind::Boolean(partial)),
-                    },
+                    }.into(),
                 )]
                 .into(),
             },

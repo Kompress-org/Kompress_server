@@ -660,7 +660,7 @@ pub(super) mod database {
                             {
                                 let column = columns.iter().find(|column| column.display_name == *name).unwrap();
                                 crate::catalog::shared::cell::Cell::parse(value, &column.field_type, column.currency.as_deref(), name).unwrap().to_proto()
-                            },
+                            }.into(),
                         )
                     })
                     .collect(),
@@ -2165,7 +2165,7 @@ pub(super) mod database {
                 PostTableDataRequest {
                     profile_name: PROFILE.into(),
                     table_name: "accounts".into(),
-                    data: HashMap::from([("code".into(), Cell::Text(code.into()).to_proto())]),
+                    data: common::cell_input::value_writes([("code".into(), Cell::Text(code.into()).to_proto())]),
                 },
                 &indexer,
             ).await.unwrap();

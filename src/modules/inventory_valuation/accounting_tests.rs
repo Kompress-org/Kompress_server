@@ -46,7 +46,7 @@ pub(super) async fn update(
             profile_name: "inventory_first".into(),
             table_name: table.into(),
             id,
-            data: values,
+            data: common::cell_input::value_writes(values),
             expected_revision: revision,
         },
         fixture.operation.actor_id,
@@ -119,7 +119,7 @@ pub(super) async fn setup(pool: &PgPool, deferred: bool) -> Fixture {
             data::PostTableDataRequest {
                 profile_name: "inventory_first".into(),
                 table_name: "accounts".into(),
-                data: HashMap::from([("code".into(), string(code))]),
+                data: common::cell_input::value_writes([("code".into(), string(code))]),
             },
         )
         .await
@@ -134,7 +134,7 @@ pub(super) async fn setup(pool: &PgPool, deferred: bool) -> Fixture {
             data::PostTableDataRequest {
                 profile_name: "inventory_first".into(),
                 table_name: "stock_rules".into(),
-                data: HashMap::from([
+                data: common::cell_input::value_writes([
                     ("name".into(), string(effect)),
                     ("effect".into(), string(effect)),
                     (
@@ -419,7 +419,7 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
         data::PostTableDataRequest {
             profile_name: "inventory_first".into(),
             table_name: "result_outputs".into(),
-            data: HashMap::from([
+            data: common::cell_input::value_writes([
                 ("name".into(), string("Stock register")),
                 ("source_table_id".into(), integer(table)),
                 (
@@ -515,7 +515,7 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
     let consume = |id| data::PostTableDataRequest {
         profile_name: "inventory_first".into(),
         table_name: "stock_recognition".into(),
-        data: HashMap::from([
+        data: common::cell_input::value_writes([
             ("Valuation result".into(), Value { kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id, version: None })) }),
             (
                 "Post".into(),
@@ -590,7 +590,7 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
             profile_name: "inventory_first".into(),
             table_name: "stock_results".into(),
             id: original_result,
-            data: HashMap::from([("reason".into(), string("Overwritten"))]),
+            data: common::cell_input::value_writes([("reason".into(), string("Overwritten"))]),
             expected_revision: 1,
         },
         fixture.operation.actor_id,

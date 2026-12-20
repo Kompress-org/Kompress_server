@@ -487,7 +487,7 @@ async fn erp_saves_do_not_read_inventory_storage(pool: PgPool) {
         data::PostTableDataRequest {
             profile_name: actor.profile_name.into(),
             table_name: "items".into(),
-            data: HashMap::from([("Label".into(), text("ERP works"))]),
+            data: common::cell_input::value_writes([("Label".into(), text("ERP works"))]),
         },
     )
     .await
@@ -532,7 +532,7 @@ async fn erp_saves_do_not_read_inventory_storage(pool: PgPool) {
         "items",
         revision,
         vec![data::TableDataImportRow {
-            data: HashMap::from([("Label".into(), text("Imported without inventory"))]),
+            data: common::cell_input::value_writes([("Label".into(), text("Imported without inventory"))]),
             ..Default::default()
         }],
     )
@@ -566,7 +566,7 @@ async fn erp_saves_do_not_read_inventory_storage(pool: PgPool) {
             data::PostTableDataRequest {
                 profile_name: actor.profile_name.into(),
                 table_name: "items".into(),
-                data: HashMap::from([("Label".into(), text("Inventory disabled"))]),
+                data: common::cell_input::value_writes([("Label".into(), text("Inventory disabled"))]),
             }
         )
         .await
@@ -733,7 +733,7 @@ async fn setup_binding_with_ledgers(
         data::PostTableDataRequest {
             profile_name: "inventory_first".into(),
             table_name: "stock_inputs".into(),
-            data: fields,
+            data: common::cell_input::value_writes(fields),
         },
     )
     .await
@@ -755,7 +755,7 @@ async fn header(pool: &PgPool, actor: Uuid, name: &str, day: &str) -> i64 {
         data::PostTableDataRequest {
             profile_name: "inventory_first".into(),
             table_name: format!("{name}_headers"),
-            data: HashMap::from([
+            data: common::cell_input::value_writes([
                 ("business_date".into(), temporal(day)),
                 ("posted".into(), flag(false)),
                 ("note".into(), text("draft")),
@@ -788,7 +788,7 @@ async fn line(
     let request = data::PostTableDataRequest {
         profile_name: "inventory_first".into(),
         table_name: name.into(),
-        data: fields,
+        data: common::cell_input::value_writes(fields),
     };
     let response = save(pool, actor, request.clone()).await?;
     Ok(response.inserted_id)
@@ -816,7 +816,7 @@ async fn update(
             profile_name: "inventory_first".into(),
             table_name: table.into(),
             id,
-            data: fields,
+            data: common::cell_input::value_writes(fields),
             expected_revision: revision,
         },
         actor,
@@ -1293,7 +1293,7 @@ async fn rename_binding(
             profile_name: "inventory_first".into(),
             table_name: "stock_inputs".into(),
             id,
-            data: HashMap::from([("name".into(), text("Renamed receipts"))]),
+            data: common::cell_input::value_writes([("name".into(), text("Renamed receipts"))]),
             expected_revision: revision,
         },
         actor,

@@ -637,11 +637,9 @@ async fn load_links(
     Ok(links)
 }
 
-/// An overridable COPIED value of a table: a nullable column whose NULL
-/// reads the copy.
+/// A nullable scalar holding the manual payload of an overridable copy.
 pub(crate) struct OverridableValue {
     pub(crate) output: String,
-    display: String,
     field_type: FieldType,
     currency: Option<String>,
 }
@@ -667,18 +665,16 @@ pub(crate) async fn overridable_values(
                 field_type: crate::table_definition::models::decode_field_type(&row.field_type, "field_type")
                     .map_err(crate::error::internal)?,
                 output: row.physical_name,
-                display: row.display_name,
                 currency: row.currency,
             })
         })
         .collect()
 }
 
-/// An overridable value of a stored row: its override, `Empty` when it has
-/// none, and the value its link copies.
+/// None follows the saved copy. Some(Cell::Empty) explicitly clears it.
 #[derive(Clone, Debug)]
 pub(crate) struct StoredCopy {
-    pub(crate) stored: Cell,
+    pub(crate) manual: Option<Cell>,
     pub(crate) copied: Cell,
 }
 
@@ -702,7 +698,9 @@ pub(crate) async fn stored_copies(
         .map(|(index, value)| {
             let cast = crate::catalog::shared::cell::read_cast(&value.field_type);
             format!(
-                "(o.{}){cast} AS {}, (o.{}){cast} AS {}",
+                "o.{} AS {}, (o.{}){cast} AS {}, (o.{}){cast} AS {}",
+                quote(&crate::catalog::shared::link_paths::manual_column(&value.output)),
+                quote(&format!("manual_{index}")),
                 quote(&value.output),
                 quote(&format!("stored_{index}")),
                 quote(&crate::catalog::shared::link_paths::copied_column(&value.output)),
@@ -726,8 +724,10 @@ pub(crate) async fn stored_copies(
             let read = |alias: String| {
                 Cell::read(&row, &alias, &value.field_type, value.currency.as_deref())
             };
+            let marker = format!("manual_{index}");
+            let manual: bool = row.try_get(marker.as_str()).map_err(crate::error::internal)?;
             row_copies.insert(value.output.clone(), StoredCopy {
-                stored: read(format!("stored_{index}"))?,
+                manual: manual.then(|| read(format!("stored_{index}"))).transpose()?,
                 copied: read(format!("copied_{index}"))?,
             });
         }
@@ -743,7 +743,8 @@ pub(super) fn settle_overrides(
     projections: &[ProjectionWrite],
     stored: Option<&HashMap<String, StoredCopy>>,
     data: &mut PhysicalRow<Cell>,
-    modes: &HashMap<String, super::script_overrides::OverrideWrite>,
+    modes: &HashMap<String, super::value_overrides::OverrideWrite>,
+    changes: &mut Vec<(String, Option<super::value_overrides::ManualOverride>)>,
 ) -> Result<(HashMap<String, Cell>, HashSet<String>), Status> {
     let mut effective = HashMap::new();
     let mut pinned = HashSet::new();
@@ -756,61 +757,32 @@ pub(super) fn settle_overrides(
             .map(|projection| projection.cell.clone())
             .or_else(|| current.map(|current| current.copied.clone()))
             .unwrap_or(Cell::Empty);
-        let current = current.map_or(Cell::Empty, |current| current.stored.clone());
-        let manual = super::script_overrides::resolve(
-            modes.get(&value.output).copied(),
-            data.get(&value.output),
-            (!current.is_empty()).then_some(&current),
+        let current = current.and_then(|stored| stored.manual.as_ref());
+        let manual = super::value_overrides::resolve(
+            modes.get(&value.output).copied(), data.get(&value.output), current,
         )?;
-        if manual.as_ref().is_some_and(Cell::is_empty) {
-            return Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument, "server-cell-copy-mode", &[("v0", value.display.clone())],
-            ));
-        }
         if manual.is_some() {
             pinned.insert(value.output.clone());
         }
-        let kept = manual.unwrap_or(Cell::Empty);
-        if kept.same_value(&current) {
+        // Compare payloads only after comparing intent. A transition between
+        // automatic and manual NULL must still trigger revision and history.
+        if same_override(current, manual.as_ref()) {
             data.remove(&value.output);
         } else {
-            data.insert(value.output.clone(), kept.clone());
+            changes.push((value.output.clone(), manual.as_ref().map(|_| super::value_overrides::ManualOverride::copied())));
+            data.insert(value.output.clone(), manual.clone().unwrap_or(Cell::Empty));
         }
-        effective.insert(value.output.clone(), if kept.is_empty() { copied } else { kept });
+        effective.insert(value.output.clone(), manual.unwrap_or(copied));
     }
     Ok((effective, pinned))
 }
 
-/// The overridable values each row holds an override of, as warnings.
-pub(crate) async fn override_warnings(
-    connection: &mut sqlx::PgConnection,
-    table_definition_id: i64,
-    row_ids: &[i64],
-) -> Result<HashMap<i64, Vec<common::proto::kompress::tables_data::ValueOverride>>, Status> {
-    let values = overridable_values(&mut *connection, table_definition_id).await?;
-    let copies = stored_copies(&mut *connection, table_definition_id, &values, row_ids).await?;
-    Ok(copies
-        .into_iter()
-        .map(|(id, row)| {
-            let warnings = values
-                .iter()
-                .filter_map(|value| {
-                    let copy = row.get(&value.output)?;
-                    (!copy.stored.is_empty()).then(|| {
-                        common::proto::kompress::tables_data::ValueOverride {
-                            column: value.display.clone(),
-                            expected_value: copy.copied.to_string(),
-                            actual_value: copy.stored.to_string(),
-                            overridden_at: String::new(),
-                            source: common::proto::kompress::tables_data::OverrideSource::CopiedLinkedValue as i32,
-                        }
-                    })
-                })
-                .collect::<Vec<_>>();
-            (id, warnings)
-        })
-        .filter(|(_, warnings)| !warnings.is_empty())
-        .collect())
+pub(super) fn same_override(before: Option<&Cell>, after: Option<&Cell>) -> bool {
+    match (before, after) {
+        (Some(old), Some(new)) => old.same_value(new),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 /// A projected value as an import compares it: money padded to its currency.
@@ -847,6 +819,45 @@ mod tests {
             cell,
             overridable: false,
         }
+    }
+
+    #[test]
+    fn manual_empty_and_automatic_empty_are_distinct_even_across_source_changes() {
+        use super::super::value_overrides::OverrideWrite;
+        let output = "batch".to_owned();
+        let copies = [OverridableValue { output: output.clone(), field_type: FieldType::Text, currency: None }];
+        let mut changes = Vec::new();
+        let mut data = PhysicalRow::from_storage(HashMap::from([(output.clone(), Cell::Empty)]));
+        let modes = HashMap::from([(output.clone(), OverrideWrite::Manual)]);
+        let (values, pinned) = settle_overrides(&copies, &[], None, &mut data, &modes, &mut changes).unwrap();
+        assert_eq!(values[&output], Cell::Empty);
+        assert!(pinned.contains(&output));
+        assert_eq!(data[&output], Cell::Empty);
+        assert!(matches!(changes.as_slice(), [(_, Some(_))]));
+
+        changes.clear();
+        data.clear();
+        let stored = HashMap::from([(output.clone(), StoredCopy { copied: Cell::Empty, manual: Some(Cell::Empty) })]);
+        let latest = Cell::Text("new batch".into());
+        let mut refreshed = projection(&output, latest.clone());
+        refreshed.overridable = true;
+        let projections = [refreshed];
+        let (values, pinned) = settle_overrides(
+            &copies, &projections, Some(&stored), &mut data, &HashMap::new(), &mut changes,
+        ).unwrap();
+        assert_eq!(values[&output], Cell::Empty);
+        assert!(pinned.contains(&output));
+        assert!(changes.is_empty());
+        assert!(data.is_empty());
+
+        let modes = HashMap::from([(output.clone(), OverrideWrite::Automatic)]);
+        let (values, pinned) = settle_overrides(
+            &copies, &projections, Some(&stored), &mut data, &modes, &mut changes,
+        ).unwrap();
+        assert_eq!(values[&output], latest);
+        assert!(pinned.is_empty());
+        assert_eq!(data[&output], Cell::Empty);
+        assert!(matches!(changes.as_slice(), [(_, None)]));
     }
 
     #[test]

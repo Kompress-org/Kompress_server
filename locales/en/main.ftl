@@ -2613,8 +2613,7 @@ server-cell-invalid-money = Invalid money for column '{ $v0 }': { $v1 }
 server-cell-invalid-text = Invalid input for column '{ $v0 }': { $v1 }
 server-cell-kind-missing = Column '{ $v0 }' requires a value kind.
 server-cell-value-mode = Column '{ $v0 }' does not accept a value mode here.
-server-cell-value-mode-required = Choose automatic, manual or reset for column '{ $v0 }'.
-server-cell-copy-mode = Enter a nonempty value to override the copy in column '{ $v0 }'.
+server-cell-value-mode-required = Choose automatic or manual for column '{ $v0 }'.
 server-cell-money-currency = Money for column '{ $v0 }' must be in { $v1 }, but received { $v2 }.
 
 server-company-directory-immutable = Registry company snapshots and source identities cannot be edited

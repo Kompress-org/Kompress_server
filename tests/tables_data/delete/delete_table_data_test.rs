@@ -2,6 +2,7 @@ use server::db::DatabaseContext;
 // tests/tables_data/handlers/delete_table_data_test.rs
 
 use futures::future::join_all;
+use common::cell_input::value_writes;
 use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
 use rand::RngExt;
 use rand::distr::Alphanumeric;
@@ -171,7 +172,7 @@ async fn existing_record(
     let post_req = PostTableDataRequest {
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
-        data,
+        data: value_writes(data),
     };
 
     let (indexer_tx, _indexer_rx) = mpsc::channel(1);
@@ -196,7 +197,7 @@ async fn existing_deleted_record(
     let post_req = PostTableDataRequest {
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
-        data,
+        data: value_writes(data),
     };
 
     let (indexer_tx, _indexer_rx) = mpsc::channel(1);

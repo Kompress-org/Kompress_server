@@ -386,9 +386,16 @@ async fn load_row_snapshot(
                     .any(|link| link.version_column == *physical)
         });
     }
-    let modes = super::script_overrides::manual_modes(tx, target.table_definition_id, row_id).await?;
+    let modes = super::value_overrides::manual_modes(tx, target.table_definition_id, row_id).await?;
+    if modes.values().any(|manual| *manual) {
+        // Keep the explanation and its author with the original generation.
+        // Match by column identity so a subsequent rename cannot lose it.
+        let saved = super::value_overrides::records(tx, target.table_definition_id, &[row_id]).await?
+            .remove(&row_id).ok_or_else(|| crate::error::internal("Missing override evidence"))?;
+        snapshot["$value_overrides"] = serde_json::to_value(saved).map_err(crate::error::internal)?;
+    }
     if !modes.is_empty() {
-        snapshot["$script_manual"] = serde_json::to_value(modes).map_err(crate::error::internal)?;
+        snapshot["$manual"] = serde_json::to_value(modes).map_err(crate::error::internal)?;
     }
     super::link_positions::snapshot(tx, target.table_definition_id, source, row_id, &mut snapshot).await?;
     super::row_history::capture_fields(

@@ -1,3 +1,4 @@
+use common::cell_input::value_writes;
 use common::proto::kompress::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
@@ -17,7 +18,6 @@ use server::tables_data::delete_table_data;
 use server::tables_data::get_table_data;
 use server::tables_data::post_table_data;
 use server::tables_data::put_table_data;
-use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{Barrier, mpsc};
 use tonic::Code;
@@ -74,7 +74,7 @@ async fn post_concurrent_deliveries(
                     PostTableDataRequest {
                         profile_name: profile,
                         table_name: delivery_table,
-                        data: HashMap::from([
+                        data: value_writes([
                             ("quantity".to_string(), number_value(1)),
                             ("processed".to_string(), number_value(1)),
                             ("product".to_string(), crate::common::link_cell(product_id)),
@@ -188,7 +188,7 @@ async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: 
         PostTableDataRequest {
             profile_name: profile.to_string(),
             table_name: table.to_string(),
-            data: HashMap::from([(
+            data: value_writes([(
                 "name".to_string(),
                 Value {
                     kind: Some(Kind::Text("Chair".to_string())),
@@ -216,7 +216,7 @@ async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: 
         PostTableDataRequest {
             profile_name: profile.to_string(),
             table_name: table.to_string(),
-            data: HashMap::from([
+            data: value_writes([
                 (
                     "name".to_string(),
                     Value {
@@ -238,7 +238,7 @@ async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: 
             profile_name: profile.to_string(),
             table_name: table.to_string(),
             id: inserted.inserted_id,
-            data: HashMap::from([("stock".to_string(), number_value(5))]),
+            data: value_writes([("stock".to_string(), number_value(5))]),
             expected_revision: inserted.row_revision,
         },
         &indexer_tx,
@@ -413,7 +413,7 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
             PostTableDataRequest {
                 profile_name: profile.to_string(),
                 table_name: product_table.to_string(),
-                data: HashMap::from([(
+                data: value_writes([(
                     "name".to_string(),
                     Value {
                         kind: Some(Kind::Text(format!("Product {index}"))),
@@ -688,7 +688,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
         PostTableDataRequest {
             profile_name: profile.to_string(),
             table_name: product_table.to_string(),
-            data: HashMap::from([(
+            data: value_writes([(
                 "name".to_string(),
                 Value {
                     kind: Some(Kind::Text("Chair".to_string())),
@@ -704,7 +704,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
         PostTableDataRequest {
             profile_name: profile.to_string(),
             table_name: product_table.to_string(),
-            data: HashMap::from([(
+            data: value_writes([(
                 "name".to_string(),
                 Value {
                     kind: Some(Kind::Text("Desk".to_string())),
@@ -720,7 +720,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
         PostTableDataRequest {
             profile_name: profile.to_string(),
             table_name: delivery_table.to_string(),
-            data: HashMap::from([
+            data: value_writes([
                 ("quantity".to_string(), number_value(80)),
                 ("processed".to_string(), number_value(80)),
                 (
@@ -757,7 +757,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             profile_name: profile.to_string(),
             table_name: delivery_table.to_string(),
             id: delivery.inserted_id,
-            data: HashMap::from([
+            data: value_writes([
                 ("quantity".to_string(), number_value(70)),
                 ("processed".to_string(), number_value(70)),
             ]),
@@ -789,7 +789,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             profile_name: profile.to_string(),
             table_name: delivery_table.to_string(),
             id: delivery.inserted_id,
-            data: HashMap::from([
+            data: value_writes([
                 ("quantity".to_string(), number_value(75)),
                 ("processed".to_string(), number_value(75)),
             ]),
@@ -825,7 +825,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             profile_name: profile.to_string(),
             table_name: delivery_table.to_string(),
             id: delivery.inserted_id,
-            data: HashMap::from([
+            data: value_writes([
                 ("quantity".to_string(), number_value(75)),
                 ("processed".to_string(), number_value(75)),
             ]),
@@ -875,7 +875,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
         PostTableDataRequest {
             profile_name: profile.to_string(),
             table_name: delivery_table.to_string(),
-            data: HashMap::from([
+            data: value_writes([
                 ("quantity".to_string(), number_value(70)),
                 ("processed".to_string(), number_value(70)),
                 ("product".to_string(), crate::common::link_cell(first_product.inserted_id)),
@@ -892,7 +892,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             profile_name: profile.to_string(),
             table_name: delivery_table.to_string(),
             id: delivery.inserted_id,
-            data: HashMap::from([(
+            data: value_writes([(
                 "product".to_string(),
                 crate::common::link_cell(second_product.inserted_id),
             )]),

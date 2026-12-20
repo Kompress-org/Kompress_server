@@ -68,7 +68,7 @@ async fn a_wrong_item_receipt_moves_between_pools_in_one_correction(pool: PgPool
         common::proto::kompress::tables_data::PostTableDataRequest {
             profile_name: "inventory_first".into(),
             table_name: "items".into(),
-            data: std::collections::HashMap::from([(
+            data: common::cell_input::value_writes([(
                 "name".into(),
                 common::proto::kompress::common::CellValue {
                     kind: Some(common::proto::kompress::common::cell_value::Kind::Text(

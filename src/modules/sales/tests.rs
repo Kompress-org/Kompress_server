@@ -198,7 +198,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
     let post = |table: &str, data: HashMap<String, Value>| PostTableDataRequest {
         profile_name: "sales_rules".into(),
         table_name: table.into(),
-        data,
+        data: common::cell_input::value_writes(data),
     };
     // Setup rows use the ordinary catalog write path, exactly like forms.
     let binding_row = |total: i64| {
@@ -345,7 +345,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         PostTableDataRequest {
             profile_name: "sales_rules".into(),
             table_name: "customers".into(),
-            data: HashMap::from([("Name".into(), text("Customer A"))]),
+            data: common::cell_input::value_writes([("Name".into(), text("Customer A"))]),
         },
         &sender,
     )
@@ -365,7 +365,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
                 PostTableDataRequest {
                     profile_name: "sales_rules".into(),
                     table_name: "quotes".into(),
-                    data,
+                    data: common::cell_input::value_writes(data),
                 },
                 &sender
             )
@@ -378,7 +378,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         PostTableDataRequest {
             profile_name: "sales_rules".into(),
             table_name: "quotes".into(),
-            data: HashMap::from([
+            data: common::cell_input::value_writes([
                 ("Price agreed".into(), text("100")),
                 ("Buyer".into(), link(customer.inserted_id)),
                 (
@@ -409,7 +409,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
                     table_name: "quotes".into(),
                     id: inserted.inserted_id,
                     expected_revision: inserted.row_revision,
-                    data,
+                    data: common::cell_input::value_writes(data),
                 },
                 &sender
             )
@@ -422,7 +422,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         PostTableDataRequest {
             profile_name: "sales_rules".into(),
             table_name: "items".into(),
-            data: HashMap::from([
+            data: common::cell_input::value_writes([
                 ("Document".into(), link(inserted.inserted_id)),
                 ("Description".into(), text("Agreed item")),
             ]),
@@ -436,7 +436,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         table_name: "quotes".into(),
         id: inserted.inserted_id,
         expected_revision: revision,
-        data: HashMap::from([("Approval".into(), text(state))]),
+        data: common::cell_input::value_writes([("Approval".into(), text(state))]),
     };
     assert!(
         crate::tables_data::put_table_data_confirmed_for_timezone(
@@ -465,7 +465,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         table_name: "items".into(),
         id: line.inserted_id,
         expected_revision: line.row_revision,
-        data: HashMap::from([("Description".into(), text("Changed"))]),
+        data: common::cell_input::value_writes([("Description".into(), text("Changed"))]),
     };
     assert!(
         crate::tables_data::put_table_data(&pool, edit_line.clone(), &sender)
@@ -505,7 +505,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         table_name: "sales_rules".into(),
         id: binding.inserted_id,
         expected_revision: revision,
-        data,
+        data: common::cell_input::value_writes(data),
     };
     assert_eq!(
         crate::tables_data::put_table_data_confirmed_for_timezone(
@@ -643,7 +643,7 @@ async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool)
         table_name: "quotes".into(),
         id: inserted.inserted_id,
         expected_revision: accepted.row_revision,
-        data: HashMap::from([("Price agreed".into(), text("200"))]),
+        data: common::cell_input::value_writes([("Price agreed".into(), text("200"))]),
     };
     assert!(
         crate::tables_data::put_table_data_confirmed_for_timezone(

@@ -110,7 +110,7 @@ async fn insert(
         PostTableDataRequest {
             profile_name: profile_name.to_string(),
             table_name: TABLE.to_string(),
-            data,
+            data: common::cell_input::value_writes(data),
         },
         &indexer_tx,
     )
@@ -188,7 +188,7 @@ async fn updating_a_row_to_a_taken_value_is_rejected() {
             profile_name: profile_name.clone(),
             table_name: TABLE.to_string(),
             id: second,
-            data: row("second", Some("123")),
+            data: common::cell_input::value_writes(row("second", Some("123"))),
             expected_revision: 1,
         },
         &indexer_tx,

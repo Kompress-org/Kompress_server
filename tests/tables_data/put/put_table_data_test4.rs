@@ -258,7 +258,7 @@ async fn create_initial_comprehensive_integer_row(
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: table_name.to_string(),
-        data: initial_data,
+        data: value_writes(initial_data),
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
@@ -288,7 +288,7 @@ async fn create_initial_advanced_decimal_row(context: &AdvancedDecimalTestContex
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
-        data: initial_data,
+        data: value_writes(initial_data),
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
@@ -317,7 +317,7 @@ async fn create_initial_performance_record(context: &PerformanceTestContext) -> 
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.stress_table.clone(),
-        data: initial_data,
+        data: value_writes(initial_data),
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
@@ -366,7 +366,7 @@ async fn test_update_bigint_successful_roundtrip_values(
             profile_name: context.profile_name.clone(),
             table_name: context.bigint_only_table.clone(),
             id: created.id,
-            data: update_data,
+            data: value_writes(update_data),
             expected_revision: revision,
         };
 
@@ -438,7 +438,7 @@ async fn test_update_bigint_overflow_rejection_comprehensive(
             profile_name: context.profile_name.clone(),
             table_name: context.bigint_only_table.clone(),
             id: record_id,
-            data: update_data,
+            data: value_writes(update_data),
             expected_revision: 1,
         };
 
@@ -490,7 +490,7 @@ async fn test_update_wrong_type_for_mixed_integer_columns(
             profile_name: context.profile_name.clone(),
             table_name: context.mixed_integer_table.clone(),
             id: record_id,
-            data: update_data,
+            data: value_writes(update_data),
             expected_revision: 1,
         };
 
@@ -520,7 +520,7 @@ async fn test_update_wrong_type_for_mixed_integer_columns(
             profile_name: context.profile_name.clone(),
             table_name: context.mixed_integer_table.clone(),
             id: record_id,
-            data: update_data,
+            data: value_writes(update_data),
             expected_revision: 1,
         };
 
@@ -574,7 +574,7 @@ async fn test_update_concurrent_mixed_integer_updates(
                 profile_name: context.profile_name.clone(),
                 table_name: context.mixed_integer_table.clone(),
                 id: record_id,
-                data: update_data,
+                data: value_writes(update_data),
                 expected_revision: 1,
             };
             let result = put_table_data(&context.pool, request.clone(), &context.indexer_tx).await;
@@ -627,7 +627,7 @@ async fn test_update_ultra_high_precision_decimals(
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             id: created.id,
-            data: update_data,
+            data: value_writes(update_data),
             expected_revision: revision,
         };
 
@@ -709,7 +709,7 @@ async fn test_update_rapid_integer_updates_stress(
             profile_name: context.profile_name.clone(),
             table_name: context.stress_table.clone(),
             id: *record_id,
-            data: update_data,
+            data: value_writes(update_data),
             expected_revision: 1,
         };
 
@@ -785,7 +785,7 @@ async fn test_update_concurrent_stress_mixed_data_types(
                 profile_name: context.profile_name.clone(),
                 table_name: context.stress_table.clone(),
                 id: record_id,
-                data: update_data,
+                data: value_writes(update_data),
                 expected_revision: 1,
             };
 
@@ -869,7 +869,7 @@ async fn test_update_complex_mixed_data_type_combinations(
             profile_name: context.profile_name.clone(),
             table_name: context.mixed_integer_table.clone(),
             id: created.id,
-            data: update_data.clone(),
+            data: value_writes(update_data.clone()),
             expected_revision: revision,
         };
 

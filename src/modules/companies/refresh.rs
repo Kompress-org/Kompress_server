@@ -138,7 +138,7 @@ async fn offers(
            AND (d.registry_missing OR (
                d.version > r.{version}
                AND (script.id IS NULL OR EXISTS (
-                   SELECT 1 FROM table_row_script_overrides o
+                   SELECT 1 FROM table_row_value_overrides o
                    WHERE o.table_definition_id = $5 AND o.row_id = r.id AND o.target_column = $6
                ))
                AND NOT EXISTS (
@@ -306,13 +306,11 @@ impl<'a> Writer<'a> {
     }
 
     fn update(&self, offer: &Offer) -> Result<PutTableDataRequest, Status> {
-        use common::proto::kompress::common::{CellValue, cell_value::Kind};
+        use common::proto::kompress::common::CellWrite;
         let proposal = &offer.proposal;
-        let mut value = common::cell_input::accepted_link_value(proposal.company_id, proposal.proposed_version)
+        let value = common::cell_input::accepted_link_value(proposal.company_id, proposal.proposed_version)
             .map_err(Status::invalid_argument)?;
-        if offer.manual_link {
-            value = CellValue { kind: Some(Kind::ManualValue(Box::new(value))) };
-        }
+        let value = if offer.manual_link { CellWrite::manual(value) } else { value.into() };
         Ok(PutTableDataRequest {
             profile_name: self.target.profile_name.clone(),
             table_name: self.target.table_name.clone(),

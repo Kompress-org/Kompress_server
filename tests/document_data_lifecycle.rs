@@ -63,7 +63,7 @@ async fn edit_source(
         table_name: source.table_name.clone(),
         id: source.record_id,
         expected_revision: row.data["row_revision"].parse().unwrap(),
-        data: std::collections::HashMap::from([(column.into(), CellValue {
+        data: common::cell_input::value_writes([(column.into(), CellValue {
             kind: Some(Kind::Text(text.into())),
         })]),
     }, &indexer).await.unwrap();
@@ -1264,7 +1264,7 @@ mod single_entry_scenarios {
             let text = |value: &str| common::proto::kompress::common::CellValue { kind: Some(common::proto::kompress::common::cell_value::Kind::Text(value.into())) };
             let receipt = |number: &str, amount: &str| PostTableDataRequest {
                 profile_name: fixture.profile.clone(), table_name: "company_receipts".into(),
-                data: std::collections::HashMap::from([
+                data: common::cell_input::value_writes([
                     ("Receipt number".into(), text(number)), ("Gross amount".into(), text(amount)),
                     ("Post".into(), common::proto::kompress::common::CellValue { kind: Some(common::proto::kompress::common::cell_value::Kind::Boolean(true)) }),
                 ]),
@@ -1367,7 +1367,7 @@ mod single_entry_scenarios {
             ];
             let statement_row = server::tables_data::post_table_data(&fixture.db, PostTableDataRequest {
                 profile_name: fixture.profile.clone(), table_name: "statement_evidence".into(),
-                data: values.iter().map(|(name, value)| ((*name).into(), text(value))).collect(),
+                data: values.iter().map(|(name, value)| ((*name).into(), text(value).into())).collect(),
             }, &indexer).await.unwrap();
             let draft = automatic_document(&fixture.db, &fixture.profile, &template_name, statement_row.inserted_id).await;
             let finalized_at = finalize_document(&fixture.db, FinalizeDocumentInput {
@@ -1687,7 +1687,7 @@ async fn profile_scoped_drafts_finalize_and_archive_only_on_request() {
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "sales_invoice".into(),
-            data: std::collections::HashMap::from([(
+            data: common::cell_input::value_writes([(
                 "number".into(),
                 common::proto::kompress::common::CellValue {
                     kind: Some(common::proto::kompress::common::cell_value::Kind::Text("INV-001".into())),
@@ -2048,7 +2048,7 @@ async fn document_reads_show_archive_entry_only_to_legal_archive_readers() {
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "sales_invoice".into(),
-            data: std::collections::HashMap::from([(
+            data: common::cell_input::value_writes([(
                 "number".into(),
                 CellValue {
                     kind: Some(Kind::Text("INV-001".into())),
@@ -2423,7 +2423,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
                     common::proto::kompress::tables_data::PostTableDataRequest {
                         profile_name: target.clone(),
                         table_name: "archive_references".into(),
-                        data: std::collections::HashMap::from([(
+                        data: common::cell_input::value_writes([(
                             "Final document".into(),
                             CellValue {
                                 kind: Some(Kind::Link(LinkValue { id: run_id, version: None })),
@@ -2805,7 +2805,7 @@ async fn source_edits_preserve_issued_documents_and_versioned_links() {
         common::proto::kompress::tables_data::PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "invoices".into(),
-            data: std::collections::HashMap::from([(
+            data: common::cell_input::value_writes([(
                 "Number".into(),
                 CellValue {
                     kind: Some(Kind::Text("F-1".into())),
@@ -2860,7 +2860,7 @@ async fn source_edits_preserve_issued_documents_and_versioned_links() {
     let reference = || PostTableDataRequest {
         profile_name: profile.clone(),
         table_name: "references_to_documents".into(),
-        data: std::collections::HashMap::from([("Issued document".into(), CellValue {
+        data: common::cell_input::value_writes([("Issued document".into(), CellValue {
             kind: Some(Kind::Link(LinkValue { id: draft.document_run_id, version: None })),
         })]),
     };
@@ -2895,7 +2895,7 @@ async fn source_edits_preserve_issued_documents_and_versioned_links() {
         let mut request = reference();
         request.data.insert("Snapshot".into(), CellValue {
             kind: Some(Kind::Link(LinkValue { id, version: None })),
-        });
+        }.into());
         request
     };
     let rejected = server::tables_data::post_table_data(&pool, with_snapshot(edited.id), &indexer).await.unwrap_err();
@@ -3371,7 +3371,7 @@ async fn insert_source_row(
                         (*name).into(),
                         CellValue {
                             kind: Some(value.clone()),
-                        },
+                        }.into(),
                     )
                 })
                 .collect(),
@@ -4602,7 +4602,7 @@ async fn generated_collection_ownership_survives_copy_import_and_rejected_line_m
     let rejected = server::tables_data::put_table_data(&db, PutTableDataRequest {
         profile_name: imported.clone(), table_name: "items".into(), id: item.record_id,
         expected_revision: row.data["row_revision"].parse().unwrap(),
-        data: std::collections::HashMap::from([("Owner".into(), CellValue {
+        data: common::cell_input::value_writes([("Owner".into(), CellValue {
             kind: Some(link(second.record_id)),
         })]),
     }, &indexer).await.unwrap_err();
