@@ -1,29 +1,16 @@
-//! Local validation on the original UTF-8 bytes. The helper is installed
-//! separately from the server and never receives credentials or file paths
-//! from the caller.
-
-use std::path::PathBuf;
-use std::process::Stdio;
-use std::time::Duration;
-
-use common::proto::kompress::einvoicing as api;
+use common::proto::kompress::einvoicing::{self as api, LocalValidatorStatus as Health};
 use jiff::{Timestamp, civil::date};
 use serde::{Deserialize, Deserializer, Serialize};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::Command;
-use tokio::sync::Semaphore;
-use tonic::{Code, Status};
+use tonic::Status;
 
-use super::format::Severity;
+use super::super::JsonObject;
+use super::super::format::Severity;
 use crate::digest::sha256_hex;
-use crate::modules::xml::MAX_DOCUMENT_BYTES;
 
-const MAX_REPORT: usize = 512 * 1024;
-const TIMEOUT: Duration = Duration::from_secs(30);
-static SLOTS: Semaphore = Semaphore::const_new(2);
+pub(super) const MAX_REPORT: usize = 512 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum Release {
+pub(in crate::modules::einvoicing) enum Release {
     #[serde(rename = "3.0.22")]
     Bis3022,
     #[serde(rename = "3.1.0")]
@@ -31,20 +18,22 @@ enum Release {
 }
 
 impl Release {
-    fn version(self) -> &'static str {
+    pub(super) fn version(self) -> &'static str {
         match self {
             Self::Bis3022 => "3.0.22",
             Self::Bis310 => "3.1.0",
         }
     }
 
+    pub(super) fn current() -> Result<Self, Status> {
+        Self::at(Timestamp::now()).ok_or_else(|| crate::error::internal("Missing Bratislava time zone"))
+    }
+
     // Use the effective date in Slovakia, independent of user preferences
     // and invoice dates. The new rules are mandatory from 22 February 2027.
-    fn at(now: Timestamp) -> Result<Self, Status> {
-        let local = now
-            .in_tz("Europe/Bratislava")
-            .map_err(crate::error::internal)?;
-        Ok(if local.date() < date(2027, 2, 22) {
+    pub(super) fn at(now: Timestamp) -> Option<Self> {
+        let local = now.in_tz("Europe/Bratislava").ok()?;
+        Some(if local.date() < date(2027, 2, 22) {
             Self::Bis3022
         } else {
             Self::Bis310
@@ -54,7 +43,7 @@ impl Release {
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Layer {
+pub(super) enum Layer {
     Xsd,
     En16931,
     Peppol,
@@ -62,24 +51,25 @@ enum Layer {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Diagnostic {
-    layer: Layer,
-    severity: Severity,
-    rule_id: String,
+pub(super) struct Diagnostic {
+    pub(super) layer: Layer,
+    pub(super) severity: Severity,
+    pub(super) rule_id: String,
     location: String,
     message: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Report {
-    version: Release,
+pub(in crate::modules::einvoicing) struct Report<V = Release> {
+    version: V,
     #[serde(deserialize_with = "read_issues")]
-    issues: Vec<Diagnostic>,
+    pub(super) issues: Vec<Diagnostic>,
 }
 
 fn read_issues<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<Diagnostic>, D::Error> {
-    let issues = Vec::<Diagnostic>::deserialize(input)?;
+    let issues = Vec::<JsonObject<Diagnostic>>::deserialize(input)?
+        .into_iter().map(|issue| issue.0).collect::<Vec<_>>();
     let valid = |text: &str, max| !text.contains('\0') && text.chars().count() <= max;
     if issues.len() > 100
         || issues.iter().any(|issue| {
@@ -96,23 +86,20 @@ fn read_issues<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<Diagnostic>, D
 }
 
 impl Report {
-    pub(super) fn current(&self) -> Result<bool, Status> {
-        Ok(self.version == Release::at(Timestamp::now())?)
+    pub(in crate::modules::einvoicing) fn is_current(&self, now: Timestamp) -> bool {
+        Some(self.version) == Release::at(now)
     }
 
-    pub(super) fn blocked(&self) -> bool {
-        self.issues
-            .iter()
-            .any(|issue| issue.severity == Severity::Error)
+    pub(super) fn from_output(bytes: &[u8], release: Release) -> Result<Self, Health> {
+        let JsonObject(report) = serde_json::from_slice::<JsonObject<Report<String>>>(bytes)
+            .map_err(|_| Health::InvalidReport)?;
+        if report.version != release.version() || Some(release) != Release::at(Timestamp::now()) {
+            return Err(Health::WrongVersion);
+        }
+        Ok(Report { version: release, issues: report.issues })
     }
 
-    pub(super) fn has_warnings(&self) -> bool {
-        self.issues
-            .iter()
-            .any(|issue| issue.severity == Severity::Warning)
-    }
-
-    pub(super) fn to_proto(&self) -> api::OfficialValidation {
+    pub(in crate::modules::einvoicing) fn to_proto(&self) -> api::OfficialValidation {
         api::OfficialValidation {
             version: self.version.version().into(),
             issues: self
@@ -136,14 +123,17 @@ impl Report {
 
     // Issued evidence has its own format version. Bind the exact stored
     // bytes to the XML digest without changing the invoice identity.
-    pub(super) fn seal(&self, xml_sha256: &str) -> Result<(Vec<u8>, String), Status> {
+    pub(in crate::modules::einvoicing) fn seal(&self, xml_sha256: &str) -> Option<(Vec<u8>, String)> {
         let mut bytes = vec![1];
-        serde_json::to_writer(&mut bytes, self).map_err(crate::error::internal)?;
+        serde_json::to_writer(&mut bytes, self).ok()?;
+        if bytes.len() > MAX_REPORT + 1 {
+            return None;
+        }
         let digest = sha256_hex(&[xml_sha256.as_bytes(), &bytes].concat());
-        Ok((bytes, digest))
+        Some((bytes, digest))
     }
 
-    pub(super) fn issued(
+    pub(in crate::modules::einvoicing) fn issued(
         xml_sha256: &str,
         bytes: Option<&[u8]>,
         digest: Option<&str>,
@@ -156,136 +146,20 @@ impl Report {
                     && bytes.len() <= MAX_REPORT + 1
                     && sha256_hex(&[xml_sha256.as_bytes(), bytes].concat()) == expected =>
             {
-                let report: Self = serde_json::from_slice(&bytes[1..]).map_err(|_| damaged())?;
-                if report.blocked() {
-                    return Err(damaged());
-                }
+                let JsonObject(report) = serde_json::from_slice(&bytes[1..]).map_err(|_| damaged())?;
                 Ok(Some(report))
             }
             _ => Err(damaged()),
         }
     }
-
-    #[cfg(test)]
-    pub(super) fn passed() -> Self {
-        Self {
-            version: Release::at(Timestamp::now()).unwrap(),
-            issues: Vec::new(),
-        }
-    }
-}
-
-fn unavailable() -> Status {
-    crate::i18n::status(Code::Unavailable, "server-peppol-validator-unavailable")
-}
-
-fn configured_path(name: &str) -> Result<Option<PathBuf>, Status> {
-    let path = std::env::var_os(name).map(PathBuf::from);
-    if path.as_ref().is_some_and(|path| !path.is_absolute()) {
-        return Err(unavailable());
-    }
-    Ok(path)
-}
-
-fn helper() -> Result<Command, Status> {
-    let dir = if let Some(dir) = configured_path("KOMPRESS_PEPPOL_DIR")? {
-        dir
-    } else {
-        let executable = std::env::current_exe().map_err(|_| unavailable())?;
-        let installed = executable.parent().ok_or_else(unavailable)?.join("peppol");
-        if cfg!(debug_assertions) && !installed.is_dir() {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("peppol")
-        } else {
-            installed
-        }
-    };
-    let python = configured_path("KOMPRESS_PEPPOL_PYTHON")?.unwrap_or_else(|| {
-        dir.join(if cfg!(windows) {
-            ".venv/Scripts/python.exe"
-        } else {
-            ".venv/bin/python"
-        })
-    });
-    let mut command = Command::new(python);
-    command
-        .env_clear()
-        .current_dir(&dir)
-        .arg("-I")
-        .arg(dir.join("validate.py"))
-        .kill_on_drop(true)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    if let Some(rules) = configured_path("KOMPRESS_PEPPOL_RULES")? {
-        command.env("KOMPRESS_PEPPOL_RULES", rules);
-    }
-    Ok(command)
-}
-
-async fn run(command: &mut Command, xml: &str, release: Release) -> Result<Report, Status> {
-    let mut child = command
-        .arg(release.version())
-        .spawn()
-        .map_err(|_| unavailable())?;
-    let mut stdin = child.stdin.take().ok_or_else(unavailable)?;
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or_else(unavailable)?
-        .take(MAX_REPORT as u64 + 1);
-    // Drain both pipes concurrently. A helper returning an oversized report
-    // is killed without waiting on a blocked writer or parsing a prefix.
-    let write = async move {
-        stdin
-            .write_all(xml.as_bytes())
-            .await
-            .map_err(|_| unavailable())?;
-        drop(stdin);
-        Ok(())
-    };
-    let read = async move {
-        let mut bytes = Vec::new();
-        stdout
-            .read_to_end(&mut bytes)
-            .await
-            .map_err(|_| unavailable())?;
-        if bytes.len() > MAX_REPORT {
-            return Err(unavailable());
-        }
-        Ok(bytes)
-    };
-    let wait = async { child.wait().await.map_err(|_| unavailable()) };
-    let (_, bytes, exit) = tokio::try_join!(write, read, wait)?;
-    if !exit.success() {
-        return Err(unavailable());
-    }
-    let report: Report = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
-    if report.version != release || !report.current()? {
-        return Err(unavailable());
-    }
-    Ok(report)
-}
-
-pub(super) async fn validate(xml: &str) -> Result<Report, Status> {
-    if xml.len() > MAX_DOCUMENT_BYTES {
-        return Err(crate::i18n::status(
-            Code::ResourceExhausted,
-            "server-peppol-validation-size",
-        ));
-    }
-    tokio::time::timeout(TIMEOUT, async {
-        let _slot = SLOTS.acquire().await.map_err(|_| unavailable())?;
-        run(&mut helper()?, xml, Release::at(Timestamp::now())?).await
-    })
-    .await
-    .map_err(|_| unavailable())?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::modules::einvoicing::format::Checked;
+    use crate::modules::einvoicing::format::{Checked, Issue};
     use serde_json::json;
+    use tonic::Code;
 
     #[test]
     fn release_changes_only_at_bratislava_midnight() {
@@ -293,6 +167,9 @@ mod tests {
         let after = "2027-02-21T23:00:00Z".parse().unwrap();
         assert_eq!(Release::at(before).unwrap(), Release::Bis3022);
         assert_eq!(Release::at(after).unwrap(), Release::Bis310);
+        let report = Report { version: Release::Bis3022, issues: Vec::new() };
+        assert!(report.is_current(before));
+        assert!(!report.is_current(after));
     }
 
     fn warning() -> Report {
@@ -327,13 +204,26 @@ mod tests {
         ] {
             assert!(serde_json::from_value::<Report>(incomplete).is_err());
         }
+    }
+
+    #[test]
+    fn only_mandatory_checks_control_send_eligibility() {
         let mut checked = Checked {
             issues: Vec::new(),
             due_date: None,
+            requires_provider: true,
             official: Some(warning()),
         };
         assert!(checked.can_send());
         checked.official.as_mut().unwrap().issues[0].severity = Severity::Error;
+        assert!(checked.can_send());
+        checked.issues.push(Issue {
+            severity: Severity::Error,
+            path: "Invoice".into(),
+            message: "Invalid total".into(),
+        });
+        assert!(!checked.can_send());
+        checked.official = None;
         assert!(!checked.can_send());
     }
 
@@ -365,20 +255,11 @@ mod tests {
             Report::issued(&xml, None, Some(&digest)),
             Report::issued(&sha256_hex(b"<Invoice />"), Some(&bytes), Some(&digest)),
             Report::issued(&xml, Some(&blocked), Some(&digest)),
-            Report::issued(&xml, Some(&blocked), Some(&blocked_digest)),
         ] {
             assert_eq!(result.unwrap_err().code(), Code::DataLoss);
         }
+        let saved = Report::issued(&xml, Some(&blocked), Some(&blocked_digest)).unwrap().unwrap();
+        assert_eq!(saved.to_proto().issues[0].severity(), api::Severity::Error);
         assert!(Report::issued(&xml, None, None).unwrap().is_none());
-    }
-
-    #[tokio::test]
-    async fn missing_helper_never_yields_an_empty_success_report() {
-        let empty = tempfile::tempdir().unwrap();
-        let mut command = Command::new(empty.path().join("missing-validator"));
-        let error = run(&mut command, "<Invoice/>", Release::Bis3022)
-            .await
-            .unwrap_err();
-        assert_eq!(error.code(), Code::Unavailable);
     }
 }

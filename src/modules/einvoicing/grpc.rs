@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
-use super::{archive, incoming, presets, providers, service, storage};
+use super::{archive, incoming, local_validation, presets, providers, service, storage};
 use crate::auth::rbac::{self, action};
 use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
@@ -103,6 +103,34 @@ impl EinvoicingService {
 
 #[tonic::async_trait]
 impl Einvoicing for EinvoicingService {
+    async fn get_local_validator_settings(
+        &self,
+        request: Request<GetLocalValidatorSettingsRequest>,
+    ) -> Result<Response<LocalValidatorSettings>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::VALIDATION).await?;
+        Ok(Response::new(local_validation::get_settings(&self.db_pool).await?))
+    }
+
+    async fn set_local_validator_settings(
+        &self,
+        request: Request<SetLocalValidatorSettingsRequest>,
+    ) -> Result<Response<LocalValidatorSettings>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::VALIDATION).await?;
+        Ok(Response::new(
+            local_validation::save_settings(&self.db_pool, request.into_inner()).await?,
+        ))
+    }
+
+    async fn test_local_validator(
+        &self,
+        request: Request<TestLocalValidatorRequest>,
+    ) -> Result<Response<TestLocalValidatorResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::VALIDATION).await?;
+        Ok(Response::new(
+            local_validation::test_validator(&request.get_ref().id).await?,
+        ))
+    }
+
     async fn put_format(
         &self,
         request: Request<PutFormatRequest>,
@@ -320,6 +348,15 @@ impl Einvoicing for EinvoicingService {
         ))
     }
 
+    async fn list_received_history(
+        &self,
+        request: Request<ListReceivedHistoryRequest>,
+    ) -> Result<Response<ListReceivedHistoryResponse>, Status> {
+        let input = request.get_ref();
+        self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
+        Ok(Response::new(service::list_received_history(&self.db_pool, input).await?))
+    }
+
     async fn refresh_received_document(
         &self,
         request: Request<RefreshReceivedDocumentRequest>,
@@ -338,6 +375,26 @@ impl Einvoicing for EinvoicingService {
         self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
         let actor = self.authorize_inbox(&request, &input.profile_name, action::UPDATE).await?;
         Ok(Response::new(incoming::decide(&self.db_pool, actor, input).await?))
+    }
+
+    async fn withdraw_received_decision(
+        &self,
+        request: Request<WithdrawReceivedDecisionRequest>,
+    ) -> Result<Response<ReceivedDocument>, Status> {
+        let input = request.get_ref();
+        self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
+        let actor = self.authorize_inbox(&request, &input.profile_name, action::UPDATE).await?;
+        Ok(Response::new(incoming::withdraw(&self.db_pool, actor, input).await?))
+    }
+
+    async fn close_received_without_posting(
+        &self,
+        request: Request<CloseReceivedWithoutPostingRequest>,
+    ) -> Result<Response<ReceivedDocument>, Status> {
+        let input = request.get_ref();
+        let actor = self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
+        rbac::authorize_journal(&self.db_pool, &request, &input.profile_name, action::INSERT).await?;
+        Ok(Response::new(incoming::close_without_posting(&self.db_pool, actor, input).await?))
     }
 
     async fn preview_received_journal(

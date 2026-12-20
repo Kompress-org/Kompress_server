@@ -1,16 +1,11 @@
 # E-invoicing: connecting to an access point
 
-Status 2026-10-13. Covers points 1 (access point) and 2 (provider adapter) of the
-earlier gap list. Everything here is uncommitted.
-
 ## Verdict
 
-- **Slovak providers: plug and play.** Slovakia has an open standard for exactly
-  this link, SAPI-SK 1.0 (Standardised Access Point Interface – Slovakia). The
-  einvoicing module now speaks it. Any provider that implements it is connected
-  by picking it (or typing its URL) and entering `client_id`, `client_secret`
-  and the company's Peppol ID. Sending, receiving and acknowledging work with no
-  provider-specific code.
+- **Slovak providers.** Choose the company's SAPI-SK access point and enter its
+  `client_id`, `client_secret` and Peppol ID. Sending additionally requires
+  validation without dispatch on that same endpoint. Confirm support for the
+  [validation contract](#provider-validation-before-sending) before going live.
 - **"Any endpoint in the world": not possible generically.** Peppol standardizes
   only the access point ↔ access point link (AS4) and the address book (SMP).
   The software ↔ access point link is each provider's own API outside Slovakia.
@@ -44,28 +39,51 @@ resumes from the saved copy. Business mappings are reserved for standalone
 imports. See [incoming invoice review](incoming_invoice_review.md) for the
 permissions, duplicate rules and separate accounting step.
 
-## Official validation
+## Provider validation before sending
 
-Install the [local validator and pinned rule files](../peppol/README.md)
-on the server. It validates UBL 2.1, EN 16931 and Peppol BIS Billing for
-every SAPI-SK invoice and credit note. An HTTP channel also runs these
-checks when either the customization or process ID declares Peppol Billing
-or the UBL invoice has type 384.
-Independent XML formats keep their own checks. The provider can still
-apply additional requirements.
+Review and issuance use the built-in checks and [optional local checks](peppol_validation.md).
+Only an explicit send transmits the invoice to the selected provider. Direct HTTP
+delivery remains available for independent XML contracts. Peppol Billing
+documents and all UBL type 384 corrections need SAPI for delivery, even when
+local validation is disabled. On drafts and issued invoices,
+`CheckDocument` sets `requires_provider_validation` for SAPI channels. Reviewers
+can see this requirement without permission to list channels.
 
-The [Peppol releases](https://docs.peppol.eu/poacc/billing/3.0/2026-Q4/release-notes/)
-switch from 3.0.22 to 3.1.0 at midnight in Bratislava on 22 February 2027.
-The validation date determines the release, regardless of invoice date.
-The Slovak SK-R-001 through SK-R-007 rules are warnings in 3.1.0.
-Each report shows up to 100 findings, with errors first. Errors block
-issue and delivery. A validator outage also prevents either operation.
+1. Kompress posts the exact UTF-8 XML as `application/xml` to
+   `/document/validate` under the configured SAPI base URL. It uses the same
+   OAuth client and sender participant ID as submission. SAPI requests never
+   follow redirects or switch to another provider.
+2. The provider must return HTTP 200 with a JSON object containing `valid: true`.
+   The optional `errors` and `warnings` arrays may be null. Each finding supplies
+   `ruleId`, `message`, `severity` (`ERROR` or `WARNING`) and an optional
+   `location`. Any entry in `errors` blocks delivery, as does an `ERROR` anywhere
+   in `warnings`, including SK CIUS errors from
+   [MRP](https://test.ap.mrp.sk/manual/integrators/send.html). A `false` verdict
+   blocks delivery even without listed errors. The issued XML stays unchanged.
+3. Kompress accepts `requestId`, `traceId`, `correlationId`, `timestamp`, a
+   `metadata` object and additional finding context. A conflicting `error` or
+   `status`, duplicate decision fields or an unreadable report block delivery.
+   The validation response limit is 1 MiB and the timeout is 30 seconds.
+   If confirmation is unavailable, check the connection and provider support
+   before retrying. For an unreadable report, contact the provider.
+   Validation creates no pending delivery and consumes no retry key.
+4. Kompress releases the database transaction during validation, then rechecks
+   the XML, channel, credentials, source records and eligibility under lock.
+   Any change to the submission requires a new send. Only then can it reserve
+   the delivery and send the validated bytes to `/document/send`. A retry
+   must pass validation again.
 
-The draft review covers the release and its findings. A change requires
-a fresh review. The finalized revision keeps the checked XML and original
-report together. On delivery Kompress checks those exact bytes again using
-the current rules. A new finding can prevent delivery while leaving the
-issued XML and original report unchanged.
+The send result shows up to 100 provider findings, with errors first and the
+provider's order preserved within each severity. `provider_findings_omitted`
+counts the remaining findings on both successful and blocked sends. An ellipsis
+marks a shortened rule ID, location or message. These display limits never
+affect the validation decision.
+
+For MRP, create a [SAPI client](https://ap.mrp.sk/manual/users/nastavenia/sapi-klienti.html)
+for each company and use the [integration guide](https://test.ap.mrp.sk/manual/integrators/)
+and [OpenAPI contract](https://test.ap.mrp.sk/api-docs) to configure access.
+Use sample data in the sandbox before connecting live invoices. Validation
+discloses the full XML to the provider even when the subsequent send is blocked.
 
 ## Sending a Slovak non-financial correction
 
@@ -74,8 +92,12 @@ Create a separate invoice row with its own number and issue date. Set
 (BT-25) and optionally its `Original issue date` (BT-26). The SK preset
 maps these to the invoice document reference under `cac:BillingReference`.
 Add the same fields to custom mappings. Keep the original row intact.
-Exclude 384 rows from any custom automatic posting rules on these tables.
-A non-financial correction does not create another amount owed.
+The server uses the configured UBL mapping to keep type 384 rows and their
+mapped repeating lines out of automatic journal posting. A row already
+posted to a journal cannot be converted into a correction. The server
+also blocks conflicting outbound mappings and attempts to post an issued
+or submitted correction as an ordinary invoice. Use a new source row for
+each document.
 
 Kompress compares the correction against exactly one issued 380 XML or
 accepted standalone 380 send in this profile. Both parties must be Slovak
@@ -88,7 +110,10 @@ bank details, before issuing or sending.
 Issuing a document freezes the comparison and original XML digest with
 the new revision. For a standalone send, pass the checked
 `review_sha256` in `correction_review_sha256`. Changes to the XML,
-destination, validation report or comparison require another review.
+destination, format or comparison require another review. The optional local
+report cannot authorize a correction or invalidate a completed review. After
+provider validation the server checks the original and the changes again
+before reserving the delivery.
 
 ## Recovering an outgoing submission
 
@@ -121,14 +146,15 @@ a new send. An accepted issued invoice remains protected across revisions.
 3. "Test connection" signs in and reads the inbox.
 4. Send invoices as before; "Receive now" pulls incoming ones.
 
-For a trial without a contract pick **SAPI-SK test service**; it fills the public
-demo credentials.
+The **SAPI-SK test service** fills public demo credentials. Use only sample
+data. Its historical send test predates the required validation endpoint.
 
 ## Providers
 
 | Provider | Base URL | Verified |
 |---|---|---|
-| SAPI-SK test service | `https://www.sapi-sk.sk/sapi` | Full: sign-in, send (202 + `providerDocumentId`), idempotent resend, inbox listing, fetch, acknowledge |
+| MRP Digitálny poštár | `https://ap.mrp.sk/sapi` | Documented validate and send API, no credentialed sandbox verification |
+| SAPI-SK test service | `https://www.sapi-sk.sk/sapi` | Historical sign-in, send, idempotent resend, inbox listing, fetch and acknowledge |
 | eFaktura.sk | `https://api.efaktura.sk/sapi` | Sign-in endpoint answers SAPI-SK error `SAPI-AUTH-001` to wrong credentials |
 | ePošťák | `https://epostak.sk/sapi/v1` | Same as above |
 | Fakturix | `https://api.fakturix.sk/api/v1/sapi` | Token endpoint exists; answers OAuth-style `invalid_client` (handled) |
@@ -168,8 +194,8 @@ From their published OpenAPI specs:
 | Status | evidence per submission | document `state` DRAFT/TRANSIT/FAILED/SENT | none in 1.0 |
 | Receive | pull webhook queue, then `GET /received_documents/{guid}/original`, `DELETE` the webhook | paged inbox, UBL via signed URL | paged list, get, acknowledge |
 
-The existing `http_post` protocol already covers any service that accepts the
-raw XML in one POST with static headers (API key, Bearer). Anything else needs a
+The existing `http_post` protocol covers independent XML formats delivered in
+one POST with static headers (API key, Bearer). Anything else needs a
 protocol adapter like `sapi.rs` (about 400 lines). Adding one is a new `Protocol`
 variant plus its client; nothing else in the module changes.
 

@@ -254,6 +254,11 @@ async fn plan_source(
     let Some(definition) = definition else {
         return Ok(None);
     };
+    if crate::modules::einvoicing::nonfinancial_correction(
+        tx, schema_id, table_definition_id, source_record_id,
+    ).await? {
+        return Ok(None);
+    }
     validate_accounting_columns(
         &definition.name_physical_column,
         &definition.account_physical_column,
@@ -373,6 +378,13 @@ pub async fn repost_after_update(
         ))
     })?;
     if !accounting_enabled {
+        // The invoice header itself may have no rule, but changing its type
+        // must not turn already posted lines into a correction.
+        if row_changed {
+            crate::modules::einvoicing::nonfinancial_correction(
+                tx, schema_id, table_definition_id, source_record_id,
+            ).await?;
+        }
         return Ok(None);
     }
 

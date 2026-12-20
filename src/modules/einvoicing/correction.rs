@@ -2,6 +2,8 @@
 //! an original invoice. Compare the full XML, including data outside the
 //! review projection. Neither reconciliation nor equal totals suffice.
 
+pub(super) mod posting;
+
 use std::collections::{BTreeMap, HashMap};
 
 use common::proto::kompress::einvoicing as api;

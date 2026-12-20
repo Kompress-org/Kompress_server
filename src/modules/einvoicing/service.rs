@@ -129,15 +129,23 @@ struct Prepared {
     xml: String,
     checked: Checked,
     evidence: review::Evidence,
-    issued_validation: Option<super::official::Report>,
+    issued_validation: Option<super::local_validation::Report>,
     already_sent: bool,
     review_sha256: String,
     issued_at: Option<jiff::Timestamp>,
 }
 
 impl Prepared {
+    fn same_submission(&self, other: &Self) -> bool {
+        self.channel == other.channel && self.schema_id == other.schema_id
+            && self.table_id == other.table_id && self.record_id == other.record_id
+            && self.source_table_ids == other.source_table_ids
+            && self.issued_at == other.issued_at && self.xml == other.xml
+            && self.evidence == other.evidence && self.review_sha256 == other.review_sha256
+    }
+
     fn response(&self) -> api::CheckDocumentResponse {
-        api::CheckDocumentResponse {
+        let mut response = api::CheckDocumentResponse {
             xml: self.xml.clone(),
             issues: self
                 .checked
@@ -157,8 +165,47 @@ impl Prepared {
             official_validation: self.checked.official.as_ref().map(|report| report.to_proto()),
             issued_official_validation: self.issued_validation.as_ref().map(|report| report.to_proto()),
             correction: self.evidence.correction.as_ref().map(|correction| correction.to_proto()),
+            requires_provider_validation: self.channel.as_ref()
+                .is_some_and(|channel| channel.protocol == Protocol::SapiSk),
+            provider_findings_omitted: 0,
+        };
+        // A direct HTTP channel can still preview and issue XML, but cannot
+        // deliver Peppol Billing without validation by the selected provider.
+        if self.checked.requires_provider && let Some(channel) = &self.channel
+            && channel.protocol == Protocol::HttpPost
+        {
+            response.can_send = false;
+            response.issues.push(Issue {
+                severity: if self.review_sha256.is_empty() { Severity::Error } else { Severity::Warning },
+                path: channel.name.clone(),
+                message: crate::i18n::text("server-invoice-provider-required"),
+            }.to_proto());
         }
+        response
     }
+}
+
+#[test]
+fn provider_validation_follows_the_prepared_channel_for_drafts_and_issues() {
+    let mut prepared = Prepared {
+        schema_id: 1, table_id: 2, source_table_ids: vec![2], record_id: 3,
+        channel: Some(Channel {
+            id: 4, name: "Invoices".into(), format: "BIS".into(), mapping: "UBL".into(), table_id: 2,
+            endpoint: "https://sender.invalid".into(), headers: Default::default(), protocol: Protocol::SapiSk,
+            credentials: Default::default(), participant_id: "0245:1234567890".into(), inbound: None,
+        }),
+        xml: "<Invoice/>".into(),
+        checked: Checked { issues: vec![], due_date: None, requires_provider: true, official: None },
+        evidence: Default::default(), issued_validation: None, already_sent: false, review_sha256: "draft".into(), issued_at: None,
+    };
+    assert!(prepared.response().requires_provider_validation);
+    prepared.review_sha256.clear();
+    prepared.issued_at = Some(jiff::Timestamp::now());
+    assert!(prepared.response().requires_provider_validation);
+    prepared.channel.as_mut().unwrap().protocol = Protocol::HttpPost;
+    assert!(!prepared.response().requires_provider_validation);
+    prepared.channel = None;
+    assert!(!prepared.response().requires_provider_validation);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -199,7 +246,7 @@ async fn prepare(
             if channel_name != saved.channel {
                 return Err(invalid_channel("the channel does not match the issued invoice"));
             }
-            let issued_validation = super::official::Report::issued(
+            let issued_validation = super::local_validation::Report::issued(
                 &saved.xml_sha256, saved.validation.as_deref(), saved.validation_sha256.as_deref(),
             )?;
             // Viewing an issue requires only the original source grants. Its
@@ -211,10 +258,11 @@ async fn prepare(
                 && saved.routed_to(channel)?
             {
                 let (_, format) = storage::load_format(tx, &channel.format).await?;
-                let (mut checked, document) = review::validate(channel, &format, &saved.xml, today).await?;
+                let (mut checked, document) = review::validate(channel, &format, &saved.xml, today)?;
                 let evidence = review::evidence(tx, review::Sources {
                     schema_id, table_id, record_id, tables: &source_table_ids,
-                }, &document, &saved.xml, &mut checked, Some(&saved)).await?;
+                }, &document, &saved.xml, &mut checked, Some(&saved),
+                    review::Records::Snapshot(&channel.mapping, &snapshot.source_records)).await?;
                 (checked, evidence)
             } else {
                 let message = "the issued invoice's delivery channel was removed or changed";
@@ -229,6 +277,7 @@ async fn prepare(
                     }],
                     due_date: None,
                     official: None,
+                    requires_provider: false,
                 };
                 (checked, review::Evidence { correction: saved.saved_correction()?, ..Default::default() })
             };
@@ -271,10 +320,10 @@ async fn prepare(
     }).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     let (xml, table_id) = xml::service::export_template_on(tx, schema_id, &template, record_id).await?;
     let already_sent = storage::already_sent(tx, channel.id, record_id).await?;
-    let (mut checked, document) = review::check_content(&channel, &format, &xml, today).await?;
+    let (mut checked, document) = review::check_content(&channel, &format, &xml, today)?;
     let evidence = review::evidence(tx, review::Sources {
         schema_id, table_id, record_id, tables: &source_table_ids,
-    }, &document, &xml, &mut checked, None).await?;
+    }, &document, &xml, &mut checked, None, review::Records::Live(&template)).await?;
     if evidence.correction.is_some() {
         delivery_readiness(&channel, &mut checked, Severity::Error);
     }
@@ -303,21 +352,20 @@ pub(crate) async fn check_document(
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *tx).await.map_err(crate::error::internal)?;
-    Ok(prepare(&mut tx, &request.profile_name, &request.channel, request.record_id,
-        request.document_revision.as_ref(), Operation::Check, today)
-        .await?
-        .response())
+    let mut prepared = prepare(&mut tx, &request.profile_name, &request.channel, request.record_id,
+        request.document_revision.as_ref(), Operation::Check, today).await?;
+    tx.rollback().await.map_err(crate::error::internal)?;
+    if prepared.checked.requires_provider {
+        prepared.checked.official = super::LocalValidators::load(db).await.validate(&prepared.xml).await;
+    }
+    Ok(prepared.response())
 }
 
-/// Sends a record unless its check found errors or it was already sent.
-/// Without a delivery in the answer nothing was sent; the check says why.
-/// With `archive`, an accepted document is kept in the legal archive.
-pub(crate) async fn send_document(
+async fn prepare_send(
     db: &DatabaseContext,
     request: &api::SendDocumentRequest,
-    actor: Option<Uuid>,
     today: Date,
-) -> Result<api::SendDocumentResponse, Status> {
+) -> Result<(Transaction<'static, Postgres>, Prepared), Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     if request.archive {
         legal_archive::service::require_enabled(&mut tx, &request.profile_name).await?;
@@ -332,6 +380,23 @@ pub(crate) async fn send_document(
         today,
     )
     .await?;
+    Ok((tx, prepared))
+}
+
+/// Sends a record unless its check found errors or it was already sent.
+/// Without a delivery in the answer nothing was sent; the check says why.
+/// With `archive`, an accepted document is kept in the legal archive.
+pub(crate) async fn send_document(
+    db: &DatabaseContext,
+    request: &api::SendDocumentRequest,
+    actor: Option<Uuid>,
+    today: Date,
+) -> Result<api::SendDocumentResponse, Status> {
+    let blocked = |check: &api::CheckDocumentResponse| {
+        !check.can_send || (check.already_sent && (!request.resend || request.document_revision.is_some()))
+    };
+    let unsent = |check| api::SendDocumentResponse { check: Some(check), delivery: None, archive_id: None };
+    let (mut tx, prepared) = prepare_send(db, request, today).await?;
     let mut check = prepared.response();
     // Both directions matter. A live correction could have been replaced
     // with an ordinary invoice after review, or the other way round.
@@ -343,12 +408,8 @@ pub(crate) async fn send_document(
             message: crate::i18n::text("server-correction-review"),
         }.to_proto());
     }
-    if !check.can_send || (prepared.already_sent && (!request.resend || request.document_revision.is_some())) {
-        return Ok(api::SendDocumentResponse {
-            check: Some(check),
-            delivery: None,
-            archive_id: None,
-        });
+    if blocked(&check) {
+        return Ok(unsent(check));
     }
     let channel = prepared.channel.as_ref().ok_or_else(|| invalid_channel("the delivery channel no longer exists"))?;
     let record_id = prepared.record_id;
@@ -368,6 +429,31 @@ pub(crate) async fn send_document(
             let metadata = sapi::Metadata::for_sender(
                 &xml::parse(&prepared.xml)?, created, &channel.participant_id,
             ).map_err(xml::invalid_document)?;
+            // Do not hold a run lock or database connection across a remote
+            // check. Re-read under lock before reserving this exact submission.
+            tx.rollback().await.map_err(crate::error::internal)?;
+            let validation = sapi.validate(&metadata.sender_participant_id, &prepared.xml).await?;
+            let apply_validation = |check: &mut api::CheckDocumentResponse| {
+                check.can_send &= validation.accepted;
+                check.issues.extend(validation.issues.iter().map(Issue::to_proto));
+                check.provider_findings_omitted = validation.omitted;
+            };
+            if !validation.accepted {
+                apply_validation(&mut check);
+                return Ok(unsent(check));
+            }
+            drop(check);
+            let (locked, current) = prepare_send(db, request, today).await?;
+            if !prepared.same_submission(&current) {
+                return Err(crate::i18n::status(tonic::Code::Aborted, "server-invoice-provider-changed"));
+            }
+            tx = locked;
+            check = current.response();
+            drop(current);
+            apply_validation(&mut check);
+            if blocked(&check) {
+                return Ok(unsent(check));
+            }
             let submission = metadata.submission(&prepared.xml);
             Outgoing::SapiSk(sapi, metadata, submission)
         }
@@ -399,7 +485,7 @@ pub(crate) async fn send_document(
     .await?;
     let Some(storage::Reservation { id, key, retry }) = reservation else {
         check.already_sent = true;
-        return Ok(api::SendDocumentResponse { check: Some(check), delivery: None, archive_id: None });
+        return Ok(unsent(check));
     };
     tx.commit().await.map_err(crate::error::internal)?;
     let call = async {
@@ -679,11 +765,11 @@ pub(crate) async fn receive_documents(
         };
         match inbox.take_up(&id).await {
             Ok(Taken::Finished(mut document)) => {
-                // A batch can include thousands of reports. Fetch the full
-                // diagnostics with the invoice and its XML on detail reads.
-                document.official_validation = None;
+                // Keep full comparisons and active payment details on individual reads.
                 document.correction = None;
                 document.correction_original_id = None;
+                document.active_payment_correction = None;
+                document.active_payment_correction_id = None;
                 response.documents.push(document);
             }
             Ok(Taken::Settled) => {}
@@ -749,6 +835,7 @@ impl Inbox<'_> {
                 let received = NewReceived {
                     schema_id: self.schema_id,
                     channel_id: self.channel.id,
+                    actor: self.actor,
                     receiver: &self.channel.participant_id,
                     provider_document_id: id,
                     metadata: &metadata,
@@ -816,8 +903,12 @@ impl Inbox<'_> {
             },
         )
         .await?;
-        drop(claimed);
-        super::incoming::commit(tx, channel, id).await.map(Some)
+        let document = storage::received_with_xml(&mut tx, channel, id)
+            .await?
+            .and_then(|found| found.document)
+            .ok_or_else(|| crate::error::internal("the received document is missing"))?;
+        tx.commit().await.map_err(crate::error::internal)?;
+        Ok(Some(document))
     }
 }
 
@@ -826,14 +917,18 @@ impl Inbox<'_> {
 const RECEIVED_PAGE: i64 = 50;
 const RECEIVED_PAGE_MAX: i64 = 200;
 
+fn received_page_size(page_size: i32) -> i64 {
+    match i64::from(page_size) {
+        size if size <= 0 => RECEIVED_PAGE,
+        size => size.min(RECEIVED_PAGE_MAX),
+    }
+}
+
 pub(crate) async fn list_received(
     db: &DatabaseContext,
     request: &api::ListReceivedDocumentsRequest,
 ) -> Result<api::ListReceivedDocumentsResponse, Status> {
-    let limit = match i64::from(request.page_size) {
-        size if size <= 0 => RECEIVED_PAGE,
-        size => size.min(RECEIVED_PAGE_MAX),
-    };
+    let limit = received_page_size(request.page_size);
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
     let channel = storage::load_channel(&mut tx, schema_id, &request.channel).await?;
@@ -864,7 +959,38 @@ pub(crate) async fn get_received(
     let channel = storage::load_channel(&mut tx, schema_id, &request.channel).await?;
     let found = storage::received_with_xml(&mut tx, &channel, request.id).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
-    found.ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-5e2a9c7d1b84"))
+    let mut detail = found.ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-5e2a9c7d1b84"))?;
+    if let Some(document) = &mut detail.document
+        && !document.snapshot_sha256.is_empty()
+    {
+        // Local advice belongs to this view. The stored review and its history
+        // remain governed by the invoice calculations and participant checks.
+        document.official_validation = super::LocalValidators::load(db).await.validate(&detail.xml).await
+            .map(|report| report.to_proto());
+    }
+    Ok(detail)
+}
+
+pub(crate) async fn list_received_history(
+    db: &DatabaseContext,
+    request: &api::ListReceivedHistoryRequest,
+) -> Result<api::ListReceivedHistoryResponse, Status> {
+    let limit = received_page_size(request.page_size);
+    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
+    let channel = storage::load_channel(&mut tx, schema_id, &request.channel).await?;
+    let before = (request.before_revision != 0).then_some(request.before_revision);
+    let mut events = storage::received_history_page(
+        &mut tx, schema_id, channel.id, request.id, before, limit + 1,
+    ).await?;
+    tx.rollback().await.map_err(crate::error::internal)?;
+    let next_before_revision = if events.len() as i64 > limit {
+        events.truncate(limit as usize);
+        events.last().map(|event| event.revision).unwrap_or_default()
+    } else {
+        0
+    };
+    Ok(api::ListReceivedHistoryResponse { events, next_before_revision })
 }
 
 pub(crate) async fn list_deliveries(

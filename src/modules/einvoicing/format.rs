@@ -93,7 +93,8 @@ impl Issue {
 pub(crate) struct Checked {
     pub issues: Vec<Issue>,
     pub due_date: Option<Date>,
-    pub(super) official: Option<super::official::Report>,
+    pub(super) requires_provider: bool,
+    pub(super) official: Option<super::local_validation::Report>,
 }
 
 impl Checked {
@@ -101,7 +102,6 @@ impl Checked {
         self.issues
             .iter()
             .all(|issue| issue.severity != Severity::Error)
-            && self.official.as_ref().is_none_or(|report| !report.blocked())
     }
 }
 
@@ -218,6 +218,7 @@ impl Format {
             return Checked {
                 issues,
                 due_date: None,
+                requires_provider: false,
                 official: None,
             };
         }
@@ -280,6 +281,6 @@ impl Format {
                 message: format!("the sending deadline passed on {due}"),
             });
         }
-        Checked { issues, due_date, official: None }
+        Checked { issues, due_date, requires_provider: false, official: None }
     }
 }

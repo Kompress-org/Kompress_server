@@ -3,6 +3,12 @@
 - Always set the base of every pull request to `main`, including in submodules. Verify the base before pushing to an existing PR and after opening or updating a PR. Never target a feature branch.
 - For dependent changes, add commits to the existing PR targeting `main` or open a separate PR against `main` that includes its prerequisites. Only report work as merged into `main` after verifying it on the remote `main` branch.
 
+## Feature layout
+
+- Keep one feature per directory. Use nested directories when they make the feature easier to navigate.
+- Give each standalone Rust feature its own crate.
+- Keep the feature's tests, fixtures, and resources in its directory. Limit changes in shared files to the integration points the feature needs.
+
 # Managed table column names
 
 - Incoming API column names are aliases. Resolve them with `catalog::shared::row_data::ColumnNames` and construct a `PhysicalRow` before processing table data.

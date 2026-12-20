@@ -1,9 +1,8 @@
 //! Resolve a Slovak corrective invoice against a verified business decision.
 
 use futures::TryStreamExt;
-use sqlx::{FromRow, Postgres, Row, Transaction};
+use sqlx::{FromRow, PgConnection, Postgres, Row, Transaction};
 use tonic::Status;
-use uuid::Uuid;
 
 use super::super::correction::{self, Reference};
 use super::super::incoming_snapshot::{CorrectionReview, Original};
@@ -52,14 +51,6 @@ fn candidate(
     {
         return Ok(None);
     }
-    if row.get::<Option<Uuid>, _>("decided_by").is_none()
-        || row
-            .get::<Option<jiff_sqlx::Timestamp>, _>("decided_at")
-            .is_none()
-        || (state == State::Journaled) != row.get::<Option<i64>, _>("journal_id").is_some()
-    {
-        return Err(damaged());
-    }
     let xml: &str = row.get("xml");
     verify_xml(xml, xml_sha256)?;
     Ok(Some((
@@ -88,7 +79,7 @@ pub(super) async fn resolve(
     let mut rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT id, {REVIEW_COLUMNS} FROM e_inbox
          WHERE schema_id = $1 AND invoice_number = $2 AND settled_at IS NOT NULL
-           AND review_status IN ('approved', 'journaled')
+           AND review_status IN ('approved', 'journaled', 'closed_without_posting')
          FOR SHARE"
     )))
     .bind(schema_id)
@@ -138,13 +129,91 @@ pub(super) async fn resolve(
     }
 }
 
+pub(super) async fn has_accepted(
+    connection: &mut PgConnection,
+    schema_id: i64,
+    original_id: i64,
+) -> Result<bool, Status> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM e_inbox
+                        WHERE schema_id = $1 AND correction_original_id = $2 AND review_status = 'correction_accepted')",
+    )
+    .bind(schema_id).bind(original_id)
+    .fetch_one(connection).await.map_err(crate::error::database)
+}
+
+// An acceptance explicitly points at the payment instructions it replaces.
+// The tip of that chain is authoritative regardless of receive and issue dates.
+pub(super) async fn active_payment(
+    connection: &mut PgConnection,
+    schema_id: i64,
+    original_id: i64,
+    original_xml_sha256: &str,
+) -> Result<Option<(i64, api::InvoiceCorrection)>, Status> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT id, {REVIEW_COLUMNS} FROM e_inbox
+         WHERE schema_id = $1 AND correction_original_id = $2
+           AND review_status = 'correction_accepted' AND payment_change_acknowledged
+           AND NOT EXISTS (
+               SELECT 1 FROM e_inbox newer
+               WHERE newer.schema_id = $1 AND newer.correction_original_id = $2
+                 AND newer.review_status = 'correction_accepted' AND newer.payment_change_acknowledged
+                 AND newer.replaces_payment_correction_id = e_inbox.id
+           )
+         LIMIT 2"
+    )))
+    .bind(schema_id).bind(original_id)
+    .fetch_all(connection).await.map_err(crate::error::database)?;
+    let damaged = || crate::error::data_loss("Invalid payment correction chain");
+    let row = match rows.as_slice() {
+        [] => return Ok(None),
+        [row] => row,
+        _ => return Err(damaged()),
+    };
+    let digest = row.get("xml_sha256");
+    verify_xml(row.get("xml"), digest)?;
+    let evidence = Stored::from_row(row).map_err(crate::error::internal)?;
+    let review = verify_review(row, &evidence, digest, State::CorrectionAccepted)
+        .map_err(|error| error.status())?;
+    let link = review.original().ok_or_else(damaged)?;
+    if link.id != original_id || link.comparison.original_xml_sha256 != original_xml_sha256 {
+        return Err(damaged());
+    }
+    let mut payment = link.comparison.to_proto();
+    payment.changes.retain(|change| change.payment_sensitive);
+    Ok(Some((row.get("id"), payment)))
+}
+
+/// Current decisions are separate from the immutable XML and snapshot.
+pub(in crate::modules::einvoicing) async fn apply_context(
+    connection: &mut PgConnection,
+    schema_id: i64,
+    document: &mut api::ReceivedDocument,
+    link: Option<&Original>,
+) -> Result<(), Status> {
+    let (id, xml_sha256) = if let Some(link) = link {
+        (link.id, &link.comparison.original_xml_sha256)
+    } else {
+        document.has_accepted_correction = has_accepted(connection, schema_id, document.id).await?;
+        if !document.has_accepted_correction {
+            return Ok(());
+        }
+        (document.id, &document.xml_sha256)
+    };
+    if let Some((id, change)) = active_payment(connection, schema_id, id, xml_sha256).await? {
+        document.active_payment_correction_id = Some(id);
+        document.active_payment_correction = Some(change);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::DatabaseContext;
     use crate::digest::sha256_hex;
     use crate::modules::einvoicing::tests::database::{CHANNEL, EXPECTED, build_preset, listed};
-    use crate::modules::einvoicing::{incoming, incoming_invoice, official, service, storage};
+    use crate::modules::einvoicing::{incoming, incoming_invoice, service, storage};
     use crate::modules::xml::tests::database::{PROFILE, setup};
 
     fn correction_xml() -> String {
@@ -171,6 +240,7 @@ mod tests {
             id: item.id,
             xml_sha256: item.xml_sha256.clone(),
             snapshot_sha256: item.snapshot_sha256.clone(),
+            review_revision: item.review_revision,
             decision: api::ReceivedDecision::Approve.into(),
             ..Default::default()
         }
@@ -178,18 +248,27 @@ mod tests {
 
     async fn receive(
         db: &DatabaseContext,
+        actor: uuid::Uuid,
         schema: i64,
         channel: &storage::Channel,
         provider: &str,
         xml: &str,
     ) -> api::ReceivedDocument {
         let mut tx = db.begin().await.unwrap();
-        let id: i64 = sqlx::query_scalar(
-            "INSERT INTO e_inbox (schema_id, channel_id, provider_document_id, metadata, xml, xml_sha256, receiver)
-             VALUES ($1, $2, $3, $4, $5, $6, '0245:2020654321') RETURNING id"
-        )
-        .bind(schema).bind(channel.id).bind(provider).bind(listed(provider)).bind(xml)
-        .bind(sha256_hex(xml.as_bytes())).fetch_one(&mut *tx).await.unwrap();
+        storage::keep_received(&mut tx, storage::NewReceived {
+            schema_id: schema,
+            channel_id: channel.id,
+            actor,
+            receiver: "0245:2020654321",
+            provider_document_id: provider,
+            metadata: &listed(provider),
+            xml,
+            archive: false,
+        }).await.unwrap();
+        let storage::Progress::Kept(id) = storage::received_progress(&mut tx, channel.id, provider)
+            .await.unwrap() else {
+            panic!("expected an unsettled receipt");
+        };
         let claimed = storage::claim_received(&mut tx, schema, channel.id, id, false)
             .await
             .unwrap()
@@ -222,15 +301,8 @@ mod tests {
             snapshot_sha256: "a".repeat(64),
             comparison: correction::compare(EXPECTED, &xml).unwrap(),
         });
-        let (state, mut evidence) = Stored::seal_review(
-            &digest,
-            Some(invoice),
-            "",
-            official::Report::passed(),
-            Some(comparison),
-        )
-        .unwrap();
-        let verified = evidence.verify(&digest, state).unwrap();
+        let mut evidence = Stored::seal_review(&digest, Some(invoice), "", Some(comparison)).unwrap();
+        let verified = evidence.verify(&digest, State::Pending).unwrap();
         assert!(verified.original().unwrap().comparison.payment_sensitive());
         let projected = verified.invoice.unwrap();
         assert_eq!(projected.kind(), api::ReceivedKind::Correction);
@@ -246,25 +318,8 @@ mod tests {
         assert!(evidence.verify(&digest, State::Approved).is_err());
         assert!(evidence.verify(&digest, State::Journaled).is_err());
 
-        let (_, legacy) = Stored::seal(
-            &digest,
-            None,
-            "unsupported type",
-            official::Report::passed(),
-        )
-        .unwrap();
-        let blocked = legacy.verify(&digest, State::Blocked).unwrap();
-        assert!(blocked.needs_recheck(State::Blocked, &xml).unwrap());
-        assert!(!blocked.needs_recheck(State::Blocked, EXPECTED).unwrap());
-        assert!(
-            Stored::seal(
-                &digest,
-                Some(incoming_invoice::parse(&xml).unwrap()),
-                "",
-                official::Report::passed()
-            )
-            .is_err()
-        );
+        assert!(evidence.verify(&digest, State::ClosedWithoutPosting).is_err());
+        assert!(Stored::seal(&digest, Some(incoming_invoice::parse(&xml).unwrap()), "").is_err());
     }
 
     #[sqlx::test(migrations = false)]
@@ -278,23 +333,22 @@ mod tests {
             .unwrap();
         drop(conn);
         let xml = correction_xml();
-        let correction = receive(&db, schema, &channel, "correction", &xml).await;
+        let correction = receive(&db, writer.actor, schema, &channel, "correction", &xml).await;
         assert_eq!(correction.status(), api::ReceivedStatus::Blocked);
         assert_eq!(correction.validation(), api::ReceivedValidation::V5Blocked);
-        assert!(correction.validation_refresh_required);
-        let refresh = api::RefreshReceivedDocumentRequest {
+        let mut refresh = api::RefreshReceivedDocumentRequest {
             profile_name: PROFILE.into(),
             channel: CHANNEL.into(),
             id: correction.id,
             xml_sha256: correction.xml_sha256.clone(),
             snapshot_sha256: correction.snapshot_sha256.clone(),
+            review_revision: correction.review_revision,
         };
-        let original = receive(&db, schema, &channel, "original", EXPECTED).await;
-        assert!(
-            incoming::refresh(&db, writer.actor, &refresh)
-                .await
-                .is_err()
-        );
+        let original = receive(&db, writer.actor, schema, &channel, "original", EXPECTED).await;
+        let rechecked = incoming::refresh(&db, writer.actor, &refresh).await.unwrap();
+        assert_eq!(rechecked.status(), api::ReceivedStatus::Blocked);
+        assert_eq!(rechecked.snapshot_sha256, correction.snapshot_sha256);
+        assert_eq!(rechecked.review_revision, correction.review_revision + 1);
         let approved = incoming::decide(&db, writer.actor, &approval(&original))
             .await
             .unwrap();
@@ -302,6 +356,8 @@ mod tests {
         let (other_profile, _) = resolve(&mut tx, schema + 1, &xml).await.unwrap();
         assert!(matches!(other_profile, CorrectionReview::Unmatched));
         tx.rollback().await.unwrap();
+        assert!(incoming::refresh(&db, writer.actor, &refresh).await.is_err());
+        refresh.review_revision = rechecked.review_revision;
         let current = incoming::refresh(&db, writer.actor, &refresh)
             .await
             .unwrap();
@@ -345,6 +401,7 @@ mod tests {
             id: accepted.id,
             xml_sha256: accepted.xml_sha256.clone(),
             snapshot_sha256: accepted.snapshot_sha256.clone(),
+            review_revision: accepted.review_revision,
             ..Default::default()
         };
         let (indexer, _) = tokio::sync::mpsc::channel(1);
@@ -362,8 +419,10 @@ mod tests {
                 .code(),
             tonic::Code::FailedPrecondition
         );
-        let duplicate = receive(&db, schema, &channel, "duplicate", &xml).await;
-        decision.id = duplicate.id;
+        let duplicate = receive(&db, writer.actor, schema, &channel, "duplicate", &xml).await;
+        let mut decision = approval(&duplicate);
+        decision.acknowledge_payment_change = true;
+        decision.replaces_payment_correction_id = Some(accepted.id);
         assert_eq!(
             incoming::decide(&db, writer.actor, &decision)
                 .await
@@ -374,6 +433,7 @@ mod tests {
         decision.decision = api::ReceivedDecision::Reject.into();
         decision.reason = "Duplicate".into();
         decision.acknowledge_payment_change = false;
+        decision.replaces_payment_correction_id = None;
         assert_eq!(
             incoming::decide(&db, writer.actor, &decision)
                 .await
@@ -392,7 +452,151 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(unchanged.xml, EXPECTED);
-        assert_eq!(unchanged.document.unwrap(), approved);
+        let unchanged = unchanged.document.unwrap();
+        assert_eq!(unchanged.status(), api::ReceivedStatus::Approved);
+        assert_eq!(unchanged.snapshot_sha256, approved.snapshot_sha256);
+        assert_eq!(unchanged.review_revision, approved.review_revision);
+        assert!(unchanged.has_accepted_correction);
+        assert_eq!(unchanged.active_payment_correction_id, Some(accepted.id));
+        assert_eq!(unchanged.active_payment_correction, accepted.correction);
+        let withdraw = api::WithdrawReceivedDecisionRequest {
+            profile_name: PROFILE.into(),
+            channel: CHANNEL.into(),
+            id: approved.id,
+            xml_sha256: approved.xml_sha256,
+            snapshot_sha256: approved.snapshot_sha256,
+            review_revision: approved.review_revision,
+            reason: "Wrong decision".into(),
+        };
+        assert_eq!(
+            incoming::withdraw(&db, writer.actor, &withdraw).await.unwrap_err().code(),
+            tonic::Code::FailedPrecondition
+        );
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn payment_replacements_require_the_current_acceptance_and_keep_history(pool: sqlx::PgPool) {
+        let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
+        build_preset(&db).await;
+        let mut conn = db.acquire().await.unwrap();
+        let schema = service::require_enabled(&mut conn, PROFILE).await.unwrap();
+        let channel = storage::load_channel(&mut conn, schema, CHANNEL).await.unwrap();
+        drop(conn);
+        let original = receive(&db, writer.actor, schema, &channel, "original", EXPECTED).await;
+        incoming::decide(&db, writer.actor, &approval(&original)).await.unwrap();
+        let first = correction_xml();
+        let second = first.replace("COR-2027-0002", "COR-2027-0003").replace("20270002", "20270003");
+        let mut a = approval(&receive(&db, writer.actor, schema, &channel, "first", &first).await);
+        let mut b = approval(&receive(&db, writer.actor, schema, &channel, "second", &second).await);
+        a.acknowledge_payment_change = true;
+        b.acknowledge_payment_change = true;
+        let (one, two) = tokio::join!(
+            incoming::decide(&db, writer.actor, &a),
+            incoming::decide(&db, writer.actor, &b),
+        );
+        let (accepted, error, mut retry) = match (one, two) {
+            (Ok(accepted), Err(error)) => (accepted, error, b),
+            (Err(error), Ok(accepted)) => (accepted, error, a),
+            _ => panic!("exactly one initial payment change must succeed"),
+        };
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        assert_eq!(accepted.active_payment_correction_id, Some(accepted.id));
+        assert_eq!(accepted.replaces_payment_correction_id, None);
+        retry.replaces_payment_correction_id = Some(original.id);
+        assert!(incoming::decide(&db, writer.actor, &retry).await.is_err());
+        retry.replaces_payment_correction_id = Some(accepted.id);
+        let replaced = incoming::decide(&db, writer.actor, &retry).await.unwrap();
+        assert_eq!(replaced.active_payment_correction_id, Some(replaced.id));
+        assert_eq!(replaced.replaces_payment_correction_id, Some(accepted.id));
+
+        let address = first.replace("COR-2027-0002", "COR-2027-0004")
+            .replace("20270002", "20270001").replace("Hlavná 1", "Hlavná 2");
+        let address = receive(&db, writer.actor, schema, &channel, "address", &address).await;
+        let mut decision = approval(&address);
+        decision.replaces_payment_correction_id = Some(replaced.id);
+        assert!(incoming::decide(&db, writer.actor, &decision).await.is_err());
+        decision.replaces_payment_correction_id = None;
+        let updated = incoming::decide(&db, writer.actor, &decision).await.unwrap();
+        assert_eq!(updated.status(), api::ReceivedStatus::CorrectionAccepted);
+        assert!(!updated.payment_change_acknowledged);
+        assert_eq!(updated.active_payment_correction_id, Some(replaced.id));
+
+        for id in [original.id, accepted.id] {
+            let item = service::get_received(&db, &api::GetReceivedDocumentRequest {
+                profile_name: PROFILE.into(), channel: CHANNEL.into(), id,
+            }).await.unwrap().document.unwrap();
+            assert_eq!(item.active_payment_correction_id, Some(replaced.id));
+            assert_eq!(item.active_payment_correction, replaced.correction);
+            if id == accepted.id {
+                assert_eq!(item.snapshot_sha256, accepted.snapshot_sha256);
+                assert_eq!(item.status(), api::ReceivedStatus::CorrectionAccepted);
+            }
+        }
+        let active_id = replaced.id;
+        for item in [accepted, replaced, updated] {
+            let events = service::list_received_history(&db, &api::ListReceivedHistoryRequest {
+                profile_name: PROFILE.into(), channel: CHANNEL.into(), id: item.id,
+                ..Default::default()
+            }).await.unwrap().events;
+            assert_eq!(events.len(), 2);
+            assert_eq!(events[0].kind(), api::ReceivedHistoryKind::CorrectionAccepted);
+            assert_eq!(events[0].payment_change_acknowledged, item.payment_change_acknowledged);
+            assert_eq!(events[0].replaces_payment_correction_id, item.replaces_payment_correction_id);
+            assert_eq!(events[0].snapshot_sha256, item.snapshot_sha256);
+            assert_eq!(events[0].actor, writer.actor.to_string());
+        }
+
+        sqlx::query("UPDATE e_inbox SET invoice_snapshot = NULL WHERE schema_id = $1 AND id = $2")
+            .bind(schema).bind(active_id).execute(&pool).await.unwrap();
+        let detail = service::get_received(&db, &api::GetReceivedDocumentRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), id: original.id,
+        }).await.unwrap();
+        assert_eq!(detail.xml, EXPECTED);
+        assert!(detail.invoice.is_none());
+        let damaged = detail.document.unwrap();
+        assert_eq!(damaged.validation(), api::ReceivedValidation::Damaged);
+        assert!(damaged.snapshot_sha256.is_empty());
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn a_closed_zero_invoice_can_still_receive_a_correction(pool: sqlx::PgPool) {
+        use crate::modules::einvoicing::tests::database::receive_supplier_pair;
+
+        let (db, writer) = setup(&pool, &["xml", "einvoicing", "accounting"]).await;
+        let zero = |xml: &str| {
+            xml.replace(">150.00<", ">0.00<").replace(">34.50<", ">0.00<")
+                .replace(">184.50<", ">0.00<").replace(">120.00<", ">0.00<")
+                .replace(">12.00<", ">0.00<").replace(">30.00<", ">0.00<")
+        };
+        let pair = receive_supplier_pair(&db, writer.actor, "EUR", zero(EXPECTED), zero(&correction_xml())).await;
+        let original = incoming::decide(&db, writer.actor, &approval(&pair.documents[0])).await.unwrap();
+        let closed = incoming::close_without_posting(&db, writer.actor, &api::CloseReceivedWithoutPostingRequest {
+            profile_name: PROFILE.into(),
+            channel: CHANNEL.into(),
+            id: original.id,
+            xml_sha256: original.xml_sha256,
+            snapshot_sha256: original.snapshot_sha256,
+            review_revision: original.review_revision,
+            reason: "Free sample".into(),
+            confirm_no_impact: true,
+        }).await.unwrap();
+        assert_eq!(closed.status(), api::ReceivedStatus::ClosedWithoutPosting);
+        let correction = &pair.documents[1];
+        assert_eq!(correction.status(), api::ReceivedStatus::Blocked);
+        let current = incoming::refresh(&db, writer.actor, &api::RefreshReceivedDocumentRequest {
+            profile_name: PROFILE.into(),
+            channel: CHANNEL.into(),
+            id: correction.id,
+            xml_sha256: correction.xml_sha256.clone(),
+            snapshot_sha256: correction.snapshot_sha256.clone(),
+            review_revision: correction.review_revision,
+        }).await.unwrap();
+        let mut decision = approval(&current);
+        decision.acknowledge_payment_change = true;
+        let accepted = incoming::decide(&db, writer.actor, &decision).await.unwrap();
+        assert_eq!(accepted.correction_original_id, Some(closed.id));
+        assert_eq!(accepted.status(), api::ReceivedStatus::CorrectionAccepted);
+        assert!(accepted.journal_id.is_none());
     }
 
     #[sqlx::test(migrations = false)]
@@ -405,17 +609,18 @@ mod tests {
             .await
             .unwrap();
         drop(conn);
-        let original = receive(&db, schema, &channel, "first", EXPECTED).await;
+        let original = receive(&db, writer.actor, schema, &channel, "first", EXPECTED).await;
         incoming::decide(&db, writer.actor, &approval(&original))
             .await
             .unwrap();
         let xml = correction_xml();
-        let current = receive(&db, schema, &channel, "correction", &xml).await;
+        let current = receive(&db, writer.actor, schema, &channel, "correction", &xml).await;
         assert_eq!(current.status(), api::ReceivedStatus::Pending);
         let mut decision = approval(&current);
         decision.acknowledge_payment_change = true;
         let second = receive(
             &db,
+            writer.actor,
             schema,
             &channel,
             "other-issue",
@@ -434,6 +639,7 @@ mod tests {
         );
         let changed = receive(
             &db,
+            writer.actor,
             schema,
             &channel,
             "financial-change",

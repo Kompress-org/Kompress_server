@@ -24,7 +24,7 @@
         {
           "deadline_days": 15,
           "deadline_path": "cac:Delivery/cbc:ActualDeliveryDate",
-          "description": "Peppol BIS Billing 3.0 invoice for Slovak eFaktúra. Kompress checks the mapped fields, UBL schema and official EN 16931 and Peppol rules before issue and delivery.",
+          "description": "Peppol BIS Billing 3.0 invoice as the Slovak eFaktúra requires it. Checks the places the ERP fills; the access point runs the full schematron validation.",
           "name": "Peppol BIS Billing 3.0 (SK eFaktúra)",
           "namespaces": [
             {
