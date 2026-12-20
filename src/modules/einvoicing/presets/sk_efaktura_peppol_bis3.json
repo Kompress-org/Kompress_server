@@ -463,6 +463,10 @@
             "path": "cac:PaymentMeans/cac:PayeeFinancialAccount/cbc:ID"
           },
           {
+            "column": "Payment provider ID",
+            "path": "cac:PaymentMeans/cac:PayeeFinancialAccount/cac:FinancialInstitutionBranch/cbc:ID"
+          },
+          {
             "column": "Tax total",
             "path": "cac:TaxTotal/cbc:TaxAmount"
           },
@@ -779,6 +783,10 @@
         {
           "field_type": "text",
           "name": "IBAN"
+        },
+        {
+          "field_type": "text",
+          "name": "Payment provider ID"
         },
         {
           "field_type": "text",

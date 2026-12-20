@@ -270,6 +270,10 @@ pub(super) mod database {
             ),
             node("cac:PaymentMeans/cbc:PaymentID", "Payment ID"),
             node("cac:PaymentMeans/cac:PayeeFinancialAccount/cbc:ID", "IBAN"),
+            node(
+                "cac:PaymentMeans/cac:PayeeFinancialAccount/cac:FinancialInstitutionBranch/cbc:ID",
+                "Payment provider ID",
+            ),
         ]);
         nodes.extend(amount("cac:TaxTotal/cbc:TaxAmount", "Tax total"));
         nodes.push(repeat(
@@ -504,6 +508,7 @@ pub(super) mod database {
                 ("Buyer", "link(einvoice_parties)"),
                 ("Payment means", "text"),
                 ("IBAN", "text"),
+                ("Payment provider ID", "text"),
                 ("Payment ID", "text"),
                 ("Line total", "numeric"),
                 ("Tax exclusive total", "numeric"),
@@ -888,6 +893,13 @@ pub(super) mod database {
     async fn fill_document(
         db: &DatabaseContext, profile: &str, seller: &str, price: &str, number: &str, original: Option<&str>,
     ) -> i64 {
+        fill_document_with_provider(db, profile, seller, price, number, original, "").await
+    }
+
+    async fn fill_document_with_provider(
+        db: &DatabaseContext, profile: &str, seller: &str, price: &str, number: &str,
+        original: Option<&str>, provider_id: &str,
+    ) -> i64 {
         let seller = insert_party(
             db,
             profile,
@@ -936,6 +948,7 @@ pub(super) mod database {
                 ("Seller", &seller.to_string()),
                 ("Buyer", &buyer.to_string()),
                 ("IBAN", "SK3112000000198742637541"),
+                ("Payment provider ID", provider_id),
                 ("Payment ID", "20270001"),
                 ("Line total", "150.00"),
                 ("Tax exclusive total", "150.00"),
@@ -3945,6 +3958,39 @@ pub(super) mod database {
         )
         .await
         .unwrap();
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn outgoing_correction_reviews_the_payment_provider_separately_from_the_iban(pool: sqlx::PgPool) {
+        let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
+        build_preset(&db).await;
+        let (endpoint, _) = sapi_stub(Box::new(access_point)).await;
+        service::put_channel(&db, outgoing_sapi_channel(endpoint)).await.unwrap();
+        let today = date(2027, 1, 10);
+        let original = fill_document_with_provider(
+            &db, PROFILE, "2020123456", "30.00", "FA-2027-0001", None, "SUBASKBX",
+        ).await;
+        let sent = service::send_document(&db, &api::SendDocumentRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: original, ..Default::default()
+        }, None, today).await.unwrap();
+        assert_eq!(sent.delivery.unwrap().status(), api::DeliveryStatus::Accepted);
+
+        let correction = fill_document_with_provider(
+            &db, PROFILE, "2020123456", "30.00", "FIX-BANK", Some("FA-2027-0001"), "0200",
+        ).await;
+        let preview = service::check_document(&db, &api::CheckDocumentRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: correction, ..Default::default()
+        }, today).await.unwrap();
+        assert!(preview.can_send, "{:?}", preview.issues);
+        assert!(preview.xml.contains("<cbc:ID>SK3112000000198742637541</cbc:ID>"));
+        assert!(preview.xml.contains("<cbc:ID>0200</cbc:ID>"));
+        let changes = preview.correction.unwrap().changes;
+        let payment = changes.iter().filter(|change| change.payment_sensitive).collect::<Vec<_>>();
+        assert_eq!(payment.len(), 1);
+        assert_eq!(payment[0].path,
+            "Invoice/cac:PaymentMeans/cac:PayeeFinancialAccount/cac:FinancialInstitutionBranch/cbc:ID");
+        assert_eq!(payment[0].before, "SUBASKBX");
+        assert_eq!(payment[0].after, "0200");
     }
 
     #[sqlx::test(migrations = false)]

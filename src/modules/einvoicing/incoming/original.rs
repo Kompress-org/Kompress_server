@@ -475,6 +475,65 @@ mod tests {
     }
 
     #[sqlx::test(migrations = false)]
+    async fn payment_provider_changes_require_confirmation_and_explicit_replacement(pool: sqlx::PgPool) {
+        let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
+        build_preset(&db).await;
+        let mut conn = db.acquire().await.unwrap();
+        let schema = service::require_enabled(&mut conn, PROFILE).await.unwrap();
+        let channel = storage::load_channel(&mut conn, schema, CHANNEL).await.unwrap();
+        drop(conn);
+
+        let with_provider = |xml: &str, id: &str| {
+            xml.replace("</cac:PayeeFinancialAccount>", &format!(
+                "<cac:FinancialInstitutionBranch><cbc:ID>{id}</cbc:ID></cac:FinancialInstitutionBranch></cac:PayeeFinancialAccount>"
+            ))
+        };
+        let source = with_provider(EXPECTED, "TATRSKBX");
+        let original = receive(&db, writer.actor, schema, &channel, "original", &source).await;
+        incoming::decide(&db, writer.actor, &approval(&original)).await.unwrap();
+        let correction = correction_xml().replace("20270002", "20270001");
+        let mut active = None;
+        for (provider, xml, after) in [
+            ("replace", with_provider(&correction, "1100"), "1100"),
+            ("remove", correction.replace("COR-2027-0002", "COR-2027-0003"), ""),
+        ] {
+            let item = receive(&db, writer.actor, schema, &channel, provider, &xml).await;
+            assert_eq!(item.validation(), api::ReceivedValidation::V5Passed);
+            assert_eq!(item.active_payment_correction_id, active);
+            let comparison = item.correction.as_ref().unwrap();
+            assert_eq!(comparison.changes.len(), 1);
+            let change = &comparison.changes[0];
+            assert!(change.payment_sensitive);
+            assert!(change.path.ends_with("/cac:FinancialInstitutionBranch/cbc:ID"));
+            assert_eq!(change.before, "TATRSKBX");
+            assert_eq!(change.after, after);
+
+            let mut decision = approval(&item);
+            decision.replaces_payment_correction_id = active;
+            assert_eq!(
+                incoming::decide(&db, writer.actor, &decision).await.unwrap_err().code(),
+                tonic::Code::FailedPrecondition
+            );
+            decision.acknowledge_payment_change = true;
+            if active.is_some() {
+                decision.replaces_payment_correction_id = None;
+                assert_eq!(
+                    incoming::decide(&db, writer.actor, &decision).await.unwrap_err().code(),
+                    tonic::Code::FailedPrecondition
+                );
+                decision.replaces_payment_correction_id = active;
+            }
+            let accepted = incoming::decide(&db, writer.actor, &decision).await.unwrap();
+            assert_eq!(accepted.status(), api::ReceivedStatus::CorrectionAccepted);
+            assert!(accepted.payment_change_acknowledged);
+            assert_eq!(accepted.replaces_payment_correction_id, active);
+            assert_eq!(accepted.active_payment_correction, item.correction);
+            assert_eq!(accepted.active_payment_correction_id, Some(item.id));
+            active = Some(item.id);
+        }
+    }
+
+    #[sqlx::test(migrations = false)]
     async fn payment_replacements_require_the_current_acceptance_and_keep_history(pool: sqlx::PgPool) {
         let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
         build_preset(&db).await;

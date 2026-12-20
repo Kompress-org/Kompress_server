@@ -189,6 +189,7 @@ enum Field {
     Reference,
     Text,
     PaymentText,
+    PaymentProvider,
     Branch(Scope),
 }
 
@@ -226,6 +227,7 @@ fn classify(scope: Scope, child: &XmlElement) -> Field {
         (Payment, Some(CBC), "PaymentID") => Field::PaymentText,
         (Payment, Some(CAC), "PayeeFinancialAccount") => Field::Branch(Account),
         (Account, Some(CBC), "ID" | "Name") => Field::PaymentText,
+        (Account, Some(CAC), "FinancialInstitutionBranch") => Field::PaymentProvider,
         _ => Field::Protected,
     }
 }
@@ -237,6 +239,21 @@ enum Side {
 }
 
 type Values = BTreeMap<String, (String, bool)>;
+
+// BT-86 can contain a clearing code as well as a BIC. Only a bare identifier
+// may disappear with its optional container during the comparison.
+fn payment_provider_id(branch: &XmlElement, index: u32) -> Result<&str, Status> {
+    let id = Node(branch).one(CBC, "ID")?;
+    if index != 1
+        || !branch.attributes.is_empty()
+        || !branch.text.trim().is_empty()
+        || branch.children.len() != 1
+        || !id.0.attributes.is_empty()
+    {
+        return Err(invalid_document(i18n::text("server-correction-protected")));
+    }
+    id.text()
+}
 
 // Remove only the fields accounted for by the lookup and change list.
 // The remaining tree must match in full, including attributes and order.
@@ -257,7 +274,7 @@ fn extract(
             Field::Reference => {
                 return Err(invalid_document(i18n::text("server-correction-chain")));
             }
-            Field::Branch(_) | Field::Text | Field::PaymentText => {
+            Field::Branch(_) | Field::Text | Field::PaymentText | Field::PaymentProvider => {
                 let prefix = if child.name.namespace.as_deref() == Some(CAC) {
                     "cac"
                 } else {
@@ -282,11 +299,17 @@ fn extract(
                         continue;
                     }
                 } else {
-                    let text = Node(&child).text()?;
+                    let text = if matches!(field, Field::PaymentProvider) {
+                        here.push_str("/cbc:ID");
+                        payment_provider_id(&child, *index)?
+                    } else {
+                        Node(&child).text()?
+                    };
                     if text.len() > 4096 || values.len() >= 128 {
                         return Err(invalid_document(i18n::text("server-correction-size")));
                     }
-                    values.insert(here, (text.into(), matches!(field, Field::PaymentText)));
+                    let payment = matches!(field, Field::PaymentText | Field::PaymentProvider);
+                    values.insert(here, (text.into(), payment));
                     if child.attributes.is_empty() {
                         continue;
                     }
@@ -480,6 +503,77 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    fn with_branch(xml: &str, branch: &str) -> String {
+        xml.replace(
+            "</cac:PayeeFinancialAccount>",
+            &format!("{branch}</cac:PayeeFinancialAccount>"),
+        )
+    }
+
+    #[test]
+    fn adding_replacing_or_removing_the_payment_provider_requires_review() {
+        let path = "Invoice/cac:PaymentMeans/cac:PayeeFinancialAccount/cac:FinancialInstitutionBranch/cbc:ID";
+        let bic = "<cac:FinancialInstitutionBranch><cbc:ID>TATRSKBX</cbc:ID></cac:FinancialInstitutionBranch>";
+        let clearing = bic.replace("TATRSKBX", "1100");
+        let next = corrected().replace("81102", "81101");
+        let original = with_branch(EXPECTED, bic);
+        for (old, new, before, after) in [
+            (EXPECTED, with_branch(&next, bic), "", "TATRSKBX"),
+            (original.as_str(), with_branch(&next, &clearing), "TATRSKBX", "1100"),
+            (original.as_str(), next.clone(), "TATRSKBX", ""),
+        ] {
+            let comparison = compare(old, &new).unwrap();
+            assert_eq!(comparison.changes, [Change {
+                path: path.into(), before: before.into(), after: after.into(), payment_sensitive: true,
+            }]);
+            assert!(incoming_invoice::parse(&new).is_ok());
+        }
+        let next = with_branch(&next, &clearing)
+            .replace("SK3112000000198742637541", "SK8975000000000012345671")
+            .replace("xmlns:cbc=", "xmlns:basic=")
+            .replace("cbc:", "basic:");
+        let result = compare(&original, &next).unwrap();
+        assert_eq!(result.changes.len(), 2);
+        assert!(result.changes.iter().all(|change| change.payment_sensitive));
+        assert!(result.changes.iter().any(|change| change.path == path && change.after == "1100"));
+        assert!(result.changes.iter().any(|change| {
+            change.path == "Invoice/cac:PaymentMeans/cac:PayeeFinancialAccount/cbc:ID"
+                && change.after == "SK8975000000000012345671"
+        }));
+        assert!(compare(&original, &next.replace("2027-01-19", "2027-01-20")).is_err());
+    }
+
+    #[test]
+    fn a_payment_provider_must_be_one_bare_identifier_at_the_exact_account_path() {
+        let id = "<cbc:ID>TATRSKBX</cbc:ID>";
+        let branch = format!("<cac:FinancialInstitutionBranch>{id}</cac:FinancialInstitutionBranch>");
+        for malformed in [
+            branch.repeat(2),
+            branch.replace(id, ""),
+            branch.replace(id, &id.repeat(2)),
+            branch.replace("TATRSKBX", " "),
+            branch.replace("TATRSKBX", "<cbc:Name>Bank</cbc:Name>"),
+            branch.replacen("Branch>", "Branch unexpected='1'>", 1),
+            branch.replace("<cbc:ID>", "<cbc:ID schemeID='BIC'>"),
+            branch.replace(id, &format!("other{id}")),
+            branch.replace(id, &format!("{id}<cbc:Name>Bank</cbc:Name>")),
+            branch.replace(id, "<other:ID xmlns:other='urn:other'>1100</other:ID>"),
+        ] {
+            let original = with_branch(EXPECTED, &malformed);
+            let next = with_branch(&corrected(), &malformed);
+            assert!(compare(&original, &next).is_err(), "{malformed}");
+            assert!(compare(EXPECTED, &next).is_err(), "{malformed}");
+        }
+        let wrong_namespace = branch.replace("cac:", "x:").replace(
+            "<x:FinancialInstitutionBranch>", "<x:FinancialInstitutionBranch xmlns:x='urn:other'>",
+        );
+        assert!(compare(EXPECTED, &with_branch(&corrected(), &wrong_namespace)).is_err());
+        for tag in ["</cac:PaymentMeans>", "</cac:Item>"] {
+            let misplaced = corrected().replacen(tag, &format!("{branch}{tag}"), 1);
+            assert!(compare(EXPECTED, &misplaced).is_err());
+        }
     }
 
     #[test]

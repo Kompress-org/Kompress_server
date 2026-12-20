@@ -92,6 +92,11 @@ Create a separate invoice row with its own number and issue date. Set
 (BT-25) and optionally its `Original issue date` (BT-26). The SK preset
 maps these to the invoice document reference under `cac:BillingReference`.
 Add the same fields to custom mappings. Keep the original row intact.
+
+The optional `Payment provider ID` field (BT-86) accepts a BIC or clearing
+code. Leave it empty to omit the bank branch from the XML. The correction
+review flags changes to this field separately from the IBAN.
+
 The server uses the configured UBL mapping to keep type 384 rows and their
 mapped repeating lines out of automatic journal posting. A row already
 posted to a journal cannot be converted into a correction. The server
