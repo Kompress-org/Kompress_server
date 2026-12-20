@@ -10,7 +10,7 @@ use jiff::civil::Date;
 use rust_decimal::{Decimal, RoundingStrategy};
 use tonic::Status;
 
-use super::incoming_snapshot::{Amount, InvoiceV1, Kind, LineV1, VatV1};
+use super::incoming_snapshot::{Amount, Difference, InvoiceV1, InvoiceV2, Kind, LineV1, VatV1};
 use super::received::{CAC, CBC, CREDIT_NOTE, INVOICE};
 use crate::modules::xml::{self, XmlElement, invalid_document};
 
@@ -208,20 +208,48 @@ impl<'a> Vat<'a> {
 
     // BR-CO-17 applies rounding to the category total. Keep the product and
     // division by 100 exact until that point, even for signed taxable amounts.
-    fn expected_tax(self, taxable: IsoMoney) -> Result<IsoMoney, Status> {
+    fn exact_tax(self, taxable: IsoMoney) -> Result<Decimal, Status> {
         let rate = self.rate.unwrap_or_default().normalize();
         let base = taxable.amount().normalize();
-        let product = base
-            .mantissa()
+        base.mantissa()
             .checked_mul(rate.mantissa())
             .and_then(|value| {
                 Decimal::try_from_i128_with_scale(value, base.scale() + rate.scale() + 2).ok()
             })
-            .ok_or_else(|| invalid_document("VAT calculation exceeds decimal precision"))?;
-        Ok(IsoMoney::from_decimal(
-            product.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero),
-            taxable.currency(),
-        ))
+            .ok_or_else(|| invalid_document("VAT calculation exceeds decimal precision"))
+    }
+
+    fn difference(self, taxable: IsoMoney, declared: IsoMoney) -> Result<Option<Difference>, Status> {
+        let exact = self.exact_tax(taxable)?;
+        let currency = taxable.currency();
+        let calculated = IsoMoney::from_decimal(
+            exact.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero),
+            currency,
+        );
+        if declared == calculated {
+            return Ok(None);
+        }
+        // These two nearest rounding modes disagree only at a midpoint.
+        // Compare both to the same exact product, never to a cent tolerance.
+        let even = exact.round_dp_with_strategy(2, RoundingStrategy::MidpointNearestEven);
+        if !self.rate.is_some_and(|rate| rate > Decimal::ZERO)
+            || declared.currency() != currency
+            || *declared.amount() != even
+            || (!even.is_zero() && even.is_sign_negative() != exact.is_sign_negative())
+            || currency.exponent < 2
+            || !can_pad_to_currency(&calculated)
+        {
+            return Err(invalid_document("VAT category tax does not reconcile"));
+        }
+        let difference = add(declared, -calculated)?;
+        Ok(Some(Difference {
+            category: self.category.into(),
+            rate: self.rate_text(),
+            taxable: Amount(taxable),
+            declared: Amount(declared),
+            calculated: Amount(calculated),
+            difference: Amount(difference),
+        }))
     }
 
     fn record(self, taxable: &mut HashMap<Self, IsoMoney>, amount: IsoMoney) -> Result<(), Status> {
@@ -238,7 +266,7 @@ fn vat_total<'a>(
     root: Node<'a>,
     net: IsoMoney,
     mut taxable: HashMap<Vat<'a>, IsoMoney>,
-) -> Result<(IsoMoney, Vec<VatV1>), Status> {
+) -> Result<(IsoMoney, Vec<VatV1>, Vec<Difference>), Status> {
     let currency = net.currency().iso_alpha_code;
     let zero = IsoMoney::from_decimal(Decimal::ZERO, net.currency());
     let mut accounting = root.optional_value("TaxCurrencyCode")?;
@@ -266,6 +294,7 @@ fn vat_total<'a>(
     let (total, tax) =
         document.ok_or_else(|| invalid_document("missing VAT in document currency"))?;
     let mut breakdown = Vec::new();
+    let mut differences = Vec::new();
     let mut categories = HashSet::new();
     let mut sum_tax = zero;
     let mut sum_net = zero;
@@ -281,7 +310,9 @@ fn vat_total<'a>(
             base,
             taxable.remove(&vat).unwrap_or(zero),
         )?;
-        check("VAT category tax", amount, vat.expected_tax(base)?)?;
+        if let Some(difference) = vat.difference(base, amount)? {
+            differences.push(difference);
+        }
         sum_net = add(sum_net, base)?;
         sum_tax = add(sum_tax, amount)?;
         breakdown.push(VatV1 {
@@ -296,10 +327,10 @@ fn vat_total<'a>(
     }
     check("VAT taxable total", sum_net, net)?;
     check("VAT total", sum_tax, tax)?;
-    Ok((tax, breakdown))
+    Ok((tax, breakdown, differences))
 }
 
-pub(super) fn parse(xml: &str) -> Result<InvoiceV1, Status> {
+pub(super) fn parse(xml: &str) -> Result<InvoiceV2, Status> {
     let document = xml::parse(xml)?;
     let root = Node(&document);
     let (kind, line_name, quantity_name) = match (
@@ -420,7 +451,7 @@ pub(super) fn parse(xml: &str) -> Result<InvoiceV1, Status> {
         net,
         add(add(line_total, -allowance_sum)?, charge_sum)?,
     )?;
-    let (tax, vat_breakdown) = vat_total(root, net, taxable)?;
+    let (tax, vat_breakdown, vat_differences) = vat_total(root, net, taxable)?;
     check("TaxInclusiveAmount", gross, add(net, tax)?)?;
     check(
         "PayableAmount",
@@ -436,7 +467,7 @@ pub(super) fn parse(xml: &str) -> Result<InvoiceV1, Status> {
         let previous = reference.one(CAC, "InvoiceDocumentReference")?;
         prior_invoice_numbers.push(previous.value("ID")?.to_owned());
     }
-    Ok(InvoiceV1 {
+    let invoice = InvoiceV1 {
         kind,
         number: root.value("ID")?.into(),
         issue_date: date(root.value("IssueDate")?)?.to_string(),
@@ -466,7 +497,8 @@ pub(super) fn parse(xml: &str) -> Result<InvoiceV1, Status> {
         vat_breakdown,
         allowances: allowances.map(Amount),
         charges: charges.map(Amount),
-    })
+    };
+    Ok(InvoiceV2 { invoice, vat_differences })
 }
 
 #[cfg(test)]
@@ -633,6 +665,92 @@ mod tests {
     }
 
     #[test]
+    fn signed_credit_notes_preserve_supplier_vat_only_at_a_supported_midpoint() {
+        let credit = |base: &str, tax: &str, gross: &str| {
+            FULL_CREDIT_NOTE
+                .replace(">10.00<", &format!(">{base}<"))
+                .replace(">2.30<", &format!(">{tax}<"))
+                .replace(">12.30<", &format!(">{gross}<"))
+        };
+        let negative = credit("-1.50", "-0.34", "-1.84")
+            .replace(">1</cbc:CreditedQuantity>", ">-1</cbc:CreditedQuantity>")
+            .replace(">-1.50</cbc:PriceAmount>", ">1.50</cbc:PriceAmount>");
+        let parsed = parse(&negative).unwrap();
+        let invoice = parsed.to_proto();
+        assert_eq!(invoice.kind(), api::ReceivedKind::CreditNote);
+        assert_eq!(invoice.tax.unwrap().amount, "-0.34");
+        assert_eq!(invoice.gross.unwrap().amount, "-1.84");
+        assert_eq!(invoice.payable.unwrap().amount, "-1.84");
+        assert_eq!(parsed.vat_differences.len(), 1);
+        let warning = parsed.vat_differences[0].to_proto();
+        assert_eq!(warning.declared.unwrap().amount, "-0.34");
+        assert_eq!(warning.calculated.unwrap().amount, "-0.35");
+        assert_eq!(warning.difference.unwrap().amount, "0.01");
+        assert!(parse(&credit("1.50", "0.35", "1.85")).unwrap().vat_differences.is_empty());
+
+        // All of these declared totals balance. The discrepancy itself must
+        // qualify, even when it is only a single cent.
+        for invalid in [
+            credit("1.51", "0.34", "1.85"),
+            credit("0.50", "0.11", "0.61"),
+            credit("1.50", "0.33", "1.83"),
+            credit("1.50", "-0.34", "1.16"),
+            credit("1.50", "0.34", "1.84").replace("EUR", "JPY"),
+            credit("1.50", "0.01", "1.51").replace(">S<", ">Z<").replace(">23<", ">0<"),
+        ] {
+            assert!(parse(&invalid).is_err());
+        }
+        let tiny = credit("0.10", "0.00", "0.10").replace(">23<", ">5<");
+        let warning = parse(&tiny).unwrap().vat_differences.remove(0).to_proto();
+        assert_eq!(warning.difference.unwrap().amount, "-0.01");
+    }
+
+    #[test]
+    fn midpoint_warnings_are_per_group_and_do_not_weaken_declared_totals() {
+        let xml = EXPECTED
+            .replace(">150.00<", ">2.00<")
+            .replace(">120.00<", ">1.50<")
+            .replace(">12.00<", ">0.15<")
+            .replace(">30.00<", ">0.50<")
+            .replace(">184.50<", ">2.46<")
+            .replacen(">34.50<", ">0.46<", 1)
+            .replace(">34.50<", ">0.34<")
+            .replace(">2.00</cbc:TaxableAmount>", ">1.50</cbc:TaxableAmount>")
+            .replace("</cac:TaxSubtotal>", r#"</cac:TaxSubtotal>
+    <cac:TaxSubtotal>
+      <cbc:TaxableAmount currencyID="EUR">0.50</cbc:TaxableAmount>
+      <cbc:TaxAmount currencyID="EUR">0.12</cbc:TaxAmount>
+      <cac:TaxCategory><cbc:ID>S</cbc:ID><cbc:Percent>25</cbc:Percent><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:TaxCategory>
+    </cac:TaxSubtotal>"#);
+        let (first, last) = xml.rsplit_once(">23</cbc:Percent>").unwrap();
+        let xml = format!("{first}>25</cbc:Percent>{last}");
+        let parsed = parse(&xml).unwrap();
+        assert_eq!(parsed.vat_differences.len(), 2);
+        assert_eq!(parsed.to_proto().tax.unwrap().amount, "0.46");
+        assert_eq!(parsed.to_proto().gross.unwrap().amount, "2.46");
+        for (warning, rate, base, declared, calculated) in [
+            (&parsed.vat_differences[0], "23", "1.50", "0.34", "0.35"),
+            (&parsed.vat_differences[1], "25", "0.50", "0.12", "0.13"),
+        ] {
+            let warning = warning.to_proto();
+            assert_eq!(warning.category, "S");
+            assert_eq!(warning.rate, rate);
+            assert_eq!(warning.taxable.unwrap().amount, base);
+            assert_eq!(warning.declared.unwrap().amount, declared);
+            assert_eq!(warning.calculated.unwrap().amount, calculated);
+            assert_eq!(warning.difference.unwrap().amount, "-0.01");
+        }
+        for (field, wrong) in [
+            (">1.50</cbc:TaxableAmount>", ">1.49</cbc:TaxableAmount>"),
+            (">0.46</cbc:TaxAmount>", ">0.48</cbc:TaxAmount>"),
+            (">2.46</cbc:TaxInclusiveAmount>", ">2.48</cbc:TaxInclusiveAmount>"),
+            (">2.46</cbc:PayableAmount>", ">2.48</cbc:PayableAmount>"),
+        ] {
+            assert!(parse(&xml.replace(field, wrong)).is_err(), "{field}");
+        }
+    }
+
+    #[test]
     fn checks_signed_vat_midpoints_and_rejects_lost_precision() {
         let eur = |amount| money_from_decimal(amount, "EUR").unwrap();
         let vat = Vat {
@@ -641,14 +759,19 @@ mod tests {
         };
         for sign in [1, -1] {
             let base = eur(Decimal::new(sign * 150, 2));
-            assert_eq!(
-                vat.expected_tax(base).unwrap(),
-                eur(Decimal::new(sign * 35, 2))
-            );
+            let away = eur(Decimal::new(sign * 35, 2));
+            let even = eur(Decimal::new(sign * 34, 2));
+            assert!(vat.difference(base, away).unwrap().is_none());
+            let warning = vat.difference(base, even).unwrap().unwrap();
+            assert_eq!(warning.declared.0, even);
+            assert_eq!(warning.calculated.0, away);
+            assert_eq!(warning.difference.0, eur(Decimal::new(-sign, 2)));
+            assert!(vat.difference(base, -even).is_err());
+            assert!(vat.difference(base, eur(Decimal::new(sign * 33, 2))).is_err());
         }
         let max = eur(Decimal::MAX);
         assert!(add(max, eur(Decimal::new(1, 2))).is_err());
         assert!(add(-max, -max).is_err());
-        assert!(vat.expected_tax(max).is_err());
+        assert!(vat.exact_tax(max).is_err());
     }
 }

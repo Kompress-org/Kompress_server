@@ -4,7 +4,7 @@ Receiving a SAPI document saves the original XML, its SHA-256, routing metadata 
 
 The client limits incoming SAPI control responses to 1 MiB, the document envelope to 109 MiB and its decoded XML to 100 MiB. Bounds apply while reading chunks even without a content length. An invalid envelope, wrong payload format, NUL in the payload or metadata, or a mismatched optional checksum leaves the document with the provider. A valid envelope carrying XML that fails invoice validation becomes a blocked receipt.
 
-The server stores the exact review bytes in `invoice_snapshot`. The first byte selects the format. Version 1 stores JSON containing the original XML hash, supplier document identity and the result of the local invoice and participant checks. A successful result carries the structured invoice, including each amount and currency. A blocked result carries its original diagnostic. These checks cover the supported UBL fields, totals, VAT breakdown and routing. They do not establish full Peppol conformance.
+The server stores the exact review bytes in `invoice_snapshot`. The first byte selects the format. Version 1 stores JSON containing the original XML hash, supplier document identity and the result of the local invoice and participant checks. A successful result carries the structured invoice, including each amount and currency. A blocked result carries its original diagnostic. New receipts use version 2, which also records VAT rounding differences. Existing version 1 decisions and diagnostics stay intact. These checks cover the supported UBL fields, totals, VAT breakdown and routing. They do not establish full Peppol conformance.
 
 The server hashes the stored bytes once. It verifies those bytes before decoding them and converting the data to the current API. The list omits the review digest. Open the receipt to obtain its verified `snapshot_sha256`. If a version is unsupported or the evidence is damaged, the verified XML and recorded decision remain available and no decision or journal can be submitted. Future formats need a separate decoder. Keep the existing decoder and the original evidence intact.
 
@@ -23,6 +23,16 @@ Only a settled, pending document can be approved or rejected. Rejection requires
 An accountant chooses the journal name, accounting date, supplier account and allocation accounts. Each allocation must use the invoice currency and the sign of the nonzero gross. Together they must equal gross, which can differ from payable because of prepayments or rounding. The supplier side is credit for an invoice and debit for a credit note. Allocations use the opposite side. A negative amount stays on the same side as a contra entry. The accountant selects any VAT accounts explicitly.
 
 Decision, journal preview and posting requests identify the exact receipt, XML digest and snapshot digest. The server verifies both original and review data under a receipt lock. It records the snapshot digest with the decision and checks that binding again on preview and posting. Posting creates an open journal through the accounting service, verifies balance in the profile currency and links the journal to the approved receipt in one transaction. Failure leaves the receipt approved. An identical retry returns the saved link and a changed request cannot create a second journal.
+
+## Incoming VAT rounding
+
+The server checks each VAT category against its taxable amount and rate. A difference is reviewable only when the exact tax falls halfway between two amounts at two decimal places, the supplier rounds to the nearest even digit, and rounding away from zero gives a different result. All other checks still apply, including reconciliation of the supplier's VAT, gross and payable totals. An unexplained difference of even one cent blocks approval.
+
+For example, 23% of 151.50 EUR is exactly 34.845 EUR. The supplier declares 34.84 EUR and Kompress calculates 34.85 EUR. The signed difference is −0.01 EUR. The original XML, review and journal basis retain the supplier's 34.84 EUR VAT and 186.34 EUR gross. This warning never creates an adjustment.
+
+The list shows `has_vat_rounding`. Open the receipt to see the verified differences by category and rate. A reviewer must acknowledge them when approving. Rejection needs only a reason. Every journal preview repeats the differences, including during rate selection. The accountant must confirm them separately when creating the journal. Only those two actions on a receipt with differences accept `acknowledge_vat_rounding = true`.
+
+The server records each confirmation with its action, using the approval and journal actors and timestamps. Both actions bind the same review digest. A missing approval acknowledgement or a mismatch between the saved warning flag and the review prevents posting. Retrying the identical request preserves the recorded confirmations.
 
 ## Foreign invoices
 
