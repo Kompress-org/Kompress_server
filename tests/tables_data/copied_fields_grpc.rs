@@ -35,20 +35,32 @@ async fn review(f: &Fixture, id: i64, column: &str, action: CopiedFieldAction) -
 }
 
 async fn prod10_card() -> (Fixture, i64) {
+    stock_card("rok_2017_prod10.kompress-profile.json", vec![]).await
+}
+
+async fn prod11_card() -> (Fixture, i64) {
+    use common::proto::kompress::common::{CellValue, cell_value::Kind};
+    // Both ledger inputs are absent until the new card has been inserted.
+    let empty = CellValue { kind: Some(Kind::Empty(Default::default())) };
+    stock_card("rok_2017_prod11.kompress-profile.json", vec![("Hodnota", empty)]).await
+}
+
+async fn stock_card(file: &str, mut fields: Vec<(&str, common::proto::kompress::common::CellValue)>) -> (Fixture, i64) {
     use crate::table_definition::portable_profile_blueprint_test::import_rok2017_profile;
     let mut f = Fixture::new().await;
-    let (profile, suggestions) = import_rok2017_profile(&f.pool, "rok_2017_prod10.kompress-profile.json").await;
-    assert!(suggestions.is_empty(), "prod10 already uses copied values: {suggestions:?}");
+    let (profile, suggestions) = import_rok2017_profile(&f.pool, file).await;
+    assert!(suggestions.is_empty(), "{file} already uses copied values: {suggestions:?}");
     f.profile = profile;
     let product = f.post("Sk_Osnova", vec![("C.Tovaru", integer(1)), ("Tovar", text("Bolt"))]).await.unwrap();
-    let card = f.post("Skladova_karta", vec![
+    fields.extend([
         ("C.Karty", text("A")), ("C.Tovaru", link_cell(product)), ("Sarza", text("B1")),
         ("Balenie", text("12")), ("PC", money_cell("10.00", "EUR")), ("DPH %", decimal_cell("20")),
-    ]).await.unwrap();
+    ]);
+    let card = f.post("Skladova_karta", fields).await.unwrap();
     (f, card)
 }
 
-async fn prod10_receipt(f: &Fixture, card: i64) -> i64 {
+async fn stock_receipt(f: &Fixture, card: i64) -> i64 {
     f.post("Prijem", vec![
         ("Karta", link_cell(card)), ("Pocet_MJ", decimal_cell("10")),
         ("Cena", money_cell("8.00", "EUR")), ("Spolu", money_cell("80.00", "EUR")),
@@ -94,7 +106,7 @@ async fn prod10_issue_keeps_price_and_batch_independent_and_reposts_the_effectiv
         assert!(copy.overridable);
     }
 
-    prod10_receipt(&f, card).await;
+    stock_receipt(&f, card).await;
     let id = f.post("Vydaj", vec![
         ("Karta", link_cell(card).into()), ("Pocet_MJ", decimal_cell("2").into()), ("Cena", manual_cell(money_cell("10.00", "EUR"))),
         ("Spolu", money_cell("20.00", "EUR").into()),
@@ -150,7 +162,7 @@ async fn prod10_order_keeps_transaction_terms_while_descriptions_follow_the_cata
         assert_eq!(copy.overridable, matches!(column, "JPC" | "DPH %"));
     }
 
-    prod10_receipt(&f, card).await;
+    stock_receipt(&f, card).await;
     let order = f.post("Zakazka", vec![("C.Zakazky", text("Z2"))]).await.unwrap();
     let line = f.post("Tovar", vec![
         ("C.Zakazky", link_cell(order).into()), ("C.Karty", link_cell(card).into()),
@@ -181,7 +193,7 @@ async fn prod10_order_keeps_transaction_terms_while_descriptions_follow_the_cata
 async fn prod10_receipt_correction_keeps_the_order_cost_at_its_copied_movement_until_refresh() {
     let (f, card) = prod10_card().await;
     assert_eq!(f.read("Skladova_karta", card, "Nakupna_cena").await, "0.00");
-    let receipt = prod10_receipt(&f, card).await;
+    let receipt = stock_receipt(&f, card).await;
     assert_code(f.post("Prijem", vec![
         ("Karta", link_cell(card)), ("Pocet_MJ", decimal_cell("1")),
         ("Cena", money_cell("7.00", "EUR")), ("Spolu", money_cell("7.00", "EUR")),
@@ -208,6 +220,83 @@ async fn prod10_receipt_correction_keeps_the_order_cost_at_its_copied_movement_u
     assert_eq!(cost.after, Some(money_cell("9.00", "EUR")));
     assert_eq!(f.read("Tovar", line, "JNC").await, "9.00");
     assert_eq!(f.read("Tovar", line, "NC").await, "27.00");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn prod11_allows_advance_orders_and_rejects_physical_overdraws_atomically() {
+    let (f, card) = prod11_card().await;
+    let order = f.post("Zakazka", vec![("C.Zakazky", text("Z1"))]).await.unwrap();
+    f.post("Tovar", vec![
+        ("C.Zakazky", link_cell(order)), ("C.Karty", link_cell(card)),
+        ("PocetMJ", decimal_cell("12")), ("NC", money_cell("0.00", "EUR")),
+    ]).await.unwrap();
+    assert_eq!(f.read("Skladova_karta", card, "Pocet_MJ").await, "0");
+
+    let issue = |qty, total| vec![
+        ("Karta", link_cell(card)), ("Pocet_MJ", decimal_cell(qty)), ("Spolu", money_cell(total, "EUR")),
+    ];
+    let overdraw = |error: tonic::Status| {
+        assert_eq!(error.code(), Code::FailedPrecondition, "{error:?}");
+        assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-ledger-negative-balance");
+    };
+    overdraw(f.post("Vydaj", issue("1", "10.00")).await.unwrap_err());
+    let receipt = stock_receipt(&f, card).await;
+    let id = f.post("Vydaj", issue("10", "100.00")).await.unwrap();
+    overdraw(f.put("Vydaj", id, vec![
+        ("Pocet_MJ", decimal_cell("11")), ("Spolu", money_cell("110.00", "EUR")),
+    ]).await.unwrap_err());
+    overdraw(f.put("Prijem", receipt, vec![
+        ("Pocet_MJ", decimal_cell("9")), ("Spolu", money_cell("72.00", "EUR")),
+    ]).await.unwrap_err());
+    overdraw(f.delete("Prijem", receipt).await.unwrap_err());
+    assert_eq!(f.read("Vydaj", id, "Pocet_MJ").await, "10");
+    assert_eq!(f.read("Prijem", receipt, "Pocet_MJ").await, "10");
+    assert_eq!(f.read("Skladova_karta", card, "Pocet_MJ").await, "0");
+    assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "0.00");
+    f.delete("Vydaj", id).await.unwrap();
+    assert_eq!(f.read("Skladova_karta", card, "Pocet_MJ").await, "10");
+    assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "80.00");
+
+    let (first, second) = tokio::join!(
+        f.post("Vydaj", issue("6", "60.00")),
+        f.post("Vydaj", issue("6", "60.00")),
+    );
+    match (first, second) {
+        (Ok(_), Err(error)) | (Err(error), Ok(_)) => overdraw(error),
+        results => panic!("only one issue should fit the available stock: {results:?}"),
+    }
+    assert_eq!(f.read("Skladova_karta", card, "Pocet_MJ").await, "4");
+    assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "32.00");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn prod11_values_remaining_units_at_receipt_cost_independently_of_sale_price() {
+    let (f, card) = prod11_card().await;
+    let receipt = stock_receipt(&f, card).await;
+    assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "80.00");
+    let id = f.post("Vydaj", vec![
+        ("Karta", link_cell(card).into()), ("Pocet_MJ", decimal_cell("3").into()),
+        ("Cena", manual_cell(money_cell("12.00", "EUR"))), ("Spolu", money_cell("36.00", "EUR").into()),
+    ]).await.unwrap();
+    assert_eq!(f.read("Skladova_karta", card, "Pocet_MJ").await, "7");
+    assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "56.00");
+    f.put("Vydaj", id, vec![
+        ("Cena", automatic_cell()), ("Spolu", money_cell("30.00", "EUR").into()),
+    ]).await.unwrap();
+    assert_eq!(f.read("Vydaj", id, "Spolu").await, "30.00");
+    assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "56.00");
+
+    f.put("Prijem", receipt, vec![
+        ("Cena", money_cell("9.00", "EUR")), ("Spolu", money_cell("90.00", "EUR")),
+    ]).await.unwrap();
+    assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "63.00");
+    assert_eq!(f.read("Vydaj", id, "Spolu").await, "30.00");
+    f.put("Vydaj", id, vec![
+        ("Pocet_MJ", decimal_cell("9.5")), ("Spolu", money_cell("95.00", "EUR")),
+    ]).await.unwrap();
+    assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "4.50");
 }
 
 #[tokio::test]
