@@ -11,6 +11,7 @@ pub use journal::{
 };
 pub(crate) use journal::{
     close_journal_in_transaction, journal_id_for_source, post_journal_in_transaction,
+    post_journal_with_conversions, preview_journal_conversions,
     refresh_journal_totals, reopen_journal_in_transaction,
 };
 pub use linked_sync::sync_after_parent_update;

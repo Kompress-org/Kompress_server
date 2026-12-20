@@ -330,6 +330,16 @@ impl Einvoicing for EinvoicingService {
         Ok(Response::new(incoming::decide(&self.db_pool, actor, input).await?))
     }
 
+    async fn preview_received_journal(
+        &self,
+        request: Request<CreateReceivedJournalRequest>,
+    ) -> Result<Response<ReceivedJournalPreview>, Status> {
+        let input = request.get_ref();
+        self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
+        rbac::authorize_journal(&self.db_pool, &request, &input.profile_name, action::INSERT).await?;
+        Ok(Response::new(incoming::preview_journal(&self.db_pool, input).await?))
+    }
+
     async fn create_received_journal(
         &self,
         request: Request<CreateReceivedJournalRequest>,
