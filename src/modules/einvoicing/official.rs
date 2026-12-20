@@ -15,6 +15,7 @@ use tokio::process::Command;
 use tokio::sync::Semaphore;
 use tonic::Status;
 
+use super::JsonObject;
 use super::format::Severity;
 use crate::digest::sha256_hex;
 use crate::modules::xml::MAX_DOCUMENT_BYTES;
@@ -79,7 +80,8 @@ pub(super) struct Report {
 }
 
 fn read_issues<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<Diagnostic>, D::Error> {
-    let issues = Vec::<Diagnostic>::deserialize(input)?;
+    let issues = Vec::<JsonObject<Diagnostic>>::deserialize(input)?
+        .into_iter().map(|issue| issue.0).collect::<Vec<_>>();
     let valid = |text: &str, max| !text.contains('\0') && text.chars().count() <= max;
     if issues.len() > 100
         || issues.iter().any(|issue| {
@@ -143,7 +145,7 @@ impl Report {
                     && bytes.len() <= MAX_REPORT + 1
                     && sha256_hex(&[xml_sha256.as_bytes(), bytes].concat()) == expected =>
             {
-                let report: Self = serde_json::from_slice(&bytes[1..]).map_err(|_| damaged())?;
+                let JsonObject(report) = serde_json::from_slice(&bytes[1..]).map_err(|_| damaged())?;
                 Ok(Some(report))
             }
             _ => Err(damaged()),
@@ -184,7 +186,7 @@ async fn run(path: &Path, xml: &str, release: Release) -> Option<Report> {
     if !exit.success() {
         return None;
     }
-    let report: Report = serde_json::from_slice(&bytes).ok()?;
+    let JsonObject(report) = serde_json::from_slice::<JsonObject<Report>>(&bytes).ok()?;
     (report.version == release && report.version == Release::at(Timestamp::now())?).then_some(report)
 }
 
@@ -354,6 +356,9 @@ mod tests {
         };
         let problems = [
             file("bad", "echo invalid"),
+            file("positional", r#"printf '["%s",[]]' "$1""#),
+            file("positional-issue", r#"printf '{"version":"%s","issues":[["peppol","error","R","/","Finding"]]}' "$1""#),
+            file("duplicate", r#"printf '{"version":"%s","issues":[],"issues":[]}' "$1""#),
             file("exited", &format!("{pass}\nexit 1")),
             file("stale", stale),
             file("too-large", &format!("{pass}\nprintf '%524289s' x")),

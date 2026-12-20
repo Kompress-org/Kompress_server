@@ -39,6 +39,28 @@ pub(crate) const ID: &str = "einvoicing";
 /// the inbox (`read`), receives into it (`import`) and decides (`update`).
 pub(crate) const RECEIVED_TABLE: &str = "e_inbox";
 
+// Validation reports require named fields. Serde structs also accept positional
+// arrays by default. Forward only maps, retaining Serde's duplicate-field checks.
+struct JsonObject<T>(T);
+
+impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for JsonObject<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor<T>(std::marker::PhantomData<T>);
+        impl<'de, T: serde::Deserialize<'de>> serde::de::Visitor<'de> for ObjectVisitor<T> {
+            type Value = JsonObject<T>;
+
+            fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                out.write_str("a JSON object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(JsonObject)
+            }
+        }
+        input.deserialize_map(ObjectVisitor(std::marker::PhantomData))
+    }
+}
+
 fn invalid_format(detail: impl Into<String>) -> tonic::Status {
     crate::i18n::status_args(
         tonic::Code::InvalidArgument,
