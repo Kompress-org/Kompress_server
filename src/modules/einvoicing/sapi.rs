@@ -13,8 +13,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::JsonObject;
+use super::format::{Issue, Severity};
 use super::storage::DeliveryStatus;
-use super::transport::{Outcome, client, truncate};
+use super::transport::{Outcome, client_builder, truncate};
 use crate::modules::xml::XmlElement;
 
 const CBC: &str = "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2";
@@ -26,13 +28,25 @@ const MAX_PAGES: usize = 20;
 // Bound the JSON envelope as it arrives, before allocating a decoded XML tree.
 const MAX_ENVELOPE: usize = 109 * 1024 * 1024;
 const MAX_CONTROL_RESPONSE: usize = 1024 * 1024;
+const VALIDATION_TIMEOUT: Duration = Duration::from_secs(30);
 /// A token is renewed this long before it expires.
 const TOKEN_MARGIN: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy)]
 enum CallPolicy {
     Submission { deadline: tokio::time::Instant },
-    Receive { limit: usize },
+    Bounded { limit: usize },
+}
+
+// Neither the OAuth secret nor the invoice may follow a provider redirect.
+fn client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        client_builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("the SAPI client builds")
+    })
 }
 
 /// The routing of a document, carried next to it.
@@ -264,8 +278,22 @@ fn contains_nul(value: &Value) -> bool {
 fn received_payload(body: &str) -> Result<(Value, String), Failure> {
     #[derive(Deserialize)]
     enum PayloadFormat {
-        #[serde(rename = "XML")]
+        #[serde(rename = "XML", alias = "xml", alias = "application/xml")]
         Xml,
+    }
+
+    #[derive(Default, Deserialize)]
+    enum PayloadEncoding {
+        #[default]
+        #[serde(rename = "xml", alias = "UTF-8")]
+        Xml,
+    }
+
+    #[derive(Default, Deserialize)]
+    enum ContentStatus {
+        #[default]
+        #[serde(rename = "AVAILABLE")]
+        Available,
     }
 
     #[derive(Deserialize)]
@@ -274,6 +302,10 @@ fn received_payload(body: &str) -> Result<(Value, String), Failure> {
         metadata: Value,
         payload: String,
         payload_format: PayloadFormat,
+        #[serde(default)]
+        payload_encoding: PayloadEncoding,
+        #[serde(default)]
+        content_status: ContentStatus,
         #[serde(default, deserialize_with = "present_checksum")]
         checksum: Option<String>,
     }
@@ -284,8 +316,10 @@ fn received_payload(body: &str) -> Result<(Value, String), Failure> {
     }
 
     let invalid = || Failure::local(crate::i18n::text("server-receipt-envelope"));
-    let Envelope { metadata, payload, payload_format: PayloadFormat::Xml, checksum } =
-        serde_json::from_str(body).map_err(|_| invalid())?;
+    let Envelope {
+        metadata, payload, checksum, payload_format: PayloadFormat::Xml,
+        payload_encoding: PayloadEncoding::Xml, content_status: ContentStatus::Available,
+    } = serde_json::from_str(body).map_err(|_| invalid())?;
     if payload.len() > crate::modules::xml::MAX_DOCUMENT_BYTES {
         return Err(Failure::local(crate::i18n::text("server-receipt-too-large")));
     }
@@ -317,6 +351,94 @@ struct SendAnswer {
     status: String,
     #[serde(default)]
     provider_document_id: String,
+    #[serde(default)]
+    document_id: String,
+}
+
+impl SendAnswer {
+    fn outcome(body: &str, invoice_number: &str) -> (DeliveryStatus, String) {
+        let Ok(JsonObject(answer)) = serde_json::from_str::<JsonObject<Self>>(body) else {
+            return (DeliveryStatus::Unconfirmed, String::new());
+        };
+        // MRP supplies its own UUID as documentId. Other providers may
+        // simply echo the supplier's invoice number in that field.
+        let mut id = answer.provider_document_id;
+        if id.is_empty() && let Ok(document) = Uuid::parse_str(&answer.document_id)
+            && !document.is_nil() && Uuid::parse_str(invoice_number).ok() != Some(document)
+        {
+            id = answer.document_id;
+        }
+        if id.trim().is_empty() || id.contains('\0') {
+            id.clear();
+        }
+        let status = match answer.status.as_str() {
+            "ACCEPTED" if !id.is_empty() => DeliveryStatus::Accepted,
+            "REJECTED" => DeliveryStatus::Rejected,
+            _ => DeliveryStatus::Unconfirmed,
+        };
+        (status, id)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+enum ValidationSeverity {
+    Error,
+    Warning,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Finding {
+    rule_id: String,
+    message: String,
+    location: Option<String>,
+    severity: ValidationSeverity,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Validation {
+    valid: bool,
+    errors: Option<Vec<JsonObject<Finding>>>,
+    warnings: Option<Vec<JsonObject<Finding>>>,
+}
+
+impl Validation {
+    fn parse(body: &str) -> Option<Vec<Issue>> {
+        let JsonObject(report) = serde_json::from_str::<JsonObject<Self>>(body).ok()?;
+        let bounded = |text: &str, max| !text.contains('\0') && text.chars().count() <= max;
+        let mut issues = Vec::new();
+        for (is_error, findings) in [(true, report.errors), (false, report.warnings)] {
+            for JsonObject(finding) in findings.unwrap_or_default() {
+                let rule = finding.rule_id.trim();
+                let location = finding.location.as_deref().unwrap_or_default().trim();
+                if issues.len() >= 100 || rule.is_empty() || finding.message.trim().is_empty()
+                    || !bounded(rule, 128) || !bounded(location, 1024) || !bounded(&finding.message, 2048)
+                {
+                    return None;
+                }
+                // MRP also returns SK CIUS errors in the warnings array.
+                let severity = match finding.severity {
+                    ValidationSeverity::Warning if !is_error => Severity::Warning,
+                    _ => Severity::Error,
+                };
+                issues.push(Issue {
+                    severity,
+                    path: format!("SAPI {rule} {location}").trim_end().to_string(),
+                    message: finding.message,
+                });
+            }
+        }
+        if !report.valid && !issues.iter().any(|issue| issue.severity == Severity::Error) {
+            issues.push(Issue {
+                severity: Severity::Error,
+                path: "SAPI".into(),
+                message: crate::i18n::text("server-invoice-provider-rejected"),
+            });
+        }
+        Some(issues)
+    }
 }
 
 /// One page of the receive listing.
@@ -484,7 +606,7 @@ impl<'a> Sapi<'a> {
                 continue;
             }
             let body = match policy {
-                CallPolicy::Receive { limit } => {
+                CallPolicy::Bounded { limit } => {
                     bounded_body(response, if status.is_success() { limit } else { MAX_CONTROL_RESPONSE }).await?
                 }
                 CallPolicy::Submission { .. } => response.text().await.map_err(Failure::unreachable)?,
@@ -502,7 +624,7 @@ impl<'a> Sapi<'a> {
         limit: usize,
     ) -> Result<String, Failure> {
         let (status, body) = self
-            .call(method, url, CallPolicy::Receive { limit }, |request| {
+            .call(method, url, CallPolicy::Bounded { limit }, |request| {
                 request.header("X-Peppol-Participant-Id", participant)
             })
             .await?;
@@ -516,6 +638,26 @@ impl<'a> Sapi<'a> {
         let body = self.call_as(method, url, participant, MAX_CONTROL_RESPONSE).await?;
         serde_json::from_str(&body)
             .map_err(|error| Failure::local(format!("the answer is not JSON: {error}")))
+    }
+
+    /// Validate the identical payload without submitting it or consuming a
+    /// delivery key. Only an explicit answer from this provider can authorize
+    /// submission. Keep non-protocol responses and OAuth errors private.
+    pub(super) async fn validate(&self, participant: &str, xml: &str) -> Result<Vec<Issue>, tonic::Status> {
+        let call = async {
+            let url = self.url(&["document", "validate"])?;
+            let policy = CallPolicy::Bounded { limit: MAX_CONTROL_RESPONSE };
+            self.call(Method::POST, url, policy, |request| {
+                request.header("X-Peppol-Participant-Id", participant)
+                    .header(CONTENT_TYPE, "application/xml")
+                    .body(xml.to_owned())
+            }).await
+        };
+        let unavailable = || crate::i18n::status(tonic::Code::FailedPrecondition, "server-invoice-provider-unavailable");
+        let Ok(Ok((StatusCode::OK, body))) = tokio::time::timeout(VALIDATION_TIMEOUT, call).await else {
+            return Err(unavailable());
+        };
+        Validation::parse(&body).ok_or_else(unavailable)
     }
 
     /// Hands a document to the access point. A 202 confirms technical
@@ -563,19 +705,7 @@ impl<'a> Sapi<'a> {
         }
         // Success without an answer that says the document was taken: it may
         // have been, so it is neither accepted nor safe to resend.
-        let (status_of, provider_document_id) = match serde_json::from_str::<SendAnswer>(&body) {
-            Ok(answer) => (
-                match answer.status.as_str() {
-                    "ACCEPTED" if !answer.provider_document_id.is_empty() => {
-                        DeliveryStatus::Accepted
-                    }
-                    "REJECTED" => DeliveryStatus::Rejected,
-                    _ => DeliveryStatus::Unconfirmed,
-                },
-                answer.provider_document_id,
-            ),
-            Err(_) => (DeliveryStatus::Unconfirmed, String::new()),
-        };
+        let (status_of, provider_document_id) = SendAnswer::outcome(&body, &metadata.document_id);
         Outcome {
             status: status_of,
             http_status: i32::from(status.as_u16()),
@@ -668,7 +798,43 @@ impl<'a> Sapi<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{bounded_body, inbox_body, received_payload};
+    use super::{DeliveryStatus, SendAnswer, Severity, Validation, bounded_body, inbox_body, received_payload};
+
+    #[test]
+    fn provider_acceptance_needs_a_provider_identifier() {
+        let id = "7f6527e8-47d7-41db-89ba-96819284aac2";
+        let mut answer = serde_json::json!({"status":"ACCEPTED","documentId":id});
+        assert_eq!(SendAnswer::outcome(&answer.to_string(), "FA-1"), (DeliveryStatus::Accepted, id.into()));
+        assert_eq!(SendAnswer::outcome(&answer.to_string(), id).0, DeliveryStatus::Unconfirmed);
+        answer["providerDocumentId"] = id.into();
+        assert_eq!(SendAnswer::outcome(&answer.to_string(), "FA-1"), (DeliveryStatus::Accepted, id.into()));
+        assert_eq!(
+            SendAnswer::outcome(r#"{"status":"ACCEPTED","documentId":"FA-1"}"#, "FA-1").0,
+            DeliveryStatus::Unconfirmed
+        );
+    }
+
+    #[test]
+    fn validation_needs_explicit_confirmation_and_no_errors_in_either_list() {
+        for body in [
+            "{}", "true", "[true,null,null]", r#"{"valid":"true"}"#,
+            r#"{"valid":null}"#, r#"{"valid":false,"valid":true}"#,
+            r#"{"valid":true,"error":"service unavailable"}"#,
+            r#"{"valid":true,"warnings":[["SK-01","x",null,"WARNING"]]}"#,
+            r#"{"valid":true,"warnings":[{"ruleId":"SK-01","message":"x","severity":"UNKNOWN"}]}"#,
+        ] {
+            assert!(Validation::parse(body).is_none(), "{body}");
+        }
+        for body in [
+            r#"{"valid":false,"errors":null,"warnings":[]}"#,
+            r#"{"valid":true,"errors":[{"ruleId":"BR-01","message":"Missing ID","severity":"WARNING"}]}"#,
+            r#"{"valid":true,"warnings":[{"ruleId":"SK-04","message":"Missing VAT ID","severity":"ERROR"}]}"#,
+        ] {
+            let issues = Validation::parse(body).unwrap();
+            assert_eq!(issues[0].severity, Severity::Error, "{body}");
+        }
+        assert!(Validation::parse(r#"{"valid":true,"errors":null,"warnings":null}"#).unwrap().is_empty());
+    }
 
     #[test]
     fn inbox_preserves_utf8_and_rejects_malformed_bytes_before_parsing_json() {
@@ -695,6 +861,25 @@ mod tests {
             serde_json::json!({"metadata": {"fields": ["\0"]}, "payload": payload, "payloadFormat": "XML"}),
         ] {
             assert!(received_payload(&invalid.to_string()).is_err());
+        }
+    }
+
+    #[test]
+    fn mrp_detail_requires_available_unencoded_xml() {
+        let payload = "<Invoice>Žilina</Invoice>\r\n";
+        let envelope = serde_json::json!({
+            "metadata": {}, "payload": payload, "payloadFormat": "application/xml",
+            "payloadEncoding": "xml", "contentStatus": "AVAILABLE",
+            "checksum": crate::digest::sha256_hex(payload.as_bytes())
+        });
+        assert_eq!(received_payload(&envelope.to_string()).unwrap().1, payload);
+        for (field, invalid) in [
+            ("payloadEncoding", "base64"), ("contentStatus", "PURGED"),
+            ("contentStatus", "UNAVAILABLE"), ("checksum", "wrong"),
+        ] {
+            let mut changed = envelope.clone();
+            changed[field] = invalid.into();
+            assert!(received_payload(&changed.to_string()).is_err());
         }
     }
 
