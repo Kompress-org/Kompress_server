@@ -15,6 +15,9 @@ use crate::digest::sha256_hex;
 const VERSION_1: u8 = 1;
 const VERSION_2: u8 = 2;
 const VERSION_3: u8 = 3;
+// The former mandatory local validator used byte 4. Never reuse that
+// discriminator or interpret its evidence as a current invoice review.
+const RESERVED_MANDATORY_LOCAL_VALIDATION: u8 = 4;
 const VERSION_5: u8 = 5;
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -521,6 +524,9 @@ impl Stored {
             return Err(Damaged);
         }
         let (&version, body) = bytes.split_first().ok_or(Damaged)?;
+        if version == RESERVED_MANDATORY_LOCAL_VALIDATION {
+            return Err(UnsupportedVersion);
+        }
         if (state == State::CorrectionAccepted && version != VERSION_5)
             || (version == VERSION_5 && matches!(state, State::Approved | State::Journaled | State::ClosedWithoutPosting))
         {
@@ -806,12 +812,28 @@ mod tests {
             Err(Unreadable::Damaged)
         ));
         let bytes = stored.invoice_snapshot.as_mut().unwrap();
-        bytes[0] = 4;
+        bytes[0] = u8::MAX;
         stored.invoice_sha256 = Some(sha256_hex(bytes));
         assert!(matches!(
             stored.verify("xml", State::Blocked),
             Err(Unreadable::UnsupportedVersion)
         ));
+    }
+
+    #[test]
+    fn reserved_byte_four_cannot_select_the_ordinary_or_correction_decoder() {
+        for (review, version) in [(None, 3), (Some(CorrectionReview::Invalid), 5)] {
+            let mut stored = Stored::seal_review("xml", None, "blocked", review).unwrap();
+            stored.verify("xml", State::Blocked).unwrap();
+            let bytes = stored.invoice_snapshot.as_mut().unwrap();
+            assert_eq!(bytes[0], version);
+            bytes[0] = 4;
+            stored.invoice_sha256 = Some(sha256_hex(bytes));
+            assert!(matches!(
+                stored.verify("xml", State::Blocked),
+                Err(Unreadable::UnsupportedVersion)
+            ));
+        }
     }
 
     #[sqlx::test(migrations = false)]
