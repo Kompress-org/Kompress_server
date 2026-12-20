@@ -1615,9 +1615,56 @@ pub(super) mod database {
             channel: document.channel.clone(),
             id: document.id,
             xml_sha256: document.xml_sha256.clone(),
+            snapshot_sha256: document.snapshot_sha256.clone(),
             decision: api::ReceivedDecision::Approve.into(),
             reason: String::new(),
         }
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn malformed_sapi_envelopes_are_neither_stored_nor_acknowledged(pool: sqlx::PgPool) {
+        let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
+        build_preset(&db).await;
+        let (endpoint, seen) = sapi_stub(Box::new(|request, before| {
+            let body = match request.path.as_str() {
+                "/sapi/document/receive/in-1" => serde_json::json!({
+                    "metadata": listed("in-1"), "payload": EXPECTED, "payloadFormat": "XML", "checksum": "bad",
+                }),
+                "/sapi/document/receive/in-2" => serde_json::json!({
+                    "metadata": listed("in-2"), "payload": EXPECTED, "payloadFormat": "PDF",
+                }),
+                "/sapi/document/receive/in-3" => serde_json::json!({
+                    "metadata": listed("in-3"), "payload": "<Invoice>\0</Invoice>", "payloadFormat": "XML",
+                }),
+                _ => return access_point(request, before),
+            };
+            (200, body.to_string())
+        })).await;
+        service::put_channel(&db, api::Channel {
+            profile_name: PROFILE.into(),
+            name: CHANNEL.into(),
+            format: FORMAT.into(),
+            mapping: MAPPING.into(),
+            endpoint,
+            protocol: api::Protocol::SapiSk.into(),
+            credentials: HashMap::from([
+                ("client_id".to_string(), "erp".to_string()),
+                ("client_secret".to_string(), "secret".to_string()),
+            ]),
+            participant_id: "0245:2020654321".into(),
+            ..Default::default()
+        }).await.unwrap();
+        let received = service::receive_documents(&db, writer.actor, false, &api::ReceiveDocumentsRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), archive: false,
+        }).await.unwrap();
+        assert!(received.documents.is_empty());
+        assert_eq!(received.failures.iter().map(|failure| failure.provider_document_id.as_str())
+            .collect::<Vec<_>>(), ["in-1", "in-2", "gone", "in-3"]);
+        assert!(seen.lock().unwrap().iter().all(|request| !request.path.ends_with("/acknowledge")));
+        let page = service::list_received(&db, &api::ListReceivedDocumentsRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), ..Default::default()
+        }).await.unwrap();
+        assert!(page.documents.is_empty());
     }
 
     /// The bundled preset speaks SAPI-SK: pick an access point, fill in its
@@ -1884,6 +1931,8 @@ pub(super) mod database {
         let credit_note = &received.documents[0];
         assert!(credit_note.settled);
         assert_eq!(credit_note.status(), api::ReceivedStatus::Pending, "{}", credit_note.review_error);
+        assert_eq!(credit_note.validation(), api::ReceivedValidation::V1Passed);
+        assert!(!credit_note.snapshot_sha256.is_empty());
         assert!(credit_note.import_id.is_none());
         assert!(credit_note.record_id.is_none());
         assert_eq!(credit_note.problem_count, 0);
@@ -1907,6 +1956,7 @@ pub(super) mod database {
         assert!(misdirected.record_id.is_none());
         assert!(misdirected.import_id.is_none());
         assert_eq!(misdirected.status(), api::ReceivedStatus::Blocked);
+        assert_eq!(misdirected.validation(), api::ReceivedValidation::V1Blocked);
         let error = &misdirected.review_error;
         assert!(error.contains("0245:1111111111"), "{error}");
         let blocked = incoming::decide(&db, writer.actor, &approval(misdirected)).await.unwrap_err();
@@ -2063,6 +2113,7 @@ pub(super) mod database {
         assert_eq!(second.next_before_id, 0);
         let all = service::list_received(&db, &page(0, 0)).await.unwrap();
         assert_eq!(ids(&all.documents), ["in-3", "in-2", "in-1"]);
+        assert!(all.documents.iter().all(|document| document.snapshot_sha256.is_empty()));
         assert_eq!(all.next_before_id, 0);
         let opened = service::get_received(
             &db,
@@ -2213,6 +2264,10 @@ pub(super) mod database {
         let b = approval(&received.documents[2]);
         assert_eq!(a.xml_sha256, b.xml_sha256);
         let mut stale = a.clone();
+        stale.snapshot_sha256.clear();
+        let missing = incoming::decide(&db, writer.actor, &stale).await.unwrap_err();
+        assert_eq!(missing.code(), tonic::Code::FailedPrecondition);
+        stale = a.clone();
         stale.xml_sha256.clear();
         assert!(incoming::decide(&db, writer.actor, &stale).await.is_err());
         stale = a.clone();
@@ -2223,6 +2278,7 @@ pub(super) mod database {
             channel: CHANNEL.into(),
             id: a.id,
             xml_sha256: a.xml_sha256.clone(),
+            snapshot_sha256: a.snapshot_sha256.clone(),
             journal_name: "SUPPLIER".into(),
             accounting_date: "2027-01-10".into(),
             supplier_account: "321".into(),
@@ -2265,6 +2321,15 @@ pub(super) mod database {
         request.id = rejected.id;
         assert!(incoming::create_journal(&db, &indexer, writer.actor, &request).await.is_err());
         request.id = approved.id;
+        let mut stale_review = request.clone();
+        stale_review.snapshot_sha256 = received.documents[1].snapshot_sha256.clone();
+        let stale_error = incoming::create_journal(&db, &indexer, writer.actor, &stale_review).await.unwrap_err();
+        assert_eq!(stale_error.code(), tonic::Code::FailedPrecondition);
+        let decided_hash: String = sqlx::query_scalar(
+            "SELECT decided_snapshot_sha256 FROM e_inbox WHERE schema_id = $1 AND id = $2",
+        )
+        .bind(schema_id).bind(approved.id).fetch_one(&pool).await.unwrap();
+        assert_eq!(decided_hash, approved.snapshot_sha256);
         let mut failed = request.clone();
         failed.allocations[0].account = "999".into();
         assert!(incoming::create_journal(&db, &indexer, writer.actor, &failed).await.is_err());
@@ -2288,6 +2353,26 @@ pub(super) mod database {
         request.journal_name = "CHANGED".into();
         assert!(incoming::create_journal(&db, &indexer, writer.actor, &request).await.is_err());
         assert_eq!(journal_count().await.unwrap(), 1);
+        // A damaged review must leave the original accessible and the existing
+        // journal visible, while preventing even a repeat of the same request.
+        sqlx::query(
+            "UPDATE e_inbox SET invoice_snapshot = set_byte(invoice_snapshot, 0, 0)
+             WHERE schema_id = $1 AND id = $2",
+        )
+        .bind(schema_id).bind(approved.id).execute(&pool).await.unwrap();
+        let detail = service::get_received(&db, &api::GetReceivedDocumentRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), id: approved.id,
+        }).await.unwrap();
+        assert_eq!(detail.xml, EXPECTED);
+        assert!(detail.invoice.is_none());
+        let damaged = detail.document.unwrap();
+        assert_eq!(damaged.validation(), api::ReceivedValidation::Damaged);
+        assert_eq!(damaged.status(), api::ReceivedStatus::Journaled);
+        assert_eq!(damaged.journal_id, posted.journal_id);
+        assert!(damaged.snapshot_sha256.is_empty());
+        request.journal_name = "SUPPLIER".into();
+        let error = incoming::create_journal(&db, &indexer, writer.actor, &request).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::DataLoss);
         let journal = accounting::get_journal(&pool, ledger::GetJournalRequest {
             profile_name: PROFILE.into(),
             journal_id: posted.journal_id.unwrap(),
@@ -3204,7 +3289,7 @@ pub(super) mod database {
                 channel_id: channel.id,
                 id,
                 xml_sha256: &crate::digest::sha256_hex(EXPECTED.as_bytes()),
-                invoice: Some(&incoming_invoice::parse(EXPECTED).unwrap()),
+                invoice: Some(incoming_invoice::parse(EXPECTED).unwrap()),
                 review_error: "",
                 archive_id: None,
             },

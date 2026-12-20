@@ -129,7 +129,7 @@ pub(crate) async fn archive_inbox_entry(
     let row = sqlx::query(
         "SELECT channel.name AS channel, inbox.provider_document_id, inbox.metadata, inbox.xml,
                 inbox.xml_sha256, inbox.receiver, inbox.archive_requested AS archive,
-                inbox.invoice->>'number' AS invoice_number, inbox.review_error, inbox.archive_id,
+                inbox.invoice_number, inbox.review_error, inbox.archive_id,
                 inbox.settled_at IS NOT NULL AS settled
          FROM e_inbox inbox
          JOIN einvoicing_channels channel ON channel.id = inbox.channel_id AND channel.schema_id = inbox.schema_id

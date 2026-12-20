@@ -2,6 +2,12 @@
 
 Receiving a SAPI document saves the original XML, its SHA-256, routing metadata and the receiving participant in the profile's `e_inbox`. The server prepares a read-only invoice or credit note from those bytes. It acknowledges the provider after the review data or error and any requested original archive have committed. An interrupted receive resumes from the saved copy. A repeated provider ID on that channel reuses the same receipt.
 
+The client limits incoming SAPI control responses to 1 MiB, the document envelope to 109 MiB and its decoded XML to 100 MiB. Bounds apply while reading chunks even without a content length. An invalid envelope, wrong payload format, NUL in the payload or metadata, or a mismatched optional checksum leaves the document with the provider. A valid envelope carrying XML that fails invoice validation becomes a blocked receipt.
+
+The server stores the exact review bytes in `invoice_snapshot`. The first byte selects the format. Version 1 stores JSON containing the original XML hash, supplier document identity and the result of the local invoice and participant checks. A successful result carries the structured invoice, including each amount and currency. A blocked result carries its original diagnostic. These checks cover the supported UBL fields, totals, VAT breakdown and routing. They do not establish full Peppol conformance.
+
+The server hashes the stored bytes once. It verifies those bytes before decoding them and converting the data to the current API. The list omits the review digest. Open the receipt to obtain its verified `snapshot_sha256`. If a version is unsupported or the evidence is damaged, the verified XML and recorded decision remain available and no decision or journal can be submitted. Future formats need a separate decoder. Keep the existing decoder and the original evidence intact.
+
 Reception never runs a business mapping, script or posting rule. Standalone XML import remains a separate operation. An optional legal archive entry points to the receipt. Channels with receipts retain their endpoint, protocol and participant and cannot be deleted.
 
 | Action | Required profile grants |
@@ -16,4 +22,4 @@ Only a settled, pending document can be approved or rejected. Rejection requires
 
 An accountant chooses the journal name, accounting date, supplier account and allocation accounts. Each allocation must use the invoice currency and the sign of the nonzero gross. Together they must equal gross, which can differ from payable because of prepayments or rounding. The supplier side is credit for an invoice and debit for a credit note. Allocations use the opposite side. A negative amount stays on the same side as a contra entry. The accountant selects any VAT accounts explicitly.
 
-Decision and posting requests identify the exact receipt and XML digest. The server verifies both original and review data and locks the receipt. Posting creates an open journal through the accounting service, verifies balance in the profile currency and links the journal to the approved receipt in one transaction. Failure leaves the receipt approved. An identical retry returns the saved link and a changed request cannot create a second journal.
+Decision and posting requests identify the exact receipt, XML digest and snapshot digest. The server verifies both original and review data under a receipt lock. It records the snapshot digest with the decision and checks that binding again on posting. Posting creates an open journal through the accounting service, verifies balance in the profile currency and links the journal to the approved receipt in one transaction. Failure leaves the receipt approved. An identical retry returns the saved link and a changed request cannot create a second journal.

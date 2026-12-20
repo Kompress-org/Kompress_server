@@ -23,8 +23,17 @@ const CAC: &str = "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateC
 const PAGE_SIZE: &str = "100";
 /// Pages read per receive, so one receive stays bounded.
 const MAX_PAGES: usize = 20;
+// Bound the JSON envelope as it arrives, before allocating a decoded XML tree.
+const MAX_ENVELOPE: usize = 109 * 1024 * 1024;
+const MAX_CONTROL_RESPONSE: usize = 1024 * 1024;
 /// A token is renewed this long before it expires.
 const TOKEN_MARGIN: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy)]
+enum CallPolicy {
+    Submission { deadline: tokio::time::Instant },
+    Receive { limit: usize },
+}
 
 /// The routing of a document, carried next to it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -228,6 +237,69 @@ fn inbox_body(bytes: Vec<u8>) -> Result<String, Failure> {
     String::from_utf8(bytes).map_err(|_| Failure::local("the inbox answer is not UTF-8"))
 }
 
+async fn bounded_body(mut response: reqwest::Response, limit: usize) -> Result<String, Failure> {
+    let too_large = || Failure::local(crate::i18n::text("server-receipt-too-large"));
+    if response.content_length().is_some_and(|size| size > limit as u64) {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(Failure::unreachable)? {
+        if chunk.len() > limit - bytes.len() {
+            return Err(too_large());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    inbox_body(bytes)
+}
+
+fn contains_nul(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.contains('\0'),
+        Value::Object(object) => object.iter().any(|(key, value)| key.contains('\0') || contains_nul(value)),
+        Value::Array(values) => values.iter().any(contains_nul),
+        _ => false,
+    }
+}
+
+fn received_payload(body: &str) -> Result<(Value, String), Failure> {
+    #[derive(Deserialize)]
+    enum PayloadFormat {
+        #[serde(rename = "XML")]
+        Xml,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Envelope {
+        metadata: Value,
+        payload: String,
+        payload_format: PayloadFormat,
+        #[serde(default, deserialize_with = "present_checksum")]
+        checksum: Option<String>,
+    }
+
+    // An omitted checksum is allowed. A provided value must be a string.
+    fn present_checksum<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+        String::deserialize(input).map(Some)
+    }
+
+    let invalid = || Failure::local(crate::i18n::text("server-receipt-envelope"));
+    let Envelope { metadata, payload, payload_format: PayloadFormat::Xml, checksum } =
+        serde_json::from_str(body).map_err(|_| invalid())?;
+    if payload.len() > crate::modules::xml::MAX_DOCUMENT_BYTES {
+        return Err(Failure::local(crate::i18n::text("server-receipt-too-large")));
+    }
+    if payload.is_empty() || payload.contains('\0') || !metadata.is_object() || contains_nul(&metadata) {
+        return Err(invalid());
+    }
+    if let Some(expected) = checksum
+        && expected != crate::digest::sha256_hex(payload.as_bytes())
+    {
+        return Err(Failure::local(crate::i18n::text("server-receipt-checksum")));
+    }
+    Ok((metadata, payload))
+}
+
 /// Tokens by base URL and credentials, shared by every request.
 fn tokens() -> MutexGuard<'static, HashMap<TokenKey, Token>> {
     static TOKENS: OnceLock<Mutex<HashMap<TokenKey, Token>>> = OnceLock::new();
@@ -349,7 +421,7 @@ impl<'a> Sapi<'a> {
         .await
         .map_err(Failure::unreachable)?;
         let status = response.status();
-        let body = response.text().await.map_err(Failure::unreachable)?;
+        let body = bounded_body(response, MAX_CONTROL_RESPONSE).await?;
         if !status.is_success() {
             return Err(Failure::answered(status, &body));
         }
@@ -387,13 +459,15 @@ impl<'a> Sapi<'a> {
         &self,
         method: Method,
         url: Url,
-        deadline: Option<tokio::time::Instant>,
+        policy: CallPolicy,
         build: impl Fn(RequestBuilder) -> RequestBuilder,
     ) -> Result<(StatusCode, String), Failure> {
         let mut renewed = false;
         loop {
             let token = self.token().await?;
-            if deadline.is_some_and(|end| tokio::time::Instant::now() >= end) {
+            if let CallPolicy::Submission { deadline } = policy
+                && tokio::time::Instant::now() >= deadline
+            {
                 return Err(Failure::local("Submission time limit reached"));
             }
             let response = build(
@@ -409,11 +483,11 @@ impl<'a> Sapi<'a> {
                 renewed = true;
                 continue;
             }
-            let body = if method == Method::GET && status.is_success() {
-                let bytes = response.bytes().await.map_err(Failure::unreachable)?;
-                inbox_body(bytes.into())?
-            } else {
-                response.text().await.map_err(Failure::unreachable)?
+            let body = match policy {
+                CallPolicy::Receive { limit } => {
+                    bounded_body(response, if status.is_success() { limit } else { MAX_CONTROL_RESPONSE }).await?
+                }
+                CallPolicy::Submission { .. } => response.text().await.map_err(Failure::unreachable)?,
             };
             return Ok((status, body));
         }
@@ -425,9 +499,10 @@ impl<'a> Sapi<'a> {
         method: Method,
         url: Url,
         participant: &str,
+        limit: usize,
     ) -> Result<String, Failure> {
         let (status, body) = self
-            .call(method, url, None, |request| {
+            .call(method, url, CallPolicy::Receive { limit }, |request| {
                 request.header("X-Peppol-Participant-Id", participant)
             })
             .await?;
@@ -438,7 +513,7 @@ impl<'a> Sapi<'a> {
     }
 
     async fn json_as(&self, method: Method, url: Url, participant: &str) -> Result<Value, Failure> {
-        let body = self.call_as(method, url, participant).await?;
+        let body = self.call_as(method, url, participant, MAX_CONTROL_RESPONSE).await?;
         serde_json::from_str(&body)
             .map_err(|error| Failure::local(format!("the answer is not JSON: {error}")))
     }
@@ -454,7 +529,7 @@ impl<'a> Sapi<'a> {
     ) -> Outcome {
         let answer = match self.url(&["document", "send"]) {
             Ok(url) => {
-                self.call(Method::POST, url, Some(deadline), |request| {
+                self.call(Method::POST, url, CallPolicy::Submission { deadline }, |request| {
                     let request = request
                         .header("Idempotency-Key", idempotency_key.to_string())
                         .header("X-Peppol-Participant-Id", &metadata.sender_participant_id);
@@ -521,16 +596,20 @@ impl<'a> Sapi<'a> {
             if let Some(token) = &page_token {
                 url.query_pairs_mut().append_pair("pageToken", token);
             }
-            let body = self.call_as(Method::GET, url, participant).await?;
+            let body = self.call_as(Method::GET, url, participant, MAX_CONTROL_RESPONSE).await?;
             let page: Page = serde_json::from_str(&body).map_err(|error| {
                 Failure::local(format!("the inbox answer is not SAPI-SK: {error}"))
             })?;
-            ids.extend(
-                page.documents
-                    .into_iter()
-                    .filter_map(|document| document.provider_document_id.or(document.document_id))
-                    .filter(|id| !id.is_empty()),
-            );
+            for document in page.documents {
+                if let Some(id) = document.provider_document_id.or(document.document_id)
+                    && !id.is_empty()
+                {
+                    if id.contains('\0') {
+                        return Err(Failure::local(crate::i18n::text("server-receipt-envelope")));
+                    }
+                    ids.push(id);
+                }
+            }
             page_token = page.next_page_token.filter(|token| !token.is_empty());
             if page_token.is_none() {
                 break;
@@ -546,25 +625,21 @@ impl<'a> Sapi<'a> {
         participant: &str,
         id: &str,
     ) -> Result<(Value, String), Failure> {
-        let mut answer = self
-            .json_as(
+        let body = self
+            .call_as(
                 Method::GET,
                 self.url(&["document", "receive", id])?,
                 participant,
+                MAX_ENVELOPE,
             )
             .await?;
-        let payload = answer["payload"]
-            .as_str()
-            .filter(|payload| !payload.is_empty())
-            .ok_or_else(|| Failure::local("the document has no payload"))?
-            .to_string();
-        Ok((answer["metadata"].take(), payload))
+        received_payload(&body)
     }
 
     /// Tells the access point the document is kept, so it is not listed again.
     pub(crate) async fn acknowledge(&self, participant: &str, id: &str) -> Result<(), Failure> {
         let url = self.url(&["document", "receive", id, "acknowledge"])?;
-        self.call_as(Method::POST, url, participant)
+        self.call_as(Method::POST, url, participant, MAX_CONTROL_RESPONSE)
             .await
             .map(|_| ())
     }
@@ -593,7 +668,7 @@ impl<'a> Sapi<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::inbox_body;
+    use super::{bounded_body, inbox_body, received_payload};
 
     #[test]
     fn inbox_preserves_utf8_and_rejects_malformed_bytes_before_parsing_json() {
@@ -601,5 +676,45 @@ mod tests {
         assert_eq!(inbox_body(valid.as_bytes().to_vec()).unwrap(), valid);
         let malformed = b"{\"payload\":\"<Invoice>\xff</Invoice>\"}";
         assert!(inbox_body(malformed.to_vec()).is_err());
+    }
+
+    #[test]
+    fn receive_requires_xml_and_checks_the_exact_payload_before_storage() {
+        let payload = "<Invoice>Žilina</Invoice>\r\n";
+        let mut envelope = serde_json::json!({"metadata": {}, "payload": payload, "payloadFormat": "XML"});
+        assert_eq!(received_payload(&envelope.to_string()).unwrap().1, payload);
+        envelope["checksum"] = crate::digest::sha256_hex(payload.as_bytes()).into();
+        assert_eq!(received_payload(&envelope.to_string()).unwrap().1, payload);
+        envelope["payload"] = payload.trim().into();
+        assert!(received_payload(&envelope.to_string()).is_err());
+        for invalid in [
+            serde_json::json!({"metadata": {}, "payload": payload, "payloadFormat": "XML", "checksum": null}),
+            serde_json::json!({"metadata": {}, "payload": payload}),
+            serde_json::json!({"metadata": {}, "payload": payload, "payloadFormat": "PDF"}),
+            serde_json::json!({"metadata": {}, "payload": "a\0b", "payloadFormat": "XML"}),
+            serde_json::json!({"metadata": {"fields": ["\0"]}, "payload": payload, "payloadFormat": "XML"}),
+        ] {
+            assert!(received_payload(&invalid.to_string()).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn receive_bounds_chunked_responses_without_content_length() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let replies = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 1024];
+                let _ = socket.read(&mut buf).await.unwrap();
+                socket.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\nabc\r\n3\r\ndef\r\n0\r\n\r\n").await.unwrap();
+            }
+        });
+        let fetch = || super::client().get(&url).send();
+        assert_eq!(bounded_body(fetch().await.unwrap(), 6).await.unwrap(), "abcdef");
+        assert!(bounded_body(fetch().await.unwrap(), 5).await.is_err());
+        replies.await.unwrap();
     }
 }
