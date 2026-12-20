@@ -82,7 +82,7 @@ pub async fn get_table_import_descriptor(
     })?
     .into_iter()
     .collect::<HashSet<_>>();
-    let overridable = crate::tables_data::operations::script_overrides::targets(
+    let overridable = crate::tables_data::operations::value_overrides::targets(
         db_pool, resolved.table_definition_id,
     ).await?;
     let mut links = load_links(db_pool, resolved.table_definition_id).await?;

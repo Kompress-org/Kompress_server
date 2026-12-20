@@ -162,7 +162,7 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
     assert_eq!(rows.put_table_data(authenticated(actor, data::PutTableDataRequest {
         profile_name: "company_test".into(), table_name: "company_directory".into(),
         id: response.id, expected_revision: revision,
-        data: std::collections::HashMap::from([("name".into(), common::proto::kompress::common::CellValue {
+        data: common::cell_input::value_writes([("name".into(), common::proto::kompress::common::CellValue {
             kind: Some(common::proto::kompress::common::cell_value::Kind::Text("Edited snapshot".into())),
         })]),
     })).await.unwrap_err().code(), tonic::Code::PermissionDenied);
@@ -184,7 +184,7 @@ async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(
     assert_eq!(unchanged_revision, revision);
     crate::tables_data::post_table_data(&db, data::PostTableDataRequest {
         profile_name: "company_test".into(), table_name: "orders".into(),
-        data: HashMap::from([("Buyer".into(), common::cell_input::accepted_link_value(response.id, response.version).unwrap())]),
+        data: common::cell_input::value_writes([("Buyer".into(), common::cell_input::accepted_link_value(response.id, response.version).unwrap())]),
     }, &rows.indexer_tx).await.unwrap();
     // A delayed provider response cannot replace a newer ARES observation.
     let key = selection.key.as_ref().unwrap();

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use common::field_type::FieldType;
-use common::proto::kompress::common::{CellValue, Empty, cell_value::Kind};
+use common::proto::kompress::common::CellWrite;
 use common::proto::kompress::table_definition::CatalogFeature;
 use common::proto::kompress::tables_data::{
     DeleteTableDataRequest, OwnerDestination, OwnerMoveReview, RowRestoreAction,
@@ -186,7 +186,7 @@ impl Edit {
         if !self.copies.matches_restore(conn, table.target.table_definition_id, self.member.id).await? {
             return Err(stale());
         }
-        let modes = super::script_overrides::manual_modes(
+        let modes = super::value_overrides::manual_modes(
             conn, table.target.table_definition_id, self.member.id,
         ).await?;
         if self.manual_modes.iter().any(|(name, manual)| modes.get(name) != Some(manual)) {
@@ -578,14 +578,14 @@ async fn recreate(
     let saved = row_history::saved_fields(&original, &table.columns, &table.visibility)?
         .into_iter().map(|field| (field.id, field)).collect::<BTreeMap<_, _>>();
     let owner_column = table.policy.owner_link_column.as_ref().ok_or_else(stale)?;
-    let modes = super::script_overrides::manual_modes(tx, table_id, member.id).await?;
+    let modes = super::value_overrides::manual_modes(tx, table_id, member.id).await?;
     let mut choices = HashMap::new();
     let mut data = HashMap::new();
     for column in &table.columns {
         let Some(old) = saved.get(&column.id) else { continue };
         let name = &column.physical_name;
         if common::system_column::is_system_column(name) { continue }
-        let manual = original["$script_manual"].get(name).and_then(serde_json::Value::as_bool) == Some(true);
+        let manual = original["$manual"].get(name).and_then(serde_json::Value::as_bool) == Some(true);
         if manual && !modes.contains_key(name) { return Err(incomplete()) }
         if name == owner_column {
             if old.value.link_id() != Some(node.original_owner) { return Err(stale()) }
@@ -600,7 +600,7 @@ async fn recreate(
             for value in [target, key, revision] { proof.extend_from_slice(&value.to_be_bytes()) }
         }
         if manual {
-            choices.insert(name.clone(), super::script_overrides::OverrideWrite::Manual);
+            choices.insert(name.clone(), super::value_overrides::OverrideWrite::Manual);
         }
         data.insert(name.clone(), cell);
     }
@@ -624,7 +624,7 @@ async fn recreate(
     let id = inserted.inserted_id;
     if !terms.matches_restore(tx, table_id, id).await? { return Err(incomplete()) }
     let after = table.current(tx, id).await?;
-    let actual_modes = super::script_overrides::manual_modes(tx, table_id, id).await?;
+    let actual_modes = super::value_overrides::manual_modes(tx, table_id, id).await?;
     if !after.fields.iter().any(|field| &field.physical == owner_column && field.value.link_id() == Some(owner)) {
         return Err(incomplete());
     }
@@ -636,7 +636,7 @@ async fn recreate(
         if node.parent.is_some() && &field.physical == owner_column { continue }
         let manual_after = actual_modes.get(&field.physical).copied();
         if let Some(old) = saved.get(&field.id) {
-            let manual = original["$script_manual"].get(&old.physical).and_then(serde_json::Value::as_bool);
+            let manual = original["$manual"].get(&old.physical).and_then(serde_json::Value::as_bool);
             if !old.can_restore_into(&field)
                 || terms.changed.contains(&field.physical) && !copied_fields::same_copy(&old.value, &field.value)
                 || manual == Some(true) && (manual_after != manual || old.value != field.value)
@@ -782,12 +782,12 @@ async fn prepare(
         .into_iter().map(|field| (field.id, field)).collect::<BTreeMap<_, _>>();
     let live = before.fields.iter().map(|field| (field.id, field)).collect::<BTreeMap<_, _>>();
     let posting_inputs = member.slot.is_none().then_some(&table.posting_inputs);
-    let manual_before = super::script_overrides::manual_modes(tx, table_id, id).await?;
+    let manual_before = super::value_overrides::manual_modes(tx, table_id, id).await?;
     // A formerly manual field may now be strict. Conversely, an older
     // snapshot may predate the distinction between manual and calculated.
     // In either case ask before keeping today's value.
     let incompatible_modes = historic.values().filter(|old| {
-        let saved = snapshot["$script_manual"].get(&old.physical).and_then(serde_json::Value::as_bool);
+        let saved = snapshot["$manual"].get(&old.physical).and_then(serde_json::Value::as_bool);
         let overridable = manual_before.contains_key(&old.physical);
         (saved == Some(true) && !overridable)
             || (saved.is_none() && overridable && live.get(&old.id).is_some_and(|now| now.value != old.value))
@@ -829,12 +829,12 @@ async fn prepare(
             expected.insert(column.id, now.value.clone());
             continue;
         }
-        // A missing marker is not evidence that an old formula was a manual
-        // value. Replay only known manual inputs on still-overridable scripts.
+        // Restore only explicit choices on still-overridable fields. Changes
+        // to the source alone leave a retained manual input untouched.
         let current_mode = manual_before.get(name).copied();
-        let saved_mode = snapshot["$script_manual"].get(&old.physical).and_then(serde_json::Value::as_bool);
+        let saved_mode = snapshot["$manual"].get(&old.physical).and_then(serde_json::Value::as_bool);
         let mode_change = saved_mode.zip(current_mode).is_some_and(|(saved, current)| saved != current);
-        let script_input = (mode_change || saved_mode == Some(true) && current_mode.is_some())
+        let override_input = (mode_change || saved_mode == Some(true) && current_mode.is_some() && old.value != now.value)
             && column.accepts_record_input();
         if !source_changed && !mode_change && old.value == now.value { continue }
         if table.posting_inputs.contains(name) && (mode_change || old.value != now.value) {
@@ -849,12 +849,12 @@ async fn prepare(
         }
         let move_owner = member.destination.is_some() && table.policy.owner_link_column.as_ref() == Some(name);
         let editable = column.accepts_record_input() && (move_owner || !table.ignored.contains(name));
-        if !editable && !source_changed && !script_input { continue }
-        if script_input {
+        if !editable && !source_changed && !override_input { continue }
+        if override_input {
             manual_modes.insert(name.clone(), saved_mode.ok_or_else(incomplete)?);
         }
         let after = old.public_cell(&table.aliases, &column.display_name);
-        if (editable && old.value != now.value) || (script_input && saved_mode == Some(true)) {
+        if (editable && old.value != now.value) || (override_input && saved_mode == Some(true)) {
             let cell = if move_owner {
                 let destination = member.destination.as_ref().ok_or_else(stale)?.1;
                 if after.link_id() != Some(destination) { return Err(stale()) }
@@ -866,24 +866,24 @@ async fn prepare(
                 let (target, key, revision) = review_link(tx, role, column, *id, snapshot).await?;
                 for value in [target, key, revision] { proof.extend_from_slice(&value.to_be_bytes()) }
             }
-            let value = if script_input {
-                CellValue { kind: Some(Kind::ManualValue(Box::new(cell.to_proto()))) }
+            let value = if override_input {
+                CellWrite::manual(cell.to_proto())
             } else {
-                cell.to_proto()
+                cell.to_proto().into()
             };
             data.insert(column.display_name.clone(), value);
-        } else if script_input {
-            data.insert(column.display_name.clone(), CellValue { kind: Some(Kind::ResetValue(Empty {})) });
+        } else if override_input {
+            data.insert(column.display_name.clone(), CellWrite::automatic());
         }
         physical.push(name.clone());
         // Returning to automatic calculation uses the current formula.
-        if !move_owner && (!script_input || saved_mode == Some(true)) {
+        if !move_owner && (!override_input || saved_mode == Some(true)) {
             expected.insert(column.id, old.value.clone());
         }
         let (copy_before, copy_after) = copies.sources.get(name).cloned().unwrap_or_default();
         changes.push(RowRestoreChange {
             copy_before, copy_after, manual_before: current_mode,
-            manual_after: saved_mode.filter(|_| script_input).or(current_mode),
+            manual_after: saved_mode.filter(|_| override_input).or(current_mode),
             column: column.display_name.clone(),
             before: Some(now.public_cell(&table.aliases, &column.display_name).to_proto()),
             after: Some(after.to_proto()),

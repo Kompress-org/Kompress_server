@@ -1,5 +1,5 @@
-use std::collections::HashMap;
 
+use common::cell_input::value_writes;
 use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
 use common::proto::kompress::table_definition::{
     ColumnDefinition, LinkMode, LinkedValueDefinition, PostTableDefinitionRequest,
@@ -86,7 +86,7 @@ async fn saved_row_versions_reject_update_delete_and_truncate() {
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: companies.clone(),
-            data: HashMap::from([("name".to_string(), text("Acme"))]),
+            data: value_writes([("name".to_string(), text("Acme"))]),
         },
         &indexer_tx,
     )
@@ -163,7 +163,7 @@ async fn lookup_projection_reads_empty_once_its_target_is_deleted() {
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: companies.clone(),
-            data: HashMap::from([("name".to_string(), text("Acme"))]),
+            data: value_writes([("name".to_string(), text("Acme"))]),
         },
         &indexer_tx,
     )
@@ -174,7 +174,7 @@ async fn lookup_projection_reads_empty_once_its_target_is_deleted() {
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: orders.clone(),
-            data: HashMap::from([("company".to_string(), link_cell(company.inserted_id))]),
+            data: value_writes([("company".to_string(), link_cell(company.inserted_id))]),
         },
         &indexer_tx,
     )
@@ -246,7 +246,7 @@ async fn scripts_read_a_copied_link_at_its_saved_version() {
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: companies.clone(),
-            data: HashMap::from([("name".to_string(), text("Old name"))]),
+            data: value_writes([("name".to_string(), text("Old name"))]),
         },
         &indexer_tx,
     )
@@ -257,7 +257,7 @@ async fn scripts_read_a_copied_link_at_its_saved_version() {
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: documents.clone(),
-            data: HashMap::from([
+            data: value_writes([
                 ("customer".to_string(), link_cell(company.inserted_id)),
                 ("customer_name".to_string(), text("Old name")),
             ]),
@@ -284,7 +284,7 @@ async fn scripts_read_a_copied_link_at_its_saved_version() {
             profile_name: profile.clone(),
             table_name: companies.clone(),
             id: company.inserted_id,
-            data: HashMap::from([("name".to_string(), text("New name"))]),
+            data: value_writes([("name".to_string(), text("New name"))]),
             expected_revision: archived.row_revision,
         },
         &indexer_tx,
@@ -313,7 +313,7 @@ async fn scripts_read_a_copied_link_at_its_saved_version() {
             profile_name: profile.clone(),
             table_name: documents.clone(),
             id: document.inserted_id,
-            data: HashMap::from([("note".to_string(), text("recalculate"))]),
+            data: value_writes([("note".to_string(), text("recalculate"))]),
             expected_revision: revision,
         },
         &indexer_tx,

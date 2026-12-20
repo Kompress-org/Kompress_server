@@ -197,7 +197,7 @@ pub(crate) async fn stage(
         .await?;
     bindings.add_input_names(&mut column_names)?;
     let import_bindings = bindings.import_bindings();
-    let overridable = crate::tables_data::operations::script_overrides::targets(
+    let overridable = crate::tables_data::operations::value_overrides::targets(
         &mut *transaction, resolved.table_definition_id,
     ).await?;
     let staged_link_matches = super::link_matching::StagedLinkMatches::prepare(
@@ -232,10 +232,10 @@ pub(crate) async fn stage(
                 &[],
             )?;
             // Validate the instruction now, but keep it on the staged row for apply.
-            let (values, modes) = crate::tables_data::operations::script_overrides::physical_write_cells(
+            let (values, modes) = crate::tables_data::operations::value_overrides::physical_write_cells(
                 physical.clone(), &column_names,
             )?;
-            crate::tables_data::operations::script_overrides::validate_modes(
+            crate::tables_data::operations::value_overrides::validate_modes(
                 &modes, &values, &column_names, |name| overridable.get(name).copied(),
             )?;
             row.data = physical.into_inner();

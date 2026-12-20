@@ -1,7 +1,7 @@
 //! An accounting row links to the conversion behind its posted amount.
 
-use std::collections::HashMap;
 
+use common::cell_input::value_writes;
 use common::proto::kompress::common::CellValue as Value;
 use common::proto::kompress::common::cell_value::Kind;
 use common::proto::kompress::table_definition::{
@@ -103,7 +103,7 @@ impl Fixture {
         PostTableDataRequest {
             profile_name: self.profile_name.clone(),
             table_name: TABLE.to_string(),
-            data: HashMap::from([
+            data: value_writes([
                 ("name".to_string(), text("INV-1")),
                 ("tax_point_date".to_string(), temporal("2026-08-13")),
                 ("account".to_string(), text(account)),
@@ -119,9 +119,9 @@ impl Fixture {
 
     async fn post_mode(&self, account: &str, mode: &str, date: Option<&str>, rate: Option<i64>) -> (i64, i64) {
         let mut row = self.row(account, "2500", "CZK");
-        row.data.insert("rate mode".into(), text(mode));
-        if let Some(date) = date { row.data.insert("rate date".into(), temporal(date)); }
-        if let Some(rate) = rate { row.data.insert("rate".into(), crate::common::link_cell(rate)); }
+        row.data.insert("rate mode".into(), text(mode).into());
+        if let Some(date) = date { row.data.insert("rate date".into(), temporal(date).into()); }
+        if let Some(rate) = rate { row.data.insert("rate".into(), crate::common::link_cell(rate).into()); }
         let inserted = post_accounting_table_data_idempotent_for_timezone(
             &self.pool, row, self.actor, Uuid::new_v4(), &self.indexer, "Europe/Bratislava", Some("SK"),
         ).await.expect("row rate choice must post");
@@ -231,7 +231,7 @@ async fn editing_a_converted_amount_appends_a_correction() {
             profile_name: fixture.profile_name.clone(),
             table_name: TABLE.to_string(),
             id,
-            data: HashMap::from([("debit".to_string(), money_cell("5000", "CZK"))]),
+            data: value_writes([("debit".to_string(), money_cell("5000", "CZK"))]),
             expected_revision: revision,
         },
         fixture.actor,
@@ -259,7 +259,7 @@ async fn users_cannot_write_the_link() {
     let fixture = fixture().await;
     let account = fixture.account("2211", "EUR").await;
     let mut row = fixture.row(&account, "100", "EUR");
-    row.data.insert(LINK.to_string(), text("1"));
+    row.data.insert(LINK.to_string(), text("1").into());
 
     let refused = post_table_data(&fixture.pool, row, &fixture.indexer)
         .await
@@ -339,14 +339,14 @@ async fn accounting_rows_post_with_every_rate_mode() {
         let proof = f.posted_conversion(id).await;
         let resaved = put_table_data_for_actor_timezone(&f.pool, PutTableDataRequest {
             profile_name: f.profile_name.clone(), table_name: TABLE.into(), id, expected_revision: revision,
-            data: HashMap::from([("debit".into(), money_cell("2500", "CZK"))]),
+            data: value_writes([("debit".into(), money_cell("2500", "CZK"))]),
         }, f.actor, &f.indexer, "Europe/Bratislava", Some("SK")).await.unwrap();
         assert_eq!(f.posted_conversion(id).await, proof);
         assert_eq!(resaved.row_revision, f.current_revision(id).await);
         let changed = put_table_data_for_actor_timezone(&f.pool, PutTableDataRequest {
             profile_name: f.profile_name.clone(), table_name: TABLE.into(), id,
             expected_revision: resaved.row_revision,
-            data: HashMap::from([("debit".into(), money_cell("5000", "CZK"))]),
+            data: value_writes([("debit".into(), money_cell("5000", "CZK"))]),
         }, f.actor, &f.indexer, "Europe/Bratislava", Some("SK")).await.unwrap();
         assert_ne!(f.posted_conversion(id).await, proof);
         assert_eq!(changed.row_revision, f.current_revision(id).await);
@@ -371,10 +371,10 @@ async fn source_rate_corrections_preserve_roots_proofs_and_account_balances() {
         let mut request = f.row(account, "100", "USD");
         if side == "credit" {
             request.data.remove("debit");
-            request.data.insert("credit".into(), money_cell("100", "USD"));
+            request.data.insert("credit".into(), money_cell("100", "USD").into());
         }
-        request.data.insert("rate mode".into(), text("rate"));
-        request.data.insert("rate".into(), crate::common::link_cell(first_rate));
+        request.data.insert("rate mode".into(), text("rate").into());
+        request.data.insert("rate".into(), crate::common::link_cell(first_rate).into());
         let posted = post_accounting_table_data_idempotent_for_timezone(
             &f.pool, request, f.actor, Uuid::new_v4(), &f.indexer, "Europe/Bratislava", Some("SK"),
         ).await.unwrap();
@@ -390,7 +390,7 @@ async fn source_rate_corrections_preserve_roots_proofs_and_account_balances() {
             crate::common::reviewed_update(&f.pool, PutTableDataRequest {
                 profile_name: f.profile_name.clone(), table_name: TABLE.into(), id: *id,
                 expected_revision: f.current_revision(*id).await,
-                data: HashMap::from([("rate".into(), crate::common::link_cell(rate))]),
+                data: value_writes([("rate".into(), crate::common::link_cell(rate))]),
             }).await.unwrap();
         }
         let lines = sqlx::query(
@@ -433,7 +433,7 @@ async fn source_rate_corrections_preserve_roots_proofs_and_account_balances() {
     put_table_data_for_actor_timezone(&f.pool, PutTableDataRequest {
         profile_name: f.profile_name.clone(), table_name: TABLE.into(), id: debit_id,
         expected_revision: f.current_revision(debit_id).await,
-        data: HashMap::from([("account".into(), text(&replacement))]),
+        data: value_writes([("account".into(), text(&replacement))]),
     }, f.actor, &f.indexer, "Europe/Bratislava", Some("SK")).await.unwrap();
     let new_original: (i64, Option<i64>, Option<i64>) = sqlx::query_as(
         "SELECT id, corrects_line_id, reverses_line_id FROM public.journal_lines WHERE source_record_id = $1 ORDER BY id DESC LIMIT 1",
@@ -504,12 +504,12 @@ async fn ordinary_conversion_columns_on_accounting_sources_get_new_proofs() {
     let second_rate = crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-11", "USD", "4").await;
     let mut request = f.row(&account, "100", "EUR");
     request.table_name = "converted_sources".into();
-    request.data.extend([
+    request.data.extend(value_writes([
         ("Quote date".into(), temporal("2026-08-13")),
         ("Price".into(), money_cell("100", "USD")),
         ("Price in EUR rate mode".into(), text("rate")),
         ("Price in EUR rate".into(), crate::common::link_cell(first_rate)),
-    ]);
+    ]));
     let posted = post_accounting_table_data_idempotent_for_timezone(
         &f.pool, request, f.actor, Uuid::new_v4(), &f.indexer, "Europe/Bratislava", Some("SK"),
     ).await.unwrap();
@@ -521,7 +521,7 @@ async fn ordinary_conversion_columns_on_accounting_sources_get_new_proofs() {
     let update = PutTableDataRequest {
         profile_name: f.profile_name.clone(), table_name: "converted_sources".into(), id: posted.inserted_id,
         expected_revision: posted.row_revision,
-        data: HashMap::from([("Price in EUR rate".into(), crate::common::link_cell(second_rate))]),
+        data: value_writes([("Price in EUR rate".into(), crate::common::link_cell(second_rate))]),
     };
     let writer = crate::common::data_writer(&f.pool, &f.profile_name).await;
     let service = server::tables_data::grpc::TablesDataService {

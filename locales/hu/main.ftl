@@ -2613,8 +2613,7 @@ server-cell-invalid-money = Érvénytelen pénzérték a(z) „{ $v0 }” oszlop
 server-cell-invalid-text = Érvénytelen bemenet a(z) „{ $v0 }” oszlophoz: { $v1 }
 server-cell-kind-missing = A(z) „{ $v0 }” oszlop értékfajtát vár.
 server-cell-value-mode = A(z) „{ $v0 }” oszlop értékének módja itt nem állítható be.
-server-cell-value-mode-required = A(z) „{ $v0 }” oszlophoz válasszon automatikus vagy kézi értéket, vagy állítsa vissza az eredetit.
-server-cell-copy-mode = A(z) „{ $v0 }” oszlopban lévő másolat felülírásához adjon meg egy nem üres értéket.
+server-cell-value-mode-required = A(z) „{ $v0 }” oszlophoz válasszon automatikus vagy kézi értéket.
 server-cell-money-currency = A(z) „{ $v0 }” oszlop pénzértékének pénzneme { $v1 } kell legyen, de { $v2 } érkezett.
 
 server-company-directory-immutable = A nyilvántartási cégek pillanatképei és forrásazonosítói nem szerkeszthetők
