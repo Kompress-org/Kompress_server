@@ -7,7 +7,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::{DocumentFormat, DocumentTemplateVersionRow, templates};
-use crate::modules::einvoicing::{FrozenInvoiceXml, reviewed_invoice_xml};
+use crate::modules::einvoicing::{FrozenInvoiceXml, LocalValidators, reviewed_invoice_xml};
 use common::proto::kompress::document_data::{DocumentRevisionRequest, InvoiceXmlReview, IssuedInvoiceXml};
 use common::proto::kompress::document_data::{DocumentEdition, DocumentOutput, PrepareDocumentRequest, RenderedDocumentPdf, SourceRecord};
 use common::typst_contract::RenderInput;
@@ -431,6 +431,11 @@ pub(super) async fn finalize_with_outputs(
     pdf: Option<RenderedDocumentPdf>,
     invoice_xml: Option<InvoiceXmlReview>,
 ) -> Result<Timestamp> {
+    // Load advisory preferences separately so a failed read cannot abort issuance.
+    let invoice_xml = match invoice_xml {
+        Some(review) => Some((review, LocalValidators::load(db).await)),
+        None => None,
+    };
     let mut tx = db.begin().await?;
     let context = profile_context(&mut tx, &input.profile_name).await?;
     let run = input.document_run_id;
@@ -442,7 +447,7 @@ pub(super) async fn finalize_with_outputs(
     };
     let output = issue_output(&mut tx, &context, &draft, pdf).await?;
     let invoice = match invoice_xml {
-        Some(review) => Some(reviewed_invoice_xml(&mut tx, &draft, &review).await?),
+        Some((review, validators)) => Some(reviewed_invoice_xml(&mut tx, &draft, &review, validators).await?),
         None => None,
     };
     let finalized_at = mark_finalized(&mut tx, &context, &draft, sources, actor, &output, invoice.as_ref()).await?;

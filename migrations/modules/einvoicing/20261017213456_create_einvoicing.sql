@@ -1,3 +1,13 @@
+-- Server-wide local checks. The host owns the executable paths. Until the
+-- first admin save, the explicit host configuration supplies the order.
+CREATE TABLE einvoicing_local_validators (
+    singleton BOOLEAN PRIMARY KEY DEFAULT TRUE,
+    revision BIGINT NOT NULL DEFAULT 0,
+    enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    ordered_ids TEXT[] NOT NULL DEFAULT '{}'
+);
+INSERT INTO einvoicing_local_validators (singleton) VALUES (TRUE);
+
 -- Formats are what the law asks of a document; they are shared by every
 -- profile and kept by superadmins.
 CREATE TABLE einvoicing_formats (

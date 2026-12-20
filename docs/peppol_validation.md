@@ -24,7 +24,34 @@ runs with the service account's permissions and sees full invoice data. Use
 only vetted offline programs. Configure network and filesystem isolation at
 the OS level if required.
 
-The server skips relative paths and tries the next program after a launch
+Restart the server after changing the environment. The server ignores relative
+and repeated paths. Administrators see the executable filenames. Distinct names
+are easiest to identify. If two programs share a filename, the panel adds a short
+identifier derived from the path.
+
+## Set up and test in Kompress
+
+1. As an admin or superadmin, open **Admin → Invoice validation**. Refresh
+   the list after restarting the server. An available file still needs a test.
+2. Choose **Test all** or **Test** on one program, including any backup.
+   Testing works even with local checks disabled. Each program receives only
+   a synthetic invoice and a copy without its buyer reference. It must return
+   no issues for the first and the Peppol error `PEPPOL-EN16931-R003` for the
+   second. The test never contacts a postman or uses a customer invoice.
+   A pass applies to the current rules release. Retest after changing the
+   program or rules.
+3. Select the primary and any backups in the order to try. Enable local checks
+   and save. Changes apply across the active database and survive restarts.
+   If someone else saved or the host list changed, reload before saving again.
+
+Until the first save, the panel uses the server defaults. Supplying the
+environment variable enables its programs in the listed order. Save even an
+unchanged selection to keep future host additions disabled until you select
+them. Once saved, only selected paths still in the host list can receive
+invoices. Disabling checks retains the saved order. If the server cannot
+read the selection, it skips local diagnostics.
+
+The server tries the next selected program after a launch
 error, a crash, a timeout, a nonzero exit, or a stale, oversized or malformed
 report. The first complete current report ends the search, even if it reports
 errors. Each program gets up to 5 seconds within a 15 second total budget.

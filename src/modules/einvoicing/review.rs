@@ -8,7 +8,7 @@ use tonic::Status;
 use super::format::{Checked, Format, Issue, Severity};
 use super::protocol::Protocol;
 use super::storage::{self, Channel};
-use super::{incoming_invoice, official, sapi, service};
+use super::{LocalValidators, incoming_invoice, sapi, service};
 use crate::digest::sha256_hex;
 use crate::documents::{self, DocumentDataSnapshotRow};
 use crate::modules::xml;
@@ -139,6 +139,7 @@ pub(crate) async fn reviewed_invoice_xml(
     tx: &mut Transaction<'_, Postgres>,
     draft: &DocumentDataSnapshotRow,
     review: &InvoiceXmlReview,
+    validators: LocalValidators,
 ) -> Result<FrozenInvoiceXml, Status> {
     let schema = service::require_enabled(tx, &draft.profile_name).await?;
     storage::lock_channel(tx, schema, &review.channel).await?;
@@ -156,7 +157,7 @@ pub(crate) async fn reviewed_invoice_xml(
     // issue-time evidence and leave it out of the XML and routing identity.
     let mut invoice = result.invoice;
     if result.checked.requires_provider
-        && let Some(report) = official::validate(&invoice.xml).await
+        && let Some(report) = validators.validate(&invoice.xml).await
         && let Some((bytes, digest)) = report.seal(&invoice.xml_sha256)
     {
         invoice.validation = Some(bytes);

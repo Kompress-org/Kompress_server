@@ -29,9 +29,11 @@ mod sapi;
 mod service;
 mod storage;
 mod transport;
+mod validators;
 
 pub(crate) use capability::EinvoicingCapability;
 pub(crate) use review::{FrozenInvoiceXml, reviewed_invoice_xml};
+pub(crate) use validators::LocalValidators;
 
 pub(crate) const ID: &str = "einvoicing";
 

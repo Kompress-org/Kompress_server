@@ -313,7 +313,7 @@ pub(crate) async fn check_document(
         request.document_revision.as_ref(), Operation::Check, today).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
     if prepared.checked.requires_provider {
-        prepared.checked.official = super::official::validate(&prepared.xml).await;
+        prepared.checked.official = super::LocalValidators::load(db).await.validate(&prepared.xml).await;
     }
     Ok(prepared.response())
 }
@@ -900,7 +900,7 @@ pub(crate) async fn get_received(
     {
         // Local advice belongs to this view. The stored review and its history
         // remain governed by the invoice calculations and participant checks.
-        document.official_validation = super::official::validate(&detail.xml).await
+        document.official_validation = super::LocalValidators::load(db).await.validate(&detail.xml).await
             .map(|report| report.to_proto());
     }
     Ok(detail)

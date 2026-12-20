@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use common::proto::kompress::einvoicing as api;
+use common::proto::kompress::einvoicing::{self as api, LocalValidatorStatus as Health};
 use jiff::{Timestamp, civil::date};
 use serde::{Deserialize, Deserializer, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -26,7 +26,7 @@ const TOTAL_TIMEOUT: Duration = Duration::from_secs(15);
 static SLOTS: Semaphore = Semaphore::const_new(2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum Release {
+pub(super) enum Release {
     #[serde(rename = "3.0.22")]
     Bis3022,
     #[serde(rename = "3.1.0")]
@@ -34,11 +34,15 @@ enum Release {
 }
 
 impl Release {
-    fn version(self) -> &'static str {
+    pub(super) fn version(self) -> &'static str {
         match self {
             Self::Bis3022 => "3.0.22",
             Self::Bis310 => "3.1.0",
         }
+    }
+
+    pub(super) fn current() -> Result<Self, Status> {
+        Self::at(Timestamp::now()).ok_or_else(|| crate::error::internal("Missing Bratislava time zone"))
     }
 
     // Use the effective date in Slovakia, independent of user preferences
@@ -73,8 +77,8 @@ struct Diagnostic {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Report {
-    version: Release,
+pub(super) struct Report<V = Release> {
+    version: V,
     #[serde(deserialize_with = "read_issues")]
     issues: Vec<Diagnostic>,
 }
@@ -153,19 +157,41 @@ impl Report {
     }
 }
 
-async fn run(path: &Path, xml: &str, release: Release) -> Option<Report> {
+pub(super) async fn availability(path: &Path) -> Health {
+    let metadata = match tokio::fs::metadata(path).await {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Health::Missing,
+        Err(_) => return Health::NotExecutable,
+    };
+    if !metadata.is_file() {
+        return Health::NotExecutable;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return Health::NotExecutable;
+        }
+    }
+    Health::Available
+}
+
+async fn run(path: &Path, xml: &str, release: Release) -> Result<Report, Health> {
     let mut child = Command::new(path)
         .env_clear()
-        .current_dir(path.parent()?)
+        .current_dir(path.parent().ok_or(Health::NotExecutable)?)
         .arg(release.version())
         .kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .ok()?;
-    let mut stdin = child.stdin.take()?;
-    let mut stdout = child.stdout.take()?.take(MAX_REPORT as u64 + 1);
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::PermissionDenied => Health::NotExecutable,
+            _ => Health::Failed,
+        })?;
+    let mut stdin = child.stdin.take().ok_or(Health::Failed)?;
+    let mut stdout = child.stdout.take().ok_or(Health::Failed)?.take(MAX_REPORT as u64 + 1);
 
     // Drain both pipes concurrently. A helper returning an oversized report
     // is killed without waiting on a blocked writer or parsing a prefix.
@@ -182,12 +208,53 @@ async fn run(path: &Path, xml: &str, release: Release) -> Option<Report> {
         }
         Ok(bytes)
     };
-    let (_, bytes, exit) = tokio::try_join!(write, read, child.wait()).ok()?;
+    let (_, bytes, exit) = tokio::try_join!(write, read, child.wait()).map_err(|error| {
+        if error.kind() == io::ErrorKind::InvalidData { Health::InvalidReport } else { Health::Failed }
+    })?;
     if !exit.success() {
-        return None;
+        return Err(Health::Failed);
     }
-    let JsonObject(report) = serde_json::from_slice::<JsonObject<Report>>(&bytes).ok()?;
-    (report.version == release && report.version == Release::at(Timestamp::now())?).then_some(report)
+    let JsonObject(report) = serde_json::from_slice::<JsonObject<Report<String>>>(&bytes)
+        .map_err(|_| Health::InvalidReport)?;
+    if report.version != release.version() || Some(release) != Release::at(Timestamp::now()) {
+        return Err(Health::WrongVersion);
+    }
+    Ok(Report { version: release, issues: report.issues })
+}
+
+async fn attempt(path: &Path, xml: &str, release: Release, timeout: Duration) -> Result<Report, Health> {
+    tokio::time::timeout(timeout, run(path, xml, release)).await.map_err(|_| Health::TimedOut)?
+}
+
+// Probe exactly one program. A fallback or a helper returning "clean" for
+// every input must never conceal a broken primary or backup.
+pub(super) async fn probe(path: &Path, release: Release) -> Health {
+    let available = availability(path).await;
+    if available != Health::Available {
+        return available;
+    }
+    let Ok(_slot) = SLOTS.try_acquire() else { return Health::Busy };
+    match sample_check(path, release, ATTEMPT_TIMEOUT).await {
+        Ok(()) => Health::Passed,
+        Err(failure) => failure,
+    }
+}
+
+async fn sample_check(path: &Path, release: Release, timeout: Duration) -> Result<(), Health> {
+    const SAMPLE: &str = include_str!("presets/validator_sample.xml");
+    let valid = attempt(path, SAMPLE, release, timeout).await?;
+    if !valid.issues.is_empty() {
+        return Err(Health::IncorrectResult);
+    }
+    let missing_reference = SAMPLE.replace("<cbc:BuyerReference>Order-42</cbc:BuyerReference>", "");
+    let invalid = attempt(path, &missing_reference, release, timeout).await?;
+    if !invalid.issues.iter().any(|issue| {
+        matches!(issue.layer, Layer::Peppol)
+            && issue.severity == Severity::Error && issue.rule_id == "PEPPOL-EN16931-R003"
+    }) {
+        return Err(Health::IncorrectResult);
+    }
+    Ok(())
 }
 
 async fn first_report(
@@ -199,7 +266,7 @@ async fn first_report(
         let release = Release::at(Timestamp::now())?;
         // A completed check is authoritative for local diagnostics, including
         // errors. Only a failed attempt can select another helper.
-        if let Ok(Some(report)) = tokio::time::timeout(attempt_timeout, run(&path, xml, release)).await {
+        if let Ok(report) = attempt(&path, xml, release, attempt_timeout).await {
             return Some(report);
         }
     }
@@ -207,14 +274,13 @@ async fn first_report(
 }
 
 /// Optional diagnostics. Absence means there was no usable local check.
-pub(super) async fn validate(xml: &str) -> Option<Report> {
-    if xml.len() > MAX_DOCUMENT_BYTES {
+pub(super) async fn validate(xml: &str, paths: Vec<PathBuf>) -> Option<Report> {
+    if paths.is_empty() || xml.len() > MAX_DOCUMENT_BYTES {
         return None;
     }
-    let paths = std::env::var_os("KOMPRESS_PEPPOL_VALIDATORS")?;
     // Advisory checks never queue behind other invoices.
     let _slot = SLOTS.try_acquire().ok()?;
-    let attempt = first_report(xml, std::env::split_paths(&paths), ATTEMPT_TIMEOUT);
+    let attempt = first_report(xml, paths.into_iter(), ATTEMPT_TIMEOUT);
     tokio::time::timeout(TOTAL_TIMEOUT, attempt)
         .await
         .ok()
@@ -335,13 +401,51 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn helper(dir: &Path, name: &str, body: &str) -> PathBuf {
+    fn executable(dir: &Path, name: &str, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
-        let source = format!("#!/bin/sh\nset -eu\nread -r xml\n[ \"$xml\" = '<Invoice/>' ] || exit 1\n{body}\n");
+        let source = format!("#!/bin/sh\nset -eu\n{body}\n");
         std::fs::write(&path, source).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
         path
+    }
+
+    #[cfg(unix)]
+    fn helper(dir: &Path, name: &str, body: &str) -> PathBuf {
+        executable(dir, name, &format!("read -r xml\n[ \"$xml\" = '<Invoice/>' ] || exit 1\n{body}"))
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_probe_requires_both_expected_answers_from_the_selected_helper() {
+        let dir = tempfile::tempdir().unwrap();
+        let release = Release::current().unwrap();
+        let clean = r#"printf '{"version":"%s","issues":[]}' "$1""#;
+        let error = r#"printf '{"version":"%s","issues":[{"layer":"peppol","severity":"error","rule_id":"PEPPOL-EN16931-R003","location":"/","message":"Missing reference"}]}' "$1""#;
+        let read_sample = r#"reference=0
+while IFS= read -r line; do
+    case "$line" in *BuyerReference*) reference=1;; esac
+done"#;
+        let script = |body: &str| executable(dir.path(), "sample", &format!("{read_sample}\n{body}"));
+        let both = format!("if [ \"$reference\" = 1 ]; then {clean}; else {error}; fi");
+        let path = script(&both);
+        assert_eq!(availability(&path).await, Health::Available);
+        assert_eq!(probe(&path, release).await, Health::Passed);
+        let wrong_rule = both.replace("R003", "R999");
+        for (body, expected) in [
+            (clean, Health::IncorrectResult),
+            (error, Health::IncorrectResult),
+            (wrong_rule.as_str(), Health::IncorrectResult),
+            ("echo invalid", Health::InvalidReport),
+            (r#"echo '{"version":"old","issues":[]}'"#, Health::WrongVersion),
+            ("exit 1", Health::Failed),
+        ] {
+            assert_eq!(sample_check(&script(body), release, ATTEMPT_TIMEOUT).await, Err(expected));
+        }
+        let hang = script("while :; do :; done");
+        assert_eq!(sample_check(&hang, release, Duration::from_millis(100)).await, Err(Health::TimedOut));
+        assert_eq!(probe(dir.path(), release).await, Health::NotExecutable);
+        assert_eq!(probe(&dir.path().join("absent"), release).await, Health::Missing);
     }
 
     #[cfg(unix)]
