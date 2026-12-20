@@ -1,6 +1,7 @@
 use server::db::DatabaseContext;
 // tests/tables_data/post/post_table_data_steel_decimal_test.rs
 
+use common::cell_input::value_writes;
 use common::proto::kompress::{
     table_definition::{ColumnDefinition, PostTableDefinitionRequest},
     table_script::PostTableScriptRequest,
@@ -228,7 +229,7 @@ async fn test_basic_arithmetic_validation_success(pool: sqlx::PgPool) {
     let data_request = PostTableDataRequest {
         profile_name: "test_arithmetic".to_string(),
         table_name: "invoice".to_string(),
-        data,
+        data: value_writes(data),
     };
 
     let response = post_table_data(&pool, data_request, &indexer_tx)
@@ -282,7 +283,7 @@ async fn test_basic_arithmetic_validation_failure(pool: sqlx::PgPool) {
     let data_request = PostTableDataRequest {
         profile_name: "test_arithmetic_fail".to_string(),
         table_name: "invoice".to_string(),
-        data,
+        data: value_writes(data),
     };
 
     let result = post_table_data(&pool, data_request, &indexer_tx).await;
@@ -353,7 +354,7 @@ async fn test_division_with_precision(pool: sqlx::PgPool) {
     let data_request = PostTableDataRequest {
         profile_name: "test_division".to_string(),
         table_name: "calculation".to_string(),
-        data,
+        data: value_writes(data),
     };
 
     let response = post_table_data(&pool, data_request, &indexer_tx)
@@ -404,7 +405,7 @@ async fn test_complex_formula_validation(pool: sqlx::PgPool) {
     let data_request = PostTableDataRequest {
         profile_name: "test_complex".to_string(),
         table_name: "order".to_string(),
-        data,
+        data: value_writes(data),
     };
 
     let response = post_table_data(&pool, data_request, &indexer_tx)
@@ -455,7 +456,7 @@ async fn test_steel_decimal_function_calls_directly(pool: sqlx::PgPool) {
     let data_request = PostTableDataRequest {
         profile_name: "test_direct".to_string(),
         table_name: "test".to_string(),
-        data,
+        data: value_writes(data),
     };
 
     let response = post_table_data(&pool, data_request, &indexer_tx)
@@ -624,7 +625,7 @@ async fn test_advanced_math_functions(pool: sqlx::PgPool) {
     let data_request = PostTableDataRequest {
         profile_name: "test_advanced_math".to_string(),
         table_name: "calculations".to_string(),
-        data,
+        data: value_writes(data),
     };
 
     let response = post_table_data(&pool, data_request, &indexer_tx)
@@ -818,7 +819,7 @@ async fn test_financial_calculations(pool: sqlx::PgPool) {
     let data_request = PostTableDataRequest {
         profile_name: "test_financial".to_string(),
         table_name: "finance".to_string(),
-        data,
+        data: value_writes(data),
     };
 
     let response = post_table_data(&pool, data_request, &indexer_tx)
@@ -858,7 +859,7 @@ async fn test_precision_handling(pool: sqlx::PgPool) {
     let data_request = PostTableDataRequest {
         profile_name: "test_precision".to_string(),
         table_name: "precision_test".to_string(),
-        data,
+        data: value_writes(data),
     };
 
     let response = post_table_data(&pool, data_request, &indexer_tx)
@@ -925,7 +926,7 @@ async fn test_multiple_script_validations(pool: sqlx::PgPool) {
     let data_request = PostTableDataRequest {
         profile_name: "test_multiple".to_string(),
         table_name: "multi_validation".to_string(),
-        data,
+        data: value_writes(data),
     };
 
     let response = post_table_data(&pool, data_request, &indexer_tx)
@@ -969,7 +970,7 @@ async fn test_steel_script_error_handling(pool: sqlx::PgPool) {
     let data_request = PostTableDataRequest {
         profile_name: "test_errors".to_string(),
         table_name: "error_test".to_string(),
-        data,
+        data: value_writes(data),
     };
 
     let result = post_table_data(&pool, data_request, &indexer_tx).await;
@@ -1015,7 +1016,7 @@ async fn test_decimal_overflow_protection(pool: sqlx::PgPool) {
     let data_request = PostTableDataRequest {
         profile_name: "test_overflow".to_string(),
         table_name: "overflow_test".to_string(),
-        data,
+        data: value_writes(data),
     };
 
     // This should either handle the overflow gracefully or fail with appropriate error

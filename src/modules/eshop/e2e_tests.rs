@@ -281,7 +281,7 @@ async fn erp_set(
             table_name: table.into(),
             id,
             expected_revision: revision,
-            data: HashMap::from([(column.to_string(), Value { kind: Some(value) })]),
+            data: common::cell_input::value_writes([(column.to_string(), Value { kind: Some(value) })]),
         },
         Uuid::new_v4(),
         indexer,
@@ -816,7 +816,7 @@ async fn exchange(pool: sqlx::PgPool) {
         PostTableDataRequest {
             profile_name: PROFILE.into(),
             table_name: "movements".into(),
-            data: HashMap::from([
+            data: common::cell_input::value_writes([
                 (
                     "Variant".to_string(),
                     Value {
@@ -1051,7 +1051,7 @@ async fn starter(pool: sqlx::PgPool) {
         PostTableDataRequest {
             profile_name: PROFILE.into(),
             table_name: "shop_stock_movements".into(),
-            data: HashMap::from([
+            data: common::cell_input::value_writes([
                 (
                     "shop_variant_id".to_string(),
                     Value {
@@ -1192,7 +1192,7 @@ async fn history_tracks_the_saved_request_across_a_delayed_reply(pool: sqlx::PgP
         PostTableDataRequest {
             profile_name: PROFILE.into(),
             table_name: table.into(),
-            data: HashMap::from([(name.into(), Value { kind: Some(Kind::Text("Draft".into())) })]),
+            data: common::cell_input::value_writes([(name.into(), Value { kind: Some(Kind::Text("Draft".into())) })]),
         },
         indexer,
     );
@@ -1332,7 +1332,7 @@ async fn only_a_received_shop_update_can_reassign_a_posting_without_a_reference_
     let (_, expected_revision) = erp_row(&shop.db, table, id).await;
     let request = PutTableDataRequest {
         profile_name: PROFILE.into(), table_name: table.into(), id, expected_revision,
-        data: HashMap::from([("shop_variant_id".into(), Value {
+        data: common::cell_input::value_writes([("shop_variant_id".into(), Value {
             kind: Some(Kind::Link(common::proto::kompress::common::LinkValue { id: to, version: None })),
         })]),
     };
@@ -1392,7 +1392,7 @@ async fn history_ignores_other_tables_disabled_bindings_and_rejected_requests(po
         PostTableDataRequest {
             profile_name: PROFILE.into(),
             table_name: "shop_product_variants".into(),
-            data: HashMap::from([("shop_label".into(), Value { kind: Some(Kind::Text("Draft".into())) })]),
+            data: common::cell_input::value_writes([("shop_label".into(), Value { kind: Some(Kind::Text("Draft".into())) })]),
         },
         &shop.indexer,
     )).await.unwrap();

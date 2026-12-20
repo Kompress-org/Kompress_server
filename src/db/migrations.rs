@@ -233,7 +233,7 @@ mod tests {
             common::proto::kompress::tables_data::PostTableDataRequest {
                 profile_name: "ordinary".into(),
                 table_name: "notes".into(),
-                data: std::collections::HashMap::from([(
+                data: common::cell_input::value_writes([(
                     "text".into(),
                     common::proto::kompress::common::CellValue {
                         kind: Some(common::proto::kompress::common::cell_value::Kind::Text(

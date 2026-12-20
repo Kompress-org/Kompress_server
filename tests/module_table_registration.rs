@@ -1,6 +1,7 @@
 #[path = "common/mod.rs"]
 mod test_support;
 
+use common::cell_input::value_writes;
 use common::proto::kompress::{
     search2, table_definition as td, table_structure, tables_data as data,
 };
@@ -593,7 +594,7 @@ async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPoo
         data::PostTableDataRequest {
             profile_name: "first".into(),
             table_name: "links".into(),
-            data: HashMap::from([
+            data: value_writes([
                 ("reference".into(), text("Allowed A")),
                 ("Copied label".into(), text("Allowed A")),
             ]),
@@ -608,7 +609,7 @@ async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPoo
             data::PostTableDataRequest {
                 profile_name: "first".into(),
                 table_name: "links".into(),
-                data: HashMap::from([
+                data: value_writes([
                     ("reference".into(), crate::test_support::link_cell(2)),
                     ("Copied label".into(), text("Private B")),
                 ]),
@@ -787,7 +788,7 @@ async fn registration_column_removal_cleans_validation_and_preserves_physical_id
         data::PostTableDataRequest {
             profile_name: "first".into(),
             table_name: "registration_columns".into(),
-            data: HashMap::from([
+            data: value_writes([
                 ("note".into(), text("Before")),
                 ("Old note".into(), text("Keep stored data")),
             ]),
@@ -820,7 +821,7 @@ async fn registration_column_removal_cleans_validation_and_preserves_physical_id
         data::PostTableDataRequest {
             profile_name: "first".into(),
             table_name: "registration_columns".into(),
-            data: HashMap::from([("note".into(), text("After"))]),
+            data: value_writes([("note".into(), text("After"))]),
         },
         &indexer,
     )
@@ -916,7 +917,7 @@ async fn registration_column_nullability_reconciles_validation_without_losing_cu
             data::PostTableDataRequest {
                 profile_name: "first".into(),
                 table_name: "registration_required".into(),
-                data: HashMap::from([("marker".into(), text("Missing value"))]),
+                data: value_writes([("marker".into(), text("Missing value"))]),
             },
             &indexer,
         )
@@ -933,7 +934,7 @@ async fn registration_column_nullability_reconciles_validation_without_losing_cu
             data::PostTableDataRequest {
                 profile_name: "first".into(),
                 table_name: "registration_required".into(),
-                data: HashMap::from([("Initial value".into(), text("forbidden"))]),
+                data: value_writes([("Initial value".into(), text("forbidden"))]),
             },
             &indexer,
         )
@@ -945,7 +946,7 @@ async fn registration_column_nullability_reconciles_validation_without_losing_cu
             data::PostTableDataRequest {
                 profile_name: "first".into(),
                 table_name: "registration_required".into(),
-                data: HashMap::from([("Initial value".into(), text("allowed"))]),
+                data: value_writes([("Initial value".into(), text("allowed"))]),
             },
             &indexer,
         )
@@ -1557,7 +1558,7 @@ async fn migrated_lifecycle_provisions_storage_and_uses_shared_save_version_and_
         data::PostTableDataRequest {
             profile_name: "first".into(),
             table_name: "report_links".into(),
-            data: HashMap::from([("Report".into(), text("Original"))]),
+            data: value_writes([("Report".into(), text("Original"))]),
         },
         &rows.indexer_tx,
     )
@@ -2047,7 +2048,7 @@ async fn catalog_feature_reporting_matches_table_rpc_guards(pool: PgPool) {
             data::PostTableDataRequest {
                 profile_name: "first".into(),
                 table_name: name.into(),
-                data: HashMap::from([(
+                data: value_writes([(
                     if name == "notes" { "Note" } else { "Value" }.into(),
                     text("present"),
                 )]),
@@ -2292,7 +2293,7 @@ async fn readonly_module_labels_survive_registration_and_can_be_reset_without_en
             data::PostTableDataRequest {
                 profile_name: "first".into(),
                 table_name: spec.name.clone(),
-                data: HashMap::from([("Client".into(), text("Bob"))]),
+                data: value_writes([("Client".into(), text("Bob"))]),
             },
             &indexer
         )
@@ -2525,7 +2526,7 @@ async fn new_module_columns_allocate_stable_aliases_and_public_rows_resolve_them
             data::PostTableDataRequest {
                 profile_name: "first".into(),
                 table_name: initial.name().into(),
-                data: input,
+                data: value_writes(input),
             },
             &indexer,
         )
@@ -2538,7 +2539,7 @@ async fn new_module_columns_allocate_stable_aliases_and_public_rows_resolve_them
         data::PostTableDataRequest {
             profile_name: "first".into(),
             table_name: initial.name().into(),
-            data: HashMap::from([
+            data: value_writes([
                 ("NUMBER".into(), text("Company value")),
                 ("Contact".into(), text("Contact value")),
                 ("number (3)".into(), text("New value")),
@@ -3875,7 +3876,7 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
                 data::PostTableDataRequest {
                     profile_name: profile.into(),
                     table_name: "targets".into(),
-                    data: HashMap::from([("Target label".into(), text("Same label"))]),
+                    data: value_writes([("Target label".into(), text("Same label"))]),
                 },
                 &indexer,
             )
@@ -3909,7 +3910,7 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
                 data::PostTableDataRequest {
                     profile_name: profile.into(),
                     table_name: "entries".into(),
-                    data: values,
+                    data: value_writes(values),
                 },
                 &indexer,
             )
@@ -3993,7 +3994,7 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
         data::PostTableDataRequest {
             profile_name: "second".into(),
             table_name: "entries".into(),
-            data: managed_row("second", targets[1]),
+            data: value_writes(managed_row("second", targets[1])),
         },
         &indexer,
     )
@@ -4005,7 +4006,7 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
         data::PostTableDataRequest {
             profile_name: "first".into(),
             table_name: "entries".into(),
-            data: managed_row("first", targets[0]),
+            data: value_writes(managed_row("first", targets[0])),
         },
         &indexer,
     )
@@ -4026,7 +4027,7 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
                 data::PostTableDataRequest {
                     profile_name: "first".into(),
                     table_name: "entries".into(),
-                    data: values,
+                    data: value_writes(values),
                 },
                 &indexer
             )
@@ -4045,7 +4046,7 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
                 data::PostTableDataRequest {
                     profile_name: "first".into(),
                     table_name: "entries".into(),
-                    data: values,
+                    data: value_writes(values),
                 },
                 &indexer
             )
@@ -4063,7 +4064,7 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
             data::PostTableDataRequest {
                 profile_name: "first".into(),
                 table_name: "entries".into(),
-                data: duplicate,
+                data: value_writes(duplicate),
             },
             &indexer
         )
@@ -4078,7 +4079,7 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
             data::PostTableDataRequest {
                 profile_name: "first".into(),
                 table_name: "entries".into(),
-                data: managed_row("second", targets[0]),
+                data: value_writes(managed_row("second", targets[0])),
             },
             &indexer
         )
@@ -4091,7 +4092,7 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
             data::PostTableDataRequest {
                 profile_name: "first".into(),
                 table_name: "entries".into(),
-                data: managed_row("first", targets[1]),
+                data: value_writes(managed_row("first", targets[1])),
             },
             &indexer
         )
@@ -4108,7 +4109,7 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
                 table_name: "entries".into(),
                 id: inserted[1].inserted_id,
                 expected_revision: inserted[1].row_revision,
-                data: HashMap::from([("computed".into(), text("foreign"))]),
+                data: value_writes([("computed".into(), text("foreign"))]),
             },
             &indexer
         )
@@ -4124,7 +4125,7 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
             table_name: "entries".into(),
             id: inserted[0].inserted_id,
             expected_revision: inserted[0].row_revision,
-            data: HashMap::from([
+            data: value_writes([
                 ("computed".into(), text("Changed")),
                 ("Payload".into(), text(r#"{"updated":true}"#)),
                 (
@@ -4284,7 +4285,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
                 data::PostTableDataRequest {
                     profile_name: profile.into(),
                     table_name: "targets".into(),
-                    data: HashMap::from([("Target label".into(), text(profile))]),
+                    data: value_writes([("Target label".into(), text(profile))]),
                 },
                 &indexer,
             )
@@ -4313,7 +4314,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
     .await
     .unwrap();
     let imported = |reference: i64| data::TableDataImportRow {
-        data: HashMap::from([
+        data: value_writes([
             ("Renamed input".into(), text("Imported")),
             ("Result".into(), text("first")),
             ("Reference".into(), server::catalog::shared::cell::Cell::Link { id: reference, version: None }.to_proto()),
@@ -4400,11 +4401,11 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
     .await
     .unwrap();
     let staged = <data::TableDataImportRow as prost::Message>::decode(
-        payload.strip_prefix(b"physical-columns-v1\0").unwrap(),
+        payload.strip_prefix(b"physical-columns-v2\0").unwrap(),
     )
     .unwrap();
-    assert_eq!(staged.data["input"], text("Imported"));
-    assert_eq!(staged.data["computed"], text("first"));
+    assert_eq!(staged.data["input"], text("Imported").into());
+    assert_eq!(staged.data["computed"], text("first").into());
     assert!(!staged.data.contains_key("Renamed input"));
     assert!(!staged.data.contains_key("profile_id"));
     rows.commit_table_data_import(request(
@@ -4466,7 +4467,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
             table_name: "targets".into(),
             id: targets[0].inserted_id,
             expected_revision: targets[0].row_revision,
-            data: HashMap::from([("Target label".into(), text("Changed"))]),
+            data: value_writes([("Target label".into(), text("Changed"))]),
         },
         &indexer,
     )
@@ -4511,7 +4512,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
         data::PostTableDataRequest {
             profile_name: "first".into(),
             table_name: "entry_references".into(),
-            data: HashMap::from([(
+            data: value_writes([(
                 "Reference".into(),
                 crate::test_support::link_cell(targets[0].inserted_id),
             )]),
@@ -4574,7 +4575,7 @@ async fn shared_catalog_profile_settings_survive_registration_and_use_scoped_dat
         data::PostTableDataRequest {
             profile_name: "second".into(),
             table_name: "targets".into(),
-            data: HashMap::from([("Target label".into(), text("Second"))]),
+            data: value_writes([("Target label".into(), text("Second"))]),
         },
         &indexer,
     )
@@ -4585,7 +4586,7 @@ async fn shared_catalog_profile_settings_survive_registration_and_use_scoped_dat
         data::PostTableDataRequest {
             profile_name: "second".into(),
             table_name: "entries".into(),
-            data: managed_row("no script", target.inserted_id),
+            data: value_writes(managed_row("no script", target.inserted_id)),
         },
         &indexer,
     )
@@ -5082,7 +5083,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
                 data::PostTableDataRequest {
                     profile_name: profile.into(),
                     table_name: "chart".into(),
-                    data: HashMap::from([("Code".into(), text(code))]),
+                    data: value_writes([("Code".into(), text(code))]),
                 },
                 &indexer,
             )
@@ -5113,7 +5114,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
                 data::PostTableDataRequest {
                     profile_name: profile.into(),
                     table_name: "entries".into(),
-                    data: HashMap::from([
+                    data: value_writes([
                         ("name".into(), text("SAME")),
                         ("tax_point_date".into(), server::catalog::shared::cell::Cell::Temporal("2026-08-12".into()).to_proto()),
                         ("account".into(), text(account)),
@@ -5216,7 +5217,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
                 table_name: "entries".into(),
                 id,
                 expected_revision: revision,
-                data: HashMap::from([(side.into(), crate::test_support::money_cell("15.00", "EUR"))]),
+                data: value_writes([(side.into(), crate::test_support::money_cell("15.00", "EUR"))]),
             },
             &indexer,
         )
@@ -5473,7 +5474,7 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
             data::PostTableDataRequest {
                 profile_name: profile.into(),
                 table_name: "notes".into(),
-                data: HashMap::from([("Note".into(), text("Invoice"))]),
+                data: value_writes([("Note".into(), text("Invoice"))]),
             },
             &indexer,
         )

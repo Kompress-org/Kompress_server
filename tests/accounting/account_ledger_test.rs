@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use common::cell_input::value_writes;
 use common::proto::kompress::accounting::{
     CorrectJournalRequest, JournalLineCorrection, JournalLineInput, JournalSide,
     PostJournalRequest, SoftDeleteJournalLineRequest,
@@ -129,7 +130,7 @@ impl Fixture {
             PostTableDataRequest {
                 profile_name: self.profile.clone(),
                 table_name: "account_ledger_rows".into(),
-                data,
+                data: value_writes(data),
             },
             self.actor,
             Uuid::new_v4(),
@@ -153,7 +154,7 @@ impl Fixture {
                 table_name: "account_ledger_rows".into(),
                 id: row.inserted_id,
                 expected_revision: row.row_revision,
-                data,
+                data: value_writes(data),
             },
             self.actor,
             &self.indexer,
@@ -332,7 +333,7 @@ async fn foreign_source_rate_correction_records_both_currency_streams() {
         table_name: "account_ledger_rows".into(),
         id: row.inserted_id,
         expected_revision: row.row_revision,
-        data: HashMap::from([("rate".into(), crate::common::link_cell(next))]),
+        data: value_writes([("rate".into(), crate::common::link_cell(next))]),
     }).await.unwrap();
     assert_history(
         &f.history(f.accounts[0], None).await,
@@ -509,7 +510,7 @@ async fn chart_fields_depending_on_postings_are_locked() {
                 table_name: "chart_of_accounts".into(),
                 id,
                 expected_revision: revision,
-                data: HashMap::from([(column.into(), text(value))]),
+                data: value_writes([(column.into(), text(value))]),
             },
             f.actor,
             &f.indexer,

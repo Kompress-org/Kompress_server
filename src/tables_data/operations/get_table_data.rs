@@ -136,6 +136,8 @@ pub(crate) async fn load_table_data_version_with_resolved(
     let source_table_id = source_plan.resolved.table_definition_id;
     let mut loaded = load_table_data_payload_with_plan(
         db_pool,
+        read_plans,
+        readable_link_targets,
         &profile_name,
         &source_plan,
         record_id,
@@ -879,6 +881,8 @@ fn row_money_currency(
 
 async fn load_table_data_payload_with_plan(
     db_pool: &DatabaseContext,
+    read_plans: &crate::catalog::shared::read_plan_cache::ReadPlans,
+    readable_link_targets: Option<&HashSet<i64>>,
     profile_name: &str,
     plan: &TableReadPlan,
     record_id: i64,
@@ -989,6 +993,9 @@ async fn load_table_data_payload_with_plan(
         crate::catalog::shared::link_paths::copied_positions_sql(plan.resolved.table_definition_id, "current_source.id")
     };
     select_columns.push(format!("{positions} AS __positions"));
+    if is_saved_version {
+        select_columns.push("saved_snapshot.snapshot -> '$value_overrides' AS __value_overrides".to_owned());
+    }
     let columns_clause = select_columns.join(", ");
 
     let sql = if is_saved_version {
@@ -1098,12 +1105,36 @@ async fn load_table_data_payload_with_plan(
         }
     }
 
-    // Overrides describe the row as it is now, not a saved version.
+    // Never mix the current override author, mode or source into an old version.
     let mut value_overrides = if is_saved_version {
-        Vec::new()
+        let saved: Option<sqlx::types::Json<Vec<super::value_overrides::SavedOverride>>> =
+            row.try_get("__value_overrides").map_err(plan_row_error)?;
+        let mut warnings = Vec::new();
+        for entry in saved.into_iter().flat_map(|entries| entries.0) {
+            let Some(column) = plan.column_mappings.iter().find(|c| c.id == entry.column_id) else { continue };
+            let Some(actual) = data.get(&column.display_name) else { continue };
+            let mut warning = entry.warning;
+            warning.column = column.display_name.clone();
+            warning.actual_value = actual.clone();
+            if let Some((table, field)) = entry.copied_from {
+                // A manual clear stays manual even when access to the
+                // underlying copy was revoked after this version was saved.
+                let allowed = readable_link_targets.is_none_or(|ids| ids.contains(&table));
+                let source = links.iter().find(|link| link.target.table_definition_id == table);
+                let visible = if let Some(link) = source.filter(|_| allowed) {
+                    let target = read_plans.load(table, || load_table_read_plan(db_pool, link.target.clone())).await?;
+                    target.column_mappings.iter().any(|c| c.id == field && target.column_visibility.is_visible(&c.display_name))
+                } else {
+                    false
+                };
+                if !visible { warning.expected_value.clear() }
+            }
+            warnings.push(warning);
+        }
+        warnings
     } else {
         let mut connection = db_pool.acquire().await.map_err(crate::error::internal)?;
-        super::script_overrides::warnings(&mut connection, plan.resolved.table_definition_id, record_id)
+        super::value_overrides::warnings(&mut connection, plan.resolved.table_definition_id, record_id)
             .await?
     };
     value_overrides.retain(|warning| plan.column_visibility.is_visible(&warning.column));

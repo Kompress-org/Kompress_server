@@ -239,12 +239,10 @@ mod server_computed_tests {
         table_script::PostTableScriptRequest,
         tables_data::{GetTableDataRequest, PostTableDataRequest, PutTableDataRequest},
     };
-    use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
+    use common::proto::kompress::common::{CellValue, CellWrite, cell_value::Kind};
 
-    fn integer(value: i64) -> Value {
-        Value {
-            kind: Some(Kind::Integer(value)),
-        }
+    fn integer(value: i64) -> CellWrite {
+        CellValue { kind: Some(Kind::Integer(value)) }.into()
     }
 
     /// The app supplies script-computed values and the server checks them; a
@@ -271,6 +269,7 @@ mod server_computed_tests {
                     ColumnDefinition {
                         name: "double".into(),
                         field_type: "int".into(),
+                        required: true,
                         ..Default::default()
                     },
                 ],
@@ -298,7 +297,7 @@ mod server_computed_tests {
         .await
         .unwrap();
         let (indexer, _indexed) = tokio::sync::mpsc::channel(64);
-        let request = |data: HashMap<String, Value>| PostTableDataRequest {
+        let request = |data: HashMap<String, CellWrite>| PostTableDataRequest {
             profile_name: "computed".into(),
             table_name: "items".into(),
             data,
@@ -314,6 +313,14 @@ mod server_computed_tests {
             )
         };
 
+        // Required derived outputs report their missing inputs before
+        // evaluating or comparing the assertion, on insert as on update.
+        let missing_input = super::super::post_table_data(
+            &pool, request(HashMap::from([("double".into(), integer(6))])), &indexer,
+        ).await.unwrap_err();
+        assert_eq!(missing_input.code(), tonic::Code::InvalidArgument);
+        assert_eq!(common::grpc_error::import_row_problem(&missing_input).unwrap().column, "quantity");
+
         // The app's path still requires the value.
         let missing = super::super::post_table_data(
             &pool,
@@ -322,6 +329,19 @@ mod server_computed_tests {
         )
         .await;
         assert_eq!(missing.unwrap_err().code(), tonic::Code::InvalidArgument);
+
+        for (assertion, code) in [
+            (integer(7), tonic::Code::FailedPrecondition),
+            (CellWrite::automatic(), tonic::Code::InvalidArgument),
+            (CellWrite::manual(CellValue { kind: Some(Kind::Integer(6)) }), tonic::Code::InvalidArgument),
+        ] {
+            let result = super::super::post_table_data(
+                &pool,
+                request(HashMap::from([("quantity".into(), integer(3)), ("double".into(), assertion)])),
+                &indexer,
+            ).await;
+            assert_eq!(result.unwrap_err().code(), code);
+        }
 
         // A server-side writer gets it computed, and a value it does send is checked.
         let actor = uuid::Uuid::new_v4();
@@ -374,6 +394,13 @@ mod server_computed_tests {
             .await
             .is_err()
         );
+        let mut stale = update(revision);
+        stale.data.insert("double".into(), integer(6));
+        let mismatch = super::super::put_table_data_for_actor_timezone(
+            &pool, stale, actor, &indexer, "UTC", None,
+        ).await.unwrap_err();
+        assert_eq!(mismatch.code(), tonic::Code::FailedPrecondition);
+        assert_eq!(read(id).await.unwrap().data["quantity"], "3");
         super::super::put_table_data_server_computed(
             &pool,
             update(revision),

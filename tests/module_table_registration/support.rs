@@ -151,7 +151,7 @@ impl Fixture {
             data::PostTableDataRequest {
                 profile_name: profile.into(),
                 table_name: table.into(),
-                data: values,
+                data: common::cell_input::value_writes(values),
             },
             &self.rows.indexer_tx,
         )

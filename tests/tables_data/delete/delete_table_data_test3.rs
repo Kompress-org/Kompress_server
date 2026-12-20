@@ -194,7 +194,7 @@ async fn test_delete_preserves_all_other_fields(
     let category_req = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
-        data: category_data,
+        data: value_writes(category_data),
     };
     let category_res = post_table_data(&context.pool, category_req, &context.indexer_tx).await.unwrap();
     let category_id = category_res.inserted_id;
@@ -317,7 +317,7 @@ async fn test_delete_then_post_same_data(
     let category_req = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
-        data: category_data.clone(),
+        data: value_writes(category_data.clone()),
     };
     let first_res = post_table_data(&context.pool, category_req, &context.indexer_tx).await.unwrap();
     let first_id = first_res.inserted_id;
@@ -334,7 +334,7 @@ async fn test_delete_then_post_same_data(
     let second_req = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
-        data: category_data,
+        data: value_writes(category_data),
     };
     let second_res = post_table_data(&context.pool, second_req, &context.indexer_tx).await.unwrap();
     
@@ -371,7 +371,7 @@ async fn test_multiple_deletes_then_recreate_pattern(
         let create_req = PostTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.category_table.clone(),
-            data: category_data,
+            data: value_writes(category_data),
         };
         let create_res = post_table_data(&context.pool, create_req, &context.indexer_tx).await.unwrap();
         all_ids.push(create_res.inserted_id);
@@ -424,7 +424,7 @@ async fn test_delete_performance_with_many_records(
         let create_req = PostTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.category_table.clone(),
-            data: category_data,
+            data: value_writes(category_data),
         };
         let create_res = post_table_data(&context.pool, create_req, &context.indexer_tx).await.unwrap();
         record_ids.push(create_res.inserted_id);
@@ -466,7 +466,7 @@ async fn test_rapid_sequential_deletes(
         let create_req = PostTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.category_table.clone(),
-            data: category_data,
+            data: value_writes(category_data),
         };
         let create_res = post_table_data(&context.pool, create_req, &context.indexer_tx).await.unwrap();
         record_ids.push(create_res.inserted_id);
@@ -561,7 +561,7 @@ async fn test_delete_maintains_foreign_key_constraints(
     let category_req = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
-        data: category_data,
+        data: value_writes(category_data),
     };
     let category_res = post_table_data(&context.pool, category_req, &context.indexer_tx).await.unwrap();
     let category_id = category_res.inserted_id;
@@ -576,7 +576,7 @@ async fn test_delete_maintains_foreign_key_constraints(
     let product_req = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
-        data: product_data,
+        data: value_writes(product_data),
     };
     let product_res = post_table_data(&context.pool, product_req, &context.indexer_tx).await.unwrap();
     

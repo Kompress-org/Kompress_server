@@ -8,7 +8,7 @@ use tonic::Code;
 
 use super::{actor, assert_code, authenticated, reload_permissions};
 use super::super::lifecycle_policy_test::{Fixture, column, copied, integer, ledger_goods, projected, text};
-use crate::common::{automatic_cell, decimal_cell, link_cell, manual_cell, money_cell, reset_cell};
+use crate::common::{automatic_cell, decimal_cell, link_cell, manual_cell, money_cell};
 
 fn source(request: &CopiedFieldsRequest, column: &str) -> common::proto::kompress::tables_data::LedgerPositionRequest {
     use common::proto::kompress::tables_data::{CopiedFieldOrigin, GetTableDataVersionRequest, LedgerPositionRequest};
@@ -35,20 +35,32 @@ async fn review(f: &Fixture, id: i64, column: &str, action: CopiedFieldAction) -
 }
 
 async fn prod10_card() -> (Fixture, i64) {
+    stock_card("rok_2017_prod10.kompress-profile.json", vec![]).await
+}
+
+async fn prod11_card() -> (Fixture, i64) {
+    use common::proto::kompress::common::{CellValue, cell_value::Kind};
+    // Both ledger inputs are absent until the new card has been inserted.
+    let empty = CellValue { kind: Some(Kind::Empty(Default::default())) };
+    stock_card("rok_2017_prod11.kompress-profile.json", vec![("Hodnota", empty)]).await
+}
+
+async fn stock_card(file: &str, mut fields: Vec<(&str, common::proto::kompress::common::CellValue)>) -> (Fixture, i64) {
     use crate::table_definition::portable_profile_blueprint_test::import_rok2017_profile;
     let mut f = Fixture::new().await;
-    let (profile, suggestions) = import_rok2017_profile(&f.pool, "rok_2017_prod10.kompress-profile.json").await;
-    assert!(suggestions.is_empty(), "prod10 already uses copied values: {suggestions:?}");
+    let (profile, suggestions) = import_rok2017_profile(&f.pool, file).await;
+    assert!(suggestions.is_empty(), "{file} already uses copied values: {suggestions:?}");
     f.profile = profile;
     let product = f.post("Sk_Osnova", vec![("C.Tovaru", integer(1)), ("Tovar", text("Bolt"))]).await.unwrap();
-    let card = f.post("Skladova_karta", vec![
+    fields.extend([
         ("C.Karty", text("A")), ("C.Tovaru", link_cell(product)), ("Sarza", text("B1")),
         ("Balenie", text("12")), ("PC", money_cell("10.00", "EUR")), ("DPH %", decimal_cell("20")),
-    ]).await.unwrap();
+    ]);
+    let card = f.post("Skladova_karta", fields).await.unwrap();
     (f, card)
 }
 
-async fn prod10_receipt(f: &Fixture, card: i64) -> i64 {
+async fn stock_receipt(f: &Fixture, card: i64) -> i64 {
     f.post("Prijem", vec![
         ("Karta", link_cell(card)), ("Pocet_MJ", decimal_cell("10")),
         ("Cena", money_cell("8.00", "EUR")), ("Spolu", money_cell("80.00", "EUR")),
@@ -94,12 +106,25 @@ async fn prod10_issue_keeps_price_and_batch_independent_and_reposts_the_effectiv
         assert!(copy.overridable);
     }
 
-    prod10_receipt(&f, card).await;
+    stock_receipt(&f, card).await;
     let id = f.post("Vydaj", vec![
-        ("Karta", link_cell(card)), ("Pocet_MJ", decimal_cell("2")), ("Cena", manual_cell(money_cell("10.00", "EUR"))),
-        ("Spolu", money_cell("20.00", "EUR")),
+        ("Karta", link_cell(card).into()), ("Pocet_MJ", decimal_cell("2").into()), ("Cena", manual_cell(money_cell("10.00", "EUR"))),
+        ("Spolu", money_cell("20.00", "EUR").into()),
     ]).await.unwrap();
     f.put("Skladova_karta", card, vec![("PC", money_cell("12.00", "EUR")), ("Sarza", text("B2"))]).await.unwrap();
+    let revision = f.revision("Vydaj", id).await;
+    let disagreement = f.put("Vydaj", id, vec![
+        ("Cena", automatic_cell()), ("Pocet_MJ", decimal_cell("3").into()),
+        ("Spolu", money_cell("36.00", "EUR").into()),
+    ]).await.unwrap_err();
+    assert_eq!(disagreement.code(), Code::FailedPrecondition);
+    assert_eq!(
+        disagreement.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(),
+        common::grpc_error::COMPUTED_VALUE_MISMATCH_REASON,
+    );
+    assert_eq!(f.revision("Vydaj", id).await, revision);
+    assert_eq!(f.read("Skladova_karta", card, "Pocet_MJ").await, "8");
+    assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "60.00");
     let price = refresh_copy(&f, "Vydaj", id, "Cena").await;
     assert_eq!(price.copied, Some(money_cell("10.00", "EUR")));
     assert_eq!(price.manual, price.copied);
@@ -107,7 +132,7 @@ async fn prod10_issue_keeps_price_and_batch_independent_and_reposts_the_effectiv
     assert_eq!(f.read("Vydaj", id, "Sarza").await, "B1");
     assert_eq!(f.read("Vydaj", id, "Spolu").await, "20.00");
     assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "60.00");
-    f.put("Vydaj", id, vec![("Cena", reset_cell()), ("Spolu", money_cell("24.00", "EUR"))]).await.unwrap();
+    f.put("Vydaj", id, vec![("Cena", automatic_cell()), ("Spolu", money_cell("24.00", "EUR").into())]).await.unwrap();
     assert_eq!(f.read("Vydaj", id, "Cena").await, "12.00");
     assert_eq!(f.read("Vydaj", id, "Spolu").await, "24.00");
     assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "56.00");
@@ -137,11 +162,11 @@ async fn prod10_order_keeps_transaction_terms_while_descriptions_follow_the_cata
         assert_eq!(copy.overridable, matches!(column, "JPC" | "DPH %"));
     }
 
-    prod10_receipt(&f, card).await;
+    stock_receipt(&f, card).await;
     let order = f.post("Zakazka", vec![("C.Zakazky", text("Z2"))]).await.unwrap();
     let line = f.post("Tovar", vec![
-        ("C.Zakazky", link_cell(order)), ("C.Karty", link_cell(card)),
-        ("PocetMJ", decimal_cell("1")), ("NC", money_cell("8.00", "EUR")),
+        ("C.Zakazky", link_cell(order).into()), ("C.Karty", link_cell(card).into()),
+        ("PocetMJ", decimal_cell("1").into()), ("NC", money_cell("8.00", "EUR").into()),
         ("JPC", manual_cell(money_cell("9.00", "EUR"))), ("DPH %", manual_cell(decimal_cell("15"))),
     ]).await.unwrap();
     let product = f.read("Skladova_karta", card, "C.Tovaru").await.parse::<i64>().unwrap();
@@ -168,7 +193,7 @@ async fn prod10_order_keeps_transaction_terms_while_descriptions_follow_the_cata
 async fn prod10_receipt_correction_keeps_the_order_cost_at_its_copied_movement_until_refresh() {
     let (f, card) = prod10_card().await;
     assert_eq!(f.read("Skladova_karta", card, "Nakupna_cena").await, "0.00");
-    let receipt = prod10_receipt(&f, card).await;
+    let receipt = stock_receipt(&f, card).await;
     assert_code(f.post("Prijem", vec![
         ("Karta", link_cell(card)), ("Pocet_MJ", decimal_cell("1")),
         ("Cena", money_cell("7.00", "EUR")), ("Spolu", money_cell("7.00", "EUR")),
@@ -199,6 +224,83 @@ async fn prod10_receipt_correction_keeps_the_order_cost_at_its_copied_movement_u
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn prod11_allows_advance_orders_and_rejects_physical_overdraws_atomically() {
+    let (f, card) = prod11_card().await;
+    let order = f.post("Zakazka", vec![("C.Zakazky", text("Z1"))]).await.unwrap();
+    f.post("Tovar", vec![
+        ("C.Zakazky", link_cell(order)), ("C.Karty", link_cell(card)),
+        ("PocetMJ", decimal_cell("12")), ("NC", money_cell("0.00", "EUR")),
+    ]).await.unwrap();
+    assert_eq!(f.read("Skladova_karta", card, "Pocet_MJ").await, "0");
+
+    let issue = |qty, total| vec![
+        ("Karta", link_cell(card)), ("Pocet_MJ", decimal_cell(qty)), ("Spolu", money_cell(total, "EUR")),
+    ];
+    let overdraw = |error: tonic::Status| {
+        assert_eq!(error.code(), Code::FailedPrecondition, "{error:?}");
+        assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-ledger-negative-balance");
+    };
+    overdraw(f.post("Vydaj", issue("1", "10.00")).await.unwrap_err());
+    let receipt = stock_receipt(&f, card).await;
+    let id = f.post("Vydaj", issue("10", "100.00")).await.unwrap();
+    overdraw(f.put("Vydaj", id, vec![
+        ("Pocet_MJ", decimal_cell("11")), ("Spolu", money_cell("110.00", "EUR")),
+    ]).await.unwrap_err());
+    overdraw(f.put("Prijem", receipt, vec![
+        ("Pocet_MJ", decimal_cell("9")), ("Spolu", money_cell("72.00", "EUR")),
+    ]).await.unwrap_err());
+    overdraw(f.delete("Prijem", receipt).await.unwrap_err());
+    assert_eq!(f.read("Vydaj", id, "Pocet_MJ").await, "10");
+    assert_eq!(f.read("Prijem", receipt, "Pocet_MJ").await, "10");
+    assert_eq!(f.read("Skladova_karta", card, "Pocet_MJ").await, "0");
+    assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "0.00");
+    f.delete("Vydaj", id).await.unwrap();
+    assert_eq!(f.read("Skladova_karta", card, "Pocet_MJ").await, "10");
+    assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "80.00");
+
+    let (first, second) = tokio::join!(
+        f.post("Vydaj", issue("6", "60.00")),
+        f.post("Vydaj", issue("6", "60.00")),
+    );
+    match (first, second) {
+        (Ok(_), Err(error)) | (Err(error), Ok(_)) => overdraw(error),
+        results => panic!("only one issue should fit the available stock: {results:?}"),
+    }
+    assert_eq!(f.read("Skladova_karta", card, "Pocet_MJ").await, "4");
+    assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "32.00");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn prod11_values_remaining_units_at_receipt_cost_independently_of_sale_price() {
+    let (f, card) = prod11_card().await;
+    let receipt = stock_receipt(&f, card).await;
+    assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "80.00");
+    let id = f.post("Vydaj", vec![
+        ("Karta", link_cell(card).into()), ("Pocet_MJ", decimal_cell("3").into()),
+        ("Cena", manual_cell(money_cell("12.00", "EUR"))), ("Spolu", money_cell("36.00", "EUR").into()),
+    ]).await.unwrap();
+    assert_eq!(f.read("Skladova_karta", card, "Pocet_MJ").await, "7");
+    assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "56.00");
+    f.put("Vydaj", id, vec![
+        ("Cena", automatic_cell()), ("Spolu", money_cell("30.00", "EUR").into()),
+    ]).await.unwrap();
+    assert_eq!(f.read("Vydaj", id, "Spolu").await, "30.00");
+    assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "56.00");
+
+    f.put("Prijem", receipt, vec![
+        ("Cena", money_cell("9.00", "EUR")), ("Spolu", money_cell("90.00", "EUR")),
+    ]).await.unwrap();
+    assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "63.00");
+    assert_eq!(f.read("Vydaj", id, "Spolu").await, "30.00");
+    f.put("Vydaj", id, vec![
+        ("Pocet_MJ", decimal_cell("9.5")), ("Spolu", money_cell("95.00", "EUR")),
+    ]).await.unwrap();
+    assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "4.50");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn manual_copy_intent_survives_equal_prices_and_selective_refresh_until_reset() {
     use common::proto::kompress::common::{CellValue, Empty, cell_value::Kind};
     let empty = || CellValue { kind: Some(Kind::Empty(Empty {})) };
@@ -211,15 +313,14 @@ async fn manual_copy_intent_survives_equal_prices_and_selective_refresh_until_re
     purchase.linked_value.as_mut().unwrap().overridable = true;
     f.define("lines", vec![copied("product", "products"), purchase]).await;
     let product = f.post("products", vec![("amount", price())]).await.unwrap();
-    let line = |value| vec![("product", link_cell(product)), ("PURCHASE", value)];
+    let line = |value: common::proto::kompress::common::CellWrite| vec![("product", link_cell(product).into()), ("PURCHASE", value)];
     let pinned = f.post("lines", line(manual_cell(price()))).await.unwrap();
     let automatic = f.post("lines", line(automatic_cell())).await.unwrap();
-    let edited = f.post("lines", line(reset_cell())).await.unwrap();
+    let edited = f.post("lines", vec![("product", link_cell(product))]).await.unwrap();
     let revision = f.revision("lines", edited).await;
     f.put("lines", edited, vec![("purchase", manual_cell(price()))]).await.unwrap();
     assert!(f.revision("lines", edited).await > revision);
-    for invalid in [price(), money_cell("99.00", "EUR"), empty(), manual_cell(empty()), manual_cell(text("")),
-        manual_cell(reset_cell()), manual_cell(automatic_cell()), manual_cell(manual_cell(price()))] {
+    for invalid in [price().into(), money_cell("99.00", "EUR").into(), empty().into(), common::proto::kompress::common::CellWrite::default()] {
         assert_code(f.post("lines", line(invalid.clone())).await, Code::InvalidArgument);
         assert_code(f.put("lines", edited, vec![("purchase", invalid)]).await, Code::InvalidArgument);
     }
@@ -239,10 +340,81 @@ async fn manual_copy_intent_survives_equal_prices_and_selective_refresh_until_re
         assert_eq!(f.read("lines", id, "purchase").await, if id == automatic { "120.00" } else { "100.00" });
     }
     f.put("products", product, vec![("amount", money_cell("140.00", "EUR"))]).await.unwrap();
-    f.put("lines", pinned, vec![("purchase", reset_cell())]).await.unwrap();
+    f.put("lines", pinned, vec![("purchase", automatic_cell())]).await.unwrap();
     assert_eq!(f.read("lines", pinned, "purchase").await, "120.00");
     f.put("lines", edited, vec![("purchase", automatic_cell())]).await.unwrap();
     assert_eq!(f.read("lines", edited, "purchase").await, "120.00");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn cleared_copy_survives_refresh_and_restore_even_when_the_original_was_null() {
+    use common::proto::kompress::tables_data::{
+        GetTableDataRequest, GetTableDataVersionRequest, PutTableDataRequest, RowRestoreRequest,
+    };
+    let f = Fixture::new().await;
+    f.define("products", vec![column("name", "text"), column("batch", "text")]).await;
+    let mut batch = projected("batch", "product", "batch", LinkMode::Copied);
+    batch.linked_value.as_mut().unwrap().overridable = true;
+    f.define("lines", vec![copied("product", "products"), batch, column("note", "text")]).await;
+    let product = f.post("products", vec![("name", text("Lamp"))]).await.unwrap();
+    let id = f.post("lines", vec![("product", link_cell(product))]).await.unwrap();
+    let writer = crate::common::data_writer(&f.pool, &f.profile).await;
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let revision = f.revision("lines", id).await;
+    let empty = server::catalog::shared::cell::Cell::Empty.to_proto();
+    let cleared = server::tables_data::put_table_data_for_actor_timezone(&f.pool, PutTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "lines".into(), id,
+        expected_revision: revision, data: [("batch".into(), manual_cell(empty.clone()))].into(),
+    }, writer, &f.indexer, "UTC", None).await.unwrap();
+    assert!(cleared.row_revision > revision);
+    let entry = &cleared.value_overrides[0];
+    assert_eq!(entry.overridden_by, Some(writer.to_string()));
+    assert!(!entry.overridden_at.is_empty());
+    assert_eq!(entry.actual_value, "");
+    assert_eq!(entry.expected_value, "");
+
+    f.put("products", product, vec![("batch", text("B2"))]).await.unwrap();
+    let preview = refresh_copy(&f, "lines", id, "batch").await;
+    assert_eq!(preview.manual, Some(empty.clone()));
+    assert_eq!(preview.latest, Some(text("B2")));
+    assert_eq!(preview.after, Some(empty));
+    f.put("lines", id, vec![("note", text("Keep blank"))]).await.unwrap();
+    let current = server::tables_data::get_table_data(&f.pool, GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "lines".into(), id,
+    }).await.unwrap();
+    assert_eq!(current.data["batch"], "");
+    let retained = &current.value_overrides[0];
+    assert_eq!(retained.overridden_at, entry.overridden_at);
+    assert_eq!(retained.overridden_by, entry.overridden_by);
+    assert_eq!(retained.expected_value, "B2");
+
+    f.snapshot("lines", id).await.unwrap();
+    f.put("lines", id, vec![("batch", automatic_cell())]).await.unwrap();
+    assert_eq!(f.read("lines", id, "batch").await, "B2");
+    let version = GetTableDataVersionRequest {
+        profile_name: f.profile.clone(), table_name: "lines".into(), id, version: 1,
+    };
+    let history = server::tables_data::get_table_data_version_for_timezone(
+        &f.pool, version.clone(), "UTC",
+    ).await.unwrap();
+    assert_eq!(history.data["batch"], "");
+    assert_eq!(history.value_overrides, current.value_overrides);
+    let restricted = server::tables_data::get_table_data_version_for_timezone_with_link_access(
+        &f.pool, version, "UTC", Some(&std::collections::HashSet::new()),
+    ).await.unwrap();
+    let mut redacted = retained.clone();
+    redacted.expected_value.clear();
+    assert_eq!(restricted.value_overrides, [redacted]);
+    let restore = |preview_token| authenticated(writer, RowRestoreRequest {
+        profile_name: f.profile.clone(), table_name: "lines".into(), id, version: 1,
+        preview_token, ..Default::default()
+    });
+    let changes = service.preview_row_restore(restore(String::new())).await.unwrap().into_inner();
+    service.restore_row_version(restore(changes.preview_token)).await.unwrap();
+    assert_eq!(f.read("lines", id, "batch").await, "");
+    f.put("lines", id, vec![("batch", automatic_cell())]).await.unwrap();
+    assert_eq!(f.read("lines", id, "batch").await, "B2");
 }
 
 #[tokio::test]
@@ -269,7 +441,7 @@ async fn switching_products_distinguishes_an_explicit_old_price_from_an_omitted_
     assert_eq!(status.review_link_columns, ["product"]);
     assert!(status.owner_link_column.is_none());
     for id in [negotiated, automatic] {
-        let mut data = std::collections::HashMap::from([("PRODUCT".to_owned(), link_cell(second))]);
+        let mut data = std::collections::HashMap::from([("PRODUCT".to_owned(), link_cell(second).into())]);
         if id == negotiated { data.insert("purchase".into(), manual_cell(money_cell("100.00", "EUR"))); }
         let update = PutTableDataRequest {
             profile_name: f.profile.clone(), table_name: "lines".into(), id, data,
@@ -325,7 +497,7 @@ async fn a_reference_preview_is_bound_to_the_new_product_even_when_its_price_sta
     let mut request = PutTableDataConfirmedRequest {
         update: Some(PutTableDataRequest {
             profile_name: f.profile.clone(), table_name: "lines".into(), id,
-            data: [("product".into(), link_cell(second))].into(), expected_revision: f.revision("lines", id).await,
+            data: common::cell_input::value_writes([("product".into(), link_cell(second))]), expected_revision: f.revision("lines", id).await,
         }),
         owner_move: Some(Default::default()), ..Default::default()
     };
@@ -349,7 +521,7 @@ async fn refresh_one_copy_protects_its_generation_and_keeps_the_manual_price() {
     ]).await;
     let prices = |buy, sell| vec![("buy", integer(buy)), ("sell", integer(sell))];
     let product = f.post("products", prices(150, 300)).await.unwrap();
-    let line = f.post("lines", vec![("product", link_cell(product)), ("purchase", manual_cell(integer(130)))]).await.unwrap();
+    let line = f.post("lines", vec![("product", link_cell(product).into()), ("purchase", manual_cell(integer(130)))]).await.unwrap();
     f.put("products", product, prices(200, 400)).await.unwrap();
     let writer = crate::common::data_writer(&f.pool, &f.profile).await;
     let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
@@ -526,7 +698,7 @@ async fn accepting_the_same_product_reviews_even_equal_balances_at_different_mov
     let mut request = PutTableDataConfirmedRequest {
         update: Some(PutTableDataRequest {
             profile_name: f.profile.clone(), table_name: "lines".into(), id: line,
-            data: [("product".into(), selected)].into(), expected_revision: revision,
+            data: common::cell_input::value_writes([("product".into(), selected)]), expected_revision: revision,
         }),
         owner_move: Some(Default::default()), ..Default::default()
     };

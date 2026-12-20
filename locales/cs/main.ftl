@@ -2613,8 +2613,7 @@ server-cell-invalid-money = Neplatná peněžní hodnota pro sloupec „{ $v0 }�
 server-cell-invalid-text = Neplatný vstup pro sloupec „{ $v0 }“: { $v1 }
 server-cell-kind-missing = Sloupec „{ $v0 }“ vyžaduje druh hodnoty.
 server-cell-value-mode = Zde nelze nastavit režim hodnoty ve sloupci „{ $v0 }“.
-server-cell-value-mode-required = Ve sloupci „{ $v0 }“ vyberte automatickou nebo ruční hodnotu či obnovení původní hodnoty.
-server-cell-copy-mode = Pro přepsání kopie ve sloupci „{ $v0 }“ zadejte neprázdnou hodnotu.
+server-cell-value-mode-required = Ve sloupci „{ $v0 }“ vyberte automatickou nebo ruční hodnotu.
 server-cell-money-currency = Peněžní hodnota pro sloupec „{ $v0 }“ musí být v měně { $v1 }, ale má měnu { $v2 }.
 
 server-company-directory-immutable = Snímky registrových firem a identity zdrojů nelze upravovat

@@ -35,7 +35,7 @@ async fn test_update_table_data_database_error(
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
     let result =
@@ -64,7 +64,7 @@ async fn test_update_required_foreign_key_to_null_fails(
     let category_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
-        data: category_data,
+        data: value_writes(category_data),
     };
     let category_response = post_table_data(
         &context.pool,
@@ -85,7 +85,7 @@ async fn test_update_required_foreign_key_to_null_fails(
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
-        data: product_data,
+        data: value_writes(product_data),
     };
     let product_response =
         post_table_data(&context.pool, product_request, &context.indexer_tx)
@@ -104,7 +104,7 @@ async fn test_update_required_foreign_key_to_null_fails(
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
         id: product_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
 
@@ -158,7 +158,7 @@ async fn test_update_type_mismatch_string_for_integer(
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: created.id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: created.row_revision,
     };
 
@@ -193,7 +193,7 @@ async fn test_update_type_mismatch_number_for_boolean(
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: created.id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: created.row_revision,
     };
 
@@ -240,7 +240,7 @@ async fn test_update_with_various_valid_timestamp_formats(
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             id: created.id,
-            data: update_data,
+            data: value_writes(update_data),
             expected_revision: revision,
         };
 

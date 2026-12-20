@@ -14,7 +14,6 @@ use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
 use crate::table_definition::{post_table_definition, set_column_ledger_postings};
 use crate::tables_data::{delete_table_data, get_table_data, post_table_data, put_table_data};
-use std::collections::HashMap;
 use tokio::sync::mpsc;
 use tonic::Code;
 
@@ -143,7 +142,7 @@ async fn goods(pool: &DatabaseContext, indexer_tx: &mpsc::Sender<IndexCommand>) 
         PostTableDataRequest {
             profile_name: PROFILE.to_string(),
             table_name: "goods".to_string(),
-            data: HashMap::from([("name".to_string(), text("Chair"))]),
+            data: common::cell_input::value_writes([("name".to_string(), text("Chair"))]),
         },
         indexer_tx,
     )
@@ -179,7 +178,7 @@ async fn post_move(
             table_name: "moves".to_string(),
             data: data
                 .into_iter()
-                .map(|(name, value)| (name.to_string(), value))
+                .map(|(name, value)| (name.to_string(), value.into()))
                 .collect(),
         },
         indexer_tx,
@@ -202,7 +201,7 @@ async fn put_move(
             id,
             data: data
                 .into_iter()
-                .map(|(name, value)| (name.to_string(), value))
+                .map(|(name, value)| (name.to_string(), value.into()))
                 .collect(),
             expected_revision: revision,
         },
@@ -721,7 +720,7 @@ async fn subtract_posting_flips_sign_and_recomputes_target_derived_columns(pool:
         PostTableDataRequest {
             profile_name: PROFILE.to_string(),
             table_name: "card".to_string(),
-            data: HashMap::from([
+            data: common::cell_input::value_writes([
                 ("code".to_string(), text("K1")),
                 ("unit_cost".to_string(), Cell::Empty.to_proto()),
             ]),
@@ -763,7 +762,7 @@ async fn subtract_posting_flips_sign_and_recomputes_target_derived_columns(pool:
                 PostTableDataRequest {
                     profile_name: PROFILE.to_string(),
                     table_name: table,
-                    data: HashMap::from([
+                    data: common::cell_input::value_writes([
                         ("card".to_string(), link(card_id)),
                         ("qty".to_string(), decimal(&qty)),
                         ("total".to_string(), eur(&total)),
@@ -887,7 +886,7 @@ async fn ledger_postings_and_repost_work_through_projected_link_column(pool: sql
         PostTableDataRequest {
             profile_name: PROFILE.to_string(),
             table_name: "goods".to_string(),
-            data: HashMap::from([("name".to_string(), text("Table"))]),
+            data: common::cell_input::value_writes([("name".to_string(), text("Table"))]),
         },
         &indexer_tx,
     )
@@ -904,7 +903,7 @@ async fn ledger_postings_and_repost_work_through_projected_link_column(pool: sql
                 PostTableDataRequest {
                     profile_name: PROFILE.to_string(),
                     table_name: "cards".to_string(),
-                    data: HashMap::from([("goods".to_string(), link(goods_id))]),
+                    data: common::cell_input::value_writes([("goods".to_string(), link(goods_id))]),
                 },
                 &indexer_tx,
             )
@@ -925,7 +924,7 @@ async fn ledger_postings_and_repost_work_through_projected_link_column(pool: sql
                 PostTableDataRequest {
                     profile_name: PROFILE.to_string(),
                     table_name: "receipts".to_string(),
-                    data: HashMap::from([
+                    data: common::cell_input::value_writes([
                         ("card".to_string(), link(card_id)),
                         ("quantity".to_string(), integer(qty)),
                     ]),
@@ -983,7 +982,7 @@ async fn ledger_postings_and_repost_work_through_projected_link_column(pool: sql
             profile_name: PROFILE.to_string(),
             table_name: "receipts".to_string(),
             id: first.inserted_id,
-            data: HashMap::from([("quantity".to_string(), integer(9))]),
+            data: common::cell_input::value_writes([("quantity".to_string(), integer(9))]),
             expected_revision: first.row_revision,
         },
         &indexer_tx,
@@ -998,7 +997,7 @@ async fn ledger_postings_and_repost_work_through_projected_link_column(pool: sql
         profile_name: PROFILE.to_string(),
         table_name: "receipts".to_string(),
         id: first.inserted_id,
-        data: HashMap::from([("card".to_string(), link(table_card))]),
+        data: common::cell_input::value_writes([("card".to_string(), link(table_card))]),
         expected_revision: updated.row_revision,
     };
     let receipt = GetTableDataRequest {
