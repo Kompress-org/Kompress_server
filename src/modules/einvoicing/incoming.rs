@@ -111,7 +111,6 @@ fn project(receipt: &storage::Claimed) -> Result<InvoiceV3, Status> {
 struct Review {
     review_status: State,
     revision: i64,
-    snapshot: Vec<u8>,
     decided_by: Option<Uuid>,
     rejection_reason: String,
     invoice: Option<api::ReceivedInvoice>,
@@ -211,7 +210,7 @@ async fn lock_review(
     id: i64,
     expected: &str,
     expected_snapshot: &str,
-) -> Result<(i64, storage::Channel, Review), Status> {
+) -> Result<(i64, storage::Channel, Review, Vec<u8>), Status> {
     let schema_id = service::require_enabled(tx, profile).await?;
     let channel = storage::load_channel(tx, schema_id, name).await?;
     let row = sqlx::query(
@@ -244,7 +243,6 @@ async fn lock_review(
     let review = Review {
         review_status,
         revision: row.get("review_revision"),
-        snapshot: evidence.invoice_snapshot.ok_or_else(stale)?,
         decided_by: row.get("decided_by"),
         rejection_reason: row.get("rejection_reason"),
         invoice: verified.invoice,
@@ -253,7 +251,9 @@ async fn lock_review(
         discrepancies: verified.discrepancies,
         journal_request_sha256: row.get("journal_request_sha256"),
     };
-    Ok((schema_id, channel, review))
+    // Only re-evaluation needs the original bytes. Other operations can drop
+    // them immediately, before posting or loading the updated document.
+    Ok((schema_id, channel, review, evidence.invoice_snapshot.ok_or_else(stale)?))
 }
 
 async fn commit(
@@ -265,6 +265,15 @@ async fn commit(
         .await?
         .and_then(|found| found.document)
         .ok_or_else(|| crate::error::internal("Inbox receipt disappeared"))?;
+    // A detail read intentionally returns damaged receipts for inspection.
+    // A write must roll back instead of committing an unreadable review.
+    match document.validation() {
+        api::ReceivedValidation::UnsupportedVersion => return Err(Unreadable::UnsupportedVersion.status()),
+        api::ReceivedValidation::Damaged | api::ReceivedValidation::Unspecified => {
+            return Err(Unreadable::Damaged.status());
+        }
+        _ => {}
+    }
     tx.commit().await.map_err(crate::error::database)?;
     Ok(document)
 }
@@ -277,7 +286,7 @@ pub(super) async fn refresh(
     request: &api::RefreshReceivedDocumentRequest,
 ) -> Result<api::ReceivedDocument, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let (schema_id, channel, review) = lock_review(
+    let (schema_id, channel, review, snapshot) = lock_review(
         &mut tx, &request.profile_name, &request.channel, request.id,
         &request.xml_sha256, &request.snapshot_sha256,
     ).await?;
@@ -289,7 +298,7 @@ pub(super) async fn refresh(
     } else {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-receipt-refresh-unavailable"));
     };
-    let Review { snapshot, .. } = review;
+    drop(review);
     let original = sqlx::query_as::<_, storage::Claimed>(
         "SELECT provider_document_id, metadata, xml, xml_sha256, receiver, archive_requested AS archive
          FROM e_inbox WHERE schema_id = $1 AND channel_id = $2 AND id = $3",
@@ -299,6 +308,7 @@ pub(super) async fn refresh(
     let (invoice, error) = evaluate(&original)?;
     let state = initial_state(invoice.as_ref());
     let evidence = Stored::seal(&original.xml_sha256, invoice, &error)?;
+    drop(original);
     let validation = evidence.v3_validation(state);
     sqlx::query(
         "UPDATE e_inbox SET invoice_snapshot = $4, invoice_identity = $5, invoice_sha256 = $6,
@@ -315,6 +325,7 @@ pub(super) async fn refresh(
     storage::append_history(
         &mut tx, schema_id, channel.id, request.id, kind, Some(actor), "", Some(&snapshot), validation,
     ).await?;
+    drop(snapshot);
     commit(tx, &channel, request.id).await
 }
 
@@ -345,7 +356,7 @@ pub(super) async fn decide(
         }
     };
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let (schema_id, channel, review) = lock_review(
+    let (schema_id, channel, review, _) = lock_review(
         &mut tx,
         &request.profile_name,
         &request.channel,
@@ -417,7 +428,7 @@ pub(super) async fn withdraw(
 ) -> Result<api::ReceivedDocument, Status> {
     let reason = required_reason(&request.reason)?;
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let (schema_id, channel, review) = lock_review(
+    let (schema_id, channel, review, _) = lock_review(
         &mut tx, &request.profile_name, &request.channel, request.id,
         &request.xml_sha256, &request.snapshot_sha256,
     ).await?;
@@ -500,7 +511,7 @@ pub(super) async fn close_without_posting(
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-receipt-close-confirm"));
     }
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let (schema_id, channel, review) = lock_review(
+    let (schema_id, channel, review, _) = lock_review(
         &mut tx, &request.profile_name, &request.channel, request.id,
         &request.xml_sha256, &request.snapshot_sha256,
     ).await?;
@@ -608,7 +619,7 @@ async fn journal_context(
     tx: &mut Transaction<'_, Postgres>,
     request: &api::CreateReceivedJournalRequest,
 ) -> Result<(relations::AccountingRelations, storage::Channel, Review), Status> {
-    let (schema_id, channel, review) = lock_review(
+    let (schema_id, channel, review, _) = lock_review(
         tx,
         &request.profile_name,
         &request.channel,
