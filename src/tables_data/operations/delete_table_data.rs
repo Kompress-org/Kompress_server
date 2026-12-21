@@ -139,18 +139,12 @@ async fn delete_table_data_attempt_with_transaction(
         "version"
     };
     let context_query = format!(
-        "SELECT id, deleted, row_revision, {version},
-                EXISTS (SELECT 1 FROM table_definition_columns field
-                        WHERE field.table_definition_id = $2 AND (
-                            EXISTS (SELECT 1 FROM table_definition_conversions c WHERE c.converted_column_id = field.id)
-                            OR EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.output_column_id = field.id)
-                        )) AS has_conversions
+        "SELECT id, deleted, row_revision, {version}
          FROM {} WHERE id = $1 AND {scope} FOR UPDATE",
         qualified_table,
     );
     let previous_row = sqlx::query(sqlx::AssertSqlSafe(context_query))
         .bind(request.record_id)
-        .bind(resolved.table_definition_id)
         .fetch_optional(&mut **tx)
         .await
         .map_err(|error| {
@@ -241,11 +235,6 @@ async fn delete_table_data_attempt_with_transaction(
             tonic::Code::FailedPrecondition,
             "server-4b2d8d0941a7",
         ));
-    }
-    if previous_row.try_get::<bool, _>("has_conversions").map_err(crate::error::internal)? {
-        super::rate_cascade::guard_line_removal(
-            tx, &request.profile_name, resolved.table_definition_id, &source, request.record_id, actor_id,
-        ).await?;
     }
     let capability_context = crate::capabilities::RowContext {
         table: crate::capabilities::TableContext {

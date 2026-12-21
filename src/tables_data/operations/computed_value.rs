@@ -18,7 +18,11 @@ pub(crate) fn request_value(
     let value = value
         .column_value(storage.cell_kind(), &mapping.field_type, mapping.currency.as_deref())
         .map_err(crate::error::internal)?;
-    Cell::from_request(value, &mapping.display_name)
+    let cell = Cell::from_request(value, &mapping.display_name)?;
+    if mapping.field_type.is_money() {
+        return Ok(column_money(&cell, mapping)?.map_or(Cell::Empty, Cell::Money));
+    }
+    Ok(cell)
 }
 
 #[derive(Clone, Copy)]

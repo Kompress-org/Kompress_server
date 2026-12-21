@@ -562,10 +562,6 @@ async fn post_table_data_attempt(
     )
     .await?;
 
-    let currency_sources = crate::column_types::row_currency::CurrencySources::load(
-        &mut **tx, table_def.id, &table_def.mappings,
-    ).await?;
-
     crate::column_types::row_currency::settle_row_currencies(
         &mut *tx,
         table_def.id,
@@ -670,7 +666,7 @@ async fn post_table_data_attempt(
             });
         }
     }
-    let evaluated = resolved_row.evaluate(tx).await?;
+    let evaluated = resolved_row.evaluate(tx, &profile_name, selected_by_user_id, &[], rate_review.as_ref()).await?;
     let timings = evaluated.timings;
     if let Some(assertions) = import_assertions {
         evaluated.verify_import_assertions(tx, assertions).await?;
@@ -693,7 +689,7 @@ async fn post_table_data_attempt(
 
     let bound = validated.bind(user_timezone, Some(&inherited_instants))?;
     let phase_start = Instant::now();
-    let stored = bound.persist(tx, &capability_state).await?;
+    let stored = bound.persist(tx, &capability_state, &profile_name).await?;
     let insert_ms = phase_start.elapsed().as_millis();
     let inserted_id = stored.id;
     if stored.writes_links() {
@@ -723,34 +719,6 @@ async fn post_table_data_attempt(
     let quantity_reconciliation_ms = quantity_reconciliation_started.elapsed().as_millis();
 
     stored.save_temporal_inputs(tx).await?;
-    let save_context = crate::column_types::conversion::SaveContext {
-        profile_name: &profile_name,
-        table_definition_id: table_def.id,
-        source: &table_def.source,
-        names: &table_def.names,
-        record_id: inserted_id,
-        actor: selected_by_user_id,
-    };
-    let plan = crate::column_types::conversion::plan_settlement(
-        &mut *tx,
-        &table_def.conversions,
-        &currency_sources,
-        &save_context,
-        None,
-        rate_review.as_ref(),
-    )
-    .await?;
-    super::rate_cascade::guard_calculations(
-        &save_context, &table_def.derived, &table_def.postings, plan.changed_columns(),
-    )?;
-    // A new amount changes the inputs of related totals even when its rate
-    // is missing and settlement writes nothing. Include scripted amounts too.
-    let amounts = super::rate_cascade::line_amounts(tx, &save_context, &table_def.conversions, &table_def.derived).await?;
-    let mut aggregate_inputs = super::rate_cascade::line_inputs(&amounts, stored.effective());
-    aggregate_inputs.extend(plan.changed_columns().iter().cloned());
-    super::rate_cascade::guard_stored_calculations(tx, &save_context, &aggregate_inputs, None).await?;
-    crate::column_types::conversion::apply_settlement(&mut *tx, plan, &save_context).await?;
-
     let row_revision = stored.revision(tx).await?;
     let capability_output = crate::capabilities::registry()
         .row(
@@ -832,7 +800,7 @@ async fn post_table_data_attempt(
         row_revision,
         module_records: Vec::new(),
         value_overrides: committed.value_overrides,
-        affected_records: vec![committed.affected],
+        affected_records: committed.affected.into_iter().collect(),
     };
     crate::capabilities::registry().decorate_response(
         &capability_output,

@@ -2,7 +2,8 @@
 //! links, including links with matching column names, never select a rate.
 
 use sqlx::{Postgres, Transaction};
-use std::collections::HashMap;
+use common::proto::kompress::tables_data::FieldState;
+use crate::catalog::shared::{cell::Cell, row_data::PhysicalRow};
 use tonic::{Code, Status};
 
 use super::conversion::{self, ConversionColumn, SaveContext, SavedConversion};
@@ -10,7 +11,7 @@ use super::row_currency::CurrencySources;
 use crate::auth::rbac;
 use crate::catalog::shared::{
     column_mapping::load_table_column_mappings,
-    table_source::{self, quote},
+    table_source,
 };
 use crate::modules::exchange_rates::application::{AcceptedQuote, accepted_quote};
 use crate::table_definition::lifecycle_policy::invalid_owner;
@@ -58,20 +59,15 @@ pub(crate) async fn validate(
     Ok(())
 }
 
-pub(super) type OwnerQuotes = HashMap<String, Option<AcceptedQuote>>;
-
-/// An inherited selection follows the locked owner's acceptance directly.
-/// Never run a fresh provider lookup on the child.
-pub(super) async fn resolve(
+/// A move must see the proposed owner before the child row is stored.
+pub(crate) async fn resolve(
     tx: &mut Transaction<'_, Postgres>,
     context: &SaveContext<'_>,
-    columns: &[ConversionColumn],
-    values: &[SavedConversion],
-) -> Result<OwnerQuotes, Status> {
-    let mut quotes = HashMap::new();
-    if !columns.iter().any(|column| column.inherit_owner_rate) {
-        return Ok(quotes);
-    }
+    row: &PhysicalRow<Cell>,
+    column: &ConversionColumn,
+    value: &SavedConversion,
+) -> Result<(Option<AcceptedQuote>, Option<FieldState>), Status> {
+    let owner_rate = column.owner_rate.as_ref().ok_or_else(invalid_owner)?;
     let (parent, link) = owner_link(tx, context.table_definition_id)
         .await?
         .ok_or_else(invalid_owner)?;
@@ -82,17 +78,12 @@ pub(super) async fn resolve(
         .map_err(crate::error::internal)?;
     rbac::authorize_catalogue_read_on(tx, &role, parent).await?;
     let source = table_source::load(&mut **tx, parent).await?;
-    let parent_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT id FROM {} WHERE id = (
-            SELECT {} FROM {} WHERE id = $1 AND ({})
-         ) AND NOT deleted AND ({}) FOR SHARE",
-        source.physical_relation(),
-        quote(&link),
-        context.source.physical_relation(),
-        context.source.scope_predicate(),
-        source.scope_predicate(),
+    let parent_id = row.get(&link).and_then(Cell::link_id).ok_or_else(invalid_owner)?;
+    sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM {} WHERE id = $1 AND NOT deleted AND ({}) FOR SHARE",
+        source.physical_relation(), source.scope_predicate(),
     )))
-    .bind(context.record_id)
+    .bind(parent_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(crate::error::internal)?
@@ -104,25 +95,19 @@ pub(super) async fn resolve(
     let parent_columns = conversion::load(&mut **tx, parent, &mappings).await?;
     let parent_values =
         conversion::read_saved(tx, &parent_columns, &sources, &source, parent_id).await?;
-    for (column, value) in columns.iter().zip(values) {
-        let Some(owner_rate) = &column.owner_rate else { continue };
-        if quotes.contains_key(&column.accepted) { continue; }
-        let (parent, saved) = parent_columns.iter().zip(&parent_values)
-            .find(|(candidate, _)| &candidate.accepted == owner_rate)
-            .ok_or_else(|| invalid(&column.rate_column))?;
-        if parent.target != column.target || saved.currency != value.currency {
-            return Err(invalid(&column.rate_column));
-        }
-        let quote = match saved.accepted {
-            Some(id) => {
-                let quote = accepted_quote(tx, context.profile_name, id).await?;
-                quote.require_pair(value.currency.as_deref().ok_or_else(|| invalid(&column.rate_column))?,
-                    column.target.iso_alpha_code)?;
-                Some(quote)
-            }
-            None => None,
-        };
-        quotes.insert(column.accepted.clone(), quote);
+    let (parent_rate, saved) = parent_columns.iter().zip(&parent_values)
+        .find(|(candidate, _)| &candidate.accepted == owner_rate)
+        .ok_or_else(|| invalid(&column.rate_column))?;
+    if parent_rate.target != column.target || saved.currency != value.currency {
+        return Err(invalid(&column.rate_column));
     }
-    Ok(quotes)
+    if let Some(id) = saved.accepted {
+        let quote = accepted_quote(tx, context.profile_name, id).await?;
+        quote.require_pair(value.currency.as_deref().ok_or_else(|| invalid(&column.rate_column))?,
+            column.target.iso_alpha_code)?;
+        Ok((Some(quote), None))
+    } else {
+        let mut states = crate::table_script::waiting::load(tx, parent, parent_id).await?;
+        Ok((None, states.remove(owner_rate)))
+    }
 }

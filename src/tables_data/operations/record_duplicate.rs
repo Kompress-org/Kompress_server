@@ -403,8 +403,8 @@ async fn plan(
         let copied = copied_roots(&projections)?;
         let links = row_links(tx, table_id).await?;
         let rates = super::rate_history::Rates::load(tx, table_id, &columns).await?;
-        let selectors = rates.columns.iter().filter(|column| !column.inherit_owner_rate)
-            .flat_map(|column| [&column.rate_mode, &column.rate_date, &column.rate])
+        let selectors = rates.columns.iter().filter_map(|column| column.selectors.as_ref())
+            .flat_map(|local| [&local.mode, &local.date, &local.rate])
             .collect::<HashSet<_>>();
         let mut editable = HashSet::new();
         let mut types = HashMap::new();
@@ -491,8 +491,8 @@ async fn plan(
             // The applied date in automatic and saved-rate modes is an
             // output, even if the draft switches to a date selector.
             for (column, saved) in rates.columns.iter().zip(&original_rates) {
-                if matches!(saved.rate_mode, RateMode::None | RateMode::Rate) {
-                    data.remove(&column.rate_date);
+                if let Some(local) = &column.selectors && matches!(saved.rate_mode, RateMode::None | RateMode::Rate) {
+                    data.remove(&local.date);
                 }
             }
             let mut modes = data.keys().filter(|name| inherited.contains(*name))
@@ -512,12 +512,12 @@ async fn plan(
                 crate::column_types::conversion::reject_user_writes(&columns, &supplied, &names)?;
                 // Disabling a selector clears its previously copied input.
                 // An explicitly supplied value still goes through validation.
-                for column in &rates.columns {
-                    if let Some(Cell::Text(mode)) = supplied.get(&column.rate_mode)
+                for column in rates.columns.iter().filter_map(|column| column.selectors.as_ref()) {
+                    if let Some(Cell::Text(mode)) = supplied.get(&column.mode)
                         && let Ok(mode) = RateMode::parse(mode)
                     {
                         if matches!(mode, RateMode::None | RateMode::Rate) {
-                            data.remove(&column.rate_date);
+                            data.remove(&column.date);
                         }
                         if matches!(mode, RateMode::None | RateMode::Date) && !modes.contains_key(&column.rate) {
                             data.remove(&column.rate);
@@ -558,10 +558,11 @@ async fn plan(
                 // A custom rate is itself a COPIED link. A new basis or
                 // selector must resolve the current version of that link.
                 if rates.columns.iter().zip(&original_rates).any(|(column, saved)| {
-                    if &column.rate != name { return false }
+                    let Some(local) = &column.selectors else { return false };
+                    if &local.rate != name { return false }
                     let changed = |key: &str| data.get(key) != original.get(key);
-                    column.date.as_deref().is_some_and(changed) || changed(&column.rate_mode)
-                        || (matches!(saved.rate_mode, RateMode::Date | RateMode::DateAndRate) && changed(&column.rate_date))
+                    column.date.as_deref().is_some_and(changed) || changed(&local.mode)
+                        || (matches!(saved.rate_mode, RateMode::Date | RateMode::DateAndRate) && changed(&local.date))
                         || column.row_currency.stored_currency_column().is_some_and(changed)
                         || column.member.as_ref().is_some_and(|member| matches!(data.get(&member.amount), Some(Cell::Money(value))
                             if saved.currency.as_deref() != Some(value.currency().iso_alpha_code)))
@@ -580,7 +581,7 @@ async fn plan(
                 terms.values.insert(output.clone(), (version.clone(), old.clone()));
             }
             let can_refresh = !terms.versions.is_empty() || rates.columns.iter().zip(&original_rates)
-                .any(|(column, saved)| !column.inherit_owner_rate && saved.currency.is_some()
+                .any(|(column, saved)| column.selectors.is_some() && saved.currency.is_some()
                     && saved.currency.as_deref() != Some(column.target.iso_alpha_code));
             let expected_modes = modes.clone();
             let item = PlannedRow {
@@ -606,11 +607,6 @@ async fn plan(
             generated.rows.insert((table_id, new_id), -id);
             if !rates.columns.is_empty() {
                 let saved = rates.read(tx, &source, new_id).await?;
-                if parent.is_some() {
-                    super::rate_cascade::guard_owner_aggregates(
-                        tx, table_id, &source.relation, &rates.columns, &[], &saved,
-                    ).await?;
-                }
                 let mut proof = Vec::new();
                 reviewed.conversions = rates.review(
                     tx, role, &request.profile_name, &source.relation, &visible, id,

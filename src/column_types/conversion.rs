@@ -8,7 +8,7 @@ use common::field_type::{FieldType, ExchangeRatesField, RateMode};
 use common::proto::kompress::table_definition::MoneyRounding;
 use common::proto::kompress::exchange_rates::{ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource};
 use jiff::civil::Date;
-use jiff_sqlx::ToSqlx;
+use common::proto::kompress::tables_data::{FieldState, ValueState};
 use rust_decimal::Decimal;
 use rusty_money::iso::Currency;
 use sqlx::postgres::PgRow;
@@ -21,7 +21,7 @@ use crate::catalog::shared::column_mapping::TableColumnMapping;
 use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
 use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::catalog::shared::table_source::TableSource;
-use crate::column_types::money::{IsoMoney, money_from_decimal, require_iso_currency_code};
+use crate::column_types::money::{money_from_decimal, require_iso_currency_code};
 use crate::column_types::stored_decimal;
 use common::row_currency::RowCurrency;
 use crate::column_types::row_currency::{CurrencySources, currency_alias, currency_sql};
@@ -152,7 +152,10 @@ pub(crate) fn expand(
         });
         Ok(())
     };
-    if column.exchange_rate.is_some() {
+    if let Some(rate) = &column.exchange_rate {
+        if !rate.owner_rate_column.is_empty() {
+            return Ok(columns);
+        }
         generate(format!("{name} rate mode"), ExchangeRatesField::RateMode.into(), companion_role::RATE_MODE)?;
         generate(format!("{name} rate date"), FieldType::Date, companion_role::RATE_DATE)?;
         generate(format!("{name} rate"), FieldType::Link(
@@ -171,7 +174,9 @@ pub(crate) fn expand(
         generate(result.clone(), column.field_type.clone(), companion_role::CONVERTED)?;
         generate(format!("{result} conversion"), FieldType::Link(CONVERSIONS_TABLE.into()), companion_role::CONVERSION)?;
         columns[0].definition.currency = target.to_string();
-        columns[0].definition.rounding = MoneyRounding::HalfUp.into();
+        // The quote already rounds foreign amounts. A domestic amount must
+        // pass through the normal SQL binder without losing its source scale.
+        columns[0].definition.rounding = MoneyRounding::None.into();
     }
     Ok(columns)
 }
@@ -372,12 +377,9 @@ pub(crate) struct ConversionColumn {
     pub(crate) row_currency: RowCurrency,
     pub(crate) fixed_currency: Option<String>,
     pub(crate) date: Option<String>,
-    pub(crate) rate_mode: String,
-    pub(crate) rate_date: String,
-    pub(crate) rate: String,
+    pub(crate) selectors: Option<RateSelectors>,
     pub(crate) target: &'static Currency,
     pub(crate) owner_rate: Option<String>,
-    pub(crate) inherit_owner_rate: bool,
     pub(crate) member: Option<ConversionMember>,
 }
 
@@ -388,44 +390,44 @@ pub(crate) struct ConversionMember {
     pub(crate) link: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RateSelectors {
+    pub(crate) mode: String,
+    pub(crate) date: String,
+    pub(crate) rate: String,
+}
+
 impl ConversionColumn {
+    fn selector_sql(&self) -> [String; 4] {
+        match &self.selectors {
+            Some(local) => [
+                quote_identifier(&local.mode), quote_identifier(&local.date),
+                quote_identifier(&local.rate), quote_identifier(&link_version_column_name(&local.rate)),
+            ],
+            None => ["NULL::TEXT".into(), "NULL::DATE".into(), "NULL::BIGINT".into(), "NULL::BIGINT".into()],
+        }
+    }
+
+    pub(crate) fn selector_inputs(&self) -> impl Iterator<Item = &str> {
+        self.selectors.iter().flat_map(|local| [local.mode.as_str(), local.date.as_str(), local.rate.as_str()])
+    }
+
     pub(crate) fn inputs(&self) -> impl Iterator<Item = &str> {
         let currency = match &self.row_currency {
             RowCurrency::Amount { currency_column } => Some(currency_column.as_str()),
             RowCurrency::SourceAmount { source, .. } => Some(source.link_column.as_str()),
             RowCurrency::None | RowCurrency::Currency { .. } => None,
         };
-        [&self.rate_mode, &self.rate_date, &self.rate].into_iter().map(String::as_str)
+        self.selector_inputs()
             .chain(self.date.as_deref())
             .chain(self.member.as_ref().map(|member| member.amount.as_str()))
             .chain(currency)
     }
 
     pub(crate) fn outputs(&self) -> impl Iterator<Item = &str> {
-        [self.accepted.as_str(), self.rate_date.as_str()].into_iter()
+        std::iter::once(self.accepted.as_str()).chain(self.selectors.iter().map(|local| local.date.as_str()))
             .chain(self.member.iter().flat_map(|member| [member.converted.as_str(), member.link.as_str()]))
     }
-}
-
-/// The generated columns a save may settle, known before the row is
-/// written: those of every conversion reading a column in `changed`, and,
-/// with `include_waiting`, of every conversion still waiting for its rate.
-/// `saved` is [`read_saved`] of the same conversions.
-pub(crate) fn outputs_reached(
-    conversions: &[ConversionColumn],
-    saved: &[SavedConversion],
-    changed: &std::collections::BTreeSet<String>,
-    include_waiting: bool,
-) -> std::collections::BTreeSet<String> {
-    conversions
-        .iter()
-        .enumerate()
-        .filter(|(index, conversion)| {
-            conversion.inputs().any(|input| changed.contains(input))
-                || (include_waiting && saved.get(*index).is_some_and(|row| row.is_waiting(conversion)))
-        })
-        .flat_map(|(_, conversion)| conversion.outputs().map(str::to_owned))
-        .collect()
 }
 
 /// The conversions of a table. Most tables have none.
@@ -482,11 +484,14 @@ pub(crate) async fn load(
             fixed_currency: row.source_currency,
             target: require_iso_currency_code(&row.target_currency).map_err(crate::error::internal)?,
             rate_column: row.rate_column,
-            inherit_owner_rate: row.owner_rate.is_some(),
+            selectors: if row.owner_rate.is_none() {
+                Some(RateSelectors {
+                    mode: companion(mappings, &row.accepted, companion_role::RATE_MODE)?.physical_name.clone(),
+                    date: companion(mappings, &row.accepted, companion_role::RATE_DATE)?.physical_name.clone(),
+                    rate: companion(mappings, &row.accepted, companion_role::RATE)?.physical_name.clone(),
+                })
+            } else { None },
             owner_rate: row.owner_rate,
-            rate_mode: companion(mappings, &row.accepted, companion_role::RATE_MODE)?.physical_name.clone(),
-            rate_date: companion(mappings, &row.accepted, companion_role::RATE_DATE)?.physical_name.clone(),
-            rate: companion(mappings, &row.accepted, companion_role::RATE)?.physical_name.clone(),
             accepted: row.accepted,
             date: row.date,
         })
@@ -560,6 +565,7 @@ impl SavedConversion {
         self.accepted.is_none() && self.currency.as_deref().is_some_and(|currency| currency != column.target.iso_alpha_code)
     }
 
+    #[cfg(test)]
     fn inputs_differ(&self, other: &Self) -> bool {
         self.amount != other.amount || self.rate_date != other.rate_date || self.selection_differs(other)
     }
@@ -588,8 +594,11 @@ fn read_saved_row(
             .map(|date| date.to_jiff()),
         converted: stored_decimal::read_optional(row, &format!("converted_{index}"))?,
         link: row.try_get(format!("link_{index}").as_str())?,
-        rate_mode: RateMode::parse(row.try_get::<String, _>(format!("rate_mode_{index}").as_str())?.as_str())
-            .map_err(|error| sqlx::Error::Decode(error.into()))?,
+        rate_mode: match &conversion.selectors {
+            Some(_) => RateMode::parse(row.try_get::<String, _>(format!("rate_mode_{index}").as_str())?.as_str())
+                .map_err(|error| sqlx::Error::Decode(error.into()))?,
+            None => RateMode::None,
+        },
         rate_date: row.try_get::<Option<jiff_sqlx::Date>, _>(format!("rate_date_{index}").as_str())?.map(|date| date.to_jiff()),
         rate: row.try_get(format!("rate_{index}").as_str())?,
         rate_version: row.try_get(format!("rate_version_{index}").as_str())?,
@@ -619,15 +628,13 @@ async fn read_row(
             let currency_name = conversion.row_currency.currency_key()
                 .map_or_else(|| format!("currency_{index}"), currency_alias);
             let (amount, converted, link) = member_select(conversion);
+            let [mode, selector_date, rate, version] = conversion.selector_sql();
             let date = conversion.date.as_deref().map(quote_identifier).unwrap_or_else(|| "NULL::DATE".into());
             Ok(format!(
                 "{} AS accepted_{index}, {amount} AS amount_{index}, {currency} AS {}, {date} AS date_{index}, {converted} AS converted_{index}, {link} AS link_{index}, {} AS rate_mode_{index}, {} AS rate_date_{index}, {} AS rate_{index}, {} AS rate_version_{index}",
                 quote_identifier(&conversion.accepted),
                 quote_identifier(&currency_name),
-                quote_identifier(&conversion.rate_mode),
-                quote_identifier(&conversion.rate_date),
-                quote_identifier(&conversion.rate),
-                quote_identifier(&link_version_column_name(&conversion.rate)),
+                mode, selector_date, rate, version,
             ))
         })
         .collect::<Result<Vec<_>, Status>>()?
@@ -650,7 +657,7 @@ async fn read_row(
     Ok((revision, saved))
 }
 
-/// The row as it stands before an update, for [`plan_settlement`] to compare with.
+/// The row as it stands before an update, for the evaluator to compare with.
 pub(crate) async fn read_saved(
     tx: &mut Transaction<'_, Postgres>,
     conversions: &[ConversionColumn],
@@ -677,6 +684,7 @@ pub(crate) struct SaveContext<'a> {
 pub(crate) struct RateReview<'a> {
     /// Physical rate columns explicitly selected for a fresh quote.
     pub(crate) refresh: HashSet<String>,
+    pub(crate) implicit_pins: HashSet<String>,
     /// A verified row history snapshot, never user-supplied values.
     pub(crate) restore: Option<&'a serde_json::Value>,
     /// Locked source values of a duplicate retaining the original terms.
@@ -686,32 +694,84 @@ pub(crate) struct RateReview<'a> {
 
 struct PlannedRate<'a> {
     column: &'a ConversionColumn,
+    input: SavedConversion,
     quote: Option<(RateRequest, ConversionDetails)>,
     accepted: Option<i64>,
-    date: Option<Date>,
     changed: bool,
 }
 
 struct PlannedAmount<'a> {
     selection: usize,
     member: &'a ConversionMember,
-    value: PlannedValue,
+    proof: Option<(ConversionRequest, ConversionQuote)>,
 }
 
-enum PlannedValue {
-    Empty,
-    SameCurrency(IsoMoney),
-    Converted(ConversionRequest, ConversionQuote),
-}
-
+#[derive(Default)]
 pub(crate) struct SettlementPlan<'a> {
-    revision: i64,
     rates: Vec<PlannedRate<'a>>,
     amounts: Vec<PlannedAmount<'a>>,
     changed_columns: std::collections::BTreeSet<String>,
+    accounting_source: bool,
 }
 
-impl SettlementPlan<'_> {
+fn date_input(row: &PhysicalRow<Cell>, key: &str) -> Result<Option<Date>, Status> {
+    match row.get(key) {
+        None | Some(Cell::Empty) => Ok(None),
+        Some(Cell::Temporal(date)) => date.parse().map(Some)
+            .map_err(|error: jiff::Error| Status::invalid_argument(error.to_string())),
+        _ => Err(Status::invalid_argument("Exchange rate requires a date")),
+    }
+}
+
+impl ConversionColumn {
+    async fn selection(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        context: &SaveContext<'_>,
+        row: &PhysicalRow<Cell>,
+        previous: Option<&SavedConversion>,
+    ) -> Result<SavedConversion, Status> {
+        let currency = match &self.row_currency {
+            RowCurrency::None => self.fixed_currency.clone(),
+            RowCurrency::Amount { currency_column } => match row.get(currency_column) {
+                Some(Cell::Text(currency)) => Some(currency.clone()),
+                None | Some(Cell::Empty) => None,
+                _ => return Err(rate_error(&self.rate_column)),
+            },
+            RowCurrency::SourceAmount { source, .. } => match row.get(&source.link_column).and_then(Cell::link_id) {
+                Some(id) => super::row_currency::source_currency(tx, context.table_definition_id, source, id)
+                    .await?.map(|currency| currency.iso_alpha_code.to_owned()),
+                None => None,
+            },
+            RowCurrency::Currency { .. } => return Err(rate_error(&self.rate_column)),
+        };
+        let (rate_mode, rate_date, rate, rate_version) = if let Some(local) = &self.selectors {
+            let mode = match row.get(&local.mode) {
+                Some(Cell::Text(text)) => RateMode::parse(text).map_err(|_| rate_error(&self.rate_column))?,
+                _ => return Err(rate_error(&self.rate_column)),
+            };
+            let rate = row.get(&local.rate).and_then(Cell::link_id);
+            let version = match row.get(&link_version_column_name(&local.rate)) {
+                Some(Cell::Integer(version)) => Some(*version),
+                None => previous.filter(|old| old.rate == rate).and_then(|old| old.rate_version),
+                _ => None,
+            };
+            (mode, date_input(row, &local.date)?, rate, version)
+        } else {
+            (RateMode::None, None, None, None)
+        };
+        Ok(SavedConversion {
+            accepted: previous.and_then(|old| old.accepted),
+            amount: None, converted: None, link: None,
+            date: self.date.as_deref().map(|name| date_input(row, name)).transpose()?.flatten(),
+            currency, rate_mode, rate_date, rate, rate_version,
+        })
+    }
+}
+
+/// Read the final inputs at the instant each step becomes runnable. Nothing
+/// reads the row back between selecting a quote and calculating its consumers.
+impl<'a> SettlementPlan<'a> {
     pub(crate) fn is_empty(&self) -> bool {
         self.changed_columns.is_empty()
     }
@@ -720,177 +780,200 @@ impl SettlementPlan<'_> {
         &self.changed_columns
     }
 
-    /// Saving a version between planning and settlement advances the live row.
-    pub(crate) fn after_snapshot(&mut self, row_revision: i64) {
-        self.revision = row_revision + 1;
-    }
-}
-
-/// Computes which generated conversion columns a save will actually write,
-/// without persisting proofs or modifying the row yet.
-pub(crate) async fn plan_settlement<'a>(
-    tx: &mut Transaction<'_, Postgres>,
-    conversions: &'a [ConversionColumn],
-    currency_sources: &CurrencySources,
-    context: &SaveContext<'_>,
-    before: Option<&[SavedConversion]>,
-    review: Option<&RateReview<'_>>,
-) -> Result<SettlementPlan<'a>, Status> {
-    if conversions.is_empty() {
-        return Ok(SettlementPlan {
-            revision: 0,
-            rates: Vec::new(), amounts: Vec::new(),
-            changed_columns: std::collections::BTreeSet::new(),
-        });
-    }
-    let (revision, current) = read_row(tx, conversions, currency_sources, context.source, context.record_id).await?;
-    // The update below is the row's next revision, and the one holding the value.
-    let revision = revision + 1;
-    let accounting_source = crate::capabilities::for_profile_on(&mut **tx, context.profile_name).await?.contains("accounting")
-        && sqlx::query_scalar!(
-            r#"SELECT EXISTS (SELECT 1 FROM table_accounting_definitions WHERE table_definition_id = $1) AS "exists!""#,
-            context.table_definition_id,
-        ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-    let mut inherited = super::inherited_rate::resolve(tx, context, conversions, &current).await?;
-    let snapshot = review.and_then(|review| review.restore);
-    let mut rates = Vec::<PlannedRate<'a>>::new();
-    let mut indices = HashMap::new();
-    let mut amounts = Vec::new();
-    let mut changed_columns = std::collections::BTreeSet::new();
-    for (index, (column, saved)) in conversions.iter().zip(&current).enumerate() {
-        let previous = before.and_then(|rows| rows.get(index));
+    pub(crate) async fn select(
+        &mut self,
+        tx: &mut Transaction<'_, Postgres>,
+        context: &SaveContext<'_>,
+        column: &'a ConversionColumn,
+        index: usize,
+        previous: Option<&SavedConversion>,
+        review: Option<&RateReview<'_>>,
+        row: &mut PhysicalRow<Cell>,
+        changes: &mut PhysicalRow<Cell>,
+        states: &mut HashMap<String, FieldState>,
+    ) -> Result<(), Status> {
+        if self.rates.is_empty() && previous.is_some() && review.is_none() {
+            self.accounting_source = crate::capabilities::for_profile_on(&mut **tx, context.profile_name)
+                .await?.contains("accounting")
+                && sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM table_accounting_definitions WHERE table_definition_id = $1)",
+                ).bind(context.table_definition_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        }
         let key = column.accepted.as_str();
+        let snapshot = review.and_then(|review| review.restore);
         let historical = snapshot.and_then(|snapshot| snapshot.get(key));
         let restored = historical.filter(|value| !value.is_null())
             .map(|value| value.as_i64().ok_or_else(|| crate::error::internal("Invalid accepted quote in history")))
             .transpose()?;
         let refresh = review.is_some_and(|review| review.refresh.contains(key));
         let previous_id = previous.and_then(|old| old.accepted);
-        if saved.accepted != previous_id {
-            return Err(status("server-conversion-generated", [column.rate_column.clone()]));
-        }
+        let saved = column.selection(tx, context, row, previous).await?;
         if let Some(old) = previous && old.accepted.is_some() {
-            if historical.is_none() && matches!(saved.rate_mode, RateMode::None | RateMode::Rate)
+            if let Some(local) = &column.selectors
+                && historical.is_none() && matches!(saved.rate_mode, RateMode::None | RateMode::Rate)
                 && saved.rate_date != old.rate_date
             {
-                return Err(status("server-conversion-generated", [context.names.alias(&column.rate_date)?.to_owned()]));
+                return Err(status("server-conversion-generated", [context.names.alias(&local.date)?.to_owned()]));
             }
-            // Filling a previously empty amount can use the existing acceptance
-            // directly. Replacing a proof or changing the rate needs review.
-            if !accounting_source && review.is_none()
-                && (old.selection_differs(saved) || (old.link.is_some() && old.inputs_differ(saved)))
-            {
-                let name = column.member.as_ref().map_or(key, |member| member.amount.as_str());
+            if !self.accounting_source && review.is_none() && old.selection_differs(&saved) {
                 return Err(crate::i18n::status_args(Code::FailedPrecondition, "server-conversion-final",
-                    &[("v0", context.names.alias(name)?.to_owned())]));
+                    &[("v0", context.names.alias(key)?.to_owned())]));
             }
         }
-        if snapshot.is_some() && historical.is_none() && previous.is_some_and(|old| !old.inputs_differ(saved)) {
-            continue;
-        }
-        let selection = if let Some(&selection) = indices.get(key) {
-            selection
-        } else {
-            let explicit_date = matches!(saved.rate_mode, RateMode::Date | RateMode::DateAndRate);
-            let chosen_date = if explicit_date || (previous_id.is_none() && historical.is_none()) {
-                saved.rate_date
-            } else { None };
-            let options = if column.inherit_owner_rate {
-                if saved.rate_mode != RateMode::None || saved.rate.is_some() || refresh
-                    || saved.rate_date != previous.and_then(|old| old.rate_date)
-                {
+        let mut unresolved = column.selector_inputs().chain(column.date.as_deref())
+            .chain(column.row_currency.stored_currency_column())
+            .chain(column.row_currency.source().map(|source| source.link_column.as_str()))
+            .find_map(|name| states.get(name).cloned());
+        let owner = if column.owner_rate.is_some() {
+            let (quote, waiting) = super::inherited_rate::resolve(tx, context, row, column, &saved).await?;
+            unresolved = unresolved.or(waiting);
+            quote
+        } else { None };
+        let explicit_date = matches!(saved.rate_mode, RateMode::Date | RateMode::DateAndRate);
+        let chosen_date = if explicit_date || (previous_id.is_none() && historical.is_none()) {
+            saved.rate_date
+        } else { None };
+        let options = if let Some(local) = &column.selectors && unresolved.is_none() {
+            let mode_alias = context.names.alias(&local.mode)?;
+            let date_alias = context.names.alias(&local.date)?;
+            let rate_alias = context.names.alias(&local.rate)?;
+            if let (Some(date), Some(currency)) = (saved.date, saved.currency.as_deref()) {
+                row_options(tx, context.profile_name, saved.rate_mode, chosen_date, saved.rate, saved.rate_version,
+                    date, currency, column.target.iso_alpha_code, mode_alias, date_alias, rate_alias).await?
+            } else {
+                validate_choice_inputs(saved.rate_mode, chosen_date, saved.rate, mode_alias, date_alias, rate_alias)?;
+                None
+            }
+        } else { None };
+        let mut accepted = None;
+        let mut quote = None;
+        if unresolved.is_some() {
+            // A waiting input never reaches a rate provider.
+        } else if let Some(currency) = saved.currency.as_deref().filter(|currency| *currency != column.target.iso_alpha_code) {
+            let original_currency = require_iso_currency_code(currency).map_err(crate::error::internal)?;
+            let target = column.target.iso_alpha_code;
+            let request = |basis_date| RateRequest {
+                profile_name: context.profile_name.to_owned(), basis_date, original_currency,
+                target_currency: column.target, options: options.clone(),
+            };
+            if column.owner_rate.is_some() {
+                if historical.is_some() && owner.as_ref().map(|quote| quote.id) != restored {
                     return Err(super::inherited_rate::invalid(&column.rate_column));
                 }
-                None
-            } else if let (Some(date), Some(currency)) = (saved.date, saved.currency.as_deref()) {
-                row_options(tx, context.profile_name, saved.rate_mode, chosen_date, saved.rate, saved.rate_version,
-                    date, currency, column.target.iso_alpha_code,
-                    context.names.alias(&column.rate_mode)?, context.names.alias(&column.rate_date)?, context.names.alias(&column.rate)?).await?
+                if let Some(owner) = owner {
+                    accepted = Some(owner.id);
+                    quote = Some((request(owner.basis), owner.details));
+                }
             } else {
-                validate_choice_inputs(saved.rate_mode, chosen_date, saved.rate,
-                    context.names.alias(&column.rate_mode)?, context.names.alias(&column.rate_date)?, context.names.alias(&column.rate)?)?;
-                None
-            };
-            let mut accepted = None;
-            let mut quote = None;
-            if let Some(currency) = saved.currency.as_deref().filter(|currency| *currency != column.target.iso_alpha_code) {
-                let original_currency = require_iso_currency_code(currency).map_err(crate::error::internal)?;
-                let target = column.target.iso_alpha_code;
-                let request = |basis_date| RateRequest {
-                    profile_name: context.profile_name.to_owned(), basis_date, original_currency,
-                    target_currency: column.target, options: options.clone(),
-                };
-                if column.inherit_owner_rate {
-                    let owner = inherited.remove(key).flatten();
-                    if historical.is_some() && owner.as_ref().map(|quote| quote.id) != restored {
-                        return Err(super::inherited_rate::invalid(&column.rate_column));
-                    }
-                    if let Some(owner) = owner {
-                        accepted = Some(owner.id);
-                        quote = Some((request(owner.basis), owner.details));
-                    }
+                let basis = saved.date.ok_or_else(|| status("server-conversion-no-date",
+                    [column.rate_column.clone(), column.date.as_deref().and_then(|date| context.names.alias(date).ok())
+                        .unwrap_or_default().to_owned()]))?;
+                let request = request(basis);
+                // A stored NULL is a historical waiting state. Only a deliberate
+                // refresh or changed selection should consult today's provider.
+                let copy = review.and_then(|review| review.duplicate)
+                    .and_then(|rows| rows.get(index)).filter(|old| !old.selection_differs(&saved));
+                let pinned = if historical.is_some() {
+                    Some(restored)
+                } else if let Some(old) = copy {
+                    Some(old.accepted)
                 } else {
-                    let basis = saved.date.ok_or_else(|| status("server-conversion-no-date",
-                        [column.rate_column.clone(), column.date.as_deref().and_then(|date| context.names.alias(date).ok())
-                            .unwrap_or_default().to_owned()]))?;
-                    let request = request(basis);
-                    // A stored NULL is a historical waiting state. Only a deliberate
-                    // refresh or changed selection should consult today's provider.
-                    let copy = review.and_then(|review| review.duplicate)
-                        .and_then(|rows| rows.get(index)).filter(|old| !old.selection_differs(saved));
-                    let pinned = if historical.is_some() {
-                        Some(restored)
-                    } else if let Some(old) = copy {
-                        Some(old.accepted)
-                    } else {
-                        previous.filter(|old| !refresh && old.accepted.is_some() && !old.selection_differs(saved))
-                            .map(|old| old.accepted)
-                    };
-                    if let Some(pin) = pinned {
-                        if let Some(id) = pin {
-                            let old = crate::modules::exchange_rates::application::accepted_quote(tx, context.profile_name, id).await?;
-                            old.require_pair(currency, target)?;
-                            if old.basis != basis {
-                                return Err(crate::i18n::status(Code::FailedPrecondition, "server-link-review-required"));
-                            }
-                            accepted = Some(id);
-                            quote = Some((request, old.details));
+                    previous.filter(|old| !refresh && (old.accepted.is_some() || snapshot.is_some() || review.is_some_and(|review| review.inherited)) && !old.selection_differs(&saved))
+                        .map(|old| old.accepted)
+                };
+                if let Some(pin) = pinned {
+                    if let Some(id) = pin {
+                        let old = crate::modules::exchange_rates::application::accepted_quote(tx, context.profile_name, id).await?;
+                        old.require_pair(currency, target)?;
+                        if old.basis != basis {
+                            return Err(crate::i18n::status(Code::FailedPrecondition, "server-link-review-required"));
                         }
-                    } else if let Some(details) = crate::currency_conversion::quote_row(tx, &request).await? {
-                        if let Some(id) = previous_id && previous.is_some_and(|old| !old.selection_differs(saved)) {
-                            let old = crate::modules::exchange_rates::application::accepted_quote(tx, context.profile_name, id).await?;
-                            if old.basis == basis && old.details == details { accepted = Some(id); }
-                        }
-                        quote = Some((request, details));
+                        accepted = Some(id);
+                        quote = Some((request, old.details));
                     }
+                } else if let Some(details) = crate::currency_conversion::quote_row(tx, &request).await? {
+                    if let Some(id) = previous_id && previous.is_some_and(|old| !old.selection_differs(&saved)) {
+                        let old = crate::modules::exchange_rates::application::accepted_quote(tx, context.profile_name, id).await?;
+                        if old.basis == basis && old.details == details { accepted = Some(id); }
+                    }
+                    quote = Some((request, details));
                 }
-                if previous_id.is_some() && quote.is_none() && historical.is_none() {
-                    return Err(status("server-conversion-replacement-unavailable", [column.rate_column.clone()]));
-                }
-            } else if restored.is_some() {
-                return Err(crate::i18n::status(Code::FailedPrecondition, "server-link-review-required"));
             }
-            let date = quote.as_ref().and_then(|(_, details)| details.rate_date)
-                .or_else(|| if explicit_date { saved.rate_date } else { None });
-            let changed = accepted != saved.accepted || (accepted.is_none() && quote.is_some());
-            if changed { changed_columns.insert(column.accepted.clone()); }
-            if date != saved.rate_date { changed_columns.insert(column.rate_date.clone()); }
-            let selection = rates.len();
-            indices.insert(key, selection);
-            rates.push(PlannedRate { column, quote, accepted, date, changed: changed || date != saved.rate_date });
-            selection
-        };
-        let Some(member) = &column.member else { continue };
-        let rate = &rates[selection];
-        if !rate.changed && previous.is_some_and(|old| !old.inputs_differ(saved) && old.link.is_some()) {
-            continue;
+            if previous_id.is_some() && quote.is_none() && historical.is_none() {
+                return Err(status("server-conversion-replacement-unavailable", [column.rate_column.clone()]));
+            }
+        } else if restored.is_some() {
+            return Err(crate::i18n::status(Code::FailedPrecondition, "server-link-review-required"));
         }
-        let value = match (saved.amount, &rate.quote) {
-            (Some(amount), Some((selection, details))) => {
+        let date = quote.as_ref().and_then(|(_, details)| details.rate_date)
+            .or_else(|| if explicit_date { saved.rate_date } else { None });
+        let changed = accepted != saved.accepted || (accepted.is_none() && quote.is_some());
+        if changed {
+            self.changed_columns.insert(column.accepted.clone());
+        }
+        if let Some(local) = &column.selectors && date != saved.rate_date {
+            let cell = date.map_or(Cell::Empty, |date| Cell::Temporal(date.to_string()));
+            changes.insert(local.date.clone(), cell.clone());
+            row.insert(local.date.clone(), cell);
+        }
+        states.remove(key);
+        if quote.is_none() && (unresolved.is_some() || saved.is_waiting(column)) {
+            states.insert(column.accepted.clone(), unresolved.unwrap_or_else(|| FieldState {
+                state: ValueState::Waiting.into(),
+                reason: crate::i18n::text("server-calculation-rate-waiting").into(),
+                source_table: context.source.relation.clone(),
+                source_id: context.record_id,
+                source_column: column.accepted.clone(),
+            }));
+        }
+        self.rates.push(PlannedRate { column, input: saved, quote, accepted, changed });
+        Ok(())
+    }
+
+    pub(crate) fn convert(
+        &mut self,
+        context: &SaveContext<'_>,
+        column: &'a ConversionColumn,
+        member: &'a ConversionMember,
+        previous: Option<&SavedConversion>,
+        review: Option<&RateReview<'_>>,
+        row: &mut PhysicalRow<Cell>,
+        changes: &mut PhysicalRow<Cell>,
+        states: &mut HashMap<String, FieldState>,
+    ) -> Result<(), Status> {
+        let (selection, rate) = self.rates.iter().enumerate()
+            .find(|(_, rate)| rate.column.accepted == column.accepted)
+            .ok_or_else(|| crate::error::internal("An amount ran before its exchange rate"))?;
+        let input = match row.get(&member.amount) {
+            Some(Cell::Money(value)) => Some(value),
+            Some(Cell::Empty) | None => None,
+            _ => return Err(rate_error(&column.rate_column)),
+        };
+        if let Some(value) = input
+            && rate.input.currency.as_deref() != Some(value.currency().iso_alpha_code)
+        {
+            return Err(crate::i18n::status_args(Code::InvalidArgument, "server-cell-money-currency", &[
+                ("v0", context.names.alias(&member.amount)?.to_owned()),
+                ("v1", rate.input.currency.clone().unwrap_or_default()),
+                ("v2", value.currency().iso_alpha_code.to_owned()),
+            ]));
+        }
+        let amount_changed = previous.and_then(|old| old.amount) != input.map(|value| *value.amount());
+        if !self.accounting_source && review.is_none() && amount_changed && previous.is_some_and(|old| old.link.is_some()) {
+            return Err(crate::i18n::status_args(Code::FailedPrecondition, "server-conversion-final",
+                &[("v0", context.names.alias(&member.amount)?.to_owned())]));
+        }
+        let waiting = states.get(&member.amount).or_else(|| states.get(&column.accepted)).cloned();
+        states.remove(&member.converted);
+        let (result, proof) = match (input, &rate.quote, waiting) {
+            (_, _, Some(state)) => {
+                states.insert(member.converted.clone(), state);
+                (Cell::Empty, None)
+            }
+            (Some(value), Some((selection, details)), None) => {
                 let request = ConversionRequest {
                     profile_name: context.profile_name.to_owned(),
-                    original: money_from_decimal(amount, selection.original_currency.iso_alpha_code)
-                        .map_err(crate::error::internal)?,
+                    original: value.clone(),
                     target_currency: selection.target_currency,
                     basis_date: selection.basis_date,
                     rounding: MoneyRounding::HalfUp,
@@ -898,50 +981,43 @@ pub(crate) async fn plan_settlement<'a>(
                     options: selection.options.clone(),
                 };
                 let quote = crate::modules::exchange_rates::application::apply_rate(&request, details)?;
-                PlannedValue::Converted(request, quote)
+                (Cell::Money(quote.converted.clone()), Some((request, quote)))
             }
-            // The target column includes domestic amounts in totals. No rate,
-            // rounding or conversion evidence is needed for these amounts.
-            (Some(amount), None) if saved.currency.as_deref() == Some(column.target.iso_alpha_code) => {
-                PlannedValue::SameCurrency(IsoMoney::from_decimal(amount, column.target))
-            }
-            (Some(_), None) if saved.currency.is_none() => {
-                return Err(crate::error::internal("A stored amount has no currency"));
-            }
-            _ => PlannedValue::Empty,
+            (Some(value), None, None) if value.currency() == column.target => (Cell::Money(value.clone()), None),
+            (None, _, None) => (Cell::Empty, None),
+            _ => return Err(crate::error::internal("Foreign amount has no rate or waiting reason")),
         };
-        let converted = match &value {
-            PlannedValue::Empty => None,
-            PlannedValue::SameCurrency(original) => Some(*original.amount()),
-            PlannedValue::Converted(_, quote) => Some(*quote.converted.amount()),
-        };
-        let proof_changed = saved.link.is_some() || matches!(value, PlannedValue::Converted(..));
-        if converted == saved.converted && !proof_changed { continue; }
-        if converted != saved.converted { changed_columns.insert(member.converted.clone()); }
-        if proof_changed { changed_columns.insert(member.link.clone()); }
-        amounts.push(PlannedAmount { selection, member, value });
+        if !row.get(&member.converted).is_some_and(|old| old.same_value(&result)) {
+            changes.insert(member.converted.clone(), result.clone());
+        }
+        row.insert(member.converted.clone(), result);
+        let has_proof = previous.is_some_and(|old| old.link.is_some());
+        if has_proof != proof.is_some() || (proof.is_some() && (amount_changed || rate.changed)) {
+            self.changed_columns.insert(member.link.clone());
+            self.amounts.push(PlannedAmount { selection, member, proof });
+        }
+        Ok(())
     }
-    Ok(SettlementPlan { revision, rates, amounts, changed_columns })
 }
 
-/// The accepted link and each converted amount move together in one row revision.
+/// Attach only immutable references after the row has an identity. The
+/// converted money was already validated and stored with every other output.
 pub(crate) async fn apply_settlement(
     tx: &mut Transaction<'_, Postgres>,
     mut plan: SettlementPlan<'_>,
     context: &SaveContext<'_>,
-) -> Result<(), Status> {
-    if plan.is_empty() { return Ok(()) }
+    stored_revision: i64,
+) -> Result<i64, Status> {
+    if plan.is_empty() { return Ok(stored_revision) }
     let actor = context.actor.ok_or_else(|| crate::error::internal("Currency conversion requires an acting user"))?;
-    let revision = plan.revision;
+    let revision = stored_revision + 1;
     let record = |name: &str| RecordReference {
         table_definition_id: context.table_definition_id,
         record_id: context.record_id,
         row_revision: revision,
         column_physical_name: name.to_owned(),
     };
-    let mut assignments = Vec::new();
-    let mut writes = Vec::new();
-    let mut rate_writes = Vec::new();
+    let mut links = Vec::new();
     for rate in &mut plan.rates {
         if !rate.changed { continue; }
         if let Some((request, details)) = &rate.quote && rate.accepted.is_none() {
@@ -949,56 +1025,42 @@ pub(crate) async fn apply_settlement(
                 tx, context.source.schema_id, request, details, actor, record(&rate.column.accepted),
             ).await?);
         }
-        let first = rate_writes.len() * 3 + 2;
-        assignments.push(format!(
-            "{} = ${first}, {} = ${}, {} = ${}",
-            quote_identifier(&rate.column.accepted),
-            quote_identifier(&link_version_column_name(&rate.column.accepted)), first + 1,
-            quote_identifier(&rate.column.rate_date), first + 2,
-        ));
-        rate_writes.push((rate.accepted, rate.date));
+        links.push((&rate.column.accepted, rate.accepted));
     }
     for write in plan.amounts {
-        let (converted, proof) = match write.value {
-            PlannedValue::Empty => (None, None),
-            PlannedValue::SameCurrency(original) => (Some(*original.amount()), None),
-            PlannedValue::Converted(request, quote) => {
-                let accepted = plan.rates[write.selection].accepted
-                    .ok_or_else(|| crate::error::internal("A conversion has no accepted quote"))?;
-                let receipt = crate::currency_conversion::record_row_quote(
-                    tx, &request, ConversionContext {
-                        actor, target: ConversionTarget::Record(record(&write.member.converted)),
-                    }, quote, accepted,
-                ).await?;
-                (Some(*receipt.conversion.converted.amount()), Some(receipt.evidence_id))
-            }
-        };
-        let first = (rate_writes.len() + writes.len()) * 3 + 2;
-        assignments.push(format!(
-            "{} = ${first}, {} = ${}, {} = ${}",
-            quote_identifier(&write.member.converted), quote_identifier(&write.member.link), first + 1,
-            quote_identifier(&link_version_column_name(&write.member.link)), first + 2,
-        ));
-        writes.push((converted, proof));
+        let proof = if let Some((request, quote)) = write.proof {
+            let accepted = plan.rates[write.selection].accepted
+                .ok_or_else(|| crate::error::internal("A conversion has no accepted quote"))?;
+            let receipt = crate::currency_conversion::record_row_quote(
+                tx, &request, ConversionContext {
+                    actor, target: ConversionTarget::Record(record(&write.member.converted)),
+                }, quote, accepted,
+            ).await?;
+            Some(receipt.evidence_id)
+        } else { None };
+        links.push((&write.member.link, proof));
     }
+    let assignments = links.iter().enumerate().map(|(index, (name, _))| {
+        let param = index + 2;
+        format!("{} = ${param}, {} = CASE WHEN ${param}::BIGINT IS NULL THEN NULL ELSE 1 END",
+            quote_identifier(name), quote_identifier(&link_version_column_name(name)))
+    }).collect::<Vec<_>>().join(", ");
     let sql = format!(
-        "UPDATE {} SET {} WHERE id = $1 AND ({})",
-        context.source.physical_relation(),
-        assignments.join(", "),
-        context.source.scope_predicate(),
+        "UPDATE {} SET {assignments} WHERE id = $1 AND ({}) RETURNING row_revision",
+        context.source.physical_relation(), context.source.scope_predicate(),
     );
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(context.record_id);
-    for (link, date) in rate_writes {
-        query = query.bind(link).bind(link.map(|_| 1_i64)).bind(date.map(|date| date.to_sqlx()));
+    let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql)).bind(context.record_id);
+    for (_, id) in links {
+        query = query.bind(id);
     }
-    for (converted, link) in writes {
-        query = query.bind(converted).bind(link).bind(link.map(|_| 1_i64));
-    }
-    query.execute(&mut **tx).await.map_err(|error| {
+    let written = query.fetch_one(&mut **tx).await.map_err(|error| {
         crate::tables_data::row_locks::immutability_status(&error)
             .unwrap_or_else(|| crate::error::internal(error))
     })?;
-    Ok(())
+    if written != revision {
+        return Err(crate::error::internal("A proof must identify the revision containing its value"));
+    }
+    Ok(written)
 }
 
 fn validate_choice_inputs(mode: RateMode, date: Option<Date>, rate: Option<i64>, mode_alias: &str, date_alias: &str, rate_alias: &str) -> Result<(), Status> {
@@ -1080,7 +1142,7 @@ pub(crate) struct WaitingRow {
 
 /// Follow declaration IDs and lifecycle ownership to the effective basis.
 /// The accounting close guard has no viewer, the waiting list does.
-async fn waiting_basis(
+pub(crate) async fn waiting_basis(
     connection: &mut sqlx::PgConnection, mut table: i64, column: &ConversionColumn, role: Option<&str>,
 ) -> Result<Option<String>, Status> {
     let mut date = column.date.clone();
@@ -1147,6 +1209,7 @@ pub(crate) async fn waiting_rows(
             .map_or_else(|| "currency_0".to_string(), currency_alias);
         let Some(date) = waiting_basis(connection, table_id, conversion, role).await? else { continue };
         let (amount, converted, link) = member_select(conversion);
+        let [rate_mode, rate_date, rate, rate_version] = conversion.selector_sql();
         let mut active = format!("{amount} IS NOT NULL");
         if role.is_some() && seen.insert(&conversion.accepted) {
             // Include the rate itself when it has no local amounts.
@@ -1163,7 +1226,6 @@ pub(crate) async fn waiting_rows(
                AND {converted} IS NULL AND {link} IS NULL
              ORDER BY id LIMIT $3",
             accepted = quote_identifier(&conversion.accepted), currency_name = quote_identifier(&currency_name),
-            rate_mode = quote_identifier(&conversion.rate_mode), rate_date = quote_identifier(&conversion.rate_date), rate = quote_identifier(&conversion.rate), rate_version = quote_identifier(&link_version_column_name(&conversion.rate)),
             source = source.read_sql(),
         );
         let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -1187,8 +1249,8 @@ pub(crate) async fn waiting_rows(
                 source_currency: require_iso_currency_code(currency).map_err(crate::error::internal)?,
                 rate_column: conversion.rate_column.clone(),
                 target_currency: conversion.target,
-                selector: conversion.rate_mode.clone(),
-                selection: if conversion.inherit_owner_rate {
+                selector: conversion.accepted.clone(),
+                selection: if conversion.owner_rate.is_some() {
                     WaitingSelection::Owner
                 } else {
                     WaitingSelection::Local(row_selection(saved.rate_mode, saved.rate_date, saved.rate, saved.rate_version))
@@ -1205,6 +1267,7 @@ pub(crate) async fn require_converted_until(
     schema_id: i64,
     until: Date,
 ) -> Result<(), Status> {
+    crate::table_script::waiting::require_settled_until(connection, schema_id, until).await?;
     let tables = sqlx::query!(
         "SELECT definition.id, definition.table_name, definition.columns
          FROM table_definitions definition
@@ -1296,7 +1359,7 @@ mod tests {
         let mut amount = ColumnDeclaration::new(name, FieldType::Money);
         amount.currency = "USD".into();
         amount.conversion = Some(common::proto::kompress::table_definition::ConversionDefinition {
-            rate_column: rate_column.into(), column: String::new(),
+            rate_column: rate_column.into(), column: String::new(), ..Default::default()
         });
         amount
     }
@@ -1308,9 +1371,9 @@ mod tests {
             row_currency: RowCurrency::None,
             fixed_currency: Some("USD".into()),
             date: Some("4".into()),
-            rate_mode: "5".into(), rate_date: "6".into(), rate: "7".into(),
+            selectors: Some(RateSelectors { mode: "5".into(), date: "6".into(), rate: "7".into() }),
             target: eur(),
-            rate_column: "Invoice".into(), owner_rate: None, inherit_owner_rate: false,
+            rate_column: "Invoice".into(), owner_rate: None,
         }
     }
 
@@ -1368,9 +1431,59 @@ mod tests {
         let mut rate = fixed_usd();
         rate.date = None;
         rate.owner_rate = Some("12".into());
-        rate.inherit_owner_rate = true;
+        rate.selectors = None;
+        assert_eq!(rate.selector_inputs().count(), 0);
+        assert_eq!(rate.outputs().collect::<Vec<_>>(), ["8", "2", "3"]);
         assert!(!rate.inputs().any(|key| key == "4"));
         assert!(rate.inputs().any(|key| key == "1"));
+    }
+
+    #[test]
+    fn domestic_money_preserves_precision_and_waiting_replaces_old_results() {
+        let column = fixed_usd();
+        let member = column.member.as_ref().unwrap();
+        let source = crate::catalog::shared::table_source::from_metadata(
+            1, "test".into(), "invoices".into(), None,
+        ).unwrap();
+        let names = ColumnNames::default();
+        let context = SaveContext {
+            profile_name: "test", table_definition_id: 1, source: &source,
+            names: &names, record_id: 5, actor: None,
+        };
+        let mut plan = SettlementPlan::default();
+        plan.rates.push(PlannedRate {
+            column: &column, input: saved(None, "EUR", None), quote: None, accepted: None, changed: false,
+        });
+        let value = money_from_decimal(Decimal::new(123456, 4), "EUR").unwrap();
+        let mut row = PhysicalRow::from_storage(HashMap::from([(member.amount.clone(), Cell::Money(value))]));
+        let mut changes = PhysicalRow::from_storage(HashMap::new());
+        let mut states = HashMap::new();
+        plan.convert(&context, &column, member, None, None, &mut row, &mut changes, &mut states).unwrap();
+        let Cell::Money(converted) = &row[&member.converted] else { panic!("missing domestic amount") };
+        assert_eq!(converted.amount().scale(), 4);
+        assert_eq!(*converted, value);
+        assert!(plan.amounts.is_empty());
+
+        let state = FieldState { state: ValueState::Waiting.into(), source_id: 7, ..Default::default() };
+        states.insert(column.accepted.clone(), state.clone());
+        row.insert(member.amount.clone(), Cell::Empty);
+        plan.convert(&context, &column, member, None, None, &mut row, &mut changes, &mut states).unwrap();
+        assert_eq!(row[&member.converted], Cell::Empty);
+        assert_eq!(states[&member.converted], state);
+        assert!(plan.amounts.is_empty());
+    }
+
+    #[test]
+    fn inherited_rate_expansion_has_no_selectors() {
+        let mut column = rate("Line rate");
+        let rate = column.exchange_rate.as_mut().unwrap();
+        rate.date_column.clear();
+        rate.owner_rate_column = "Invoice rate".into();
+        let generated = expand(
+            &column, &HashMap::new(), &GeneratedAliases::default(), &HashSet::new(),
+            &mut HashSet::new(), &mut HashSet::new(),
+        ).unwrap();
+        assert!(generated.is_empty());
     }
 
     #[test]
@@ -1407,6 +1520,7 @@ mod tests {
         let [converted, link] = columns.as_slice() else { panic!("expected result and proof") };
         assert_eq!(converted.definition.name, "Price in EUR");
         assert_eq!(converted.definition.currency, "EUR");
+        assert_eq!(converted.definition.rounding, MoneyRounding::None as i32);
         assert_eq!(converted.generated_role, Some(companion_role::CONVERTED));
         assert_eq!(link.definition.name, "Price in EUR conversion");
         assert_eq!(link.definition.field_type, FieldType::Link("conversions".into()));

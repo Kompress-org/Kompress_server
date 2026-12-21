@@ -173,13 +173,13 @@ impl Effects {
                 None => rate_waiting(row),
             };
             let inputs_changed = column.inputs().any(|key| before.values.get(key) != after.values.get(key));
-            let requested = self.refresh.contains(&(table.id, column.rate_mode.clone()));
+            let requested = self.refresh.contains(&(table.id, column.accepted.clone()));
             let pending = waiting(after);
             if old == new && acceptance(before) == acceptance(after) && !requested && !(inputs_changed && (pending || waiting(before))) {
                 continue;
             }
             self.authorize_rates()?;
-            if column.inherit_owner_rate {
+            if column.owner_rate.is_some() {
                 let (owner, _) = crate::tables_data::row_locks::owner_link(tx, table.id).await?.ok_or_else(unsupported)?;
                 rbac::authorize_catalogue_read_on(tx, &self.role, owner).await?;
             }
@@ -227,7 +227,10 @@ impl Effects {
              WHERE source_table_definition_id = $1 AND source_row_id = $2
              UNION ALL
              SELECT target_table_definition_id, target_row_id FROM enum_ledger_contributions
-             WHERE source_table_definition_id = $1 AND source_row_id = $2",
+             WHERE source_table_definition_id = $1 AND source_row_id = $2
+             UNION ALL
+             SELECT target_table_id, target_row_id FROM pending_ledger_inputs
+             WHERE source_table_id = $1 AND source_row_id = $2",
         ).bind(table_id).bind(row_id).fetch_all(&mut **tx).await.map_err(internal)?
             .into_iter().collect();
         let links: Vec<(i64, String)> = sqlx::query_as(
@@ -253,7 +256,9 @@ impl Effects {
                 if table.id != target { return Err(unsupported()) }
                 self.tables.insert(target, table);
             }
-            self.before.insert((target, id), self.tables[&target].read(tx, id).await?);
+            if !self.before.contains_key(&(target, id)) {
+                self.before.insert((target, id), self.tables[&target].read(tx, id).await?);
+            }
         }
         Ok(())
     }

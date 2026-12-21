@@ -131,7 +131,7 @@ impl Record {
         for (index, version) in self.positions.into_iter().zip(self.versions) {
             let amount = &amounts[index as usize];
             let column = amount.conversion();
-            let inherited = column.is_some_and(|c| c.inherit_owner_rate);
+            let inherited = column.is_some_and(|c| c.owner_rate.is_some());
             let mut refreshable = false;
             if can_update
                 && freeze == FreezeState::Open
@@ -142,9 +142,9 @@ impl Record {
                 let locked = amounts
                     .iter()
                     .filter_map(Amount::conversion)
-                    .filter(|c| c.rate == local.rate)
+                    .filter(|c| c.accepted == local.accepted)
                     .any(|c| {
-                        c.outputs().chain([c.rate.as_str(), c.rate_mode.as_str()])
+                        c.outputs().chain(c.selector_inputs())
                             .any(|name| self.locked_columns.iter().any(|locked| locked == name))
                     });
                 if !locked {

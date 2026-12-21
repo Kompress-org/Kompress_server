@@ -58,14 +58,15 @@ impl Rates {
 
     pub(super) fn restore_input(&self, name: &str, snapshot: &Value) -> Result<bool, Status> {
         for column in &self.columns {
-            if column.inherit_owner_rate || snapshot.get(&column.accepted).is_none() {
+            if column.owner_rate.is_some() || snapshot.get(&column.accepted).is_none() {
                 continue;
             }
-            if column.rate == name || column.rate_mode == name {
+            let Some(column) = &column.selectors else { continue };
+            if column.rate == name || column.mode == name {
                 return Ok(true);
             }
-            if column.rate_date == name {
-                let mode = snapshot[&column.rate_mode]
+            if column.date == name {
+                let mode = snapshot[&column.mode]
                     .as_str()
                     .ok_or_else(super::row_restore::incomplete)?;
                 return Ok(matches!(
@@ -133,7 +134,7 @@ impl Rates {
                     return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-289a253ce037"));
                 }
             }
-            if column.inherit_owner_rate {
+            if column.owner_rate.is_some() {
                 let (owner, _) = owner_link(conn, self.table)
                     .await?
                     .ok_or_else(super::row_restore::incomplete)?;

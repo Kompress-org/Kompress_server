@@ -8,7 +8,7 @@ use common::field_type::FieldType;
 use common::proto::kompress::common::CellWrite;
 use common::proto::kompress::table_definition::CatalogFeature;
 use common::proto::kompress::tables_data::{
-    DeleteTableDataRequest, OwnerDestination, OwnerMoveReview, RowRestoreAction,
+    DeleteTableDataRequest, OwnerDestination, RecordChangeReview, RowRestoreAction,
     PutTableDataRequest, RowRestoreChange, RowRestoreConflict, RowRestoreConflictKind,
     RowRestoreIssue, RowRestoreItem, RowRestoreKeepCurrent, RowRestoreRequest, RowRestoreResponse,
 };
@@ -637,9 +637,6 @@ async fn recreate(
     }
     let item = &mut response.items[member.slot.ok_or_else(incomplete)?];
     let restored = table.rates.read(tx, &table.source, id).await?;
-    super::rate_cascade::guard_owner_aggregates(
-        tx, table_id, &table.target.table_name, &table.rates.columns, &[], &restored,
-    ).await?;
     item.conversions = table.rates.review(
         tx, role, &request.profile_name, &table.target.table_name, &table.visibility, member.id,
         crate::capabilities::RowMutation::Insert, &[], &restored, proof,
@@ -831,20 +828,20 @@ async fn prepare(
         if snapshot.get(&column.accepted).is_none() { continue; }
         for key in column.inputs().chain(column.outputs()) {
             if snapshot.get(key).is_some() && !compatible.contains_key(key) {
-                retained.insert(&column.rate_mode);
+                retained.insert(&column.accepted);
             }
         }
     }
     for column in &table.rates.columns {
-        if retained.contains(&column.rate_mode) {
+        if retained.contains(&column.accepted) {
             snapshot.as_object_mut().ok_or_else(incomplete)?.remove(&column.accepted);
         }
     }
     let rates_before = table.rates.read(tx, &table.source, id).await?;
     let quote_changed = table.rates.quote_changed(&snapshot, &rates_before)?;
     let mut keep = kinds.keys().copied().collect::<HashSet<_>>();
-    for column in table.rates.columns.iter().filter(|column| retained.contains(&column.rate_mode)) {
-        if let Some(rate) = compatible.get(column.rate.as_str()) {
+    for column in table.rates.columns.iter().filter(|column| retained.contains(&column.accepted)) {
+        if let Some(local) = &column.selectors && let Some(rate) = compatible.get(local.rate.as_str()) {
             keep.insert(rate.id);
         }
     }
@@ -1087,7 +1084,7 @@ pub(crate) async fn run(
         let update = std::mem::take(&mut edit.update);
         let owner_review = if let Some((parent, id)) = &edit.member.destination {
             let revision = parent.current(&mut tx, *id).await?.revision;
-            Some(OwnerMoveReview {
+            Some(RecordChangeReview {
                 owner: Some(OwnerDestination { id: *id, revision }), ..Default::default()
             })
         } else { None };
@@ -1154,12 +1151,6 @@ pub(crate) async fn run(
         let (after, changes) = edit.actual_changes(&mut tx).await?;
         let table = &edit.member.table;
         let rates = table.rates.read(&mut tx, &table.source, edit.member.id).await?;
-        if edit.member.slot.is_some() {
-            super::rate_cascade::guard_owner_aggregates(
-                &mut tx, table.target.table_definition_id, &table.target.table_name,
-                &table.rates.columns, &edit.rates_before, &rates,
-            ).await?;
-        }
         let conversions = table.rates.review(
             &mut tx, role, &request.profile_name, &table.target.table_name, &table.visibility, edit.member.id,
             crate::capabilities::RowMutation::Update, &edit.rates_before, &rates, &mut proof,

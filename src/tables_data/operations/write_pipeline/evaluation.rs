@@ -22,6 +22,10 @@ impl<'a> ResolvedRow<'a> {
     pub async fn evaluate(
         mut self,
         tx: &mut Transaction<'_, Postgres>,
+        profile: &str,
+        actor: Option<Uuid>,
+        saved: &[conversion::SavedConversion],
+        review: Option<&conversion::RateReview<'_>>,
     ) -> Result<EvaluatedRow<'a>, Status> {
         let schema = self.row.schema;
         if self.row.existing.is_some() {
@@ -43,13 +47,41 @@ impl<'a> ResolvedRow<'a> {
             )
             .await?;
         let mut timings = ScriptTimings::default();
-        for script in &schema.scripts {
-            if schema.derived.is_live(&script.target_column) {
-                self.live_override(script)?;
+        let context = conversion::SaveContext {
+            profile_name: profile,
+            table_definition_id: schema.id,
+            source: &schema.source,
+            names: &schema.names,
+            record_id: self.row.existing.map_or(0, |row| row.id),
+            actor,
+        };
+        for name in &schema.steps {
+            if let Some(script) = schema.scripts.iter().find(|script| &script.target_column == name) {
+                if schema.derived.is_live(name) {
+                    self.live_override(script)?;
+                } else {
+                    let refresh_pin = review.is_some_and(|rates| rates.implicit_pins.contains(name));
+                    self.evaluate_one(tx, script, refresh_pin, &mut linked, &mut timings).await?;
+                }
                 continue;
             }
-            self.evaluate_one(tx, script, &mut linked, &mut timings)
-                .await?;
+            let row = &mut self.row;
+            if let Some((index, column)) = schema.conversions.iter().enumerate()
+                .find(|(_, column)| &column.accepted == name)
+            {
+                row.settlement.select(
+                    tx, &context, column, index, saved.get(index), review,
+                    &mut row.effective, &mut row.changes, &mut row.waiting,
+                ).await?;
+            } else if let Some((index, column, member)) = schema.conversions.iter().enumerate()
+                .find_map(|(index, column)| column.member.as_ref()
+                    .filter(|member| &member.converted == name).map(|member| (index, column, member)))
+            {
+                row.settlement.convert(
+                    &context, column, member, saved.get(index), review,
+                    &mut row.effective, &mut row.changes, &mut row.waiting,
+                )?;
+            }
         }
         Ok(EvaluatedRow {
             row: self.row,
@@ -96,6 +128,7 @@ impl<'a> ResolvedRow<'a> {
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
         script: &Script,
+        refresh_pin: bool,
         linked: &mut LinkedInputs,
         timings: &mut ScriptTimings,
     ) -> Result<(), Status> {
@@ -183,8 +216,6 @@ impl<'a> ResolvedRow<'a> {
         let mode = self.modes.get(name).copied();
         // A refresh pins an existing custom rate before the calculated link
         // runs. That pin is not a request assertion or manual override.
-        let refresh_pin = mapping.generated_role.as_deref() == Some(crate::table_definition::models::companion_role::RATE)
-            && mode != Some(OverrideWrite::Manual) && self.accepted.contains_key(name);
         let supplied = supplied.filter(|_| !refresh_pin);
         let effective = match script.enforcement {
             ScriptEnforcement::Strict => {

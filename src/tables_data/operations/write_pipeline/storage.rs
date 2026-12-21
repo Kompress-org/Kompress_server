@@ -108,7 +108,8 @@ fn include_mode_changes(
 impl<'a> BoundWrite<'a> {
     pub fn is_empty(&self) -> bool {
         let row = &self.validated.row;
-        self.assignments.is_empty() && row.overrides.is_empty() && row.previous_waiting == row.waiting
+        self.assignments.is_empty() && row.overrides.is_empty()
+            && row.previous_waiting == row.waiting && row.settlement.is_empty()
     }
 
     pub fn projection_names(&self) -> impl Iterator<Item = &String> {
@@ -126,7 +127,7 @@ impl<'a> BoundWrite<'a> {
     ) -> Result<Vec<String>, Status> {
         let row = &self.validated.row;
         let source = &row.schema.source;
-        let mut changed = Vec::new();
+        let mut changed = row.settlement.changed_columns().iter().cloned().collect::<Vec<_>>();
         if !self.assignments.is_empty() {
             let comparisons = self
                 .assignments
@@ -162,10 +163,20 @@ impl<'a> BoundWrite<'a> {
         Ok(changed)
     }
 
+    pub fn unchanged(self) -> Result<StoredRow<'a>, Status> {
+        let row = self.validated.row;
+        let existing = row.existing.ok_or_else(|| internal("Missing recalculation source"))?;
+        Ok(StoredRow {
+            id: existing.id, revision: existing.revision, row,
+            actor: self.validated.actor, temporal: Vec::new(),
+        })
+    }
+
     pub async fn persist(
         self,
         tx: &mut Transaction<'_, Postgres>,
         module_state: &[ModuleWriteState],
+        profile: &str,
     ) -> Result<StoredRow<'a>, Status> {
         let mut row = self.validated.row;
         let schema = row.schema;
@@ -237,7 +248,19 @@ impl<'a> BoundWrite<'a> {
         if row.previous_waiting != row.waiting {
             waiting::save(tx, schema.id, id, &row.waiting).await?;
         }
+        let context = conversion::SaveContext {
+            profile_name: profile,
+            table_definition_id: schema.id,
+            source,
+            names: &schema.names,
+            record_id: id,
+            actor: self.validated.actor,
+        };
+        let revision = conversion::apply_settlement(
+            tx, std::mem::take(&mut row.settlement), &context, revision,
+        ).await?;
         Ok(StoredRow {
+            actor: self.validated.actor,
             id,
             revision,
             row,
@@ -300,12 +323,13 @@ fn storage_error(
     }
 }
 
-/// This revision identifies the source of ledger effects. Settlement and
-/// module callbacks can still advance it before the response is produced.
+/// This revision identifies the source of ledger effects, including proofs.
+/// Module callbacks can still advance it before the response is produced.
 pub(in crate::tables_data::operations) struct StoredRow<'a> {
     pub id: i64,
     pub revision: i64,
     row: RowWrite<'a>,
+    actor: Option<Uuid>,
     temporal: Vec<(String, Option<RawTemporal>)>,
 }
 
@@ -315,7 +339,7 @@ pub(in crate::tables_data::operations) struct CommittedRow {
     pub id: i64,
     pub revision: i64,
     pub value_overrides: Vec<ValueOverride>,
-    pub affected: AffectedRecord,
+    pub affected: Option<AffectedRecord>,
 }
 
 impl StoredRow<'_> {
@@ -504,12 +528,38 @@ impl StoredRow<'_> {
             .map_err(internal)
     }
 
-    async fn affected(&self, tx: &mut Transaction<'_, Postgres>, revision: i64) -> Result<AffectedRecord, Status> {
+    pub async fn affected(&self, tx: &mut Transaction<'_, Postgres>, revision: i64) -> Result<Option<AffectedRecord>, Status> {
         let row = &self.row;
-        let field_states = waiting::public(tx, row.schema.id, &row.waiting).await?;
+        let role = if let Some(actor) = self.actor {
+            let Some(role) = sqlx::query_scalar::<_, String>("SELECT role FROM users WHERE id = $1")
+                .bind(actor).fetch_optional(&mut **tx).await.map_err(internal)? else { return Ok(None) };
+            if let Err(status) = crate::auth::rbac::authorize_catalogue_read_on(tx, &role, row.schema.id).await {
+                if status.code() == tonic::Code::PermissionDenied { return Ok(None) }
+                return Err(status);
+            }
+            Some(role)
+        } else { None };
+        let visibility = crate::capabilities::for_table_on(tx, row.schema.id).await?
+            .column_visibility(&row.schema.table.table_name, &row.schema.mappings)?;
+        let mut field_states = waiting::public(tx, row.schema.id, &row.waiting).await?;
+        field_states.retain(|name, _| visibility.is_visible(name));
+        if let Some(role) = role && !field_states.is_empty() {
+            let mut readable = HashSet::new();
+            for state in field_states.values() {
+                let Some(source) = crate::catalog::repo::tables::find_visible(
+                    &mut **tx, &row.schema.table.schema_name, &state.source_table,
+                ).await.map_err(internal)? else { continue };
+                match crate::auth::rbac::authorize_catalogue_read_on(tx, &role, source.table_definition_id).await {
+                    Ok(()) => { readable.insert(source.table_definition_id); }
+                    Err(status) if status.code() == tonic::Code::PermissionDenied => {}
+                    Err(status) => return Err(status),
+                }
+            }
+            waiting::redact(tx, row.schema.id, &mut field_states, Some(&readable)).await?;
+        }
         let mut changes = Vec::new();
         for mapping in &row.schema.mappings {
-            if conversion::is_accepted_link(mapping)
+            if !visibility.is_visible(&mapping.display_name) || conversion::is_accepted_link(mapping)
                 || mapping.generated_role.as_deref() == Some(crate::table_definition::models::companion_role::CONVERSION)
             {
                 continue;
@@ -523,10 +573,10 @@ impl StoredRow<'_> {
                 changes.push(change);
             }
         }
-        Ok(AffectedRecord {
+        Ok(Some(AffectedRecord {
             table_name: row.schema.table.table_name.clone(), id: self.id, row_revision: revision,
             field_states, changes,
-        })
+        }))
     }
 
     pub async fn finish(

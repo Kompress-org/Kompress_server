@@ -70,6 +70,7 @@ pub(super) struct WriteSchema {
     storage: HashMap<String, Storage>,
     validations: HashMap<String, FieldValidation>,
     scripts: Vec<Script>,
+    steps: Vec<String>,
     pub derived: DerivedModel,
     copies: Vec<OverridableValue>,
 }
@@ -127,7 +128,7 @@ impl WriteSchema {
         let postings = posting::load(&mut **tx, id).await?;
         let derived = DerivedModel::load(tx, id).await?;
         let start = Instant::now();
-        let mut scripts = sqlx::query!(
+        let scripts = sqlx::query!(
             r#"SELECT script.id, target_column.physical_name AS target_column, script.script,
                   script.enforcement
            FROM table_scripts script
@@ -151,12 +152,7 @@ impl WriteSchema {
         })
         .collect::<Result<Vec<_>, Status>>()?;
         let script_fetch_ms = start.elapsed().as_millis();
-        let order = derived.ordered_outputs()?;
-        scripts.sort_by_key(|script| {
-            order
-                .iter()
-                .position(|output| output == &script.target_column)
-        });
+        let steps = derived.ordered_outputs()?;
         Ok(Self {
             id,
             table: table.clone(),
@@ -173,6 +169,7 @@ impl WriteSchema {
             storage,
             validations,
             scripts,
+            steps,
             derived,
             copies,
         })
@@ -393,6 +390,12 @@ impl<'a> ParsedWrite<'a> {
             &self.modes,
             &mut overrides,
         )?;
+        // Every calculation sees the same scale that the SQL binder stores.
+        for mapping in schema.mappings.iter().filter(|mapping| mapping.field_type.is_money()) {
+            if let Some(value) = self.data.get_mut(&mapping.physical_name) {
+                *value = crate::column_types::money::column_money(value, mapping)?.map_or(Cell::Empty, Cell::Money);
+            }
+        }
         let mut effective = previous
             .cloned()
             .unwrap_or_else(|| PhysicalRow::from_storage(HashMap::new()));
@@ -426,6 +429,7 @@ impl<'a> ParsedWrite<'a> {
             overrides,
             stored_manual,
             effects: Vec::new(),
+            settlement: Default::default(),
         };
         Ok(ResolvedRow {
             row,
@@ -457,6 +461,7 @@ struct RowWrite<'a> {
     overrides: Vec<(String, Option<ManualOverride>)>,
     stored_manual: HashSet<String>,
     effects: Vec<(i64, ScriptLedgerEffects)>,
+    settlement: conversion::SettlementPlan<'a>,
     previous_waiting: HashMap<String, FieldState>,
     waiting: HashMap<String, FieldState>,
 }
@@ -701,4 +706,115 @@ pub(super) async fn clear_pending(
          RETURNING target_table_id, target_row_id",
     ).bind(table).bind(id).fetch_all(&mut **tx).await.map_err(internal)?);
     Ok(())
+}
+
+
+/// The caller supplies only an existing identity. No user-provided cells or
+/// ownership changes are accepted on a derived update. The enclosing save
+/// schedules the returned targets after all their input effects are final.
+pub(super) async fn recalculate(
+    tx: &mut Transaction<'_, Postgres>,
+    profile: &str,
+    table_id: i64,
+    id: i64,
+    actor: Option<Uuid>,
+    review: Option<&mut super::ledger_review::Effects>,
+) -> Result<(Option<AffectedRecord>, std::collections::BTreeSet<crate::ledgers::TouchedTarget>), Status> {
+    evaluate_dependent(tx, profile, table_id, id, actor, ReviewPhase::Final(review)).await
+}
+
+pub(super) enum ReviewPhase<'a> {
+    /// An owner must expose the new quote before its children run. Its
+    /// aggregates and ledger effects are final only after those children.
+    BeforeChildren,
+    Final(Option<&'a mut super::ledger_review::Effects>),
+}
+
+pub(super) async fn evaluate_dependent(
+    tx: &mut Transaction<'_, Postgres>,
+    profile: &str,
+    table_id: i64,
+    id: i64,
+    actor: Option<Uuid>,
+    phase: ReviewPhase<'_>,
+) -> Result<(Option<AffectedRecord>, std::collections::BTreeSet<crate::ledgers::TouchedTarget>), Status> {
+    use crate::catalog::shared::row_data::{read_stored_row, stored_row_select};
+    use crate::catalog::shared::table_resolution::resolve_visible_table;
+    use sqlx::Row;
+
+    crate::catalog::repo::tables::lock_for_share(&mut **tx, table_id).await.map_err(internal)?;
+    let table_name = crate::catalog::repo::tables::name_by_id(&mut **tx, table_id)
+        .await.and_then(crate::catalog::repo::required).map_err(internal)?;
+    let table = resolve_visible_table(&mut **tx, profile, &table_name).await?;
+    if table.table_definition_id != table_id {
+        return Err(super::owner_move::stale());
+    }
+    let schema = WriteSchema::load(tx, &table).await?;
+    let required = schema.read_columns();
+    let (fields, sources) = stored_row_select(
+        tx, table_id, &required, &schema.logical_types, &schema.mappings, "current_source.",
+    ).await?;
+    let relation = schema.source.read_sql();
+    let stored = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {fields}, version AS __version FROM {relation} current_source
+         WHERE id = $1 AND NOT deleted FOR UPDATE",
+    ))).bind(id).fetch_optional(&mut **tx).await.map_err(internal)?.ok_or_else(super::owner_move::stale)?;
+    let revision = stored.try_get("row_revision").map_err(internal)?;
+    let version = stored.try_get("__version").map_err(internal)?;
+    let data = read_stored_row(&stored, &required, &schema.logical_types, &schema.mappings)?;
+    let saved = conversion::read_saved(tx, &schema.conversions, &sources, &schema.source, id).await?;
+    let parsed = schema.parse((PhysicalRow::from_storage(HashMap::new()), HashMap::new()))?;
+    let target = WriteTarget::Update(ExistingRow { id, revision, data: &data });
+    let accepted = HashMap::new();
+    let resolved = parsed.resolve(tx, target, &accepted, None).await?;
+    let rates = conversion::RateReview { inherited: true, ..Default::default() };
+    let evaluated = resolved.evaluate(tx, profile, actor, &saved, Some(&rates)).await?;
+    let table_context = TableContext {
+        schema_id: table.schema_id, profile_name: profile, table_definition_id: table_id,
+        table_name: &table_name, qualified_table: &relation,
+    };
+    let (validated, _) = evaluated.validate(tx, table_context, actor, None).await?;
+    if validated.moves_owner() {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-owner-refresh"));
+    }
+    let bound = validated.bind("UTC", None)?;
+    let changed = bound.differences(tx).await?;
+    let written = if changed.is_empty() {
+        bound.unchanged()?
+    } else {
+        row_locks::guard_row_mutation(
+            tx, table.schema_id, table_id, id, &changed, row_locks::RowMutationKind::Update,
+        ).await?;
+        super::owned_history::guard_projection(tx, table_id, id).await?;
+        if schema.source.history() == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions
+            && super::row_versioning::needs_snapshot_before_change(
+                tx, table_id, id, version, None, false, changed.iter().cloned().collect(),
+            ).await?
+        {
+            super::row_versioning::save_before_edit(
+                tx, &table, &schema.source, id, actor.unwrap_or_else(Uuid::nil), None,
+            ).await?;
+        }
+        let written = bound.persist(tx, &[], profile).await?;
+        if written.writes_links() {
+            link_positions::after_write(tx, table_id, &schema.source, id, Some(&changed)).await?;
+        }
+        written.save_temporal_inputs(tx).await?;
+        written
+    };
+    let touched = match phase {
+        ReviewPhase::BeforeChildren => Default::default(),
+        ReviewPhase::Final(review) => {
+            if let Some(review) = review {
+                review.capture(tx, table_id, id, written.effective()).await?;
+            }
+            written.reconcile(tx, profile).await?
+        }
+    };
+    let affected = if changed.is_empty() {
+        written.affected(tx, revision).await?
+    } else {
+        written.finish(tx, profile).await?.affected
+    };
+    Ok((affected, touched))
 }

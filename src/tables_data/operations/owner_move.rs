@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use common::proto::kompress::table_definition::LinkMode;
 use common::proto::kompress::tables_data::{
-    OwnerMovePreview, OwnerMoveReview, PutTableDataRequest, PutTableDataResponse,
+    RecordChangePreview, RecordChangeReview, PutTableDataRequest, PutTableDataResponse,
 };
 use prost::Message;
 use sqlx::{PgConnection, PgPool};
@@ -82,7 +82,7 @@ pub(super) async fn rate_review(
     before: &PhysicalRow<Cell>,
     data: &mut PhysicalRow<Cell>,
     accepted: &mut HashMap<String, i64>,
-    review: &OwnerMoveReview,
+    review: &RecordChangeReview,
     effects: &mut Effects,
 ) -> Result<RateReview<'static>, Status> {
     let mut rates = RateReview { inherited: review.owner.is_some(), ..Default::default() };
@@ -92,7 +92,8 @@ pub(super) async fn rate_review(
     for alias in &review.refresh_rate_columns {
         let selection = names.physical(alias)?;
         let conversion = conversions.iter()
-            .find(|column| column.accepted == selection && !column.inherit_owner_rate)
+            .find(|column| column.accepted == selection)
+            .and_then(|column| column.selectors.as_ref())
             .ok_or_else(|| crate::i18n::status_args(
                 Code::InvalidArgument, "server-template-9d4241e07afd", &[("v0", alias.clone())],
             ))?;
@@ -101,7 +102,7 @@ pub(super) async fn rate_review(
                 Code::InvalidArgument, "server-template-400afd157ef5", &[("v0", alias.clone())],
             ));
         }
-        effects.refresh.insert((table, conversion.rate_mode.clone()));
+        effects.refresh.insert((table, selection.to_owned()));
         // A refresh of a saved rate accepts the current COPIED generation,
         // even when a partial edit omitted the unchanged link.
         let rate = &conversion.rate;
@@ -114,6 +115,7 @@ pub(super) async fn rate_review(
             "SELECT version FROM {} linked WHERE linked.id = $1 AND NOT linked.deleted FOR SHARE",
             source.read_sql(),
         ))).bind(id).fetch_optional(&mut *conn).await.map_err(internal)?.ok_or_else(stale)?;
+        if !data.contains_key(rate) { rates.implicit_pins.insert(rate.clone()); }
         data.insert(rate.clone(), Cell::Link { id, version: None });
         accepted.insert(rate.clone(), version);
     }
@@ -129,8 +131,7 @@ pub(super) async fn guard_replacements(
     before: &PhysicalRow<Cell>,
     data: &PhysicalRow<Cell>,
     accepted: &HashMap<String, i64>,
-    has_conversions: bool,
-    review: Option<&OwnerMoveReview>,
+    review: Option<&RecordChangeReview>,
     mut effects: Option<&mut Effects>,
 ) -> Result<(), Status> {
     let changed = |name: &str, value: &Cell| {
@@ -142,7 +143,6 @@ pub(super) async fn guard_replacements(
             Some(name) != owner
         }
     };
-    let mut found = false;
     if data.iter().any(|(name, value)| changed(name, value)) {
         for link in review_links(conn, table).await? {
             let Some(value) = data.get(&link.physical_name) else { continue };
@@ -150,7 +150,6 @@ pub(super) async fn guard_replacements(
             let (Some(_), Some(effects)) = (review, effects.as_deref_mut()) else {
                 return Err(crate::i18n::status(Code::FailedPrecondition, "server-link-review-required"));
             };
-            found = true;
             let target = link.linked_table_id;
             rbac::authorize_catalogue_on(conn, &effects.role, target, action::READ).await?;
             let Some(id) = value.link_id() else { continue };
@@ -163,9 +162,6 @@ pub(super) async fn guard_replacements(
             ))).bind(id).fetch_optional(&mut *conn).await.map_err(internal)?.ok_or_else(stale)?;
             effects.references.push((target, id, revision));
         }
-    }
-    if !found && !has_conversions && review.is_some_and(|approval| approval.owner.is_none()) {
-        return Err(stale());
     }
     Ok(())
 }
@@ -187,9 +183,9 @@ pub(crate) async fn run(
     confirmed: bool,
     affected: &[String],
     options: Option<RowOptions>,
-    review: OwnerMoveReview,
+    review: RecordChangeReview,
     apply: bool,
-) -> Result<(PutTableDataResponse, OwnerMovePreview), Status> {
+) -> Result<(PutTableDataResponse, RecordChangePreview), Status> {
     run_locked(
         begin_review(pool).await?, pool, indexer, request, actor, timezone, phone_country,
         confirmed, affected, options, review, apply,
@@ -209,9 +205,9 @@ pub(crate) async fn run_locked(
     confirmed: bool,
     affected: &[String],
     options: Option<RowOptions>,
-    mut review: OwnerMoveReview,
+    mut review: RecordChangeReview,
     apply: bool,
-) -> Result<(PutTableDataResponse, OwnerMovePreview), Status> {
+) -> Result<(PutTableDataResponse, RecordChangePreview), Status> {
     let confirmation = std::mem::take(&mut review.preview_token);
     if apply == confirmation.is_empty() { return Err(stale()) }
     let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
@@ -278,7 +274,7 @@ pub(crate) async fn run_locked(
             && !crate::column_types::conversion::is_accepted_link(column) { continue }
         changes.retain(|change| change.column != column.display_name);
     }
-    let mut preview = OwnerMovePreview {
+    let mut preview = RecordChangePreview {
         refreshed_sources: super::copied_fields::refreshed_sources(
             &mut tx, table.id, &table.columns, &original_positions, &positions,
         ).await?,
@@ -287,6 +283,7 @@ pub(crate) async fn run_locked(
         ledgers: effects.changes,
         conversions: effects.conversions,
         preview_token: String::new(),
+        affected_records: response.affected_records.clone(),
     };
     let blocked = preview.ledgers.iter().any(|entry| !entry.blocked_columns.is_empty());
     if !blocked {
@@ -295,7 +292,14 @@ pub(crate) async fn run_locked(
         // actual copied positions even if the visible totals are unchanged.
         serde_json::to_writer(&mut proof, &(&effects.references, positions)).map_err(internal)?;
         proof.extend_from_slice(&effects.conversion_proof);
-        preview.encode_length_delimited(&mut proof).map_err(internal)?;
+        // Protobuf maps do not define an iteration order. Bind each field
+        // state to its row in sorted order before encoding the other fields.
+        let mut canonical = preview.clone();
+        for row in &mut canonical.affected_records {
+            let states = std::mem::take(&mut row.field_states).into_iter().collect::<BTreeMap<_, _>>();
+            serde_json::to_writer(&mut proof, &(&row.table_name, row.id, states)).map_err(internal)?;
+        }
+        canonical.encode_length_delimited(&mut proof).map_err(internal)?;
         preview.preview_token = crate::digest::sha256_hex(&proof);
     }
     if !apply {
@@ -304,6 +308,7 @@ pub(crate) async fn run_locked(
         if blocked || preview.preview_token != confirmation { return Err(stale()) }
         tx.commit().await.map_err(crate::error::database)?;
         let mut updated = BTreeSet::from([(table.name, id)]);
+        updated.extend(preview.affected_records.iter().map(|record| (record.table_name.clone(), record.id)));
         updated.extend(preview.conversions.iter().map(|change| (change.table_name.clone(), change.id)));
         for (table_name, row_id) in updated {
             notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
