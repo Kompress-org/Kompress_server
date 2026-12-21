@@ -21,7 +21,7 @@ use crate::catalog::shared::column_mapping::TableColumnMapping;
 use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
 use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::catalog::shared::table_source::TableSource;
-use crate::column_types::money::{money_from_decimal, require_iso_currency_code};
+use crate::column_types::money::{IsoMoney, money_from_decimal, require_iso_currency_code};
 use crate::column_types::stored_decimal;
 use common::row_currency::RowCurrency;
 use crate::column_types::row_currency::{CurrencySources, currency_alias, currency_sql};
@@ -422,7 +422,7 @@ pub(crate) fn outputs_reached(
         .enumerate()
         .filter(|(index, conversion)| {
             conversion.inputs().any(|input| changed.contains(input))
-                || (include_waiting && saved.get(*index).is_some_and(SavedConversion::is_waiting))
+                || (include_waiting && saved.get(*index).is_some_and(|row| row.is_waiting(conversion)))
         })
         .flat_map(|(_, conversion)| conversion.outputs().map(str::to_owned))
         .collect()
@@ -556,8 +556,8 @@ pub(crate) struct SavedConversion {
 }
 
 impl SavedConversion {
-    pub(crate) fn is_waiting(&self) -> bool {
-        self.accepted.is_none()
+    pub(crate) fn is_waiting(&self, column: &ConversionColumn) -> bool {
+        self.accepted.is_none() && self.currency.as_deref().is_some_and(|currency| currency != column.target.iso_alpha_code)
     }
 
     fn inputs_differ(&self, other: &Self) -> bool {
@@ -695,7 +695,13 @@ struct PlannedRate<'a> {
 struct PlannedAmount<'a> {
     selection: usize,
     member: &'a ConversionMember,
-    conversion: Option<(ConversionRequest, ConversionQuote)>,
+    value: PlannedValue,
+}
+
+enum PlannedValue {
+    Empty,
+    SameCurrency(IsoMoney),
+    Converted(ConversionRequest, ConversionQuote),
 }
 
 pub(crate) struct SettlementPlan<'a> {
@@ -879,7 +885,7 @@ pub(crate) async fn plan_settlement<'a>(
         if !rate.changed && previous.is_some_and(|old| !old.inputs_differ(saved) && old.link.is_some()) {
             continue;
         }
-        let conversion = match (saved.amount, &rate.quote) {
+        let value = match (saved.amount, &rate.quote) {
             (Some(amount), Some((selection, details))) => {
                 let request = ConversionRequest {
                     profile_name: context.profile_name.to_owned(),
@@ -892,19 +898,28 @@ pub(crate) async fn plan_settlement<'a>(
                     options: selection.options.clone(),
                 };
                 let quote = crate::modules::exchange_rates::application::apply_rate(&request, details)?;
-                Some((request, quote))
+                PlannedValue::Converted(request, quote)
+            }
+            // The target column includes domestic amounts in totals. No rate,
+            // rounding or conversion evidence is needed for these amounts.
+            (Some(amount), None) if saved.currency.as_deref() == Some(column.target.iso_alpha_code) => {
+                PlannedValue::SameCurrency(IsoMoney::from_decimal(amount, column.target))
             }
             (Some(_), None) if saved.currency.is_none() => {
                 return Err(crate::error::internal("A stored amount has no currency"));
             }
-            _ => None,
+            _ => PlannedValue::Empty,
         };
-        if conversion.is_none() && saved.link.is_none() && saved.converted.is_none() { continue; }
-        if conversion.as_ref().map(|(_, quote)| *quote.converted.amount()) != saved.converted {
-            changed_columns.insert(member.converted.clone());
-        }
-        changed_columns.insert(member.link.clone());
-        amounts.push(PlannedAmount { selection, member, conversion });
+        let converted = match &value {
+            PlannedValue::Empty => None,
+            PlannedValue::SameCurrency(original) => Some(*original.amount()),
+            PlannedValue::Converted(_, quote) => Some(*quote.converted.amount()),
+        };
+        let proof_changed = saved.link.is_some() || matches!(value, PlannedValue::Converted(..));
+        if converted == saved.converted && !proof_changed { continue; }
+        if converted != saved.converted { changed_columns.insert(member.converted.clone()); }
+        if proof_changed { changed_columns.insert(member.link.clone()); }
+        amounts.push(PlannedAmount { selection, member, value });
     }
     Ok(SettlementPlan { revision, rates, amounts, changed_columns })
 }
@@ -944,9 +959,10 @@ pub(crate) async fn apply_settlement(
         rate_writes.push((rate.accepted, rate.date));
     }
     for write in plan.amounts {
-        let (converted, proof) = match write.conversion {
-            None => (None, None),
-            Some((request, quote)) => {
+        let (converted, proof) = match write.value {
+            PlannedValue::Empty => (None, None),
+            PlannedValue::SameCurrency(original) => (Some(*original.amount()), None),
+            PlannedValue::Converted(request, quote) => {
                 let accepted = plan.rates[write.selection].accepted
                     .ok_or_else(|| crate::error::internal("A conversion has no accepted quote"))?;
                 let receipt = crate::currency_conversion::record_row_quote(
@@ -1339,10 +1355,11 @@ mod tests {
         let mut rate = fixed_usd();
         rate.member = None;
         let mut row = saved(None, "USD", Some(Date::constant(2026, 11, 2)));
-        assert!(row.is_waiting());
+        assert!(row.is_waiting(&rate));
+        assert!(!saved(None, "EUR", row.date).is_waiting(&rate));
         assert_eq!(rate.outputs().collect::<Vec<_>>(), ["8", "6"]);
         row.accepted = Some(42);
-        assert!(!row.is_waiting());
+        assert!(!row.is_waiting(&rate));
         assert!(row.link.is_none());
     }
 

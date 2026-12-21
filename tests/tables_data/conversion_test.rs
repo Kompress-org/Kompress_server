@@ -1266,17 +1266,57 @@ async fn saved_rates_convert_in_the_reverse_direction_too() {
 
 #[tokio::test]
 #[serial(db)]
-async fn an_amount_already_in_the_target_stays_empty_with_no_proof() {
+async fn an_amount_already_in_the_target_keeps_its_value_without_a_rate_or_proof() {
     let f = Fixture::new().await;
     let mut price = converted_price("", "Sale");
     price.row_currency = Some(RowCurrencyDefinition { fill: CurrencyFill::Manual as i32, ..Default::default() });
     f.create("quotes", vec![quote_date(), rate("Sale", "", "EUR"), price]).await.unwrap();
     let (id, revision) = f.post("quotes", vec![
-        ("Quote date", temporal_cell("2026-11-02")), ("Price", money_cell("950", "EUR")), ("currency", text("EUR")),
+        ("Quote date", temporal_cell("2026-11-02")), ("Price", money_cell("950.125", "EUR")), ("currency", text("EUR")),
+    ]).await.unwrap();
+    assert_eq!(f.stored("quotes", id).await, (Some("950.125".into()), None));
+    assert_eq!(f.acceptance("quotes", id, "Sale").await, None);
+    assert_eq!(f.put("quotes", id, revision, vec![]).await.unwrap(), revision);
+    let revision = f.put("quotes", id, revision, vec![("Price", money_cell("0.00", "EUR"))]).await.unwrap();
+    assert_eq!(f.stored("quotes", id).await, (Some("0".into()), None));
+    let empty = CellValue { kind: Some(Kind::Empty(Default::default())) };
+    f.put("quotes", id, revision, vec![("Price", empty)]).await.unwrap();
+    assert_eq!(f.stored("quotes", id).await, (None, None));
+    assert_eq!(f.conversion_count().await, 0);
+}
+
+#[tokio::test]
+#[serial(db)]
+async fn changing_currency_replaces_the_target_value_and_only_foreign_amounts_have_proofs() {
+    let f = Fixture::new().await;
+    f.grant_rates().await;
+    let mut price = converted_price("", "Sale");
+    price.row_currency = Some(RowCurrencyDefinition { fill: CurrencyFill::Manual as i32, ..Default::default() });
+    f.create("quotes", vec![quote_date(), rate("Sale", "", "EUR"), price]).await.unwrap();
+    let (id, revision) = f.post("quotes", vec![
+        ("Quote date", temporal_cell("2026-11-02")), ("Price", money_cell("25.00", "EUR")), ("currency", text("EUR")),
+    ]).await.unwrap();
+    let revision = f.put("quotes", id, revision, vec![
+        ("Price", money_cell("110.00", "USD")), ("currency", text("USD")),
     ]).await.unwrap();
     assert_eq!(f.stored("quotes", id).await, (None, None));
-    f.put("quotes", id, revision, vec![("Price", money_cell("1000", "EUR"))]).await.unwrap();
-    assert_eq!(f.stored("quotes", id).await, (None, None));
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+    let revision = f.put("quotes", id, revision, vec![]).await.unwrap();
+    let (value, proof) = f.stored("quotes", id).await;
+    assert_eq!(value.as_deref(), Some("100"));
+    assert!(proof.is_some());
+
+    let request = f.review(id, revision, vec![
+        ("Price", money_cell("100.00", "EUR")), ("currency", text("EUR")),
+    ], &[]);
+    let preview = f.preview(&request).await.unwrap();
+    let change = &preview.conversions[0];
+    assert_eq!(change.before.as_ref().unwrap().evidence_id, proof.unwrap());
+    assert!(change.after.is_none() && !change.waiting);
+    f.apply(request, preview).await.unwrap();
+    assert_eq!(f.stored("quotes", id).await, (Some("100".into()), None));
+    assert_eq!(f.acceptance("quotes", id, "Sale").await, None);
+    assert_eq!(f.conversion_count().await, 1);
 }
 
 #[tokio::test]

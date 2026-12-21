@@ -120,9 +120,7 @@ impl Rates {
                 continue;
             }
             let old = original.and_then(|row| row.link);
-            let rate_waiting = |row: &SavedConversion| {
-                row.accepted.is_none() && row.currency.as_deref().is_some_and(|currency| currency != column.target.iso_alpha_code)
-            };
+            let rate_waiting = |row: &SavedConversion| row.is_waiting(column);
             let waiting = |row: &SavedConversion| rate_waiting(row) && (member.is_none() || row.amount.is_some());
             if original.and_then(|row| row.accepted).is_none() && saved.accepted.is_none()
                 && !waiting(saved) && !original.is_some_and(waiting)

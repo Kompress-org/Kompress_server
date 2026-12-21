@@ -104,7 +104,7 @@ async fn related_money_aggregates_require_only_reachable_foreign_amounts_to_be_c
     .await
     .unwrap();
 
-    for operation in ["min", "max", "sum"] {
+    for (operation, expected) in [("min", "25.00"), ("max", "200.00"), ("sum", "225.00")] {
         script(
             &f,
             "invoices",
@@ -116,7 +116,7 @@ async fn related_money_aggregates_require_only_reachable_foreign_amounts_to_be_c
         assert_eq!(message_key(&error), "server-conversion-aggregate-waiting");
         assert_eq!(
             aggregate(&f, second).await.unwrap(),
-            money_cell("200.00", "EUR")
+            money_cell(expected, "EUR")
         );
     }
     assert_eq!(

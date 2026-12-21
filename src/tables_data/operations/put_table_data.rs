@@ -1509,7 +1509,8 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     if set_clauses.is_empty() {
         let has_waiting_conversion = saved_conversions
             .iter()
-            .any(crate::column_types::conversion::SavedConversion::is_waiting);
+            .zip(&conversions)
+            .any(|(row, column)| row.is_waiting(column));
         if has_waiting_conversion || (rate_review.is_some() && !conversions.is_empty()) {
             let save_context = crate::column_types::conversion::SaveContext {
                 profile_name: &profile_name,
