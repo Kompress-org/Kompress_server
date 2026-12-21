@@ -13,7 +13,7 @@ use common::proto::kompress::table_definition::{
 use common::proto::kompress::tables_data::tables_data_server::TablesData;
 use common::proto::kompress::tables_data::{
     BeginTableDataImportRequest, CommitTableDataImportRequest, GetTableDataRequest,
-    ImportReferenceMatch, OwnerMovePreview, OwnerMoveReview, StageTableDataImportRequest, TableDataImportRow,
+    ImportReferenceMatch, RecordChangePreview, RecordChangeReview, StageTableDataImportRequest, TableDataImportRow,
     PostTableDataRequest,
     PutTableDataConfirmedRequest, PutTableDataRequest,
 };
@@ -54,7 +54,6 @@ fn quote_date() -> ColumnDefinition {
 
 fn rate(name: &str, source: &str, target: &str) -> ColumnDefinition {
     ColumnDefinition {
-        link_mode: common::proto::kompress::table_definition::LinkMode::Copied.into(),
         exchange_rate: Some(ExchangeRateDefinition {
             source_currency: source.into(),
             source_currency_column: if source.is_empty() { "currency".into() } else { String::new() },
@@ -62,7 +61,7 @@ fn rate(name: &str, source: &str, target: &str) -> ColumnDefinition {
             date_column: "Quote date".into(),
             owner_rate_column: String::new(),
         }),
-        ..column(name, "link(rate_evidence)")
+        ..column(name, "exchange_rate")
     }
 }
 
@@ -72,6 +71,7 @@ fn converted_price(currency: &str, rate_column: &str) -> ColumnDefinition {
         conversion: Some(ConversionDefinition {
             column: String::new(),
             rate_column: rate_column.into(),
+            ledger_postings: vec![],
         }),
         ..column("Price", "money")
     }
@@ -179,7 +179,10 @@ impl Fixture {
         table: &str,
         data: Vec<(&str, CellValue)>,
     ) -> Result<(i64, i64), tonic::Status> {
-        let row = self.row(table, data);
+        self.post_row(self.row(table, data)).await
+    }
+
+    async fn post_row(&self, row: PostTableDataRequest) -> Result<(i64, i64), tonic::Status> {
         let response = self.service.post_table_data(new_operation(self.actor, row)).await?.into_inner();
         Ok((response.inserted_id, response.row_revision))
     }
@@ -216,7 +219,7 @@ impl Fixture {
                 profile_name: self.profile.clone(), table_name: "quotes".into(), id,
                 expected_revision: revision, data: self.row("quotes", data).data,
             }),
-            owner_move: Some(OwnerMoveReview {
+            change_review: Some(RecordChangeReview {
                 refresh_rate_columns: refresh.iter().map(|name| name.to_string()).collect(),
                 ..Default::default()
             }),
@@ -224,12 +227,12 @@ impl Fixture {
         }
     }
 
-    async fn preview(&self, request: &PutTableDataConfirmedRequest) -> Result<OwnerMovePreview, tonic::Status> {
-        self.service.preview_owner_move(authorized(self.actor, request.clone())).await.map(tonic::Response::into_inner)
+    async fn preview(&self, request: &PutTableDataConfirmedRequest) -> Result<RecordChangePreview, tonic::Status> {
+        self.service.preview_record_change(authorized(self.actor, request.clone())).await.map(tonic::Response::into_inner)
     }
 
-    async fn apply(&self, mut request: PutTableDataConfirmedRequest, preview: OwnerMovePreview) -> Result<i64, tonic::Status> {
-        request.owner_move.as_mut().unwrap().preview_token = preview.preview_token;
+    async fn apply(&self, mut request: PutTableDataConfirmedRequest, preview: RecordChangePreview) -> Result<i64, tonic::Status> {
+        request.change_review.as_mut().unwrap().preview_token = preview.preview_token;
         Ok(self.service.put_table_data_confirmed(authorized(self.actor, request)).await?.into_inner().row_revision)
     }
 
@@ -468,8 +471,10 @@ async fn company_acceptance_reviews_a_waiting_conversion_and_keeps_a_manual_copy
         ("name", text("Original")), ("country_code", text("SK")),
     ]).await.unwrap();
     let mut row = quote_row("110");
-    row.extend([("Supplier", link(company)), ("Supplier name", crate::common::manual_cell(text("Original")))]);
-    let (id, _) = f.post("quotes", row).await.unwrap();
+    row.push(("Supplier", link(company)));
+    let mut request = f.row("quotes", row);
+    request.data.insert("Supplier name".into(), crate::common::manual_cell(text("Original")));
+    let (id, _) = f.post_row(request).await.unwrap();
     f.put("company_directory", company, revision, vec![("name", text("Current"))]).await.unwrap();
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
 
@@ -1207,7 +1212,7 @@ async fn changing_written_row_currency_requires_a_review_and_a_matching_pair() {
     ], &[]);
     assert_eq!(message_key(&f.preview(&request).await.unwrap_err()), "server-conversion-choice-pair");
     let czk = f.custom("2026-11-02", "CZK", "25").await;
-    request.update.as_mut().unwrap().data.insert("Sale rate".into(), link(czk));
+    request.update.as_mut().unwrap().data.insert("Sale rate".into(), link(czk).into());
     let preview = f.preview(&request).await.unwrap();
     let change = &preview.conversions[0];
     assert_eq!(change.before.as_ref().unwrap().original.as_ref().unwrap().currency, "USD");

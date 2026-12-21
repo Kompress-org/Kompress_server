@@ -511,8 +511,7 @@ async fn ordinary_conversion_columns_on_accounting_sources_get_new_proofs() {
     definition.columns.extend([
         ColumnDefinition { name: "Quote date".into(), field_type: "date".into(), required: true, ..Default::default() },
         ColumnDefinition {
-            name: "Sale".into(), field_type: "link(rate_evidence)".into(),
-            link_mode: common::proto::kompress::table_definition::LinkMode::Copied.into(),
+            name: "Sale".into(), field_type: "exchange_rate".into(),
             exchange_rate: Some(common::proto::kompress::table_definition::ExchangeRateDefinition {
                 source_currency: "USD".into(), target_currency: "EUR".into(), date_column: "Quote date".into(),
                 ..Default::default()
@@ -522,7 +521,7 @@ async fn ordinary_conversion_columns_on_accounting_sources_get_new_proofs() {
         ColumnDefinition {
             name: "Price".into(), field_type: "money".into(), currency: "USD".into(),
             conversion: Some(common::proto::kompress::table_definition::ConversionDefinition {
-                column: String::new(), rate_column: "Sale".into(),
+                column: String::new(), rate_column: "Sale".into(), ledger_postings: vec![],
             }),
             ..Default::default()
         },
@@ -561,7 +560,7 @@ async fn ordinary_conversion_columns_on_accounting_sources_get_new_proofs() {
     let request = |preview_token| {
         let mut request = tonic::Request::new(PutTableDataConfirmedRequest {
             update: Some(update.clone()),
-            owner_move: Some(common::proto::kompress::tables_data::OwnerMoveReview {
+            change_review: Some(common::proto::kompress::tables_data::RecordChangeReview {
                 preview_token, ..Default::default()
             }),
             ..Default::default()
@@ -571,7 +570,7 @@ async fn ordinary_conversion_columns_on_accounting_sources_get_new_proofs() {
         });
         request
     };
-    let preview = service.preview_owner_move(request(String::new())).await.unwrap().into_inner();
+    let preview = service.preview_record_change(request(String::new())).await.unwrap().into_inner();
     assert_eq!(preview.conversions[0].before.as_ref().unwrap().evidence_id, first_proof);
     assert_eq!(preview.conversions[0].after.as_ref().unwrap().custom_rate_record_id, Some(second_rate));
     assert!(preview.changes.iter().any(|change| change.column == "Price in EUR"

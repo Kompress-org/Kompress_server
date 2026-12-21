@@ -168,7 +168,7 @@ async fn restoring_a_rate_applies_the_historical_quote_to_a_later_amount() {
 #[tokio::test]
 #[serial_test::serial(db)]
 async fn scripted_rate_selectors_keep_manual_pins_until_a_reviewed_reset() {
-    use crate::common::{automatic_cell, manual_cell, reset_cell};
+    use crate::common::{automatic_cell, manual_cell};
     use common::blueprint::ScriptEnforcement;
     use common::proto::kompress::table_script::PostTableScriptRequest;
 
@@ -193,24 +193,30 @@ async fn scripted_rate_selectors_keep_manual_pins_until_a_reviewed_reset() {
             ..Default::default()
         }).await.unwrap();
     }
-    let mut row = quote_row("110.00");
-    row.extend([(mode, automatic_cell()), (rate, manual_cell(link(original)))]);
-    let (id, revision) = f.post("quotes", row).await.unwrap();
+    let mut row = f.row("quotes", quote_row("110.00"));
+    row.data.extend([(mode.into(), automatic_cell()), (rate.into(), manual_cell(link(original)))]);
+    let (id, revision) = f.post_row(row).await.unwrap();
     assert_eq!(f.stored("quotes", id).await.0.as_deref(), Some("100"));
     let mut copy = f.duplicate_request(id, revision);
     copy.data.insert(mode.into(), manual_cell(text("none")));
     let error = f.duplicate_preview(&copy).await.unwrap_err();
     assert_eq!(message_key(&error), "server-conversion-choice-empty");
-    let disabled = f.review(id, revision, vec![(mode, manual_cell(text("none")))], &[]);
+    let mut disabled = f.review(id, revision, vec![], &[]);
+    disabled.update.as_mut().unwrap().data.insert(mode.into(), manual_cell(text("none")));
     let error = f.preview(&disabled).await.unwrap_err();
     assert_eq!(message_key(&error), "server-conversion-choice-empty");
 
     f.put("custom_rates", original, 1, vec![("foreign_units", crate::common::decimal_cell("4.40"))]).await.unwrap();
     let revision = f.refresh(id, revision).await;
     assert_eq!(f.stored("quotes", id).await.0.as_deref(), Some("25"));
-    let error = f.put("quotes", id, revision, vec![(rate, reset_cell())]).await.unwrap_err();
+    let reset = |revision| {
+        let mut request = f.review(id, revision, vec![], &["Sale"]);
+        request.update.as_mut().unwrap().data.insert(rate.into(), automatic_cell());
+        request
+    };
+    let request = reset(revision);
+    let error = f.service.put_table_data(authorized(f.actor, request.update.clone().unwrap())).await.unwrap_err();
     assert_eq!(message_key(&error), "server-link-review-required");
-    let request = f.review(id, revision, vec![(rate, reset_cell())], &["Sale"]);
     let preview = f.preview(&request).await.unwrap();
     let change = &preview.conversions[0];
     assert_eq!(change.before.as_ref().unwrap().custom_rate_version, Some(2));
@@ -220,7 +226,7 @@ async fn scripted_rate_selectors_keep_manual_pins_until_a_reviewed_reset() {
     let revision = f.apply(request, preview).await.unwrap();
     assert_eq!(f.stored("quotes", id).await.0.as_deref(), Some("50"));
     f.put("custom_rates", automatic, 1, vec![("foreign_units", crate::common::decimal_cell("1.10"))]).await.unwrap();
-    let request = f.review(id, revision, vec![(rate, automatic_cell())], &["Sale"]);
+    let request = reset(revision);
     let preview = f.preview(&request).await.unwrap();
     assert_eq!(preview.conversions[0].after.as_ref().unwrap().custom_rate_version, Some(2));
     f.apply(request, preview).await.unwrap();
@@ -287,7 +293,7 @@ async fn restore_and_duplicate_keep_the_custom_generation_until_refresh() {
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "4.40").await;
     let mut copy = f.duplicate_request(id, restored.row_revision);
     copy.data
-        .insert("Sale rate mode".into(), text("none"));
+        .insert("Sale rate mode".into(), text("none").into());
     let preview = f.duplicate_preview(&copy).await.unwrap();
     let after = preview.rows[0].conversions[0].after.as_ref().unwrap();
     assert!(after.custom_rate_record_id.is_none());

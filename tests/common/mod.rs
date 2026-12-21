@@ -129,7 +129,7 @@ pub async fn reviewed_update(
     update: common::proto::kompress::tables_data::PutTableDataRequest,
 ) -> Result<common::proto::kompress::tables_data::PutTableDataResponse, tonic::Status> {
     use common::proto::kompress::tables_data::{
-        OwnerMoveReview, PutTableDataConfirmedRequest, tables_data_server::TablesData,
+        RecordChangeReview, PutTableDataConfirmedRequest, tables_data_server::TablesData,
     };
     let actor = data_writer(pool, &update.profile_name).await;
     let (indexer_tx, _receiver) = tokio::sync::mpsc::channel(8);
@@ -137,13 +137,13 @@ pub async fn reviewed_update(
     let request = |preview_token| {
         let mut request = Request::new(PutTableDataConfirmedRequest {
             update: Some(update.clone()),
-            owner_move: Some(OwnerMoveReview { preview_token, ..Default::default() }),
+            change_review: Some(RecordChangeReview { preview_token, ..Default::default() }),
             ..Default::default()
         });
         request.extensions_mut().insert(Claims { sub: actor, exp: i64::MAX, iat: 0, epoch: 0 });
         request
     };
-    let preview = service.preview_owner_move(request(String::new())).await?.into_inner();
+    let preview = service.preview_record_change(request(String::new())).await?.into_inner();
     service.put_table_data_confirmed(request(preview.preview_token)).await.map(tonic::Response::into_inner)
 }
 

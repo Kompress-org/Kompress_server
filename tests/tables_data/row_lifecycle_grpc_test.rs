@@ -73,7 +73,7 @@ impl Fixture {
     }
 
     async fn review_link(&self, table: &str, id: i64, link: &str, selection: common::proto::kompress::common::CellValue, owner: Option<OwnerDestination>) {
-        use common::proto::kompress::tables_data::{OwnerMoveReview, PutTableDataConfirmedRequest, PutTableDataRequest};
+        use common::proto::kompress::tables_data::{RecordChangeReview, PutTableDataConfirmedRequest, PutTableDataRequest};
 
         let user = crate::common::data_writer(&self.pool, &self.profile).await;
         let service = TablesDataService { db_pool: self.pool.clone(), indexer_tx: self.indexer.clone() };
@@ -83,14 +83,14 @@ impl Fixture {
                 data: common::cell_input::value_writes([(link.into(), selection)]),
                 expected_revision: self.revision(table, id).await,
             }),
-            owner_move: Some(OwnerMoveReview {
+            change_review: Some(RecordChangeReview {
                 owner,
                 ..Default::default()
             }),
             ..Default::default()
         };
-        let preview = service.preview_owner_move(authenticated(user, request.clone())).await.unwrap().into_inner();
-        request.owner_move.as_mut().unwrap().preview_token = preview.preview_token;
+        let preview = service.preview_record_change(authenticated(user, request.clone())).await.unwrap().into_inner();
+        request.change_review.as_mut().unwrap().preview_token = preview.preview_token;
         service.put_table_data_confirmed(authenticated(user, request)).await.unwrap();
     }
 }
@@ -1671,7 +1671,7 @@ async fn movement_navigation_is_bound_to_the_selected_receipt_and_saved_stream()
 async fn owner_move_rechecks_destination_revision_and_copied_values_under_lock() {
     use common::proto::kompress::table_definition::LinkMode;
     use common::proto::kompress::tables_data::{
-        OwnerMoveReview, PutTableDataConfirmedRequest, PutTableDataRequest,
+        RecordChangeReview, PutTableDataConfirmedRequest, PutTableDataRequest,
     };
     use crate::common::link_cell;
     let f = Fixture::new().await;
@@ -1692,7 +1692,7 @@ async fn owner_move_rechecks_destination_revision_and_copied_values_under_lock()
             data: common::cell_input::value_writes([("card".into(), link_cell(next))]), expected_revision: revision,
         }),
         expected_affected_profiles: Vec::new(),
-        owner_move: Some(OwnerMoveReview {
+        change_review: Some(RecordChangeReview {
             owner: Some(OwnerDestination { id: next, revision: destination_revision }), preview_token: String::new(),
             expected_values: [("item".into(), text(product))].into(),
             ..Default::default()
@@ -1700,7 +1700,7 @@ async fn owner_move_rechecks_destination_revision_and_copied_values_under_lock()
     });
     let old = f.revision("cards", next).await;
     let mut unreviewed = request(old, "B").into_inner();
-    unreviewed.owner_move = None;
+    unreviewed.change_review = None;
     let ordinary = unreviewed.update.clone().unwrap();
     assert_code(service.put_table_data(authenticated(writer, ordinary)).await, Code::FailedPrecondition);
     assert_code(service.put_table_data_confirmed(authenticated(writer, unreviewed)).await, Code::FailedPrecondition);
@@ -1708,22 +1708,22 @@ async fn owner_move_rechecks_destination_revision_and_copied_values_under_lock()
     assert_eq!(f.read("receipts", id, "card").await, first.to_string());
     f.put("cards", next, vec![("product", text("C"))]).await.unwrap();
     let current = f.revision("cards", next).await;
-    assert_code(service.preview_owner_move(request(old, "B")).await, Code::Aborted);
-    assert_code(service.preview_owner_move(request(current, "B")).await, Code::Aborted);
+    assert_code(service.preview_record_change(request(old, "B")).await, Code::Aborted);
+    assert_code(service.preview_record_change(request(current, "B")).await, Code::Aborted);
     assert_eq!(f.read("receipts", id, "item").await, "A");
-    let preview = service.preview_owner_move(request(current, "C")).await.unwrap().into_inner();
+    let preview = service.preview_record_change(request(current, "C")).await.unwrap().into_inner();
     assert!(preview.changes.iter().any(|change| change.column == "item"
         && change.before == Some(text("A")) && change.after == Some(text("C"))));
     assert_eq!(f.read("receipts", id, "item").await, "A");
     assert_code(service.put_table_data_confirmed(request(current, "C")).await, Code::Aborted);
     let mut changed = request(current, "C");
-    let review = changed.get_mut().owner_move.as_mut().unwrap();
+    let review = changed.get_mut().change_review.as_mut().unwrap();
     review.preview_token = preview.preview_token.clone();
     review.expected_values.clear();
     assert_code(service.put_table_data_confirmed(changed).await, Code::Aborted);
     assert_eq!(f.read("receipts", id, "card").await, first.to_string());
     let mut apply = request(current, "C");
-    apply.get_mut().owner_move.as_mut().unwrap().preview_token = preview.preview_token;
+    apply.get_mut().change_review.as_mut().unwrap().preview_token = preview.preview_token;
     service.put_table_data_confirmed(apply).await.unwrap();
     assert_eq!(f.read("receipts", id, "item").await, "C");
 }
@@ -1737,7 +1737,7 @@ async fn owner_and_reference_moves_review_both_stock_balances_and_bind_the_actua
 
 async fn review_stock_change(owned: bool) {
     use common::proto::kompress::tables_data::{
-        OwnerMoveReview, PutTableDataConfirmedRequest, PutTableDataRequest,
+        RecordChangeReview, PutTableDataConfirmedRequest, PutTableDataRequest,
     };
     use super::lifecycle_policy_test::{integer, ledger_goods};
     use crate::common::link_cell;
@@ -1758,7 +1758,7 @@ async fn review_stock_change(owned: bool) {
             profile_name: f.profile.clone(), table_name: receipts.clone(), id, expected_revision,
             data: common::cell_input::value_writes([("goods".into(), link_cell(next)), ("count".into(), integer(count))]),
         }),
-        owner_move: Some(OwnerMoveReview {
+        change_review: Some(RecordChangeReview {
             owner: owned.then_some(OwnerDestination { id: next, revision: destination_revision }),
             preview_token: token.into(),
             ..Default::default()
@@ -1766,14 +1766,14 @@ async fn review_stock_change(owned: bool) {
         expected_affected_profiles: Vec::new(),
     });
     let mut unreviewed = request(80, "");
-    unreviewed.get_mut().owner_move = None;
+    unreviewed.get_mut().change_review = None;
     assert_code(service.put_table_data_confirmed(unreviewed).await, Code::FailedPrecondition);
     if owned {
         let mut disguised = request(80, "");
-        disguised.get_mut().owner_move.as_mut().unwrap().owner = None;
-        assert!(service.preview_owner_move(disguised).await.is_err());
+        disguised.get_mut().change_review.as_mut().unwrap().owner = None;
+        assert!(service.preview_record_change(disguised).await.is_err());
     }
-    let preview = service.preview_owner_move(request(80, "")).await.unwrap().into_inner();
+    let preview = service.preview_record_change(request(80, "")).await.unwrap().into_inner();
     assert_eq!(preview.ledgers.len(), 2);
     for (card, balance) in [(first, 0), (next, 80)] {
         let target = preview.ledgers.iter().find(|row| row.id == card).unwrap();

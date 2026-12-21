@@ -104,9 +104,14 @@ async fn a_child_uses_the_accepted_owner_quote_and_basis_only_by_explicit_opt_in
         assert!(!input("Sale").writable);
         assert!(input("Sale").accepted_kinds.is_empty());
         for selector in ["Sale rate mode", "Sale rate date", "Sale rate"] {
-            assert_eq!(table.column_behaviors[selector].read_only, inherited);
-            assert_eq!(input(selector).writable, !inherited);
-            assert_eq!(input(selector).generated_from, "Sale");
+            if inherited {
+                assert!(!table.column_behaviors.contains_key(selector));
+                assert!(!descriptor.fields.iter().any(|field| field.name == selector));
+            } else {
+                assert!(!table.column_behaviors[selector].read_only);
+                assert!(input(selector).writable);
+                assert_eq!(input(selector).generated_from, "Sale");
+            }
         }
     }
     let items = details.tables.iter().find(|table| table.name == "items").unwrap();
@@ -121,7 +126,7 @@ async fn a_child_uses_the_accepted_owner_quote_and_basis_only_by_explicit_opt_in
     )
     .await
     .unwrap_err();
-    assert_eq!(message_key(&err), "server-template-294fd4d93c2b");
+    assert_eq!(err.code(), Code::InvalidArgument);
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
     let (parent, _) = f.post("quotes", quote_row("110.00")).await.unwrap();
     publish_ecb_rate(&f.pool, "2026-11-02", "USD", "2.20").await;
@@ -161,14 +166,18 @@ async fn a_child_uses_the_accepted_owner_quote_and_basis_only_by_explicit_opt_in
         .unwrap()
         .into_inner();
     assert_eq!(read.data["Quote date"], "2026-11-03");
-    assert_eq!(read.data["Sale rate date"], "2026-10-30");
+    assert!(!read.data.contains_key("Sale rate date"));
+    let accepted = read.data["Sale"].parse::<i64>().unwrap();
+    assert_eq!(Some(accepted), f.acceptance("quotes", parent, "Sale").await);
+    assert_eq!(f.acceptance_of_proof(proof.unwrap()).await, accepted);
+    assert!(!read.resolved_links.contains_key("Sale"));
     let mut overridden = line();
     overridden.extend([
         ("Sale rate mode", text("date")),
         ("Sale rate date", temporal_cell("2026-11-02")),
     ]);
     let err = f.post("items", overridden).await.unwrap_err();
-    assert_eq!(message_key(&err), "server-conversion-inherited");
+    assert_eq!(err.code(), Code::InvalidArgument);
 }
 
 #[tokio::test]
@@ -300,7 +309,7 @@ async fn moving_a_line_checks_saved_totals_on_both_sides_of_the_changed_link() {
             let mut request = f.review(id, revision, vec![("Invoice", link(destination))], &[]);
             request.update.as_mut().unwrap().table_name = "items".into();
             if owned {
-                request.owner_move.as_mut().unwrap().owner = Some(OwnerDestination {
+                request.change_review.as_mut().unwrap().owner = Some(OwnerDestination {
                     id: destination, revision: destination_revision,
                 });
             }

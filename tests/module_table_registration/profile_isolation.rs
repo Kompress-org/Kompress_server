@@ -355,7 +355,7 @@ async fn foreign_ids_cannot_be_updated_confirmed_versioned_deleted_or_inspected_
                     .put_table_data_confirmed(request(
                         fixture.writer,
                         data::PutTableDataConfirmedRequest {
-                            owner_move: None,
+                            change_review: None,
                             update: Some(update),
                             expected_affected_profiles: vec![profile.into()],
                         }

@@ -449,9 +449,9 @@ async fn switching_products_distinguishes_an_explicit_old_price_from_an_omitted_
         };
         assert_code(service.put_table_data(authenticated(writer, update.clone())).await, Code::FailedPrecondition);
         let mut request = PutTableDataConfirmedRequest {
-            update: Some(update), owner_move: Some(Default::default()), ..Default::default()
+            update: Some(update), change_review: Some(Default::default()), ..Default::default()
         };
-        let preview = service.preview_owner_move(authenticated(writer, request.clone())).await.unwrap().into_inner();
+        let preview = service.preview_record_change(authenticated(writer, request.clone())).await.unwrap().into_inner();
         assert_eq!(f.read("lines", id, "product").await, first.to_string());
         assert_eq!(f.read("lines", id, "purchase").await, "100.00");
         if id == negotiated {
@@ -462,7 +462,7 @@ async fn switching_products_distinguishes_an_explicit_old_price_from_an_omitted_
             assert!(preview.changes.iter().any(|change| change.column == "purchase"
                 && change.after == Some(money_cell("150.00", "EUR"))));
         }
-        request.owner_move.as_mut().unwrap().preview_token = preview.preview_token;
+        request.change_review.as_mut().unwrap().preview_token = preview.preview_token;
         service.put_table_data_confirmed(authenticated(writer, request)).await.unwrap();
     }
     assert_eq!(f.read("lines", negotiated, "purchase").await, "100.00");
@@ -499,11 +499,11 @@ async fn a_reference_preview_is_bound_to_the_new_product_even_when_its_price_sta
             profile_name: f.profile.clone(), table_name: "lines".into(), id,
             data: common::cell_input::value_writes([("product".into(), link_cell(second))]), expected_revision: f.revision("lines", id).await,
         }),
-        owner_move: Some(Default::default()), ..Default::default()
+        change_review: Some(Default::default()), ..Default::default()
     };
-    let preview = service.preview_owner_move(authenticated(writer, request.clone())).await.unwrap().into_inner();
+    let preview = service.preview_record_change(authenticated(writer, request.clone())).await.unwrap().into_inner();
     f.put("products", second, vec![("name", text("Renamed"))]).await.unwrap();
-    request.owner_move.as_mut().unwrap().preview_token = preview.preview_token;
+    request.change_review.as_mut().unwrap().preview_token = preview.preview_token;
     assert_code(service.put_table_data_confirmed(authenticated(writer, request)).await, Code::Aborted);
     assert_eq!(f.read("lines", id, "amount").await, "100");
 }
@@ -700,21 +700,21 @@ async fn accepting_the_same_product_reviews_even_equal_balances_at_different_mov
             profile_name: f.profile.clone(), table_name: "lines".into(), id: line,
             data: common::cell_input::value_writes([("product".into(), selected)]), expected_revision: revision,
         }),
-        owner_move: Some(Default::default()), ..Default::default()
+        change_review: Some(Default::default()), ..Default::default()
     };
-    let first = service.preview_owner_move(authenticated(writer, request.clone())).await.unwrap().into_inner();
+    let first = service.preview_record_change(authenticated(writer, request.clone())).await.unwrap().into_inner();
     assert!(first.changes.iter().any(|change| change.column == "quantity" && change.after == Some(integer(90))));
     assert_eq!(f.read("lines", line, "quantity").await, "100");
     f.post(&moves, post(10)).await.unwrap();
-    request.owner_move.as_mut().unwrap().preview_token = first.preview_token;
+    request.change_review.as_mut().unwrap().preview_token = first.preview_token;
     assert_code(service.put_table_data_confirmed(authenticated(writer, request.clone())).await, Code::Aborted);
-    request.owner_move.as_mut().unwrap().preview_token.clear();
-    let fresh = service.preview_owner_move(authenticated(writer, request.clone())).await.unwrap().into_inner();
+    request.change_review.as_mut().unwrap().preview_token.clear();
+    let fresh = service.preview_record_change(authenticated(writer, request.clone())).await.unwrap().into_inner();
     let source = fresh.refreshed_sources.iter().find(|source| source.column == "quantity").unwrap();
     assert_eq!((source.before_version, source.after_version), (version, version));
     assert_eq!(source.before_entry_id, stock.source_entry_id);
     assert_ne!(source.before_entry_id, source.after_entry_id);
-    request.owner_move.as_mut().unwrap().preview_token = fresh.preview_token;
+    request.change_review.as_mut().unwrap().preview_token = fresh.preview_token;
     service.put_table_data_confirmed(authenticated(writer, request)).await.unwrap();
     let saved = service.preview_copied_fields(authenticated(writer, inspect(f.revision("lines", line).await)))
         .await.unwrap().into_inner();
