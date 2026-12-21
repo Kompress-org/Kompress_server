@@ -456,7 +456,11 @@ fn sk_invoice_standalone_tables_to_reviewed_xml() {
             assert!(checked.requires_provider);
             std::fs::write(directory.join(format!("case-{index}.xml")), xml).unwrap();
         } else {
+            let expected = case["expected"].as_str().expect("negative fixture requires a reason");
             assert!(!checked.can_send(), "invalid case {index} passed");
+            assert!(checked.issues.iter().any(|issue| issue.severity == Severity::Error
+                && (issue.path == expected || issue.message.contains(expected))),
+                "case {index} expected {expected}: {:?}", checked.issues);
         }
     }
 }

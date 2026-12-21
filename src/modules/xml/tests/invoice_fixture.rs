@@ -19,7 +19,7 @@ pub(crate) fn render_rows(blueprint: &Value, data: &Value) -> String {
         let index = columns
             .iter()
             .position(|c| c["name"] == name)
-            .unwrap_or_else(|| panic!("{}.{name}", owner.name));
+            .expect("fixture references an unknown column");
         let mut field = column(owner.id, &(index + 1).to_string(), name);
         let kind = columns[index]["field_type"].as_str().unwrap();
         field.links_to = kind
@@ -69,7 +69,10 @@ pub(crate) fn render_rows(blueprint: &Value, data: &Value) -> String {
         } else {
             Source::Constant(n.value.clone())
         };
-        mapping.nodes.push(node(&n.path, source));
+        mapping.nodes.push(Node {
+            direction: n.direction,
+            ..node(&n.path, source)
+        });
     }
     let template = Template::compile(&mapping).unwrap();
     let mut records: Vec<Vec<Record>> = vec![vec![]; template.scopes.len()];
