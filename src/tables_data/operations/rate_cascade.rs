@@ -11,8 +11,9 @@ use super::ledger_correction::Table;
 use super::ledger_review::Effects;
 use super::{owned_history, row_versioning};
 use crate::auth::rbac::{self, action};
+use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::load_table_column_mappings;
-use crate::catalog::shared::row_data::ColumnNames;
+use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
 use crate::catalog::shared::table_source::{self, quote};
 use crate::column_types::conversion::{
     self, ConversionColumn, RateReview, SaveContext, SavedConversion,
@@ -123,7 +124,7 @@ pub(super) async fn after_settlement(
     // Include changed rate inputs, not just the outputs written at settlement.
     // A linked calculation can read the basis date or the original amount.
     let changed = changed_columns(conversions, before, &after);
-    guard_stored_calculations(tx, context, &changed).await?;
+    guard_stored_calculations(tx, context, &changed, None).await?;
     let groups = changed_rates(conversions, before, &after);
     // Restore walks the reviewed membership itself. Validate its final tree
     // after all selected edits, moves and removals, never midway through it.
@@ -323,7 +324,7 @@ impl Cascade<'_> {
                         }
                     }
                 }
-                guard_stored_calculations(tx, &context, &changed).await?;
+                guard_stored_calculations(tx, &context, &changed, None).await?;
 
                 let before = if effects.is_some() {
                     Some(table.read(tx, id).await?)
@@ -524,6 +525,15 @@ struct Lookup {
     target: String,
 }
 
+/// A populated line contributes through both columns, even while the target
+/// amount is waiting for its rate. Empty optional amounts contribute neither.
+pub(super) fn line_inputs(columns: &[ConversionColumn], row: &PhysicalRow<Cell>) -> BTreeSet<String> {
+    columns.iter().filter_map(|column| column.member.as_ref())
+        .filter(|member| row.get(&member.amount).is_some_and(|value| !value.is_empty()))
+        .flat_map(|member| [member.amount.clone(), member.converted.clone()])
+        .collect()
+}
+
 /// TODO #40. Until a review can include a second record's recalculation,
 /// stop if a stored aggregate reads this live value. Direct linked script
 /// inputs must be COPIED, so only aggregates can read across live rows.
@@ -532,6 +542,7 @@ pub(super) async fn guard_stored_calculations(
     tx: &mut Transaction<'_, Postgres>,
     context: &SaveContext<'_>,
     changed: &BTreeSet<String>,
+    moved_links: Option<&BTreeSet<String>>,
 ) -> Result<(), Status> {
     if changed.is_empty() { return Ok(()) }
     let readers = sqlx::query_as::<_, StoredCalculation>(
@@ -569,6 +580,14 @@ pub(super) async fn guard_stored_calculations(
         .bind(DependencyKind::LedgerEffect.as_str())
         .bind(context.source.schema_id).fetch_all(&mut **tx).await.map_err(internal)?;
     for reader in readers {
+        // A move changes membership only along the link on this line.
+        // Incoming lookups still point to the same amount.
+        if let Some(links) = moved_links {
+            let Some(hop) = reader.path.last() else { continue };
+            if !reader.projections.is_empty() || hop.fk_source_table == hop.from_table || !links.contains(&hop.fk_column) {
+                continue;
+            }
+        }
         if !reader.reads_record(tx, context).await? { continue; }
         let input = context.names.alias(&reader.input)?;
         if let Some(actor) = context.actor {

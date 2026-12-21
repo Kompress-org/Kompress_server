@@ -260,6 +260,68 @@ async fn adding_or_filling_a_waiting_line_cannot_leave_a_saved_total_incomplete(
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn moving_a_line_checks_saved_totals_on_both_sides_of_the_changed_link() {
+    use super::scripts::{script, total};
+    use common::proto::kompress::tables_data::OwnerDestination;
+
+    for owned in [false, true] {
+        let f = Fixture::new().await;
+        f.create("quotes", vec![column("Label", "text"), total()]).await.unwrap();
+        f.create("itemtags", vec![column("Label", "text")]).await.unwrap();
+        let mut fields = vec![
+            quote_date(), rate("Sale", "USD", "EUR"), converted_price("USD", "Sale"),
+            column("Tag", "link(itemtags)"),
+        ];
+        if owned {
+            owned_columns(&f, "items", "quotes", fields).await.unwrap();
+        } else {
+            fields.push(column("Invoice", "link(quotes)"));
+            f.create("items", fields).await.unwrap();
+        }
+        let (tag, _) = f.post("itemtags", vec![("Label", text("reviewed"))]).await.unwrap();
+        let (invoice, revision) = f.post("quotes", vec![("Label", text("calculated"))]).await.unwrap();
+        let (other, other_revision) = f.post("quotes", vec![("Label", text("waiting"))]).await.unwrap();
+        let custom = f.custom("2026-11-02", "USD", "1.10").await;
+        let mut first = line(invoice, "110.00");
+        first.extend([("Sale rate mode", text("rate")), ("Sale rate", link(custom))]);
+        let (settled, settled_revision) = f.post("items", first).await.unwrap();
+        let (pending, pending_revision) = f.post("items", line(other, "50.00")).await.unwrap();
+        script(
+            &f,
+            "quotes",
+            r#"(steel_related_aggregate "sum" "items" "Price in EUR" "items")"#,
+        ).await;
+        let invoice_revision = f.put("quotes", invoice, revision, vec![("Total", money_cell("100.00", "EUR"))]).await.unwrap();
+
+        for (id, revision, destination, destination_revision) in [
+            (settled, settled_revision, other, other_revision),
+            (pending, pending_revision, invoice, invoice_revision),
+        ] {
+            let mut request = f.review(id, revision, vec![("Invoice", link(destination))], &[]);
+            request.update.as_mut().unwrap().table_name = "items".into();
+            if owned {
+                request.owner_move.as_mut().unwrap().owner = Some(OwnerDestination {
+                    id: destination, revision: destination_revision,
+                });
+            }
+            let error = f.preview(&request).await.unwrap_err();
+            assert_eq!(message_key(&error), "server-conversion-dependent");
+            let blocker = common::grpc_error::rate_dependency_blocker(&error).unwrap();
+            assert_eq!(blocker.input_column, "Price in EUR");
+            assert_eq!(blocker.calculation_column, "Total");
+        }
+
+        // Changing another link on the same line does not change the invoice total.
+        let mut request = f.review(settled, settled_revision, vec![("Tag", link(tag))], &[]);
+        request.update.as_mut().unwrap().table_name = "items".into();
+        let preview = f.preview(&request).await.unwrap();
+        f.apply(request, preview).await.unwrap();
+        assert_eq!(f.stored("items", settled).await.0.as_deref(), Some("100"));
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn a_first_settlement_reaches_only_the_explicit_owner_tree_and_inherited_rate() {
     let f = Fixture::new().await;
     f.create("quotes", vec![quote_date(), rate("Sale", "USD", "EUR"), converted_price("USD", "Sale"), column("Note", "text")])

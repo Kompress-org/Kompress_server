@@ -1435,6 +1435,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     // Compare the values the UPDATE will store. This includes the actual link
     // pins, stored overrides and normalized temporal values, even on a full save.
     let mut changed = Vec::new();
+    let mut moved_links = BTreeSet::new();
     if !assignments.is_empty() {
         let comparisons = assignments
             .iter()
@@ -1452,6 +1453,9 @@ pub(super) async fn put_table_data_attempt_with_transaction(
                 .map_err(crate::error::internal)?;
         for ((column, _), differs) in assignments.iter().zip(differences) {
             if differs {
+                if !conversions.is_empty() && logical_types.get(column).and_then(FieldType::link_target).is_some() {
+                    moved_links.insert(column.clone());
+                }
                 changed.push(column.clone());
             }
         }
@@ -1506,20 +1510,20 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         set_clauses.push("\"row_revision\" = \"row_revision\"".to_string());
     }
 
+    let save_context = crate::column_types::conversion::SaveContext {
+        profile_name: &profile_name,
+        table_definition_id: table_def.id,
+        source: &source,
+        names: &column_names,
+        record_id,
+        actor: selected_by_user_id,
+    };
     if set_clauses.is_empty() {
         let has_waiting_conversion = saved_conversions
             .iter()
             .zip(&conversions)
             .any(|(row, column)| row.is_waiting(column));
         if has_waiting_conversion || (rate_review.is_some() && !conversions.is_empty()) {
-            let save_context = crate::column_types::conversion::SaveContext {
-                profile_name: &profile_name,
-                table_definition_id: table_def.id,
-                source: &source,
-                names: &column_names,
-                record_id,
-                actor: selected_by_user_id,
-            };
             let mut plan = crate::column_types::conversion::plan_settlement(
                 &mut tx,
                 &conversions,
@@ -1608,6 +1612,12 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         });
     }
 
+    // A move can leave every money value unchanged. Check the original
+    // membership before the link moves, and the destination after the write.
+    if !moved_links.is_empty() {
+        let inputs = super::rate_cascade::line_inputs(&conversions, &current_row_data);
+        super::rate_cascade::guard_stored_calculations(tx, &save_context, &inputs, Some(&moved_links)).await?;
+    }
     let wrote_data = !changed.is_empty();
     if wrote_data {
         let mut affected = changed.iter().cloned().collect::<BTreeSet<_>>();
@@ -1706,6 +1716,10 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     }
     if let Some(plan) = terms {
         plan.save(tx, table_def.id, updated_id).await?;
+    }
+    if !moved_links.is_empty() {
+        let inputs = super::rate_cascade::line_inputs(&conversions, &final_context_data);
+        super::rate_cascade::guard_stored_calculations(tx, &save_context, &inputs, Some(&moved_links)).await?;
     }
 
     #[cfg(feature = "custom_eshop")]
@@ -1830,14 +1844,6 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         }
     }
 
-    let save_context = crate::column_types::conversion::SaveContext {
-        profile_name: &profile_name,
-        table_definition_id: table_def.id,
-        source: &source,
-        names: &column_names,
-        record_id: updated_id,
-        actor: selected_by_user_id,
-    };
     let mut settlement_plan = crate::column_types::conversion::plan_settlement(
         &mut tx,
         &conversions,
