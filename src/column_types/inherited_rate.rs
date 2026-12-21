@@ -85,6 +85,11 @@ pub(crate) async fn resolve(
     value: &SavedConversion,
 ) -> Result<(Option<AcceptedQuote>, Option<FieldState>), Status> {
     let owner_rate = column.owner_rate.as_ref().ok_or_else(invalid_owner)?;
+    // A row-currency line can already be in the accounting currency even
+    // when the rest of the invoice needs the owner's foreign quote.
+    if value.currency.as_deref() == Some(column.target.iso_alpha_code) {
+        return Ok((None, None));
+    }
     let (parent, link) = owner_link(tx, context.table_definition_id)
         .await?
         .ok_or_else(invalid_owner)?;

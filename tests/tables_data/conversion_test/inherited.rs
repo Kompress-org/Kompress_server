@@ -184,6 +184,41 @@ async fn a_child_uses_the_accepted_owner_quote_and_basis_only_by_explicit_opt_in
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn domestic_lines_ignore_the_waiting_foreign_quote_and_its_later_settlement() {
+    let f = Fixture::new().await;
+    f.create("quotes", vec![quote_date(), rate("Sale", "USD", "EUR")]).await.unwrap();
+    let mut price = converted_price("", "Sale");
+    price.row_currency = Some(RowCurrencyDefinition {
+        fill: CurrencyFill::Manual.into(),
+        ..Default::default()
+    });
+    owned_columns(&f, "items", "quotes", vec![from_owner("Sale", "", "Sale"), price]).await.unwrap();
+    let (parent, _) = f.post("quotes", vec![
+        ("Quote date", temporal_cell("2026-11-02")),
+    ]).await.unwrap();
+    let line = |currency| vec![
+        ("Invoice", link(parent)), ("currency", text(currency)), ("Price", money_cell("25.00", currency)),
+    ];
+    let (domestic, original) = f.post("items", line("EUR")).await.unwrap();
+    assert_eq!(f.stored("items", domestic).await, (Some("25".into()), None));
+    assert!(read(&f, "items", domestic).await.field_states.is_empty());
+    assert!(f.post("items", line("CZK")).await.is_err());
+    let (foreign, _) = f.post("items", line("USD")).await.unwrap();
+    assert_eq!(read(&f, "items", foreign).await.field_states["Price in EUR"].state, ValueState::Waiting as i32);
+
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.25").await;
+    let revision = read(&f, "quotes", parent).await.data["row_revision"].parse().unwrap();
+    f.put("quotes", parent, revision, vec![]).await.unwrap();
+    assert_eq!(f.stored("items", foreign).await.0.as_deref(), Some("20"));
+    let ready = read(&f, "items", domestic).await;
+    assert_eq!(ready.data["row_revision"], original.to_string());
+    assert_eq!(ready.data["Price in EUR"], "25.00");
+    assert!(f.acceptance("items", domestic, "Sale").await.is_none());
+    assert_eq!(f.stored("items", domestic).await.1, None);
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn a_waiting_owner_never_allows_the_child_to_pick_a_newer_publication() {
     use common::proto::kompress::exchange_rates::{
         WaitingConversionsRequest, WaitingReason, exchange_rate_service_server::ExchangeRateService,

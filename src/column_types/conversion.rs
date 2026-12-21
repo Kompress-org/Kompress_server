@@ -931,7 +931,9 @@ impl<'a> SettlementPlan<'a> {
             row.insert(local.date.clone(), cell);
         }
         states.remove(key);
-        if quote.is_none() && (unresolved.is_some() || saved.is_waiting(column)) {
+        if quote.is_none() && saved.currency.as_deref() != Some(column.target.iso_alpha_code)
+            && (unresolved.is_some() || saved.is_waiting(column))
+        {
             states.insert(column.accepted.clone(), unresolved.unwrap_or_else(|| FieldState {
                 state: ValueState::Waiting.into(),
                 reason: crate::i18n::text("server-calculation-rate-waiting").into(),
@@ -977,7 +979,11 @@ impl<'a> SettlementPlan<'a> {
             return Err(crate::i18n::status_args(Code::FailedPrecondition, "server-conversion-final",
                 &[("v0", context.names.alias(&member.amount)?.to_owned())]));
         }
-        let waiting = states.get(&member.amount).or_else(|| states.get(&column.accepted)).cloned();
+        let waiting = if input.is_some_and(|value| value.currency() == column.target) {
+            states.get(&member.amount)
+        } else {
+            states.get(&member.amount).or_else(|| states.get(&column.accepted))
+        }.cloned();
         states.remove(&member.converted);
         let (result, proof) = match (input, &rate.quote, waiting) {
             (_, _, Some(state)) => {
@@ -1477,15 +1483,15 @@ mod tests {
         let value = money_from_decimal(Decimal::new(123456, 4), "EUR").unwrap();
         let mut row = PhysicalRow::from_storage(HashMap::from([(member.amount.clone(), Cell::Money(value))]));
         let mut changes = PhysicalRow::from_storage(HashMap::new());
-        let mut states = HashMap::new();
+        let state = FieldState { state: ValueState::Waiting.into(), source_id: 7, ..Default::default() };
+        let mut states = HashMap::from([(column.accepted.clone(), state.clone())]);
         plan.convert(&context, &column, member, None, None, &mut row, &mut changes, &mut states).unwrap();
         let Cell::Money(converted) = &row[&member.converted] else { panic!("missing domestic amount") };
         assert_eq!(converted.amount().scale(), 4);
         assert_eq!(*converted, value);
         assert!(plan.amounts.is_empty());
 
-        let state = FieldState { state: ValueState::Waiting.into(), source_id: 7, ..Default::default() };
-        states.insert(column.accepted.clone(), state.clone());
+        assert!(!states.contains_key(&member.converted));
         row.insert(member.amount.clone(), Cell::Empty);
         plan.convert(&context, &column, member, None, None, &mut row, &mut changes, &mut states).unwrap();
         assert_eq!(row[&member.converted], Cell::Empty);

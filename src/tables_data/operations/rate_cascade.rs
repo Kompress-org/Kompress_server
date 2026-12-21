@@ -224,8 +224,13 @@ impl Cascade<'_> {
             let local = columns.iter().map(|column| column.accepted.clone()).collect::<BTreeSet<_>>()
                 .into_iter().collect::<Vec<_>>();
             for (id, version) in rows {
-                let before = table.read(tx, id).await?;
                 let saved = conversion::read_saved(tx, &columns, &sources, &table.source, id).await?;
+                if columns.iter().zip(&saved).all(|(column, value)| {
+                    value.currency.as_deref() == Some(column.target.iso_alpha_code) && value.accepted.is_none()
+                }) {
+                    continue;
+                }
+                let before = table.read(tx, id).await?;
                 if matches!(self.purpose, Purpose::ValidateRestore) {
                     let context = SaveContext {
                         profile_name: self.profile, table_definition_id: table.id, source: &table.source,
