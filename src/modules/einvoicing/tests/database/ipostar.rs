@@ -52,6 +52,7 @@ async fn configure(db: &DatabaseContext, participant: &str, key: &str) {
         service::put_channel(db, channel).await,
     );
     assert!(saved.credentials.values().all(String::is_empty));
+    assert_eq!(saved.credentials.contains_key("api_key"), !key.is_empty());
     assert!(saved.endpoint == IPOSTAR_ENDPOINT && !saved.disabled);
 }
 
@@ -95,7 +96,7 @@ async fn mapped_invoice(
     participant: &str,
     reference: &str,
     date: Date,
-) -> (i64, String) {
+) -> (i64, api::CheckDocumentResponse) {
     let dic = tax_id(participant);
     let seller = synthetic_party(
         db,
@@ -184,7 +185,7 @@ async fn mapped_invoice(
         )
         .await,
     );
-    assert!(check.can_send && check.requires_provider_validation && !check.already_sent);
+    assert!(check.requires_provider_validation && !check.already_sent);
     assert!(
         check
             .official_validation
@@ -210,7 +211,7 @@ async fn mapped_invoice(
             .count()
             == 2
     );
-    (record_id, check.xml)
+    (record_id, check)
 }
 
 fn verify_invoice(invoice: &api::ReceivedInvoice, participant: &str, reference: &str) {
@@ -246,7 +247,18 @@ async fn blueprint_chairs_xml(pool: sqlx::PgPool) {
     let (db, actor) = profile(&pool).await;
     let synthetic = "0245:1234567890";
     configure(&db, synthetic, "").await;
-    let (record, xml) = mapped_invoice(&db, synthetic, "KOMPRESS-CHAIRS", today()).await;
+    let date = today();
+    let (record, check) = mapped_invoice(&db, synthetic, "KOMPRESS-CHAIRS", date).await;
+    assert!(!check.can_send);
+    assert!(check.issues.iter().any(|issue| issue.path == CHANNEL
+        && issue.severity() == api::Severity::Error && issue.message.contains("api_key")));
+    let blocked = service::send_document(&db, &api::SendDocumentRequest {
+        profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: record,
+        resend: true, ..Default::default()
+    }, None, date).await.unwrap();
+    assert!(blocked.delivery.is_none());
+    assert_eq!(blocked.check.unwrap().issues, check.issues);
+    let xml = check.xml;
     save_xml(&xml);
     assert!(
         service::list_deliveries(&db, PROFILE, CHANNEL, record)
@@ -518,7 +530,9 @@ async fn round_trip(
     println!("Verified the original sandbox inbox before submission");
 
     let date = today();
-    let (record_id, xml) = mapped_invoice(db, participant, reference, date).await;
+    let (record_id, check) = mapped_invoice(db, participant, reference, date).await;
+    assert!(check.can_send);
+    let xml = check.xml;
     save_xml(&xml);
     require_sandbox(db, participant, key).await;
     let result = checked(

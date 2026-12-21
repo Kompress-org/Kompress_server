@@ -7,7 +7,7 @@ use tonic::{Code, Status};
 
 use super::protocol::Protocol;
 use super::storage::{self, Channel};
-use super::{credential_missing, invalid_channel, provider_failed, service};
+use super::{invalid_channel, provider_failed, service};
 use crate::db::DatabaseContext;
 
 pub(super) mod inbox;
@@ -77,11 +77,6 @@ pub(super) fn environment(sandbox: Option<bool>) -> api::ProviderEnvironment {
 
 fn connector(channel: &Channel) -> Result<Provider<'_>, Status> {
     service::ready(channel)?;
-    for &name in channel.protocol.credentials() {
-        if channel.credentials.get(name).is_none_or(String::is_empty) {
-            return Err(credential_missing(name));
-        }
-    }
     match channel.protocol {
         Protocol::SapiSk => Ok(Provider::sapi(
             &channel.endpoint,

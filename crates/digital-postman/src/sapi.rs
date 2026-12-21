@@ -33,6 +33,25 @@ enum CallPolicy {
     Bounded { limit: usize },
 }
 
+impl CallPolicy {
+    fn check_deadline(self) -> Result<(), Failure> {
+        if let Self::Submission { deadline } = self
+            && tokio::time::Instant::now() >= deadline
+        {
+            return Err(Failure::unavailable());
+        }
+        Ok(())
+    }
+
+    // A late OAuth answer says nothing about acceptance of the document.
+    async fn authorize(self, token: impl Future<Output = Result<String, Failure>>) -> Result<String, Failure> {
+        self.check_deadline()?;
+        let result = token.await;
+        self.check_deadline()?;
+        result
+    }
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -155,10 +174,8 @@ enum SubmissionStatus {
 struct SendAnswer {
     #[serde(default, deserialize_with = "crate::http::enum_string")]
     status: SubmissionStatus,
-    #[serde(default)]
-    provider_document_id: String,
-    #[serde(default)]
-    document_id: String,
+    provider_document_id: Option<String>,
+    document_id: Option<String>,
 }
 
 impl SendAnswer {
@@ -168,13 +185,14 @@ impl SendAnswer {
         };
         // MRP supplies its own UUID as documentId. Other providers may
         // simply echo the supplier's invoice number in that field.
-        let mut id = answer.provider_document_id;
+        let mut id = answer.provider_document_id.unwrap_or_default();
         if id.is_empty()
-            && let Ok(document) = Uuid::parse_str(&answer.document_id)
+            && let Some(document_id) = answer.document_id
+            && let Ok(document) = Uuid::parse_str(&document_id)
             && !document.is_nil()
             && Uuid::parse_str(invoice_number).ok() != Some(document)
         {
-            id = answer.document_id;
+            id = document_id;
         }
         if id.trim().is_empty() || id.contains(char::is_control) {
             id.clear();
@@ -437,19 +455,13 @@ impl<'a> Sapi<'a> {
     ) -> Result<(StatusCode, String), Failure> {
         let mut renewed = false;
         loop {
-            let token = self.token().await?;
-            if let CallPolicy::Submission { deadline } = policy
-                && tokio::time::Instant::now() >= deadline
-            {
-                return Err(Failure::local("Submission time limit reached"));
-            }
-            let response = build(
+            let token = policy.authorize(self.token()).await?;
+            let request = build(
                 self.request(method.clone(), url.clone())?
                     .bearer_auth(&token),
-            )
-            .send()
-            .await
-            .map_err(Failure::unreachable)?;
+            );
+            policy.check_deadline()?;
+            let response = request.send().await.map_err(Failure::unreachable)?;
             let status = response.status();
             if status == StatusCode::UNAUTHORIZED && !renewed {
                 self.forget();
@@ -712,6 +724,49 @@ mod tests {
         );
         assert!(failure.message.contains("SAPI-AUTH-001"));
         assert!(!failure.message.contains("secret"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn submission_deadline_before_and_during_oauth_is_retryable() {
+        use tokio::time::{Duration, Instant};
+
+        let policy = super::CallPolicy::Submission {
+            deadline: Instant::now() + Duration::from_secs(1),
+        };
+        let late = policy.authorize(async {
+            tokio::time::advance(Duration::from_secs(1)).await;
+            Ok("late token".to_owned())
+        }).await.unwrap_err();
+        assert_eq!(late.kind, crate::FailureKind::Unavailable);
+        assert!(late.retryable);
+        assert_eq!(late.outcome().status, DeliveryStatus::Failed);
+
+        let expired = policy.authorize(async {
+            panic!("expired submission attempted OAuth renewal")
+        }).await.unwrap_err();
+        assert!(expired.retryable);
+        assert_eq!(expired.outcome().status, DeliveryStatus::Failed);
+    }
+
+    #[test]
+    fn nullable_sapi_ids_still_need_independent_acceptance_evidence() {
+        let id = "7f6527e8-47d7-41db-89ba-96819284aac2";
+        for answer in [
+            json!({"status":"ACCEPTED","providerDocumentId":id,"documentId":null}),
+            json!({"status":"ACCEPTED","providerDocumentId":null,"documentId":id}),
+        ] {
+            assert_eq!(SendAnswer::outcome(&answer.to_string(), "FA-1"), (DeliveryStatus::Accepted, id.into()));
+        }
+        for answer in [
+            json!({"status":"ACCEPTED","providerDocumentId":null,"documentId":null}),
+            json!({"status":"ACCEPTED","providerDocumentId":null,"documentId":"FA-1"}),
+            json!({"status":"ACCEPTED","providerDocumentId":0,"documentId":id}),
+            json!({"status":null,"providerDocumentId":id}),
+        ] {
+            assert_eq!(SendAnswer::outcome(&answer.to_string(), "FA-1").0, DeliveryStatus::Unconfirmed);
+        }
+        let rejected = r#"{"status":"REJECTED","providerDocumentId":null,"documentId":null}"#;
+        assert_eq!(SendAnswer::outcome(rejected, "FA-1").0, DeliveryStatus::Rejected);
     }
 
     #[test]

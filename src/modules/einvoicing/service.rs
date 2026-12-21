@@ -11,7 +11,7 @@ use super::format::{Checked, Format, Issue, Severity};
 use super::protocol::Protocol;
 use super::postman::routing;
 use super::storage::{
-    self, BeginDelivery, Channel, DeliveryStatus, FinishDelivery,
+    self, BeginDelivery, Channel, DeliveryStatus, FinishDelivery, StandaloneDispatch,
 };
 use super::{invalid_channel, postman, review, transport};
 use crate::db::DatabaseContext;
@@ -166,7 +166,7 @@ impl Prepared {
                 .map(|date| date.to_string())
                 .unwrap_or_default(),
             can_send: self.checked.can_send() && (self.source != DocumentSource::Draft
-                || self.channel.as_ref().is_some_and(|channel| delivery_problem(channel).is_none())),
+                || self.channel.as_ref().is_some_and(|channel| ready(channel).is_ok())),
             already_sent: self.already_sent,
             review_sha256: self.review_sha256.clone(),
             official_validation: self.checked.official.as_ref().map(|report| report.to_proto()),
@@ -345,13 +345,14 @@ async fn prepare(
         std::iter::once(scope.table_id).chain(scope.linked.iter().map(|(_, table)| table.id))
     }).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     let (xml, table_id) = xml::service::export_template_on(tx, schema_id, &template, record_id).await?;
-    let already_sent = storage::already_sent(tx, channel.id, record_id).await?;
-    let (mut checked, document) = review::check_content(&channel, &format, &xml, today)?;
+    let (mut checked, document) = review::validate(&channel, &format, &xml, today)?;
     let evidence = review::evidence(tx, review::Sources {
         schema_id, table_id, record_id, tables: &source_table_ids,
     }, &document, &xml, &mut checked, None, review::Records::Live(&template)).await?;
-    if evidence.correction.is_some() {
-        delivery_readiness(&channel, &mut checked, Severity::Error);
+    delivery_readiness(&channel, &mut checked, Severity::Error);
+    let dispatch = storage::standalone_dispatch(tx, schema_id, &channel, record_id, &xml).await?;
+    if dispatch == StandaloneDispatch::Unresolved {
+        checked.issues.push(unresolved_delivery(&channel));
     }
     let review_sha256 = evidence.standalone_review(schema_id, record_id, &channel, &format, &xml, &checked)?;
     Ok(Prepared {
@@ -364,7 +365,7 @@ async fn prepare(
         checked,
         evidence,
         issued_validation: None,
-        already_sent,
+        already_sent: dispatch != StandaloneDispatch::Ready,
         review_sha256,
         source: DocumentSource::Standalone,
     })
@@ -512,6 +513,10 @@ pub(crate) async fn send_document(
     .await?;
     let Some(storage::Reservation { id, key, retry }) = reservation else {
         check.already_sent = true;
+        if request.document_revision.is_none() {
+            check.can_send = false;
+            check.issues.push(unresolved_delivery(channel).to_proto());
+        }
         return Ok(unsent(check));
     };
     tx.commit().await.map_err(crate::error::internal)?;
@@ -674,27 +679,25 @@ enum Outgoing<'a> {
     Postman(digital_postman::Provider<'a>, routing::Metadata, String, Option<bool>),
 }
 
-/// A draft with valid XML can still be issued for download.
-fn delivery_problem(channel: &Channel) -> Option<&'static str> {
-    if channel.endpoint.is_empty() {
-        Some("No endpoint is configured. This XML will only be available to download.")
-    } else if channel.headers.values().any(String::is_empty) || channel.credentials.values().any(String::is_empty) {
-        Some("Configure the channel credentials before sending this invoice.")
-    } else {
-        None
+fn unresolved_delivery(channel: &Channel) -> Issue {
+    Issue {
+        severity: Severity::Error,
+        path: channel.name.clone(),
+        message: crate::i18n::text("server-delivery-unresolved"),
     }
 }
 
+/// A draft with valid XML can still be issued for download.
 fn delivery_readiness(channel: &Channel, checked: &mut Checked, severity: Severity) {
-    let Some(message) = delivery_problem(channel) else { return };
+    let Err(problem) = ready(channel) else { return };
     checked.issues.push(Issue {
         severity,
         path: channel.name.clone(),
-        message: message.into(),
+        message: problem.message().into(),
     });
 }
 
-/// The channel has an endpoint and every header set.
+/// Check configuration independently of activation so disabled channels can be tested.
 pub(super) fn ready(channel: &Channel) -> Result<(), Status> {
     if channel.endpoint.is_empty() {
         return Err(crate::i18n::status_args(
@@ -709,6 +712,11 @@ pub(super) fn ready(channel: &Channel) -> Result<(), Status> {
             "server-template-8a3d1f7c6e24",
             &[("v0", header.clone())],
         ));
+    }
+    for &name in channel.protocol.credentials() {
+        if channel.credentials.get(name).is_none_or(String::is_empty) {
+            return Err(super::credential_missing(name));
+        }
     }
     Ok(())
 }

@@ -91,6 +91,66 @@ async fn mock(replies: Vec<Reply>) -> (String, JoinHandle<Vec<String>>) {
     (endpoint, handle)
 }
 
+#[tokio::test(start_paused = true)]
+async fn pacing_wait_releases_slot_and_observes_later_backoff() {
+    let pacer = super::Pacer::new(1);
+    let start = Instant::now();
+    drop(pacer.admit(None).await.unwrap());
+    let mut waiting = std::pin::pin!(pacer.admit(None));
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(waiting.as_mut().poll(&mut context).is_pending());
+    assert_eq!(pacer.connections.available_permits(), 1);
+    assert!(pacer.next.try_lock().is_ok());
+
+    pacer.backoff(Some(4));
+    pacer.backoff(Some(1));
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert!(waiting.as_mut().poll(&mut context).is_pending());
+    assert_eq!(pacer.connections.available_permits(), 1);
+    drop(waiting.await.unwrap());
+    assert!(Instant::now() >= start + Duration::from_secs(4));
+}
+
+#[tokio::test(start_paused = true)]
+async fn pacing_after_connection_contention_spaces_actual_starts() {
+    let pacer = super::Pacer::new(2);
+    let held = pacer.connections.acquire_many(2).await.unwrap();
+    let start = || async {
+        let _slot = pacer.admit(None).await.unwrap();
+        Instant::now()
+    };
+    let mut first = std::pin::pin!(start());
+    let mut second = std::pin::pin!(start());
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(first.as_mut().poll(&mut context).is_pending());
+    assert!(second.as_mut().poll(&mut context).is_pending());
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let earliest = Instant::now() + Duration::from_secs(3);
+    pacer.backoff(Some(3));
+    drop(held);
+
+    let (a, b) = tokio::join!(first, second);
+    assert!(a.min(b) >= earliest);
+    assert!(a.max(b) - a.min(b) >= super::SPACING);
+}
+
+#[tokio::test(start_paused = true)]
+async fn pacing_deadline_rejects_late_admission_without_reserving_a_slot() {
+    let pacer = super::Pacer::new(1);
+    let start = Instant::now();
+    pacer.backoff(Some(10));
+    let failure = pacer.admit(Some(start + Duration::from_secs(5))).await.err().unwrap();
+    assert!(failure.retryable);
+    assert_eq!(Instant::now(), start);
+    assert_eq!(pacer.connections.available_permits(), 1);
+    assert_eq!(*pacer.next.lock().unwrap(), Some(start + Duration::from_secs(10)));
+
+    // Expired sends must fail even before payload preparation or connection admission.
+    let provider = test_provider("http://127.0.0.1:1");
+    let result = provider.send(&metadata(), "", uuid::Uuid::from_u128(1), start).await;
+    assert_eq!(result.status, DeliveryStatus::Failed);
+}
+
 #[test]
 fn rejects_ambiguous_reports_and_late_errors() {
     let result = report::validation(VALIDATION).unwrap();
@@ -116,6 +176,70 @@ fn rejects_ambiguous_reports_and_late_errors() {
     assert_eq!(result.omitted, 5);
     report["issues"][103]["message"] = " ".into();
     assert!(report::validation(&report.to_string()).is_none());
+}
+
+#[test]
+fn nullable_warnings_require_complete_validation_and_submission_evidence() {
+    let report = report::validation(r#"{"valid":true,"errors":0,"issues":[],"warnings":null}"#).unwrap();
+    assert!(report.accepted && report.issues.is_empty());
+    for body in [
+        r#"{"valid":true,"errors":0,"warnings":null}"#,
+        r#"{"valid":true,"errors":0,"issues":null,"warnings":null}"#,
+        r#"{"valid":true,"errors":null,"issues":[],"warnings":null}"#,
+        r#"{"valid":true,"errors":0,"issues":[],"warnings":{}}"#,
+        r#"{"valid":true,"errors":0,"issues":[],"warnings":null,"warnings":[]}"#,
+    ] {
+        assert!(report::validation(body).is_none());
+    }
+    let outcome = |body: &str| Response {
+        status: reqwest::StatusCode::ACCEPTED,
+        body: body.into(),
+        replayed: false,
+        retry_after: None,
+    }.outcome("FA-7");
+    let accepted = outcome(r#"{"id":7,"invoiceRef":"FA-7","status":"QUEUED","sandbox":true,"warnings":null}"#);
+    assert_eq!(accepted.status, DeliveryStatus::Accepted);
+    assert_eq!(accepted.provider_document_id, "7");
+    for body in [
+        r#"{"id":null,"invoiceRef":"FA-7","status":"QUEUED","sandbox":true,"warnings":null}"#,
+        r#"{"id":7,"invoiceRef":"FA-7","status":"QUEUED","sandbox":null,"warnings":null}"#,
+        r#"{"id":7,"invoiceRef":"FA-7","status":"QUEUED","sandbox":true,"warnings":{}}"#,
+        r#"{"id":7,"invoiceRef":"FA-7","status":"QUEUED","sandbox":true,"warnings":null,"error":"REJECTED"}"#,
+    ] {
+        assert_eq!(outcome(body).status, DeliveryStatus::Unconfirmed);
+    }
+}
+
+#[test]
+fn refusal_code_survives_invalid_optional_details() {
+    let outcome = |status, body: &str| Response {
+        status: reqwest::StatusCode::from_u16(status).unwrap(),
+        body: body.into(),
+        replayed: false,
+        retry_after: Some(8),
+    }.outcome("FA-7");
+    for body in [
+        r#"{"error":"IDEMPOTENCY_IN_PROGRESS","id":0,"issues":null}"#,
+        r#"{"error":"IDEMPOTENCY_IN_PROGRESS","id":null,"issues":[{}]}"#,
+        r#"{"error":"IDEMPOTENCY_IN_PROGRESS","id":"invalid","issues":false}"#,
+    ] {
+        let pending = outcome(409, body);
+        assert_eq!(pending.status, DeliveryStatus::Failed);
+        assert_eq!(pending.retry_after_seconds, Some(8));
+        assert!(pending.response.contains("IDEMPOTENCY_IN_PROGRESS"));
+        assert!(pending.provider_document_id.is_empty());
+    }
+    let duplicate = outcome(409, r#"{"error":"DUPLICATE_INVOICE_REF","id":7,"issues":{}}"#);
+    assert_eq!(duplicate.status, DeliveryStatus::Unconfirmed);
+    assert_eq!(duplicate.provider_document_id, "7");
+    let missing = outcome(409, r#"{"error":"DUPLICATE_INVOICE_REF","id":0}"#);
+    assert!(missing.response.contains("DUPLICATE_INVOICE_REF"));
+    assert!(missing.provider_document_id.is_empty());
+    let refused = outcome(422, r#"{"error":"VALIDATION_FAILED","id":0,"issues":null}"#);
+    assert_eq!(refused.status, DeliveryStatus::Rejected);
+    assert!(refused.response.contains("VALIDATION_FAILED"));
+    let conflict = outcome(409, r#"{"error":"IDEMPOTENCY_IN_PROGRESS","error":"IDEMPOTENCY_KEY_REUSED"}"#);
+    assert_eq!(conflict.status, DeliveryStatus::Unconfirmed);
 }
 
 #[test]
