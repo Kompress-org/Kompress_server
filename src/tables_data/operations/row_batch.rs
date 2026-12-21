@@ -8,6 +8,7 @@ use crate::capabilities::RowOptions;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 
 use super::delete_table_data::delete_row_in_transaction;
+use super::dependents::Pending;
 use crate::catalog::shared::link_paths::LinkDisplayCache;
 use super::post_table_data::{TransactionalInsert, insert_row_in_transaction_with_options};
 use super::put_table_data::update_row_in_transaction;
@@ -24,6 +25,7 @@ pub(crate) struct RowBatch<'a> {
     options: RowOptions,
     link_display: LinkDisplayCache,
     written: Vec<IndexCommand>,
+    pending: std::collections::BTreeMap<(String, Uuid), Pending>,
 }
 
 impl<'a> RowBatch<'a> {
@@ -48,6 +50,7 @@ impl<'a> RowBatch<'a> {
             options,
             link_display: LinkDisplayCache::default(),
             written: Vec::new(),
+            pending: Default::default(),
         })
     }
 
@@ -59,6 +62,7 @@ impl<'a> RowBatch<'a> {
     pub(crate) async fn insert(&mut self, insert: TransactionalInsert<'_>) -> Result<i64, Status> {
         let profile_name = insert.profile_name.clone();
         let table_name = insert.table_name.clone();
+        let pending = self.pending.entry((profile_name.clone(), insert.actor)).or_default();
         let inserted = insert_row_in_transaction_with_options(
             self.pool,
             &mut self.tx,
@@ -66,6 +70,7 @@ impl<'a> RowBatch<'a> {
             self.indexer,
             &mut self.link_display,
             Some(self.options.clone()),
+            Some(pending),
         )
         .await?;
         self.written.push(IndexCommand::AddOrUpdate(IndexCommandData {
@@ -90,6 +95,7 @@ impl<'a> RowBatch<'a> {
             table_name: request.table_name.clone(),
             row_id: request.id,
         });
+        let pending = self.pending.entry((request.profile_name.clone(), actor)).or_default();
         update_row_in_transaction(
             self.pool,
             &mut self.tx,
@@ -101,6 +107,7 @@ impl<'a> RowBatch<'a> {
             confirmed,
             affected_profiles,
             self.options.clone(),
+            pending,
         )
         .await?;
         self.written.push(command);
@@ -117,6 +124,7 @@ impl<'a> RowBatch<'a> {
             table_name: request.table_name.clone(),
             row_id: request.record_id,
         });
+        let pending = self.pending.entry((request.profile_name.clone(), actor)).or_default();
         delete_row_in_transaction(
             self.pool,
             &mut self.tx,
@@ -124,6 +132,7 @@ impl<'a> RowBatch<'a> {
             self.indexer,
             actor,
             self.options.clone(),
+            pending,
         )
         .await?;
         self.written.push(command);
@@ -131,6 +140,14 @@ impl<'a> RowBatch<'a> {
     }
 
     pub(crate) async fn commit(mut self) -> Result<(), Status> {
+        for ((profile_name, actor), pending) in self.pending {
+            let changes = Box::pin(pending.finish(&mut self.tx, &profile_name, Some(actor), None)).await?;
+            for row in changes.records {
+                self.written.push(IndexCommand::AddOrUpdate(IndexCommandData {
+                    profile_name: profile_name.clone(), table_name: row.table_name, row_id: row.id,
+                }));
+            }
+        }
         self.options.values().rows_written(&mut self.tx).await?;
         self.tx.commit().await.map_err(crate::error::database)?;
         for command in self.written {

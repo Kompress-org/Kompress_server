@@ -24,6 +24,7 @@ struct Flow {
     inputs: BTreeMap<i64, BTreeSet<i64>>,
     live: BTreeSet<i64>,
     postings: BTreeSet<i64>,
+    balances: BTreeSet<i64>,
     conversions: BTreeSet<i64>,
 }
 
@@ -32,13 +33,23 @@ impl Flow {
         match kind {
             Kind::Pinned => return,
             Kind::Live => { self.live.insert(output); }
-            Kind::Balance => { self.postings.insert(input); }
+            Kind::Balance => {
+                self.postings.insert(input);
+                self.balances.insert(output);
+            }
             Kind::Owned => {}
         }
         self.inputs.entry(output).or_default().insert(input);
     }
 
-    fn compile(mut self, label: impl Fn(i64) -> String) -> Result<BTreeSet<i64>, Status> {
+    fn compile(self, label: impl Fn(i64) -> String) -> Result<BTreeSet<i64>, Status> {
+        self.order(label).map(|(live, _)| live)
+    }
+
+    /// The depth of a posting is the number of earlier balance stages it
+    /// actually reads. Independent fields in two tables may post both ways.
+    fn order(mut self, label: impl Fn(i64) -> String) -> Result<(BTreeSet<i64>, BTreeMap<i64, usize>), Status> {
+        let mut depth = BTreeMap::<i64, usize>::new();
         let mut pending = self.inputs.keys().copied().collect::<BTreeSet<_>>();
         let mut consumers = BTreeMap::<i64, Vec<i64>>::new();
         let mut ready = BTreeSet::new();
@@ -58,10 +69,13 @@ impl Flow {
         }
         while let Some(input) = ready.pop_first() {
             pending.remove(&input);
+            let level = *depth.entry(input).or_default() + usize::from(self.balances.contains(&input));
             for &output in consumers.get(&input).into_iter().flatten() {
                 if self.live.contains(&input) {
                     self.live.insert(output);
                 }
+                let output_depth = depth.entry(output).or_default();
+                *output_depth = (*output_depth).max(level);
                 let inputs = self.inputs.get_mut(&output).expect("registered consumer");
                 inputs.remove(&input);
                 if inputs.is_empty() {
@@ -94,7 +108,9 @@ impl Flow {
                 ));
             }
         }
-        Ok(self.live)
+        let postings = self.postings.into_iter()
+            .map(|column| (column, depth.get(&column).copied().unwrap_or_default())).collect();
+        Ok((self.live, postings))
     }
 }
 
@@ -149,6 +165,46 @@ pub(crate) async fn validate(tx: &mut Transaction<'_, Postgres>, table: i64) -> 
         "SELECT s.id FROM schemas s JOIN table_definitions t ON t.schema_id = s.id
          WHERE t.id = $1 FOR NO KEY UPDATE OF s",
     ).bind(table).fetch_one(&mut **tx).await.map_err(internal)?;
+    let (tables, graph, flow) = load(tx, schema).await?;
+    let live = flow.compile(|id| {
+        let Some(c) = graph.metadata.iter().find(|c| c.id == id) else { return id.to_string() };
+        let table = graph.tables.iter().find(|t| t.id == c.table_definition_id)
+            .map(|t| t.table_name.as_str()).unwrap_or_default();
+        format!("{}.{}", table, c.display_name)
+    })?.into_iter().collect::<Vec<_>>();
+    sqlx::query(
+        "DELETE FROM table_live_columns l USING table_definition_columns c
+         WHERE c.id = l.column_id AND c.table_definition_id = ANY($1) AND NOT (c.id = ANY($2))",
+    ).bind(&tables).bind(&live).execute(&mut **tx).await.map_err(internal)?;
+    sqlx::query("INSERT INTO table_live_columns SELECT unnest($1::BIGINT[]) ON CONFLICT DO NOTHING")
+        .bind(&live).execute(&mut **tx).await.map_err(internal)?;
+    Ok(())
+}
+
+/// A bidirectional table dependency needs the same field graph used to
+/// validate the definitions. There is no metadata write during a row save.
+pub(crate) async fn posting_depths(
+    tx: &mut Transaction<'_, Postgres>,
+    table: i64,
+) -> Result<BTreeMap<i64, usize>, Status> {
+    let schema = sqlx::query_scalar("SELECT schema_id FROM active_table_definitions WHERE id = $1")
+        .bind(table).fetch_one(&mut **tx).await.map_err(internal)?;
+    let (_, graph, flow) = load(tx, schema).await?;
+    let (_, depths) = flow.order(|id| id.to_string())?;
+    let mut result = BTreeMap::<i64, usize>::new();
+    for column in &graph.metadata {
+        if let Some(depth) = depths.get(&column.id) {
+            let current = result.entry(column.table_definition_id).or_default();
+            *current = (*current).max(*depth);
+        }
+    }
+    Ok(result)
+}
+
+async fn load(
+    tx: &mut Transaction<'_, Postgres>,
+    schema: i64,
+) -> Result<(Vec<i64>, DependencyGraph, Flow), Status> {
     let tables = sqlx::query_scalar::<_, i64>(
         "SELECT id FROM active_table_definitions WHERE schema_id = $1 ORDER BY id",
     ).bind(schema).fetch_all(&mut **tx).await.map_err(internal)?;
@@ -250,19 +306,7 @@ pub(crate) async fn validate(tx: &mut Transaction<'_, Postgres>, table: i64) -> 
             flow.edge(input, target, Kind::Balance);
         }
     }
-    let live = flow.compile(|id| {
-        let Some(c) = graph.metadata.iter().find(|c| c.id == id) else { return id.to_string() };
-        let table = graph.tables.iter().find(|t| t.id == c.table_definition_id)
-            .map(|t| t.table_name.as_str()).unwrap_or_default();
-        format!("{}.{}", table, c.display_name)
-    })?.into_iter().collect::<Vec<_>>();
-    sqlx::query(
-        "DELETE FROM table_live_columns l USING table_definition_columns c
-         WHERE c.id = l.column_id AND c.table_definition_id = ANY($1) AND NOT (c.id = ANY($2))",
-    ).bind(&tables).bind(&live).execute(&mut **tx).await.map_err(internal)?;
-    sqlx::query("INSERT INTO table_live_columns SELECT unnest($1::BIGINT[]) ON CONFLICT DO NOTHING")
-        .bind(&live).execute(&mut **tx).await.map_err(internal)?;
-    Ok(())
+    Ok((tables, graph, flow))
 }
 
 /// A stored aggregate can only cross ownership links. A membership change
@@ -306,6 +350,17 @@ mod tests {
         path[1].fk_column = "other_line".into();
         assert!(aggregate_kind(&path, &owners) == Kind::Live);
         assert!(aggregate_kind(&[hop("invoice", "bank", "invoice_id")], &owners) == Kind::Live);
+    }
+
+    #[test]
+    fn opposite_postings_follow_fields_instead_of_table_order() {
+        let mut flow = Flow::default();
+        flow.edge(8, 2, Kind::Balance);
+        flow.edge(2, 1, Kind::Owned);
+        flow.edge(1, 9, Kind::Balance);
+        let (_, depths) = flow.order(|id| id.to_string()).unwrap();
+        assert_eq!(depths[&8], 0);
+        assert_eq!(depths[&1], 1);
     }
 
     #[test]

@@ -33,9 +33,10 @@ pub(super) async fn delete_row_in_transaction(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     actor: uuid::Uuid,
     options: crate::capabilities::RowOptions,
+    batch: &mut super::dependents::Pending,
 ) -> Result<DeleteTableDataResponse, Status> {
     Box::pin(delete_table_data_attempt_with_transaction(
-        db_pool, request, indexer_tx, Some(actor), Some(transaction), Some(options), DeletePurpose::Ordinary,
+        db_pool, request, indexer_tx, Some(actor), Some(transaction), Some(options), DeletePurpose::Ordinary, Some(batch),
     ))
     .await
 }
@@ -47,7 +48,7 @@ async fn delete_table_data_attempt(
     actor_id: Option<uuid::Uuid>,
 ) -> Result<DeleteTableDataResponse, Status> {
     Box::pin(delete_table_data_attempt_with_transaction(
-        db_pool, request, indexer_tx, actor_id, None, None, DeletePurpose::Ordinary,
+        db_pool, request, indexer_tx, actor_id, None, None, DeletePurpose::Ordinary, None,
     ))
     .await
 }
@@ -64,7 +65,7 @@ pub(super) async fn remove_extra(
     indexer: &mpsc::Sender<IndexCommand>, actor: uuid::Uuid,
 ) -> Result<(), Status> {
     let result = Box::pin(delete_table_data_attempt_with_transaction(
-        pool, request, indexer, Some(actor), Some(tx), None, DeletePurpose::Restore,
+        pool, request, indexer, Some(actor), Some(tx), None, DeletePurpose::Restore, None,
     )).await?;
     if !result.success {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-stale"));
@@ -80,6 +81,7 @@ async fn delete_table_data_attempt_with_transaction(
     external_transaction: Option<&mut Transaction<'_, Postgres>>,
     capability_options: Option<crate::capabilities::RowOptions>,
     purpose: DeletePurpose,
+    batch: Option<&mut super::dependents::Pending>,
 ) -> Result<DeleteTableDataResponse, Status> {
     if request.record_id <= 0 {
         return Err(crate::i18n::status(
@@ -271,9 +273,9 @@ async fn delete_table_data_attempt_with_transaction(
         ).await?;
     }
 
-    if let Some(owners) = owners {
+    if let Some(owners) = &owners {
         super::owned_history::before_change(
-            &mut tx, &owners, actor_id.unwrap_or_else(uuid::Uuid::nil),
+            &mut tx, owners, actor_id.unwrap_or_else(uuid::Uuid::nil),
         ).await?;
     }
 
@@ -350,6 +352,7 @@ async fn delete_table_data_attempt_with_transaction(
     };
 
     let success = rows_affected > 0;
+    let mut affected_records = Vec::new();
 
     if success {
         super::value_overrides::delete_row(
@@ -405,15 +408,23 @@ async fn delete_table_data_attempt_with_transaction(
         crate::table_script::waiting::save(
             tx, resolved.table_definition_id, request.record_id, &Default::default(),
         ).await?;
-        if matches!(purpose, DeletePurpose::Restore) && !touched_ledger_targets.is_empty() {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-ledger"));
+        let mut single = super::dependents::Pending::default();
+        let deferred = batch.is_some();
+        let pending = batch.unwrap_or(&mut single);
+        pending.deleted(resolved.table_definition_id, request.record_id);
+        pending.owners(tx, resolved.table_definition_id, owners.as_ref()).await?;
+        pending.balances(touched_ledger_targets);
+        if !deferred {
+            let changes = Box::pin(single.finish(tx, &request.profile_name, actor_id, None)).await?;
+            if matches!(purpose, DeletePurpose::Restore) && !changes.targets.is_empty() {
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-ledger"));
+            }
+            affected_records = changes.records;
         }
-        crate::ledgers::refresh::recompute_targets(
-            &mut tx,
-            &request.profile_name,
-            &touched_ledger_targets,
-        )
-        .await?;
+        affected_records.push(common::proto::kompress::tables_data::AffectedRecord {
+            table_name: resolved.table_name.clone(), id: request.record_id, row_revision: source_row_revision,
+            ..Default::default()
+        });
 
         crate::capabilities::registry()
             .row(
@@ -454,5 +465,5 @@ async fn delete_table_data_attempt_with_transaction(
         notify_indexer(indexer_tx, command);
     }
 
-    Ok(DeleteTableDataResponse { success })
+    Ok(DeleteTableDataResponse { success, affected_records })
 }

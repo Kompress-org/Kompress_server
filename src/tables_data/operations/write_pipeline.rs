@@ -4,6 +4,8 @@
 mod evaluation;
 mod storage;
 
+pub(super) use storage::Proposal;
+
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
@@ -709,35 +711,15 @@ pub(super) async fn clear_pending(
 }
 
 
-/// The caller supplies only an existing identity. No user-provided cells or
-/// ownership changes are accepted on a derived update. The enclosing save
-/// schedules the returned targets after all their input effects are final.
+/// No client cells enter a dependent recalculation. The caller collects its
+/// proposal and reconciles it after its owned inputs and balances are final.
 pub(super) async fn recalculate(
     tx: &mut Transaction<'_, Postgres>,
     profile: &str,
     table_id: i64,
     id: i64,
     actor: Option<Uuid>,
-    review: Option<&mut super::ledger_review::Effects>,
-) -> Result<(Option<AffectedRecord>, std::collections::BTreeSet<crate::ledgers::TouchedTarget>), Status> {
-    evaluate_dependent(tx, profile, table_id, id, actor, ReviewPhase::Final(review)).await
-}
-
-pub(super) enum ReviewPhase<'a> {
-    /// An owner must expose the new quote before its children run. Its
-    /// aggregates and ledger effects are final only after those children.
-    BeforeChildren,
-    Final(Option<&'a mut super::ledger_review::Effects>),
-}
-
-pub(super) async fn evaluate_dependent(
-    tx: &mut Transaction<'_, Postgres>,
-    profile: &str,
-    table_id: i64,
-    id: i64,
-    actor: Option<Uuid>,
-    phase: ReviewPhase<'_>,
-) -> Result<(Option<AffectedRecord>, std::collections::BTreeSet<crate::ledgers::TouchedTarget>), Status> {
+) -> Result<(Option<AffectedRecord>, Option<Proposal>), Status> {
     use crate::catalog::shared::row_data::{read_stored_row, stored_row_select};
     use crate::catalog::shared::table_resolution::resolve_visible_table;
     use sqlx::Row;
@@ -755,9 +737,19 @@ pub(super) async fn evaluate_dependent(
         tx, table_id, &required, &schema.logical_types, &schema.mappings, "current_source.",
     ).await?;
     let relation = schema.source.read_sql();
+    // A read source can include joins for projected columns. Only the
+    // mutable physical record is a lock target.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM {} WHERE id = $1 AND NOT deleted AND ({}) FOR UPDATE",
+        schema.source.physical_relation(), schema.source.scope_predicate(),
+    ))).bind(id).fetch_one(&mut **tx).await.map_err(internal)?;
+    let version = match schema.source.history() {
+        crate::catalog::module_tables::table_spec::HistoryPolicy::CurrentOnly => "1::bigint",
+        _ => "version",
+    };
     let stored = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {fields}, version AS __version FROM {relation} current_source
-         WHERE id = $1 AND NOT deleted FOR UPDATE",
+        "SELECT {fields}, {version} AS __version FROM {relation} current_source
+         WHERE id = $1 AND NOT deleted",
     ))).bind(id).fetch_optional(&mut **tx).await.map_err(internal)?.ok_or_else(super::record_change::stale)?;
     let revision = stored.try_get("row_revision").map_err(internal)?;
     let version = stored.try_get("__version").map_err(internal)?;
@@ -802,19 +794,11 @@ pub(super) async fn evaluate_dependent(
         written.save_temporal_inputs(tx).await?;
         written
     };
-    let touched = match phase {
-        ReviewPhase::BeforeChildren => Default::default(),
-        ReviewPhase::Final(review) => {
-            if let Some(review) = review {
-                review.capture(tx, table_id, id, written.effective()).await?;
-            }
-            written.reconcile(tx, profile).await?
-        }
-    };
+    let proposal = written.proposal();
     let affected = if changed.is_empty() {
         written.affected(tx, revision).await?
     } else {
         written.finish(tx, profile).await?.affected
     };
-    Ok((affected, touched))
+    Ok((affected, proposal))
 }

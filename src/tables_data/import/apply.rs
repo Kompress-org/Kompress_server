@@ -1,4 +1,4 @@
-use common::proto::kompress::tables_data::CommitTableDataImportResponse;
+use common::proto::kompress::tables_data::{AffectedRecord, CommitTableDataImportResponse};
 use common::proto::kompress::tables_data::{PostTableDataResponse, TableDataImportRow};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::{HashMap, HashSet};
@@ -12,8 +12,9 @@ use crate::search::{
 };
 use super::link_matching::ImportLinkResolver;
 use crate::catalog::shared::link_paths::LinkDisplayCache;
+use crate::tables_data::operations::dependents::{Pending, merged};
 use crate::tables_data::operations::post_table_data::{
-    IncomingRow, TransactionalInsert, requires_serializable_insert, insert_row_in_transaction,
+    IncomingRow, TransactionalInsert, requires_serializable_insert, insert_row_in_transaction_with_options,
 };
 use crate::tables_data::retry::{
     TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
@@ -107,6 +108,7 @@ async fn commit_attempt(
         })?;
         return Ok(CommitTableDataImportResponse {
             success: true,
+            affected_records: Vec::new(),
             inserted_rows: inserted_rows.ok_or_else(|| {
                 crate::error::internal("Committed import is missing its inserted row count")
             })?,
@@ -217,7 +219,7 @@ async fn commit_attempt(
         .execute(&mut *transaction)
         .await
         .map_err(crate::error::internal)?;
-    let responses = with_search_index_priority(
+    let (responses, affected_records) = with_search_index_priority(
         SearchIndexPriority::Import,
         apply_rows_in_transaction(
             pool,
@@ -257,10 +259,11 @@ async fn commit_attempt(
     .map_err(|error| crate::error::internal(format!("Failed to finalize import: {error}")))?;
 
     transaction.commit().await.map_err(crate::error::database_with("Failed to commit complete import"))?;
-    notify_committed_rows(indexer_tx, &profile_name, &responses).await;
+    notify_committed_rows(indexer_tx, &profile_name, &responses, &affected_records).await;
     Ok(CommitTableDataImportResponse {
         success: true,
         inserted_rows,
+        affected_records,
     })
 }
 
@@ -287,10 +290,11 @@ async fn apply_rows_in_transaction(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     user_timezone: &str,
     phone_country: Option<&str>,
-) -> Result<Vec<(String, PostTableDataResponse)>, Status> {
+) -> Result<(Vec<(String, PostTableDataResponse)>, Vec<AffectedRecord>), Status> {
     let mut link_resolver = ImportLinkResolver::new(readable_link_targets);
     let mut responses = Vec::with_capacity(rows.len());
     let mut link_display_cache = LinkDisplayCache::new();
+    let mut pending = Pending::default();
 
     for (row_index, (table_name, row)) in rows.iter().enumerate() {
         let reference_match = common::proto::kompress::tables_data::ImportReferenceMatch::try_from(
@@ -317,25 +321,30 @@ async fn apply_rows_in_transaction(
             user_timezone: user_timezone.to_string(),
             phone_country: phone_country.map(str::to_string),
         };
-        let response = insert_row_in_transaction(
+        let response = insert_row_in_transaction_with_options(
             pool,
             &mut *transaction,
             insert,
             indexer_tx,
             &mut link_display_cache,
+            None, Some(&mut pending),
         )
         .await
         .map_err(|status| import_row_failure(status, row_index))?;
         responses.push((table_name.clone(), response));
     }
 
-    Ok(responses)
+    let derived = Box::pin(pending.finish(transaction, profile_name, Some(actor_id), None)).await?;
+    let affected = merged(responses.iter_mut().flat_map(|(_, row)| std::mem::take(&mut row.affected_records))
+        .chain(derived.records));
+    Ok((responses, affected))
 }
 
 async fn notify_committed_rows(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     profile_name: &str,
     responses: &[(String, PostTableDataResponse)],
+    affected_records: &[AffectedRecord],
 ) {
     let mut ids_by_table: HashMap<String, Vec<i64>> = HashMap::new();
     for (table_name, response) in responses {
@@ -344,7 +353,12 @@ async fn notify_committed_rows(
             .or_default()
             .push(response.inserted_id);
     }
-    for (table_name, row_ids) in ids_by_table {
+    for row in affected_records {
+        ids_by_table.entry(row.table_name.clone()).or_default().push(row.id);
+    }
+    for (table_name, mut row_ids) in ids_by_table {
+        row_ids.sort_unstable();
+        row_ids.dedup();
         if row_ids.is_empty() {
             continue;
         }

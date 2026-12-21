@@ -240,7 +240,7 @@ pub(crate) async fn run_locked(
     let response = Box::pin(put_table_data_attempt_with_transaction(
         pool, request, indexer, timezone, phone_country, confirmed, affected,
         options.clone(), Some(actor), Some(&mut tx),
-        UpdatePurpose::Edit, Some(review), Some(&mut effects),
+        UpdatePurpose::Edit, Some(review), Some(&mut effects), None,
     )).await?;
     if let Some(options) = options {
         options.values().rows_written(&mut tx).await?;
@@ -253,7 +253,7 @@ pub(crate) async fn run_locked(
         for (physical, value) in PhysicalRow::from_public(expected, &names, &[])?.into_inner() {
             if table.columns.iter().any(|column| column.physical_name == physical
                 && (column.generated_role.as_deref() == Some(companion_role::CONVERSION)
-                    || crate::column_types::conversion::is_accepted_link(column)))
+                    || column.field_type.is_exchange_rate()))
             {
                 return Err(stale());
             }
@@ -271,7 +271,7 @@ pub(crate) async fn run_locked(
     // The preview carries the evidence itself. A provisional link would point to a rolled-back row.
     for column in &table.columns {
         if column.generated_role.as_deref() != Some(companion_role::CONVERSION)
-            && !crate::column_types::conversion::is_accepted_link(column) { continue }
+            && !column.field_type.is_exchange_rate() { continue }
         changes.retain(|change| change.column != column.display_name);
     }
     let mut preview = RecordChangePreview {

@@ -1,6 +1,7 @@
 // server/src/tables_data/operations/mod.rs
 pub(crate) mod cell_binding;
 pub(crate) mod computed_value;
+pub(crate) mod dependents;
 pub mod delete_table_data;
 pub mod get_last_table_data;
 pub mod get_table_data;

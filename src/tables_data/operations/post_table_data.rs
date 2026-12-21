@@ -315,7 +315,7 @@ async fn post_table_data_with_script_engine(
             selected_by_user_id,
             idempotency.clone(),
             link_display_cache.as_deref_mut(),
-            None,
+            None, None,
         ))
         .await;
         match result {
@@ -345,20 +345,21 @@ pub(crate) async fn insert_row_in_transaction(
     link_display_cache: &mut LinkDisplayCache,
 ) -> Result<PostTableDataResponse, Status> {
     insert_row_in_transaction_with_options(
-        db_pool, transaction, insert, indexer_tx, link_display_cache, None,
+        db_pool, transaction, insert, indexer_tx, link_display_cache, None, None,
     )
     .await
 }
 
 /// Only `RowBatch` lends its transaction with row options, because it runs
 /// `rows_written` for them before commit.
-pub(super) async fn insert_row_in_transaction_with_options(
+pub(crate) async fn insert_row_in_transaction_with_options(
     db_pool: &PgPool,
     transaction: &mut Transaction<'_, Postgres>,
     insert: TransactionalInsert<'_>,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     link_display_cache: &mut LinkDisplayCache,
     options: Option<crate::capabilities::RowOptions>,
+    batch: Option<&mut super::dependents::Pending>,
 ) -> Result<PostTableDataResponse, Status> {
     Box::pin(post_table_data_attempt(
         db_pool,
@@ -373,7 +374,7 @@ pub(super) async fn insert_row_in_transaction_with_options(
         Some(insert.actor),
         None,
         Some(link_display_cache),
-        Some(transaction),
+        Some(transaction), batch,
     ))
     .await
 }
@@ -392,6 +393,7 @@ async fn post_table_data_attempt(
     idempotency: Option<PostIdempotency>,
     link_display_cache: Option<&mut LinkDisplayCache>,
     external_transaction: Option<&mut Transaction<'_, Postgres>>,
+    batch: Option<&mut super::dependents::Pending>,
 ) -> Result<PostTableDataResponse, Status> {
     let request_started = Instant::now();
 
@@ -681,9 +683,9 @@ async fn post_table_data_attempt(
     let (validated, owners) = evaluated.validate(
         tx, capability_table, selected_by_user_id, capability_values,
     ).await?;
-    if let Some(owners) = owners {
+    if let Some(owners) = &owners {
         super::owned_history::before_change(
-            tx, &owners, selected_by_user_id.unwrap_or_else(uuid::Uuid::nil),
+            tx, owners, selected_by_user_id.unwrap_or_else(uuid::Uuid::nil),
         ).await?;
     }
 
@@ -706,15 +708,22 @@ async fn post_table_data_attempt(
     let quantity_reconciliation_started = Instant::now();
     #[cfg(feature = "custom_eshop")]
     let stock = crate::modules::eshop::StockTarget::lock(&mut **tx, capability_values).await?;
-    let touched_ledger_targets = stored.reconcile(tx, &profile_name).await?;
-    if restore_terms.is_some() && !touched_ledger_targets.is_empty() {
+    let mut single = super::dependents::Pending::default();
+    let deferred = batch.is_some();
+    let pending = batch.unwrap_or(&mut single);
+    pending.owners(tx, table_def.id, owners.as_ref()).await?;
+    pending.propose(stored.proposal());
+    let changes = if deferred {
+        super::dependents::Changes::default()
+    } else {
+        Box::pin(single.finish(tx, &profile_name, selected_by_user_id, None)).await?
+    };
+    if restore_terms.is_some() && !changes.targets.is_empty() {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-ledger"));
     }
-    crate::ledgers::refresh::recompute_targets(&mut *tx, &profile_name, &touched_ledger_targets)
-        .await?;
     #[cfg(feature = "custom_eshop")]
     if let Some(stock) = stock {
-        stock.finish(&mut **tx, &touched_ledger_targets).await?;
+        stock.finish(&mut **tx, &changes.targets).await?;
     }
     let quantity_reconciliation_ms = quantity_reconciliation_started.elapsed().as_millis();
 
@@ -800,7 +809,7 @@ async fn post_table_data_attempt(
         row_revision,
         module_records: Vec::new(),
         value_overrides: committed.value_overrides,
-        affected_records: committed.affected.into_iter().collect(),
+        affected_records: super::dependents::merged(committed.affected.into_iter().chain(changes.records)),
     };
     crate::capabilities::registry().decorate_response(
         &capability_output,

@@ -489,7 +489,7 @@ pub(super) async fn restore(
         };
         // Settlement records its own proof and version on the restored row.
         if link.generated_role.as_deref() == Some(crate::table_definition::models::companion_role::CONVERSION)
-            || crate::column_types::conversion::is_accepted_link(link) {
+            || link.field_type.is_exchange_rate() {
             continue;
         }
         if !restore_field(link.id) {
@@ -793,7 +793,7 @@ pub(crate) async fn run(
     Box::pin(put_table_data::put_table_data_attempt_with_transaction(
         pool, update, indexer, &preferences.timezone, Some(&preferences.phone_country),
         false, &[], None, Some(actor), Some(&mut tx),
-        put_table_data::UpdatePurpose::Refresh(&plan), None, Some(&mut effects),
+        put_table_data::UpdatePurpose::Refresh(&plan), None, Some(&mut effects), None,
     )).await?;
     let after = table.read(&mut tx, id).await?;
     for field in &result.fields {

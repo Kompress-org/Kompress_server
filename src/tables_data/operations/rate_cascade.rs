@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::ledger_correction::Table;
 use super::ledger_review::Effects;
-use super::write_pipeline::{self, ReviewPhase};
+use super::write_pipeline::{self, Proposal};
 use crate::auth::rbac::{self, action};
 use crate::catalog::shared::column_mapping::load_table_column_mappings;
 use crate::catalog::shared::row_data::ColumnNames;
@@ -17,13 +17,12 @@ use crate::catalog::shared::table_source::{self, quote};
 use crate::column_types::conversion::{self, ConversionColumn, RateReview, SaveContext, SavedConversion};
 use crate::column_types::row_currency::CurrencySources;
 use crate::error::internal;
-use crate::ledgers::TouchedTarget;
 use crate::table_definition::models::companion_role;
 
 #[derive(Default)]
 pub(super) struct CascadeChanges {
     pub records: Vec<AffectedRecord>,
-    pub targets: BTreeSet<TouchedTarget>,
+    pub proposals: Vec<Proposal>,
     pub has_children: bool,
 }
 
@@ -250,8 +249,8 @@ impl Cascade<'_> {
                 }
                 changes.has_children = true;
                 if has_inheriting_children(tx, table.id, id, &local).await? {
-                    Box::pin(write_pipeline::evaluate_dependent(
-                        tx, self.profile, table.id, id, Some(actor), ReviewPhase::BeforeChildren,
+                    Box::pin(write_pipeline::recalculate(
+                        tx, self.profile, table.id, id, Some(actor),
                     )).await?;
                     let next = conversion::read_saved(tx, &columns, &sources, &table.source, id).await?;
                     let groups = changed_rates(&columns, &saved, &next);
@@ -260,10 +259,10 @@ impl Cascade<'_> {
                     }
                 }
                 let Purpose::Settle(effects) = &mut self.purpose else { return Err(restore_children()) };
-                let (record, touched) = Box::pin(write_pipeline::recalculate(
-                    tx, self.profile, table.id, id, Some(actor), effects.as_deref_mut(),
+                let (record, proposal) = Box::pin(write_pipeline::recalculate(
+                    tx, self.profile, table.id, id, Some(actor),
                 )).await?;
-                changes.targets.extend(touched);
+                changes.proposals.extend(proposal);
                 let after = table.read(tx, id).await?;
                 if let Some(effects) = effects {
                     serde_json::to_writer(&mut effects.conversion_proof, &(owner, row_id, version))
@@ -274,7 +273,7 @@ impl Cascade<'_> {
                     record.changes = table.changes(id, &before, &after, false).changes;
                     // Newly allocated proof IDs differ between preview and apply.
                     record.changes.retain(|change| !table.columns.iter().any(|column| {
-                        column.display_name == change.column && (conversion::is_accepted_link(column)
+                        column.display_name == change.column && (column.field_type.is_exchange_rate()
                             || column.generated_role.as_deref() == Some(companion_role::CONVERSION))
                     }));
                     changes.records.push(record);

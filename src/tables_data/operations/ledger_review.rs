@@ -35,7 +35,7 @@ pub(super) async fn can_post(
         .fetch_one(&mut **tx).await.map_err(internal)
 }
 
-pub(super) struct Effects {
+pub(crate) struct Effects {
     pub(super) role: String,
     // Source revisions are captured before any posting changes them.
     pub(super) references: Vec<(i64, i64, i64)>,
@@ -129,7 +129,7 @@ impl Effects {
     ) -> Result<(), Status> {
         let links = table.columns.iter()
             .filter(|column| column.generated_role.as_deref() == Some(companion_role::CONVERSION));
-        if links.clone().next().is_none() && !table.columns.iter().any(crate::column_types::conversion::is_accepted_link) { return Ok(()) }
+        if links.clone().next().is_none() && !table.columns.iter().any(|column| column.field_type.is_exchange_rate()) { return Ok(()) }
         let conversions = crate::column_types::conversion::load(&mut **tx, table.id, &table.columns).await?;
         // Pricing and posting have their own proof links, outside the ordinary
         // conversion definitions. Keep binding those results to the review too.
@@ -152,7 +152,10 @@ impl Effects {
                 continue;
             }
             let receipt = |row: &Snapshot| member.and_then(|m| row.values[&m.link].link_id());
-            let acceptance = |row: &Snapshot| row.values[&column.accepted].link_id();
+            let acceptance = |row: &Snapshot| match &row.values[&column.accepted] {
+                Cell::Integer(id) => Some(*id),
+                _ => None,
+            };
             let old = receipt(before);
             let new = receipt(after);
             let rate_waiting = |row: &Snapshot| {

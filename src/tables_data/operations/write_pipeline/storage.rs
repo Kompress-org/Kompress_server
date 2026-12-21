@@ -347,32 +347,72 @@ impl StoredRow<'_> {
         &self.row.changes
     }
 
-    pub fn effective(&self) -> &PhysicalRow<Cell> {
-        &self.row.effective
-    }
-
     pub fn writes_links(&self) -> bool {
         !self.row.links.versions.is_empty()
     }
 
-    async fn reconcile_pending(
-        &self,
+    pub fn proposal(&self) -> Option<Proposal> {
+        let row = &self.row;
+        if row.effects.is_empty() && row.schema.postings.is_empty() {
+            return None;
+        }
+        Some(Proposal {
+            table: row.schema.id,
+            id: self.id,
+            revision: self.revision,
+            effective: row.effective.clone(),
+            effects: row.effects.clone(),
+            postings: row.schema.postings.clone(),
+            had_pending: !row.previous_waiting.is_empty(),
+            waiting: row.waiting.clone(),
+        })
+    }
+}
+
+/// A batch can outlive a row's schema and request. Retain the evaluated
+/// inputs until all contributions for this record are final.
+pub(in crate::tables_data::operations) struct Proposal {
+    pub(in crate::tables_data::operations) table: i64,
+    pub(in crate::tables_data::operations) id: i64,
+    pub(in crate::tables_data::operations) effective: PhysicalRow<Cell>,
+    revision: i64,
+    effects: Vec<(i64, ScriptLedgerEffects)>,
+    postings: Vec<LedgerPosting>,
+    had_pending: bool,
+    waiting: waiting::States,
+}
+
+impl Proposal {
+    pub(in crate::tables_data::operations) fn same_effects(&self, other: &Self) -> bool {
+        if self.effects != other.effects || self.postings != other.postings || self.waiting != other.waiting {
+            return false;
+        }
+        let same_input = |name: &str| self.effective.get(name) == other.effective.get(name);
+        self.postings.iter().all(|posting| posting.row_columns().all(same_input))
+            && self.effects.iter().all(|(_, effects)| {
+                effects.quantity.iter().all(|effect| same_input(&effect.target_table))
+                    && effects.boolean.iter().all(|effect| same_input(&effect.target_table))
+                    && effects.enumeration.iter().all(|effect| same_input(&effect.target_table))
+            })
+    }
+
+    pub(in crate::tables_data::operations) async fn reconcile_pending(
         tx: &mut Transaction<'_, Postgres>,
+        table: i64,
+        id: i64,
+        effective: &PhysicalRow<Cell>,
+        postings: &[LedgerPosting],
+        waiting: &waiting::States,
         touched: &mut BTreeSet<TouchedTarget>,
     ) -> Result<(), Status> {
         use crate::table_script::dependencies::{DependencyKind, ScriptDependencyContext};
-        let row = &self.row;
-        if row.previous_waiting.is_empty() && row.waiting.is_empty() {
-            return Ok(());
-        }
-        let table = row.schema.id;
-        clear_pending(tx, table, self.id, touched).await?;
-        if row.waiting.is_empty() { return Ok(()) }
+        clear_pending(tx, table, id, touched).await?;
+        if waiting.is_empty() { return Ok(()) }
         let mut pending = BTreeSet::new();
-        for posting in &row.schema.postings {
-            let Some(name) = posting.row_columns().find(|name| row.waiting.contains_key(*name)) else { continue };
+        for posting in postings {
+            let Some(name) = posting.row_columns().find(|name| waiting.contains_key(*name)) else { continue };
             let (link, column) = posting.target();
-            let Some(id) = row.effective.get(link).and_then(Cell::link_id) else { continue };
+            let Some(id) = effective.get(link).and_then(Cell::link_id) else { continue };
             let target = row_currency::linked_table_of(&mut **tx, table, link).await?;
             pending.insert((name.to_owned(), target, id, column.to_owned()));
         }
@@ -387,35 +427,39 @@ impl StoredRow<'_> {
         ).bind(table).bind(DependencyKind::LedgerEffect.as_str())
             .fetch_all(&mut **tx).await.map_err(internal)?;
         for (name, link, target, info) in effects {
-            if !row.waiting.contains_key(&name) { continue }
-            let Some(id) = row.effective.get(&link).and_then(Cell::link_id) else { continue };
+            if !waiting.contains_key(&name) { continue }
+            let Some(id) = effective.get(&link).and_then(Cell::link_id) else { continue };
             let ScriptDependencyContext::LedgerEffect { column, .. } =
                 crate::table_script::derived::decode_dependency(DependencyKind::LedgerEffect, info)?
                 else { return Err(internal("Expected a ledger dependency")) };
             pending.insert((name, target, id, column));
         }
-        for (name, target, id, column) in pending {
+        for (name, target, target_id, column) in pending {
             sqlx::query(
                 "INSERT INTO pending_ledger_inputs
                     (source_table_id, source_row_id, source_column, target_table_id, target_row_id, target_column)
                  VALUES ($1, $2, $3, $4, $5, $6)",
-            ).bind(table).bind(self.id).bind(name).bind(target).bind(id).bind(column)
+            ).bind(table).bind(id).bind(name).bind(target).bind(target_id).bind(column)
                 .execute(&mut **tx).await.map_err(internal)?;
-            touched.insert((target, id));
+            touched.insert((target, target_id));
         }
         Ok(())
     }
 
-    pub async fn reconcile(
+    pub(in crate::tables_data::operations) async fn reconcile(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         profile: &str,
     ) -> Result<BTreeSet<TouchedTarget>, Status> {
         let mut touched = BTreeSet::new();
-        self.reconcile_pending(tx, &mut touched).await?;
-        let table = self.row.schema.id;
-        let effective = &self.row.effective;
-        for (script, effects) in &self.row.effects {
+        if self.had_pending || !self.waiting.is_empty() {
+            Self::reconcile_pending(
+                tx, self.table, self.id, &self.effective, &self.postings, &self.waiting, &mut touched,
+            ).await?;
+        }
+        let table = self.table;
+        let effective = &self.effective;
+        for (script, effects) in &self.effects {
             let origin = ContributionOrigin::Script(*script);
             ledgers::numeric::reconcile_effects(
                 tx,
@@ -459,13 +503,16 @@ impl StoredRow<'_> {
             self.id,
             self.revision,
             effective,
-            &self.row.schema.postings,
+            &self.postings,
             &mut touched,
         )
         .await?;
         Ok(touched)
     }
 
+}
+
+impl StoredRow<'_> {
     pub async fn save_temporal_inputs(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -559,7 +606,7 @@ impl StoredRow<'_> {
         }
         let mut changes = Vec::new();
         for mapping in &row.schema.mappings {
-            if !visibility.is_visible(&mapping.display_name) || conversion::is_accepted_link(mapping)
+            if !visibility.is_visible(&mapping.display_name) || mapping.field_type.is_exchange_rate()
                 || mapping.generated_role.as_deref() == Some(crate::table_definition::models::companion_role::CONVERSION)
             {
                 continue;

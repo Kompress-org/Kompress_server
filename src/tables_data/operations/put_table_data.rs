@@ -193,11 +193,12 @@ pub(super) async fn update_row_in_transaction(
     confirmed: bool,
     affected_profiles: &[String],
     options: crate::capabilities::RowOptions,
+    batch: &mut super::dependents::Pending,
 ) -> Result<PutTableDataResponse, Status> {
     Box::pin(put_table_data_attempt_with_transaction(
         db_pool, request, indexer_tx, user_timezone, phone_country,
         confirmed, affected_profiles, Some(options), Some(actor),
-        Some(transaction), UpdatePurpose::Edit, None, None,
+        Some(transaction), UpdatePurpose::Edit, None, None, Some(batch),
     ))
     .await
 }
@@ -220,7 +221,7 @@ pub(super) async fn restore_row_in_transaction(
     Box::pin(put_table_data_attempt_with_transaction(
         pool, request, indexer, "UTC", Some(phone_country), false, &[], None,
         Some(actor), Some(tx),
-        UpdatePurpose::Restore { version: from_version, already_preserved, copies, snapshot }, owner_review, None,
+        UpdatePurpose::Restore { version: from_version, already_preserved, copies, snapshot }, owner_review, None, None,
     )).await
 }
 
@@ -248,7 +249,7 @@ pub(crate) async fn put_table_data_attempt(
     Box::pin(put_table_data_attempt_with_transaction(
         db_pool, request, indexer_tx, user_timezone, phone_country,
         confirmed, expected_affected_profiles, capability_options,
-        selected_by_user_id, None, UpdatePurpose::Edit, None, None,
+        selected_by_user_id, None, UpdatePurpose::Edit, None, None, None,
     ))
     .await
 }
@@ -448,6 +449,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     purpose: UpdatePurpose<'_>,
     review: Option<RecordChangeReview>,
     mut effects_review: Option<&mut super::ledger_review::Effects>,
+    batch: Option<&mut super::dependents::Pending>,
 ) -> Result<PutTableDataResponse, Status> {
     let restore_from = match purpose {
         UpdatePurpose::Restore { version, .. } => Some(version),
@@ -867,26 +869,33 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     }
     #[cfg(feature = "custom_eshop")]
     let stock = crate::modules::eshop::StockTarget::lock(&mut tx, capability_values).await?;
-    let mut cascade = Box::pin(super::rate_cascade::after_settlement(
+    let cascade = Box::pin(super::rate_cascade::after_settlement(
         tx, &save_context, conversions, &saved_conversions, rate_review.as_ref(),
         effects_review.as_deref_mut(),
     )).await?;
     // The owner's new acceptance drives the lines. Only after every line has
     // settled can the owner's totals and effects be final.
-    let mut settled_owner = None;
-    let mut touched_ledger_targets = if cascade.has_children {
-        let (record, touched) = Box::pin(super::write_pipeline::recalculate(
-            tx, &profile_name, table_def.id, updated_id, selected_by_user_id, effects_review.as_deref_mut(),
-        )).await?;
-        settled_owner = record;
-        touched
+    let mut single = super::dependents::Pending::default();
+    let deferred = batch.is_some();
+    let pending = batch.unwrap_or(&mut single);
+    pending.owners(tx, table_def.id, history.owners.as_ref()).await?;
+    for proposal in cascade.proposals {
+        pending.propose(Some(proposal));
+    }
+    let (settled_owner, proposal) = if cascade.has_children {
+        Box::pin(super::write_pipeline::recalculate(
+            tx, &profile_name, table_def.id, updated_id, selected_by_user_id,
+        )).await?
     } else {
-        if let Some(effects) = effects_review.as_deref_mut() {
-            effects.capture(tx, table_def.id, updated_id, stored.effective()).await?;
-        }
-        stored.reconcile(tx, &profile_name).await?
+        (None, stored.proposal())
     };
-    touched_ledger_targets.append(&mut cascade.targets);
+    pending.propose(proposal);
+    let dependents = if deferred {
+        super::dependents::Changes::default()
+    } else {
+        Box::pin(single.finish(tx, &profile_name, selected_by_user_id, effects_review.as_deref_mut())).await?
+    };
+    let touched_ledger_targets = dependents.targets;
     // A correction must show every affected ledger. Do not silently include
     // a third target reached through a script or another posting.
     if let UpdatePurpose::CorrectLedgers(allowed) = purpose
@@ -901,8 +910,6 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             tonic::Code::FailedPrecondition, "server-row-restore-ledger",
         ));
     }
-    crate::ledgers::refresh::recompute_targets(&mut tx, &profile_name, &touched_ledger_targets)
-        .await?;
     #[cfg(feature = "custom_eshop")]
     if let Some(stock) = stock {
         stock.finish(&mut tx, &touched_ledger_targets).await?;
@@ -945,19 +952,9 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         effects.finish(tx, &touched_ledger_targets).await?;
     }
     // Posting can set the row's conversion link.
-    let mut committed = stored.finish(tx, &profile_name).await?;
-    if let (Some(initial), Some(settled)) = (&mut committed.affected, settled_owner) {
-        initial.field_states = settled.field_states;
-        for value in settled.changes {
-            if let Some(first) = initial.changes.iter_mut().find(|change| change.column == value.column) {
-                first.after = value.after;
-                first.mode_after = value.mode_after;
-            } else {
-                initial.changes.push(value);
-            }
-        }
-        initial.changes.retain(|change| change.before != change.after || change.mode_before != change.mode_after);
-    }
+    let committed = stored.finish(tx, &profile_name).await?;
+    let affected_records = super::dependents::merged(committed.affected.into_iter()
+        .chain(settled_owner).chain(cascade.records).chain(dependents.records));
     if let TransactionScope::Owned(mut tx) = transaction {
         if let Some(options) = &capability_options {
             options.values().rows_written(&mut tx).await?;
@@ -982,7 +979,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         row_revision: committed.revision,
         module_records: Vec::new(),
         value_overrides: committed.value_overrides,
-        affected_records: committed.affected.into_iter().chain(cascade.records).collect(),
+        affected_records,
     };
     crate::capabilities::registry().decorate_response(
         &capability_output,
