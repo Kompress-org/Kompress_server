@@ -1,4 +1,13 @@
 use super::*;
+use common::proto::kompress::tables_data::{
+    GetTableDataResponse, GetTableDataVersionRequest, ValueState,
+};
+
+async fn read(f: &Fixture, table: &str, id: i64) -> GetTableDataResponse {
+    server::tables_data::get_table_data(&f.pool, GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: table.into(), id,
+    }).await.unwrap()
+}
 use common::proto::kompress::table_script::{
     HydrateScriptDependenciesRequest, PostTableScriptRequest,
 };
@@ -11,6 +20,10 @@ pub(super) fn total() -> ColumnDefinition {
 }
 
 pub(super) async fn script(f: &Fixture, table: &str, expression: &str) {
+    formula(f, table, "Total", expression).await;
+}
+
+async fn formula(f: &Fixture, table: &str, output: &str, expression: &str) {
     let table_definition_id = sqlx::query_scalar(
         "SELECT t.id FROM active_table_definitions t JOIN schemas s ON s.id = t.schema_id
          WHERE s.name = $1 AND t.table_name = $2",
@@ -24,7 +37,7 @@ pub(super) async fn script(f: &Fixture, table: &str, expression: &str) {
         &f.pool,
         PostTableScriptRequest {
             table_definition_id,
-            target_column: "Total".into(),
+            target_column: output.into(),
             script: expression.into(),
             ..Default::default()
         },
@@ -33,7 +46,7 @@ pub(super) async fn script(f: &Fixture, table: &str, expression: &str) {
     .unwrap();
 }
 
-async fn aggregate(f: &Fixture, id: i64) -> Result<CellValue, tonic::Status> {
+async fn hydrated(f: &Fixture, id: i64) -> common::proto::kompress::table_script::HydratedAggregateValue {
     let result = server::table_script::hydrate_script_dependencies(
         &f.pool,
         HydrateScriptDependenciesRequest {
@@ -43,9 +56,24 @@ async fn aggregate(f: &Fixture, id: i64) -> Result<CellValue, tonic::Status> {
             ..Default::default()
         },
     )
-    .await?;
+    .await.unwrap();
     assert_eq!(result.aggregates.len(), 1);
-    Ok(result.aggregates[0].value.clone().unwrap())
+    result.aggregates.into_iter().next().unwrap()
+}
+
+async fn aggregate(f: &Fixture, id: i64) -> Option<CellValue> {
+    let result = hydrated(f, id).await;
+    assert!(result.field_state.is_none());
+    result.value
+}
+
+async fn assert_waiting(f: &Fixture, id: i64) {
+    let result = hydrated(f, id).await;
+    assert!(result.value.is_none());
+    assert_eq!(result.field_state.unwrap().state, ValueState::Waiting as i32);
+    let invoice = read(f, "invoices", id).await;
+    assert_eq!(invoice.data["Total"], "");
+    assert_eq!(invoice.field_states["Total"].state, ValueState::Waiting as i32);
 }
 
 #[tokio::test]
@@ -66,7 +94,7 @@ async fn related_money_aggregates_require_only_reachable_foreign_amounts_to_be_c
     )
     .await
     .unwrap();
-    let (first, revision) = f
+    let (first, _) = f
         .post("invoices", vec![("Label", text("waiting"))])
         .await
         .unwrap();
@@ -111,9 +139,7 @@ async fn related_money_aggregates_require_only_reachable_foreign_amounts_to_be_c
             &format!(r#"(steel_related_aggregate "{operation}" "items" "Price in EUR" "items")"#),
         )
         .await;
-        let error = aggregate(&f, first).await.unwrap_err();
-        assert_eq!(error.code(), Code::FailedPrecondition);
-        assert_eq!(message_key(&error), "server-conversion-aggregate-waiting");
+        assert_waiting(&f, first).await;
         assert_eq!(
             aggregate(&f, second).await.unwrap(),
             money_cell(expected, "EUR")
@@ -123,50 +149,22 @@ async fn related_money_aggregates_require_only_reachable_foreign_amounts_to_be_c
         aggregate(&f, third).await.unwrap(),
         money_cell("0.00", "EUR")
     );
-    let partial = f
-        .put(
-            "invoices",
-            first,
-            revision,
-            vec![("Total", money_cell("100.00", "EUR"))],
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(message_key(&partial), "server-conversion-aggregate-waiting");
-    let settled_revision = f.put("items", waiting, item_revision, vec![])
-        .await
-        .unwrap();
-    assert_eq!(
-        aggregate(&f, first).await.unwrap(),
-        money_cell("150.00", "EUR")
-    );
-    f.put(
-        "invoices",
-        first,
-        revision,
-        vec![("Total", money_cell("150.00", "EUR"))],
-    )
-    .await
-    .unwrap();
-
-    // Settling was safe while Total was empty. Now this exact invoice has a
-    // saved result. A new quote must not leave the old 150.00 EUR behind.
+    let settled = f.put("items", waiting, item_revision, vec![]).await.unwrap();
+    assert_eq!(aggregate(&f, first).await.unwrap(), money_cell("150.00", "EUR"));
+    assert_eq!(read(&f, "invoices", first).await.data["Total"], "150.00");
     f.grant_rates().await;
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
-    let mut refresh = f.review(waiting, settled_revision, vec![], &["Sale"]);
+    let mut refresh = f.review(waiting, settled, vec![], &["Sale"]);
     refresh.update.as_mut().unwrap().table_name = "items".into();
-    let error = f.preview(&refresh).await.unwrap_err();
-    assert_eq!(message_key(&error), "server-conversion-dependent");
-    let blocker = common::grpc_error::rate_dependency_blocker(&error).unwrap();
-    assert_eq!(blocker.table_name, "invoices");
-    assert_eq!(blocker.input_column, "Price in EUR");
-    assert_eq!(blocker.calculation_column, "Total");
-    assert_eq!(aggregate(&f, first).await.unwrap(), money_cell("150.00", "EUR"));
+    let preview = f.preview(&refresh).await.unwrap();
+    assert_eq!(read(&f, "invoices", first).await.data["Total"], "150.00");
+    f.apply(refresh, preview).await.unwrap();
+    assert_eq!(read(&f, "invoices", first).await.data["Total"], "125.00");
 }
 
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn current_row_aggregate_requires_a_target_value_even_in_the_original_currency() {
+async fn current_row_aggregate_copies_same_currency_drafts_exactly() {
     let f = Fixture::new().await;
     f.create("invoices", vec![quote_date(), rate("Sale", "EUR", "EUR"), converted_price("EUR", "Sale"), total()])
         .await.unwrap();
@@ -187,8 +185,9 @@ async fn current_row_aggregate_requires_a_target_value_even_in_the_original_curr
     let mut cleared = request(id, "30.00");
     cleared.row_data.insert("Price in EUR".into(), CellValue { kind: Some(Kind::Empty(Default::default())) });
     for draft in [request(0, "30.00"), cleared] {
-        let error = server::table_script::hydrate_script_dependencies(&f.pool, draft).await.unwrap_err();
-        assert_eq!(message_key(&error), "server-conversion-aggregate-waiting");
+        let preview = server::table_script::hydrate_script_dependencies(&f.pool, draft).await.unwrap();
+        assert_eq!(preview.aggregates[0].value, Some(money_cell("30.00", "EUR")));
+        assert!(preview.aggregates[0].field_state.is_none());
     }
 }
 
@@ -229,7 +228,7 @@ async fn projected_target_aggregates_require_values_for_present_links_only() {
         products.push(product);
         f.post("items", vec![("Invoice", link(invoice)), ("Product", link(product))]).await.unwrap();
     }
-    let (saved, saved_revision) = f.post("invoices", vec![("Label", text("Saved"))]).await.unwrap();
+    let (saved, _) = f.post("invoices", vec![("Label", text("Saved"))]).await.unwrap();
     let row = |product| vec![("Invoice", link(saved)), ("Product", link(product))];
     let (item, item_revision) = f.post("items", row(products[1])).await.unwrap();
 
@@ -237,98 +236,72 @@ async fn projected_target_aggregates_require_values_for_present_links_only() {
     script(&f, "invoices", r#"(steel_related_aggregate "sum" "items" "Extra" "items")"#).await;
     assert_eq!(aggregate(&f, invoice).await.unwrap(), money_cell("0.00", "EUR"));
     script(&f, "invoices", r#"(steel_related_aggregate "sum" "items" "Cost" "items")"#).await;
-    let error = aggregate(&f, invoice).await.unwrap_err();
-    assert_eq!(message_key(&error), "server-conversion-aggregate-linked");
+    assert_waiting(&f, invoice).await;
+    assert_eq!(read(&f, "invoices", saved).await.data["Total"], "100.00");
 
-    // The line has no conversion of its own. Its linked cost still matters
-    // when it is added to a saved total, moved, relinked or removed.
-    f.put("invoices", saved, saved_revision, vec![("Total", money_cell("100.00", "EUR"))]).await.unwrap();
-    f.post("items", vec![("Invoice", link(saved))]).await.unwrap();
-    for product in products.iter().copied() {
-        let error = f.post("items", row(product)).await.unwrap_err();
-        let blocker = common::grpc_error::rate_dependency_blocker(&error).unwrap();
-        assert_eq!(blocker.input_column, "Cost");
-        assert_eq!(blocker.calculation_column, "Total");
-    }
-    let error = f.put("items", item, item_revision, vec![("Invoice", link(invoice))]).await.unwrap_err();
-    assert_eq!(message_key(&error), "server-conversion-dependent");
-    let mut request = f.review(item, item_revision, vec![("Product", link(products[0]))], &[]);
-    request.update.as_mut().unwrap().table_name = "items".into();
-    let error = f.preview(&request).await.unwrap_err();
-    assert_eq!(message_key(&error), "server-conversion-dependent");
-    let error = server::tables_data::delete_table_data(
+    // A genuinely empty original amount on a reachable product is not pending.
+    let (empty_quote, _) = f.post("quotes", vec![("Quote date", temporal_cell("2026-11-02"))]).await.unwrap();
+    let (empty_product, _) = f.post("products", vec![("Quote", link(empty_quote))]).await.unwrap();
+    f.post("items", row(empty_product)).await.unwrap();
+    assert_eq!(read(&f, "invoices", saved).await.data["Total"], "100.00");
+    f.post("items", row(products[0])).await.unwrap();
+    assert_waiting(&f, saved).await;
+    f.put("quotes", waiting, revision, vec![]).await.unwrap();
+    assert_eq!(aggregate(&f, invoice).await.unwrap(), money_cell("150.00", "EUR"));
+    assert_eq!(read(&f, "invoices", saved).await.data["Total"], "150.00");
+    server::tables_data::delete_table_data(
         &f.pool, DeleteTableDataRequest {
             profile_name: f.profile.clone(), table_name: "items".into(), record_id: item,
             expected_revision: item_revision,
         },
         &f.service.indexer_tx, Some(f.actor),
-    ).await.unwrap_err();
-    assert_eq!(message_key(&error), "server-conversion-dependent");
-    assert_eq!(aggregate(&f, saved).await.unwrap(), money_cell("100.00", "EUR"));
-    f.put("quotes", waiting, revision, vec![]).await.unwrap();
-    assert_eq!(aggregate(&f, invoice).await.unwrap(), money_cell("150.00", "EUR"));
+    ).await.unwrap();
+    assert_eq!(read(&f, "invoices", saved).await.data["Total"], "50.00");
 }
 
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn settling_a_script_input_rolls_back_but_independent_conversions_still_work() {
+async fn missing_rate_waits_and_settles_formula_and_ledger_exactly_once() {
+    use common::proto::kompress::table_definition::{LedgerPostingDefinition, LedgerPostingDirection};
     let f = Fixture::new().await;
-    let extra = ColumnDefinition {
-        name: "Fee".into(),
-        ..converted_price("USD", "Fee rate")
-    };
-    f.create(
-        "quotes",
-        vec![
-            quote_date(),
-            rate("Sale", "USD", "EUR"),
-            converted_price("USD", "Sale"),
-            rate("Fee rate", "USD", "EUR"),
-            extra,
-            column("Note", "text"),
-            total(),
-        ],
-    )
-    .await
-    .unwrap();
+    f.create("accounts", vec![
+        column("Name", "text"),
+        ColumnDefinition { name: "Balance".into(), quantity_ledger: true, ..total() },
+    ]).await.unwrap();
+    let (account, _) = f.post("accounts", vec![("Name", text("Income"))]).await.unwrap();
+    let mut price = converted_price("USD", "Sale");
+    price.conversion.as_mut().unwrap().ledger_postings.push(LedgerPostingDefinition {
+        link_column: "Account".into(), target_column: "Balance".into(),
+        date_column: String::new(), direction: LedgerPostingDirection::Add.into(),
+    });
+    f.create("quotes", vec![
+        quote_date(), rate("Sale", "USD", "EUR"), price,
+        column("Account", "link(accounts)"), total(), column("Note", "text"),
+    ]).await.unwrap();
     script(&f, "quotes", r#"(steel_get_column "Price in EUR")"#).await;
-    let empty = CellValue {
-        kind: Some(Kind::Empty(Default::default())),
-    };
     let mut row = quote_row("110.00");
-    row.push(("Total", empty.clone()));
-    let (id, revision) = f.post("quotes", row.clone()).await.unwrap();
-    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
-
-    let error = f.post("quotes", row).await.unwrap_err();
-    assert_eq!(error.code(), Code::FailedPrecondition);
-    assert_eq!(message_key(&error), "server-conversion-calculation");
-    let blocker = common::grpc_error::rate_dependency_blocker(&error).unwrap();
-    assert_eq!(blocker.table_name, "quotes");
-    assert_eq!(blocker.input_column, "Price in EUR");
-    assert_eq!(blocker.calculation_column, "Total");
-    for data in [vec![], vec![("Note", text("must roll back"))]] {
-        let error = f.put("quotes", id, revision, data).await.unwrap_err();
-        assert_eq!(message_key(&error), "server-conversion-calculation");
-        assert_eq!(f.stored("quotes", id).await, (None, None));
-        assert_eq!(f.conversion_count().await, 0);
+    row.push(("Account", link(account)));
+    let (id, revision) = f.post("quotes", row).await.unwrap();
+    let pending = read(&f, "quotes", id).await;
+    for name in ["Price in EUR", "Total"] {
+        assert_eq!(pending.data[name], "");
+        assert_eq!(pending.field_states[name].state, ValueState::Waiting as i32);
     }
+    let balance = read(&f, "accounts", account).await;
+    assert_eq!(balance.data["Balance"], "");
+    assert_eq!(balance.field_states["Balance"].state, ValueState::Waiting as i32);
+    assert!(server::tables_data::seal_row(
+        &f.pool, &f.profile, "quotes", id, revision, Some(f.actor), "Issue",
+    ).await.is_err());
 
-    let (independent, _) = f
-        .post(
-            "quotes",
-            vec![
-                ("Quote date", temporal_cell("2026-11-02")),
-                ("Fee", money_cell("55.00", "USD")),
-                ("Total", empty),
-            ],
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        f.stored_as("quotes", independent, "Fee in EUR").await.0.as_deref(),
-        Some("50")
-    );
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+    let settled = f.put("quotes", id, revision, vec![]).await.unwrap();
+    let posted = read(&f, "quotes", id).await;
+    assert_eq!(posted.data["Total"], "100.00");
+    assert!(posted.field_states.is_empty());
+    assert_eq!(read(&f, "accounts", account).await.data["Balance"], "100.00");
+    f.put("quotes", id, settled, vec![("Note", text("No second posting"))]).await.unwrap();
+    assert_eq!(read(&f, "accounts", account).await.data["Balance"], "100.00");
     assert_eq!(f.conversion_count().await, 1);
 }
 
@@ -349,17 +322,18 @@ async fn a_current_row_aggregate_cannot_keep_the_pre_refresh_total() {
     )
     .await;
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
-    let request = f.review(id, revision, vec![("Total", money_cell("100.00", "EUR"))], &["Sale"]);
-    let error = f.preview(&request).await.unwrap_err();
-    assert_eq!(message_key(&error), "server-conversion-calculation");
-    assert_eq!(common::grpc_error::rate_dependency_blocker(&error).unwrap().calculation_column, "Total");
+    let request = f.review(id, revision, vec![], &["Sale"]);
+    let preview = f.preview(&request).await.unwrap();
     assert_eq!(f.stored("quotes", id).await.0.as_deref(), Some("100"));
     assert_eq!(f.conversion_count().await, 1);
+    f.apply(request, preview).await.unwrap();
+    assert_eq!(read(&f, "quotes", id).await.data["Total"], "50.00");
+    assert_eq!(f.conversion_count().await, 2);
 }
 
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn only_a_live_reference_to_the_changed_record_blocks_a_saved_formula() {
+async fn only_live_references_follow_a_refresh() {
     use common::proto::kompress::table_definition::LinkMode;
     let f = Fixture::new().await;
     f.grant_rates().await;
@@ -367,44 +341,69 @@ async fn only_a_live_reference_to_the_changed_record_blocks_a_saved_formula() {
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
     let (active, revision) = f.post("quotes", quote_row("110.00")).await.unwrap();
     let (pinned, pinned_revision) = f.post("quotes", quote_row("110.00")).await.unwrap();
+    let mut rows = Vec::new();
     for (table, mode, id) in [("live", LinkMode::Lookup, active), ("copies", LinkMode::Copied, pinned)] {
         let reference = ColumnDefinition {
             link_mode: mode.into(),
             ..column("Ticket", "link(quotes)")
         };
         f.create(table, vec![reference, total()]).await.unwrap();
-        // A direct script read requires COPIED. Aggregates evaluate the live
-        // relationship path, so only this one needs guarding on refresh.
+        // A direct COPIED read keeps the accepted generation.
         let formula = if mode == LinkMode::Copied {
             r#"(steel_get_column "Ticket" "Price in EUR")"#
         } else {
             r#"(steel_related_aggregate "sum" "quotes" "Price in EUR" "quotes")"#
         };
         script(&f, table, formula).await;
-        f.post(table, vec![("Ticket", link(id)), ("Total", money_cell("100.00", "EUR"))]).await.unwrap();
+        rows.push(f.post(table, vec![("Ticket", link(id))]).await.unwrap().0);
     }
 
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
-    let refresh = f.review(active, revision, vec![], &["Sale"]);
-    let error = f.preview(&refresh).await.unwrap_err();
-    let blocker = common::grpc_error::rate_dependency_blocker(&error).unwrap();
-    assert_eq!(blocker.table_name, "live");
-    assert_eq!(blocker.input_column, "Price in EUR");
-    assert_eq!(blocker.calculation_column, "Total");
-    assert_eq!(f.stored("quotes", active).await.0.as_deref(), Some("100"));
+    for (id, revision) in [(active, revision), (pinned, pinned_revision)] {
+        let refresh = f.review(id, revision, vec![], &["Sale"]);
+        let preview = f.preview(&refresh).await.unwrap();
+        f.apply(refresh, preview).await.unwrap();
+        assert_eq!(f.stored("quotes", id).await.0.as_deref(), Some("50"));
+    }
+    assert_eq!(read(&f, "live", rows[0]).await.data["Total"], "50.00");
+    assert_eq!(read(&f, "copies", rows[1]).await.data["Total"], "100.00");
+}
 
-    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('quote_writer', $1, 'deny_read')")
-        .bind(server::auth::rbac::table_object(&f.profile, "live"))
-        .execute(&f.pool).await.unwrap();
-    server::auth::rbac::reload(&f.pool).await.unwrap();
-    let restricted = f.preview(&refresh).await.unwrap_err();
-    let blocker = common::grpc_error::rate_dependency_blocker(&restricted).unwrap();
-    assert_eq!(blocker.table_name, "quotes");
-    assert_eq!(blocker.input_column, "Price in EUR");
-    assert!(blocker.calculation_column.is_empty());
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn payments_change_live_paid_and_due_without_rewriting_a_sealed_invoice() {
+    let f = Fixture::new().await;
+    let money = |name: &str| ColumnDefinition { name: name.into(), ..total() };
+    f.create("invoices", vec![money("Gross"), money("Paid"), money("Due")]).await.unwrap();
+    for table in ["bank", "cash"] {
+        f.create(table, vec![column("Invoice", "link(invoices)"), money("Amount")]).await.unwrap();
+    }
+    // Register the downstream formula first, so adding Paid must reclassify Due.
+    formula(&f, "invoices", "Due", r#"(money-sub (steel_get_column "Gross") (steel_get_column "Paid"))"#).await;
+    formula(&f, "invoices", "Paid", r#"(money-add (steel_related_aggregate "sum" "bank" "Amount" "bank")
+        (steel_related_aggregate "sum" "cash" "Amount" "cash"))"#).await;
+    let (invoice, revision) = f.post("invoices", vec![("Gross", money_cell("100.00", "EUR"))]).await.unwrap();
+    let payment = |amount: &str| vec![("Invoice", link(invoice)), ("Amount", money_cell(amount, "EUR"))];
+    f.post("bank", payment("20.00")).await.unwrap();
+    server::tables_data::seal_row(
+        &f.pool, &f.profile, "invoices", invoice, revision, Some(f.actor), "Issue",
+    ).await.unwrap();
+    let issued = read(&f, "invoices", invoice).await;
+    assert_eq!(issued.data["Paid"], "20.00");
+    assert_eq!(issued.data["Due"], "80.00");
 
-    let refresh = f.review(pinned, pinned_revision, vec![], &["Sale"]);
-    let preview = f.preview(&refresh).await.unwrap();
-    f.apply(refresh, preview).await.unwrap();
-    assert_eq!(f.stored("quotes", pinned).await.0.as_deref(), Some("50"));
+    f.post("cash", payment("30.00")).await.unwrap();
+    let current = read(&f, "invoices", invoice).await;
+    assert_eq!(current.data["Paid"], "50.00");
+    assert_eq!(current.data["Due"], "50.00");
+    assert_eq!(current.data["row_revision"], issued.data["row_revision"]);
+    assert_eq!(current.row_version, issued.row_version);
+    let saved = server::tables_data::get_table_data_version_for_timezone(
+        &f.pool, GetTableDataVersionRequest {
+            profile_name: f.profile.clone(), table_name: "invoices".into(),
+            id: invoice, version: issued.row_version,
+        }, "UTC",
+    ).await.unwrap();
+    assert_eq!(saved.data["Paid"], "20.00");
+    assert_eq!(saved.data["Due"], "80.00");
 }
