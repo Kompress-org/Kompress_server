@@ -15,10 +15,7 @@ use crate::digest::sha256_hex;
 const VERSION_1: u8 = 1;
 const VERSION_2: u8 = 2;
 const VERSION_3: u8 = 3;
-// The former mandatory local validator used byte 4. Never reuse that
-// discriminator or interpret its evidence as a current invoice review.
-const RESERVED_MANDATORY_LOCAL_VALIDATION: u8 = 4;
-const VERSION_5: u8 = 5;
+const VERSION_4: u8 = 4;
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -311,7 +308,7 @@ pub(super) enum CorrectionReview {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SnapshotV5 {
+struct SnapshotV4 {
     invoice: SnapshotV3,
     correction: CorrectionReview,
 }
@@ -412,8 +409,8 @@ impl Stored {
         };
         let mut bytes = Vec::new();
         if let Some(correction) = correction {
-            bytes.push(VERSION_5);
-            serde_json::to_writer(&mut bytes, &SnapshotV5 { invoice, correction })
+            bytes.push(VERSION_4);
+            serde_json::to_writer(&mut bytes, &SnapshotV4 { invoice, correction })
         } else {
             bytes.push(VERSION_3);
             serde_json::to_writer(&mut bytes, &invoice)
@@ -433,12 +430,12 @@ impl Stored {
     /// Use on freshly sealed evidence or while verifying the saved bytes.
     pub(super) fn validation(&self, state: State) -> api::ReceivedValidation {
         use api::ReceivedValidation as Kind;
-        let correction = self.invoice_snapshot.as_ref().and_then(|bytes| bytes.first()) == Some(&VERSION_5);
+        let correction = self.invoice_snapshot.as_ref().and_then(|bytes| bytes.first()) == Some(&VERSION_4);
         let warnings = self.has_vat_rounding || self.has_calculation_warning;
         match (correction, state, warnings) {
-            (true, State::Blocked, _) => Kind::V5Blocked,
-            (true, _, true) => Kind::V5Warnings,
-            (true, _, false) => Kind::V5Passed,
+            (true, State::Blocked, _) => Kind::V4Blocked,
+            (true, _, true) => Kind::V4Warnings,
+            (true, _, false) => Kind::V4Passed,
             (false, State::Blocked, _) => Kind::V3Blocked,
             (false, _, true) => Kind::V3Warnings,
             (false, _, false) => Kind::V3Passed,
@@ -524,11 +521,8 @@ impl Stored {
             return Err(Damaged);
         }
         let (&version, body) = bytes.split_first().ok_or(Damaged)?;
-        if version == RESERVED_MANDATORY_LOCAL_VALIDATION {
-            return Err(UnsupportedVersion);
-        }
-        if (state == State::CorrectionAccepted && version != VERSION_5)
-            || (version == VERSION_5 && matches!(state, State::Approved | State::Journaled | State::ClosedWithoutPosting))
+        if (state == State::CorrectionAccepted && version != VERSION_4)
+            || (version == VERSION_4 && matches!(state, State::Approved | State::Journaled | State::ClosedWithoutPosting))
         {
             return Err(Damaged);
         }
@@ -564,8 +558,8 @@ impl Stored {
                 let saved = serde_json::from_slice(body).map_err(|_| Damaged)?;
                 return self.verify_priced(saved, None, xml_sha256, state);
             }
-            VERSION_5 => {
-                let saved: SnapshotV5 = serde_json::from_slice(body).map_err(|_| Damaged)?;
+            VERSION_4 => {
+                let saved: SnapshotV4 = serde_json::from_slice(body).map_err(|_| Damaged)?;
                 return self.verify_priced(
                     saved.invoice, Some(saved.correction), xml_sha256, state,
                 );
@@ -821,17 +815,20 @@ mod tests {
     }
 
     #[test]
-    fn reserved_byte_four_cannot_select_the_ordinary_or_correction_decoder() {
-        for (review, version) in [(None, 3), (Some(CorrectionReview::Invalid), 5)] {
+    fn ordinary_and_correction_reviews_require_their_own_snapshot_format() {
+        for (review, version, other, validation) in [
+            (None, 3, 4, api::ReceivedValidation::V3Blocked),
+            (Some(CorrectionReview::Invalid), 4, 3, api::ReceivedValidation::V4Blocked),
+        ] {
             let mut stored = Stored::seal_review("xml", None, "blocked", review).unwrap();
-            stored.verify("xml", State::Blocked).unwrap();
+            assert_eq!(stored.verify("xml", State::Blocked).unwrap().validation, validation);
             let bytes = stored.invoice_snapshot.as_mut().unwrap();
             assert_eq!(bytes[0], version);
-            bytes[0] = 4;
+            bytes[0] = other;
             stored.invoice_sha256 = Some(sha256_hex(bytes));
             assert!(matches!(
                 stored.verify("xml", State::Blocked),
-                Err(Unreadable::UnsupportedVersion)
+                Err(Unreadable::Damaged)
             ));
         }
     }

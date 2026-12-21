@@ -303,6 +303,7 @@ mod tests {
         });
         let mut evidence = Stored::seal_review(&digest, Some(invoice), "", Some(comparison)).unwrap();
         let verified = evidence.verify(&digest, State::Pending).unwrap();
+        assert_eq!(verified.validation, api::ReceivedValidation::V4Passed);
         assert!(verified.original().unwrap().comparison.payment_sensitive());
         let projected = verified.invoice.unwrap();
         assert_eq!(projected.kind(), api::ReceivedKind::Correction);
@@ -360,7 +361,7 @@ mod tests {
         assert_eq!(opened.xml, xml);
         assert_eq!(opened.invoice.unwrap().kind(), api::ReceivedKind::Correction);
         let review = opened.document.unwrap();
-        assert_eq!(review.validation(), api::ReceivedValidation::V5Passed);
+        assert_eq!(review.validation(), api::ReceivedValidation::V4Passed);
         assert_eq!(review.correction_original_id, Some(original.id));
         assert_eq!(review.correction.as_ref().unwrap().original_xml_sha256, original.xml_sha256);
         assert!(!review.snapshot_sha256.is_empty());
@@ -382,7 +383,7 @@ mod tests {
         let xml = correction_xml();
         let correction = receive(&db, writer.actor, schema, &channel, "correction", &xml).await;
         assert_eq!(correction.status(), api::ReceivedStatus::Blocked);
-        assert_eq!(correction.validation(), api::ReceivedValidation::V5Blocked);
+        assert_eq!(correction.validation(), api::ReceivedValidation::V4Blocked);
         let mut refresh = api::RefreshReceivedDocumentRequest {
             profile_name: PROFILE.into(),
             channel: CHANNEL.into(),
@@ -545,7 +546,7 @@ mod tests {
             ("remove", correction.replace("COR-2027-0002", "COR-2027-0003"), ""),
         ] {
             let item = receive(&db, writer.actor, schema, &channel, provider, &xml).await;
-            assert_eq!(item.validation(), api::ReceivedValidation::V5Passed);
+            assert_eq!(item.validation(), api::ReceivedValidation::V4Passed);
             assert_eq!(item.active_payment_correction_id, active);
             let comparison = item.correction.as_ref().unwrap();
             assert_eq!(comparison.changes.len(), 1);

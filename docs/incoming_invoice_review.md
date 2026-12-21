@@ -32,7 +32,7 @@ The initial receipt records who received the XML and when, even if someone else 
 
 ## Slovak corrective invoices
 
-A type 384 receipt uses snapshot version 5. This preserves the version 3 review fields and records the comparison with the referenced type 380 invoice. A matching original must have the same parties in this profile and must be approved, journaled or closed without posting. A missing or ambiguous match blocks the correction. After approval of a missing original, re-check the blocked correction against its saved XML.
+A type 384 receipt uses snapshot version 4. This preserves the version 3 review fields and records the comparison with the referenced type 380 invoice. A matching original must have the same parties in this profile and must be approved, journaled or closed without posting. A missing or ambiguous match blocks the correction. After approval of a missing original, re-check the blocked correction against its saved XML.
 
 The reviewer can accept nonfinancial changes only. The server verifies the original again under lock and records the acceptance in the correction's history. Each accepted correction keeps its own document number, XML, snapshot and duplicate protection. It cannot be posted. The original invoice remains the sole basis for accounting.
 
