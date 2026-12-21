@@ -175,7 +175,7 @@ pub(crate) fn expand(
         generate(format!("{result} conversion"), FieldType::Link(CONVERSIONS_TABLE.into()), companion_role::CONVERSION)?;
         columns[0].definition.currency = target.to_string();
         columns[0].definition.ledger_postings = conversion.ledger_postings.clone();
-        // The quote already rounds foreign amounts. A domestic amount must
+        // Settlement rounds a foreign amount to cents itself. A domestic amount must
         // pass through the normal SQL binder without losing its source scale.
         columns[0].definition.rounding = MoneyRounding::None.into();
     }
@@ -1001,7 +1001,7 @@ impl<'a> SettlementPlan<'a> {
                     options: selection.options.clone(),
                 };
                 let quote = crate::modules::exchange_rates::application::apply_rate(&request, details)?;
-                (Cell::Money(quote.converted.clone()), Some((request, quote)))
+                (Cell::Money(request.stored_amount(quote.converted)), Some((request, quote)))
             }
             (Some(value), None, None) if value.currency() == column.target => (Cell::Money(value.clone()), None),
             (None, _, None) => (Cell::Empty, None),

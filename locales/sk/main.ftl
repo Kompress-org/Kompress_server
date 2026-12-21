@@ -564,7 +564,6 @@ server-4afc07d3c7a6 = Mesačná zložka obdobia je príliš veľká
 server-09e3860a44a8 = Denná zložka obdobia je príliš veľká
 server-ea4c3a83987d = Časová hodnota nesmie byť prázdna
 server-f9bef06768ea = Prevodný modul vrátil nesprávnu menu
-server-34293b9b61a8 = Prevodný modul nepoužil požadované zaokrúhlenie
 server-6d4523117770 = Prevodný modul vrátil neplatný kurz
 server-47ad1b62bddf = Profil prevodu neexistuje
 server-5f3dcd2fae19 = Neplatný odkaz na záznam prevodu

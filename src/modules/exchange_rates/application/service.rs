@@ -118,7 +118,7 @@ async fn quote(
         request.original,
         super::CurrencyCode::from_iso(request.target_currency),
         selection.clone(),
-    ).await.map_err(error)?.rounded(request.rounding);
+    ).await.map_err(error)?;
     let converted = conversion.converted_money();
     if converted.currency() != request.target_currency {
         return Err(crate::i18n::status(

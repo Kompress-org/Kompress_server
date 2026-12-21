@@ -564,7 +564,6 @@ server-4afc07d3c7a6 = Period month component is too large
 server-09e3860a44a8 = Period day component is too large
 server-ea4c3a83987d = Temporal value cannot be empty
 server-f9bef06768ea = Conversion module returned the wrong currency
-server-34293b9b61a8 = Conversion module did not apply the requested rounding
 server-6d4523117770 = Conversion module returned an invalid quote
 server-47ad1b62bddf = Conversion profile does not exist
 server-5f3dcd2fae19 = Invalid conversion record reference

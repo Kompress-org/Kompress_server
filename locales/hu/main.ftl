@@ -564,7 +564,6 @@ server-4afc07d3c7a6 = Az időszak hónapösszetevője túl nagy
 server-09e3860a44a8 = Az időszak napösszetevője túl nagy
 server-ea4c3a83987d = Az időérték nem lehet üres
 server-f9bef06768ea = Az átváltási modul helytelen pénznemet adott vissza
-server-34293b9b61a8 = Az átváltási modul nem alkalmazta a kért kerekítést
 server-6d4523117770 = Az átváltási modul érvénytelen árfolyamot adott vissza
 server-47ad1b62bddf = Az átváltási profil nem létezik
 server-5f3dcd2fae19 = Érvénytelen átváltásirekord-hivatkozás

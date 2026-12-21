@@ -61,8 +61,6 @@ pub enum ConversionRate {
 pub struct DirectConversion {
     pub(in crate::modules::exchange_rates) original_money: IsoMoney,
     pub(in crate::modules::exchange_rates) converted_money: IsoMoney,
-    pub(in crate::modules::exchange_rates) rounding:
-        common::proto::kompress::table_definition::MoneyRounding,
     pub(in crate::modules::exchange_rates) context: DirectConversionContext,
     pub(in crate::modules::exchange_rates) rate: ConversionRate,
     pub(in crate::modules::exchange_rates) selection_reason: String,
@@ -77,17 +75,7 @@ impl DirectConversion {
         CurrencyCode::from_iso(self.original_money.currency())
     }
     pub fn converted_money(&self) -> IsoMoney {
-        crate::column_types::money::round_money(self.converted_money, self.rounding)
-    }
-    pub fn rounded(
-        mut self,
-        rounding: common::proto::kompress::table_definition::MoneyRounding,
-    ) -> Self {
-        self.rounding = rounding;
-        self
-    }
-    pub(crate) fn rounding(&self) -> common::proto::kompress::table_definition::MoneyRounding {
-        self.rounding
+        self.converted_money
     }
     pub fn converted_currency(&self) -> CurrencyCode {
         CurrencyCode::from_iso(self.converted_money.currency())

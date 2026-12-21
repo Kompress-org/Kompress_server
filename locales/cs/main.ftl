@@ -564,7 +564,6 @@ server-4afc07d3c7a6 = Měsíční složka období je příliš velká
 server-09e3860a44a8 = Denní složka období je příliš velká
 server-ea4c3a83987d = Časová hodnota nesmí být prázdná
 server-f9bef06768ea = Převodní modul vrátil nesprávnou měnu
-server-34293b9b61a8 = Převodní modul nepoužil požadované zaokrouhlení
 server-6d4523117770 = Převodní modul vrátil neplatný kurz
 server-47ad1b62bddf = Profil převodu neexistuje
 server-5f3dcd2fae19 = Neplatný odkaz na záznam převodu

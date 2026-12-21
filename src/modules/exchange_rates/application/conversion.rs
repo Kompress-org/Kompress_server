@@ -53,7 +53,6 @@ pub async fn convert_with_custom_rate(
         return Ok(DirectConversion {
             original_money,
             converted_money: original_money,
-            rounding: common::proto::kompress::table_definition::MoneyRounding::None,
             context,
             rate: ConversionRate::SameCurrency,
             selection_reason: String::new(),
@@ -108,7 +107,6 @@ pub(crate) async fn convert_with_selection_on_connection(
     };
     Ok(DirectConversion {
         original_money, converted_money, rate, source_id,
-        rounding: common::proto::kompress::table_definition::MoneyRounding::None,
         context: selection.context,
         selection_reason: selection.reason,
     })

@@ -51,9 +51,17 @@ pub struct ConversionRequest {
     pub original: IsoMoney,
     pub target_currency: &'static iso::Currency,
     pub basis_date: Date,
+    /// How the money column that receives the result stores it. A provider
+    /// returns the exact amount and never applies this itself.
     pub rounding: MoneyRounding,
     pub purpose: ConversionPurpose,
     pub options: Option<CurrencyConversionOptions>,
+}
+
+impl ConversionRequest {
+    pub(crate) fn stored_amount(&self, exact: IsoMoney) -> IsoMoney {
+        crate::column_types::money::round_money(exact, self.rounding)
+    }
 }
 
 /// Provider-owned explanation. Labels are for display and auditing, never dispatch.
@@ -69,6 +77,7 @@ pub struct ConversionDetails {
     pub evidence: serde_json::Value,
 }
 
+/// The exact amount at the provider's rate, before any rounding.
 #[derive(Clone, Debug)]
 pub struct ConversionQuote {
     pub converted: IsoMoney,
@@ -196,13 +205,6 @@ fn checked_quote(
             "server-f9bef06768ea",
         ));
     }
-    if crate::column_types::money::round_money(quote.converted, request.rounding) != quote.converted
-    {
-        return Err(crate::i18n::status(
-            tonic::Code::FailedPrecondition,
-            "server-34293b9b61a8",
-        ));
-    }
     if quote.details.target_units.is_some() != quote.details.source_units.is_some()
         || quote
             .details
@@ -221,7 +223,7 @@ fn checked_quote(
     Ok(ConversionResult {
         accepted_rate_id: None,
         original: request.original,
-        converted: quote.converted,
+        converted: request.stored_amount(quote.converted),
         module_id,
         details: quote.details,
     })

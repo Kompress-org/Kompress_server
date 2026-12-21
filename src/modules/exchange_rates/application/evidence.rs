@@ -5,7 +5,7 @@ use sqlx::PgPool;
 use sqlx::Row;
 use tonic::Status;
 
-use crate::column_types::money::{format_decimal, round_money};
+use crate::column_types::money::format_decimal;
 use crate::currency_conversion::{ConversionDetails, ConversionQuote, ConversionRequest};
 use crate::column_types::stored_money::read_money;
 
@@ -108,7 +108,7 @@ pub(crate) fn apply_rate(
         super::CurrencyCode::from_iso(request.target_currency), target_units,
         super::CurrencyCode::from_iso(request.original.currency()), source_units,
     ).and_then(|quote| quote.convert(request.original)).map_err(super::service::error)?;
-    Ok(ConversionQuote { converted: round_money(converted, request.rounding), details: details.clone() })
+    Ok(ConversionQuote { converted, details: details.clone() })
 }
 
 pub(crate) async fn review_evidence(
@@ -341,4 +341,29 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<ConversionEvidence, Sta
 
 fn row_read_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!("Invalid stored conversion evidence: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rust_decimal::Decimal;
+
+    #[test]
+    fn a_rate_returns_the_exact_amount_and_only_the_receiving_column_rounds() {
+        let request = ConversionRequest {
+            profile_name: "books".into(),
+            original: crate::column_types::money::IsoMoney::from_decimal(Decimal::from(70), rusty_money::iso::CZK),
+            target_currency: rusty_money::iso::EUR,
+            basis_date: jiff::civil::date(2026, 12, 21),
+            rounding: common::proto::kompress::table_definition::MoneyRounding::HalfUp,
+            purpose: crate::currency_conversion::ConversionPurpose::RowValue,
+            options: None,
+        };
+        let details = ConversionDetails {
+            target_units: Some(Decimal::ONE), source_units: Some(Decimal::from(30)), ..Default::default()
+        };
+        let exact = apply_rate(&request, &details).unwrap().converted;
+        assert_eq!(*exact.amount(), Decimal::from(70) / Decimal::from(30));
+        assert_eq!(*request.stored_amount(exact).amount(), Decimal::new(233, 2));
+    }
 }
