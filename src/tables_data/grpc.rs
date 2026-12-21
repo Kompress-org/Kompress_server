@@ -284,7 +284,7 @@ impl From<RowAuditEventRecord> for RowAuditEvent {
     }
 }
 
-async fn readable_link_targets(
+pub(crate) async fn readable_link_targets(
     db_pool: &DatabaseContext,
     role: &str,
     source_table_id: i64,

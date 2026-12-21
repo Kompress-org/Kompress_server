@@ -3517,3 +3517,5 @@ server-calculation-live-conversion = Aktuální hodnota '{ $v0 }' nemůže určo
 server-calculation-rate-waiting = Vyberte kurz nebo doplňte chybějící kurz.
 server-calculation-blocked = Opravte { $v0 } v tabulce { $v1 }, záznam { $v2 }. { $v3 }
 server-calculation-restricted-source = Výpočet závisí na záznamu s omezeným přístupem. Požádejte o kontrolu uživatele s přístupem ke zdroji.
+server-query-live-field = Pole „{ $v0 }“ se vypočítá při otevření záznamu. Zobrazte ho tam. Sestavy, filtry a řazení vyžadují uloženou hodnotu.
+server-query-waiting-field = Pole „{ $v0 }“ obsahuje neúplné hodnoty. Před použitím v sestavě, filtru nebo řazení doplňte chybějící vstupy.

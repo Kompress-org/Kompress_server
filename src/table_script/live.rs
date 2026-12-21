@@ -52,6 +52,63 @@ pub(crate) async fn is_live(
     ).bind(table).bind(column).fetch_one(tx).await.map_err(internal)
 }
 
+pub(crate) struct UnavailableColumn {
+    pub(crate) physical: String,
+    pub(crate) alias: String,
+    reason: UnavailableReason,
+}
+
+enum UnavailableReason {
+    LiveFormula,
+    Waiting,
+}
+
+impl UnavailableColumn {
+    pub(crate) fn message(&self) -> String {
+        let key = match self.reason {
+            UnavailableReason::LiveFormula => "server-query-live-field",
+            UnavailableReason::Waiting => "server-query-waiting-field",
+        };
+        crate::i18n::text_args(key, &[("v0", self.alias.clone())])
+    }
+}
+
+/// A SQL predicate or aggregate cannot use the stored placeholder for a
+/// live formula or an incomplete amount. Ordinary LOOKUPs remain usable
+/// unless they lead to such a field. A copied value stops traversal.
+pub(crate) async fn unavailable_columns(
+    conn: &mut sqlx::PgConnection,
+    table: i64,
+) -> Result<Vec<UnavailableColumn>, Status> {
+    let rows = sqlx::query_as::<_, (String, String, bool)>(
+        "WITH RECURSIVE sources(output, input) AS (
+             SELECT id, id FROM table_definition_columns WHERE table_definition_id = $1
+             UNION
+             SELECT s.output, dependency.id
+             FROM sources s
+             JOIN table_definition_link_projections p ON p.output_column_id = s.input AND p.mode = $2
+             JOIN table_definition_columns dependency ON dependency.id IN (p.source_column_id, p.link_column_id)
+         )
+         SELECT output.physical_name, output.display_name, bool_or(script.id IS NOT NULL)
+         FROM sources s
+         JOIN table_definition_columns output ON output.id = s.output
+         JOIN table_definition_columns input ON input.id = s.input
+         LEFT JOIN table_live_columns live ON live.column_id = s.input
+         LEFT JOIN table_scripts script ON live.column_id IS NOT NULL
+             AND script.table_definitions_id = input.table_definition_id AND script.target_column = input.physical_name
+         WHERE script.id IS NOT NULL OR EXISTS (
+             SELECT 1 FROM table_row_waiting w
+             WHERE w.table_definition_id = input.table_definition_id AND w.target_column = input.physical_name
+         )
+         GROUP BY output.id ORDER BY output.id",
+    ).bind(table).bind(common::proto::kompress::table_definition::LinkMode::Lookup as i16)
+        .fetch_all(conn).await.map_err(internal)?;
+    Ok(rows.into_iter().map(|(physical, alias, live)| UnavailableColumn {
+        physical, alias,
+        reason: if live { UnavailableReason::LiveFormula } else { UnavailableReason::Waiting },
+    }).collect())
+}
+
 pub(crate) async fn current(
     tx: &mut Transaction<'_, Postgres>,
     table: i64,

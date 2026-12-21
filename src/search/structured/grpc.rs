@@ -7,7 +7,7 @@ use crate::catalog::shared::column_mapping::{
 use crate::catalog::shared::schema_qualifier::qualify_table_name_for_data;
 use crate::column_types::column_text::{column_text, reads_natively};
 use crate::column_types::temporal::InstantText;
-use crate::tables_data::operations::get_table_data::{Labelled, LinkLabels, display_value};
+use crate::tables_data::operations::get_table_data::{Labelled, LinkLabels, calculated_columns, display_value};
 use crate::table_definition::models::field_type_sql;
 use common::alias::canonical_alias;
 use common::proto::kompress::search2::{
@@ -15,6 +15,7 @@ use common::proto::kompress::search2::{
     search2_server::Search2,
 };
 use common::proto::kompress::table_definition::ColumnDefinition;
+use common::proto::kompress::tables_data::{FieldState, ValueOverride};
 use common::system_column::{is_internal_column, is_system_column};
 use sqlx::PgPool;
 use sqlx::Row;
@@ -63,15 +64,14 @@ impl Search2 for Search2Service {
 
         let rows = execute_query(
             &self.db_pool,
-            &req.profile_name,
-            &req.table_name,
+            &role,
+            &req,
             &sql,
             &bind_values,
             &column_mappings,
             &row_display_columns,
         )
-        .await
-        .map_err(|e| crate::error::internal(format!("Database error: {}", e)))?;
+        .await?;
 
         let total_count = execute_count_query(&self.db_pool, &count_sql, &bind_values)
             .await
@@ -86,6 +86,8 @@ impl Search2 for Search2Service {
                 row_display_values: row.row_display_values,
                 row_display_columns: row.row_display_columns,
                 linked_rows: row.linked_rows,
+                field_states: row.field_states,
+                value_overrides: row.value_overrides,
             })
             .collect();
 
@@ -102,6 +104,8 @@ struct QueryRow {
     /// The row's values by public name, which its links are read from.
     values: HashMap<String, String>,
     linked_rows: HashMap<String, LinkedRow>,
+    field_states: HashMap<String, FieldState>,
+    value_overrides: Vec<ValueOverride>,
 }
 
 async fn build_search_query(
@@ -239,7 +243,11 @@ async fn build_search_query(
                 ));
             } else {
                 conditions.push(format!(
-                    "EXISTS (SELECT 1 FROM jsonb_each_text({row_json}) as kv(key, value) WHERE LOWER(value) LIKE ${})",
+                    "EXISTS (SELECT 1 FROM jsonb_each_text({row_json}) AS kv(key, value)
+                     WHERE LOWER(value) LIKE ${}
+                         AND NOT EXISTS (SELECT 1 FROM table_row_waiting w
+                                         WHERE w.table_definition_id = {table_definition_id}
+                                             AND w.row_id = t.id AND w.target_column = kv.key))",
                     bind_values.len()
                 ));
             }
@@ -437,13 +445,15 @@ fn resolve_public_column(
 
 async fn execute_query(
     pool: &PgPool,
-    profile_name: &str,
-    table_name: &str,
+    role: &str,
+    request: &Search2Request,
     sql: &str,
     bind_values: &[String],
     column_mappings: &[TableColumnMapping],
     row_display_columns: &[String],
 ) -> Result<Vec<QueryRow>, Status> {
+    let profile_name = request.profile_name.trim();
+    let table_name = request.table_name.as_str();
     let physical_to_display = physical_to_display_map(column_mappings);
     let projections = crate::capabilities::registry()
         .public_projections(
@@ -471,6 +481,22 @@ async fn execute_query(
         .column_visibility(&resolved.table_name, column_mappings)?;
     let mut row_display_columns = projections.row_display_columns(row_display_columns);
     row_display_columns.retain(|column| column_visibility.is_visible(column));
+    let database = crate::db::DatabaseContext::uncached(pool.clone());
+    let table = resolved.table_definition_id;
+    let readable = crate::tables_data::grpc::readable_link_targets(&database, role, table).await?;
+    let mut tx = pool.begin().await.map_err(crate::error::internal)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx).await.map_err(crate::error::internal)?;
+    if request.order_by.is_some() || !request.column_filters.is_empty() {
+        let aliases = display_to_physical_map(column_mappings);
+        let unavailable = crate::table_script::live::unavailable_columns(&mut tx, table).await?;
+        for column in request.order_by.iter().chain(request.column_filters.iter().map(|filter| &filter.column_name)) {
+            let physical = resolve_public_column(column, &aliases).map_err(Status::invalid_argument)?;
+            if let Some(issue) = unavailable.iter().find(|field| field.physical == physical) {
+                return Err(Status::failed_precondition(issue.message()));
+            }
+        }
+    }
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
 
     for value in bind_values {
@@ -478,9 +504,31 @@ async fn execute_query(
     }
 
     let rows = query
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|error| crate::error::internal(format!("Search query failed: {}", error)))?;
+
+    let ids = rows.iter().map(|row| row.try_get::<i64, _>("id"))
+        .collect::<Result<Vec<_>, _>>().map_err(crate::error::internal)?;
+    let mut overrides = crate::tables_data::operations::value_overrides::warnings_for_rows(
+        &mut tx, table, &ids,
+    ).await?;
+    // On ordinary tables, a page without waiting cells needs no per-row queries.
+    let calculate = if crate::table_script::live::is_live(&mut tx, table, None).await? {
+        ids
+    } else {
+        sqlx::query_scalar(
+            "SELECT DISTINCT row_id FROM table_row_waiting
+             WHERE table_definition_id = $1 AND row_id = ANY($2)",
+        ).bind(table).bind(&ids).fetch_all(&mut *tx).await.map_err(crate::error::internal)?
+    };
+    let mut computed = HashMap::new();
+    for id in calculate {
+        computed.insert(id, calculated_columns(
+            &mut tx, table, column_mappings, id, None, Some(&readable),
+        ).await?);
+    }
+    tx.commit().await.map_err(crate::error::internal)?;
 
     let mut results = rows
         .into_iter()
@@ -538,6 +586,18 @@ async fn execute_query(
             let id = row.try_get("id").map_err(|error| {
                 crate::error::internal(format!("Search id read failed: {}", error))
             })?;
+            let (calculated, mut field_states) = computed.remove(&id).unwrap_or_default();
+            if let Some(object) = remapped_json.as_object_mut() {
+                for (column, value) in calculated {
+                    if let Some(cell) = object.get_mut(&column) {
+                        *cell = if value.is_empty() {
+                            serde_json::Value::Null
+                        } else {
+                            serde_json::Value::String(value)
+                        };
+                    }
+                }
+            }
             projections.apply(id, &mut remapped_json)?;
             if let Some(object) = remapped_json.as_object_mut() {
                 for (field, key) in crate::column_types::row_currency::source_currency_fields(column_mappings) {
@@ -550,6 +610,9 @@ async fn execute_query(
                 );
                 object.retain(|name, _| column_visibility.is_visible(name));
             }
+            let mut value_overrides = overrides.remove(&id).unwrap_or_default();
+            field_states.retain(|column, _| remapped_json.get(column).is_some());
+            value_overrides.retain(|warning| remapped_json.get(&warning.column).is_some());
             // One value per display column, positionally aligned with them, so a
             // column that is NULL for this row stays visible as an empty slot.
             let row_display_values = row_display_columns
@@ -569,11 +632,12 @@ async fn execute_query(
                 row_display_columns: row_display_columns.clone(),
                 values,
                 linked_rows: HashMap::new(),
+                field_states,
+                value_overrides,
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    let database = crate::db::DatabaseContext::uncached(pool.clone());
     let read_plans = crate::catalog::shared::read_plan_cache::read(&database).await;
     let labels = LinkLabels {
         db_pool: &database,

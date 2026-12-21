@@ -3517,3 +3517,5 @@ server-calculation-live-conversion = A(z) '{ $v0 }' élő érték nem határozha
 server-calculation-rate-waiting = Válasszon árfolyamot vagy adja meg a hiányzó árfolyamot.
 server-calculation-blocked = Javítsa a(z) { $v0 } mezőt a(z) { $v1 } tábla { $v2 }. rekordjában. { $v3 }
 server-calculation-restricted-source = A számítás egy korlátozott rekordtól függ. Kérjen meg egy jogosult felhasználót a forrás ellenőrzésére.
+server-query-live-field = A(z) „{ $v0 }” mező értéke a rekord megnyitásakor kerül kiszámításra. Ott tekintheti meg. A jelentésekhez, szűréshez és rendezéshez tárolt érték szükséges.
+server-query-waiting-field = A(z) „{ $v0 }” mező értékei hiányosak. A jelentéshez, szűréshez vagy rendezéshez előbb pótolja a hiányzó adatokat.

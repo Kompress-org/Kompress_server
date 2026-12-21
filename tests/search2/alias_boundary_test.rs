@@ -21,6 +21,89 @@ fn unique_profile_name() -> String {
 
 #[tokio::test]
 #[parallel(db)]
+async fn grid_reads_live_payment_totals_and_masks_a_waiting_contribution() {
+    use crate::common::{link_cell, money_cell};
+    use common::proto::kompress::table_script::PostTableScriptRequest;
+    use common::proto::kompress::tables_data::{PostTableDataRequest, ValueState};
+
+    let pool = setup_isolated_db().await;
+    let _ = server::auth::rbac::init_rbac(&pool).await;
+    let profile = unique_profile_name();
+    let money = |name: &str| ColumnDefinition {
+        name: name.into(), field_type: "money".into(), currency: "EUR".into(), ..Default::default()
+    };
+    for (table, columns) in [
+        ("invoices", vec![money("Gross"), money("Paid")]),
+        ("payments", vec![
+            ColumnDefinition { name: "Invoice".into(), field_type: "link(invoices)".into(), ..Default::default() },
+            money("Amount"),
+        ]),
+    ] {
+        post_table_definition(&pool, PostTableDefinitionRequest {
+            profile_name: profile.clone(), table_name: table.into(), columns,
+            ..Default::default()
+        }).await.unwrap();
+    }
+    let table_id = sqlx::query_scalar(
+        "SELECT t.id FROM active_table_definitions t JOIN schemas s ON t.schema_id = s.id
+         WHERE s.name = $1 AND t.table_name = 'invoices'",
+    ).bind(&profile).fetch_one(&pool).await.unwrap();
+    server::table_script::post_table_script(&pool, PostTableScriptRequest {
+        table_definition_id: table_id, target_column: "Paid".into(),
+        script: r#"(steel_related_aggregate "sum" "payments" "Amount" "payments")"#.into(),
+        ..Default::default()
+    }).await.unwrap();
+    let (sender, _receiver) = tokio::sync::mpsc::channel(8);
+    let invoice = server::tables_data::post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "invoices".into(),
+        data: common::cell_input::value_writes([("Gross".into(), money_cell("100.00", "EUR"))]),
+    }, &sender).await.unwrap();
+    let payment = server::tables_data::post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "payments".into(),
+        data: common::cell_input::value_writes([
+            ("Invoice".into(), link_cell(invoice.inserted_id)), ("Amount".into(), money_cell("42.50", "EUR")),
+        ]),
+    }, &sender).await.unwrap();
+    let service = Search2Service { db_pool: pool.pool().clone() };
+    let mut query = Search2Request {
+        profile_name: profile.clone(), table_name: "invoices".into(), order_by: Some("Gross".into()),
+        ..Default::default()
+    };
+    let page = service.search_table(superadmin_request(query.clone())).await.unwrap().into_inner();
+    let data: serde_json::Value = serde_json::from_str(&page.hits[0].content_json).unwrap();
+    assert_eq!(data["Paid"], "42.50");
+    assert!(page.hits[0].field_states.is_empty());
+
+    // Simulate an unresolved ledger contribution whose numeric storage still
+    // holds the previous amount. Neither the grid nor the live sum can use it.
+    sqlx::query(
+        "INSERT INTO table_row_waiting
+             (table_definition_id, row_id, target_column, reason, source_table, source_id, source_column)
+         SELECT t.id, $2, c.physical_name, 'Missing rate', t.table_name, $2, c.physical_name
+         FROM active_table_definitions t JOIN schemas s ON t.schema_id = s.id
+         JOIN table_definition_columns c ON c.table_definition_id = t.id
+         WHERE s.name = $1 AND t.table_name = 'payments' AND c.display_name = 'Amount'",
+    ).bind(&profile).bind(payment.inserted_id).execute(&pool).await.unwrap();
+    for (table, name) in [("invoices", "Paid"), ("payments", "Amount")] {
+        let page = service.search_table(superadmin_request(Search2Request {
+            profile_name: profile.clone(), table_name: table.into(), ..Default::default()
+        })).await.unwrap().into_inner();
+        let hit = &page.hits[0];
+        let data: serde_json::Value = serde_json::from_str(&hit.content_json).unwrap();
+        assert!(data.get(name).unwrap().is_null());
+        assert_eq!(hit.field_states[name].state, ValueState::Waiting as i32);
+    }
+    query.order_by = Some("Paid".into());
+    assert_eq!(service.search_table(superadmin_request(query.clone())).await.unwrap_err().code(), Code::FailedPrecondition);
+    query.order_by = None;
+    query.column_filters.push(ColumnFilter {
+        column_name: "Paid".into(), filter_type: FilterType::IsNull.into(), ..Default::default()
+    });
+    assert_eq!(service.search_table(superadmin_request(query)).await.unwrap_err().code(), Code::FailedPrecondition);
+}
+
+#[tokio::test]
+#[parallel(db)]
 async fn search2_accepts_aliases_and_rejects_real_column_names() {
     let pool = setup_isolated_db().await;
     let _ = server::auth::rbac::init_rbac(&pool).await;

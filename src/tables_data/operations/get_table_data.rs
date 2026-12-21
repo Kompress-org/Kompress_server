@@ -912,29 +912,46 @@ async fn expose_calculations(
     readable: Option<&HashSet<i64>>,
     data: &mut HashMap<String, String>,
 ) -> Result<waiting::States, Status> {
-    let table = plan.resolved.table_definition_id;
+    let (values, mut states) = calculated_columns(
+        tx, plan.resolved.table_definition_id, &plan.column_mappings, id, saved, readable,
+    ).await?;
+    for (name, value) in values {
+        if let Some(text) = data.get_mut(&name) {
+            *text = value;
+        }
+    }
+    states.retain(|name, _| data.contains_key(name) && plan.column_visibility.is_visible(name));
+    Ok(states)
+}
+
+/// Read from the same snapshot as the stored cells. Both record and grid
+/// responses replace only columns they have already selected for this row.
+pub(crate) async fn calculated_columns(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    table: i64,
+    mappings: &[TableColumnMapping],
+    id: i64,
+    saved: Option<i64>,
+    readable: Option<&HashSet<i64>>,
+) -> Result<(HashMap<String, String>, waiting::States), Status> {
+    let mut values = HashMap::new();
     let states = if saved.is_some() {
         waiting::at(tx, table, id, saved).await?
     } else {
         let read = live::current(tx, table, id).await?;
-        for column in &plan.column_mappings {
-            if let Some(value) = read.values.get(&column.physical_name)
-                && let Some(text) = data.get_mut(&column.display_name)
-            {
-                *text = value.to_string();
+        for column in mappings {
+            if let Some(value) = read.values.get(&column.physical_name) {
+                values.insert(column.display_name.clone(), value.to_string());
             }
         }
         read.states
     };
     let mut public = waiting::public(tx, table, &states).await?;
-    public.retain(|name, _| data.contains_key(name) && plan.column_visibility.is_visible(name));
     waiting::redact(tx, table, &mut public, readable).await?;
     for name in public.keys() {
-        if let Some(value) = data.get_mut(name) {
-            value.clear();
-        }
+        values.insert(name.clone(), String::new());
     }
-    Ok(public)
+    Ok((values, public))
 }
 
 async fn load_table_data_payload_with_plan(

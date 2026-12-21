@@ -196,6 +196,8 @@ async fn read_hits(
                 })
                 .unwrap_or_default()
         };
+        let mut field_states = read.field_states.clone();
+        field_states.retain(|column, _| content.contains_key(column));
         hits.push(Hit {
             id: row.id,
             score: row.score,
@@ -207,6 +209,7 @@ async fn read_hits(
             version_number: row.version,
             is_saved_version: row.is_saved_version,
             value_overrides,
+            field_states,
         });
     }
     Ok(hits)
@@ -236,6 +239,20 @@ async fn resolve_option_alias_constraints(
         resolved.table_definition_id,
     )
     .await?;
+    if request.version_scope != common::proto::kompress::search::SearchVersionScope::SavedVersions as i32
+        && (request.order.is_some() || !request.must.is_empty())
+    {
+        let mut connection = db_pool.acquire().await.map_err(crate::error::internal)?;
+        let unavailable = crate::table_script::live::unavailable_columns(
+            &mut connection, resolved.table_definition_id,
+        ).await?;
+        for column in request.order.iter().map(|order| &order.column).chain(request.must.iter().map(|filter| &filter.column)) {
+            let name = common::alias::canonical_alias(column);
+            if let Some(issue) = unavailable.iter().find(|field| common::alias::canonical_alias(&field.alias) == name) {
+                return Err(Status::failed_precondition(issue.message()));
+            }
+        }
+    }
     for constraint in &mut request.must {
         constraint.query = crate::catalog::shared::option_aliases::resolve_public_output_alias(
             &constraint.column,

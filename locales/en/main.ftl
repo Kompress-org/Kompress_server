@@ -3517,3 +3517,5 @@ server-calculation-live-conversion = The live value '{ $v0 }' cannot determine a
 server-calculation-rate-waiting = Choose an exchange rate or add the missing quote.
 server-calculation-blocked = Resolve { $v0 } on { $v1 } record { $v2 }. { $v3 }
 server-calculation-restricted-source = A calculation depends on a restricted record. Ask someone with access to check the source.
+server-query-live-field = The field '{ $v0 }' is calculated when a record opens. View it there. Reports, filters and sorting require a stored value.
+server-query-waiting-field = The field '{ $v0 }' has incomplete values. Resolve the waiting inputs before reporting, filtering or sorting by this field.
