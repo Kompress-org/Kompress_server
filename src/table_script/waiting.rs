@@ -13,6 +13,15 @@ use crate::steel::snapshot::saved_link_version;
 pub(crate) type States = HashMap<String, FieldState>;
 pub(crate) const SNAPSHOT: &str = "$waiting";
 
+/// Invalid dominates Waiting regardless of the order in which inputs are read.
+pub(crate) fn merge(current: &mut Option<FieldState>, next: Option<FieldState>) {
+    if let Some(state) = next
+        && (current.is_none() || state.state == ValueState::Invalid as i32)
+    {
+        *current = Some(state);
+    }
+}
+
 pub(crate) fn blocked(state: &FieldState) -> Status {
     crate::i18n::status_args(
         tonic::Code::FailedPrecondition,
@@ -63,7 +72,7 @@ pub(crate) async fn save(
     states: &States,
 ) -> Result<(), Status> {
     for state in states.values() {
-        if ValueState::try_from(state.state) != Ok(ValueState::Waiting) {
+        if !matches!(ValueState::try_from(state.state), Ok(ValueState::Waiting)) {
             return Err(blocked(state));
         }
     }
@@ -140,4 +149,50 @@ pub(crate) async fn project(
         }
     }
     Ok(())
+}
+
+pub(crate) fn hide_source(state: &mut FieldState) {
+    state.source_table.clear();
+    state.source_id = 0;
+    state.source_column.clear();
+    state.reason = crate::i18n::text("server-calculation-restricted-source");
+}
+
+pub(crate) async fn redact(
+    conn: &mut PgConnection,
+    table: i64,
+    states: &mut States,
+    readable: Option<&std::collections::HashSet<i64>>,
+) -> Result<(), Status> {
+    let Some(readable) = readable else { return Ok(()) };
+    for state in states.values_mut() {
+        let source = sqlx::query_scalar::<_, i64>(
+            "SELECT source.id FROM active_table_definitions origin
+             JOIN active_table_definitions source ON source.schema_id = origin.schema_id
+             WHERE origin.id = $1 AND source.table_name = $2",
+        ).bind(table).bind(&state.source_table).fetch_optional(&mut *conn).await.map_err(internal)?;
+        if !source.is_some_and(|id| id == table || readable.contains(&id)) {
+            hide_source(state);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restricted_inputs_keep_the_state_without_source_identifiers_or_details() {
+        let mut state = FieldState {
+            state: ValueState::Invalid.into(),
+            reason: "secret formula".into(), source_table: "payments".into(),
+            source_id: 57, source_column: "amount".into(),
+        };
+        hide_source(&mut state);
+        assert!(state.source_table.is_empty() && state.source_column.is_empty());
+        assert_eq!(state.source_id, 0);
+        assert_eq!(state.state, ValueState::Invalid as i32);
+        assert!(!state.reason.contains("secret"));
+    }
 }

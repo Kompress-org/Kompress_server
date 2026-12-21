@@ -3520,3 +3520,4 @@ server-calculation-live-posting = The live value '{ $v0 }' cannot post to a ledg
 server-calculation-live-conversion = The live value '{ $v0 }' cannot determine a saved exchange rate or conversion. Use an owned or copied value.
 server-calculation-rate-waiting = Choose an exchange rate or add the missing quote.
 server-calculation-blocked = Resolve { $v0 } on { $v1 } record { $v2 }. { $v3 }
+server-calculation-restricted-source = A calculation depends on a restricted record. Ask someone with access to check the source.

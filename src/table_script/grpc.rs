@@ -58,7 +58,19 @@ impl TableScript for TableScriptService {
             &request.get_ref().table_name,
         )
         .await?;
-        let response = hydrate_script_dependencies(&self.db_pool, request.into_inner()).await?;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let profile = request.get_ref().profile_name.clone();
+        let mut response = hydrate_script_dependencies(&self.db_pool, request.into_inner()).await?;
+        for state in response.columns.iter_mut().filter_map(|column| column.field_state.as_mut())
+            .chain(response.aggregates.iter_mut().filter_map(|aggregate| aggregate.field_state.as_mut()))
+        {
+            let source = crate::catalog::shared::table_resolution::resolve_visible_table(
+                &self.db_pool, &profile, &state.source_table,
+            ).await?;
+            if !rbac::may_read_table_definition(&self.db_pool, &role, source.table_definition_id).await? {
+                super::waiting::hide_source(state);
+            }
+        }
         Ok(Response::new(response))
     }
 

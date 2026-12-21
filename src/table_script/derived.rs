@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use common::proto::kompress::table_validation::FieldValidation;
-use common::steel::presence::{DerivationDecision, derivation_decision};
+use common::proto::kompress::tables_data::{FieldState, ValueState};
+use common::steel::presence::{DerivationDecision, derive_states};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
@@ -39,12 +40,10 @@ struct Link {
 pub struct DerivedModel {
     pub columns: Vec<DerivedColumn>,
     live: BTreeSet<String>,
+    aggregates: HashMap<String, (i64, String, String)>,
     // Optional selectors and aggregate links order calculations, but do
     // not become mandatory inputs when a formula is required.
     order_only: BTreeMap<String, BTreeSet<String>>,
-    /// Local inputs that need no value to run a script, with the first
-    /// calculation to inspect if a conversion changes that input.
-    pub(crate) aggregate_and_effect_inputs: BTreeMap<String, String>,
     metadata: Vec<Column>,
     links: Vec<Link>,
     projection_outputs: BTreeSet<String>,
@@ -114,6 +113,16 @@ impl DerivedModel {
     pub async fn load(tx: &mut Transaction<'_, Postgres>, table_id: i64) -> Result<Self, Status> {
         let graph = DependencyGraph::load(tx, &[table_id], GraphScope::Owned).await?;
         let mut model = graph.model(table_id)?;
+        for script in graph.scripts.iter().filter(|s| s.table_id == table_id) {
+            if graph.dependencies.iter().any(|d| d.script_id == script.id
+                && matches!(d.context, ScriptDependencyContext::RelatedAggregate { .. }))
+            {
+                let table = graph.tables.iter().find(|t| t.id == table_id)
+                    .ok_or_else(|| crate::error::internal("Missing aggregate table"))?;
+                model.aggregates.insert(script.target_column.clone(),
+                    (script.id, table.profile.clone(), table.table_name.clone()));
+            }
+        }
         model.live = sqlx::query_scalar::<_, String>(
             "SELECT c.physical_name FROM table_live_columns l
              JOIN table_definition_columns c ON c.id = l.column_id
@@ -286,7 +295,6 @@ impl DependencyGraph {
                 .ok_or_else(|| crate::error::internal("Derived input column is missing"))
         };
         let mut columns = Vec::new();
-        let mut aggregate_and_effect_inputs = BTreeMap::new();
         let mut order_only = BTreeMap::<String, BTreeSet<String>>::new();
         for script in self.scripts.iter().filter(|script| script.table_id == table_id) {
             let output = &script.target_column;
@@ -297,17 +305,14 @@ impl DependencyGraph {
                         if let Some(first) = path.first() {
                             if first.fk_source_table == first.from_table {
                                 order_only.entry(output.clone()).or_default().insert(first.fk_column.clone());
-                                aggregate_and_effect_inputs.entry(first.fk_column.clone()).or_insert_with(|| output.clone());
                             }
                         } else if dependency.target_table_id == table_id && let Some(column) = column {
                             order_only.entry(output.clone()).or_default().insert(column.clone());
-                            aggregate_and_effect_inputs.entry(column.clone()).or_insert_with(|| output.clone());
                         }
                     }
                     ScriptDependencyContext::LedgerEffect { .. } => {
                         if let Some(id) = dependency.link_column_id {
                             order_only.entry(output.clone()).or_default().insert(name(id)?);
-                            aggregate_and_effect_inputs.entry(name(id)?).or_insert_with(|| output.clone());
                         }
                     }
                     ScriptDependencyContext::ColumnAccess { .. } => {}
@@ -344,9 +349,9 @@ impl DependencyGraph {
         }
         Ok(DerivedModel {
             columns,
-            aggregate_and_effect_inputs,
             order_only,
             live: BTreeSet::new(),
+            aggregates: HashMap::new(),
             metadata,
             links,
             projection_outputs,
@@ -357,7 +362,7 @@ impl DependencyGraph {
 impl DerivedModel {
     pub fn ordered_outputs(&self) -> Result<Vec<String>, Status> {
         let mut pending = self.columns.iter().collect::<Vec<_>>();
-        pending.sort_by_key(|column| &column.output);
+        pending.sort_by(|a, b| a.output.cmp(&b.output));
         let mut ordered = Vec::new();
         while !pending.is_empty() {
             let index = pending
@@ -379,6 +384,18 @@ impl DerivedModel {
             ordered.push(pending.remove(index).output.clone());
         }
         Ok(ordered)
+    }
+
+    pub(crate) fn needed_for(&self, output: &str) -> BTreeSet<String> {
+        let mut names = BTreeSet::new();
+        let mut stack = vec![output.to_owned()];
+        while let Some(column) = stack.pop() {
+            if names.insert(column.clone()) {
+                stack.extend(self.own_row_inputs(&column).into_iter().map(str::to_owned));
+                stack.extend(self.order_only.get(&column).into_iter().flatten().cloned());
+            }
+        }
+        names
     }
 
     pub fn projection_outputs(&self) -> &BTreeSet<String> {
@@ -432,7 +449,7 @@ impl DerivedModel {
     }
 
     /// The link column's id and the table it links to.
-    fn linked_table(&self, table_id: i64, link_column: &str) -> Result<(i64, i64), Status> {
+    pub(super) fn linked_table(&self, table_id: i64, link_column: &str) -> Result<(i64, i64), Status> {
         let column = self
             .metadata
             .iter()
@@ -465,11 +482,8 @@ impl DerivedModel {
                 let (link_column_id, target) = self.linked_table(table_id, link_column)?;
                 let saved_version =
                     crate::steel::snapshot::saved_link_version(tx, link_column_id, row, None).await?;
-                Ok(
-                    !linked.get(tx, target, column, id, saved_version)
-                        .await?
-                        .is_empty(),
-                )
+                let (value, state) = linked.read(tx, target, column, id, saved_version).await?;
+                Ok(state.is_some() || !value.is_empty())
             }
         }
     }
@@ -478,20 +492,46 @@ impl DerivedModel {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         table_id: i64,
+        row_id: Option<i64>,
         output: &str,
         row: &PhysicalRow<Cell>,
+        waiting: &super::waiting::States,
         linked: &mut LinkedInputs,
-    ) -> Result<DerivationDecision, Status> {
-        let derived = self
-            .columns
-            .iter()
-            .find(|column| column.output == output)
+    ) -> Result<(DerivationDecision, Option<FieldState>), Status> {
+        let derived = self.columns.iter().find(|column| column.output == output)
             .ok_or_else(|| crate::error::internal("Derived output is missing from model"))?;
-        let mut present = Vec::new();
+        let mut states = Vec::new();
+        let mut issue = None;
         for input in &derived.inputs {
-            present.push(self.input_present(tx, table_id, input, row, linked).await?);
+            let (present, state) = match input {
+                Input::SameRow(name) => (
+                    row.get(name).is_some_and(|value| !value.is_empty()), waiting.get(name).cloned(),
+                ),
+                Input::LinkedRow { link_column, column } => {
+                    let Some(id) = row.get(link_column).and_then(Cell::link_id) else {
+                        states.push(ValueState::Empty);
+                        continue;
+                    };
+                    let (link, table) = self.linked_table(table_id, link_column)?;
+                    let version = crate::steel::snapshot::saved_link_version(tx, link, row, row_id).await?;
+                    let (value, state) = linked.read(tx, table, column, id, version).await?;
+                    (!value.is_empty(), state)
+                }
+            };
+            states.push(if present { ValueState::Ready } else { ValueState::Empty });
+            super::waiting::merge(&mut issue, state);
         }
-        Ok(derivation_decision(present))
+        for name in self.order_only.get(output).into_iter().flatten() {
+            super::waiting::merge(&mut issue, waiting.get(name).cloned());
+        }
+        if let Some((id, schema, table)) = self.aggregates.get(output) {
+            let state = linked.prepare_aggregate(tx, *id, schema, table, row_id, row).await?;
+            super::waiting::merge(&mut issue, state);
+        }
+        if let Some(state) = &issue {
+            states.push(ValueState::try_from(state.state).map_err(crate::error::internal)?);
+        }
+        Ok((derive_states(states), issue))
     }
 
     pub async fn check_presence(
@@ -506,7 +546,7 @@ impl DerivedModel {
             &self.columns,
             validations
                 .iter()
-                .filter(|(_, validation)| validation.required)
+                .filter(|(name, validation)| validation.required && !self.is_live(name))
                 .map(|(name, _)| name.clone()),
         );
         for (input, outputs) in requirements {
@@ -636,9 +676,9 @@ mod tests {
     fn derived_presence_calculated_link_is_a_script_target_link_column() {
         let model = DerivedModel {
             columns: vec![],
-            aggregate_and_effect_inputs: BTreeMap::new(),
             order_only: BTreeMap::new(),
             live: BTreeSet::new(),
+            aggregates: HashMap::new(),
             metadata: vec![
                 Column { id: 1, table_definition_id: 10, physical_name: "customer".into(), display_name: "Customer".into() },
                 Column { id: 2, table_definition_id: 10, physical_name: "copied".into(), display_name: "Copied".into() },
@@ -744,9 +784,9 @@ mod tests {
                 derived("total", &["subtotal"]),
                 derived("subtotal", &["amount"]),
             ],
-            aggregate_and_effect_inputs: BTreeMap::new(),
             order_only: BTreeMap::new(),
             live: BTreeSet::new(),
+            aggregates: HashMap::new(),
             metadata: vec![],
             links: vec![],
             projection_outputs: BTreeSet::new(),

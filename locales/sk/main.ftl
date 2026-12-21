@@ -3520,3 +3520,4 @@ server-calculation-live-posting = Z aktuálnej hodnoty '{ $v0 }' nemožno účto
 server-calculation-live-conversion = Aktuálna hodnota '{ $v0 }' nemôže určovať uložený kurz alebo prepočet. Použite vlastnú alebo skopírovanú hodnotu.
 server-calculation-rate-waiting = Vyberte kurz alebo doplňte chýbajúci kurz.
 server-calculation-blocked = Opravte { $v0 } v tabuľke { $v1 }, záznam { $v2 }. { $v3 }
+server-calculation-restricted-source = Výpočet závisí od záznamu s obmedzeným prístupom. Požiadajte o kontrolu používateľa s prístupom k zdroju.

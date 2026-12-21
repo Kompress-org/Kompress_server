@@ -1,6 +1,7 @@
 use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::catalog::shared::link_paths::{current_snapshot, suspension_sql};
 use crate::db::DatabaseContext;
+use crate::table_script::{live, waiting};
 // src/tables_data/operations/get_table_data.rs
 
 use crate::catalog::module_tables::table_spec::HistoryPolicy;
@@ -637,15 +638,19 @@ pub(crate) async fn load_link_rows_batch(
             plan.at_version,
         )
     };
+    let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx).await.map_err(crate::error::internal)?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(ids)
         .bind(versions)
-        .fetch_all(db_pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|error| {
             crate::error::internal(format!("Batch linked-row lookup failed: {error}"))
         })?;
-    let mut loaded = HashMap::new();
+    let mut decoded = Vec::new();
+    let no_details = HashSet::new();
     for row in rows {
         let id: i64 = row.try_get("__requested_id").map_err(plan_row_error)?;
         let saved_version: i64 = row.try_get("__saved_version").map_err(plan_row_error)?;
@@ -662,6 +667,29 @@ pub(crate) async fn load_link_rows_batch(
             "__saved_",
             instants,
         )?;
+        let saved_states = expose_calculations(
+            &mut tx, plan, id, (saved_version > 0).then_some(saved_version),
+            Some(&no_details), &mut saved_data,
+        ).await?;
+        let current = if !include_full_data || current_deleted || saved_version == 0 || current_version == saved_version {
+            None
+        } else {
+            let mut current_data = decode_batched_row(
+                &row, plan, &selected_public_columns, "__current_", instants,
+            )?;
+            let states = expose_calculations(
+                &mut tx, plan, id, None, Some(&no_details), &mut current_data,
+            ).await?;
+            Some((current_data, states))
+        };
+        decoded.push((row, id, saved_version, current_version, current_deleted, current_retired,
+            saved_data, saved_states, current));
+    }
+    tx.commit().await.map_err(crate::error::internal)?;
+    let mut loaded = HashMap::new();
+    for (row, id, saved_version, current_version, current_deleted, current_retired,
+        mut saved_data, saved_states, current) in decoded
+    {
         plan.value_bindings
             .expose_output(db_pool, profile_name, id, &mut saved_data)
             .await?;
@@ -674,6 +702,7 @@ pub(crate) async fn load_link_rows_batch(
         let saved_display_values = display_values(&saved_data, &row_display_columns);
         let saved = GetTableDataResponse {
             data: saved_data,
+            field_states: saved_states,
             row_display_values: saved_display_values,
             row_display_columns: row_display_columns.clone(),
             resolved_links: HashMap::new(),
@@ -684,16 +713,7 @@ pub(crate) async fn load_link_rows_batch(
             owned_children: None,
             lookups_suspended: saved_version == 0 && !row.try_get_raw("__suspended").map_err(plan_row_error)?.is_null(),
         };
-        let current = if !include_full_data || current_deleted || saved_version == 0 || current_version == saved_version {
-            None
-        } else {
-            let mut current_data = decode_batched_row(
-                &row,
-                plan,
-                &selected_public_columns,
-                "__current_",
-                instants,
-            )?;
+        let current = if let Some((mut current_data, field_states)) = current {
             plan.value_bindings
                 .expose_output(db_pool, profile_name, id, &mut current_data)
                 .await?;
@@ -703,6 +723,7 @@ pub(crate) async fn load_link_rows_batch(
             );
             current_data.retain(|name, _| plan.column_visibility.is_visible(name));
             Some(GetTableDataResponse {
+                field_states,
                 row_display_values: display_values(&current_data, &row_display_columns),
                 data: current_data,
                 row_display_columns,
@@ -714,6 +735,8 @@ pub(crate) async fn load_link_rows_batch(
                 owned_children: None,
                 lookups_suspended: !row.try_get_raw("__current__suspended").map_err(plan_row_error)?.is_null(),
             })
+        } else {
+            None
         };
         loaded.insert(
             (id, saved_version),
@@ -879,6 +902,41 @@ fn row_money_currency(
     )
 }
 
+/// A stored balance can retain its last settled numeric value for the
+/// ledger. A waiting balance must never be shown as an available amount.
+async fn expose_calculations(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    plan: &TableReadPlan,
+    id: i64,
+    saved: Option<i64>,
+    readable: Option<&HashSet<i64>>,
+    data: &mut HashMap<String, String>,
+) -> Result<waiting::States, Status> {
+    let table = plan.resolved.table_definition_id;
+    let states = if saved.is_some() {
+        waiting::at(tx, table, id, saved).await?
+    } else {
+        let read = live::current(tx, table, id).await?;
+        for column in &plan.column_mappings {
+            if let Some(value) = read.values.get(&column.physical_name)
+                && let Some(text) = data.get_mut(&column.display_name)
+            {
+                *text = value.to_string();
+            }
+        }
+        read.states
+    };
+    let mut public = waiting::public(tx, table, &states).await?;
+    public.retain(|name, _| data.contains_key(name) && plan.column_visibility.is_visible(name));
+    waiting::redact(tx, table, &mut public, readable).await?;
+    for name in public.keys() {
+        if let Some(value) = data.get_mut(name) {
+            value.clear();
+        }
+    }
+    Ok(public)
+}
+
 async fn load_table_data_payload_with_plan(
     db_pool: &DatabaseContext,
     read_plans: &crate::catalog::shared::read_plan_cache::ReadPlans,
@@ -895,6 +953,9 @@ async fn load_table_data_payload_with_plan(
             "server-60de363f3674",
         ));
     }
+    let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx).await.map_err(crate::error::internal)?;
     let version_sql = format!(
         "SELECT version, deleted, $2::bigint > 0 AND EXISTS (
              SELECT 1 FROM table_row_versions saved
@@ -907,7 +968,7 @@ async fn load_table_data_payload_with_plan(
         .bind(record_id)
         .bind(requested_version)
         .bind(plan.resolved.table_definition_id)
-        .fetch_optional(db_pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| crate::error::internal(format!("Version lookup error: {e}")))?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-60de363f3674"))?;
@@ -1027,7 +1088,7 @@ async fn load_table_data_payload_with_plan(
     } else {
         query = query.bind(record_id);
     }
-    let row_result = query.fetch_one(db_pool).await;
+    let row_result = query.fetch_one(&mut *tx).await;
 
     let row = match row_result {
         Ok(row) => row,
@@ -1059,6 +1120,11 @@ async fn load_table_data_payload_with_plan(
         let value = decode_column_value(&row, column_name, column_name, mapping, user_timezone)?;
         data.insert(column_name.clone(), value);
     }
+    let field_states = expose_calculations(
+        &mut tx, plan, record_id, is_saved_version.then_some(selected_version),
+        readable_link_targets, &mut data,
+    ).await?;
+    tx.commit().await.map_err(crate::error::internal)?;
     let mut links = Vec::new();
     expose_source_currencies(&row, &plan.column_mappings, &mut data, "")?;
     let mut reads = read_link_versions(&row, plan, "", is_saved_version)?;
@@ -1142,6 +1208,7 @@ async fn load_table_data_payload_with_plan(
     Ok(LoadedRowPayload {
         response: GetTableDataResponse {
             data,
+            field_states,
             row_display_values,
             row_display_columns,
             resolved_links: HashMap::new(),
@@ -1208,6 +1275,7 @@ mod tests {
     #[test]
     fn restricted_link_contains_only_configured_display_columns() {
         let response = GetTableDataResponse {
+            field_states: HashMap::new(),
             data: HashMap::from([
                 ("id".to_string(), "7".to_string()),
                 ("name".to_string(), "ACME".to_string()),

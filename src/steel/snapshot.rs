@@ -1,4 +1,6 @@
 use common::field_type::FieldType;
+use common::proto::kompress::tables_data::FieldState;
+use crate::table_script::{live, waiting};
 use crate::table_script::validation::ScriptFieldTypePolicy;
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::table_script::dependencies::{AggregateOperation, DependencyKind};
@@ -11,7 +13,6 @@ use tonic::Status;
 
 use crate::catalog::shared::cell::{Cell, read_cast};
 use crate::catalog::shared::row_data::PhysicalRow;
-use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::column_types::stored_decimal;
 use crate::table_script::dependencies::{RelationshipHop, ScriptDependencyContext};
 
@@ -38,6 +39,30 @@ pub async fn prepare_script_context(
     current_row_id: Option<i64>,
     row_data: &PhysicalRow<Cell>,
     linked: &mut LinkedInputs,
+) -> Result<SteelContext, Status> {
+    if let Some((prepared_id, context)) = linked.prepared.take()
+        && prepared_id == script_id
+    {
+        return Ok(context);
+    }
+    let mut issue = None;
+    let context = script_context(tx, script_id, schema_name, current_table, current_row_id,
+        row_data, linked, &mut issue).await?;
+    if let Some(state) = issue {
+        return Err(waiting::blocked(&state));
+    }
+    Ok(context)
+}
+
+async fn script_context(
+    tx: &mut Transaction<'_, Postgres>,
+    script_id: i64,
+    schema_name: &str,
+    current_table: &str,
+    current_row_id: Option<i64>,
+    row_data: &PhysicalRow<Cell>,
+    linked: &mut LinkedInputs,
+    issue: &mut Option<FieldState>,
 ) -> Result<SteelContext, Status> {
     let target = sqlx::query!(
         r#"SELECT script.target_column_type, target_column.currency,
@@ -149,8 +174,9 @@ pub async fn prepare_script_context(
                             let saved_version = saved_link_version(
                                 tx, link_column_id, row_data, current_row_id,
                             ).await?;
-                            linked.get(tx, target_table_id, &column, row_id, saved_version).await?
-                                .script_value(field_type.as_ref())?
+                            let (value, state) = linked.read(tx, target_table_id, &column, row_id, saved_version).await?;
+                            waiting::merge(issue, state);
+                            value.script_value(field_type.as_ref())?
                         }
                         None => ScriptValue::Empty,
                     }
@@ -188,6 +214,7 @@ pub async fn prepare_script_context(
                     &path,
                     field_type.as_ref(),
                     currency.as_deref(),
+                    issue,
                 )
                 .await?;
                 aggregate_values.insert(
@@ -258,7 +285,7 @@ async fn explain_script_reads(
     let public_script = naming.to_display(&naming.to_alias(script)?)?;
     let mut context = prepare_script_context(tx, script_id, schema_name, current_table, current_row_id, row_data, linked).await?;
     context.record_reads();
-    if decision == common::steel::presence::DerivationDecision::Empty {
+    if decision != common::steel::presence::DerivationDecision::Run {
         let own_reads = context.available_own_columns().cloned().collect::<Vec<_>>();
         for column in own_reads {
             let _ = context.steel_get_own_column(&column);
@@ -312,7 +339,7 @@ async fn explain_script_reads(
                 (Some((read_operation, anchor)), ScriptDependencyContext::RelatedAggregate { operation, column, via_table, path })
                     if table == read.table && operation == *read_operation && column.as_deref().unwrap_or_default() == read.column && via_table == *anchor => {
                     let count = aggregate_dependency_value(tx, schema_name, current_table, current_row_id, row_data,
-                        &table, AggregateOperation::CountRows, None, &path, None, None).await?;
+                        &table, AggregateOperation::CountRows, None, &path, None, None, &mut None).await?;
                     let ScriptValue::Decimal(count) = count else {
                         return Err(crate::error::internal("Invalid aggregate row count"));
                     };
@@ -348,30 +375,52 @@ async fn explain_script_reads(
 /// decisions and script contexts load each linked value once.
 #[derive(Default)]
 pub(crate) struct LinkedInputs {
-    values: HashMap<(i64, String, i64, Option<i64>), Cell>,
+    values: HashMap<(i64, String, i64, Option<i64>), (Cell, Option<FieldState>)>,
+    prepared: Option<(i64, SteelContext)>,
 }
 
 impl LinkedInputs {
-    /// `saved_version` is the target version a COPIED or suspended link pinned, from
-    /// [`saved_link_version`]; `None` reads the live target row.
-    pub(crate) async fn get(
+    /// Aggregate state and value must refer to the same set of rows. Keep
+    /// the context until the evaluator consumes it, without reading twice.
+    pub(crate) async fn prepare_aggregate(
+        &mut self,
+        tx: &mut Transaction<'_, Postgres>,
+        script: i64,
+        schema: &str,
+        table: &str,
+        id: Option<i64>,
+        row: &PhysicalRow<Cell>,
+    ) -> Result<Option<FieldState>, Status> {
+        let mut issue = None;
+        let context = script_context(tx, script, schema, table, id, row, self, &mut issue).await?;
+        self.prepared = issue.is_none().then_some((script, context));
+        Ok(issue)
+    }
+
+    pub(crate) async fn read(
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
         table_id: i64,
         column: &str,
         row_id: i64,
         saved_version: Option<i64>,
-    ) -> Result<Cell, Status> {
+    ) -> Result<(Cell, Option<FieldState>), Status> {
         let key = (table_id, column.to_owned(), row_id, saved_version);
         if let Some(value) = self.values.get(&key) {
             return Ok(value.clone());
         }
-        let value = match saved_version {
-            Some(version) => load_linked_input_at(tx, table_id, column, row_id, version).await?,
-            None => load_linked_input(tx, table_id, column, row_id).await?,
+        let result = if saved_version.is_none() && live::is_live(tx, table_id, Some(column)).await? {
+            live::read(tx, table_id, row_id, Some(column)).await?.take(column)?
+        } else {
+            let value = match saved_version {
+                Some(version) => load_linked_input_at(tx, table_id, column, row_id, version).await?,
+                None => load_linked_input(tx, table_id, column, row_id).await?,
+            };
+            let state = waiting::at(tx, table_id, row_id, saved_version).await?.remove(column);
+            (value, state)
         };
-        self.values.insert(key, value.clone());
-        Ok(value)
+        self.values.insert(key, result.clone());
+        Ok(result)
     }
 }
 
@@ -567,43 +616,6 @@ fn dependency_column_sql(source: &str, column: &str, cast: &str) -> Result<Strin
     ))
 }
 
-#[derive(sqlx::FromRow)]
-pub(crate) struct AggregateInput {
-    pub(crate) output: String,
-    pub(crate) physical_name: String,
-    pub(crate) projected: bool,
-}
-
-/// An original amount requires a target. A projection can hide that original,
-/// so require a result whenever the local link is present. Use the same
-/// visible row as the aggregate, including any pinned or suspended values.
-pub(crate) async fn aggregate_inputs(
-    tx: &mut Transaction<'_, Postgres>,
-    schema: &str,
-    table: &str,
-    column: Option<&str>,
-) -> Result<Vec<AggregateInput>, Status> {
-    sqlx::query_as(
-        "WITH RECURSIVE sources(id, result_column, local_link) AS (
-             SELECT output.id, output.physical_name, NULL::BIGINT
-             FROM active_table_definitions target
-             JOIN schemas profile ON profile.id = target.schema_id
-             JOIN table_definition_columns output ON output.table_definition_id = target.id
-             WHERE profile.name = $1 AND target.table_name = $2 AND ($3::TEXT IS NULL OR output.physical_name = $3)
-             UNION
-             SELECT p.source_column_id, sources.result_column, COALESCE(sources.local_link, p.link_column_id)
-             FROM sources
-             JOIN table_definition_link_projections p ON p.output_column_id = sources.id
-         )
-         SELECT sources.result_column AS output, input.physical_name, sources.local_link IS NOT NULL AS projected
-         FROM sources
-         JOIN table_definition_conversions conversion ON conversion.converted_column_id = sources.id
-         JOIN table_definition_columns input ON input.id = COALESCE(sources.local_link, conversion.amount_column_id)",
-    )
-    .bind(schema).bind(table).bind(column)
-    .fetch_all(&mut **tx).await.map_err(crate::error::internal)
-}
-
 pub(crate) async fn aggregate_dependency_value(
     tx: &mut Transaction<'_, Postgres>,
     schema_name: &str,
@@ -616,6 +628,7 @@ pub(crate) async fn aggregate_dependency_value(
     path: &[RelationshipHop],
     field_type: Option<&FieldType>,
     currency: Option<&str>,
+    issue: &mut Option<FieldState>,
 ) -> Result<ScriptValue, Status> {
     let is_money_aggregate = field_type
         .is_some_and(|field_type| field_type.is_money())
@@ -677,34 +690,7 @@ pub(crate) async fn aggregate_dependency_value(
         None
     };
 
-    let input = match (money_currency, column) {
-        (Some(_), Some(column)) => aggregate_inputs(tx, schema_name, target_table, Some(column)).await?.pop(),
-        _ => None,
-    };
-    let required = input.as_ref().map(|input| input.physical_name.as_str());
-    let waiting = || crate::i18n::status_args(
-        tonic::Code::FailedPrecondition,
-        if input.as_ref().is_some_and(|input| input.projected) {
-            "server-conversion-aggregate-linked"
-        } else {
-            "server-conversion-aggregate-waiting"
-        },
-        &[("v0", target_table.to_owned())],
-    );
-    // A partial request for a saved row can omit the generated column.
-    // In that case check the stored pair together below.
-    if path.is_empty()
-        && (current_row_id.is_none()
-            || column.is_none()
-            || (column.is_some_and(|column| row_data.contains_key(column))
-                && required.is_none_or(|name| row_data.contains_key(name))))
-    {
-        if let Some(name) = required
-            && row_data.get(name).is_some_and(|value| !value.is_empty())
-            && column.and_then(|name| row_data.get(name)).is_none_or(Cell::is_empty)
-        {
-            return Err(waiting());
-        }
+    if path.is_empty() && (current_row_id.is_none() || column.is_none_or(|name| row_data.contains_key(name))) {
         return pending_current_row_aggregate_value(operation, column, row_data, money_currency, field_type);
     }
 
@@ -743,7 +729,6 @@ pub(crate) async fn aggregate_dependency_value(
         target_table,
         query_path,
         column,
-        required,
         &sources,
     )?;
 
@@ -751,21 +736,53 @@ pub(crate) async fn aggregate_dependency_value(
         AggregateOperation::Min | AggregateOperation::Max => field_type.map_or("", read_cast),
         _ => "",
     };
-    let completeness = if required.is_some() {
-        ", COUNT(*) FILTER (WHERE has_input AND value IS NULL) > 0 AS waiting"
-    } else {
-        ""
-    };
-    let sql = format!("SELECT {expression}{cast} AS value{completeness} FROM ({reachable}) reachable");
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(start_row_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|error| crate::error::internal(format!("Related aggregate failed: {}", error)))?;
     let read_error =
         |error: sqlx::Error| crate::error::internal(format!("Related aggregate failed: {}", error));
-    if required.is_some() && row.try_get::<bool, _>("waiting").map_err(read_error)? {
-        return Err(waiting());
+    let mut live_source = None;
+    if let Some(column) = column {
+        let target = crate::catalog::shared::table_resolution::resolve_visible_table(
+            &mut **tx, schema_name, target_table,
+        ).await?.table_definition_id;
+        if live::is_live(tx, target, Some(column)).await? {
+            live_source = Some((target, column));
+        } else {
+            let query = format!(
+                "SELECT w.reason, w.source_table, w.source_id, w.source_column
+                 FROM ({reachable}) r JOIN table_row_waiting w ON w.row_id = r.id
+                 WHERE w.table_definition_id = $2 AND w.target_column = $3
+                 ORDER BY w.row_id LIMIT 1",
+            );
+            if let Some((reason, source_table, source_id, source_column)) =
+                sqlx::query_as::<_, (String, String, i64, String)>(sqlx::AssertSqlSafe(query))
+                    .bind(start_row_id).bind(target).bind(column)
+                    .fetch_optional(&mut **tx).await.map_err(read_error)?
+            {
+                waiting::merge(issue, Some(FieldState {
+                    state: common::proto::kompress::tables_data::ValueState::Waiting.into(),
+                    reason, source_table, source_id, source_column,
+                }));
+                return Ok(ScriptValue::Empty);
+            }
+        }
     }
+    let row = if let Some((table, name)) = live_source {
+        // A live input may itself be a projection or a formula. Its physical
+        // NULL is never a substitute for the value the linked row exposes.
+        let ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            "SELECT id FROM ({reachable}) r ORDER BY id",
+        ))).bind(start_row_id).fetch_all(&mut **tx).await.map_err(read_error)?;
+        if ids.is_empty() {
+            return empty_aggregate_value(operation, money_currency);
+        }
+        let Some(row) = live::aggregate(tx, table, name, ids, expression, cast, issue).await? else {
+            return Ok(ScriptValue::Empty);
+        };
+        row
+    } else {
+        let sql = format!("SELECT {expression}{cast} AS value FROM ({reachable}) reachable");
+        sqlx::query(sqlx::AssertSqlSafe(sql)).bind(start_row_id)
+            .fetch_one(&mut **tx).await.map_err(read_error)?
+    };
     match operation {
         AggregateOperation::Exists => {
             let count: i64 = row.try_get("value").map_err(read_error)?;
@@ -889,7 +906,6 @@ fn reachable_rows_sql(
     target_table: &str,
     path: &[RelationshipHop],
     physical_column: Option<&str>,
-    required_column: Option<&str>,
     sources: &HashMap<String, String>,
 ) -> Result<String, Status> {
     if let Some(column) = physical_column {
@@ -897,12 +913,10 @@ fn reachable_rows_sql(
     }
     let from = relationship_from_sql(schema_name, start_table, target_table, path, sources)?;
     Ok(format!(
-        "SELECT DISTINCT t{}.id{}{} {from} WHERE t0.id = $1 AND t0.deleted = FALSE",
+        "SELECT DISTINCT t{}.id{} {from} WHERE t0.id = $1 AND t0.deleted = FALSE",
         path.len(),
         physical_column
             .map(|column| format!(", t{}.\"{}\" AS value", path.len(), column))
-            .unwrap_or_default(),
-        required_column.map(|name| format!(", t{}.{} IS NOT NULL AS has_input", path.len(), quote_identifier(name)))
             .unwrap_or_default(),
     ))
 }
@@ -1118,7 +1132,6 @@ mod tests {
             "item",
             &path,
             Some("column_2"),
-            Some("column_1"),
             &HashMap::from([
                 ("invoice".into(), "\"finance\".\"invoice\"".into()),
                 ("item".into(), "\"finance\".\"item\"".into()),
@@ -1128,7 +1141,7 @@ mod tests {
 
         assert!(sql.contains("\"finance\".\"invoice\" t0"));
         assert!(sql.contains("t1.\"column_2\" AS value"));
-        assert!(sql.contains("t1.\"column_1\" IS NOT NULL AS has_input"));
+        assert!(!sql.contains("has_input"));
         assert!(sql.contains("t1.deleted = FALSE"));
         assert!(sql.contains("t0.deleted = FALSE"));
         assert!(sql.contains("t1.\"4\" = t0.id"));
@@ -1159,7 +1172,6 @@ mod tests {
             "invoice",
             "payment",
             &path,
-            None,
             None,
             &HashMap::from([
                 ("invoice".into(), "\"finance\".\"invoice\"".into()),

@@ -1,7 +1,7 @@
 use common::field_type::FieldType;
-use crate::catalog::shared::cell::{Cell, read_cast, request_cells};
+use crate::catalog::shared::cell::{Cell, request_cells};
 use crate::catalog::shared::row_data::PhysicalRow;
-use crate::catalog::shared::schema_qualifier::quote_identifier;
+use crate::steel::snapshot::{LinkedInputs, saved_link_version};
 use crate::steel::{ScriptValue, aggregate_dependency_value};
 use crate::table_script::dependencies::{
     AggregateOperation, DependencyKind, RelationshipHop, ScriptDependencyContext,
@@ -11,7 +11,7 @@ use common::proto::kompress::table_script::{
     HydratedColumnValue,
 };
 use sqlx::{PgPool, Postgres, Transaction};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use tonic::Status;
 
 struct RequestedAggregate {
@@ -30,9 +30,7 @@ struct RequestedColumnDependency {
     /// saved. This is the field of the current row holding that row's id.
     link_column: String,
     column: String,
-    physical_name: String,
     field_type: FieldType,
-    currency: Option<String>,
 }
 
 pub async fn hydrate_script_dependencies(
@@ -43,7 +41,7 @@ pub async fn hydrate_script_dependencies(
         .begin()
         .await
         .map_err(|error| crate::error::internal(format!("Failed to start hydration: {}", error)))?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *transaction)
         .await
         .map_err(|error| {
@@ -68,7 +66,7 @@ pub async fn hydrate_script_dependencies(
         .value_bindings(&mut *transaction, resolved.table_definition_id)
         .await?
         .add_input_names(&mut column_names)?;
-    let row_data = PhysicalRow::from_public(
+    let mut row_data = PhysicalRow::from_public(
         request_cells(std::mem::take(&mut request.row_data))?,
         &column_names,
         &["id", "deleted", "row_revision", "created_at"],
@@ -118,7 +116,6 @@ pub async fn hydrate_script_dependencies(
         let dependency_type: DependencyKind = row.dependency_type.parse().map_err(|error| {
             crate::error::internal(format!("Invalid dependency type: {}", error))
         })?;
-        let physical_name: Option<String> = row.physical_name;
         let field_type: Option<String> = row.field_type;
         let field_type = field_type.as_deref().map(crate::table_definition::models::parse_field_type).transpose()?;
         let currency: Option<String> = row.currency;
@@ -153,16 +150,6 @@ pub async fn hydrate_script_dependencies(
                     )
                 })?;
                 if seen_columns.insert((link_column.clone(), column.clone())) {
-                    let physical_name = physical_name.ok_or_else(|| {
-                        crate::i18n::status_args(
-                            tonic::Code::FailedPrecondition,
-                            "server-template-cdcdd9a658d7",
-                            &[
-                                ("v0", format!("{}", target_table)),
-                                ("v1", format!("{}", column)),
-                            ],
-                        )
-                    })?;
                     let field_type = field_type.ok_or_else(|| {
                         crate::i18n::status_args(
                             tonic::Code::FailedPrecondition,
@@ -177,9 +164,7 @@ pub async fn hydrate_script_dependencies(
                         target_table,
                         link_column,
                         column,
-                        physical_name,
                         field_type,
-                        currency,
                     });
                 }
             }
@@ -225,12 +210,49 @@ pub async fn hydrate_script_dependencies(
     }
 
     let mut columns =
-        hydrate_column_values(&mut transaction, &request, &row_data, requested_columns).await?;
+        hydrate_column_values(&mut transaction, &request, resolved.table_definition_id, &row_data, requested_columns).await?;
     for column in &mut columns {
         column.column = naming.column_to_alias(&column.target_table, &column.column)?;
     }
+    // A same-row aggregate can see a pending amount before the client has
+    // requested a quote. Same-currency amounts already have an exact result.
+    let mut draft = crate::table_script::waiting::States::new();
+    if requested_aggregates.iter().any(|a| a.path.is_empty() && a.column.is_some()) {
+        for conversion in crate::column_types::conversion::load(
+            &mut *transaction, resolved.table_definition_id, &mappings,
+        ).await? {
+            let Some(member) = conversion.member else { continue };
+            let Some(input) = row_data.get(&member.amount).cloned() else { continue };
+            match input {
+                Cell::Money(amount) if amount.currency() == conversion.target => {
+                    row_data.insert(member.converted, Cell::Money(amount));
+                }
+                Cell::Empty => {
+                    row_data.insert(member.converted, Cell::Empty);
+                }
+                Cell::Money(_) => {
+                    draft.insert(member.converted, common::proto::kompress::tables_data::FieldState {
+                        state: common::proto::kompress::tables_data::ValueState::Waiting.into(),
+                        reason: crate::i18n::text("server-calculation-rate-waiting"),
+                        source_table: request.table_name.clone(),
+                        source_id: request.row_id,
+                        source_column: conversion.accepted,
+                    });
+                }
+                _ => return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument, "server-cell-expected-money",
+                    &[("v0", column_names.alias(&member.amount)?.to_string())],
+                )),
+            }
+        }
+    }
     let mut aggregates = Vec::with_capacity(requested_aggregates.len());
     for aggregate in requested_aggregates {
+        let mut field_state = if aggregate.path.is_empty() {
+            aggregate.column.as_ref().and_then(|column| draft.get(column).cloned())
+        } else {
+            None
+        };
         let value = aggregate_dependency_value(
             &mut transaction,
             &request.profile_name,
@@ -243,6 +265,7 @@ pub async fn hydrate_script_dependencies(
             &aggregate.path,
             aggregate.field_type.as_ref(),
             aggregate.currency.as_deref(),
+            &mut field_state,
         )
         .await?;
         let counts = matches!(
@@ -272,9 +295,15 @@ pub async fn hydrate_script_dependencies(
             target_table: aggregate.target_table,
             column: column.unwrap_or_default(),
             via_table: aggregate.via_table,
-            value: Some(value.to_proto()),
+            value: field_state.is_none().then(|| value.to_proto()),
+            field_state,
             field_type: aggregate.field_type.map(|kind| kind.to_string()).unwrap_or_default(),
         });
+    }
+    for state in columns.iter_mut().filter_map(|column| column.field_state.as_mut())
+        .chain(aggregates.iter_mut().filter_map(|aggregate| aggregate.field_state.as_mut()))
+    {
+        state.source_column = naming.column_to_alias(&state.source_table, &state.source_column)?;
     }
     transaction.commit().await.map_err(|error| {
         crate::error::internal(format!("Failed to finish hydration: {}", error))
@@ -288,100 +317,37 @@ pub async fn hydrate_script_dependencies(
 async fn hydrate_column_values(
     transaction: &mut Transaction<'_, Postgres>,
     request: &HydrateScriptDependenciesRequest,
+    source: i64,
     row_data: &PhysicalRow<Cell>,
     requested: Vec<RequestedColumnDependency>,
 ) -> Result<Vec<HydratedColumnValue>, Status> {
-    let mut grouped = HashMap::<(String, i64), Vec<RequestedColumnDependency>>::new();
+    let mut linked = LinkedInputs::default();
+    let mut hydrated = Vec::new();
     for column in requested {
-        let foreign_key = column.link_column.clone();
-        let Some(value) = row_data.get(&foreign_key).filter(|value| !value.is_empty()) else {
+        let Some(value) = row_data.get(&column.link_column).filter(|value| !value.is_empty()) else {
             continue;
         };
         let row_id = value.link_id().ok_or_else(|| {
             crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-extra-9dadf83d7e18",
-                &[("v0", format!("{}", foreign_key))],
+                tonic::Code::InvalidArgument, "server-extra-9dadf83d7e18",
+                &[("v0", column.link_column.clone())],
             )
         })?;
-        grouped
-            .entry((column.target_table.clone(), row_id))
-            .or_default()
-            .push(column);
-    }
-
-    let mut hydrated = Vec::new();
-    for ((target_table, row_id), columns) in grouped {
-        let selections = columns
-            .iter()
-            .enumerate()
-            .map(|(index, column)| {
-                format!(
-                    "{}{} AS {}",
-                    quote_identifier(&column.physical_name),
-                    read_cast(&column.field_type),
-                    quote_identifier(&format!("value_{}", index))
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        let source = crate::catalog::shared::schema_qualifier::qualify_table_name_for_data(
-            &mut **transaction,
-            &request.profile_name,
-            &target_table,
-        )
-        .await?;
-        let sql = format!(
-            "SELECT {} FROM {} dependency WHERE id = $1 AND deleted = FALSE",
-            selections, source,
-        );
-        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(row_id)
-            .fetch_optional(&mut **transaction)
-            .await
-            .map_err(|error| {
-                crate::error::internal(format!(
-                    "Failed to hydrate script dependencies from '{}': {}",
-                    target_table, error
-                ))
-            })?
-            .ok_or_else(|| {
-                crate::i18n::status_args(
-                    tonic::Code::NotFound,
-                    "server-template-38fd602aecef",
-                    &[
-                        ("v0", format!("{}", target_table)),
-                        ("v1", format!("{}", row_id)),
-                    ],
-                )
-            })?;
-
-        for (index, column) in columns.into_iter().enumerate() {
-            let value_name = format!("value_{}", index);
-            if column.field_type.is_money() && column.currency.is_none() {
-                return Err(crate::i18n::status_args(
-                    tonic::Code::FailedPrecondition,
-                    "server-template-c2889b96fb8c",
-                    &[
-                        ("v0", format!("{}", column.target_table)),
-                        ("v1", format!("{}", column.column)),
-                    ],
-                ));
-            }
-            let value = Cell::read(
-                &row,
-                value_name.as_str(),
-                &column.field_type,
-                column.currency.as_deref(),
-            )?;
-            hydrated.push(HydratedColumnValue {
-                target_table: column.target_table,
-                row_id,
-                column: column.column,
-                value: Some(value.to_proto()),
-                field_type: column.field_type.to_string(),
-            });
-        }
+        let (link, table) = sqlx::query_as::<_, (i64, i64)>(
+            "SELECT link.column_id, link.linked_table_id FROM table_definition_links link
+             JOIN table_definition_columns c ON c.id = link.column_id
+             WHERE link.source_table_id = $1 AND c.physical_name = $2",
+        ).bind(source).bind(&column.link_column).fetch_one(&mut **transaction).await.map_err(crate::error::internal)?;
+        let version = saved_link_version(transaction, link, row_data, (request.row_id > 0).then_some(request.row_id)).await?;
+        let (value, field_state) = linked.read(transaction, table, &column.column, row_id, version).await?;
+        hydrated.push(HydratedColumnValue {
+            target_table: column.target_table,
+            row_id,
+            column: column.column,
+            value: field_state.is_none().then(|| value.to_proto()),
+            field_state,
+            field_type: column.field_type.to_string(),
+        });
     }
     Ok(hydrated)
 }

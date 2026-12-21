@@ -3520,3 +3520,4 @@ server-calculation-live-posting = A(z) '{ $v0 }' élő érték nem könyvelhető
 server-calculation-live-conversion = A(z) '{ $v0 }' élő érték nem határozhat meg mentett árfolyamot vagy átváltást. Használjon saját vagy másolt értéket.
 server-calculation-rate-waiting = Válasszon árfolyamot vagy adja meg a hiányzó árfolyamot.
 server-calculation-blocked = Javítsa a(z) { $v0 } mezőt a(z) { $v1 } tábla { $v2 }. rekordjában. { $v3 }
+server-calculation-restricted-source = A számítás egy korlátozott rekordtól függ. Kérjen meg egy jogosult felhasználót a forrás ellenőrzésére.
