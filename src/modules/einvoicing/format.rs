@@ -9,7 +9,8 @@ use crate::modules::xml::XmlElement;
 use crate::modules::xml::path::{Name, Namespaces};
 use crate::modules::xml::query::Query;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum Severity {
     Error,
     Warning,
@@ -92,6 +93,8 @@ impl Issue {
 pub(crate) struct Checked {
     pub issues: Vec<Issue>,
     pub due_date: Option<Date>,
+    pub(super) requires_provider: bool,
+    pub(super) official: Option<super::local_validation::Report>,
 }
 
 impl Checked {
@@ -215,6 +218,8 @@ impl Format {
             return Checked {
                 issues,
                 due_date: None,
+                requires_provider: false,
+                official: None,
             };
         }
         for rule in &self.rules {
@@ -276,6 +281,6 @@ impl Format {
                 message: format!("the sending deadline passed on {due}"),
             });
         }
-        Checked { issues, due_date }
+        Checked { issues, due_date, requires_provider: false, official: None }
     }
 }

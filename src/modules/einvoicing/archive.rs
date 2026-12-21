@@ -12,7 +12,7 @@ use super::storage;
 use crate::db::DatabaseContext;
 use crate::modules::legal_archive;
 
-fn delivery_not_found() -> Status {
+pub(super) fn delivery_not_found() -> Status {
     crate::i18n::status(tonic::Code::NotFound, "server-66739c16a360")
 }
 
@@ -84,6 +84,9 @@ pub(crate) async fn archive_delivery(
     metadata["delivery_id"] = delivery_id.into();
     metadata["http_status"] = delivery.http_status.into();
     metadata["response"] = delivery.response.into();
+    if let Some(resolution) = delivery.reconciliation {
+        metadata["reconciliation"] = serde_json::to_value(resolution).map_err(crate::error::internal)?;
+    }
     let archive_id = legal_archive::service::store_on(
         &mut tx,
         schema_id,
@@ -126,7 +129,7 @@ pub(crate) async fn archive_inbox_entry(
     let row = sqlx::query(
         "SELECT channel.name AS channel, inbox.provider_document_id, inbox.metadata, inbox.xml,
                 inbox.xml_sha256, inbox.receiver, inbox.archive_requested AS archive,
-                inbox.invoice->>'number' AS invoice_number, inbox.review_error, inbox.archive_id,
+                inbox.invoice_number, inbox.review_error, inbox.archive_id,
                 inbox.settled_at IS NOT NULL AS settled
          FROM e_inbox inbox
          JOIN einvoicing_channels channel ON channel.id = inbox.channel_id AND channel.schema_id = inbox.schema_id

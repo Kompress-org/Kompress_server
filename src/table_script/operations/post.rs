@@ -370,11 +370,11 @@ pub(crate) async fn store_table_script(
 
     // A strict script admits no overrides; the stored ones no longer apply.
     if request.enforcement.is_strict() {
-        sqlx::query!(
-            "DELETE FROM table_row_script_overrides WHERE table_definition_id = $1 AND target_column = $2",
-            table_def.id,
-            &stored_target_column,
+        sqlx::query(
+            "DELETE FROM table_row_value_overrides WHERE table_definition_id = $1 AND target_column = $2",
         )
+        .bind(table_def.id)
+        .bind(&stored_target_column)
         .execute(&mut **tx)
         .await
         .map_err(crate::error::internal)?;

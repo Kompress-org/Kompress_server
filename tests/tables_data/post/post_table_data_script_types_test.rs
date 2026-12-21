@@ -1,5 +1,4 @@
 use server::db::DatabaseContext;
-use std::collections::HashMap;
 
 use common::proto::kompress::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
@@ -162,7 +161,7 @@ fn post_request(computed: &str) -> PostTableDataRequest {
     PostTableDataRequest {
         profile_name: "text_script_profile".to_string(),
         table_name: "documents".to_string(),
-        data: HashMap::from([
+        data: common::cell_input::value_writes([
             (
                 "source".to_string(),
                 Value {
@@ -183,7 +182,7 @@ fn money_post_request(computed: &str) -> PostTableDataRequest {
     PostTableDataRequest {
         profile_name: "money_script_profile".to_string(),
         table_name: "invoices".to_string(),
-        data: HashMap::from([(
+        data: common::cell_input::value_writes([(
             "computed".to_string(),
             crate::common::money_cell(computed, "EUR"),
         )]),

@@ -363,7 +363,7 @@ async fn delete_table_data_attempt_with_transaction(
     let success = rows_affected > 0;
 
     if success {
-        super::script_overrides::delete_row(
+        super::value_overrides::delete_row(
             &mut **tx,
             resolved.table_definition_id,
             request.record_id,

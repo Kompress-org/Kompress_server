@@ -1,6 +1,7 @@
 use server::db::DatabaseContext;
 // tests/tables_data/handlers/put_table_data_test.rs
 
+use common::cell_input::value_writes;
 use common::proto::kompress::table_definition::{
     ColumnDefinition as TableColumnDefinition, GeneratedColumnAlias, PostTableDefinitionRequest,
 };
@@ -178,7 +179,7 @@ async fn create_initial_test_row(
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
-        data: initial_data,
+        data: value_writes(initial_data),
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
@@ -290,7 +291,7 @@ async fn test_update_table_data_success(#[future] test_context: TestContext) {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
     let response = put_table_data(&context.pool, request, &context.indexer_tx)
@@ -340,7 +341,7 @@ async fn test_update_table_data_whitespace_trimming(#[future] test_context: Test
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
     put_table_data(&context.pool, request, &context.indexer_tx)
@@ -384,7 +385,7 @@ async fn test_update_field_to_null_with_empty_string(#[future] test_context: Tes
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
     put_table_data(&context.pool, request, &context.indexer_tx)
@@ -428,7 +429,7 @@ async fn test_update_text_named_telefon_has_no_name_based_length_limit(
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
     let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
@@ -471,7 +472,7 @@ async fn test_update_with_invalid_column_name(#[future] test_context: TestContex
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
     let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
@@ -547,7 +548,7 @@ async fn test_update_sql_injection_protection(#[future] test_context: TestContex
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
     put_table_data(&context.pool, request, &context.indexer_tx)
@@ -585,7 +586,7 @@ async fn test_update_nonexistent_record_error(#[future] test_context: TestContex
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: nonexistent_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
     let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
@@ -655,7 +656,7 @@ async fn test_concurrent_updates_different_records(#[future] test_context: TestC
                 profile_name: context.profile_name.clone(),
                 table_name: context.table_name.clone(),
                 id: record_id,
-                data: update_data,
+                data: value_writes(update_data),
                 expected_revision: 1,
             };
             let result = put_table_data(&context.pool, request.clone(), &context.indexer_tx).await;
@@ -694,7 +695,7 @@ async fn update_never_deletes_a_record(#[future] test_context: TestContext) {
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             id: record_id,
-            data: HashMap::from([("deleted".to_string(), value)]),
+            data: value_writes([("deleted".to_string(), value)]),
             expected_revision: 1,
         };
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
@@ -772,7 +773,7 @@ async fn renamed_phone_parent_and_companions_remain_connected_on_put() {
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: table_name.clone(),
-            data: HashMap::from([
+            data: value_writes([
                 (
                     "work_phone".to_string(),
                     string_to_proto_value("+421905123456"),
@@ -805,7 +806,7 @@ async fn renamed_phone_parent_and_companions_remain_connected_on_put() {
             profile_name: profile_name.clone(),
             table_name: table_name.clone(),
             id: inserted.inserted_id,
-            data: HashMap::from([("pobocka".to_string(), string_to_proto_value("321"))]),
+            data: value_writes([("pobocka".to_string(), string_to_proto_value("321"))]),
             expected_revision: inserted.row_revision,
         },
         &indexer_tx,

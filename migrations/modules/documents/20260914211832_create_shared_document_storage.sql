@@ -178,6 +178,13 @@ CREATE TABLE doc_draft_cycles (
     invoice_channel_id BIGINT,
     invoice_channel TEXT,
     invoice_routing_sha256 TEXT,
+    invoice_validation BYTEA,
+    invoice_validation_sha256 TEXT,
+    invoice_number_key TEXT,
+    invoice_issue_date DATE,
+    corrects_xml_sha256 TEXT,
+    invoice_correction BYTEA,
+    invoice_correction_sha256 TEXT,
     finalized_at TIMESTAMPTZ,
     discarded_at TIMESTAMPTZ,
     PRIMARY KEY (schema_id, document_run_id, first_revision),
@@ -186,6 +193,12 @@ CREATE TABLE doc_draft_cycles (
 
 CREATE UNIQUE INDEX doc_active_edition ON doc_draft_cycles (schema_id, document_run_id, document_version)
     WHERE discarded_at IS NULL;
+
+CREATE INDEX doc_issued_invoice_reference ON doc_draft_cycles (schema_id, invoice_number_key, invoice_issue_date)
+    WHERE invoice_number_key IS NOT NULL;
+
+CREATE UNIQUE INDEX doc_issued_correction ON doc_draft_cycles (schema_id, invoice_number_key)
+    WHERE corrects_xml_sha256 IS NOT NULL;
 
 CREATE TRIGGER reject_finalized_draft_mutation
 BEFORE UPDATE OR DELETE ON doc_draft_cycles

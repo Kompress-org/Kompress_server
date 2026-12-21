@@ -1,4 +1,4 @@
-use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
+use common::proto::kompress::common::{CellValue as Value, CellWrite, cell_value::Kind};
 use common::proto::kompress::table_definition::{
     ColumnDefinition, CopyProfileRequest, LedgerPostingDefinition, LedgerPostingDirection,
     LinkMode, PostTableDefinitionRequest,
@@ -65,7 +65,7 @@ pub(super) fn suffixed(name: &str) -> String {
 
 #[tokio::test]
 async fn script_mode_survives_equal_values_until_an_explicit_reset() {
-    use crate::common::{automatic_cell, manual_cell, reset_cell};
+    use crate::common::{automatic_cell, manual_cell};
     use common::proto::kompress::tables_data::OverrideSource;
     let f = Fixture::new().await;
     let table = suffixed("quotes");
@@ -76,8 +76,8 @@ async fn script_mode_survives_equal_values_until_an_explicit_reset() {
         enforcement: common::blueprint::ScriptEnforcement::Overridable.to_proto(),
         ..Default::default()
     }).await.unwrap();
-    for input in [None, Some(automatic_cell()), Some(reset_cell())] {
-        let mut data = vec![("base", integer(10))];
+    for input in [None, Some(automatic_cell())] {
+        let mut data = vec![("base", CellWrite::from(integer(10)))];
         if let Some(value) = input {
             data.push(("discount", value));
         }
@@ -87,7 +87,7 @@ async fn script_mode_survives_equal_values_until_an_explicit_reset() {
         assert_eq!(f.read(&table, automatic, "discount").await, "11");
     }
     let empty = || Value { kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})) };
-    let id = f.post(&table, vec![("base", integer(15)), ("DISCOUNT", manual_cell(integer(15)))]).await.unwrap();
+    let id = f.post(&table, vec![("base", integer(15).into()), ("DISCOUNT", manual_cell(integer(15)))]).await.unwrap();
     let read = || get_table_data(&f.pool, GetTableDataRequest {
         profile_name: f.profile.clone(), table_name: table.clone(), id,
     });
@@ -100,15 +100,15 @@ async fn script_mode_survives_equal_values_until_an_explicit_reset() {
         assert_eq!(row.data["discount"], "15");
         assert_eq!(row.value_overrides[0].expected_value, base.to_string());
     }
-    for invalid in [integer(15), integer(14), empty(), manual_cell(reset_cell()), manual_cell(automatic_cell())] {
-        assert_code(f.post(&table, vec![("base", integer(15)), ("discount", invalid.clone())]).await, Code::InvalidArgument);
+    for invalid in [CellWrite::from(integer(15)), integer(14).into(), empty().into(), CellWrite::default()] {
+        assert_code(f.post(&table, vec![("base", integer(15).into()), ("discount", invalid.clone())]).await, Code::InvalidArgument);
         assert_code(f.put(&table, id, vec![("discount", invalid)]).await, Code::InvalidArgument);
     }
-    for instruction in [automatic_cell(), reset_cell(), manual_cell(integer(15))] {
+    for instruction in [automatic_cell(), manual_cell(integer(15))] {
         assert_code(f.put(&table, id, vec![("base", instruction)]).await, Code::InvalidArgument);
     }
     let revision = f.revision(&table, id).await;
-    f.put(&table, id, vec![("discount", reset_cell())]).await.unwrap();
+    f.put(&table, id, vec![("discount", automatic_cell())]).await.unwrap();
     assert!(read().await.unwrap().value_overrides.is_empty());
     assert!(f.revision(&table, id).await > revision);
     f.put(&table, id, vec![("discount", manual_cell(empty()))]).await.unwrap();
@@ -209,7 +209,7 @@ impl Fixture {
         load_table_lifecycle_policy(&*self.pool, id).await.unwrap()
     }
 
-    pub(super) async fn post(&self, table: &str, data: Vec<(&str, Value)>) -> Result<i64, Status> {
+    pub(super) async fn post(&self, table: &str, data: Vec<(&str, impl Into<CellWrite>)>) -> Result<i64, Status> {
         post_table_data(
             &self.pool,
             PostTableDataRequest {
@@ -217,7 +217,7 @@ impl Fixture {
                 table_name: table.to_string(),
                 data: data
                     .into_iter()
-                    .map(|(name, value)| (name.to_string(), value))
+                    .map(|(name, value)| (name.to_string(), value.into()))
                     .collect(),
             },
             &self.indexer,
@@ -226,7 +226,7 @@ impl Fixture {
         .map(|response| response.inserted_id)
     }
 
-    pub(super) async fn put(&self, table: &str, id: i64, data: Vec<(&str, Value)>) -> Result<(), Status> {
+    pub(super) async fn put(&self, table: &str, id: i64, data: Vec<(&str, impl Into<CellWrite>)>) -> Result<(), Status> {
         let expected_revision = self.revision(table, id).await;
         put_table_data(
             &self.pool,
@@ -236,7 +236,7 @@ impl Fixture {
                 id,
                 data: data
                     .into_iter()
-                    .map(|(name, value)| (name.to_string(), value))
+                    .map(|(name, value)| (name.to_string(), value.into()))
                     .collect(),
                 expected_revision,
             },
@@ -1327,7 +1327,7 @@ async fn history_ages_from_creation_and_then_from_each_real_edit() {
                 table_name: lines.clone(),
                 id,
                 expected_revision: 1,
-                data: [("memo".to_string(), text("Stale"))].into(),
+                data: common::cell_input::value_writes([("memo".to_string(), text("Stale"))]),
             },
             &fixture.indexer,
         )

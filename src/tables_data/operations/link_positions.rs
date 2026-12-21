@@ -607,8 +607,14 @@ pub(super) async fn unchanged_owned_child(
                       AND NOT EXISTS (
                           SELECT 1 FROM table_definition_columns col
                           WHERE col.table_definition_id = $1 AND col.child_link_column_id IS NULL
-                            AND to_jsonb(live) -> col.physical_name IS DISTINCT FROM
-                                to_jsonb(jsonb_populate_record(NULL::{relation}, saved.snapshot)) -> col.physical_name
+                            AND (to_jsonb(live) -> col.physical_name IS DISTINCT FROM
+                                 to_jsonb(jsonb_populate_record(NULL::{relation}, saved.snapshot)) -> col.physical_name
+                              OR COALESCE((saved.snapshot -> '$manual' ->> col.physical_name)::boolean, FALSE)
+                                 IS DISTINCT FROM EXISTS (
+                                     SELECT 1 FROM table_row_value_overrides entry
+                                     WHERE entry.table_definition_id = $1 AND entry.row_id = $2
+                                       AND entry.target_column = col.physical_name
+                                 ))
                       )
                  )",
             )))

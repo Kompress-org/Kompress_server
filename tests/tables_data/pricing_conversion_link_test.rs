@@ -1,5 +1,4 @@
 //! Pricing companions are provisioned after binding commits and follow accepted decisions.
-use std::collections::HashMap;
 
 use common::proto::kompress::common::{CellValue, CurrencyConversionOptions, cell_value::Kind};
 use common::proto::kompress::exchange_rates::{
@@ -252,7 +251,7 @@ impl Fixture {
         PostTableDataRequest {
             profile_name: self.profile.clone(),
             table_name: table.into(),
-            data: data.into_iter().map(|(k, v)| (k.into(), v)).collect(),
+            data: data.into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
         }
     }
 
@@ -389,19 +388,14 @@ impl Fixture {
 
     async fn accepted(&self, binding: i64, currency: &str) -> PostTableDataResponse {
         let options = (currency != "EUR").then(rate);
-        let data = self
-            .row(
-                "sales",
-                self.sale(if currency == "EUR" { "10" } else { "5" }),
-            )
-            .data;
+        let data = self.sale(if currency == "EUR" { "10" } else { "5" });
         let preview = self
             .pricing
             .preview_pricing(
                 self.auth(PreviewPricingRequest {
                     profile_name: self.profile.clone(),
                     table_name: "sales".into(),
-                    data: data.clone(),
+                    data: data.iter().map(|(key, value)| ((*key).into(), value.clone())).collect(),
                     conversions: options
                         .clone()
                         .map(|options| BindingConversion {
@@ -418,11 +412,7 @@ impl Fixture {
             .into_inner();
         self.pricing
             .post_priced_record(self.operation(PostPricedRecordRequest {
-                row: Some(PostTableDataRequest {
-                    profile_name: self.profile.clone(),
-                    table_name: "sales".into(),
-                    data,
-                }),
+                row: Some(self.row("sales", data)),
                 choices: vec![PricingChoice {
                     binding_id: binding,
                     kind: PricingChoiceKind::Suggestion.into(),
@@ -573,7 +563,7 @@ async fn accepted_foreign_price_links_to_proof_keep_retains_it_and_manual_clears
                 table_name: "sales".into(),
                 id: sale.inserted_id,
                 expected_revision: sale.row_revision,
-                data: HashMap::from([("Quantity".into(), decimal("2"))]),
+                data: common::cell_input::value_writes([("Quantity".into(), decimal("2"))]),
             }),
             choices: vec![PricingChoice {
                 binding_id: binding.inserted_id,
@@ -606,7 +596,7 @@ async fn accepted_foreign_price_links_to_proof_keep_retains_it_and_manual_clears
                 table_name: "sales".into(),
                 id: sale.inserted_id,
                 expected_revision: kept.row_revision,
-                data: HashMap::from([("Price".into(), money_cell("7", "EUR"))]),
+                data: common::cell_input::value_writes([("Price".into(), money_cell("7", "EUR"))]),
             }),
             choices: vec![PricingChoice {
                 binding_id: binding.inserted_id,
@@ -718,7 +708,7 @@ async fn blueprint_round_trip_preserves_pricing_and_accounting_companion_roles()
             table_name: "price_links".into(),
             id: binding_id,
             expected_revision: revision,
-            data: HashMap::from([("name".into(), text("Imported binding"))]),
+            data: common::cell_input::value_writes([("name".into(), text("Imported binding"))]),
         }))
         .await
         .unwrap();

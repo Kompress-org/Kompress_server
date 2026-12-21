@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use common::cell_input::value_writes;
 use common::proto::kompress::search::{
     ColumnConstraint, MatchMode, SearchRequest, SearchVersionScope, searcher_server::Searcher,
 };
@@ -68,7 +69,7 @@ async fn tantivy_keeps_saved_versions_replaces_current_data_and_survives_alias_r
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: table_name.clone(),
-            data: HashMap::from([("name".to_string(), text("Old searchable name"))]),
+            data: value_writes([("name".to_string(), text("Old searchable name"))]),
         },
         &indexer_tx,
     )
@@ -109,7 +110,7 @@ async fn tantivy_keeps_saved_versions_replaces_current_data_and_survives_alias_r
             profile_name: profile.clone(),
             table_name: table_name.clone(),
             id: inserted.inserted_id,
-            data: HashMap::from([("name".to_string(), text("New searchable name"))]),
+            data: value_writes([("name".to_string(), text("New searchable name"))]),
             expected_revision: saved_version.row_revision,
         },
         &indexer_tx,
@@ -327,7 +328,7 @@ async fn current_rows_and_saved_versions_index_the_same_search_terms() {
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: parents.clone(),
-            data: HashMap::from([("label".to_string(), text("Parent"))]),
+            data: value_writes([("label".to_string(), text("Parent"))]),
         },
         &indexer_tx,
     )
@@ -338,7 +339,7 @@ async fn current_rows_and_saved_versions_index_the_same_search_terms() {
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: rows.clone(),
-            data: HashMap::from([
+            data: value_writes([
                 ("name".to_string(), text("Term row")),
                 ("code".to_string(), text("Lot 1.10")),
                 ("amount".to_string(), crate::common::decimal_cell("10.50")),
@@ -478,7 +479,7 @@ async fn current_rows_and_saved_versions_index_the_same_search_terms() {
             profile_name: profile.clone(),
             table_name: rows.clone(),
             id: row_id,
-            data: HashMap::from([
+            data: value_writes([
                 ("name".to_string(), text("Replaced row")),
                 ("amount".to_string(), crate::common::decimal_cell("20.00")),
             ]),
@@ -644,7 +645,7 @@ async fn tantivy_paginates_after_rejecting_stale_revisions() {
             PostTableDataRequest {
                 profile_name: profile.clone(),
                 table_name: table_name.clone(),
-                data: HashMap::from([("name".to_string(), text("shared search value"))]),
+                data: value_writes([("name".to_string(), text("shared search value"))]),
             },
             &indexer_tx,
         )
@@ -760,7 +761,7 @@ async fn tantivy_constraints_cover_accounting_and_link_columns() {
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: addresses,
-            data: HashMap::from([("name".to_string(), text("Diag Parent"))]),
+            data: value_writes([("name".to_string(), text("Diag Parent"))]),
         },
         &indexer_tx,
     )
@@ -771,7 +772,7 @@ async fn tantivy_constraints_cover_accounting_and_link_columns() {
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: entries.clone(),
-            data: HashMap::from([
+            data: value_writes([
                 ("name".to_string(), text("TWO-001")),
                 ("tax_point_date".to_string(), crate::common::temporal_cell("2026-08-13")),
                 ("account".to_string(), text("501100")),
@@ -883,7 +884,7 @@ async fn account_links_resolve_by_internal_id_after_exposing_the_account_path() 
             PostTableDataRequest {
                 profile_name: profile.clone(),
                 table_name: table_name.clone(),
-                data: HashMap::from([
+                data: value_writes([
                     ("name".to_string(), text(account_path)),
                     ("tax_point_date".to_string(), crate::common::temporal_cell("2026-08-13")),
                     ("account".to_string(), text(account_path)),
@@ -1024,7 +1025,7 @@ async fn saving_a_version_keeps_existing_reference_versions_and_advances_new_ref
         PostTableDataRequest {
             profile_name: first_profile.clone(),
             table_name: global_table.clone(),
-            data: HashMap::from([
+            data: value_writes([
                 ("name".to_string(), text("ACME")),
                 ("address".to_string(), text("Old Street")),
             ]),
@@ -1041,7 +1042,7 @@ async fn saving_a_version_keeps_existing_reference_versions_and_advances_new_ref
             PostTableDataRequest {
                 profile_name: profile.clone(),
                 table_name: local_table.to_string(),
-                data: HashMap::from([("company".to_string(), crate::common::link_cell(current.inserted_id))]),
+                data: value_writes([("company".to_string(), crate::common::link_cell(current.inserted_id))]),
             },
             &indexer_tx,
         )
@@ -1084,7 +1085,7 @@ async fn saving_a_version_keeps_existing_reference_versions_and_advances_new_ref
         PostTableDataRequest {
             profile_name: late_profile.clone(),
             table_name: local_table.to_string(),
-            data: HashMap::from([("company".to_string(), crate::common::link_cell(current.inserted_id))]),
+            data: value_writes([("company".to_string(), crate::common::link_cell(current.inserted_id))]),
         },
         &indexer_tx,
     )
@@ -1156,7 +1157,7 @@ async fn saving_a_version_keeps_existing_reference_versions_and_advances_new_ref
             profile_name: first_profile.clone(),
             table_name: global_table.clone(),
             id: current.inserted_id,
-            data: HashMap::from([("address".to_string(), text("New Street"))]),
+            data: value_writes([("address".to_string(), text("New Street"))]),
             expected_revision: saved_version.row_revision,
         },
         &indexer_tx,
@@ -1210,7 +1211,7 @@ async fn saving_a_version_keeps_existing_reference_versions_and_advances_new_ref
         PostTableDataRequest {
             profile_name: first_profile.clone(),
             table_name: local_table.to_string(),
-            data: HashMap::from([("company".to_string(), crate::common::link_cell(current.inserted_id))]),
+            data: value_writes([("company".to_string(), crate::common::link_cell(current.inserted_id))]),
         },
         &indexer_tx,
     )
@@ -1294,7 +1295,7 @@ async fn editing_a_copied_target_automatically_keeps_the_old_version() {
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: companies.clone(),
-            data: HashMap::from([
+            data: value_writes([
                 ("name".to_string(), text("Old name")),
                 ("ico".to_string(), text("12345678")),
                 ("secret".to_string(), text("Hidden value")),
@@ -1309,7 +1310,7 @@ async fn editing_a_copied_target_automatically_keeps_the_old_version() {
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: documents.clone(),
-            data: HashMap::from([
+            data: value_writes([
                 ("customer".to_string(), crate::common::link_cell(company.inserted_id)),
                 ("supplier".to_string(), crate::common::link_cell(company.inserted_id)),
             ]),
@@ -1325,7 +1326,7 @@ async fn editing_a_copied_target_automatically_keeps_the_old_version() {
             profile_name: profile.clone(),
             table_name: companies.clone(),
             id: company.inserted_id,
-            data: HashMap::from([("name".to_string(), text("New name"))]),
+            data: value_writes([("name".to_string(), text("New name"))]),
             expected_revision: company.row_revision,
         },
         &indexer_tx,
@@ -1448,7 +1449,7 @@ async fn editing_a_copied_target_automatically_keeps_the_old_version() {
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: documents.clone(),
-            data: HashMap::from([
+            data: value_writes([
                 ("customer".to_string(), crate::common::link_cell(company.inserted_id)),
                 ("supplier".to_string(), crate::common::link_cell(company.inserted_id)),
             ]),
@@ -1683,7 +1684,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: companies.clone(),
-            data: HashMap::from([
+            data: value_writes([
                 ("name".to_string(), text("Old company")),
                 ("credit_limit".to_string(), crate::common::decimal_cell("1234.5000")),
                 ("balance".to_string(), crate::common::money_cell("25.50", "EUR")),
@@ -1701,7 +1702,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: products.clone(),
-            data: HashMap::from([("sku".to_string(), text("SKU-1"))]),
+            data: value_writes([("sku".to_string(), text("SKU-1"))]),
         },
         &indexer_tx,
     )
@@ -1712,7 +1713,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: documents.clone(),
-            data: HashMap::from([
+            data: value_writes([
                 ("company".to_string(), crate::common::link_cell(company.inserted_id)),
                 ("product".to_string(), crate::common::link_cell(product.inserted_id)),
             ]),
@@ -1740,7 +1741,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
             profile_name: profile.clone(),
             table_name: companies.clone(),
             id: company.inserted_id,
-            data: HashMap::from([
+            data: value_writes([
                 ("name".to_string(), text("New company")),
                 ("credit_limit".to_string(), crate::common::decimal_cell("9876.2500")),
                 ("balance".to_string(), crate::common::money_cell("30.75", "EUR")),
@@ -1839,7 +1840,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: documents.clone(),
-            data: HashMap::from([("company".to_string(), crate::common::link_cell(company.inserted_id))]),
+            data: value_writes([("company".to_string(), crate::common::link_cell(company.inserted_id))]),
         },
         &indexer_tx,
     )

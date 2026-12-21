@@ -133,6 +133,7 @@ pub(crate) async fn source_position(
 struct Replacement {
     target: Option<i64>,
     copied: Cell,
+    overridable: bool,
     manual: Option<Cell>,
 }
 
@@ -144,7 +145,7 @@ fn source_details(
     override_value: Option<&Cell>,
     copied: Option<&Cell>,
 ) -> RestoreCopy {
-    let overridden = override_value.is_some_and(|cell| !cell.is_empty());
+    let overridden = override_value.is_some();
     RestoreCopy {
         id: position.id,
         version: position.version,
@@ -222,28 +223,25 @@ impl Plan {
                 target_row_id: replacement.target,
                 output_physical_name: output.clone(),
                 cell: replacement.copied.clone(),
-                overridable: replacement.manual.is_some(),
+                overridable: replacement.overridable,
             });
         }
         Ok(())
     }
 
-    /// Reapply the stored choice through the ordinary override resolver.
-    /// A NULL manual column denotes automatic, independently of the copied value.
+    /// A reset through selective refresh is the same command as in a form.
+    /// Restore supplies typed manual inputs through the regular writer. A
+    /// refresh that retains a manual cell never re-enters it as user input.
     pub(super) fn supply_overrides(
         &self,
         data: &mut PhysicalRow<Cell>,
-        modes: &mut HashMap<String, super::script_overrides::OverrideWrite>,
+        modes: &mut HashMap<String, super::value_overrides::OverrideWrite>,
     ) {
-        use super::script_overrides::OverrideWrite;
+        use super::value_overrides::OverrideWrite;
         for (output, replacement) in &self.replacements {
-            let Some(manual) = &replacement.manual else { continue };
-            if manual.is_empty() {
-                modes.insert(output.clone(), OverrideWrite::Reset);
+            if replacement.overridable && replacement.manual.is_none() {
+                modes.insert(output.clone(), OverrideWrite::Automatic);
                 data.remove(output);
-            } else {
-                modes.insert(output.clone(), OverrideWrite::Manual);
-                data.insert(output.clone(), manual.clone());
             }
         }
     }
@@ -288,6 +286,7 @@ async fn read(
 
 fn without_manual(mut snapshot: Value, terms: &[Term]) -> Result<Value, Status> {
     let fields = snapshot.as_object_mut().ok_or_else(unsupported)?;
+    fields.remove("$manual");
     for term in terms.iter().filter(|term| term.overridable) {
         fields.remove(&term.output);
     }
@@ -350,7 +349,7 @@ pub(super) fn underlying_changes(
     columns.iter().filter_map(|column| {
         let old = before.get(&column.physical_name)?;
         let new = after.get(&column.physical_name)?;
-        if (old.stored.is_empty() && new.stored.is_empty()) || old.copied.same_value(&new.copied) {
+        if (old.manual.is_none() && new.manual.is_none()) || old.copied.same_value(&new.copied) {
             return None;
         }
         Some(DuplicateValueChange {
@@ -360,7 +359,7 @@ pub(super) fn underlying_changes(
             after: Some(new.copied.to_proto()),
             // An explicitly re-entered old copy can become a new manual price
             // while the effective value stays identical.
-            retained_manual: (!new.stored.is_empty()).then(|| new.stored.to_proto()),
+            retained_manual: new.manual.as_ref().map(Cell::to_proto),
             ..Default::default()
         })
     }).collect()
@@ -428,14 +427,14 @@ impl Plan {
             return Ok(true);
         }
         let actual = overrides(conn, table, id).await?;
-        let matches = |name: &String, manual: &Cell, copied: &Cell| {
-            actual.get(name).is_some_and(|now| &now.stored == manual && &now.copied == copied)
+        let matches = |name: &String, manual: &Option<Cell>, copied: &Cell| {
+            actual.get(name).is_some_and(|now| &now.manual == manual && &now.copied == copied)
         };
         Ok(self.retained.iter().all(|(name, old)| {
-                old.as_ref().is_none_or(|old| matches(name, &old.stored, &old.copied))
+                old.as_ref().is_none_or(|old| matches(name, &old.manual, &old.copied))
             })
             && self.replacements.iter().all(|(name, new)| {
-                new.manual.as_ref().is_none_or(|manual| matches(name, manual, &new.copied))
+                !new.overridable || matches(name, &new.manual, &new.copied)
             }))
     }
 }
@@ -551,17 +550,17 @@ pub(super) async fn restore(
                 return Err(unsupported());
             }
             let original = term.position(&saved).map(|p| term.own_position(p));
-            let original_manual = term.overridable.then(|| {
-                if snapshot[&term.output].is_null() { Cell::Empty } else { effective[&term.output].clone() }
-            });
-            let manual_changed = original_manual.as_ref().is_some_and(|value| {
-                manual.get(&term.output).is_none_or(|now| !now.stored.same_value(value))
-            });
+            let original_manual = (term.overridable
+                && snapshot["$manual"].get(&term.output).and_then(Value::as_bool) == Some(true))
+                .then(|| effective[&term.output].clone());
+            let manual_changed = term.overridable && !link_projections::same_override(
+                manual.get(&term.output).and_then(|now| now.manual.as_ref()), original_manual.as_ref(),
+            );
             if term.position(&live).map(|p| term.own_position(p)) != original || manual_changed {
                 plan.changed.insert(term.output.clone());
                 let now = manual.get(&term.output);
                 let from = term.position(&live).map(|pos| source_details(
-                    pos, &term.source_column, now.map(|v| &v.stored), now.map(|v| &v.copied),
+                    pos, &term.source_column, now.and_then(|v| v.manual.as_ref()), now.map(|v| &v.copied),
                 ));
                 let to = original.as_ref().map(|pos| source_details(
                     pos, &term.source_column, original_manual.as_ref(), copied.get(&term.output),
@@ -571,7 +570,7 @@ pub(super) async fn restore(
             writes_terms = true;
             plan.positions.insert(term.pin(), saved.get(&term.pin()).cloned());
             plan.replacements.insert(term.output.clone(), Replacement {
-                target, copied: copied[&term.output].clone(), manual: original_manual,
+                target, copied: copied[&term.output].clone(), overridable: term.overridable, manual: original_manual,
             });
         }
         if root.mode == LinkMode::Copied || writes_terms {
@@ -599,15 +598,14 @@ fn selections(
     Ok(selected)
 }
 
-fn selected_manual(action: CopiedFieldAction, current: &Cell) -> Result<Cell, Status> {
+fn selected_manual(action: CopiedFieldAction, current: Option<&Cell>) -> Result<Option<Cell>, Status> {
     let mode = match action {
-        CopiedFieldAction::ResetOverride if current.is_empty() => return Err(unsupported()),
+        CopiedFieldAction::ResetOverride if current.is_none() => return Err(unsupported()),
         CopiedFieldAction::ResetOverride | CopiedFieldAction::RefreshReplaceOverride =>
-            Some(super::script_overrides::OverrideWrite::Reset),
+            Some(super::value_overrides::OverrideWrite::Automatic),
         CopiedFieldAction::Refresh | CopiedFieldAction::Unspecified => None,
     };
-    Ok(super::script_overrides::resolve(mode, None, (!current.is_empty()).then_some(current))?
-        .unwrap_or(Cell::Empty))
+    super::value_overrides::resolve(mode, None, current)
 }
 
 pub(crate) async fn run(
@@ -732,8 +730,8 @@ pub(crate) async fn run(
         let position = field.position(&current).ok_or_else(unsupported)?;
         let new = &latest[&field.key];
         let (copied, manual) = match stored.get(name) {
-            Some(pair) => (&pair.copied, &pair.stored),
-            None if !field.overridable => (&before.values[name], &Cell::Empty),
+            Some(pair) => (&pair.copied, pair.manual.as_ref()),
+            None if !field.overridable => (&before.values[name], None),
             None => return Err(unsupported()),
         };
         let latest_value = &new_values[name];
@@ -741,7 +739,7 @@ pub(crate) async fn run(
         let refresh = matches!(action, CopiedFieldAction::Refresh | CopiedFieldAction::RefreshReplaceOverride);
         let next_manual = selected_manual(action, manual)?;
         let next_copy = if refresh { latest_value } else { copied };
-        let after = if next_manual.is_empty() { next_copy } else { &next_manual };
+        let after = next_manual.as_ref().unwrap_or(next_copy);
         if !companions.contains(name) {
             result.fields.push(CopiedField {
                 column: column.display_name.clone(),
@@ -751,7 +749,7 @@ pub(crate) async fn run(
                 source_version: position.version,
                 latest_version: new.version,
                 copied: Some(copied.to_proto()),
-                manual: (!manual.is_empty()).then(|| manual.to_proto()),
+                manual: manual.map(Cell::to_proto),
                 latest: Some(latest_value.to_proto()),
                 after: Some(after.to_proto()),
                 source_entry_id: position.ledger_entry_ids.get(&field.source_column).copied().flatten(),
@@ -759,7 +757,7 @@ pub(crate) async fn run(
             });
         }
         let pin_changed = refresh && field.own_position(position) != field.own_position(new);
-        if !pin_changed && manual.same_value(&next_manual) && copied.same_value(next_copy) { continue }
+        if !pin_changed && link_projections::same_override(manual, next_manual.as_ref()) && copied.same_value(next_copy) { continue }
         // A projected link can itself feed more terms. Changing its target
         // requires a whole-link selection so no old child pin is reattached.
         if field.nested_key.is_some() && !copied.same_value(next_copy)
@@ -776,7 +774,8 @@ pub(crate) async fn run(
         plan.replacements.insert(name.clone(), Replacement {
             target: Some(position.id),
             copied: next_copy.clone(),
-            manual: field.overridable.then_some(next_manual),
+            overridable: field.overridable,
+            manual: next_manual,
         });
         plan.changed.insert(name.clone());
     }
@@ -801,6 +800,14 @@ pub(crate) async fn run(
     for field in &result.fields {
         let name = names.physical(&field.column)?;
         if Some(after.values[name].to_proto()) != field.after { return Err(unsupported()) }
+        if let Some(change) = plan.replacements.get(name)
+            && change.overridable
+            && after.copies.get(name).is_none_or(|saved| {
+                saved.manual != change.manual || !same_copy(&saved.copied, &change.copied)
+            })
+        {
+            return Err(unsupported());
+        }
     }
     result.changes = table.changes(id, &before, &after, false).changes;
     result.ledgers = effects.changes;
@@ -862,14 +869,15 @@ mod tests {
 
     #[test]
     fn only_a_reset_or_explicit_replacement_removes_an_override() {
-        let manual = Cell::Integer(130);
-        for action in [CopiedFieldAction::Unspecified, CopiedFieldAction::Refresh] {
-            assert_eq!(selected_manual(action, &manual).unwrap(), manual);
+        for manual in [Cell::Integer(130), Cell::Empty] {
+            for action in [CopiedFieldAction::Unspecified, CopiedFieldAction::Refresh] {
+                assert_eq!(selected_manual(action, Some(&manual)).unwrap().as_ref(), Some(&manual));
+            }
+            for action in [CopiedFieldAction::ResetOverride, CopiedFieldAction::RefreshReplaceOverride] {
+                assert_eq!(selected_manual(action, Some(&manual)).unwrap(), None);
+            }
         }
-        for action in [CopiedFieldAction::ResetOverride, CopiedFieldAction::RefreshReplaceOverride] {
-            assert_eq!(selected_manual(action, &manual).unwrap(), Cell::Empty);
-        }
-        assert!(selected_manual(CopiedFieldAction::ResetOverride, &Cell::Empty).is_err());
+        assert!(selected_manual(CopiedFieldAction::ResetOverride, None).is_err());
     }
 
     #[test]

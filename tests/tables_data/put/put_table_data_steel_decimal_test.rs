@@ -1,6 +1,7 @@
 use server::db::DatabaseContext;
 // tests/tables_data/put/put_table_data_steel_decimal_test.rs
 
+use common::cell_input::value_writes;
 use common::proto::kompress::{
     table_definition::{ColumnDefinition, PostTableDefinitionRequest},
     table_script::PostTableScriptRequest,
@@ -266,7 +267,7 @@ async fn create_initial_record(
     let data_request = PostTableDataRequest {
         profile_name: profile_name.to_string(),
         table_name: table_name.to_string(),
-        data,
+        data: value_writes(data),
     };
 
     let response = post_table_data(pool, data_request, indexer_tx)
@@ -324,7 +325,7 @@ async fn test_put_basic_arithmetic_validation_success(pool: sqlx::PgPool) {
         profile_name: "test_put_arithmetic".to_string(),
         table_name: "invoice".to_string(),
         id: record_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
 
@@ -380,7 +381,7 @@ async fn test_put_basic_arithmetic_validation_failure(pool: sqlx::PgPool) {
         profile_name: "test_put_arithmetic_fail".to_string(),
         table_name: "invoice".to_string(),
         id: record_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
 
@@ -444,7 +445,7 @@ async fn test_put_complex_formula_validation(pool: sqlx::PgPool) {
         profile_name: "test_put_complex".to_string(),
         table_name: "order".to_string(),
         id: record_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
 
@@ -499,7 +500,7 @@ async fn test_put_division_with_precision(pool: sqlx::PgPool) {
         profile_name: "test_put_division".to_string(),
         table_name: "calculation".to_string(),
         id: record_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
 
@@ -641,7 +642,7 @@ async fn test_put_advanced_math_functions(pool: sqlx::PgPool) {
     let initial_request = PostTableDataRequest {
         profile_name: "test_put_advanced_math".to_string(),
         table_name: "calculations".to_string(),
-        data: initial_data,
+        data: value_writes(initial_data),
     };
     let record_id = post_table_data(&pool, initial_request, &indexer_tx)
         .await
@@ -672,7 +673,7 @@ async fn test_put_advanced_math_functions(pool: sqlx::PgPool) {
         profile_name: "test_put_advanced_math".to_string(),
         table_name: "calculations".to_string(),
         id: record_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
 
@@ -863,7 +864,7 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
     let initial_request = PostTableDataRequest {
         profile_name: "test_put_financial".to_string(),
         table_name: "finance".to_string(),
-        data: initial_data,
+        data: value_writes(initial_data),
     };
     let record_id = post_table_data(&pool, initial_request, &indexer_tx)
         .await
@@ -906,7 +907,7 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
         profile_name: "test_put_financial".to_string(),
         table_name: "finance".to_string(),
         id: record_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
 
@@ -948,7 +949,7 @@ async fn test_put_partial_update_with_validation(pool: sqlx::PgPool) {
         profile_name: "test_put_partial".to_string(),
         table_name: "invoice".to_string(),
         id: record_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
 
@@ -980,7 +981,7 @@ async fn test_put_partial_update_with_validation(pool: sqlx::PgPool) {
         profile_name: "test_put_partial".to_string(),
         table_name: "invoice".to_string(),
         id: record_id,
-        data: failing_update_data,
+        data: value_writes(failing_update_data),
         expected_revision: 1,
     };
 
@@ -1014,7 +1015,7 @@ async fn test_put_no_data_update(pool: sqlx::PgPool) {
         profile_name: "test_put_empty".to_string(),
         table_name: "invoice".to_string(),
         id: record_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
 
@@ -1043,7 +1044,7 @@ async fn test_put_record_not_found(pool: sqlx::PgPool) {
         profile_name: "test_put_not_found".to_string(),
         table_name: "invoice".to_string(),
         id: 99999,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
 
@@ -1094,7 +1095,7 @@ async fn test_put_steel_script_error_handling(pool: sqlx::PgPool) {
         profile_name: "test_put_errors".to_string(),
         table_name: "error_test".to_string(),
         id: record_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
 
@@ -1233,7 +1234,7 @@ async fn test_decimal_precision_behavior(pool: sqlx::PgPool) {
     let initial_request = PostTableDataRequest {
         profile_name: "test_precision".to_string(),
         table_name: "precision_test".to_string(),
-        data: initial_data,
+        data: value_writes(initial_data),
     };
     let record_id = post_table_data(&pool, initial_request, &indexer_tx)
         .await
@@ -1270,7 +1271,7 @@ async fn test_decimal_precision_behavior(pool: sqlx::PgPool) {
         profile_name: "test_precision".to_string(),
         table_name: "precision_test".to_string(),
         id: record_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
 
@@ -1465,7 +1466,7 @@ async fn create_initial_record_via_handler(
     let request = PostTableDataRequest {
         profile_name: profile_name.to_string(),
         table_name: table_name.to_string(),
-        data,
+        data: value_writes(data),
     };
 
     let response = post_table_data(pool, request, indexer_tx).await?;
@@ -1538,7 +1539,7 @@ async fn test_put_complex_formula_validation_via_handlers(pool: sqlx::PgPool) {
         profile_name: "test_put_complex_handlers".to_string(),
         table_name: "order".to_string(),
         id: record_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
 
@@ -1616,7 +1617,7 @@ async fn test_put_basic_arithmetic_validation_via_handlers(pool: sqlx::PgPool) {
         profile_name: "test_put_arithmetic_handlers".to_string(),
         table_name: "invoice".to_string(),
         id: record_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
 
@@ -1688,7 +1689,7 @@ async fn test_put_arithmetic_validation_failure_via_handlers(pool: sqlx::PgPool)
         profile_name: "test_put_arithmetic_fail_handlers".to_string(),
         table_name: "invoice".to_string(),
         id: record_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
 

@@ -376,7 +376,7 @@ async fn create_initial_advanced_record(context: &AdvancedDataTypeTestContext) -
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
-        data: initial_data,
+        data: value_writes(initial_data),
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
@@ -395,7 +395,7 @@ async fn create_initial_financial_update_row(context: &FinancialUpdateTestContex
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
-        data: initial_data,
+        data: value_writes(initial_data),
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
@@ -431,7 +431,7 @@ async fn create_initial_integer_row(context: &IntegerRobustnessTestContext, tabl
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: table_name.to_string(),
-        data: initial_data,
+        data: value_writes(initial_data),
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
@@ -464,7 +464,7 @@ async fn test_update_valid_foreign_key_reference(
     let category1_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
-        data: category1_data,
+        data: value_writes(category1_data),
     };
     let category1_response = post_table_data(&context.pool, category1_request, &context.indexer_tx).await.unwrap();
 
@@ -473,7 +473,7 @@ async fn test_update_valid_foreign_key_reference(
     let category2_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
-        data: category2_data,
+        data: value_writes(category2_data),
     };
     let category2_response = post_table_data(&context.pool, category2_request, &context.indexer_tx).await.unwrap();
 
@@ -486,7 +486,7 @@ async fn test_update_valid_foreign_key_reference(
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
-        data: product_data,
+        data: value_writes(product_data),
     };
     let product_response = post_table_data(&context.pool, product_request, &context.indexer_tx).await.unwrap();
 
@@ -499,7 +499,7 @@ async fn test_update_valid_foreign_key_reference(
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
         id: product_response.inserted_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
 
@@ -547,7 +547,7 @@ async fn test_update_nonexistent_foreign_key_reference(
     let category_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
-        data: category_data,
+        data: value_writes(category_data),
     };
     let category_response = post_table_data(&context.pool, category_request, &context.indexer_tx).await.unwrap();
 
@@ -559,7 +559,7 @@ async fn test_update_nonexistent_foreign_key_reference(
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
-        data: product_data,
+        data: value_writes(product_data),
     };
     let product_response = post_table_data(&context.pool, product_request, &context.indexer_tx).await.unwrap();
 
@@ -571,7 +571,7 @@ async fn test_update_nonexistent_foreign_key_reference(
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
         id: product_response.inserted_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
 
@@ -604,7 +604,7 @@ async fn test_update_optional_foreign_key_to_null(
     let category_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
-        data: category_data,
+        data: value_writes(category_data),
     };
     let category_response = post_table_data(&context.pool, category_request, &context.indexer_tx).await.unwrap();
 
@@ -616,7 +616,7 @@ async fn test_update_optional_foreign_key_to_null(
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
-        data: product_data,
+        data: value_writes(product_data),
     };
     let product_response = post_table_data(&context.pool, product_request, &context.indexer_tx).await.unwrap();
 
@@ -630,7 +630,7 @@ async fn test_update_optional_foreign_key_to_null(
     let order_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.order_table.clone(),
-        data: order_data,
+        data: value_writes(order_data),
     };
     let order_response = post_table_data(&context.pool, order_request, &context.indexer_tx).await.unwrap();
 
@@ -643,7 +643,7 @@ async fn test_update_optional_foreign_key_to_null(
         profile_name: context.profile_name.clone(),
         table_name: context.order_table.clone(),
         id: order_response.inserted_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
 
@@ -708,7 +708,7 @@ async fn test_update_decimal_precision_comprehensive(
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             id: created.id,
-            data: update_data,
+            data: value_writes(update_data),
             expected_revision: revision,
         };
 
@@ -771,7 +771,7 @@ async fn test_update_integer_boundary_values_comprehensive(
             profile_name: context.profile_name.clone(),
             table_name: context.integer_only_table.clone(),
             id: created.id,
-            data: update_data,
+            data: value_writes(update_data),
             expected_revision: revision,
         };
 
@@ -838,7 +838,7 @@ async fn test_update_bigint_boundary_values_comprehensive(
             profile_name: context.profile_name.clone(),
             table_name: context.bigint_only_table.clone(),
             id: created.id,
-            data: update_data,
+            data: value_writes(update_data),
             expected_revision: revision,
         };
 
@@ -900,7 +900,7 @@ async fn test_update_integer_overflow_rejection_i32(
             profile_name: context.profile_name.clone(),
             table_name: context.integer_only_table.clone(),
             id: record_id,
-            data: update_data,
+            data: value_writes(update_data),
             expected_revision: 1,
         };
 
@@ -942,7 +942,7 @@ async fn test_update_float_precision_edge_cases(
             profile_name: context.profile_name.clone(),
             table_name: context.integer_only_table.clone(),
             id: record_id,
-            data: update_data,
+            data: value_writes(update_data),
             expected_revision: 1,
         };
 
@@ -987,7 +987,7 @@ async fn test_update_mixed_integer_types_same_record(
             profile_name: context.profile_name.clone(),
             table_name: context.mixed_integer_table.clone(),
             id: created.id,
-            data: update_data,
+            data: value_writes(update_data),
             expected_revision: revision,
         };
 
@@ -1057,7 +1057,7 @@ async fn test_update_mixed_null_and_valid_data_comprehensive(
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
 

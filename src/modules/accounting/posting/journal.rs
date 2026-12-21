@@ -27,7 +27,7 @@ use crate::column_types::money::{
     self as amounts, IsoMoney, money_to_proto, require_iso_currency_code,
 };
 use crate::currency_conversion::{
-    ConversionContext, ConversionRequest, ConversionTarget, RecordReference,
+    ConversionContext, ConversionRequest, ConversionResult, ConversionTarget, RecordReference,
 };
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 
@@ -95,9 +95,15 @@ pub(crate) async fn manual_conversion_lines(
 
 pub(super) struct PreparedJournalAmount {
     pub(super) amount: IsoMoney,
-    pub(super) original: Option<IsoMoney>,
+    conversion: Option<ConversionResult>,
     pub(super) conversion_evidence_id: Option<i64>,
     pub(super) conversion_table_definition_id: Option<i64>,
+}
+
+impl PreparedJournalAmount {
+    pub(super) fn original(&self) -> Option<IsoMoney> {
+        self.conversion.as_ref().map(|value| value.original)
+    }
 }
 
 pub async fn post_journal(
@@ -132,13 +138,23 @@ pub(crate) async fn post_journal_in_transaction(
     request: PostJournalRequest,
     actor: Option<Uuid>,
 ) -> Result<i64, Status> {
+    post_journal_with_conversions(tx, request, actor).await.map(|(id, _)| id)
+}
+
+/// Return the exact conversions recorded by posting, in line order. A caller
+/// confirming a preview must compare these before committing its transaction.
+pub(crate) async fn post_journal_with_conversions(
+    tx: &mut Transaction<'_, Postgres>,
+    request: PostJournalRequest,
+    actor: Option<Uuid>,
+) -> Result<(i64, Vec<ConversionResult>), Status> {
     let mut savepoint = sqlx::Acquire::begin(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
     match post_journal_changes(&mut savepoint, request, actor).await {
-        Ok(id) => {
+        Ok(posted) => {
             savepoint.commit().await.map_err(crate::error::internal)?;
-            Ok(id)
+            Ok(posted)
         }
         Err(error) => {
             savepoint.rollback().await.map_err(crate::error::internal)?;
@@ -151,7 +167,7 @@ async fn post_journal_changes(
     tx: &mut Transaction<'_, Postgres>,
     request: PostJournalRequest,
     actor: Option<Uuid>,
-) -> Result<i64, Status> {
+) -> Result<(i64, Vec<ConversionResult>), Status> {
     let PostJournalRequest {
         profile_name,
         journal_id,
@@ -258,6 +274,7 @@ async fn post_journal_changes(
     let posting = validate_manual_posting(&posting_currency, lines)?;
     let first_line_number = next_line_number(tx, &relations, journal_id).await?;
     let lines_definition_id = journal_lines_definition_id(tx, &relations).await?;
+    let mut conversions = Vec::new();
     for (index, (line, conversion_options)) in posting
         .lines()
         .iter()
@@ -307,8 +324,8 @@ async fn post_journal_changes(
             line.side().as_str(),
             *prepared_amount.amount.amount(),
             line.description(),
-            prepared_amount.original.map(|money| *money.amount()),
-            prepared_amount.original.map(|money| money.currency().iso_alpha_code),
+            prepared_amount.original().map(|money| *money.amount()),
+            prepared_amount.original().map(|money| money.currency().iso_alpha_code),
             prepared_amount.conversion_evidence_id,
             prepared_amount.conversion_table_definition_id,
             transaction_date.to_sqlx() as _,
@@ -316,6 +333,9 @@ async fn post_journal_changes(
         .execute(&mut **tx)
         .await
         .map_err(|error| journal_mutation_error("post journal line", error))?;
+        if let Some(conversion) = prepared_amount.conversion {
+            conversions.push(conversion);
+        }
         record_journal_lines(tx, &relations, &[line_id]).await?;
     }
     refresh_journal_totals(tx, &relations, journal_id).await?;
@@ -332,7 +352,7 @@ async fn post_journal_changes(
         crate::error::internal(format!("Failed to persist journal indexing job: {}", error))
     })?;
 
-    Ok(journal_id)
+    Ok((journal_id, conversions))
 }
 
 pub async fn close_journal(
@@ -1094,8 +1114,8 @@ pub async fn correct_journal(
             replacement.side().as_str(),
             *prepared.amount.amount(),
             replacement.description(),
-            prepared.original.map(|money| *money.amount()),
-            prepared.original.map(|money| money.currency().iso_alpha_code),
+            prepared.original().map(|money| *money.amount()),
+            prepared.original().map(|money| money.currency().iso_alpha_code),
             prepared.conversion_evidence_id,
             prepared.conversion_table_definition_id,
             correction_date.to_sqlx() as _,
@@ -1755,6 +1775,25 @@ fn journal_conversion_request(
     }))
 }
 
+pub(crate) async fn preview_journal_conversions(
+    tx: &mut Transaction<'_, Postgres>,
+    relations: &AccountingRelations,
+    journal: &PostJournalRequest,
+    accounting_currency: &str,
+) -> Result<Vec<ConversionResult>, Status> {
+    let date = resolve_create_accounting_date(&journal.accounting_date)?;
+    let mut conversions = Vec::new();
+    for line in &journal.lines {
+        let money = amounts::read_money_proto_in(line.amount.as_ref(), &journal.currency)?;
+        if let Some(request) = journal_conversion_request(
+            relations, &money, accounting_currency, date, line.conversion_options.clone(),
+        )? {
+            conversions.push(crate::currency_conversion::preview(tx, &request).await?);
+        }
+    }
+    Ok(conversions)
+}
+
 pub(super) async fn preview_journal_amount(
     tx: &mut Transaction<'_, Postgres>, relations: &AccountingRelations,
     money: &IsoMoney, accounting_currency: &str, date: Date,
@@ -1779,7 +1818,7 @@ pub(super) async fn prepare_journal_amount(
 ) -> Result<PreparedJournalAmount, Status> {
     let Some(request) = journal_conversion_request(relations, money, accounting_currency,
         conversion_basis_date, conversion_options)? else {
-        return Ok(PreparedJournalAmount { amount: *money, original: None,
+        return Ok(PreparedJournalAmount { amount: *money, conversion: None,
             conversion_evidence_id: None, conversion_table_definition_id: None });
     };
     let posted_value = RecordReference {
@@ -1801,7 +1840,7 @@ pub(super) async fn prepare_journal_amount(
     .await?;
     Ok(PreparedJournalAmount {
         amount: conversion.conversion.converted,
-        original: Some(*money),
+        conversion: Some(conversion.conversion),
         conversion_evidence_id: Some(conversion.evidence_id),
         conversion_table_definition_id: Some(conversion.table_definition_id),
     })
@@ -1971,7 +2010,7 @@ mod tests {
                 PostTableDataRequest {
                     profile_name: "company".into(),
                     table_name: "accounts".into(),
-                    data: std::collections::HashMap::from([(
+                    data: common::cell_input::value_writes([(
                         "code".into(),
                         common::proto::kompress::common::CellValue {
                             kind: Some(common::proto::kompress::common::cell_value::Kind::Text(code.into())),

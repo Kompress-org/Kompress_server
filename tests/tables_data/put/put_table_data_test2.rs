@@ -144,7 +144,7 @@ async fn create_initial_data_type_row(context: &DataTypeTestContext) -> CreatedT
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
-        data: initial_data,
+        data: value_writes(initial_data),
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
@@ -169,7 +169,7 @@ async fn create_initial_financial_row(context: &FinancialTestContext) -> Created
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
-        data: initial_data,
+        data: value_writes(initial_data),
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
@@ -221,7 +221,7 @@ async fn test_update_unicode_special_characters_comprehensive(
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             id: record_id,
-            data: update_data,
+            data: value_writes(update_data),
             expected_revision: 1,
         };
 
@@ -272,7 +272,7 @@ async fn test_update_text_named_telefon_accepts_various_lengths(#[future] test_c
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             id: record_id,
-            data: update_data,
+            data: value_writes(update_data),
             expected_revision: 1,
         };
 
@@ -309,7 +309,7 @@ async fn test_update_large_text_fields(#[future] test_context: TestContext) {
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             id: record_id,
-            data: update_data,
+            data: value_writes(update_data),
             expected_revision: 1,
         };
 
@@ -359,7 +359,7 @@ async fn test_update_correct_data_types_success(
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
-        data,
+        data: value_writes(data),
         expected_revision: 1,
     };
 
@@ -417,7 +417,7 @@ async fn test_update_type_mismatch_string_for_boolean(
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
-        data,
+        data: value_writes(data),
         expected_revision: 1,
     };
 
@@ -447,7 +447,7 @@ async fn test_update_invalid_timestamp_format(
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
-        data,
+        data: value_writes(data),
         expected_revision: 1,
     };
 
@@ -477,7 +477,7 @@ async fn test_update_float_for_integer_field(
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
-        data,
+        data: value_writes(data),
         expected_revision: 1,
     };
 
@@ -512,7 +512,7 @@ async fn test_update_valid_decimal_string(
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
-        data,
+        data: value_writes(data),
         expected_revision: 1,
     };
 
@@ -565,7 +565,7 @@ async fn test_update_decimal_from_number_fails(
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
-        data,
+        data: value_writes(data),
         expected_revision: 1,
     };
 
@@ -594,7 +594,7 @@ async fn test_update_invalid_decimal_string_fails(
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
-        data,
+        data: value_writes(data),
         expected_revision: 1,
     };
 
@@ -638,7 +638,7 @@ async fn test_update_integer_boundary_values(
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             id: record_id,
-            data,
+            data: value_writes(data),
             expected_revision: 1,
         };
 
@@ -673,7 +673,7 @@ async fn test_update_bigint_number_value_range_rejection(
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             id: record_id,
-            data,
+            data: value_writes(data),
             expected_revision: 1,
         };
 
@@ -720,7 +720,7 @@ async fn test_update_rapid_sequential_operations(#[future] test_context: TestCon
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             id: *record_id,
-            data: update_data,
+            data: value_writes(update_data),
             expected_revision: 1,
         };
 
@@ -768,7 +768,7 @@ async fn test_update_nonexistent_profile_error(#[future] test_context: TestConte
         profile_name: "nonexistent_profile".into(),
         table_name: context.table_name.clone(),
         id: created.id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: created.row_revision,
     };
 
@@ -798,7 +798,7 @@ async fn test_update_nonexistent_table_error(#[future] test_context: TestContext
         profile_name: context.profile_name.clone(),
         table_name: "nonexistent_table".into(),
         id: record_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
 
@@ -835,7 +835,7 @@ async fn test_update_null_values_for_all_types(
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
-        data,
+        data: value_writes(data),
         expected_revision: 1,
     };
 
@@ -907,7 +907,7 @@ async fn test_update_valid_timestamp_formats(
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             id: record_id,
-            data,
+            data: value_writes(data),
             expected_revision: 1,
         };
 
@@ -932,7 +932,7 @@ async fn test_update_indexer_command_generation(#[future] test_context: TestCont
     let create_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
-        data: initial_data,
+        data: value_writes(initial_data),
     };
 
     let create_response = post_table_data(&context.pool, create_request, &indexer_tx).await.unwrap();
@@ -953,7 +953,7 @@ async fn test_update_indexer_command_generation(#[future] test_context: TestCont
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: create_response.row_revision,
     };
 
@@ -1000,7 +1000,7 @@ async fn test_update_indexer_failure_resilience(#[future] test_context: TestCont
     let create_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
-        data: initial_data,
+        data: value_writes(initial_data),
     };
 
     let create_response = post_table_data(&context.pool, create_request, &working_indexer_tx).await.unwrap();
@@ -1018,7 +1018,7 @@ async fn test_update_indexer_failure_resilience(#[future] test_context: TestCont
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
 
@@ -1095,7 +1095,7 @@ async fn test_update_empty_strings_become_null(#[future] test_context: TestConte
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             id: record_id,
-            data: update_data,
+            data: value_writes(update_data),
             expected_revision: 1,
         };
 
@@ -1151,7 +1151,7 @@ async fn test_update_empty_string_to_null_then_to_value(#[future] test_context: 
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: created.id,
-        data: update_to_empty,
+        data: value_writes(update_to_empty),
         expected_revision: created.row_revision,
     };
 
@@ -1186,7 +1186,7 @@ async fn test_update_empty_string_to_null_then_to_value(#[future] test_context: 
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: created.id,
-        data: update_to_values,
+        data: value_writes(update_to_values),
         expected_revision: response1.row_revision,
     };
 
@@ -1264,7 +1264,7 @@ async fn test_update_mixed_null_transitions_comprehensive(#[future] test_context
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             id: created.id,
-            data: update_data.clone(),
+            data: value_writes(update_data.clone()),
             expected_revision: revision,
         };
 
@@ -1325,7 +1325,7 @@ async fn test_update_indexer_multiple_rapid_updates(#[future] test_context: Test
     let create_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
-        data: HashMap::from([(
+        data: value_writes([(
             "firma".to_string(),
             string_to_proto_value("Rapid Update Test"),
         )]),
@@ -1362,7 +1362,7 @@ async fn test_update_indexer_multiple_rapid_updates(#[future] test_context: Test
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             id: record_id,
-            data: update_data,
+            data: value_writes(update_data),
             expected_revision: revision,
         };
 

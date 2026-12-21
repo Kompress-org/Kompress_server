@@ -1,5 +1,5 @@
-use std::collections::HashMap;
 
+use common::cell_input::value_writes;
 use common::proto::kompress::accounting::{CloseJournalRequest, GetJournalRequest};
 use common::proto::kompress::common::cell_value::Kind;
 use common::proto::kompress::common::{CellValue as Value, LinkValue};
@@ -155,7 +155,7 @@ async fn lookup_head_link_syncs_open_journal_and_blocks_closed_header_edits() {
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "Doklady".into(),
-            data: HashMap::from([
+            data: value_writes([
                 ("C.dokladu".into(), text("1001")),
                 ("Datum".into(), date("2026-03-15")),
                 ("Poznamka".into(), text("initial")),
@@ -171,7 +171,7 @@ async fn lookup_head_link_syncs_open_journal_and_blocks_closed_header_edits() {
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "Uctovnictvo".into(),
-            data: HashMap::from([
+            data: value_writes([
                 ("C.dokladu".into(), link(head.inserted_id)),
                 ("account".into(), text("501")),
                 ("debit".into(), eur("100.00")),
@@ -192,7 +192,7 @@ async fn lookup_head_link_syncs_open_journal_and_blocks_closed_header_edits() {
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "Uctovnictvo".into(),
-            data: HashMap::from([
+            data: value_writes([
                 ("C.dokladu".into(), link(head.inserted_id)),
                 ("account".into(), text("321")),
                 ("credit".into(), eur("100.00")),
@@ -211,7 +211,7 @@ async fn lookup_head_link_syncs_open_journal_and_blocks_closed_header_edits() {
             table_name: "Doklady".into(),
             id: head.inserted_id,
             expected_revision: head.row_revision,
-            data: HashMap::from([
+            data: value_writes([
                 ("C.dokladu".into(), text("1001-A")),
                 ("Datum".into(), date("2026-03-20")),
             ]),
@@ -273,7 +273,7 @@ async fn lookup_head_link_syncs_open_journal_and_blocks_closed_header_edits() {
             table_name: "Doklady".into(),
             id: head.inserted_id,
             expected_revision: updated_head.row_revision,
-            data: HashMap::from([("Poznamka".into(), text("after close"))]),
+            data: value_writes([("Poznamka".into(), text("after close"))]),
         },
         &indexer_tx,
     )
@@ -288,7 +288,7 @@ async fn lookup_head_link_syncs_open_journal_and_blocks_closed_header_edits() {
             table_name: "Doklady".into(),
             id: head.inserted_id,
             expected_revision: after_note.row_revision,
-            data: HashMap::from([("Datum".into(), date("2026-03-25"))]),
+            data: value_writes([("Datum".into(), date("2026-03-25"))]),
         },
         &indexer_tx,
     )
@@ -303,7 +303,7 @@ async fn lookup_head_link_syncs_open_journal_and_blocks_closed_header_edits() {
             table_name: "Doklady".into(),
             id: head.inserted_id,
             expected_revision: after_note.row_revision,
-            data: HashMap::from([("C.dokladu".into(), text("1001-B"))]),
+            data: value_writes([("C.dokladu".into(), text("1001-B"))]),
         },
         &indexer_tx,
     )
@@ -324,7 +324,7 @@ async fn copied_head_link_posts_from_saved_snapshot() {
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "Doklady".into(),
-            data: HashMap::from([
+            data: value_writes([
                 ("C.dokladu".into(), text("2001")),
                 ("Datum".into(), date("2026-04-10")),
                 ("Poznamka".into(), text("copied head")),
@@ -340,7 +340,7 @@ async fn copied_head_link_posts_from_saved_snapshot() {
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "Uctovnictvo".into(),
-            data: HashMap::from([
+            data: value_writes([
                 ("C.dokladu".into(), link(head.inserted_id)),
                 ("account".into(), text("501")),
                 ("debit".into(), eur("50.00")),

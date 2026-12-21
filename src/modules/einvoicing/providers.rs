@@ -1,6 +1,5 @@
-//! Access points known to speak a protocol. Each answered a sign-in with its
-//! protocol's error on 2026-10-13; only the public test service was used
-//! further.
+//! Access point presets. SAPI sending also requires validation without
+//! dispatch on the configured provider, as documented by MRP.
 
 use common::proto::kompress::einvoicing as api;
 
@@ -17,16 +16,32 @@ struct Known {
 
 const KNOWN: &[Known] = &[
     Known {
+        name: "iPoštár",
+        protocol: Protocol::Ipostar,
+        endpoint: digital_postman::IPOSTAR_ENDPOINT,
+        documentation_url: "https://ipostar.app/vyvojari",
+        description: "",
+        test: None,
+    },
+    Known {
         name: "SAPI-SK test service",
         protocol: Protocol::SapiSk,
         endpoint: "https://www.sapi-sk.sk/sapi",
         documentation_url: "https://www.sapi-sk.sk",
-        description: "The public test service of the standard. Accepts any document and lists sample received ones; nothing reaches the Peppol network.",
+        description: "The standard's public test service. Use sample documents only. Sending requires provider validation support.",
         test: Some((
             "demo_swagger_client",
             "demo_secret_swagger_12345",
             "0245:1234567890",
         )),
+    },
+    Known {
+        name: "MRP Digitálny poštár",
+        protocol: Protocol::SapiSk,
+        endpoint: "https://ap.mrp.sk/sapi",
+        documentation_url: "https://test.ap.mrp.sk/manual/integrators/",
+        description: "Create a separate SAPI client for Kompress in your company's MRP portal.",
+        test: None,
     },
     Known {
         name: "eFaktura.sk",
@@ -64,7 +79,13 @@ pub(crate) fn all() -> Vec<api::Provider> {
                 protocol: known.protocol.to_proto() as i32,
                 endpoint: known.endpoint.into(),
                 documentation_url: known.documentation_url.into(),
-                description: known.description.into(),
+                description: if known.protocol == Protocol::Ipostar {
+                    crate::i18n::text("server-postman-ipostar")
+                } else {
+                    known.description.into()
+                },
+                capabilities: super::postman::capabilities(known.protocol),
+                credential_names: known.protocol.credentials().iter().map(|name| name.to_string()).collect(),
                 test_credentials: known
                     .test
                     .map(|_| {

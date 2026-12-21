@@ -1,0 +1,223 @@
+//! The server owns channel identity, grants, checkpoints and submissions.
+//! The provider owns wire formats and remote operations.
+
+use common::proto::kompress::einvoicing as api;
+use digital_postman::{IPOSTAR_ENDPOINT, Kind, Provider};
+use tonic::{Code, Status};
+
+use super::protocol::Protocol;
+use super::storage::{self, Channel};
+use super::{invalid_channel, provider_failed, service};
+use crate::db::DatabaseContext;
+
+pub(super) mod inbox;
+pub(super) mod routing;
+mod tracking;
+
+pub(super) use tracking::{Summary, decode, evidence, initial, record, sync, verify_submission};
+
+pub(super) fn capabilities(protocol: Protocol) -> Vec<i32> {
+    use api::ProviderCapability::*;
+    let Some(kind) = protocol.postman() else {
+        return vec![];
+    };
+    let capabilities = kind.capabilities();
+    let mut supported = vec![Send, Receive, Validate];
+    if capabilities.outgoing_status {
+        supported.push(Track);
+    }
+    if capabilities.evidence {
+        supported.extend([Evidence, Receipt]);
+    }
+    supported.into_iter().map(i32::from).collect()
+}
+
+pub(super) fn endpoint(protocol: Protocol, input: &api::Channel) -> Result<&str, Status> {
+    let endpoint = input.endpoint.trim();
+    if protocol != Protocol::Ipostar {
+        return Ok(endpoint);
+    }
+    if (!endpoint.is_empty() && endpoint != IPOSTAR_ENDPOINT)
+        || !input.headers.is_empty()
+        || (!input.disabled && input.participant_id.trim().is_empty())
+    {
+        return Err(crate::i18n::status(
+            Code::InvalidArgument,
+            "server-postman-config",
+        ));
+    }
+    Ok(IPOSTAR_ENDPOINT)
+}
+
+pub(super) fn changed() -> Status {
+    crate::i18n::status(Code::Aborted, "server-postman-changed")
+}
+
+fn wrong_account() -> Status {
+    crate::i18n::status(Code::FailedPrecondition, "server-postman-account")
+}
+
+pub(super) fn require_active(channel: &Channel) -> Result<(), Status> {
+    if channel.disabled {
+        return Err(crate::i18n::status(
+            Code::FailedPrecondition,
+            "server-postman-disabled",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn environment(sandbox: Option<bool>) -> api::ProviderEnvironment {
+    match sandbox {
+        Some(true) => api::ProviderEnvironment::Sandbox,
+        Some(false) => api::ProviderEnvironment::Production,
+        None => api::ProviderEnvironment::Unspecified,
+    }
+}
+
+fn connector(channel: &Channel) -> Result<Provider<'_>, Status> {
+    service::ready(channel)?;
+    match channel.protocol {
+        Protocol::SapiSk => Ok(Provider::sapi(
+            &channel.endpoint,
+            &channel.credentials,
+            &channel.headers,
+        )),
+        Protocol::Ipostar => {
+            if channel.endpoint != IPOSTAR_ENDPOINT
+                || !channel.headers.is_empty()
+                || (!channel.disabled && channel.participant_id.is_empty())
+            {
+                return Err(wrong_account());
+            }
+            Provider::ipostar(&channel.credentials["api_key"]).map_err(provider_failed)
+        }
+        Protocol::HttpPost => Err(invalid_channel(
+            "an HTTP POST endpoint is tried only by sending a document",
+        )),
+    }
+}
+
+pub(super) async fn test(
+    db: &DatabaseContext,
+    schema: i64,
+    channel: &Channel,
+) -> Result<api::TestChannelResponse, Status> {
+    let test = connector(channel)?
+        .test(&channel.participant_id)
+        .await
+        .map_err(provider_failed)?;
+    if channel.protocol == Protocol::Ipostar {
+        let pinned = sqlx::query_scalar::<_, Option<bool>>(
+            "SELECT sandbox FROM einvoicing_channels WHERE schema_id = $1 AND id = $2",
+        )
+        .bind(schema)
+        .bind(channel.id)
+        .fetch_optional(db.pool())
+        .await
+        .map_err(crate::error::internal)?
+        .ok_or_else(changed)?;
+        if pinned.is_some() && pinned != test.sandbox {
+            return Err(wrong_account());
+        }
+    }
+    Ok(api::TestChannelResponse {
+        token_seconds: i64::try_from(test.token_seconds).unwrap_or(i64::MAX),
+        inbox_readable: test.inbox_readable,
+        environment: environment(test.sandbox).into(),
+        company_id: test.company_id,
+        company_name: test.company_name,
+        participant_id: test.participant_id,
+    })
+}
+
+/// Authenticate before handing the provider any XML or using a saved cursor.
+/// Rotation may change a key, never the participant or its environment.
+pub(super) async fn connect<'a>(
+    db: &DatabaseContext,
+    profile: &str,
+    schema: i64,
+    channel: &'a Channel,
+) -> Result<(Provider<'a>, Option<bool>), Status> {
+    require_active(channel)?;
+    let provider = connector(channel)?;
+    if provider.kind() != Kind::Ipostar {
+        return Ok((provider, None));
+    }
+    let account = provider
+        .account(&channel.participant_id)
+        .await
+        .map_err(provider_failed)?;
+    let sandbox = account.sandbox.ok_or_else(wrong_account)?;
+    if !account
+        .participant_id
+        .eq_ignore_ascii_case(&channel.participant_id)
+    {
+        return Err(wrong_account());
+    }
+    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    if service::require_enabled(&mut tx, profile).await? != schema {
+        return Err(changed());
+    }
+    let updated = sqlx::query(
+        "UPDATE einvoicing_channels SET sandbox = $3
+         WHERE schema_id = $1 AND id = $2 AND (sandbox IS NULL OR sandbox = $3)",
+    )
+    .bind(schema)
+    .bind(channel.id)
+    .bind(sandbox)
+    .execute(&mut *tx)
+    .await
+    .map_err(crate::error::internal)?;
+    if updated.rows_affected() != 1 {
+        return Err(wrong_account());
+    }
+    storage::lock_receiver(&mut tx, schema, channel).await?;
+    tx.commit().await.map_err(crate::error::database)?;
+    Ok((provider, Some(sandbox)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_setup_pins_destination_and_allows_only_disabled_discovery() {
+        let mut channel = api::Channel {
+            disabled: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            endpoint(Protocol::Ipostar, &channel).unwrap(),
+            IPOSTAR_ENDPOINT
+        );
+        channel.disabled = false;
+        assert!(endpoint(Protocol::Ipostar, &channel).is_err());
+        channel.participant_id = "0245:1234567890".into();
+        assert_eq!(
+            endpoint(Protocol::Ipostar, &channel).unwrap(),
+            IPOSTAR_ENDPOINT
+        );
+        channel.endpoint = "https://other.invalid".into();
+        assert!(endpoint(Protocol::Ipostar, &channel).is_err());
+        channel.endpoint = IPOSTAR_ENDPOINT.into();
+        channel
+            .headers
+            .insert("X-API-Key".into(), "reflected".into());
+        assert!(endpoint(Protocol::Ipostar, &channel).is_err());
+    }
+
+    #[test]
+    fn providers_advertise_only_supported_operations() {
+        let track = api::ProviderCapability::Track as i32;
+        assert!(!capabilities(Protocol::SapiSk).contains(&track));
+        assert!(capabilities(Protocol::Ipostar).contains(&track));
+        assert!(capabilities(Protocol::HttpPost).is_empty());
+        assert_eq!(Protocol::Ipostar.credentials(), &["api_key"]);
+        assert_eq!(
+            Protocol::Ipostar,
+            Protocol::parse(Protocol::Ipostar.as_str()).unwrap()
+        );
+        assert!(Protocol::from_proto(12345).is_err());
+    }
+}

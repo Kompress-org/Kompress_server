@@ -4,6 +4,7 @@
 
 use crate::common::close_balance_only_fixture as close_accounting_period;
 use crate::common::{money, setup_isolated_db};
+use common::cell_input::value_writes;
 use common::proto::kompress::accounting::{
     AccountingPeriodStatus, AccountingPeriodType, CloseAccountingPeriodRequest,
     CloseJournalRequest, ConfigureAccountingPeriodRequest, JournalLineInput, JournalSide,
@@ -134,7 +135,7 @@ async fn setup_accounting_db(accounts: &[&str]) -> (DatabaseContext, String) {
             PostTableDataRequest {
                 profile_name: profile_name.clone(),
                 table_name: "chart_of_accounts".into(),
-                data: std::collections::HashMap::from([("code".into(), text_value(account))]),
+                data: value_writes([("code".into(), text_value(account))]),
             },
             &indexer_tx,
         )
@@ -183,7 +184,7 @@ async fn account_catalogue_currency_cannot_be_changed_or_cleared() {
             table_name: "chart_of_accounts".into(),
             id: account.data["id"].parse().unwrap(),
             expected_revision: account.data["row_revision"].parse().unwrap(),
-            data: std::collections::HashMap::from([(
+            data: value_writes([(
                 "Mena".into(),
                 Value {
                     kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})),
@@ -244,7 +245,7 @@ async fn account_catalogue_currency_cannot_be_changed_or_cleared() {
                 table_name: "chart_of_accounts".into(),
                 id: account.data["id"].parse().unwrap(),
                 expected_revision: account.data["row_revision"].parse().unwrap(),
-                data: std::collections::HashMap::from([("Mena".into(), currency)]),
+                data: value_writes([("Mena".into(), currency)]),
             },
             &indexer_tx,
             "UTC",
@@ -276,7 +277,7 @@ async fn duplicate_account_path_returns_already_exists() {
         PostTableDataRequest {
             profile_name,
             table_name: "chart_of_accounts".into(),
-            data: std::collections::HashMap::from([("code".into(), text_value("501100"))]),
+            data: value_writes([("code".into(), text_value("501100"))]),
         },
         &indexer_tx,
     )
@@ -302,7 +303,7 @@ async fn imported_deleted_duplicates_restore_safely_and_keep_navigation_exact() 
         indexer_tx: indexer_tx.clone(),
     };
     let deleted_account = || TableDataImportRow {
-        data: std::collections::HashMap::from([
+        data: value_writes([
             ("code".into(), text_value("000")),
             ("deleted".into(), bool_value(true)),
         ]),
@@ -348,7 +349,7 @@ async fn imported_deleted_duplicates_restore_safely_and_keep_navigation_exact() 
             PostTableDataRequest {
                 profile_name: profile_name.clone(),
                 table_name: "chart_of_accounts".into(),
-                data: std::collections::HashMap::from([("code".into(), text_value("000"))]),
+                data: value_writes([("code".into(), text_value("000"))]),
             },
             &indexer_tx,
         )
@@ -777,7 +778,7 @@ async fn accounting_table_rows_post_negative_amounts_on_the_column_they_were_ent
             PostTableDataRequest {
                 profile_name: profile_name.clone(),
                 table_name: "journal_rows".to_string(),
-                data: std::collections::HashMap::from([
+                data: value_writes([
                     ("name".to_string(), text_value("NEG04")),
                     ("tax_point_date".to_string(), temporal_value("2026-01-15")),
                     ("account".to_string(), text_value(account)),
@@ -815,7 +816,7 @@ async fn accounting_table_rows_post_negative_amounts_on_the_column_they_were_ent
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "journal_rows".to_string(),
-            data: std::collections::HashMap::from([
+            data: value_writes([
                 ("name".to_string(), text_value("NEG08")),
                 ("tax_point_date".to_string(), temporal_value("2026-01-15")),
                 ("account".to_string(), text_value("604")),
@@ -848,7 +849,7 @@ async fn accounting_table_rows_post_negative_amounts_on_the_column_they_were_ent
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "journal_rows".to_string(),
-            data: std::collections::HashMap::from([
+            data: value_writes([
                 ("name".to_string(), text_value("NEG05")),
                 ("tax_point_date".to_string(), temporal_value("2026-01-15")),
                 ("account".to_string(), text_value("311")),
@@ -914,7 +915,7 @@ async fn a_failed_import_rolls_back_source_rows_journals_and_ledger_lines() {
     .expect("accounting table must be created");
 
     let row = |name: &str, debit: &str, credit: &str| TableDataImportRow {
-        data: std::collections::HashMap::from([
+        data: value_writes([
             ("name".to_string(), text_value(name)),
             ("tax_point_date".to_string(), temporal_value("2026-01-15")),
             ("account".to_string(), text_value("311")),
@@ -1148,7 +1149,7 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
             PostTableDataRequest {
                 profile_name: profile.clone(),
                 table_name: "chart_of_accounts".into(),
-                data: std::collections::HashMap::from([
+                data: value_writes([
                     ("code".into(), text_value(path)),
                     ("Account currency".into(), text_value(currency)),
                 ]),
@@ -1232,7 +1233,7 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
         indexer_tx: indexer_tx.clone(),
     };
     let row = |name: &str, value: &str, mode: ImportReferenceMatch| TableDataImportRow {
-        data: std::collections::HashMap::from([
+        data: value_writes([
             ("name".into(), text_value(name)),
             ("tax_point_date".into(), temporal_value("2026-01-15")),
             ("account".into(), text_value(value)),
@@ -1423,7 +1424,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "rounding_accounts".into(),
-            data: HashMap::from([
+            data: value_writes([
                 ("gain_account".into(), crate::common::link_cell(gain)),
                 ("loss_account".into(), crate::common::link_cell(loss)),
             ]),
@@ -1435,7 +1436,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
     let settings = PostTableDataRequest {
         profile_name: profile.clone(),
         table_name: "rounding_rules".into(),
-        data: HashMap::from([
+        data: value_writes([
             ("table_id".into(), server::catalog::shared::cell::Cell::Integer(table).to_proto()),
             (
                 "amount_due_column_id".into(),
@@ -1498,7 +1499,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
         ),
     ] {
         let mut invalid = settings.clone();
-        invalid.data.insert(field.into(), value);
+        invalid.data.insert(field.into(), value.into());
         assert!(
             server::tables_data::post_table_data_idempotent_for_timezone(
                 &pool,
@@ -1551,7 +1552,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "invoices".into(),
-            data: HashMap::from([("Total renamed".into(), money_value("130.23"))]),
+            data: value_writes([("Total renamed".into(), money_value("130.23"))]),
         },
         &indexer,
     )
@@ -1560,7 +1561,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
     let receipt = |method: &str, paid: &str| PostTableDataRequest {
         profile_name: profile.clone(),
         table_name: "settlements".into(),
-        data: HashMap::from([
+        data: value_writes([
             ("name".into(), text_value("ROUND01")),
             ("tax_point_date".into(), temporal_value("2026-01-15")),
             ("account".into(), text_value("311")),
@@ -1652,7 +1653,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
             table_name: "settlements".into(),
             id: saved.inserted_id,
             expected_revision: loaded.data["row_revision"].parse::<i64>().unwrap(),
-            data: HashMap::from([("Method".into(), text_value("card"))]),
+            data: value_writes([("Method".into(), text_value("card"))]),
         },
         &indexer,
     )
@@ -1678,7 +1679,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
             table_name: "settlements".into(),
             id: saved.inserted_id,
             expected_revision: loaded.data["row_revision"].parse::<i64>().unwrap(),
-            data: HashMap::from([("Method".into(), text_value("cash"))]),
+            data: value_writes([("Method".into(), text_value("cash"))]),
         },
         &indexer,
     )
@@ -1727,7 +1728,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
             table_name: "rounding_rules".into(),
             id: configured.inserted_id,
             expected_revision: settings.data["row_revision"].parse::<i64>().unwrap(),
-            data: HashMap::from([("enabled".into(), bool_value(false))]),
+            data: value_writes([("enabled".into(), bool_value(false))]),
         },
         admin,
         &indexer,
@@ -1759,7 +1760,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
             table_name: "rounding_rules".into(),
             id: configured.inserted_id,
             expected_revision: settings.data["row_revision"].parse::<i64>().unwrap(),
-            data: HashMap::from([
+            data: value_writes([
                 ("enabled".into(), bool_value(true)),
                 (
                     "amount_due_column_id".into(),
@@ -1781,7 +1782,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
     .await
     .unwrap();
     let mut downward = receipt("cash", "130.20");
-    downward.data.insert("debit".into(), money_value("130.22"));
+    downward.data.insert("debit".into(), money_value("130.22").into());
     let downward = post_table_data(&pool, downward, &indexer).await.unwrap();
     let adjustment: (i64, String, Decimal) = sqlx::query_as(
         "SELECT account_ref, side, amount FROM journal_lines WHERE source_table_definition_id = $1

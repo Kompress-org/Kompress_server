@@ -17,7 +17,7 @@ async fn test_soft_delete_does_not_break_foreign_key_references(
     let category_req = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
-        data: category_data,
+        data: value_writes(category_data),
     };
     let category_res = post_table_data(&context.pool, category_req, &context.indexer_tx).await.unwrap();
     let category_id = category_res.inserted_id;
@@ -31,7 +31,7 @@ async fn test_soft_delete_does_not_break_foreign_key_references(
     let product_req = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
-        data: product_data,
+        data: value_writes(product_data),
     };
     let product_res = post_table_data(&context.pool, product_req, &context.indexer_tx).await.unwrap();
     let product_id = product_res.inserted_id;
@@ -108,7 +108,7 @@ async fn test_delete_persists_and_sends_indexer_command(
     let category_req = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
-        data: category_data,
+        data: value_writes(category_data),
     };
     let category_res = post_table_data(&context.pool, category_req, &context.indexer_tx).await.unwrap();
     let category_id = category_res.inserted_id;
@@ -181,7 +181,7 @@ async fn test_concurrent_deletes_on_same_record(
     let category_req = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
-        data: category_data,
+        data: value_writes(category_data),
     };
     let category_res = post_table_data(&context.pool, category_req, &context.indexer_tx).await.unwrap();
     let category_id = category_res.inserted_id;
@@ -259,7 +259,7 @@ async fn test_update_fails_on_soft_deleted_record(
     let category_req = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
-        data: category_data,
+        data: value_writes(category_data),
     };
     let category_res = post_table_data(&context.pool, category_req, &context.indexer_tx).await.unwrap();
     let category_id = category_res.inserted_id;
@@ -279,7 +279,7 @@ async fn test_update_fails_on_soft_deleted_record(
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         id: category_id,
-        data: update_data,
+        data: value_writes(update_data),
         expected_revision: 1,
     };
     let put_result = put_table_data(&context.pool, put_req, &context.indexer_tx).await;

@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 
 use common::proto::kompress::common::{CellValue, LinkValue, cell_value::Kind};
 use common::proto::kompress::table_definition::{
@@ -188,7 +187,7 @@ async fn link_named_like_own_table_does_not_shadow_own_columns_and_rejects_two_a
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "Sk_Osnova".into(),
-            data: HashMap::from([("Kod".into(), text("OSN-99")), ("Cena".into(), decimal("500"))]),
+            data: common::cell_input::value_writes([("Kod".into(), text("OSN-99")), ("Cena".into(), decimal("500"))]),
         },
         &indexer,
     )
@@ -202,7 +201,7 @@ async fn link_named_like_own_table_does_not_shadow_own_columns_and_rejects_two_a
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "Tovar".into(),
-            data: HashMap::from([
+            data: common::cell_input::value_writes([
                 ("Tovar".into(), link(osnova_id)),
                 ("Kod".into(), text("TOV-1")),
                 ("Cena".into(), decimal("12")),
@@ -221,7 +220,7 @@ async fn link_named_like_own_table_does_not_shadow_own_columns_and_rejects_two_a
         PostTableDataRequest {
             profile_name: profile.clone(),
             table_name: "Tovar".into(),
-            data: HashMap::from([
+            data: common::cell_input::value_writes([
                 ("Tovar".into(), link(osnova_id)),
                 ("Kod".into(), text("TOV-1")),
                 ("Cena".into(), decimal("12")),

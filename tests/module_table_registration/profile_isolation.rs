@@ -338,7 +338,7 @@ async fn foreign_ids_cannot_be_updated_confirmed_versioned_deleted_or_inspected_
                 table_name: "entries".into(),
                 id: foreign.inserted_id,
                 expected_revision: foreign.row_revision,
-                data: values,
+                data: value_writes(values),
             };
             assert_eq!(
                 fixture
@@ -467,7 +467,7 @@ async fn ownership_and_internal_link_fields_cannot_be_forged_in_any_write_path(p
                         table_name: "entries".into(),
                         id: row.inserted_id,
                         expected_revision: row.row_revision,
-                        data: values.clone(),
+                        data: value_writes(values.clone()),
                     }
                 ))
                 .await
@@ -483,7 +483,7 @@ async fn ownership_and_internal_link_fields_cannot_be_forged_in_any_write_path(p
                     "first",
                     "entries",
                     vec![data::TableDataImportRow {
-                        data: values,
+                        data: value_writes(values),
                         reference_match:
                             common::proto::kompress::tables_data::ImportReferenceMatch::Key as i32,
                         link_matches: Vec::new(),
@@ -560,7 +560,7 @@ async fn historical_versions_and_soft_deletion_preserve_the_other_profiles_rows_
                 table_name: "entries".into(),
                 id: entries[0].inserted_id,
                 expected_revision: saved_versions[0].row_revision,
-                data: HashMap::from([("Memo🙂".into(), text("first changed"))]),
+                data: value_writes([("Memo🙂".into(), text("first changed"))]),
             },
         ))
         .await
@@ -717,7 +717,7 @@ async fn duplicate_foreign_labels_do_not_affect_own_links_scripts_projections_or
             "first",
             "entries",
             vec![data::TableDataImportRow {
-                data: values(text("Same label")),
+                data: value_writes(values(text("Same label"))),
                 reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key
                     as i32,
                 link_matches: vec![data::ImportLinkMatch {
@@ -766,7 +766,7 @@ async fn failed_import_rolls_back_rows_and_outbox_without_disturbing_another_pro
     let first_import = fixture.begin_import(fixture.admin, "first").await;
     let second_import = fixture.begin_import(fixture.admin, "second").await;
     let imported = |reference| data::TableDataImportRow {
-        data: managed_row("Imported", reference),
+        data: value_writes(managed_row("Imported", reference)),
         reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key as i32,
         link_matches: Vec::new(),
     };
@@ -852,7 +852,7 @@ async fn import_sessions_are_owned_by_the_actor_and_recheck_the_destination_perm
     let second = fixture.target("second", "Second target").await;
     let admin_import = fixture.begin_import(fixture.admin, "second").await;
     let row = |reference| data::TableDataImportRow {
-        data: managed_row("Imported", reference),
+        data: value_writes(managed_row("Imported", reference)),
         reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key as i32,
         link_matches: Vec::new(),
     };
@@ -1059,7 +1059,7 @@ async fn a_profile_grant_cannot_be_used_to_address_another_profiles_catalog_or_r
                     table_name: "entries".into(),
                     id: foreign.inserted_id,
                     expected_revision: foreign.row_revision,
-                    data: HashMap::from([("computed".into(), text("Injected"))]),
+                    data: value_writes([("computed".into(), text("Injected"))]),
                 }
             ))
             .await
@@ -1190,7 +1190,7 @@ async fn foreign_storage_links_cannot_expand_private_rows_or_block_their_owner(p
                 table_name: "targets".into(),
                 id: first.inserted_id,
                 expected_revision: first.row_revision,
-                data: HashMap::from([("Target label".into(), text("First changed"))]),
+                data: value_writes([("Target label".into(), text("First changed"))]),
             },
         ))
         .await
@@ -1314,7 +1314,7 @@ async fn concurrent_profile_writes_have_independent_revisions_and_validation_rul
         table_name: "entries".into(),
         id: entries[index].inserted_id,
         expected_revision: entries[index].row_revision,
-        data: HashMap::from([("computed".into(), text(value))]),
+        data: value_writes([("computed".into(), text(value))]),
     };
     let (first, second) = tokio::join!(
         fixture
@@ -1623,7 +1623,7 @@ async fn fulltext_hits_counts_and_filtered_rows_stay_scoped_after_saving_a_versi
                 data::PostTableDataRequest {
                     profile_name: profile.clone(),
                     table_name: "records".into(),
-                    data: HashMap::from([(
+                    data: value_writes([(
                         "Label".into(),
                         text(&format!("isolationsentinel owner{index}")),
                     )]),

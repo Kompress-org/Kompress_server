@@ -17,7 +17,7 @@ use tonic::{Code, Status};
 use uuid::Uuid;
 
 use crate::auth::rbac::{self, action};
-use super::script_overrides::OverrideWrite;
+use super::value_overrides::OverrideWrite;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::load_table_column_mappings;
 use crate::catalog::shared::link_paths::{LinkDisplayCache, row_links};
@@ -376,20 +376,22 @@ async fn plan(
         let names = ColumnNames::from_mappings(&columns)?;
         let visible = crate::capabilities::for_table_on(tx, table_id).await?
             .column_visibility(&source.relation, &columns)?;
-        // The override table identifies manual cells. Read their typed values from the
-        // source row, never from the display text stored with an override warning.
+        // An explicitly empty cell is inherited just like any other manual cell.
         let ids = membership.iter().map(|(id, _, _)| *id).collect::<Vec<_>>();
-        let scripts = sqlx::query_as::<_, (String, String, Vec<i64>)>(
-            "SELECT script.target_column, script.enforcement, ARRAY(
-                 SELECT entry.row_id FROM table_row_script_overrides entry
-                 WHERE entry.table_definition_id = script.table_definitions_id
-                   AND entry.target_column = script.target_column AND entry.row_id = ANY($2)
-             ) FROM table_scripts script WHERE script.table_definitions_id = $1",
-        ).bind(table_id).bind(&ids).fetch_all(&mut **tx).await.map_err(internal)?
-            .into_iter().map(|(column, enforcement, rows)| {
+        let scripts = sqlx::query_as::<_, (String, String)>(
+            "SELECT target_column, enforcement FROM table_scripts WHERE table_definitions_id = $1",
+        ).bind(table_id).fetch_all(&mut **tx).await.map_err(internal)?
+            .into_iter().map(|(column, enforcement)| {
                 let mode = ScriptEnforcement::try_from(enforcement).map_err(internal)?;
-                Ok((column, (mode, rows.into_iter().collect::<HashSet<_>>())))
+                Ok((column, mode))
             }).collect::<Result<HashMap<_, _>, Status>>()?;
+        let mut manual = HashMap::<i64, HashSet<String>>::new();
+        for (row, column) in sqlx::query_as::<_, (i64, String)>(
+            "SELECT row_id, target_column FROM table_row_value_overrides
+             WHERE table_definition_id = $1 AND row_id = ANY($2)",
+        ).bind(table_id).bind(&ids).fetch_all(&mut **tx).await.map_err(internal)? {
+            manual.entry(row).or_default().insert(column);
+        }
         let projection_rows: Vec<(String, String, i16)> = sqlx::query_as(
             "SELECT output.physical_name, link.physical_name, projection.mode
              FROM table_definition_link_projections projection
@@ -413,7 +415,7 @@ async fn plan(
             let column = ColumnDeclaration::from_request(column)?;
             let name = &column.name;
             if common::system_column::is_system_column(name)
-                || scripts.get(name).is_some_and(|(mode, _)| mode.is_strict())
+                || scripts.get(name).is_some_and(|mode| mode.is_strict())
                 || is_ledger_backed(&column) || projections.contains_key(name)
             {
                 continue;
@@ -478,9 +480,15 @@ async fn plan(
             let mut data = original.clone();
             // Editable unique keys must come from the draft. A child's unique
             // owner key is remapped to the new parent below.
+            let previous = stored_copies.get(&id);
+            let inherited = manual.remove(&id).unwrap_or_default();
             data.retain(|column, _| {
-                editable.contains(column) && !unique.contains(column)
-                    && scripts.get(column).is_none_or(|(_, rows)| rows.contains(&id))
+                if copied.contains_key(column) {
+                    inherited.contains(column)
+                } else {
+                    editable.contains(column) && !unique.contains(column)
+                        && (!scripts.contains_key(column) || inherited.contains(column))
+                }
             });
             // The applied date in automatic and saved-rate modes is an
             // output, even if the draft switches to a date selector.
@@ -489,6 +497,8 @@ async fn plan(
                     data.remove(&column.rate_date);
                 }
             }
+            let mut modes = data.keys().filter(|name| inherited.contains(*name))
+                .map(|name| (name.clone(), OverrideWrite::Manual)).collect::<HashMap<_, _>>();
             let mut stored_instants = HashSet::new();
             for (name, field_type) in &types {
                 if matches!(field_type, FieldType::Instant(_))
@@ -499,21 +509,8 @@ async fn plan(
                     stored_instants.insert(name.clone());
                 }
             }
-            // The original override belongs to the row, independently of
-            // any refresh or change of owner. Only an explicit edit replaces it.
-            let previous = stored_copies.get(&id);
-            let mut manual_copies = previous.into_iter().flatten()
-                .filter(|(_, pair)| !pair.stored.is_empty())
-                .map(|(name, pair)| (name.clone(), pair.stored.clone()))
-                .collect::<HashMap<_, _>>();
-            let mut modes = data.keys().filter(|name| scripts.contains_key(*name))
-                .chain(manual_copies.keys())
-                .map(|name| (name.clone(), OverrideWrite::Manual)).collect::<HashMap<_, _>>();
-            for (name, value) in &manual_copies {
-                data.insert(name.clone(), value.clone());
-            }
             if parent.is_none() {
-                let (supplied, choices) = super::script_overrides::write_cells(request.data.clone(), &names)?;
+                let (supplied, choices) = super::value_overrides::write_cells(request.data.clone(), &names)?;
                 crate::column_types::conversion::reject_user_writes(&columns, &supplied, &names)?;
                 // Disabling a selector clears its previously copied input.
                 // An explicitly supplied value still goes through validation.
@@ -530,9 +527,9 @@ async fn plan(
                     }
                 }
                 let is_copy = |name: &str| overrides.iter().any(|field| field.output == name);
-                super::script_overrides::validate_modes(&choices, &supplied, &names, |name| {
-                    super::script_overrides::target(name, &overrides, || {
-                        scripts.get(name).is_some_and(|(mode, _)| !mode.is_strict())
+                super::value_overrides::validate_modes(&choices, &supplied, &names, |name| {
+                    super::value_overrides::target(name, &overrides, || {
+                        scripts.get(name).is_some_and(|mode| !mode.is_strict())
                     })
                 })?;
                 for column in supplied.keys().chain(choices.keys()) {
@@ -543,12 +540,8 @@ async fn plan(
                     stored_instants.remove(column);
                 }
                 for (column, mode) in choices {
-                    // Automatic and reset replace inherited manual values even
-                    // when the effective result of the duplicate is unchanged.
+                    // Explicit choices replace inherited intent even at equal values.
                     data.remove(&column);
-                    if is_copy(&column) {
-                        manual_copies.insert(column.clone(), supplied.get(&column).cloned().unwrap_or(Cell::Empty));
-                    }
                     modes.insert(column, mode);
                 }
                 data.extend(supplied.into_inner());
@@ -591,6 +584,7 @@ async fn plan(
             let can_refresh = !terms.versions.is_empty() || rates.columns.iter().zip(&original_rates)
                 .any(|(column, saved)| !column.inherit_owner_rate && saved.currency.is_some()
                     && saved.currency.as_deref() != Some(column.target.iso_alpha_code));
+            let expected_modes = modes.clone();
             let item = PlannedRow {
                 original_id: id, table_name: source.relation.clone(), owner, data, modes, terms, stored_instants,
             };
@@ -659,11 +653,12 @@ async fn plan(
                     "SELECT {select} FROM {} live WHERE id = $1", source.read_sql(),
                 ))).bind(new_id).fetch_one(&mut **tx).await.map_err(internal)?;
                 let saved = read_stored_row(&row, &required, &types, &columns)?;
-                let modes = if scripts.is_empty() {
-                    BTreeMap::new()
-                } else {
-                    super::script_overrides::manual_modes(tx, table_id, new_id).await?
-                };
+                let modes = super::value_overrides::manual_modes(tx, table_id, new_id).await?;
+                // Verify intent separately. The preview below binds the actual normalized
+                // values to confirmation, including canonical instants and aliased options.
+                if expected_modes.iter().any(|(name, mode)| {
+                    modes.get(name).copied() != Some(*mode == OverrideWrite::Manual)
+                }) { return Err(stale()) }
                 let mut copies = link_projections::stored_copies(tx, table_id, &overrides, &[new_id]).await?;
                 let updated = copies.remove(&new_id);
                 for version in pin_columns.values() {
@@ -675,7 +670,7 @@ async fn plan(
                         continue;
                     }
                     let (old, new) = (&original[name], &saved[name]);
-                    let manual = scripts.get(name).and_then(|(mode, rows)| (!mode.is_strict()).then(|| rows.contains(&id)));
+                    let manual = scripts.get(name).and_then(|mode| (!mode.is_strict()).then(|| inherited.contains(name)));
                     let before = value_mode(manual, previous.and_then(|values| values.get(name)));
                     let after = value_mode(modes.get(name).copied(), updated.as_ref().and_then(|values| values.get(name)));
                     digest.update(serde_json::to_vec(&(name, old.to_proto(), new.to_proto(), before, after)).map_err(internal)?);
@@ -688,11 +683,6 @@ async fn plan(
                 }
                 if let Some(previous) = previous {
                     let updated = updated.ok_or_else(stale)?;
-                    for (name, expected) in &manual_copies {
-                        if updated.get(name).is_none_or(|new| !expected.same_value(&new.stored)) {
-                            return Err(stale());
-                        }
-                    }
                     reviewed.underlying_copies = super::copied_fields::underlying_changes(&columns, previous, &updated);
                 }
             }

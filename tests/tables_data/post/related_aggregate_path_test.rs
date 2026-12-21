@@ -7,6 +7,7 @@
 //! nothing like its real column name, so an alias standing in for either would
 //! fail rather than pass by coincidence.
 
+use common::cell_input::value_writes;
 use common::proto::kompress::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
@@ -204,7 +205,7 @@ async fn add_line_named(
         PostTableDataRequest {
             profile_name: PROFILE.to_string(),
             table_name: "line".to_string(),
-            data: HashMap::from([
+            data: value_writes([
                 (link_alias.to_string(), crate::common::link_cell(invoice)),
                 ("amount".to_string(), number_value(amount)),
             ]),
@@ -236,7 +237,7 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
             PostTableDataRequest {
                 profile_name: PROFILE.to_string(),
                 table_name: "invoice".to_string(),
-                data: HashMap::from([("total".to_string(), text_value(""))]),
+                data: value_writes([("total".to_string(), text_value(""))]),
             },
             &indexer_tx,
         )
@@ -296,7 +297,7 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
         PostTableDataRequest {
             profile_name: PROFILE.to_string(),
             table_name: "report".to_string(),
-            data: HashMap::from([
+            data: value_writes([
                 (
                     "selected_invoice".to_string(),
                     crate::common::link_cell(invoices[0]),
@@ -426,7 +427,7 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
                 profile_name: PROFILE.to_string(),
                 table_name: "report".to_string(),
                 id: report.inserted_id,
-                data,
+                data: value_writes(data),
                 expected_revision: revision,
             },
             &indexer_tx,
@@ -468,7 +469,7 @@ async fn an_aggregate_sums_the_rows_reached_through_its_stored_path(pool: sqlx::
         PostTableDataRequest {
             profile_name: PROFILE.to_string(),
             table_name: "invoice".to_string(),
-            data: HashMap::from([("total".to_string(), text_value(""))]),
+            data: value_writes([("total".to_string(), text_value(""))]),
         },
         &indexer_tx,
     )
@@ -486,7 +487,7 @@ async fn an_aggregate_sums_the_rows_reached_through_its_stored_path(pool: sqlx::
             profile_name: PROFILE.to_string(),
             table_name: "invoice".to_string(),
             id: invoice.inserted_id,
-            data: HashMap::from([("total".to_string(), text_value("42"))]),
+            data: value_writes([("total".to_string(), text_value("42"))]),
             expected_revision: invoice.row_revision,
         },
         &indexer_tx,
@@ -529,7 +530,7 @@ async fn renaming_the_travelled_link_leaves_the_aggregate_working(pool: sqlx::Pg
         PostTableDataRequest {
             profile_name: PROFILE.to_string(),
             table_name: "invoice".to_string(),
-            data: HashMap::from([("total".to_string(), text_value(""))]),
+            data: value_writes([("total".to_string(), text_value(""))]),
         },
         &indexer_tx,
     )
@@ -544,7 +545,7 @@ async fn renaming_the_travelled_link_leaves_the_aggregate_working(pool: sqlx::Pg
             profile_name: PROFILE.to_string(),
             table_name: "invoice".to_string(),
             id: invoice.inserted_id,
-            data: HashMap::from([("total".to_string(), text_value("42"))]),
+            data: value_writes([("total".to_string(), text_value("42"))]),
             expected_revision: invoice.row_revision,
         },
         &indexer_tx,
@@ -577,7 +578,7 @@ async fn a_column_is_renamed_while_the_table_holds_data(pool: sqlx::PgPool) {
         PostTableDataRequest {
             profile_name: PROFILE.to_string(),
             table_name: "invoice".to_string(),
-            data: HashMap::from([("total".to_string(), text_value(""))]),
+            data: value_writes([("total".to_string(), text_value(""))]),
         },
         &indexer_tx,
     )
@@ -613,7 +614,7 @@ async fn a_column_is_renamed_while_the_table_holds_data(pool: sqlx::PgPool) {
             profile_name: PROFILE.to_string(),
             table_name: "invoice".to_string(),
             id: invoice.inserted_id,
-            data: HashMap::from([("total".to_string(), text_value("42"))]),
+            data: value_writes([("total".to_string(), text_value("42"))]),
             expected_revision: invoice.row_revision,
         },
         &indexer_tx,

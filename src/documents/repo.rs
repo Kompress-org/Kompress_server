@@ -7,8 +7,8 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::{DocumentFormat, DocumentTemplateVersionRow, templates};
-use crate::modules::einvoicing::{FrozenInvoiceXml, reviewed_invoice_xml};
-use common::proto::kompress::document_data::{DocumentRevisionRequest, InvoiceXmlReview, IssuedInvoiceXml};
+use crate::modules::einvoicing::{FrozenInvoiceXml, InvoiceIssue};
+use common::proto::kompress::document_data::{DocumentRevisionRequest, IssuedInvoiceXml};
 use common::proto::kompress::document_data::{DocumentEdition, DocumentOutput, PrepareDocumentRequest, RenderedDocumentPdf, SourceRecord};
 use common::typst_contract::RenderInput;
 
@@ -391,21 +391,21 @@ pub(crate) async fn invoice_revision_on(
     let Some(summary) = &snapshot.invoice_xml else {
         return Ok((snapshot, None));
     };
-    let (xml, channel_id, routing_sha256): (String, i64, String) = sqlx::query_as(
-        "SELECT invoice_xml, invoice_channel_id, invoice_routing_sha256 FROM doc_draft_cycles
+    let frozen = sqlx::query_as::<_, FrozenInvoiceXml>(
+        "SELECT invoice_xml AS xml, invoice_xml_sha256 AS xml_sha256, invoice_channel_id AS channel_id,
+                invoice_channel AS channel, invoice_routing_sha256 AS routing_sha256,
+                invoice_validation AS validation, invoice_validation_sha256 AS validation_sha256,
+                invoice_number_key AS number_key, invoice_issue_date AS issue_date, corrects_xml_sha256,
+                invoice_correction AS correction, invoice_correction_sha256 AS correction_sha256
+         FROM doc_draft_cycles
          WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3
            AND finalized_at IS NOT NULL AND discarded_at IS NULL",
     ).bind(context.schema_id).bind(run).bind(version).fetch_one(&mut **tx).await?;
-    if sha256_hex(xml.as_bytes()) != summary.xml_sha256 {
+    if sha256_hex(frozen.xml.as_bytes()) != summary.xml_sha256 || frozen.xml_sha256 != summary.xml_sha256
+        || frozen.channel != summary.channel
+    {
         return Err(crate::error::data_loss("Issued invoice XML digest mismatch").into());
     }
-    let frozen = FrozenInvoiceXml {
-        channel_id,
-        channel: summary.channel.clone(),
-        xml,
-        xml_sha256: summary.xml_sha256.clone(),
-        routing_sha256,
-    };
     Ok((snapshot, Some(frozen)))
 }
 
@@ -424,7 +424,7 @@ pub(super) async fn finalize_with_outputs(
     input: FinalizeDocumentInput,
     actor: Uuid,
     pdf: Option<RenderedDocumentPdf>,
-    invoice_xml: Option<InvoiceXmlReview>,
+    invoice_xml: Option<InvoiceIssue>,
 ) -> Result<Timestamp> {
     let mut tx = db.begin().await?;
     let context = profile_context(&mut tx, &input.profile_name).await?;
@@ -437,7 +437,7 @@ pub(super) async fn finalize_with_outputs(
     };
     let output = issue_output(&mut tx, &context, &draft, pdf).await?;
     let invoice = match invoice_xml {
-        Some(review) => Some(reviewed_invoice_xml(&mut tx, &draft, &review).await?),
+        Some(issue) => Some(issue.freeze(&mut tx, &draft).await?),
         None => None,
     };
     let finalized_at = mark_finalized(&mut tx, &context, &draft, sources, actor, &output, invoice.as_ref()).await?;
@@ -458,7 +458,10 @@ async fn mark_finalized(
     let at: jiff_sqlx::Timestamp = sqlx::query_scalar(
         "UPDATE doc_draft_cycles SET finalized_at = CURRENT_TIMESTAMP, issued_sources = $4,
              issued_output = $5, output_sha256 = $6, invoice_xml = $7, invoice_xml_sha256 = $8,
-             invoice_channel_id = $9, invoice_channel = $10, invoice_routing_sha256 = $11
+             invoice_channel_id = $9, invoice_channel = $10, invoice_routing_sha256 = $11,
+             invoice_validation = $12, invoice_validation_sha256 = $13,
+             invoice_number_key = $14, invoice_issue_date = $15, corrects_xml_sha256 = $16,
+             invoice_correction = $17, invoice_correction_sha256 = $18
          WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3
            AND finalized_at IS NULL AND discarded_at IS NULL RETURNING finalized_at",
     ).bind(context.schema_id).bind(draft.document_run_id).bind(draft.version_number)
@@ -466,6 +469,13 @@ async fn mark_finalized(
         .bind(invoice.map(|value| &value.xml)).bind(invoice.map(|value| &value.xml_sha256))
         .bind(invoice.map(|value| value.channel_id)).bind(invoice.map(|value| &value.channel))
         .bind(invoice.map(|value| &value.routing_sha256))
+        .bind(invoice.and_then(|value| value.validation.as_deref()))
+        .bind(invoice.and_then(|value| value.validation_sha256.as_deref()))
+        .bind(invoice.and_then(|value| value.number_key.as_deref()))
+        .bind(invoice.and_then(|value| value.issue_date))
+        .bind(invoice.and_then(|value| value.corrects_xml_sha256.as_deref()))
+        .bind(invoice.and_then(|value| value.correction.as_deref()))
+        .bind(invoice.and_then(|value| value.correction_sha256.as_deref()))
         .fetch_one(&mut **tx).await?;
     // Links to doc_runs pin the issue number, independent of the number of draft saves.
     if draft.document_version == 1 {

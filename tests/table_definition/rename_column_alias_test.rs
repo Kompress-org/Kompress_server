@@ -2,6 +2,7 @@ use crate::common::{
     SingleColumnAliasChange, provision_accounting, set_single_column_alias, setup_isolated_db,
     superadmin_request,
 };
+use common::cell_input::value_writes;
 use common::proto::kompress::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, ColumnPresentation, DeleteTableRequest,
     PostTableDefinitionRequest, SetColumnPresentationRequest,
@@ -802,7 +803,7 @@ async fn populated_table_data_uses_only_the_current_alias_at_the_api_boundary() 
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
-            data: HashMap::from([("amount".to_string(), value("before"))]),
+            data: value_writes([("amount".to_string(), value("before"))]),
         },
         &indexer_tx,
     )
@@ -844,7 +845,7 @@ async fn populated_table_data_uses_only_the_current_alias_at_the_api_boundary() 
             PostTableDataRequest {
                 profile_name: profile_name.clone(),
                 table_name: "orders".to_string(),
-                data: HashMap::from([(rejected_name, value("rejected"))]),
+                data: value_writes([(rejected_name, value("rejected"))]),
             },
             &indexer_tx,
         )
@@ -859,7 +860,7 @@ async fn populated_table_data_uses_only_the_current_alias_at_the_api_boundary() 
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
             id: inserted.inserted_id,
-            data: HashMap::from([(physical_name, value("rejected"))]),
+            data: value_writes([(physical_name, value("rejected"))]),
             expected_revision: inserted.row_revision,
         },
         &indexer_tx,
@@ -874,7 +875,7 @@ async fn populated_table_data_uses_only_the_current_alias_at_the_api_boundary() 
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
             id: inserted.inserted_id,
-            data: HashMap::from([("total_amount".to_string(), value("updated"))]),
+            data: value_writes([("total_amount".to_string(), value("updated"))]),
             expected_revision: inserted.row_revision,
         },
         &indexer_tx,
@@ -887,7 +888,7 @@ async fn populated_table_data_uses_only_the_current_alias_at_the_api_boundary() 
         PostTableDataRequest {
             profile_name,
             table_name: "orders".to_string(),
-            data: HashMap::from([("total_amount".to_string(), value("after"))]),
+            data: value_writes([("total_amount".to_string(), value("after"))]),
         },
         &indexer_tx,
     )
@@ -1260,7 +1261,7 @@ async fn a_link_is_returned_once_and_never_by_its_ordinal() {
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
-            data,
+            data: value_writes(data),
         },
         &indexer_tx,
     )

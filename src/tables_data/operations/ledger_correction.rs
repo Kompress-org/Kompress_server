@@ -58,12 +58,12 @@ pub(super) struct Snapshot {
     pub(super) values: PhysicalRow<Cell>,
     pub(super) source_currencies: HashMap<String, String>,
     pub(super) copies: HashMap<String, super::link_projections::StoredCopy>,
-    scripts: BTreeMap<String, bool>,
+    manual: BTreeMap<String, bool>,
 }
 
 impl Snapshot {
     fn mode(&self, name: &str) -> RecordValueMode {
-        value_mode(self.scripts.get(name).copied(), self.copies.get(name))
+        value_mode(self.manual.get(name).copied(), self.copies.get(name))
     }
 }
 
@@ -71,10 +71,9 @@ pub(super) fn value_mode(
     manual: Option<bool>, copy: Option<&super::link_projections::StoredCopy>,
 ) -> RecordValueMode {
     match (manual, copy) {
-        (Some(true), _) => RecordValueMode::Manual,
+        (_, Some(value)) if value.manual.is_none() => RecordValueMode::Copied,
+        (_, Some(_)) | (Some(true), _) => RecordValueMode::Manual,
         (Some(false), _) => RecordValueMode::Calculated,
-        (_, Some(value)) if value.stored.is_empty() => RecordValueMode::Copied,
-        (_, Some(_)) => RecordValueMode::Manual,
         _ => RecordValueMode::Unspecified,
     }
 }
@@ -161,7 +160,7 @@ impl Table {
             revision: row.try_get("row_revision").map_err(internal)?,
             values: read_stored_row(&row, &self.required, &self.types, &self.columns)?,
             source_currencies,
-            scripts: super::script_overrides::manual_modes(tx, self.id, id).await?,
+            manual: super::value_overrides::manual_modes(tx, self.id, id).await?,
             copies: super::copied_fields::overrides(tx, self.id, id).await?,
         })
     }
@@ -364,12 +363,18 @@ pub(crate) async fn correct(
         let table = &tables[&selection.table_name];
         let current = table.read(&mut tx, selection.id).await?;
         let link = Cell::Link { id: ids[1], version: None };
+        let names = ColumnNames::from_mappings(&table.columns)?;
+        let physical_link = names.physical(&selection.link_column)?;
         let update = PutTableDataRequest {
             profile_name: request.profile_name.clone(),
             table_name: selection.table_name.clone(),
             id: selection.id,
             expected_revision: current.revision,
-            data: HashMap::from([(selection.link_column.clone(), link.to_proto())]),
+            data: HashMap::from([(selection.link_column.clone(), if current.manual.contains_key(physical_link) {
+                common::proto::kompress::common::CellWrite::manual(link.to_proto())
+            } else {
+                link.to_proto().into()
+            })]),
         };
         Box::pin(put_table_data::put_table_data_attempt_with_transaction(
             pool, update, indexer, &preferences.timezone, Some(&preferences.phone_country),

@@ -704,7 +704,7 @@ pub(crate) mod database {
                             {
                                 let column = columns.iter().find(|column| column.display_name == *name).unwrap();
                                 crate::catalog::shared::cell::Cell::parse(value, &column.field_type, column.currency.as_deref(), name).unwrap().to_proto()
-                            },
+                            }.into(),
                         )
                     })
                     .collect::<HashMap<_, _>>(),

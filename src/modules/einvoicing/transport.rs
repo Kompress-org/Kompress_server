@@ -14,19 +14,20 @@ pub(crate) struct Outcome {
     pub response: String,
     /// The endpoint's id of the document, when it gives one.
     pub provider_document_id: String,
+    pub(super) tracking: Option<super::postman::Summary>,
 }
 
-pub(crate) fn client() -> &'static reqwest::Client {
+pub(super) fn client_builder() -> reqwest::ClientBuilder {
+    // A whole request may take long: a document of up to 100 MiB has to
+    // fit through a slow line.
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(600))
+}
+
+fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        // A whole request may take long: a document of up to 100 MiB has to
-        // fit through a slow line.
-        reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(30))
-            .timeout(Duration::from_secs(600))
-            .build()
-            .expect("an HTTP client with a timeout builds")
-    })
+    CLIENT.get_or_init(|| client_builder().build().expect("an HTTP client with a timeout builds"))
 }
 
 pub(crate) fn truncate(mut text: String) -> String {
@@ -69,6 +70,7 @@ pub(crate) async fn post(
                 http_status: i32::from(http_status.as_u16()),
                 response: truncate(body),
                 provider_document_id: String::new(),
+                tracking: None,
             }
         }
         Err(error) => Outcome {
@@ -76,6 +78,7 @@ pub(crate) async fn post(
             http_status: 0,
             response: truncate(error.to_string()),
             provider_document_id: String::new(),
+            tracking: None,
         },
     }
 }

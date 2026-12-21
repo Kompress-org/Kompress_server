@@ -4,7 +4,6 @@ use common::proto::kompress::{
 use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
 use rust_decimal_macros::dec;
 use sqlx::PgPool;
-use std::collections::HashMap;
 use uuid::Uuid;
 
 use super::configuration_tests::{save, settings_request};
@@ -84,7 +83,7 @@ pub(super) async fn setup(pool: &PgPool) -> (OperationContext<'static>, wire::Cr
         data::PostTableDataRequest {
             profile_name: "inventory_first".into(),
             table_name: "items".into(),
-            data: HashMap::from([(
+            data: common::cell_input::value_writes([(
                 "Label".into(),
                 Value {
                     kind: Some(Kind::Text("Stock item".into())),

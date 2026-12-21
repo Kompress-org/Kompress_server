@@ -2,6 +2,7 @@ use crate::common::{
     SingleColumnAliasChange, create_account_fixture, money, provision_accounting, set_single_column_alias,
     setup_isolated_db, setup_isolated_db_with_max_connections, test_profile_name,
 };
+use common::cell_input::value_writes;
 use common::proto::kompress::accounting::{
     CloseJournalRequest, CorrectJournalRequest, GetAccountingStatusRequest, GetJournalRequest,
     JournalLineCorrection, JournalLineInput, JournalSide, ListUnbalancedJournalsRequest,
@@ -350,7 +351,7 @@ async fn renamed_accounting_columns_still_post_and_repost_by_physical_identity()
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "renamed_journal_rows".to_string(),
-            data: std::collections::HashMap::from([
+            data: value_writes([
                 ("document".to_string(), text_value("RENAMED-1")),
                 ("posted_on".to_string(), temporal_value("2026-08-12")),
                 ("ledger_account".to_string(), text_value("311")),
@@ -373,7 +374,7 @@ async fn renamed_accounting_columns_still_post_and_repost_by_physical_identity()
             profile_name: profile_name.clone(),
             table_name: "renamed_journal_rows".to_string(),
             id: inserted.inserted_id,
-            data: std::collections::HashMap::from([("charge".to_string(), money_value("15.75"))]),
+            data: value_writes([("charge".to_string(), money_value("15.75"))]),
             expected_revision: inserted.row_revision,
         },
         &indexer_tx,
@@ -462,7 +463,7 @@ async fn accounts_are_defined_by_number_while_balances_remain_server_owned() {
         PostTableDataRequest {
             profile_name,
             table_name: "ledger_accounts".to_string(),
-            data: std::collections::HashMap::from([("number".to_string(), text_value("604"))]),
+            data: value_writes([("number".to_string(), text_value("604"))]),
         },
         &indexer_tx,
     )
@@ -496,7 +497,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "account_boundary_rows".to_string(),
-            data: std::collections::HashMap::from([
+            data: value_writes([
                 ("name".to_string(), text_value("UNKNOWN-ACCOUNT")),
                 ("tax_point_date".to_string(), temporal_value("2026-01-01")),
                 ("account".to_string(), text_value("3113001")),
@@ -539,7 +540,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "account_boundary_rows".to_string(),
-            data: std::collections::HashMap::from([
+            data: value_writes([
                 ("name".to_string(), text_value("MISSING-ACCOUNT")),
                 ("tax_point_date".to_string(), temporal_value("2026-01-01")),
                 ("debit".to_string(), money_value("1")),
@@ -556,7 +557,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "account_boundary_rows".to_string(),
-            data: std::collections::HashMap::from([
+            data: value_writes([
                 ("name".to_string(), text_value("NULL-ACCOUNT")),
                 ("tax_point_date".to_string(), temporal_value("2026-01-01")),
                 (
@@ -579,7 +580,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "account_boundary_rows".to_string(),
-            data: std::collections::HashMap::from([
+            data: value_writes([
                 ("name".to_string(), text_value("ACC-BOUND")),
                 ("tax_point_date".to_string(), temporal_value("2026-01-01")),
                 ("account".to_string(), text_value("31110")),
@@ -610,7 +611,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
             profile_name: profile_name.clone(),
             table_name: "account_boundary_rows".to_string(),
             id: inserted.inserted_id,
-            data: std::collections::HashMap::from([(
+            data: value_writes([(
                 "account".to_string(),
                 Value {
                     kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})),
@@ -630,7 +631,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
             profile_name: profile_name.clone(),
             table_name: "account_boundary_rows".to_string(),
             id: inserted.inserted_id,
-            data: std::collections::HashMap::from([("account".to_string(), text_value("31120"))]),
+            data: value_writes([("account".to_string(), text_value("31120"))]),
             expected_revision: inserted.row_revision,
         },
         &indexer_tx,
@@ -723,7 +724,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "czk_bank_rows".to_string(),
-            data: std::collections::HashMap::from([
+            data: value_writes([
                 ("name".to_string(), text_value("CZKREC")),
                 ("tax_point_date".to_string(), temporal_value("2026-07-06")),
                 ("account".to_string(), text_value(&account.account)),
@@ -786,7 +787,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "czk_bank_rows".to_string(),
-            data: std::collections::HashMap::from([
+            data: value_writes([
                 ("name".to_string(), text_value("CZKREC2")),
                 ("tax_point_date".to_string(), temporal_value("2026-07-06")),
                 ("account".to_string(), text_value(&account.account)),
@@ -875,7 +876,7 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "closed_source_rows".to_string(),
-            data: std::collections::HashMap::from([
+            data: value_writes([
                 ("name".to_string(), text_value("CLOSEDROW")),
                 ("tax_point_date".to_string(), temporal_value("2026-08-13")),
                 ("account".to_string(), text_value("311")),
@@ -891,7 +892,7 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "closed_source_rows".to_string(),
-            data: std::collections::HashMap::from([
+            data: value_writes([
                 ("name".to_string(), text_value("CLOSEDROW")),
                 ("tax_point_date".to_string(), temporal_value("2026-08-13")),
                 ("account".to_string(), text_value("604")),
@@ -933,7 +934,7 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
             profile_name: profile_name.clone(),
             table_name: "closed_source_rows".to_string(),
             id: debit.inserted_id,
-            data: std::collections::HashMap::from([("debit".to_string(), money_value("11"))]),
+            data: value_writes([("debit".to_string(), money_value("11"))]),
             expected_revision: debit.row_revision,
         },
         &indexer_tx,
@@ -1086,7 +1087,7 @@ async fn account_catalog_provisions_books_before_accounting_uses_them() {
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "chart_of_accounts".into(),
-            data: std::collections::HashMap::from([("code".into(), text_value("311"))]),
+            data: value_writes([("code".into(), text_value("311"))]),
             ..Default::default()
         },
         &indexer_tx,
@@ -1105,7 +1106,7 @@ async fn account_catalog_provisions_books_before_accounting_uses_them() {
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "journal_rows".into(),
-            data: std::collections::HashMap::from([
+            data: value_writes([
                 ("name".into(), text_value("OPENING")),
                 ("tax_point_date".into(), temporal_value("2026-01-01")),
                 ("account".into(), text_value("311")),
@@ -1159,7 +1160,7 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "journal_rows".to_string(),
-            data: std::collections::HashMap::from([
+            data: value_writes([
                 ("name".to_string(), text_value("MISSING-DATE")),
                 ("account".to_string(), text_value("311")),
                 ("debit".to_string(), money_value("120.00")),
@@ -1176,7 +1177,7 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "journal_rows".to_string(),
-            data: std::collections::HashMap::from([
+            data: value_writes([
                 ("name".to_string(), text_value("INVALID-DATE")),
                 ("tax_point_date".to_string(), temporal_value("2026-02-30")),
                 ("account".to_string(), text_value("311")),
@@ -1195,7 +1196,7 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
             PostTableDataRequest {
                 profile_name: profile_name.clone(),
                 table_name: "journal_rows".to_string(),
-                data: std::collections::HashMap::from([
+                data: value_writes([
                     ("name".to_string(), text_value("INV2026001")),
                     ("tax_point_date".to_string(), temporal_value("2026-01-15")),
                     ("account".to_string(), text_value(account)),
@@ -1246,7 +1247,7 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
         PostTableDataRequest {
             profile_name,
             table_name: "journal_rows".to_string(),
-            data: std::collections::HashMap::from([
+            data: value_writes([
                 ("name".to_string(), text_value("INV2026001")),
                 ("tax_point_date".to_string(), temporal_value("2026-01-15")),
                 ("account".to_string(), text_value("604")),
@@ -2958,7 +2959,7 @@ async fn source_dates_resolve_to_journal_period_without_requiring_identical_date
             PostTableDataRequest {
                 profile_name: profile.clone(),
                 table_name: "period_rows".into(),
-                data: std::collections::HashMap::from([
+                data: value_writes([
                     ("name".into(), text_value("7107")),
                     ("tax_point_date".into(), temporal_value(date)),
                     ("account".into(), text_value(account)),
@@ -2993,7 +2994,7 @@ async fn source_dates_resolve_to_journal_period_without_requiring_identical_date
             PostTableDataRequest {
                 profile_name: profile.clone(),
                 table_name: "period_rows".into(),
-                data: std::collections::HashMap::from([
+                data: value_writes([
                     ("name".into(), text_value("7107")),
                     ("tax_point_date".into(), temporal_value(date)),
                     ("account".into(), text_value("311")),
@@ -3102,7 +3103,7 @@ async fn source_backed_journal_lines_cannot_be_soft_deleted() {
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "sourced_journal_rows".to_string(),
-            data: std::collections::HashMap::from([
+            data: value_writes([
                 ("name".to_string(), text_value("SOURCED-1")),
                 ("tax_point_date".to_string(), temporal_value("2026-08-12")),
                 ("account".to_string(), text_value("311")),

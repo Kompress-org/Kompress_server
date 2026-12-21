@@ -454,6 +454,7 @@ async fn sync_affected_table(
                     &target.qualified_table,
                     record_id,
                     revision,
+                    None,
                     true,
                     actor_id,
                 )
