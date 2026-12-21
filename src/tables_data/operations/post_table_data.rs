@@ -673,10 +673,10 @@ async fn post_table_data_attempt(
     if let Some(assertions) = import_assertions {
         evaluated.verify_import_assertions(tx, assertions).await?;
     }
-    // Both passes use the calculated row, including script outputs and the
-    // selected COPIED terms. Omitted posting branches stop before insertion.
+    // Filter omitted branches before insertion. Included movements are
+    // reviewed after the entire duplicate has settled.
     if let Some(review) = duplicate_review
-        && evaluated.review_duplicate(tx, review).await?
+        && review.omit_postings && evaluated.review_duplicate(tx, review).await?
     {
         return Ok(PostTableDataResponse::default());
     }

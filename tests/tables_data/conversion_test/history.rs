@@ -472,33 +472,113 @@ async fn restore_replays_the_selected_publication_date_through_a_renamed_selecto
 
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn restoring_or_duplicating_lines_cannot_keep_a_stale_owner_aggregate() {
+async fn restoring_or_duplicating_lines_reviews_the_final_owned_total() {
     use super::inherited::{from_owner, line, owned};
-    use super::scripts::{script, total};
+    use super::scripts::{read, script, total};
     let f = Fixture::new().await;
     f.grant_rates().await;
     f.create("quotes", vec![quote_date(), rate("Sale", "USD", "EUR"), converted_price("USD", "Sale"), total()])
         .await.unwrap();
     owned(&f, "items", from_owner("Sale", "USD", "Sale")).await.unwrap();
+    script(&f, "quotes", r#"(steel_related_aggregate "sum" "items" "Price in EUR" "items")"#).await;
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
-    let (id, revision) = f.post("quotes", quote_row("110.00")).await.unwrap();
+    let (id, _) = f.post("quotes", quote_row("110.00")).await.unwrap();
     let (item, _) = f.post("items", line(id, "55.00")).await.unwrap();
+    let header = read(&f, "quotes", id).await;
+    assert_eq!(header.data["Total"], "50.00");
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
-    let revision = f.refresh(id, revision).await;
-    script(
-        &f,
-        "quotes",
-        r#"(steel_related_aggregate "sum" "items" "Price in EUR" "items")"#,
-    ).await;
+    let revision = f.refresh(id, header.data["row_revision"].parse().unwrap()).await;
     let mut request = f.restore_request(id);
+    request.version = header.row_version;
     request.include_owned = true;
-    let error = f.restore_preview(&request).await.unwrap_err();
-    assert_eq!(message_key(&error), "server-conversion-dependent");
-    let error = f.duplicate_preview(&f.duplicate_request(id, revision)).await.unwrap_err();
-    assert_eq!(message_key(&error), "server-conversion-dependent");
+    let restore = f.restore_preview(&request).await.unwrap();
+    assert!(restore.changes.iter().any(|change| change.column == "Total"
+        && change.before == Some(money_cell("25.00", "EUR"))
+        && change.after == Some(money_cell("50.00", "EUR"))));
+    let duplicate = f.duplicate_request(id, revision);
+    let review = f.duplicate_preview(&duplicate).await.unwrap();
+    assert!(!review.rows[0].changes.iter().any(|change| change.column == "Total"));
     assert_eq!(f.stored("quotes", id).await.0.as_deref(), Some("50"));
     assert_eq!(f.stored("items", item).await.0.as_deref(), Some("25"));
+    assert_eq!(read(&f, "quotes", id).await.data["Total"], "25.00");
     assert_eq!(f.conversion_count().await, 4);
+
+    let copy = f.duplicate(duplicate, review).await.unwrap();
+    assert_eq!(read(&f, "quotes", copy).await.data["Total"], "25.00");
+    let restored = f.restore(request, restore).await.unwrap();
+    let original = read(&f, "quotes", id).await;
+    assert_eq!(original.data["row_revision"], restored.row_revision.to_string());
+    assert_eq!(original.data["Total"], "50.00");
+    assert_eq!(f.stored("items", item).await.0.as_deref(), Some("50"));
+    assert_eq!(read(&f, "quotes", copy).await.data["Total"], "25.00");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn duplicate_posts_the_completed_invoice_once_and_records_its_final_revision_for_retries() {
+    use super::inherited::{from_owner, line, owned};
+    use super::scripts::{read, script, total};
+    use common::proto::kompress::table_definition::{LedgerPostingDefinition, LedgerPostingDirection};
+    let f = Fixture::new().await;
+    f.grant_rates().await;
+    f.create("accounts", vec![
+        column("Name", "text"),
+        ColumnDefinition { name: "Balance".into(), quantity_ledger: true, ..total() },
+    ]).await.unwrap();
+    let (account, _) = f.post("accounts", vec![("Name", text("Income"))]).await.unwrap();
+    let mut invoice_total = total();
+    invoice_total.ledger_postings.push(LedgerPostingDefinition {
+        link_column: "Account".into(), target_column: "Balance".into(),
+        date_column: String::new(), direction: LedgerPostingDirection::Add.into(),
+    });
+    f.create("quotes", vec![
+        quote_date(), rate("Sale", "USD", "EUR"), column("Account", "link(accounts)"), invoice_total,
+    ]).await.unwrap();
+    owned(&f, "items", from_owner("Sale", "USD", "Sale")).await.unwrap();
+    script(&f, "quotes", r#"(steel_related_aggregate "sum" "items" "Price in EUR" "items")"#).await;
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+    let (id, _) = f.post("quotes", vec![
+        ("Quote date", temporal_cell("2026-11-02")), ("Account", link(account)),
+    ]).await.unwrap();
+    for amount in ["55.00", "11.00"] {
+        f.post("items", line(id, amount)).await.unwrap();
+    }
+    let source = read(&f, "quotes", id).await;
+    assert_eq!(source.data["Total"], "60.00");
+    let mut duplicate = f.duplicate_request(id, source.data["row_revision"].parse().unwrap());
+    duplicate.refresh_copied = true;
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
+    let preview = f.duplicate_preview(&duplicate).await.unwrap();
+    let root = &preview.rows[0];
+    assert!(root.changes.iter().any(|change| change.column == "Total"
+        && change.before == Some(money_cell("60.00", "EUR"))
+        && change.after == Some(money_cell("30.00", "EUR"))));
+    assert_eq!(root.movements.len(), 1);
+    assert_eq!(root.movements[0].target_id, Some(account));
+    assert_eq!(root.movements[0].value, Some(money_cell("30.00", "EUR")));
+    assert_eq!(read(&f, "accounts", account).await.data["Balance"], "60.00");
+
+    duplicate.preview_token = preview.preview_token;
+    let request = new_operation(f.actor, duplicate.clone());
+    let key = request.metadata().get("idempotency-key").unwrap().to_str().unwrap().parse::<Uuid>().unwrap();
+    let mut retry = authorized(f.actor, duplicate);
+    *retry.metadata_mut() = request.metadata().clone();
+    let copy = f.service.duplicate_record(request).await.unwrap().into_inner().new_id;
+    assert_eq!(f.service.duplicate_record(retry).await.unwrap().into_inner().new_id, copy);
+    let saved = read(&f, "quotes", copy).await;
+    assert_eq!(saved.data["Total"], "30.00");
+    let (revision, count): (i64, i64) = sqlx::query_as(
+        "SELECT result.row_revision,
+                (SELECT COUNT(*) FROM quantity_ledger movement
+                 JOIN table_definitions t ON t.id = movement.source_table_definition_id
+                 JOIN schemas s ON s.id = t.schema_id AND s.id = movement.schema_id
+                 WHERE s.name = result.profile_name AND t.table_name = result.table_name
+                   AND movement.source_row_id = result.inserted_id)
+         FROM table_data_post_idempotency result WHERE result.actor_id = $1 AND result.idempotency_key = $2",
+    ).bind(f.actor).bind(key).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(revision.to_string(), saved.data["row_revision"]);
+    assert_eq!(count, 1);
+    assert_eq!(read(&f, "accounts", account).await.data["Balance"], "90.00");
 }
 
 #[tokio::test]

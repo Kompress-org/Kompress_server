@@ -19,8 +19,8 @@ use uuid::Uuid;
 use crate::auth::rbac::{self, action};
 use super::value_overrides::OverrideWrite;
 use crate::catalog::shared::cell::Cell;
-use crate::catalog::shared::column_mapping::load_table_column_mappings;
-use crate::catalog::shared::link_paths::{LinkDisplayCache, row_links};
+use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
+use crate::catalog::shared::link_paths::{LinkDisplayCache, RowLink, row_links};
 use crate::catalog::shared::row_data::{
     ColumnNames, PhysicalRow, physical_column_definitions, read_stored_row, stored_row_select,
 };
@@ -39,7 +39,8 @@ use crate::tables_data::row_locks::owned_child_links;
 
 use super::ledger_correction::{value_change, value_mode};
 use super::link_projections::{self, LinkWrites};
-use super::post_table_data::{IncomingRow, TransactionalInsert, insert_row_in_transaction};
+use super::dependents::Pending;
+use super::post_table_data::{IncomingRow, TransactionalInsert, insert_row_in_transaction_with_options};
 
 const MAX_ROWS: usize = 1_000;
 
@@ -87,7 +88,7 @@ pub(crate) struct LedgerReview<'a> {
     role: &'a str,
     owner_column: Option<String>,
     movements: &'a mut Vec<DuplicateMovement>,
-    omit_postings: bool,
+    pub(super) omit_postings: bool,
 }
 
 impl LedgerReview<'_> {
@@ -182,6 +183,7 @@ impl Writer<'_> {
         rates: &[SavedConversion],
         movements: &mut Vec<DuplicateMovement>,
         cache: &mut LinkDisplayCache,
+        pending: &mut Pending,
     ) -> Result<PostTableDataResponse, Status> {
         let omit_postings = item.owner.is_some() && !self.request.include_posting_children;
         let owner_column = item.owner.map(|(owner_id, column)| {
@@ -196,7 +198,7 @@ impl Writer<'_> {
             rates,
             review: LedgerReview { role: self.role, owner_column, movements, omit_postings },
         };
-        insert_row_in_transaction(
+        insert_row_in_transaction_with_options(
             self.db, tx, TransactionalInsert {
                 profile_name: self.request.profile_name.clone(),
                 table_name: item.table_name,
@@ -205,9 +207,39 @@ impl Writer<'_> {
                 user_timezone: self.preferences.timezone.clone(),
                 phone_country: Some(self.preferences.phone_country.clone()),
             },
-            self.indexer, cache,
+            self.indexer, cache, None, Some(pending),
         ).await
     }
+}
+
+struct InsertedRow {
+    id: i64,
+    new_id: i64,
+    original: PhysicalRow<Cell>,
+    original_rates: Vec<SavedConversion>,
+    inherited: HashSet<String>,
+    expected_modes: HashMap<String, OverrideWrite>,
+}
+
+/// Hold the source values stable while the scheduler completes the copy.
+/// Review only after every included descendant and contribution is present.
+struct ReviewTable {
+    table_id: i64,
+    owner_column: Option<String>,
+    source: table_source::TableSource,
+    columns: Vec<TableColumnMapping>,
+    visible: crate::capabilities::ColumnVisibility,
+    links: HashMap<i64, RowLink>,
+    rates: super::rate_history::Rates,
+    scripts: HashMap<String, ScriptEnforcement>,
+    copied: HashMap<String, String>,
+    pin_columns: BTreeMap<String, String>,
+    select: String,
+    required: HashSet<String>,
+    types: HashMap<String, FieldType>,
+    overrides: Vec<link_projections::OverridableValue>,
+    stored_copies: HashMap<i64, HashMap<String, link_projections::StoredCopy>>,
+    rows: Vec<InsertedRow>,
 }
 
 struct Selection {
@@ -292,6 +324,8 @@ async fn plan(
 ) -> Result<Plan, Status> {
     let (request, role) = (writer.request, writer.role);
     let mut cache = LinkDisplayCache::default();
+    let mut pending = Pending::default();
+    let mut tables = Vec::new();
     let mut examined = 0;
     let mut digest = Sha256::new();
     digest.update(payload);
@@ -465,6 +499,7 @@ async fn plan(
             return Err(stale());
         }
         let mut indices = BTreeMap::new();
+        let mut rows = Vec::new();
         for (row, (id, _, parent_id)) in live_rows.into_iter().zip(membership) {
             if row.try_get::<i64, _>("id").map_err(internal)? != id {
                 return Err(stale());
@@ -588,7 +623,7 @@ async fn plan(
                 original_id: id, table_name: source.relation.clone(), owner, data, modes, terms, stored_instants,
             };
             let mut movements = Vec::new();
-            let inserted = writer.apply(tx, item, &original_rates, &mut movements, &mut cache).await?;
+            let inserted = writer.apply(tx, item, &original_rates, &mut movements, &mut cache, &mut pending).await?;
             if parent.is_some() && !request.include_posting_children && !movements.is_empty() {
                 omitted += 1;
                 continue;
@@ -601,10 +636,49 @@ async fn plan(
                 profile_name: request.profile_name.clone(), table_name: source.relation.clone(), row_id: new_id,
             }));
             preview.can_refresh_copied |= can_refresh;
-            let mut reviewed = DuplicateSourceRow {
-                table_name: source.relation.clone(), id, movements, ..Default::default()
-            };
             generated.rows.insert((table_id, new_id), -id);
+            rows.push(InsertedRow { id, new_id, original, original_rates, inherited, expected_modes });
+        }
+        if omitted > 0 {
+            preview.omitted.push(DuplicateOmission { table_name: source.relation.clone(), count: omitted });
+        }
+        if indices.is_empty() {
+            continue;
+        }
+        for (child, _, owner) in owned_child_links(tx, table_id, schema_id).await? {
+            queue.push_back(Selection { table_id: child, parent: Some((owner, indices.clone())) });
+        }
+        tables.push(ReviewTable {
+            table_id, owner_column: parent.map(|(column, _)| column), source, columns, visible, links,
+            rates, scripts, copied, pin_columns, select, required, types, overrides, stored_copies, rows,
+        });
+    }
+
+    let (_, posted) = Box::pin(pending.settle(tx, &request.profile_name, Some(writer.actor), None)).await?;
+    let mut root = root.ok_or_else(stale)?;
+    for ReviewTable {
+        table_id, owner_column, source, columns, visible, links, rates, scripts,
+        copied, pin_columns, select, required, types, overrides, stored_copies, rows,
+    } in tables {
+        for InsertedRow { id, new_id, original, original_rates, inherited, expected_modes } in rows {
+            let previous = stored_copies.get(&id);
+            let mut reviewed = DuplicateSourceRow {
+                table_name: source.relation.clone(), id, ..Default::default()
+            };
+            if table_id == root_id {
+                root.row_revision = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "SELECT row_revision FROM {} WHERE id = $1", source.physical_relation(),
+                ))).bind(new_id).fetch_one(&mut **tx).await.map_err(internal)?;
+            }
+            if let Some(proposal) = posted.get(&(table_id, new_id)) {
+                let ledger = LedgerReview {
+                    role, owner_column: owner_column.clone(), movements: &mut reviewed.movements,
+                    omit_postings: owner_column.is_some() && !request.include_posting_children,
+                };
+                if proposal.review_duplicate(tx, ledger).await? {
+                    return Err(crate::i18n::status(Code::FailedPrecondition, "server-duplicate-movements-changed"));
+                }
+            }
             if !rates.columns.is_empty() {
                 let saved = rates.read(tx, &source, new_id).await?;
                 let mut proof = Vec::new();
@@ -681,20 +755,11 @@ async fn plan(
             }
             preview.rows.push(reviewed);
         }
-        if omitted > 0 {
-            preview.omitted.push(DuplicateOmission { table_name: source.relation.clone(), count: omitted });
-        }
-        if indices.is_empty() {
-            continue;
-        }
-        for (child, _, owner) in owned_child_links(tx, table_id, schema_id).await? {
-            queue.push_back(Selection { table_id: child, parent: Some((owner, indices.clone())) });
-        }
     }
     crate::ledgers::numeric::require_final_balances(tx).await?;
     digest.update(preview.encode_to_vec());
     preview.preview_token = format!("{:x}", digest.finalize());
-    Ok(Plan { written, root: root.ok_or_else(stale)?, preview })
+    Ok(Plan { written, root, preview })
 }
 
 /// A retry must identify the same tree, draft and choice. Use the existing

@@ -103,12 +103,24 @@ impl Pending {
     }
 
     pub(crate) async fn finish(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+        profile: &str,
+        actor: Option<Uuid>,
+        review: Option<&mut Effects>,
+    ) -> Result<Changes, Status> {
+        self.settle(tx, profile, actor, review).await.map(|(changes, _)| changes)
+    }
+
+    /// A duplicate reviews the final movements of each inserted row. A
+    /// parent's proposal can change after the last line joins the new tree.
+    pub(super) async fn settle(
         mut self,
         tx: &mut Transaction<'_, Postgres>,
         profile: &str,
         actor: Option<Uuid>,
         mut review: Option<&mut Effects>,
-    ) -> Result<Changes, Status> {
+    ) -> Result<(Changes, BTreeMap<Record, Proposal>), Status> {
         let mut order = Order::default();
         let mut posted = BTreeMap::<Record, Proposal>::new();
         while !self.dirty.is_empty() || !self.proposals.is_empty() {
@@ -182,7 +194,7 @@ impl Pending {
             }
         }
         self.live.finish(tx, profile, actor, &mut self.result.records).await?;
-        Ok(self.result)
+        Ok((self.result, posted))
     }
 }
 

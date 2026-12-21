@@ -383,6 +383,16 @@ pub(in crate::tables_data::operations) struct Proposal {
 }
 
 impl Proposal {
+    pub(in crate::tables_data::operations) async fn review_duplicate(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        review: record_duplicate::LedgerReview<'_>,
+    ) -> Result<bool, Status> {
+        let declared = posting::effects(&self.effective, &self.postings, &self.waiting)?;
+        let effects = self.effects.iter().map(|(_, effects)| effects).chain(std::iter::once(&declared));
+        review.inspect(tx, self.table, &self.effective, effects).await
+    }
+
     pub(in crate::tables_data::operations) fn same_effects(&self, other: &Self) -> bool {
         if self.effects != other.effects || self.postings != other.postings || self.waiting != other.waiting {
             return false;
