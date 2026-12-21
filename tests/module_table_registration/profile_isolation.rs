@@ -1581,7 +1581,7 @@ async fn fulltext_hits_counts_and_filtered_rows_stay_scoped_after_saving_a_versi
     let paths = profiles
         .iter()
         .map(|profile| {
-            common::search::search_index_path(&common::search::search_index_root(), profile)
+            search::search_index_path(&search::search_index_root(), profile)
         })
         .collect::<Vec<_>>();
     assert!(paths.iter().all(|path| !path.exists()));

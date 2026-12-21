@@ -18,7 +18,7 @@ use common::proto::kompress::search::{
     SearchCountResponse, SearchRequest, SearchResponse, search_response::Hit,
     searcher_server::Searcher,
 };
-use search::{FoundRow, SearcherService};
+use super::{FoundRow, SearcherService};
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
