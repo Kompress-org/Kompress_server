@@ -3,7 +3,7 @@ use common::proto::kompress::tables_data::{
     GetTableDataResponse, GetTableDataVersionRequest, ValueState,
 };
 
-async fn read(f: &Fixture, table: &str, id: i64) -> GetTableDataResponse {
+pub(super) async fn read(f: &Fixture, table: &str, id: i64) -> GetTableDataResponse {
     server::tables_data::get_table_data(&f.pool, GetTableDataRequest {
         profile_name: f.profile.clone(), table_name: table.into(), id,
     }).await.unwrap()

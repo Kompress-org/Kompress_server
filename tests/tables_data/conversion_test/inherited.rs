@@ -1,4 +1,6 @@
 use super::*;
+use super::scripts::{read, script, total};
+use common::proto::kompress::tables_data::ValueState;
 use common::proto::kompress::table_definition::{
     CreateOwnedTableRequest, table_definition_server::TableDefinition,
 };
@@ -218,63 +220,72 @@ pub(super) fn line(owner: i64, amount: &str) -> Vec<(&'static str, CellValue)> {
 
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn adding_or_filling_a_waiting_line_cannot_leave_a_saved_total_incomplete() {
-    use super::scripts::{script, total};
-
+async fn adding_or_filling_a_waiting_line_replaces_the_saved_total_until_every_rate_is_ready() {
     let f = Fixture::new().await;
     f.create("quotes", vec![column("Label", "text"), total()]).await.unwrap();
     owned(&f, "items", rate("Sale", "USD", "EUR")).await.unwrap();
-    let (invoice, revision) = f.post("quotes", vec![("Label", text("calculated"))]).await.unwrap();
+    script(&f, "quotes", r#"(steel_related_aggregate "sum" "items" "Price in EUR" "items")"#).await;
+    let (invoice, _) = f.post("quotes", vec![("Label", text("calculated"))]).await.unwrap();
     let (other, _) = f.post("quotes", vec![("Label", text("empty"))]).await.unwrap();
     let custom = f.custom("2026-11-02", "USD", "1.10").await;
     let mut first = line(invoice, "110.00");
     first.extend([("Sale rate mode", text("rate")), ("Sale rate", link(custom))]);
     f.post("items", first).await.unwrap();
-    script(
-        &f,
-        "quotes",
-        r#"(steel_related_aggregate "sum" "items" "Price in EUR" "items")"#,
-    ).await;
-    f.put("quotes", invoice, revision, vec![("Total", money_cell("100.00", "EUR"))]).await.unwrap();
+    let saved = read(&f, "quotes", invoice).await;
+    assert_eq!(saved.data["Total"], "100.00");
 
-    // The automatic rate is missing. A blank original is still safe to add.
+    // Authorization to write a line permits its automatic total, even if a
+    // direct edit of the invoice would be refused.
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('quote_writer', $1, 'deny_update')")
+        .bind(format!("data:{}/quotes", f.profile)).execute(&f.pool).await.unwrap();
+    server::auth::rbac::reload(&f.pool).await.unwrap();
+    let revision = saved.data["row_revision"].parse::<i64>().unwrap();
+    let denied = f.put("quotes", invoice, revision, vec![("Label", text("forged"))]).await.unwrap_err();
+    assert_eq!(denied.code(), Code::PermissionDenied);
+    let response = f.service.post_table_data(new_operation(f.actor, f.row("items", line(invoice, "55.00"))))
+        .await.unwrap().into_inner();
+    let owner = response.affected_records.iter().find(|row| row.table_name == "quotes").unwrap();
+    assert_eq!(owner.id, invoice);
+    assert!(owner.row_revision > revision);
+    let issue = &owner.field_states["Total"];
+    assert_eq!(issue.state, ValueState::Waiting as i32);
+    assert_eq!(issue.source_table, "items");
+    assert_eq!(issue.source_id, response.inserted_id);
+    assert_eq!(issue.source_column, "Sale");
+    assert!(!issue.reason.is_empty());
+    let saved = read(&f, "quotes", invoice).await;
+    assert_eq!(saved.data["Total"], "");
+    assert_eq!(saved.field_states["Total"], *issue);
+    assert_eq!(saved.data["row_revision"], owner.row_revision.to_string());
+
     let (empty, revision) = f.post("items", vec![
         ("Invoice", link(invoice)), ("Quote date", temporal_cell("2026-11-02")),
     ]).await.unwrap();
-    let insert = f.post("items", line(invoice, "50.00")).await.unwrap_err();
-    let edit = f.put("items", empty, revision, vec![("Price", money_cell("50.00", "USD"))]).await.unwrap_err();
-    for error in [insert, edit] {
-        assert_eq!(error.code(), Code::FailedPrecondition);
-        assert_eq!(message_key(&error), "server-conversion-dependent");
-        let blocker = common::grpc_error::rate_dependency_blocker(&error).unwrap();
-        assert_eq!(blocker.table_name, "quotes");
-        assert_eq!(blocker.input_column, "Price in EUR");
-        assert_eq!(blocker.calculation_column, "Total");
-    }
-
-    let rows: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        r#"SELECT COUNT(*) FROM "{}".items"#, f.profile,
-    ))).fetch_one(&f.pool).await.unwrap();
-    assert_eq!(rows, 2);
-    let read = |table: &str, id| authorized(f.actor, GetTableDataRequest {
-        profile_name: f.profile.clone(), table_name: table.into(), id,
-    });
-    let item = f.service.get_table_data(read("items", empty)).await.unwrap().into_inner();
-    assert_eq!(item.data["Price"], "");
-    let saved = f.service.get_table_data(read("quotes", invoice)).await.unwrap().into_inner();
-    assert_eq!(saved.data["Total"], "100.00");
+    let revision = f.put("items", empty, revision, vec![("Price", money_cell("55.00", "USD"))]).await.unwrap();
+    assert_eq!(read(&f, "items", empty).await.data["Price"], "55.00");
     let (pending, _) = f.post("items", line(other, "50.00")).await.unwrap();
     assert_eq!(f.stored("items", pending).await, (None, None));
+
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+    f.put("items", response.inserted_id, response.row_revision, vec![]).await.unwrap();
+    let partial = read(&f, "quotes", invoice).await;
+    assert_eq!(partial.data["Total"], "");
+    assert_eq!(partial.field_states["Total"].source_id, empty);
+    f.put("items", empty, revision, vec![]).await.unwrap();
+    let settled = read(&f, "quotes", invoice).await;
+    assert_eq!(settled.data["Total"], "200.00");
+    assert!(!settled.field_states.contains_key("Total"));
+    assert_eq!(read(&f, "quotes", other).await.field_states["Total"].source_id, pending);
 }
 
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn moving_a_line_checks_saved_totals_on_both_sides_of_the_changed_link() {
-    use super::scripts::{script, total};
+async fn moving_a_line_reviews_both_totals_and_only_writes_owned_invoices() {
     use common::proto::kompress::tables_data::OwnerDestination;
 
     for owned in [false, true] {
         let f = Fixture::new().await;
+        f.grant_rates().await;
         f.create("quotes", vec![column("Label", "text"), total()]).await.unwrap();
         f.create("itemtags", vec![column("Label", "text")]).await.unwrap();
         let mut fields = vec![
@@ -287,58 +298,70 @@ async fn moving_a_line_checks_saved_totals_on_both_sides_of_the_changed_link() {
             fields.push(column("Invoice", "link(quotes)"));
             f.create("items", fields).await.unwrap();
         }
+        script(&f, "quotes", r#"(steel_related_aggregate "sum" "items" "Price in EUR" "items")"#).await;
         let (tag, _) = f.post("itemtags", vec![("Label", text("reviewed"))]).await.unwrap();
-        let (invoice, revision) = f.post("quotes", vec![("Label", text("calculated"))]).await.unwrap();
-        let (other, other_revision) = f.post("quotes", vec![("Label", text("waiting"))]).await.unwrap();
+        let (invoice, _) = f.post("quotes", vec![("Label", text("calculated"))]).await.unwrap();
+        let (other, _) = f.post("quotes", vec![("Label", text("waiting"))]).await.unwrap();
         let custom = f.custom("2026-11-02", "USD", "1.10").await;
         let mut first = line(invoice, "110.00");
         first.extend([("Sale rate mode", text("rate")), ("Sale rate", link(custom))]);
         let (settled, settled_revision) = f.post("items", first).await.unwrap();
         let (pending, pending_revision) = f.post("items", line(other, "50.00")).await.unwrap();
-        script(
-            &f,
-            "quotes",
-            r#"(steel_related_aggregate "sum" "items" "Price in EUR" "items")"#,
-        ).await;
-        let invoice_revision = f.put("quotes", invoice, revision, vec![("Total", money_cell("100.00", "EUR"))]).await.unwrap();
+        assert_eq!(read(&f, "quotes", invoice).await.data["Total"], "100.00");
+        assert_eq!(read(&f, "quotes", other).await.field_states["Total"].source_id, pending);
 
-        for (id, revision, destination, destination_revision) in [
-            (settled, settled_revision, other, other_revision),
-            (pending, pending_revision, invoice, invoice_revision),
+        let mut request = f.review(settled, settled_revision, vec![("Tag", link(tag))], &[]);
+        request.update.as_mut().unwrap().table_name = "items".into();
+        let preview = f.preview(&request).await.unwrap();
+        let settled_revision = f.apply(request, preview).await.unwrap();
+        assert_eq!(read(&f, "quotes", invoice).await.data["Total"], "100.00");
+
+        for (id, revision, source, destination, amount) in [
+            (settled, settled_revision, invoice, other, "0.00"),
+            (pending, pending_revision, other, invoice, "100.00"),
         ] {
+            let from = read(&f, "quotes", source).await;
+            let to = read(&f, "quotes", destination).await;
             let mut request = f.review(id, revision, vec![("Invoice", link(destination))], &[]);
             request.update.as_mut().unwrap().table_name = "items".into();
             if owned {
                 request.change_review.as_mut().unwrap().owner = Some(OwnerDestination {
-                    id: destination, revision: destination_revision,
+                    id: destination, revision: to.data["row_revision"].parse().unwrap(),
                 });
             }
-            let error = f.preview(&request).await.unwrap_err();
-            assert_eq!(message_key(&error), "server-conversion-dependent");
-            let blocker = common::grpc_error::rate_dependency_blocker(&error).unwrap();
-            assert_eq!(blocker.input_column, "Price in EUR");
-            assert_eq!(blocker.calculation_column, "Total");
+            let preview = f.preview(&request).await.unwrap();
+            let header = |id| preview.affected_records.iter()
+                .find(|row| row.table_name == "quotes" && row.id == id).unwrap();
+            assert!(header(source).changes.iter().any(|change| change.column == "Total"
+                && change.after == Some(money_cell(amount, "EUR"))));
+            assert_eq!(header(destination).field_states["Total"].source_id, pending);
+            assert_eq!(read(&f, "quotes", source).await.data, from.data);
+            assert_eq!(read(&f, "quotes", destination).await.data, to.data);
+            f.apply(request, preview).await.unwrap();
+            let updated = read(&f, "quotes", source).await;
+            assert_eq!(updated.data["Total"], amount);
+            assert_eq!(updated.data["row_revision"] != from.data["row_revision"], owned);
+            let received = read(&f, "quotes", destination).await;
+            assert_eq!(received.data["Total"], "");
+            assert_eq!(received.field_states["Total"].source_id, pending);
+            if !owned {
+                assert_eq!(received.data["row_revision"], to.data["row_revision"]);
+            }
         }
-
-        // Changing another link on the same line does not change the invoice total.
-        let mut request = f.review(settled, settled_revision, vec![("Tag", link(tag))], &[]);
-        request.update.as_mut().unwrap().table_name = "items".into();
-        let preview = f.preview(&request).await.unwrap();
-        f.apply(request, preview).await.unwrap();
         assert_eq!(f.stored("items", settled).await.0.as_deref(), Some("100"));
     }
 }
 
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn deleting_a_line_protects_its_saved_total_but_allows_empty_or_unrelated_lines() {
-    use super::scripts::{script, total};
+async fn deleting_a_line_updates_its_owner_and_preserves_unrelated_totals() {
     use common::proto::kompress::tables_data::DeleteTableDataRequest;
 
     let f = Fixture::new().await;
     f.create("quotes", vec![column("Label", "text"), total()]).await.unwrap();
     owned(&f, "items", rate("Sale", "EUR", "EUR")).await.unwrap();
-    let (invoice, revision) = f.post("quotes", vec![("Label", text("calculated"))]).await.unwrap();
+    script(&f, "quotes", r#"(steel_related_aggregate "sum" "items" "Price in EUR" "items")"#).await;
+    let (invoice, _) = f.post("quotes", vec![("Label", text("calculated"))]).await.unwrap();
     let (other, _) = f.post("quotes", vec![("Label", text("empty"))]).await.unwrap();
     let item = |owner| vec![
         ("Invoice", link(owner)), ("Quote date", temporal_cell("2026-11-02")), ("Price", money_cell("25.00", "EUR")),
@@ -348,26 +371,31 @@ async fn deleting_a_line_protects_its_saved_total_but_allows_empty_or_unrelated_
     let empty = f.post("items", vec![
         ("Invoice", link(invoice)), ("Quote date", temporal_cell("2026-11-02")),
     ]).await.unwrap();
-    script(
-        &f,
-        "quotes",
-        r#"(steel_related_aggregate "sum" "items" "Price in EUR" "items")"#,
-    ).await;
-    f.put("quotes", invoice, revision, vec![("Total", money_cell("25.00", "EUR"))]).await.unwrap();
-
     let remove = |(record_id, expected_revision)| server::tables_data::delete_table_data(
         &f.pool, DeleteTableDataRequest {
             profile_name: f.profile.clone(), table_name: "items".into(), record_id, expected_revision,
         },
         &f.service.indexer_tx, Some(f.actor),
     );
-    let error = remove(priced).await.unwrap_err();
-    assert_eq!(message_key(&error), "server-conversion-dependent");
-    let blocker = common::grpc_error::rate_dependency_blocker(&error).unwrap();
-    assert_eq!(blocker.input_column, "Price in EUR");
-    assert_eq!(blocker.calculation_column, "Total");
     assert!(remove(empty).await.unwrap().success);
-    assert!(remove(unrelated).await.unwrap().success);
+    assert_eq!(read(&f, "quotes", invoice).await.data["Total"], "25.00");
+    let result = remove(priced).await.unwrap();
+    assert!(result.success);
+    let owner = result.affected_records.iter().find(|row| row.table_name == "quotes").unwrap();
+    assert_eq!(owner.id, invoice);
+    assert!(owner.changes.iter().any(|change| change.column == "Total"
+        && change.before == Some(money_cell("25.00", "EUR"))
+        && change.after == Some(money_cell("0.00", "EUR"))));
+    assert_eq!(read(&f, "quotes", invoice).await.data["Total"], "0.00");
+    let untouched = read(&f, "quotes", other).await;
+    assert_eq!(untouched.data["Total"], "25.00");
+    server::tables_data::freeze_row(
+        &f.pool, &f.profile, "quotes", other, untouched.data["row_revision"].parse().unwrap(),
+        Some(f.actor), "Approved",
+    ).await.unwrap();
+    assert_eq!(remove(unrelated).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(read(&f, "quotes", other).await.data["Total"], "25.00");
+    assert_eq!(read(&f, "items", unrelated.0).await.data["Price"], "25.00");
 }
 
 #[tokio::test]
