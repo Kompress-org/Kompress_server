@@ -501,7 +501,6 @@ fn an_issued_route_allows_credentials_to_rotate_but_pins_the_destination() {
         protocol: Protocol::SapiSk,
         credentials: Default::default(),
         participant_id: "0245:1234567890".into(),
-        inbound: None,
     };
     let invoice = FrozenInvoiceXml {
         channel_id: channel.id,
@@ -552,7 +551,6 @@ fn balanced_peppol_xml_requires_a_provider_regardless_of_local_diagnostics() {
         protocol: Protocol::HttpPost,
         credentials: Default::default(),
         participant_id: String::new(),
-        inbound: None,
     };
     let format = Format::from_proto(&api::Format {
         name: "BIS".into(),

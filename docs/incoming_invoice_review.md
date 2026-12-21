@@ -4,9 +4,9 @@ Receiving a SAPI document saves the original XML, its SHA-256, routing metadata 
 
 The client limits incoming SAPI control responses to 1 MiB, the document envelope to 109 MiB and its decoded XML to 100 MiB. Bounds apply while reading chunks even without a content length. An invalid envelope, wrong payload format, NUL in the payload or metadata, or a mismatched optional checksum leaves the document with the provider. A valid envelope carrying XML that fails invoice validation becomes a blocked receipt.
 
-The server stores the exact review bytes in `invoice_snapshot`. The first byte selects the format. Version 1 stores JSON containing the original XML hash, supplier document identity and the result of the local invoice and participant checks. Version 2 also records VAT rounding differences. New invoices and credit notes use version 3, which adds price evidence, payment and party details, and calculation results. Existing version 1 and 2 decisions and diagnostics stay intact.
+Invoices, credit notes and corrections share one review format in `invoice_snapshot`. Each snapshot binds the XML digest and validation result to the captured invoice, including its identity, line prices, VAT differences, payment and party details, and calculation findings. A correction also records its comparison or why the link failed. A structural or routing failure stores the error without an invoice.
 
-The server hashes the stored bytes once. It verifies those bytes before decoding them and converting the data to the current API. The list omits the review digest. Open the receipt to obtain its verified `snapshot_sha256`. If a version is unsupported or the evidence is damaged, the verified XML and recorded decision remain available and no decision or journal can be submitted. Future formats need a separate decoder. Keep the existing decoder and the original evidence intact.
+The server hashes the stored bytes and verifies the digest before decoding them for review. The list omits the review digest. Open the receipt to obtain its verified `snapshot_sha256`. An unsupported format or damaged evidence leaves the verified XML and recorded decision available for inspection and prevents further actions.
 
 Reception never runs a business mapping, script or posting rule. Standalone XML import remains a separate operation. An optional legal archive entry points to the receipt. Channels with receipts retain their endpoint, protocol and participant and cannot be deleted.
 
@@ -15,7 +15,7 @@ Reception never runs a business mapping, script or posting rule. Standalone XML 
 | List and open receipts and their review history | `read` on `e_inbox` |
 | Receive | `read` and `import` on `e_inbox` |
 | Archive an original | Inbox `read` and legal archive `insert` |
-| Refresh, re-check, approve, reject or withdraw a decision | `read` and `update` on `e_inbox` |
+| Recheck, approve, reject or withdraw a decision | `read` and `update` on `e_inbox` |
 | Preview or create a journal, or close without posting | Inbox `read` and journal `insert` with accounting enabled |
 
 Only a settled, pending document can be approved or rejected. Rejection requires a reason. Unreadable invoices and participant mismatches stay visible as blocked receipts. The server also blocks review when the combined XML and encoded invoice exceed 109 MiB, reserving room for metadata in the 110 MiB response. Approval reserves the supplier participant, document kind, number and issue date across all channels in the profile. A duplicate receipt can still be rejected. Each decision records its actor and time.
@@ -23,8 +23,7 @@ Only a settled, pending document can be approved or rejected. Rejection requires
 ## Correcting a review
 
 * **Withdraw a decision.** A reviewer gives a reason to return an approved or rejected receipt to pending. Withdrawing approval releases the supplier document reservation. The decision, reason and acknowledgements remain in history. Any later approval requires fresh confirmations. Journaled receipts, receipts closed without posting and accepted corrections are final. Accepting a correction also locks the original approval.
-* **Re-check a blocked receipt.** After a parser or rule update, a reviewer can run `RefreshReceivedDocument` again, even if the earlier parser could not extract an invoice. This uses the original XML, captured participant and provider metadata. The result is pending or blocked. It never approves, posts or contacts the provider. Damaged evidence and unknown snapshot versions remain read-only.
-* **Refresh a pending version 1 or 2 review.** These snapshots lack prices. The reviewer can reject the receipt with a reason or check the original XML to obtain a version 3 review before approving. Approved historical receipts retain their original evidence.
+* **Recheck a blocked receipt.** A reviewer can run `RecheckReceivedDocument` after a rule change or approval of a missing original. The server verifies the blocked review first, then uses the saved XML, captured participant and provider metadata. The receipt becomes pending or stays blocked. Rechecking never approves, posts or contacts the provider. Pending and decided receipts cannot be rechecked.
 
 The initial receipt records who received the XML and when, even if someone else finishes an interrupted receive. Settlement creates revision 1. Each action verifies the XML digest, snapshot digest and `review_revision` under the same receipt lock, then saves the change and its history event together. A withdrawal followed by a new approval invalidates any earlier journal preview.
 
@@ -32,7 +31,7 @@ The initial receipt records who received the XML and when, even if someone else 
 
 ## Slovak corrective invoices
 
-A type 384 receipt uses snapshot version 4. This preserves the version 3 review fields and records the comparison with the referenced type 380 invoice. A matching original must have the same parties in this profile and must be approved, journaled or closed without posting. A missing or ambiguous match blocks the correction. After approval of a missing original, re-check the blocked correction against its saved XML.
+A type 384 receipt requires a comparison with its referenced type 380 invoice before the correction can be accepted. A matching original must have the same parties in this profile and must be approved, journaled or closed without posting. A missing or ambiguous match blocks the correction. After approval of a missing original, recheck the blocked correction against its saved XML.
 
 The reviewer can accept nonfinancial changes only. The server verifies the original again under lock and records the acceptance in the correction's history. Each accepted correction keeps its own document number, XML, snapshot and duplicate protection. It cannot be posted. The original invoice remains the sole basis for accounting.
 
@@ -56,7 +55,7 @@ An accountant chooses the journal name, accounting date, supplier account and al
 
 The server records the snapshot digest with the decision and checks that binding again on preview and posting. Posting creates an open journal through the accounting service, verifies balance in the profile currency and links the journal to the approved receipt in one transaction. Failure leaves the receipt approved. An identical retry returns the saved link and a changed request cannot create a second journal.
 
-For an approved invoice with zero gross, `CloseReceivedWithoutPosting` requires an accountant's explicit confirmation of no accounting impact and a reason. The server only offers this for a verified version 3 review with no warnings and zero amounts throughout, including prices, adjustments and VAT. Closing preserves the approval and duplicate protection without creating a journal. Offsetting amounts or incomplete price evidence require separate accounting review. A fully prepaid invoice with nonzero gross still follows the normal journal workflow.
+For an approved invoice with zero gross, `CloseReceivedWithoutPosting` requires an accountant's explicit confirmation of no accounting impact and a reason. The server only offers this for a verified review with no warnings and zero amounts throughout, including prices, adjustments and VAT. Closing preserves the approval and duplicate protection without creating a journal. Offsetting amounts or incomplete price evidence require separate accounting review. A fully prepaid invoice with nonzero gross still follows the normal journal workflow.
 
 ## Incoming VAT rounding
 

@@ -137,8 +137,6 @@ pub(crate) struct PortableChannel {
     pub protocol: Protocol,
     #[serde(default)]
     pub participant_id: String,
-    #[serde(default)]
-    pub inbound_mapping: String,
 }
 
 impl PortableChannel {
@@ -151,11 +149,6 @@ impl PortableChannel {
             headers: channel.headers.keys().cloned().collect(),
             protocol: channel.protocol,
             participant_id: channel.participant_id.clone(),
-            inbound_mapping: channel
-                .inbound
-                .as_ref()
-                .map(|(mapping, _)| mapping.clone())
-                .unwrap_or_default(),
         }
     }
 
@@ -167,9 +160,6 @@ impl PortableChannel {
             && self.headers == other.headers
             && self.protocol == other.protocol
             && self.participant_id == other.participant_id
-            && self
-                .inbound_mapping
-                .eq_ignore_ascii_case(&other.inbound_mapping)
     }
 }
 
@@ -241,7 +231,6 @@ async fn save_channel(
             protocol: channel.protocol.to_proto() as i32,
             credentials: credentials.into_iter().collect(),
             participant_id: channel.participant_id.clone(),
-            inbound_mapping: channel.inbound_mapping.clone(),
         },
     )
     .await

@@ -203,7 +203,7 @@ fn provider_validation_follows_the_prepared_channel_for_drafts_and_issues() {
         channel: Some(Channel {
             id: 4, name: "Invoices".into(), format: "BIS".into(), mapping: "UBL".into(), table_id: 2,
             endpoint: "https://sender.invalid".into(), headers: Default::default(), protocol: Protocol::SapiSk,
-            credentials: Default::default(), participant_id: "0245:1234567890".into(), inbound: None,
+            credentials: Default::default(), participant_id: "0245:1234567890".into(),
         }),
         xml: "<Invoice/>".into(),
         checked: Checked { issues: vec![], due_date: None, requires_provider: true, official: None },
@@ -887,11 +887,11 @@ impl Inbox<'_> {
                 ));
             }
         }
-        let (state, evidence) = super::incoming::evaluate(&mut tx, self.schema_id, &claimed).await?;
+        let review = super::incoming::evaluate(&mut tx, self.schema_id, &claimed).await?;
         let archive_id = if claimed.archive {
             Some(super::archive::store_received(
                 &mut tx, self.schema_id, channel, id, &claimed,
-                evidence.invoice_number.as_deref(), &evidence.review_error, Some(self.actor),
+                review.evidence.invoice_number.as_deref(), &review.evidence.review_error, Some(self.actor),
             ).await?)
         } else {
             None
@@ -903,8 +903,7 @@ impl Inbox<'_> {
                 channel_id: channel.id,
                 id,
                 xml_sha256: &claimed.xml_sha256,
-                state,
-                evidence,
+                review,
                 archive_id,
             },
         )

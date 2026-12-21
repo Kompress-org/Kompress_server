@@ -28,7 +28,7 @@ Server (`server/src/modules/einvoicing/`):
 | `providers.rs` (new) | Known SAPI-SK access points with base URLs (list below). |
 | `storage.rs`, `service.rs`, `grpc.rs` | Channels select a protocol, credentials and participant ID. Deliveries keep the provider's document ID. The inbox exposes receipts with `ListReceivedDocuments` and the original XML and review details with `GetReceivedDocument`. |
 | `incoming.rs`, `incoming_invoice.rs` | Prepare the invoice for review, record the decision and create a journal on the accountant's request. |
-| `blueprint.rs` | Channels carry protocol, participant and inbound mapping. Older blueprints without `protocol` import as `http_post` (unchanged behaviour). |
+| `blueprint.rs` | Channels specify a protocol, participant and outgoing mapping. |
 | `presets/sk_efaktura_peppol_bis3.json` | The SK eFaktúra preset channel now uses SAPI-SK. |
 | `migrations/modules/einvoicing/20261017213456_create_einvoicing.sql` | Columns above; `e_inbox` table, unique per (channel, provider document id) so two concurrent receives cannot keep a document twice; `settled_at` and `archive_requested` record how far a received document got. |
 
@@ -226,9 +226,9 @@ Run 2026-10-13 against the test database from `.env_test`.
   - the send envelope, headers and checksum;
   - 400 → rejected, 429 → failed (retry later);
   - a sender that is not the channel's participant is refused before sending;
-  - receiving over two pages: an invoice, a credit note read by the credit
-    note mapping, a document addressed to another company kept but not
-    imported, archiving, a document the access point cannot hand over;
+  - receiving an invoice and a credit note over two pages, blocking a
+    document addressed to another company, archiving and handling a
+    document the access point cannot hand over
   - a repeated listing only acknowledges again and keeps nothing twice;
   - invalid channel settings are refused.
 

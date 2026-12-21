@@ -46,7 +46,6 @@ CREATE TABLE einvoicing_channels (
     protocol TEXT NOT NULL,
     credentials JSONB NOT NULL DEFAULT '{}',
     participant_id TEXT NOT NULL DEFAULT '',
-    inbound_mapping_id BIGINT REFERENCES xml_mappings(id),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -109,8 +108,6 @@ CREATE UNIQUE INDEX einvoicing_standalone_send_idx
     ON einvoicing_deliveries (channel_id, source_table_id, record_id)
     WHERE document_run_id IS NULL AND status IN ('pending', 'failed', 'unconfirmed');
 
-CREATE INDEX einvoicing_channels_inbound_mapping_idx ON einvoicing_channels (inbound_mapping_id);
-
 -- Documents received on a channel, kept as received. A document is settled
 -- once its review data or error and any requested archive are durable.
 -- Provider acknowledgement is independent of the later human decision.
@@ -124,10 +121,7 @@ CREATE TABLE e_inbox (
     xml_sha256 TEXT NOT NULL,
     receiver TEXT NOT NULL,
     archive_requested BOOLEAN NOT NULL DEFAULT FALSE,
-    record_id BIGINT,
-    import_id BIGINT REFERENCES xml_imports(id) ON DELETE SET NULL,
-    import_error TEXT NOT NULL DEFAULT '',
-    -- Opaque, versioned review evidence. Number and identity are lookup fields.
+    -- Immutable review evidence. Number and identity are lookup fields.
     invoice_snapshot BYTEA,
     invoice_number TEXT,
     invoice_identity TEXT,
@@ -170,8 +164,6 @@ CREATE INDEX einvoicing_accepted_correction_idx ON e_inbox (schema_id, correctio
 CREATE INDEX einvoicing_received_channel_idx ON e_inbox (channel_id, id DESC);
 CREATE INDEX einvoicing_received_schema_idx ON e_inbox (schema_id, id DESC);
 
-CREATE INDEX einvoicing_received_import_idx ON e_inbox (import_id);
-
 -- One event per committed review revision. A re-check may yield the same digest.
 CREATE TABLE e_inbox_review_history (
     inbox_id BIGINT NOT NULL REFERENCES e_inbox(id) ON DELETE CASCADE,
@@ -189,7 +181,7 @@ CREATE TABLE e_inbox_review_history (
     replaces_payment_correction_id BIGINT,
     journal_id BIGINT,
     source_xml_sha256 TEXT NOT NULL,
-    -- Preserve the superseded bytes on refresh. Other events refer to their digest.
+    -- Preserve the superseded bytes on recheck. Other events refer to their digest.
     prior_snapshot BYTEA,
     prior_sha256 TEXT,
     replacement_sha256 TEXT NOT NULL,

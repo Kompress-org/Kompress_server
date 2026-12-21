@@ -212,6 +212,7 @@ mod tests {
     use super::*;
     use crate::db::DatabaseContext;
     use crate::digest::sha256_hex;
+    use crate::modules::einvoicing::incoming_snapshot::Sealed;
     use crate::modules::einvoicing::tests::database::{CHANNEL, EXPECTED, build_preset, listed};
     use crate::modules::einvoicing::{incoming, incoming_invoice, service, storage};
     use crate::modules::xml::tests::database::{PROFILE, setup};
@@ -273,7 +274,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let (state, evidence) = incoming::evaluate(&mut tx, schema, &claimed).await.unwrap();
+        let review = incoming::evaluate(&mut tx, schema, &claimed).await.unwrap();
         storage::settle_received(
             &mut tx,
             storage::Settled {
@@ -281,8 +282,7 @@ mod tests {
                 channel_id: channel.id,
                 id,
                 xml_sha256: &claimed.xml_sha256,
-                state,
-                evidence,
+                review,
                 archive_id: None,
             },
         )
@@ -292,7 +292,7 @@ mod tests {
     }
 
     #[test]
-    fn correction_cannot_be_a_payable_or_be_decoded_as_an_older_invoice() {
+    fn correction_requires_linked_evidence_and_cannot_be_posted() {
         let xml = correction_xml();
         let invoice = incoming_invoice::parse(&xml).unwrap();
         let digest = sha256_hex(xml.as_bytes());
@@ -301,9 +301,9 @@ mod tests {
             snapshot_sha256: "a".repeat(64),
             comparison: correction::compare(EXPECTED, &xml).unwrap(),
         });
-        let mut evidence = Stored::seal_review(&digest, Some(invoice), "", Some(comparison)).unwrap();
+        let mut evidence = Sealed::new(&digest, Some(invoice), "", Some(comparison)).unwrap().evidence;
         let verified = evidence.verify(&digest, State::Pending).unwrap();
-        assert_eq!(verified.validation, api::ReceivedValidation::V4Passed);
+        assert_eq!(verified.validation, api::ReceivedValidation::CorrectionPassed);
         assert!(verified.original().unwrap().comparison.payment_sensitive());
         let projected = verified.invoice.unwrap();
         assert_eq!(projected.kind(), api::ReceivedKind::Correction);
@@ -320,7 +320,27 @@ mod tests {
         assert!(evidence.verify(&digest, State::Journaled).is_err());
 
         assert!(evidence.verify(&digest, State::ClosedWithoutPosting).is_err());
-        assert!(Stored::seal(&digest, Some(incoming_invoice::parse(&xml).unwrap()), "").is_err());
+        assert!(Sealed::new(&digest, Some(incoming_invoice::parse(&xml).unwrap()), "", None).is_err());
+    }
+
+    #[test]
+    fn correction_keeps_the_same_line_warnings_and_requires_its_original() {
+        let with_warning = |xml: &str| xml.replace(">30.00</cbc:PriceAmount>", ">30.01</cbc:PriceAmount>");
+        let source = with_warning(EXPECTED);
+        let xml = with_warning(&correction_xml());
+        let digest = sha256_hex(xml.as_bytes());
+        let invoice = incoming_invoice::parse(&xml).unwrap();
+        let comparison = CorrectionReview::Linked(Original {
+            id: 21,
+            snapshot_sha256: "a".repeat(64),
+            comparison: correction::compare(&source, &xml).unwrap(),
+        });
+        let sealed = Sealed::new(&digest, Some(invoice), "", Some(comparison)).unwrap();
+        let review = sealed.evidence.verify(&digest, State::Pending).unwrap();
+        assert_eq!(sealed.validation, api::ReceivedValidation::CorrectionWarnings);
+        assert_eq!(review.validation, sealed.validation);
+        assert_eq!(review.discrepancies, incoming_invoice::parse(&source).unwrap().discrepancies());
+        assert_eq!(review.original().unwrap().comparison.original_xml_sha256, sha256_hex(source.as_bytes()));
     }
 
     #[sqlx::test(migrations = false)]
@@ -361,7 +381,7 @@ mod tests {
         assert_eq!(opened.xml, xml);
         assert_eq!(opened.invoice.unwrap().kind(), api::ReceivedKind::Correction);
         let review = opened.document.unwrap();
-        assert_eq!(review.validation(), api::ReceivedValidation::V4Passed);
+        assert_eq!(review.validation(), api::ReceivedValidation::CorrectionPassed);
         assert_eq!(review.correction_original_id, Some(original.id));
         assert_eq!(review.correction.as_ref().unwrap().original_xml_sha256, original.xml_sha256);
         assert!(!review.snapshot_sha256.is_empty());
@@ -383,8 +403,8 @@ mod tests {
         let xml = correction_xml();
         let correction = receive(&db, writer.actor, schema, &channel, "correction", &xml).await;
         assert_eq!(correction.status(), api::ReceivedStatus::Blocked);
-        assert_eq!(correction.validation(), api::ReceivedValidation::V4Blocked);
-        let mut refresh = api::RefreshReceivedDocumentRequest {
+        assert_eq!(correction.validation(), api::ReceivedValidation::CorrectionBlocked);
+        let mut recheck = api::RecheckReceivedDocumentRequest {
             profile_name: PROFILE.into(),
             channel: CHANNEL.into(),
             id: correction.id,
@@ -393,7 +413,7 @@ mod tests {
             review_revision: correction.review_revision,
         };
         let original = receive(&db, writer.actor, schema, &channel, "original", EXPECTED).await;
-        let rechecked = incoming::refresh(&db, writer.actor, &refresh).await.unwrap();
+        let rechecked = incoming::recheck(&db, writer.actor, &recheck).await.unwrap();
         assert_eq!(rechecked.status(), api::ReceivedStatus::Blocked);
         assert_eq!(rechecked.snapshot_sha256, correction.snapshot_sha256);
         assert_eq!(rechecked.review_revision, correction.review_revision + 1);
@@ -404,9 +424,9 @@ mod tests {
         let (other_profile, _) = resolve(&mut tx, schema + 1, &xml).await.unwrap();
         assert!(matches!(other_profile, CorrectionReview::Unmatched));
         tx.rollback().await.unwrap();
-        assert!(incoming::refresh(&db, writer.actor, &refresh).await.is_err());
-        refresh.review_revision = rechecked.review_revision;
-        let current = incoming::refresh(&db, writer.actor, &refresh)
+        assert!(incoming::recheck(&db, writer.actor, &recheck).await.is_err());
+        recheck.review_revision = rechecked.review_revision;
+        let current = incoming::recheck(&db, writer.actor, &recheck)
             .await
             .unwrap();
         assert_eq!(current.status(), api::ReceivedStatus::Pending);
@@ -546,7 +566,7 @@ mod tests {
             ("remove", correction.replace("COR-2027-0002", "COR-2027-0003"), ""),
         ] {
             let item = receive(&db, writer.actor, schema, &channel, provider, &xml).await;
-            assert_eq!(item.validation(), api::ReceivedValidation::V4Passed);
+            assert_eq!(item.validation(), api::ReceivedValidation::CorrectionPassed);
             assert_eq!(item.active_payment_correction_id, active);
             let comparison = item.correction.as_ref().unwrap();
             assert_eq!(comparison.changes.len(), 1);
@@ -690,7 +710,7 @@ mod tests {
         assert_eq!(closed.status(), api::ReceivedStatus::ClosedWithoutPosting);
         let correction = &pair[1];
         assert_eq!(correction.status(), api::ReceivedStatus::Blocked);
-        let current = incoming::refresh(&db, writer.actor, &api::RefreshReceivedDocumentRequest {
+        let current = incoming::recheck(&db, writer.actor, &api::RecheckReceivedDocumentRequest {
             profile_name: PROFILE.into(),
             channel: CHANNEL.into(),
             id: correction.id,

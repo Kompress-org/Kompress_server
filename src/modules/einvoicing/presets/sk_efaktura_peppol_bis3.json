@@ -13,7 +13,6 @@
           "endpoint": "",
           "format": "Peppol BIS Billing 3.0 (SK eFaktúra)",
           "headers": [],
-          "inbound_mapping": "",
           "mapping": "Peppol invoice",
           "name": "eFaktúra",
           "participant_id": "",

@@ -10,7 +10,7 @@ tested yet.
 - [ ] Regenerate and check the preset:
   `UPDATE_EINVOICING_PRESETS=1 cargo test -p server --features full --lib the_bundled_preset_is_the_recipe`
 - [ ] Connect a channel to a provider's test environment and receive one
-  invoice and one credit note. Check the rows in `inbox_invoices`.
+  invoice and one credit note. Check the reviews in the inbox.
 - [ ] Import the preset into a profile where the einvoicing module is already
   on.
 
@@ -35,15 +35,12 @@ default column names on a database that registered the tables before
 
 ## Done on 2026-10-14 (not yet run)
 
-- Credit notes: the mapping is chosen by the document's root element. Only
-  mappings whose tables the user imports into are used; a document that
-  needs another one is kept but not imported.
-- Duplicates: unique key on seller + number + issue date; a missing value
-  counts as equal, so it cannot let a document in twice; a deleted invoice
-  does not count, so it can be received again.
-- Warnings: each receive is kept in the XML import history; the inbox shows
-  how many values did not fit.
-- "Not for us": a document for another participant is kept, not imported.
+- The inbox keeps invoices and credit notes for review. It records
+  warnings in the review history and blocks documents addressed to
+  another participant.
+- Standalone XML imports use separate invoice and credit note mappings.
+  Duplicate detection uses the seller, number and issue date and excludes
+  deleted invoices.
 - Received tables: 13 module tables from a migration, readable default column
   names users can rename, mappings added when the module is switched on.
 - Control characters: a document or a value holding a character XML 1.0

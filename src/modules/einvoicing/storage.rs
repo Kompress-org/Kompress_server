@@ -10,6 +10,7 @@ use tonic::Status;
 
 use super::format::{Format, Severity};
 use super::incoming::State;
+use super::incoming_snapshot::Sealed;
 use super::protocol::Protocol;
 use super::review;
 use super::{channel_not_found, format_not_found, invalid_channel};
@@ -148,8 +149,6 @@ pub(crate) struct Channel {
     pub protocol: Protocol,
     pub credentials: BTreeMap<String, String>,
     pub participant_id: String,
-    /// Optional mapping for standalone XML imports. Receiving never applies it.
-    pub inbound: Option<(String, i64)>,
 }
 
 fn names(secrets: &BTreeMap<String, String>) -> std::collections::HashMap<String, String> {
@@ -172,11 +171,6 @@ impl Channel {
             protocol: self.protocol.to_proto() as i32,
             credentials: names(&self.credentials),
             participant_id: self.participant_id.clone(),
-            inbound_mapping: self
-                .inbound
-                .as_ref()
-                .map(|(mapping, _)| mapping.clone())
-                .unwrap_or_default(),
         }
     }
 }
@@ -254,16 +248,6 @@ pub(crate) async fn save_channel(
     validate_participant(participant_id)?;
     let (format_id, _) = load_format(&mut *connection, &channel.format).await?;
     let mapping_id = find_mapping_id(&mut *connection, schema_id, &channel.mapping).await?;
-    let inbound_mapping_id = match channel.inbound_mapping.trim() {
-        "" => None,
-        _ if !protocol.receives() => {
-            return Err(invalid_channel(format!(
-                "the {} protocol cannot receive documents",
-                protocol.as_str()
-            )));
-        }
-        inbound => Some(find_mapping_id(&mut *connection, schema_id, inbound).await?),
-    };
     // Serialize even concurrent initial upserts. Receipt persistence takes a
     // shared lock on the same row after the HTTP response has arrived.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(lower($1), $2))")
@@ -329,13 +313,13 @@ pub(crate) async fn save_channel(
         .collect::<BTreeMap<_, _>>();
     sqlx::query!(
         "INSERT INTO einvoicing_channels
-             (schema_id, name, format_id, mapping_id, endpoint, headers, protocol, credentials, participant_id, inbound_mapping_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+             (schema_id, name, format_id, mapping_id, endpoint, headers, protocol, credentials, participant_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          ON CONFLICT (schema_id, (lower(name))) DO UPDATE SET
              name = EXCLUDED.name, format_id = EXCLUDED.format_id, mapping_id = EXCLUDED.mapping_id,
              endpoint = EXCLUDED.endpoint, headers = EXCLUDED.headers, protocol = EXCLUDED.protocol,
              credentials = EXCLUDED.credentials, participant_id = EXCLUDED.participant_id,
-             inbound_mapping_id = EXCLUDED.inbound_mapping_id, updated_at = CURRENT_TIMESTAMP",
+             updated_at = CURRENT_TIMESTAMP",
         schema_id,
         name,
         format_id,
@@ -345,7 +329,6 @@ pub(crate) async fn save_channel(
         protocol.as_str(),
         serde_json::to_value(&credentials).map_err(crate::error::internal)?,
         participant_id,
-        inbound_mapping_id,
     )
     .execute(&mut *connection)
     .await
@@ -354,16 +337,12 @@ pub(crate) async fn save_channel(
 }
 
 const CHANNEL_SELECT: &str = "SELECT channel.id, channel.name, format.name AS format, mapping.name AS mapping, mapping.table_id,
-            channel.endpoint, channel.headers, channel.protocol, channel.credentials, channel.participant_id,
-            inbound.name AS inbound_mapping, inbound.table_id AS inbound_table_id
+            channel.endpoint, channel.headers, channel.protocol, channel.credentials, channel.participant_id
      FROM einvoicing_channels channel
      JOIN einvoicing_formats format ON format.id = channel.format_id
-     JOIN xml_mappings mapping ON mapping.id = channel.mapping_id
-     LEFT JOIN xml_mappings inbound ON inbound.id = channel.inbound_mapping_id";
+     JOIN xml_mappings mapping ON mapping.id = channel.mapping_id";
 
 fn channel(row: sqlx::postgres::PgRow) -> Result<Channel, Status> {
-    let inbound: Option<String> = row.get("inbound_mapping");
-    let inbound_table: Option<i64> = row.get("inbound_table_id");
     Ok(Channel {
         id: row.get("id"),
         name: row.get("name"),
@@ -376,7 +355,6 @@ fn channel(row: sqlx::postgres::PgRow) -> Result<Channel, Status> {
         credentials: serde_json::from_value(row.get("credentials"))
             .map_err(crate::error::internal)?,
         participant_id: row.get("participant_id"),
-        inbound: inbound.zip(inbound_table),
     })
 }
 
@@ -1077,8 +1055,7 @@ pub(super) struct Settled<'a> {
     pub channel_id: i64,
     pub id: i64,
     pub xml_sha256: &'a str,
-    pub state: State,
-    pub evidence: super::incoming_snapshot::Stored,
+    pub review: Sealed,
     pub archive_id: Option<i64>,
 }
 
@@ -1087,9 +1064,7 @@ pub(super) async fn settle_received(
     tx: &mut Transaction<'_, Postgres>,
     settled: Settled<'_>,
 ) -> Result<(), Status> {
-    let state = settled.state;
-    let evidence = settled.evidence;
-    let validation = evidence.validation(state);
+    let Sealed { state, validation, evidence } = settled.review;
     let result = sqlx::query(
         "UPDATE e_inbox
          SET invoice_snapshot = $4, invoice_identity = $5, review_status = $6, review_error = $7,
@@ -1218,20 +1193,19 @@ fn history_event(row: &sqlx::postgres::PgRow) -> Result<api::ReceivedHistoryEven
 
 const RECEIVED_COLUMNS: &str =
     "id, provider_document_id, metadata, invoice_number, xml_sha256, octet_length(xml)::BIGINT AS xml_bytes,
-     import_id, record_id, import_error, archive_id, received_at, settled_at IS NOT NULL AS settled,
+     archive_id, received_at, settled_at IS NOT NULL AS settled,
      review_revision, review_status, review_error, decided_by, decided_at, rejection_reason, journal_id, journaled_by, journaled_at,
      has_vat_rounding, vat_acknowledged, journal_vat_acknowledged,
-     has_calculation_warning, calculation_acknowledged, journal_calculation_acknowledged, refreshed_by, refreshed_at,
-     (SELECT kept.problem_count FROM xml_imports kept WHERE kept.id = import_id) AS problem_count";
+     has_calculation_warning, calculation_acknowledged, journal_calculation_acknowledged, rechecked_by, rechecked_at";
 
 const RECEIVED_FROM: &str =
     "FROM e_inbox
      LEFT JOIN LATERAL (
-         SELECT actor AS refreshed_by, occurred_at AS refreshed_at
+         SELECT actor AS rechecked_by, occurred_at AS rechecked_at
          FROM e_inbox_review_history
          WHERE inbox_id = e_inbox.id AND replacement_sha256 = invoice_sha256 AND prior_sha256 IS NOT NULL
          ORDER BY revision DESC LIMIT 1
-     ) refreshed ON TRUE";
+     ) rechecked ON TRUE";
 
 fn received_document(channel: &Channel, row: &sqlx::postgres::PgRow) -> Result<api::ReceivedDocument, Status> {
     let metadata: serde_json::Value = row.get("metadata");
@@ -1256,13 +1230,6 @@ fn received_document(channel: &Channel, row: &sqlx::postgres::PgRow) -> Result<a
         receiver_participant_id: field("receiverParticipantId"),
         xml_sha256: row.get("xml_sha256"),
         xml_bytes: row.get("xml_bytes"),
-        import_id: row.get("import_id"),
-        problem_count: row
-            .get::<Option<i32>, _>("problem_count")
-            .and_then(|count| u32::try_from(count).ok())
-            .unwrap_or_default(),
-        record_id: row.get("record_id"),
-        import_error: row.get("import_error"),
         archive_id: row.get("archive_id"),
         received_at: received_at.to_jiff().to_string(),
         settled,
@@ -1288,8 +1255,8 @@ fn received_document(channel: &Channel, row: &sqlx::postgres::PgRow) -> Result<a
         discrepancies: Vec::new(),
         calculation_acknowledged_by: if calculation_acknowledged { actor("decided_by") } else { String::new() },
         calculation_acknowledged_at: if calculation_acknowledged { timestamp("decided_at") } else { String::new() },
-        refreshed_by: actor("refreshed_by"),
-        refreshed_at: timestamp("refreshed_at"),
+        rechecked_by: actor("rechecked_by"),
+        rechecked_at: timestamp("rechecked_at"),
         decided_by: actor("decided_by"),
         decided_at: timestamp("decided_at"),
         rejection_reason: row.get("rejection_reason"),
@@ -1380,7 +1347,7 @@ pub(crate) async fn received_with_xml(
             // make the original payment instructions appear current.
             verified = Err(match error.code() {
                 tonic::Code::DataLoss => Unreadable::Damaged,
-                tonic::Code::FailedPrecondition => Unreadable::UnsupportedVersion,
+                tonic::Code::FailedPrecondition => Unreadable::UnsupportedFormat,
                 _ => return Err(error),
             });
         }
@@ -1405,7 +1372,7 @@ pub(crate) async fn received_with_xml(
                 // Keep the original and the recorded decision visible. No action
                 // can proceed without a verified review, including a retry.
                 document.validation = match error {
-                    Unreadable::UnsupportedVersion => ReceivedValidation::UnsupportedVersion,
+                    Unreadable::UnsupportedFormat => ReceivedValidation::UnsupportedFormat,
                     Unreadable::Damaged => ReceivedValidation::Damaged,
                 }.into();
                 document.review_error = crate::i18n::text(error.message_key());
