@@ -220,6 +220,42 @@ pub(super) fn line(owner: i64, amount: &str) -> Vec<(&'static str, CellValue)> {
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn sealing_a_header_without_totals_requires_its_owned_lines_to_be_ready() {
+    let f = Fixture::new().await;
+    f.create("quotes", vec![column("Label", "text")]).await.unwrap();
+    owned(&f, "items", rate("Sale", "USD", "EUR")).await.unwrap();
+    let (parent, _) = f.post("quotes", vec![("Label", text("Invoice"))]).await.unwrap();
+    let (item, revision) = f.post("items", line(parent, "55.00")).await.unwrap();
+    let header = read(&f, "quotes", parent).await;
+    assert!(header.field_states.is_empty());
+    let seal = |expected| server::tables_data::seal_row(
+        &f.pool, &f.profile, "quotes", parent, expected, Some(f.actor), "Issue",
+    );
+    let error = seal(header.data["row_revision"].parse().unwrap()).await.unwrap_err();
+    assert_eq!(message_key(&error), "server-calculation-blocked");
+
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+    f.put("items", item, revision, vec![]).await.unwrap();
+    let ready = read(&f, "quotes", parent).await;
+    seal(ready.data["row_revision"].parse().unwrap()).await.unwrap();
+    let current = read(&f, "items", item).await;
+    assert_eq!(current.data["Price in EUR"], "50.00");
+    let proof = current.data["Price in EUR conversion"].clone();
+    let selection = current.data["Sale"].clone();
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
+    f.grant_rates().await;
+    let mut refresh = f.review(item, current.data["row_revision"].parse().unwrap(), vec![], &["Sale"]);
+    refresh.update.as_mut().unwrap().table_name = "items".into();
+    assert_eq!(f.preview(&refresh).await.unwrap_err().code(), Code::FailedPrecondition);
+    let sealed = read(&f, "items", item).await;
+    assert_eq!(sealed.data["Price in EUR"], "50.00");
+    assert_eq!(sealed.data["Price in EUR conversion"], proof);
+    assert_eq!(sealed.data["Sale"], selection);
+    assert_eq!(f.conversion_count().await, 1);
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn adding_or_filling_a_waiting_line_replaces_the_saved_total_until_every_rate_is_ready() {
     let f = Fixture::new().await;
     f.create("quotes", vec![column("Label", "text"), total()]).await.unwrap();
