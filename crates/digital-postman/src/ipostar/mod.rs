@@ -7,12 +7,13 @@ mod sync;
 #[cfg(test)]
 mod tests;
 
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use reqwest::header::{CONTENT_TYPE, HeaderValue, RETRY_AFTER};
 use reqwest::{Method, StatusCode, Url};
 use serde::Deserialize;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -56,15 +57,50 @@ enum Request<'a> {
 }
 
 // Published default limits apply across companies sharing the same IP.
-static CONNECTIONS: Semaphore = Semaphore::const_new(10);
-static NEXT_REQUEST: Mutex<Option<Instant>> = Mutex::const_new(None);
+static PACER: Pacer = Pacer::new(10);
+const SPACING: Duration = Duration::from_millis(334);
 
-async fn pace() {
-    let mut next = NEXT_REQUEST.lock().await;
-    if let Some(at) = *next {
-        tokio::time::sleep_until(at).await;
+struct Pacer {
+    connections: Semaphore,
+    next: Mutex<Option<Instant>>,
+}
+
+impl Pacer {
+    const fn new(limit: usize) -> Self {
+        Self {
+            connections: Semaphore::const_new(limit),
+            next: Mutex::new(None),
+        }
     }
-    *next = Some(Instant::now() + Duration::from_millis(334));
+
+    fn backoff(&self, retry_after: Option<u64>) {
+        let until = Instant::now() + Duration::from_secs(retry_after.unwrap_or(1).min(60));
+        let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
+        *next = Some(next.map_or(until, |pending| pending.max(until)));
+    }
+
+    async fn admit(&self, deadline: Option<Instant>) -> Result<SemaphorePermit<'_>, Failure> {
+        loop {
+            let slot = self.connections.acquire().await.map_err(|_| Failure::unavailable())?;
+            // Only reserve a start when a connection is available. Another
+            // caller or a 429 may have advanced the clock since we queued.
+            let wake = {
+                let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
+                let now = Instant::now();
+                let earliest = next.unwrap_or(now).max(now);
+                if deadline.is_some_and(|end| earliest >= end) {
+                    return Err(Failure::unavailable());
+                }
+                if earliest == now {
+                    *next = Some(now + SPACING);
+                    return Ok(slot);
+                }
+                earliest
+            };
+            drop(slot);
+            tokio::time::sleep_until(wake).await;
+        }
+    }
 }
 
 impl<'a> Ipostar<'a> {
@@ -96,6 +132,13 @@ impl<'a> Ipostar<'a> {
     }
 
     async fn request(&self, url: Url, action: Request<'_>) -> Result<Response, Failure> {
+        let deadline = match action {
+            Request::Submit { deadline, .. } if Instant::now() >= deadline => {
+                return Err(Failure::unavailable());
+            }
+            Request::Submit { deadline, .. } => Some(deadline),
+            _ => None,
+        };
         let mut secret =
             HeaderValue::from_str(self.api_key).map_err(|_| Failure::local("Invalid API key"))?;
         secret.set_sensitive(true);
@@ -119,16 +162,12 @@ impl<'a> Ipostar<'a> {
                 .header(CONTENT_TYPE, "application/xml")
                 .body(xml.to_owned());
         }
-        let _slot = CONNECTIONS
-            .acquire()
-            .await
-            .map_err(|_| Failure::unavailable())?;
-        pace().await;
-        if let Request::Submit { key, deadline, .. } = action {
-            if Instant::now() >= deadline {
-                return Err(Failure::unavailable());
-            }
+        if let Request::Submit { key, .. } = action {
             request = request.header("Idempotency-Key", key.to_string());
+        }
+        let _slot = PACER.admit(deadline).await?;
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            return Err(Failure::unavailable());
         }
         let response = request.send().await.map_err(Failure::unreachable)?;
         let status = response.status();
@@ -141,9 +180,7 @@ impl<'a> Ipostar<'a> {
             .get(RETRY_AFTER)
             .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
         if status == StatusCode::TOO_MANY_REQUESTS {
-            let at = Instant::now() + Duration::from_secs(retry_after.unwrap_or(1).min(60));
-            let mut next = NEXT_REQUEST.lock().await;
-            *next = Some(next.map_or(at, |pending| pending.max(at)));
+            PACER.backoff(retry_after);
         }
         let xml = xml_response && status == StatusCode::OK;
         if xml {

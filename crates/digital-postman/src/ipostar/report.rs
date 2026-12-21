@@ -61,8 +61,7 @@ pub(super) fn validation(body: &str) -> Option<ValidationResult> {
         valid: bool,
         errors: u32,
         issues: Vec<JsonObject<Finding>>,
-        #[serde(default)]
-        warnings: Vec<JsonObject<Finding>>,
+        warnings: Option<Vec<JsonObject<Finding>>>,
         validator: Option<JsonObject<Value>>,
         #[serde(flatten)]
         extra: BTreeMap<String, Value>,
@@ -86,7 +85,7 @@ pub(super) fn validation(body: &str) -> Option<ValidationResult> {
     }
     // /validate repeats warnings from issues. Check the duplicate list too:
     // no contradictory or malformed finding may authorize dispatch.
-    for JsonObject(warning) in &report.warnings {
+    for JsonObject(warning) in report.warnings.as_deref().unwrap_or_default() {
         if warning.flag != Flag::Warning || !warning.safe() {
             return None;
         }
@@ -136,13 +135,22 @@ impl ErrorCode {
     }
 }
 
-#[derive(Deserialize, Default)]
+// Decode the decision independently. A malformed optional ID or list of
+// diagnostics must not hide an in-progress submission or a known refusal.
+#[derive(Deserialize)]
 struct Refusal {
-    #[serde(default, deserialize_with = "crate::http::optional_enum_string")]
-    error: Option<ErrorCode>,
-    id: Option<std::num::NonZeroU64>,
-    #[serde(default)]
-    issues: Vec<JsonObject<Finding>>,
+    #[serde(deserialize_with = "crate::http::enum_string")]
+    error: ErrorCode,
+}
+
+#[derive(Deserialize)]
+struct Duplicate {
+    id: std::num::NonZeroU64,
+}
+
+#[derive(Deserialize)]
+struct RejectionDetails {
+    issues: Option<Vec<JsonObject<Finding>>>,
 }
 
 impl Response {
@@ -150,17 +158,18 @@ impl Response {
         self.refusal().0
     }
 
-    fn refusal(&self) -> (Failure, Refusal) {
-        let refusal: Refusal = object(&self.body).unwrap_or_default();
-        let pending = self.status == StatusCode::CONFLICT
-            && refusal.error == Some(ErrorCode::IdempotencyInProgress);
+    fn refusal(&self) -> (Failure, ErrorCode) {
+        let code = object::<Refusal>(&self.body)
+            .map(|refusal| refusal.error)
+            .unwrap_or(ErrorCode::Unknown);
+        let pending = self.status == StatusCode::CONFLICT && code == ErrorCode::IdempotencyInProgress;
         let failure = Failure::http(
             self.status,
-            refusal.error.and_then(ErrorCode::label),
+            code.label(),
             pending.then_some(true),
             self.retry_after,
         );
-        (failure, refusal)
+        (failure, code)
     }
 
     pub(super) fn outcome(self, invoice_number: &str) -> Outcome {
@@ -172,31 +181,31 @@ impl Response {
             status: TransferStatus,
             invoice_ref: String,
             sandbox: bool,
-            #[serde(default)]
-            warnings: Vec<JsonObject<Finding>>,
+            warnings: Option<Vec<JsonObject<Finding>>>,
             #[serde(flatten)]
             extra: BTreeMap<String, Value>,
         }
         let status = i32::from(self.status.as_u16());
         if !self.status.is_success() {
-            let (failure, refusal) = self.refusal();
+            let (failure, code) = self.refusal();
             let mut outcome = failure.outcome();
             if self.status == StatusCode::CONFLICT
-                && refusal.error != Some(ErrorCode::IdempotencyInProgress)
+                && code != ErrorCode::IdempotencyInProgress
             {
                 // Duplicate reference and key reuse do not establish that
                 // the earlier submission contained our exact document.
                 outcome.status = DeliveryStatus::Unconfirmed;
-                if refusal.error == Some(ErrorCode::DuplicateInvoiceRef)
-                    && let Some(id) = refusal.id
+                if code == ErrorCode::DuplicateInvoiceRef
+                    && let Ok(duplicate) = object::<Duplicate>(&self.body)
                 {
-                    outcome.provider_document_id = id.to_string();
+                    outcome.provider_document_id = duplicate.id.to_string();
                 }
             }
-            if refusal.error == Some(ErrorCode::ValidationFailed) {
-                if let Some(details) = details(&refusal.issues) {
-                    outcome.response.push_str(&details);
-                }
+            if code == ErrorCode::ValidationFailed
+                && let Ok(RejectionDetails { issues: Some(issues) }) = object(&self.body)
+                && let Some(details) = details(&issues)
+            {
+                outcome.response.push_str(&details);
             }
             return outcome;
         }
@@ -215,17 +224,15 @@ impl Response {
         outcome.sandbox = Some(answer.sandbox);
         outcome.provider_document_id = answer.id.to_string();
         outcome.transfer = Some(answer.status);
+        let warnings = answer.warnings.as_deref().unwrap_or_default();
         if matches!(self.status, StatusCode::ACCEPTED | StatusCode::OK)
             && answer.status == TransferStatus::Queued
             && answer
                 .extra
                 .iter()
                 .all(|(name, value)| safe_context(name, value))
-            && answer
-                .warnings
-                .iter()
-                .all(|finding| finding.0.flag == Flag::Warning)
-            && let Some(details) = details(&answer.warnings)
+            && warnings.iter().all(|finding| finding.0.flag == Flag::Warning)
+            && let Some(details) = details(warnings)
         {
             outcome.status = DeliveryStatus::Accepted;
             outcome.response = if self.replayed {

@@ -1061,15 +1061,18 @@ pub(super) mod database {
             .await
             .unwrap();
         assert_eq!(checked.xml, EXPECTED);
-        assert!(checked.issues.is_empty(), "{:?}", checked.issues);
+        assert_eq!(checked.issues.len(), 1);
+        assert_eq!(checked.issues[0].path, CHANNEL);
+        assert_eq!(checked.issues[0].severity(), api::Severity::Error);
         assert_eq!(checked.due_date, "2027-01-20");
-        assert!(checked.can_send);
+        assert!(!checked.can_send);
         assert!(checked.requires_provider_validation);
         let late = service::check_document(&db, &check, date(2027, 1, 21))
             .await
             .unwrap();
-        assert!(late.can_send);
-        assert_eq!(late.issues.len(), 1);
+        assert!(!late.can_send);
+        assert_eq!(late.issues.len(), 2);
+        assert!(late.issues.iter().any(|issue| issue.severity() == api::Severity::Warning));
 
         // The imported channel has no endpoint and an empty secret yet.
         let send = api::SendDocumentRequest {
@@ -1081,10 +1084,11 @@ pub(super) mod database {
             correction_review_sha256: String::new(),
             archive: false,
         };
-        let error = service::send_document(&db, &send, None, date(2027, 1, 10))
+        let unsent = service::send_document(&db, &send, None, date(2027, 1, 10))
             .await
-            .unwrap_err();
-        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+            .unwrap();
+        assert!(unsent.delivery.is_none());
+        assert_eq!(unsent.check.unwrap().issues, checked.issues);
         let (url, request) = endpoint("202 Accepted").await;
         let configure = |endpoint: &str, headers: HashMap<String, String>| api::Channel {
             profile_name: customer.into(),
@@ -1156,7 +1160,8 @@ pub(super) mod database {
             .await
             .unwrap();
         assert!(again.delivery.is_none());
-        assert!(again.check.unwrap().already_sent);
+        let again = again.check.unwrap();
+        assert!(again.already_sent && again.can_send);
         let deliveries = service::list_deliveries(&db, customer, CHANNEL, invoice)
             .await
             .unwrap();
@@ -1184,8 +1189,10 @@ pub(super) mod database {
             assert_eq!(delivery.status, status as i32, "{answer}");
             assert_eq!(delivery.response, answer);
             if status == api::DeliveryStatus::Failed {
-                assert!(service::send_document(&db, &resend, None, date(2027, 1, 10))
-                    .await.unwrap().delivery.is_none());
+                let blocked = service::send_document(&db, &resend, None, date(2027, 1, 10)).await.unwrap();
+                assert!(blocked.delivery.is_none());
+                let blocked = blocked.check.unwrap();
+                assert!(blocked.already_sent && !blocked.can_send);
                 service::reconcile_delivery(&db, &not_accepted(customer, &delivery), writer.actor).await.unwrap();
             }
         }
@@ -1283,8 +1290,7 @@ pub(super) mod database {
                 .any(|issue| issue.path == "cac:InvoiceLine")
         );
 
-        // A send still in flight is listed as pending and does not count as
-        // sent; once it finishes, it does.
+        // A pending send blocks even an explicit resend until it is resolved.
         let mut connection = db.acquire().await.unwrap();
         let schema_id = service::require_enabled(&mut connection, customer)
             .await
@@ -1318,10 +1324,9 @@ pub(super) mod database {
         assert_eq!(listed[0].id, pending);
         assert_eq!(listed[0].status, api::DeliveryStatus::Pending as i32);
         assert_eq!(listed[0].archive_id, None);
-        assert!(
-            !storage::already_sent(&mut connection, channel.id, incomplete)
-                .await
-                .unwrap()
+        assert_eq!(
+            storage::standalone_dispatch(&mut connection, schema_id, &channel, incomplete, &expected).await.unwrap(),
+            storage::StandaloneDispatch::Unresolved
         );
         storage::finish_delivery(
             &mut connection,
@@ -1339,10 +1344,9 @@ pub(super) mod database {
             .await
             .unwrap();
         assert_eq!(listed[0].status, api::DeliveryStatus::Accepted as i32);
-        assert!(
-            storage::already_sent(&mut connection, channel.id, incomplete)
-                .await
-                .unwrap()
+        assert_eq!(
+            storage::standalone_dispatch(&mut connection, schema_id, &channel, incomplete, &expected).await.unwrap(),
+            storage::StandaloneDispatch::Accepted
         );
         drop(connection);
 
@@ -1535,6 +1539,92 @@ pub(super) mod database {
             }
             _ => sapi_error(404, "VALIDATION", "SAPI-PROC-002", false),
         }
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn channel_reports_saved_credentials_and_preserves_participant_spelling(pool: sqlx::PgPool) {
+        let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
+        build_preset(&db).await;
+        let mut channel = service::list_channels(&db, PROFILE).await.unwrap().remove(0);
+        assert!(channel.credentials.is_empty());
+        channel.endpoint = "https://sender.invalid/sapi".into();
+        channel.participant_id = "9925:BE0123456789".into();
+        channel.headers.insert("authorization".into(), String::new());
+        channel.credentials.insert("client_id".into(), "fixture".into());
+        let mut saved = service::put_channel(&db, channel).await.unwrap();
+        assert_eq!(saved.headers["authorization"], "");
+        assert_eq!(saved.credentials, HashMap::from([("client_id".into(), String::new())]));
+        saved.participant_id.make_ascii_lowercase();
+        saved.credentials.insert("client_secret".into(), "rotated".into());
+        let masked = service::put_channel(&db, saved).await.unwrap();
+        assert_eq!(masked.participant_id, "9925:BE0123456789");
+        assert_eq!(masked.credentials.len(), 2);
+        assert!(masked.credentials.values().all(String::is_empty));
+        let mut connection = db.acquire().await.unwrap();
+        let schema = service::require_enabled(&mut connection, PROFILE).await.unwrap();
+        let stored = storage::load_channel(&mut connection, schema, CHANNEL).await.unwrap();
+        assert_eq!(stored.credentials["client_id"], "fixture");
+        assert_eq!(stored.credentials["client_secret"], "rotated");
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn standalone_readiness_allows_only_an_exact_native_retry(pool: sqlx::PgPool) {
+        let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
+        build_preset(&db).await;
+        let record_id = fill_invoice(&db, PROFILE, "2020123456").await;
+        service::put_channel(&db, api::Channel {
+            profile_name: PROFILE.into(), name: CHANNEL.into(), format: FORMAT.into(), mapping: MAPPING.into(),
+            protocol: api::Protocol::Ipostar.into(), participant_id: "0245:2020123456".into(),
+            credentials: HashMap::from([("api_key".into(), "ipk_test_fixture".into())]),
+            ..Default::default()
+        }).await.unwrap();
+        let request = api::CheckDocumentRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id, ..Default::default()
+        };
+        let preview = || service::check_document(&db, &request, date(2027, 1, 10));
+        let ready = preview().await.unwrap();
+        assert!(ready.can_send && !ready.already_sent);
+        assert_eq!(ready.xml, EXPECTED);
+        let mut connection = db.acquire().await.unwrap();
+        let schema_id = service::require_enabled(&mut connection, PROFILE).await.unwrap();
+        let channel = storage::load_channel(&mut connection, schema_id, CHANNEL).await.unwrap();
+        let digest = crate::digest::sha256_hex(ready.xml.as_bytes());
+        let sources = [channel.table_id];
+        let attempt = || storage::BeginDelivery {
+            channel: &channel, schema_id, table_id: channel.table_id, source_table_ids: &sources,
+            record_id, revision: None, xml: &ready.xml, document_sha256: &digest, request_sha256: &digest,
+            evidence: Default::default(), archive_requested: false,
+        };
+        let first = storage::begin_delivery(&mut connection, attempt()).await.unwrap().unwrap();
+        let pending = preview().await.unwrap();
+        assert!(!pending.can_send && pending.already_sent);
+        assert!(pending.issues.iter().any(|issue| issue.path == CHANNEL
+            && issue.message == crate::i18n::text("server-delivery-unresolved")));
+        let failed = |id| storage::FinishDelivery {
+            id, status: storage::DeliveryStatus::Failed, http_status: 0, response: "", provider_document_id: "",
+        };
+        storage::finish_delivery(&mut connection, failed(first.id)).await.unwrap();
+        let retry = preview().await.unwrap();
+        assert!(retry.can_send && !retry.already_sent);
+        assert_eq!(
+            storage::standalone_dispatch(&mut connection, schema_id, &channel, record_id, "changed").await.unwrap(),
+            storage::StandaloneDispatch::Unresolved
+        );
+        let mut other = channel.clone();
+        other.participant_id = "0245:1111111111".into();
+        assert_eq!(
+            storage::standalone_dispatch(&mut connection, schema_id, &other, record_id, &ready.xml).await.unwrap(),
+            storage::StandaloneDispatch::Unresolved
+        );
+        let second = storage::begin_delivery(&mut connection, attempt()).await.unwrap().unwrap();
+        assert!(second.retry);
+        assert_eq!(second.key, first.key);
+        storage::finish_delivery(&mut connection, failed(second.id)).await.unwrap();
+        sqlx::query("UPDATE einvoicing_deliveries SET retry_until = CURRENT_TIMESTAMP WHERE id = $1")
+            .bind(second.id).execute(&mut *connection).await.unwrap();
+        let expired = preview().await.unwrap();
+        assert!(expired.already_sent && !expired.can_send);
+        assert!(storage::begin_delivery(&mut connection, attempt()).await.unwrap().is_none());
     }
 
     #[sqlx::test(migrations = false)]
@@ -1806,7 +1896,8 @@ pub(super) mod database {
         let mut a = db.acquire().await.unwrap();
         let mut b = db.acquire().await.unwrap();
         let schema_id = service::require_enabled(&mut a, PROFILE).await.unwrap();
-        let channel = storage::load_channel(&mut a, schema_id, CHANNEL).await.unwrap();
+        let mut channel = storage::load_channel(&mut a, schema_id, CHANNEL).await.unwrap();
+        channel.participant_id = "9925:BE0123456789".into();
         let revision = DocumentRevisionRequest {
             profile_name: PROFILE.into(), document_id: 5, expected_version_number: 1,
         };
@@ -1837,7 +1928,11 @@ pub(super) mod database {
         assert!(storage::begin_delivery(&mut a, storage::BeginDelivery {
             request_sha256: "changed envelope", ..attempt()
         }).await.unwrap().is_none());
-        let retry = storage::begin_delivery(&mut a, attempt()).await.unwrap().unwrap();
+        let mut case_variant = channel.clone();
+        case_variant.participant_id.make_ascii_lowercase();
+        let retry = storage::begin_delivery(&mut a, storage::BeginDelivery {
+            channel: &case_variant, ..attempt()
+        }).await.unwrap().unwrap();
         assert!(retry.retry);
         assert_ne!(id, retry.id);
         assert_eq!(key, retry.key);
@@ -2154,16 +2249,10 @@ pub(super) mod database {
             ..Default::default()
         };
 
-        // The preset lists the credentials, empty; nothing can be used yet.
+        // The preset has no saved credentials.
         let channels = service::list_channels(&db, PROFILE).await.unwrap();
         assert_eq!(channels[0].protocol, api::Protocol::SapiSk as i32);
-        assert_eq!(
-            channels[0].credentials,
-            HashMap::from([
-                ("client_id".to_string(), String::new()),
-                ("client_secret".to_string(), String::new()),
-            ])
-        );
+        assert!(channels[0].credentials.is_empty());
         let error = service::test_channel(&db, PROFILE, CHANNEL)
             .await
             .unwrap_err();
@@ -2196,8 +2285,8 @@ pub(super) mod database {
                 ..configure("secret", "")
             },
             api::Channel {
+                // Direct HTTP cannot use the SAPI credentials from configure.
                 protocol: api::Protocol::HttpPost as i32,
-                credentials: HashMap::new(),
                 ..configure("secret", "")
             },
         ] {
@@ -2309,8 +2398,12 @@ pub(super) mod database {
             assert_eq!(delivery.status, api::DeliveryStatus::Unconfirmed as i32);
             assert_eq!(delivery.http_status, 202);
             assert_eq!(delivery.provider_document_id, provider_document_id);
-            assert!(service::send_document(&db, &resend, None, date(2027, 1, 10))
-                .await.unwrap().delivery.is_none());
+            let before = seen.lock().unwrap().len();
+            let blocked = service::send_document(&db, &resend, None, date(2027, 1, 10)).await.unwrap();
+            assert!(blocked.delivery.is_none());
+            let blocked = blocked.check.unwrap();
+            assert!(blocked.already_sent && !blocked.can_send);
+            assert_eq!(seen.lock().unwrap().len(), before);
             service::reconcile_delivery(&db, &not_accepted(PROFILE, &delivery), writer.actor).await.unwrap();
         }
 
@@ -2318,10 +2411,14 @@ pub(super) mod database {
         service::put_channel(&db, configure("", "0245:1111111111"))
             .await
             .unwrap();
-        let error = service::send_document(&db, &resend, None, date(2027, 1, 10))
+        let blocked = service::send_document(&db, &resend, None, date(2027, 1, 10))
             .await
-            .unwrap_err();
-        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+            .unwrap();
+        assert!(blocked.delivery.is_none());
+        let blocked = blocked.check.unwrap();
+        assert!(!blocked.can_send);
+        assert!(blocked.issues.iter().any(|issue| issue.path == CHANNEL
+            && issue.message.contains("0245:2020123456") && issue.message.contains("0245:1111111111")));
         // From here on the channel receives for the buyer.
         service::put_channel(&db, configure("", "0245:2020654321"))
             .await
@@ -4271,7 +4368,17 @@ pub(super) mod database {
         let conflict = fill_document(&db, PROFILE, "2020123456", "30.00", "FIX-1", None).await;
         assert!(!service::check_document(&db, &check(conflict), today).await.unwrap().can_send);
         let unrelated = fill_document(&db, PROFILE, "2020123457", "30.00", "FIX-1", None).await;
-        assert!(service::check_document(&db, &check(unrelated), today).await.unwrap().can_send);
+        let wrong_sender = service::check_document(&db, &check(unrelated), today).await.unwrap();
+        assert!(!wrong_sender.can_send);
+        assert!(wrong_sender.issues.iter().any(|issue| issue.path == CHANNEL
+            && issue.severity() == api::Severity::Error
+            && issue.message.contains("0245:2020123457") && issue.message.contains("0245:2020123456")));
+        let mut other = outgoing_sapi_channel("https://sender.invalid/sapi".into());
+        other.name = "Other participant".into();
+        other.participant_id = "0245:2020123457".into();
+        let other = service::put_channel(&db, other).await.unwrap();
+        let matching = api::CheckDocumentRequest { channel: other.name, ..check(unrelated) };
+        assert!(service::check_document(&db, &matching, today).await.unwrap().can_send);
         let reused = fill_document(&db, PROFILE, "2020123456", "30.00", "FA-2027-0001", Some("OTHER")).await;
         let checked = service::check_document(&db, &check(reused), today).await.unwrap();
         assert!(checked.issues.iter().any(|issue| issue.message == crate::i18n::text("server-correction-number")));

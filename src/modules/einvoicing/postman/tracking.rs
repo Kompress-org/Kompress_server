@@ -97,6 +97,45 @@ fn damaged() -> Status {
     crate::i18n::status(Code::DataLoss, "server-postman-evidence")
 }
 
+fn invalid_evidence() -> Status {
+    crate::i18n::status(Code::FailedPrecondition, "server-postman-remote-evidence")
+}
+
+fn evidence_error(failure: digital_postman::Failure) -> Status {
+    use digital_postman::FailureKind;
+    match failure.kind {
+        FailureKind::InvalidResponse | FailureKind::InvalidEnvelope => invalid_evidence(),
+        _ => provider_failed(failure),
+    }
+}
+
+const SOAP: &str = "http://www.w3.org/2003/05/soap-envelope";
+const EBMS: &str = "http://docs.oasis-open.org/ebxml-msg/ebms/v3.0/ns/core/200704/";
+
+fn one_child<'a>(
+    node: &'a xml::XmlElement,
+    namespace: &str,
+    local: &str,
+) -> Result<&'a xml::XmlElement, Status> {
+    let mut matches = node.children.iter().filter(|child| child.name.local == local);
+    let child = matches.next().ok_or_else(invalid_evidence)?;
+    if matches.next().is_some() || child.name.namespace.as_deref() != Some(namespace) {
+        return Err(invalid_evidence());
+    }
+    Ok(child)
+}
+
+fn receipt_info(envelope: &xml::XmlElement) -> Result<&xml::XmlElement, Status> {
+    if envelope.name.local != "Envelope" || envelope.name.namespace.as_deref() != Some(SOAP) {
+        return Err(invalid_evidence());
+    }
+    let header = one_child(envelope, SOAP, "Header")?;
+    let messaging = one_child(header, EBMS, "Messaging")?;
+    let signal = one_child(messaging, EBMS, "SignalMessage")?;
+    one_child(signal, EBMS, "Receipt")?;
+    one_child(signal, EBMS, "MessageInfo")
+}
+
 /// Check the reported AS4 linkage without reserializing the signed bytes.
 /// A sandbox sample may have no SOAP message identifiers.
 fn receipt_bytes(input: String, evidence: &str, simulated: bool) -> Result<Vec<u8>, Status> {
@@ -108,48 +147,51 @@ fn receipt_bytes(input: String, evidence: &str, simulated: bool) -> Result<Vec<u
     #[derive(Deserialize, Default)]
     struct Transmission {
         as4_message_id: Option<String>,
+        // Require named fields even when this is the only link. A positional
+        // JSON array must not pass as a transmission object.
+        #[serde(flatten)]
+        _other: serde::de::IgnoredAny,
     }
     #[derive(Deserialize)]
     struct Links {
         receipt: Receipt,
         transmission: Option<Transmission>,
     }
-    let links: Links = serde_json::from_str(evidence).map_err(|_| damaged())?;
+    let links: Links = serde_json::from_str(evidence).map_err(|_| invalid_evidence())?;
     let transmitted = links.transmission.and_then(|t| t.as4_message_id);
     if let (Some(message), Some(reference)) = (&transmitted, &links.receipt.ref_to_message_id)
         && message != reference
     {
-        return Err(damaged());
+        return Err(invalid_evidence());
     }
-    let root = xml::parse(&input).map_err(|_| damaged())?;
-    let mut stack = vec![&root];
-    let mut info = None;
-    while let Some(node) = stack.pop() {
-        if node.name.local == "SignalMessage" {
-            for child in &node.children {
-                if child.name.local == "MessageInfo" && info.replace(child).is_some() {
-                    return Err(damaged());
-                }
-            }
+    let reference = links.receipt.ref_to_message_id.or(transmitted);
+    if !simulated && reference.is_none() {
+        return Err(invalid_evidence());
+    }
+    let root = xml::parse(&input).map_err(|_| invalid_evidence())?;
+    let info = if simulated { None } else { Some(receipt_info(&root)?) };
+    for (field, expected) in [("MessageId", links.receipt.message_id), ("RefToMessageId", reference)] {
+        if expected.as_ref().is_some_and(|id| id.trim().is_empty()) {
+            return Err(invalid_evidence());
         }
-        stack.extend(&node.children);
-    }
-    for (field, expected) in [
-        ("MessageId", links.receipt.message_id),
-        (
-            "RefToMessageId",
-            links.receipt.ref_to_message_id.or(transmitted),
-        ),
-    ] {
-        let Some(expected) = expected else { continue };
-        let mut values = info
-            .into_iter()
-            .flat_map(|node| &node.children)
-            .filter(|child| child.name.local == field);
-        match values.next() {
-            Some(child) if child.text.trim() == expected && values.next().is_none() => {}
-            None if simulated => {}
-            _ => return Err(damaged()),
+        let value = if let Some(info) = info {
+            one_child(info, EBMS, field)?
+        } else {
+            // Unsigned samples can omit the SOAP envelope and either ID.
+            let mut found = None;
+            let mut stack = vec![&root];
+            while let Some(node) = stack.pop() {
+                if node.name.local == field && found.replace(node).is_some() {
+                    return Err(invalid_evidence());
+                }
+                stack.extend(&node.children);
+            }
+            let Some(value) = found else { continue };
+            value
+        };
+        let id = value.text.trim();
+        if id.is_empty() || value.has_element_children() || expected.is_some_and(|known| known != id) {
+            return Err(invalid_evidence());
         }
     }
     Ok(input.into_bytes())
@@ -301,7 +343,7 @@ pub(in crate::modules::einvoicing) async fn verify_submission(
     let evidence = provider
         .evidence(Direction::Outgoing, id)
         .await
-        .map_err(provider_failed)?;
+        .map_err(evidence_error)?;
     if evidence.simulated != Some(sandbox)
         || !evidence
             .sender_id
@@ -310,11 +352,11 @@ pub(in crate::modules::einvoicing) async fn verify_submission(
             .receiver_id
             .eq_ignore_ascii_case(&metadata.receiver_participant_id)
     {
-        return Err(wrong_account());
+        return Err(invalid_evidence());
     }
     let receipt = if evidence.receipt_xml_available {
         receipt_bytes(
-            provider.receipt(id).await.map_err(provider_failed)?,
+            provider.receipt(id).await.map_err(evidence_error)?,
             &evidence.raw,
             sandbox,
         )?
@@ -480,18 +522,91 @@ mod tests {
         }
     }
 
+    const RECEIPT: &str = r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+        xmlns:eb="http://docs.oasis-open.org/ebxml-msg/ebms/v3.0/ns/core/200704/">
+      <s:Header>
+        <eb:Messaging s:mustUnderstand="true">
+          <eb:SignalMessage>
+            <eb:MessageInfo>
+              <eb:Timestamp>2026-12-01T10:00:00Z</eb:Timestamp>
+              <eb:MessageId>r1</eb:MessageId>
+              <eb:RefToMessageId>m1</eb:RefToMessageId>
+            </eb:MessageInfo>
+            <eb:Receipt/>
+          </eb:SignalMessage>
+        </eb:Messaging>
+      </s:Header>
+      <s:Body/>
+    </s:Envelope>"#;
+    const LINKS: &str = r#"{"receipt":{"message_id":"r1","ref_to_message_id":"m1"},"transmission":{"as4_message_id":"m1"}}"#;
+
     #[test]
     fn receipt_preserves_original_bytes_and_rejects_mismatched_message_ids() {
-        let receipt = "<Envelope><SignalMessage><MessageInfo><MessageId>r1</MessageId>\r\n<RefToMessageId>m1</RefToMessageId></MessageInfo></SignalMessage></Envelope>";
-        let evidence = r#"{"receipt":{"message_id":"r1","ref_to_message_id":"m1"},"transmission":{"as4_message_id":"m1"}}"#;
-        assert_eq!(
-            receipt_bytes(receipt.into(), evidence, false).unwrap(),
-            receipt.as_bytes()
-        );
-        assert!(receipt_bytes(receipt.replace("m1", "m2"), evidence, false).is_err());
-        assert!(receipt_bytes("<Receipt/>".into(), evidence, false).is_err());
-        assert!(receipt_bytes("<Receipt/>".into(), evidence, true).is_ok());
-        assert!(receipt_bytes("<Receipt>".into(), evidence, true).is_err());
+        let receipt = RECEIPT.replace('\n', "\r\n");
+        for evidence in [
+            LINKS,
+            r#"{"receipt":{"ref_to_message_id":"m1"}}"#,
+            r#"{"receipt":{},"transmission":{"as4_message_id":"m1"}}"#,
+        ] {
+            assert_eq!(
+                receipt_bytes(receipt.clone(), evidence, false).unwrap(),
+                receipt.as_bytes()
+            );
+        }
+        for evidence in [
+            r#"{"receipt":{}}"#,
+            r#"{"receipt":{"message_id":"r1"}}"#,
+            r#"{"receipt":{"ref_to_message_id":" "}}"#,
+            r#"{"receipt":{"message_id":"r2","ref_to_message_id":"m1"}}"#,
+            r#"{"receipt":{"ref_to_message_id":"m1"},"transmission":{"as4_message_id":"m2"}}"#,
+            r#"{"receipt":{},"transmission":{"as4_message_id":"m2"}}"#,
+            r#"{"receipt":{},"transmission":["m1"]}"#,
+            "{",
+        ] {
+            let error = receipt_bytes(receipt.clone(), evidence, false).unwrap_err();
+            assert_eq!(error.code(), Code::FailedPrecondition);
+        }
+    }
+
+    #[test]
+    fn receipt_requires_one_ebms_reference_in_the_soap_signal() {
+        let reference = "<eb:RefToMessageId>m1</eb:RefToMessageId>";
+        for invalid in [
+            "<Receipt/>".to_string(),
+            RECEIPT.replace(SOAP, "urn:unrelated"),
+            RECEIPT.replace(EBMS, "urn:unrelated"),
+            RECEIPT.replace("s:Header", "s:Body"),
+            RECEIPT.replace("eb:Messaging", "eb:Other"),
+            RECEIPT.replace("<eb:Receipt/>", "<eb:Error/>"),
+            RECEIPT.replace("</eb:Messaging>", "<eb:SignalMessage/></eb:Messaging>"),
+            RECEIPT.replace("<eb:Receipt/>", "<eb:MessageInfo/><eb:Receipt/>"),
+            RECEIPT.replace("<eb:MessageId>r1</eb:MessageId>", ""),
+            RECEIPT.replace(reference, ""),
+            RECEIPT.replace(reference, &reference.repeat(2)),
+            RECEIPT.replace(reference, "<RefToMessageId>m1</RefToMessageId>"),
+            RECEIPT.replace("m1", "<eb:Other/>m1"),
+            RECEIPT.replace("m1", "  "),
+            RECEIPT.replace("m1", "m2"),
+        ] {
+            let error = receipt_bytes(invalid, LINKS, false).unwrap_err();
+            assert_eq!(error.code(), Code::FailedPrecondition);
+        }
+    }
+
+    #[test]
+    fn receipt_allows_missing_sandbox_ids_but_rejects_conflicts() {
+        assert!(receipt_bytes("<Receipt/>".into(), LINKS, true).is_ok());
+        assert!(receipt_bytes("<Receipt/>".into(), r#"{"receipt":{}}"#, true).is_ok());
+        for invalid in [
+            "<Receipt>".to_string(),
+            "<Receipt><RefToMessageId>m2</RefToMessageId></Receipt>".to_string(),
+            RECEIPT.replace("r1", "r2"),
+            RECEIPT.replace("m1", "m2"),
+        ] {
+            let error = receipt_bytes(invalid, LINKS, true).unwrap_err();
+            assert_eq!(error.code(), Code::FailedPrecondition);
+        }
+        assert_eq!(Summary::read(b"{").err().unwrap().code(), Code::DataLoss);
     }
 
     #[test]

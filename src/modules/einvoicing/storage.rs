@@ -152,15 +152,8 @@ pub(crate) struct Channel {
     pub disabled: bool,
 }
 
-fn names(secrets: &BTreeMap<String, String>) -> std::collections::HashMap<String, String> {
-    secrets
-        .keys()
-        .map(|name| (name.clone(), String::new()))
-        .collect()
-}
-
 impl Channel {
-    /// Secret values are left out; clients only see which ones are set.
+    /// Keep header placeholders, but only report credentials that have values.
     pub(crate) fn to_proto(&self, profile: &str) -> api::Channel {
         api::Channel {
             profile_name: profile.to_string(),
@@ -168,9 +161,12 @@ impl Channel {
             format: self.format.clone(),
             mapping: self.mapping.clone(),
             endpoint: self.endpoint.clone(),
-            headers: names(&self.headers),
+            headers: self.headers.keys().map(|name| (name.clone(), String::new())).collect(),
             protocol: self.protocol.to_proto() as i32,
-            credentials: names(&self.credentials),
+            credentials: self.credentials.iter()
+                .filter(|(_, value)| !value.is_empty())
+                .map(|(name, _)| (name.clone(), String::new()))
+                .collect(),
             participant_id: self.participant_id.clone(),
             disabled: self.disabled,
         }
@@ -279,6 +275,10 @@ pub(crate) async fn save_channel(
             return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-postman-route"));
         }
     }
+    // Issued route digests include the original spelling of the participant.
+    let participant_id = stored.as_ref()
+        .filter(|old| old.participant_id.eq_ignore_ascii_case(participant_id))
+        .map(|old| old.participant_id.clone()).unwrap_or_else(|| participant_id.to_string());
     let (stored_headers, stored_credentials) = stored
         .filter(|old| old.protocol == protocol && old.endpoint == endpoint
             && (protocol != Protocol::Ipostar || !changed || (old.disabled && old.participant_id.is_empty())))
@@ -672,7 +672,7 @@ pub(crate) async fn begin_delivery(
              WHERE schema_id = $1 AND source_table_id = $2 AND record_id = $3 AND channel_id = $4
                AND document_run_id IS NOT DISTINCT FROM $5 AND document_revision IS NOT DISTINCT FROM $6
                AND document_sha256 = $7 AND route->>'protocol' = $9 AND route->>'endpoint' = $10
-               AND route->>'participant_id' = $11
+               AND lower(route->>'participant_id') = lower($11)
                AND request_sha256 = $8 AND status = 'failed' AND NOT retried
                AND retry_until > clock_timestamp() + INTERVAL '10 minutes'
              RETURNING idempotency_key, retry_until, archive_requested",
@@ -776,22 +776,49 @@ pub(crate) async fn finish_delivery(
     Ok(())
 }
 
-/// The record was accepted on the channel, or may have been: an unconfirmed
-/// send is resent only on request too.
-pub(crate) async fn already_sent(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StandaloneDispatch {
+    Ready,
+    Accepted,
+    Unresolved,
+}
+
+/// An explicit resend applies only to confirmed acceptance. A standalone
+/// iPoštár retry uses the XML itself as the request body. The reservation
+/// checks the same route, digests and deadline again before claiming its key.
+pub(super) async fn standalone_dispatch(
     connection: &mut PgConnection,
-    channel_id: i64,
+    schema_id: i64,
+    channel: &Channel,
     record_id: i64,
-) -> Result<bool, Status> {
-    sqlx::query_scalar!(
-        r#"SELECT EXISTS (SELECT 1 FROM einvoicing_deliveries WHERE channel_id = $1 AND record_id = $2 AND status = ANY($3::text[])) AS "exists!""#,
-        channel_id,
-        record_id,
-        &[DeliveryStatus::Accepted.as_str(), DeliveryStatus::Unconfirmed.as_str()] as &[&str],
+    xml: &str,
+) -> Result<StandaloneDispatch, Status> {
+    let retry_digest = (channel.protocol == Protocol::Ipostar)
+        .then(|| crate::digest::sha256_hex(xml.as_bytes()));
+    let (accepted, unresolved) = sqlx::query_as::<_, (bool, bool)>(
+        "SELECT COALESCE(bool_or(status = 'accepted'), FALSE),
+                COALESCE(bool_or(status IN ('pending', 'unconfirmed') OR
+                    (status = 'failed' AND (
+                        document_run_id IS NULL AND document_revision IS NULL
+                        AND document_sha256 = $5 AND request_sha256 = $5
+                        AND route->>'protocol' = $6 AND route->>'endpoint' = $7
+                        AND lower(route->>'participant_id') = lower($8)
+                        AND retry_until > clock_timestamp() + INTERVAL '10 minutes'
+                    ) IS NOT TRUE)), FALSE)
+         FROM einvoicing_deliveries
+         WHERE schema_id = $1 AND channel_id = $2 AND source_table_id = $3 AND record_id = $4
+           AND NOT retried",
     )
-    .fetch_one(&mut *connection)
-    .await
-    .map_err(crate::error::internal)
+    .bind(schema_id).bind(channel.id).bind(channel.table_id).bind(record_id)
+    .bind(retry_digest).bind(channel.protocol.as_str()).bind(&channel.endpoint).bind(&channel.participant_id)
+    .fetch_one(connection).await.map_err(crate::error::internal)?;
+    Ok(if unresolved {
+        StandaloneDispatch::Unresolved
+    } else if accepted {
+        StandaloneDispatch::Accepted
+    } else {
+        StandaloneDispatch::Ready
+    })
 }
 
 /// Live records are only for standalone XML mappings. A document root
