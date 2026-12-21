@@ -959,6 +959,7 @@ mod tests {
             original: money::money("-12.00", "EUR").unwrap(),
             converted: money::money("-24.00", "USD").unwrap(),
             module_id: "exchange_rates",
+            accepted_rate_id: None,
             details: crate::currency_conversion::ConversionDetails {
                 source_units: Some(Decimal::ONE),
                 target_units: Some(2.into()),
