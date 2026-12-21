@@ -481,3 +481,46 @@ async fn dependency_cycles_and_postings_of_live_formulas_fail_at_configuration_t
     ).bind(column_id).fetch_one(&f.pool).await.unwrap();
     assert_eq!(count, 0);
 }
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn overriding_a_waiting_formula_unblocks_only_its_dependents_until_reset() {
+    use crate::common::{automatic_cell, manual_cell};
+    use common::blueprint::ScriptEnforcement;
+
+    let f = Fixture::new().await;
+    f.create("quotes", vec![
+        quote_date(), rate("Sale", "USD", "EUR"), converted_price("USD", "Sale"), total(),
+        ColumnDefinition { name: "Due".into(), ..total() },
+    ]).await.unwrap();
+    let table_definition_id = sqlx::query_scalar(
+        "SELECT t.id FROM active_table_definitions t JOIN schemas s ON s.id = t.schema_id
+         WHERE s.name = $1 AND t.table_name = 'quotes'",
+    ).bind(&f.profile).fetch_one(&f.pool).await.unwrap();
+    server::table_script::post_table_script(&f.pool, PostTableScriptRequest {
+        table_definition_id, target_column: "Total".into(),
+        script: r#"(steel_get_column "Price in EUR")"#.into(),
+        enforcement: ScriptEnforcement::Overridable.to_proto(),
+        ..Default::default()
+    }).await.unwrap();
+    formula(&f, "quotes", "Due", r#"(steel_get_column "Total")"#).await;
+
+    let mut row = f.row("quotes", quote_row("110.00"));
+    row.data.insert("Total".into(), manual_cell(money_cell("90.00", "EUR")));
+    let (id, revision) = f.post_row(row).await.unwrap();
+    let manual = read(&f, "quotes", id).await;
+    assert_eq!(manual.field_states["Price in EUR"].state, ValueState::Waiting as i32);
+    for column in ["Total", "Due"] {
+        assert_eq!(manual.data[column], "90.00");
+        assert!(!manual.field_states.contains_key(column));
+    }
+
+    let mut reset = f.review(id, revision, vec![], &[]).update.unwrap();
+    reset.data.insert("Total".into(), automatic_cell());
+    f.service.put_table_data(authorized(f.actor, reset)).await.unwrap();
+    let automatic = read(&f, "quotes", id).await;
+    for column in ["Price in EUR", "Total", "Due"] {
+        assert_eq!(automatic.data[column], "");
+        assert_eq!(automatic.field_states[column].state, ValueState::Waiting as i32);
+    }
+}
