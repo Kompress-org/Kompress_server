@@ -166,6 +166,34 @@ async fn related_money_aggregates_require_only_reachable_foreign_amounts_to_be_c
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn current_row_aggregate_requires_a_target_value_even_in_the_original_currency() {
+    let f = Fixture::new().await;
+    f.create("invoices", vec![quote_date(), rate("Sale", "EUR", "EUR"), converted_price("EUR", "Sale"), total()])
+        .await.unwrap();
+    let (id, _) = f.post("invoices", vec![
+        ("Quote date", temporal_cell("2026-11-02")), ("Price", money_cell("25.00", "EUR")),
+    ]).await.unwrap();
+    script(&f, "invoices", r#"(steel_related_aggregate "sum" "invoices" "Price in EUR" "invoices")"#).await;
+    assert_eq!(aggregate(&f, id).await.unwrap(), money_cell("25.00", "EUR"));
+
+    // Neither zero nor the previously saved amount describes this draft.
+    for row_id in [0, id] {
+        let error = server::table_script::hydrate_script_dependencies(
+            &f.pool,
+            HydrateScriptDependenciesRequest {
+                profile_name: f.profile.clone(),
+                table_name: "invoices".into(),
+                row_id,
+                row_data: HashMap::from([("Price".into(), money_cell("30.00", "EUR"))]),
+                ..Default::default()
+            },
+        ).await.unwrap_err();
+        assert_eq!(message_key(&error), "server-conversion-aggregate-waiting");
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn settling_a_script_input_rolls_back_but_independent_conversions_still_work() {
     let f = Fixture::new().await;
     let extra = ColumnDefinition {
