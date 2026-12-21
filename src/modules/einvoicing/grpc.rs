@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
-use super::{archive, incoming, local_validation, presets, providers, service, storage};
+use super::{archive, incoming, local_validation, postman, presets, providers, service, storage};
 use crate::auth::rbac::{self, action};
 use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
@@ -260,6 +260,24 @@ impl Einvoicing for EinvoicingService {
             }
         }
         Ok(Response::new(ListDeliveriesResponse { deliveries }))
+    }
+
+    async fn sync_delivery(
+        &self,
+        request: Request<SyncDeliveryRequest>,
+    ) -> Result<Response<Delivery>, Status> {
+        let input = request.get_ref();
+        self.delivery_source(&request, &input.profile_name, input.delivery_id).await?;
+        Ok(Response::new(postman::sync(&self.db_pool, input).await?))
+    }
+
+    async fn get_delivery_evidence(
+        &self,
+        request: Request<GetDeliveryEvidenceRequest>,
+    ) -> Result<Response<DeliveryEvidence>, Status> {
+        let input = request.get_ref();
+        self.delivery_source(&request, &input.profile_name, input.delivery_id).await?;
+        Ok(Response::new(postman::evidence(&self.db_pool, input).await?))
     }
 
     async fn reconcile_delivery(

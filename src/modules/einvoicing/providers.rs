@@ -16,6 +16,14 @@ struct Known {
 
 const KNOWN: &[Known] = &[
     Known {
+        name: "iPoštár",
+        protocol: Protocol::Ipostar,
+        endpoint: digital_postman::IPOSTAR_ENDPOINT,
+        documentation_url: "https://ipostar.app/vyvojari",
+        description: "",
+        test: None,
+    },
+    Known {
         name: "SAPI-SK test service",
         protocol: Protocol::SapiSk,
         endpoint: "https://www.sapi-sk.sk/sapi",
@@ -71,7 +79,13 @@ pub(crate) fn all() -> Vec<api::Provider> {
                 protocol: known.protocol.to_proto() as i32,
                 endpoint: known.endpoint.into(),
                 documentation_url: known.documentation_url.into(),
-                description: known.description.into(),
+                description: if known.protocol == Protocol::Ipostar {
+                    crate::i18n::text("server-postman-ipostar")
+                } else {
+                    known.description.into()
+                },
+                capabilities: super::postman::capabilities(known.protocol),
+                credential_names: known.protocol.credentials().iter().map(|name| name.to_string()).collect(),
                 test_credentials: known
                     .test
                     .map(|_| {

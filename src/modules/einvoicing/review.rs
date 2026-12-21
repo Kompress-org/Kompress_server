@@ -8,9 +8,10 @@ use tonic::Status;
 
 pub(super) use super::correction::posting::Records;
 use super::format::{Checked, Format, Issue, Severity};
+#[cfg(test)]
 use super::protocol::Protocol;
 use super::storage::{self, Channel};
-use super::{LocalValidators, correction, incoming_invoice, sapi, service};
+use super::{LocalValidators, correction, incoming_invoice, postman::routing, service};
 use crate::digest::sha256_hex;
 use crate::documents::{self, DocumentDataSnapshotRow};
 use crate::modules::xml;
@@ -104,7 +105,7 @@ impl Evidence {
         &self, schema_id: i64, record_id: i64, channel: &Channel, format: &Format, xml: &str, checked: &Checked,
     ) -> Result<String, Status> {
         let Some(correction) = &self.correction else { return Ok(String::new()) };
-        if channel.protocol != Protocol::SapiSk || !checked.can_send() {
+        if channel.protocol.postman().is_none() || !checked.can_send() {
             return Ok(String::new());
         }
         let reviewed = serde_json::to_vec(&(
@@ -250,9 +251,9 @@ pub(super) fn validate(
     today: Date,
 ) -> Result<(Checked, xml::XmlElement), Status> {
     let (mut checked, document) = check_content(channel, format, content, today)?;
-    if channel.protocol == Protocol::SapiSk && checked.can_send() {
+    if channel.protocol.postman().is_some() && checked.can_send() {
         let routing =
-            sapi::Metadata::for_sender(&document, jiff::Timestamp::now(), &channel.participant_id);
+            routing::Metadata::for_sender(&document, jiff::Timestamp::now(), &channel.participant_id);
         if let Err(message) = routing {
             checked.issues.push(Issue {
                 severity: Severity::Error,
@@ -501,6 +502,7 @@ fn an_issued_route_allows_credentials_to_rotate_but_pins_the_destination() {
         protocol: Protocol::SapiSk,
         credentials: Default::default(),
         participant_id: "0245:1234567890".into(),
+        disabled: false,
     };
     let invoice = FrozenInvoiceXml {
         channel_id: channel.id,
@@ -551,6 +553,7 @@ fn balanced_peppol_xml_requires_a_provider_regardless_of_local_diagnostics() {
         protocol: Protocol::HttpPost,
         credentials: Default::default(),
         participant_id: String::new(),
+        disabled: false,
     };
     let format = Format::from_proto(&api::Format {
         name: "BIS".into(),

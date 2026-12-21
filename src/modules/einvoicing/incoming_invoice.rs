@@ -476,7 +476,7 @@ fn claims_billing(document: &XmlElement) -> bool {
 /// None means this channel and document are outside Peppol Billing.
 /// A clean calculation still requires validation by the sending provider.
 pub(super) fn validate_outgoing(document: &XmlElement, protocol: Protocol) -> Option<Vec<Issue>> {
-    if protocol != Protocol::SapiSk && !claims_billing(document) && !super::correction::is_correction(document) {
+    if protocol.postman().is_none() && !claims_billing(document) && !super::correction::is_correction(document) {
         return None;
     }
     let mut path = document.name.local.clone();

@@ -9,11 +9,11 @@ use uuid::Uuid;
 
 use super::format::{Checked, Format, Issue, Severity};
 use super::protocol::Protocol;
-use super::sapi::{self, Sapi};
+use super::postman::routing;
 use super::storage::{
-    self, BeginDelivery, Channel, DeliveryStatus, FinishDelivery, NewReceived, Progress,
+    self, BeginDelivery, Channel, DeliveryStatus, FinishDelivery,
 };
-use super::{credential_missing, invalid_channel, provider_failed, review, transport};
+use super::{invalid_channel, postman, review, transport};
 use crate::db::DatabaseContext;
 use crate::documents::{self, DocumentState};
 use crate::modules::{legal_archive, xml};
@@ -173,9 +173,17 @@ impl Prepared {
             issued_official_validation: self.issued_validation.as_ref().map(|report| report.to_proto()),
             correction: self.evidence.correction.as_ref().map(|correction| correction.to_proto()),
             requires_provider_validation: self.channel.as_ref()
-                .is_some_and(|channel| channel.protocol == Protocol::SapiSk),
+                .is_some_and(|channel| channel.protocol.postman().is_some()),
             provider_findings_omitted: 0,
         };
+        if let Some(channel) = &self.channel && channel.disabled {
+            response.can_send = false;
+            response.issues.push(Issue {
+                severity: if self.source == DocumentSource::Draft { Severity::Warning } else { Severity::Error },
+                path: channel.name.clone(),
+                message: crate::i18n::text("server-postman-disabled"),
+            }.to_proto());
+        }
         // Only a draft can still be issued for download. A standalone
         // correction review authorizes submission, never issuance.
         if self.checked.requires_provider && let Some(channel) = &self.channel
@@ -204,6 +212,7 @@ fn provider_validation_follows_the_prepared_channel_for_drafts_and_issues() {
             id: 4, name: "Invoices".into(), format: "BIS".into(), mapping: "UBL".into(), table_id: 2,
             endpoint: "https://sender.invalid".into(), headers: Default::default(), protocol: Protocol::SapiSk,
             credentials: Default::default(), participant_id: "0245:1234567890".into(),
+            disabled: false,
         }),
         xml: "<Invoice/>".into(),
         checked: Checked { issues: vec![], due_date: None, requires_provider: true, official: None },
@@ -214,6 +223,11 @@ fn provider_validation_follows_the_prepared_channel_for_drafts_and_issues() {
     prepared.review_sha256.clear();
     prepared.source = DocumentSource::Issued(Some(jiff::Timestamp::now()));
     assert!(prepared.response().requires_provider_validation);
+    prepared.channel.as_mut().unwrap().protocol = Protocol::Ipostar;
+    assert!(prepared.response().requires_provider_validation);
+    prepared.channel.as_mut().unwrap().disabled = true;
+    assert!(!prepared.response().can_send);
+    prepared.channel.as_mut().unwrap().disabled = false;
     prepared.channel.as_mut().unwrap().protocol = Protocol::HttpPost;
     assert!(!prepared.response().requires_provider_validation);
     prepared.channel = None;
@@ -433,19 +447,19 @@ pub(crate) async fn send_document(
             ready(channel)?;
             Outgoing::HttpPost
         }
-        Protocol::SapiSk => {
-            let sapi = sapi_of(channel)?;
+        Protocol::SapiSk | Protocol::Ipostar => {
             let created = match prepared.source {
                 DocumentSource::Issued(Some(issued_at)) => issued_at,
                 _ => jiff::Timestamp::now(),
             }.round(jiff::Unit::Millisecond).map_err(crate::error::internal)?;
-            let metadata = sapi::Metadata::for_sender(
+            let metadata = routing::Metadata::for_sender(
                 &xml::parse(&prepared.xml)?, created, &channel.participant_id,
             ).map_err(xml::invalid_document)?;
             // Do not hold a run lock or database connection across a remote
             // check. Re-read under lock before reserving this exact submission.
             tx.rollback().await.map_err(crate::error::internal)?;
-            let validation = sapi.validate(&metadata.sender_participant_id, &prepared.xml).await?;
+            let (provider, sandbox) = postman::connect(db, &request.profile_name, prepared.schema_id, channel).await?;
+            let validation = routing::validate(&provider, &metadata.sender_participant_id, &prepared.xml).await?;
             let apply_validation = |check: &mut api::CheckDocumentResponse| {
                 check.can_send &= validation.accepted;
                 check.issues.extend(validation.issues.iter().map(Issue::to_proto));
@@ -467,13 +481,13 @@ pub(crate) async fn send_document(
             if blocked(&check) {
                 return Ok(unsent(check));
             }
-            let submission = metadata.submission(&prepared.xml);
-            Outgoing::SapiSk(sapi, metadata, submission)
+            let submission = provider.submission(&metadata, &prepared.xml);
+            Outgoing::Postman(provider, metadata, submission, sandbox)
         }
     };
     let request_sha256 = match &outgoing {
         Outgoing::HttpPost => document_sha256.clone(),
-        Outgoing::SapiSk(_, _, body) => crate::digest::sha256_hex(body.as_bytes()),
+        Outgoing::Postman(_, _, body, _) => crate::digest::sha256_hex(body.as_bytes()),
     };
     // Bound the entire call, including OAuth, to less than the time before
     // pending attempts can be reconciled. The same budget protects key expiry.
@@ -507,13 +521,14 @@ pub(crate) async fn send_document(
                 if tokio::time::Instant::now() >= deadline {
                     return transport::Outcome {
                         status: DeliveryStatus::Rejected, http_status: 0,
+                        tracking: None,
                         response: "Submission time limit reached".into(), provider_document_id: String::new(),
                     };
                 }
                 transport::post(&channel.endpoint, &channel.headers, prepared.xml.clone()).await
             }
-            Outgoing::SapiSk(sapi, metadata, submission) => {
-                sapi.send(&metadata, &submission, key, deadline).await
+            Outgoing::Postman(provider, metadata, submission, sandbox) => {
+                postman::initial(provider.send(&metadata, &submission, key, deadline).await, sandbox)
             }
         }
     };
@@ -522,6 +537,7 @@ pub(crate) async fn send_document(
         http_status: 0,
         provider_document_id: String::new(),
         response: "Submission timed out".into(),
+        tracking: None,
     });
     // An authentication or validation error on a retry cannot disprove
     // acceptance of the earlier attempt.
@@ -529,7 +545,7 @@ pub(crate) async fn send_document(
         outcome.status = DeliveryStatus::Unconfirmed;
     }
     // A failed HTTP exchange cannot prove the receiver did not get the
-    // invoice. Only SAPI can replay the same request under a durable key.
+    // invoice. Only a provider can replay the same request under a durable key.
     if request.document_revision.is_some() && channel.protocol == Protocol::HttpPost
         && outcome.status == DeliveryStatus::Failed
     {
@@ -549,6 +565,11 @@ pub(crate) async fn send_document(
     )
     .await?;
     tx.commit().await.map_err(crate::error::database)?;
+    if let Some(tracking) = outcome.tracking
+        && let Err(error) = postman::record(db, prepared.schema_id, id, tracking).await
+    {
+        tracing::warn!(id, code = ?error.code(), "Provider tracking awaits refresh");
+    }
     if request.archive && outcome.status == DeliveryStatus::Accepted
         && let Err(error) = super::archive::archive_delivery(db, &request.profile_name, id, actor).await
     {
@@ -591,8 +612,8 @@ pub(crate) async fn reconcile_delivery(
     }
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema = require_enabled(&mut tx, &input.profile_name).await?;
-    let (name, record_id, xml, protocol) = sqlx::query_as::<_, (String, i64, String, String)>(
-        "SELECT channel.name, delivery.record_id, delivery.xml, delivery.route->>'protocol'
+    let (name, record_id, xml, protocol, status) = sqlx::query_as::<_, (String, i64, String, String, String)>(
+        "SELECT channel.name, delivery.record_id, delivery.xml, delivery.route->>'protocol', delivery.status
          FROM einvoicing_deliveries delivery
          JOIN einvoicing_channels channel ON channel.id = delivery.channel_id AND channel.schema_id = delivery.schema_id
          WHERE delivery.schema_id = $1 AND delivery.id = $2 FOR UPDATE OF delivery",
@@ -612,20 +633,35 @@ pub(crate) async fn reconcile_delivery(
     if crate::digest::sha256_hex(xml.as_bytes()) != delivery.document_sha256 {
         return Err(crate::error::data_loss("Delivered invoice XML digest mismatch"));
     }
+    let protocol = Protocol::parse(&protocol)?;
     if (!delivery.provider_document_id.is_empty() && provider_id != delivery.provider_document_id)
-        || (resolution == DeliveryStatus::Accepted && Protocol::parse(&protocol)? == Protocol::SapiSk
+        || (resolution == DeliveryStatus::Accepted && protocol.postman().is_some()
             && provider_id.is_empty())
     {
         return Err(invalid());
     }
-    sqlx::query(
+    if protocol == Protocol::Ipostar && resolution == DeliveryStatus::Accepted {
+        tx.rollback().await.map_err(crate::error::internal)?;
+        let report = postman::verify_submission(db, &input.profile_name, schema, &channel, provider_id, &xml).await?;
+        tx = db.begin().await.map_err(crate::error::internal)?;
+        if require_enabled(&mut tx, &input.profile_name).await? != schema {
+            return Err(stale());
+        }
+        storage::lock_receiver(&mut tx, schema, &channel).await?;
+        report.save(&mut tx, input.delivery_id).await?;
+    }
+    let updated = sqlx::query(
         "UPDATE einvoicing_deliveries
          SET previous_status = status, status = $3, resolution_evidence = $4, resolved_by = $5,
              resolved_at = clock_timestamp(), provider_document_id = $6
-         WHERE schema_id = $1 AND id = $2",
+         WHERE schema_id = $1 AND id = $2 AND NOT retried AND status = $7 AND document_sha256 = $8",
     )
     .bind(schema).bind(input.delivery_id).bind(resolution.as_str()).bind(evidence).bind(actor).bind(provider_id)
+    .bind(DeliveryStatus::parse(&status)?.as_str()).bind(&input.document_sha256)
     .execute(&mut *tx).await.map_err(crate::error::database)?;
+    if updated.rows_affected() != 1 {
+        return Err(stale());
+    }
     let updated = storage::deliveries(&mut tx, &channel, Some(record_id)).await?
         .into_iter().find(find).ok_or_else(stale)?;
     tx.commit().await.map_err(crate::error::database)?;
@@ -635,7 +671,7 @@ pub(crate) async fn reconcile_delivery(
 /// How a checked document goes out, once nothing it needs is missing.
 enum Outgoing<'a> {
     HttpPost,
-    SapiSk(Sapi<'a>, sapi::Metadata, String),
+    Postman(digital_postman::Provider<'a>, routing::Metadata, String, Option<bool>),
 }
 
 /// A draft with valid XML can still be issued for download.
@@ -659,7 +695,7 @@ fn delivery_readiness(channel: &Channel, checked: &mut Checked, severity: Severi
 }
 
 /// The channel has an endpoint and every header set.
-fn ready(channel: &Channel) -> Result<(), Status> {
+pub(super) fn ready(channel: &Channel) -> Result<(), Status> {
     if channel.endpoint.is_empty() {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
@@ -675,23 +711,6 @@ fn ready(channel: &Channel) -> Result<(), Status> {
         ));
     }
     Ok(())
-}
-
-/// The channel's SAPI-SK access point, once everything it needs is set.
-fn sapi_of(channel: &Channel) -> Result<Sapi<'_>, Status> {
-    ready(channel)?;
-    if let Some((name, _)) = channel
-        .credentials
-        .iter()
-        .find(|(_, value)| value.is_empty())
-    {
-        return Err(credential_missing(name));
-    }
-    Ok(Sapi::new(
-        &channel.endpoint,
-        &channel.credentials,
-        &channel.headers,
-    ))
 }
 
 async fn load_channel(
@@ -712,22 +731,8 @@ pub(crate) async fn test_channel(
     profile: &str,
     channel: &str,
 ) -> Result<api::TestChannelResponse, Status> {
-    let (_, channel) = load_channel(db, profile, channel).await?;
-    match channel.protocol {
-        Protocol::HttpPost => Err(invalid_channel(
-            "an HTTP POST endpoint is tried only by sending a document",
-        )),
-        Protocol::SapiSk => {
-            let test = sapi_of(&channel)?
-                .test(&channel.participant_id)
-                .await
-                .map_err(provider_failed)?;
-            Ok(api::TestChannelResponse {
-                token_seconds: i64::try_from(test.token_seconds).unwrap_or(i64::MAX),
-                inbox_readable: test.inbox_readable,
-            })
-        }
-    }
+    let (schema, channel) = load_channel(db, profile, channel).await?;
+    postman::test(db, schema, &channel).await
 }
 
 /// Keep the provider payload before parsing. Acknowledge it only after
@@ -744,7 +749,7 @@ pub(crate) async fn receive_documents(
         legal_archive::service::require_enabled(&mut connection, profile).await?;
     }
     let (schema_id, channel) = load_channel(db, profile, &request.channel).await?;
-    if !channel.protocol.receives() {
+    if channel.protocol.postman().is_none() {
         return Err(invalid_channel(format!(
             "the {} protocol cannot receive documents",
             channel.protocol.as_str()
@@ -755,163 +760,7 @@ pub(crate) async fn receive_documents(
             "receiving needs the channel's participant id",
         ));
     }
-    let sapi = sapi_of(&channel)?;
-    let inbox = Inbox {
-        db,
-        actor,
-        profile,
-        schema_id,
-        channel: &channel,
-        sapi,
-        archive: request.archive,
-        may_archive,
-    };
-    let waiting = sapi
-        .waiting(&channel.participant_id)
-        .await
-        .map_err(provider_failed)?;
-    let mut response = api::ReceiveDocumentsResponse::default();
-    for id in waiting {
-        let failed = |error: String| api::ReceiveFailure {
-            provider_document_id: id.clone(),
-            error,
-        };
-        match inbox.take_up(&id).await {
-            Ok(Taken::Finished(document)) => response.documents.push(document),
-            Ok(Taken::Settled) => {}
-            Ok(Taken::Busy) => continue,
-            Err(error) => {
-                response.failures.push(failed(error));
-                continue;
-            }
-        }
-        if let Err(failure) = sapi.acknowledge(&channel.participant_id, &id).await {
-            response.failures.push(failed(failure.message));
-        }
-    }
-    Ok(response)
-}
-
-/// What a receive did with one listed document.
-enum Taken {
-    /// Finished now.
-    Finished(api::ReceivedDocument),
-    /// Finished before; only the acknowledgement may be missing.
-    Settled,
-    /// Another receive is finishing it.
-    Busy,
-}
-
-/// One receive on a channel.
-struct Inbox<'a> {
-    db: &'a DatabaseContext,
-    actor: Uuid,
-    profile: &'a str,
-    schema_id: i64,
-    channel: &'a Channel,
-    sapi: Sapi<'a>,
-    archive: bool,
-    /// The writer may insert into the legal archive.
-    may_archive: bool,
-}
-
-impl Inbox<'_> {
-    async fn progress(&self, id: &str) -> Result<Progress, Status> {
-        let mut connection = self.db.acquire().await.map_err(crate::error::internal)?;
-        storage::received_progress(&mut connection, self.channel.id, id).await
-    }
-
-    /// Keeps a document unless it is kept, then finishes it unless it is
-    /// finished.
-    async fn take_up(&self, id: &str) -> Result<Taken, String> {
-        let message = |status: Status| status.message().to_string();
-        let kept = match self.progress(id).await.map_err(message)? {
-            Progress::Settled => return Ok(Taken::Settled),
-            Progress::Kept(kept) => kept,
-            Progress::New => {
-                let (metadata, xml) = self
-                    .sapi
-                    .fetch(&self.channel.participant_id, id)
-                    .await
-                    .map_err(|failure| failure.message)?;
-                let mut tx = self.db.begin().await
-                    .map_err(|error| message(crate::error::internal(error)))?;
-                storage::lock_receiver(&mut tx, self.schema_id, self.channel)
-                    .await.map_err(message)?;
-                let received = NewReceived {
-                    schema_id: self.schema_id,
-                    channel_id: self.channel.id,
-                    actor: self.actor,
-                    receiver: &self.channel.participant_id,
-                    provider_document_id: id,
-                    metadata: &metadata,
-                    xml: &xml,
-                    archive: self.archive,
-                };
-                storage::keep_received(&mut tx, received)
-                    .await
-                    .map_err(message)?;
-                tx.commit().await.map_err(|error| message(crate::error::internal(error)))?;
-                // A receive running at the same time may have kept it first.
-                match self.progress(id).await.map_err(message)? {
-                    Progress::Kept(kept) => kept,
-                    Progress::Settled => return Ok(Taken::Settled),
-                    Progress::New => return Err("the received document was not kept".into()),
-                }
-            }
-        };
-        match self.finish(kept).await.map_err(message)? {
-            Some(document) => Ok(Taken::Finished(document)),
-            None => match self.progress(id).await.map_err(message)? {
-                Progress::Settled => Ok(Taken::Settled),
-                _ => Ok(Taken::Busy),
-            },
-        }
-    }
-
-    /// Claim one receipt until review preparation and optional archival commit.
-    async fn finish(&self, id: i64) -> Result<Option<api::ReceivedDocument>, Status> {
-        let channel = self.channel;
-        let mut tx = self.db.begin().await.map_err(crate::error::internal)?;
-        let Some(claimed) = storage::claim_received(&mut tx, self.schema_id, channel.id, id, self.archive).await? else {
-            tx.rollback().await.map_err(crate::error::internal)?;
-            return Ok(None);
-        };
-        if claimed.archive {
-            legal_archive::service::require_enabled(&mut tx, self.profile).await?;
-            // Left unsettled for a receive by someone who may archive it.
-            if !self.may_archive {
-                return Err(crate::i18n::status(
-                    tonic::Code::PermissionDenied,
-                    "server-76a832c965bf",
-                ));
-            }
-        }
-        let review = super::incoming::evaluate(&mut tx, self.schema_id, &claimed).await?;
-        let archive_id = if claimed.archive {
-            Some(super::archive::store_received(
-                &mut tx, self.schema_id, channel, id, &claimed,
-                review.evidence.invoice_number.as_deref(), &review.evidence.review_error, Some(self.actor),
-            ).await?)
-        } else {
-            None
-        };
-        storage::settle_received(
-            &mut tx,
-            storage::Settled {
-                schema_id: self.schema_id,
-                channel_id: channel.id,
-                id,
-                xml_sha256: &claimed.xml_sha256,
-                review,
-                archive_id,
-            },
-        )
-        .await?;
-        let document = storage::received_summary(&mut tx, channel, id).await?;
-        tx.commit().await.map_err(crate::error::internal)?;
-        Ok(Some(document))
-    }
+    postman::inbox::receive(db, actor, may_archive, request, schema_id, &channel).await
 }
 
 /// Documents in a page unless the request asks for fewer; never more than

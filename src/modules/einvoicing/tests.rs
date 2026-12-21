@@ -1161,7 +1161,7 @@ pub(super) mod database {
         assert_eq!(deliveries.len(), 1);
 
         // Resending records every outcome: refused, down, unreachable.
-        let keep = || HashMap::from([("authorization".to_string(), String::new())]);
+        let authorize = || HashMap::from([("authorization".to_string(), "Bearer secret".into())]);
         let resend = api::SendDocumentRequest {
             resend: true,
             ..send.clone()
@@ -1171,7 +1171,7 @@ pub(super) mod database {
             ("503 Service Unavailable", api::DeliveryStatus::Failed),
         ] {
             let (url, _request) = endpoint(answer).await;
-            service::put_channel(&db, configure(&url, keep()))
+            service::put_channel(&db, configure(&url, authorize()))
                 .await
                 .unwrap();
             let delivery = service::send_document(&db, &resend, None, date(2027, 1, 10))
@@ -1190,7 +1190,7 @@ pub(super) mod database {
         let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let unreachable = format!("http://{}/", closed.local_addr().unwrap());
         drop(closed);
-        service::put_channel(&db, configure(&unreachable, keep()))
+        service::put_channel(&db, configure(&unreachable, authorize()))
             .await
             .unwrap();
         let delivery = service::send_document(&db, &resend, None, date(2027, 1, 10))
@@ -1228,7 +1228,7 @@ pub(super) mod database {
         .await
         .unwrap();
         let (url, _request) = endpoint("202 Accepted").await;
-        service::put_channel(&db, configure(&url, keep()))
+        service::put_channel(&db, configure(&url, authorize()))
             .await
             .unwrap();
         let sent = service::send_document(&db, &archived, Some(writer.actor), date(2027, 1, 10))
@@ -1535,6 +1535,121 @@ pub(super) mod database {
         }
     }
 
+    #[sqlx::test(migrations = false)]
+    async fn native_setup_keeps_secrets_local_and_preserves_history_when_disabled(pool: sqlx::PgPool) {
+        let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
+        build_preset(&db).await;
+        let mut channel = service::put_channel(&db, api::Channel {
+            profile_name: PROFILE.into(), name: CHANNEL.into(), format: FORMAT.into(), mapping: MAPPING.into(),
+            protocol: api::Protocol::Ipostar.into(), disabled: true,
+            credentials: HashMap::from([("api_key".into(), "ipk_test_fixture".into())]),
+            ..Default::default()
+        }).await.unwrap();
+        assert_eq!(channel.endpoint, digital_postman::IPOSTAR_ENDPOINT);
+        assert_eq!(channel.credentials["api_key"], "");
+        assert!(!export_blueprint(&db, PROFILE).await.contains("ipk_test_fixture"));
+        channel.disabled = false;
+        assert!(service::put_channel(&db, channel.clone()).await.is_err());
+        channel.participant_id = "0245:2020123456".into();
+        service::put_channel(&db, channel.clone()).await.unwrap();
+        let mut connection = db.acquire().await.unwrap();
+        let schema = service::require_enabled(&mut connection, PROFILE).await.unwrap();
+        let saved = storage::load_channel(&mut connection, schema, CHANNEL).await.unwrap();
+        assert_eq!(saved.credentials["api_key"], "ipk_test_fixture");
+        let digest = crate::digest::sha256_hex(EXPECTED.as_bytes());
+        let sources = [saved.table_id];
+        let attempt = || storage::BeginDelivery {
+            channel: &saved, schema_id: schema, table_id: saved.table_id, source_table_ids: &sources,
+            record_id: 17, revision: None, xml: EXPECTED, document_sha256: &digest, request_sha256: &digest,
+            evidence: Default::default(), archive_requested: true,
+        };
+        let first = storage::begin_delivery(&mut connection, attempt()).await.unwrap().unwrap();
+        storage::finish_delivery(&mut connection, storage::FinishDelivery {
+            id: first.id, status: storage::DeliveryStatus::Failed,
+            http_status: 0, response: "", provider_document_id: "",
+        }).await.unwrap();
+        assert!(storage::begin_delivery(&mut connection, storage::BeginDelivery {
+            request_sha256: "different", ..attempt()
+        }).await.unwrap().is_none());
+        assert!(storage::begin_delivery(&mut connection, storage::BeginDelivery {
+            archive_requested: false, ..attempt()
+        }).await.is_err());
+        let retry = storage::begin_delivery(&mut connection, attempt()).await.unwrap().unwrap();
+        assert!(retry.retry);
+        assert_eq!(first.key, retry.key);
+        storage::finish_delivery(&mut connection, storage::FinishDelivery {
+            id: retry.id, status: storage::DeliveryStatus::Accepted,
+            http_status: 202, response: "", provider_document_id: "27",
+        }).await.unwrap();
+        drop(connection);
+        channel.disabled = true;
+        service::put_channel(&db, channel.clone()).await.unwrap();
+        let history = service::list_deliveries(&db, PROFILE, CHANNEL, 17).await.unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].provider_document_id, "27");
+        assert!(history[1].retried);
+        let error = service::receive_documents(&db, writer.actor, false, &api::ReceiveDocumentsRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), archive: false,
+        }).await.unwrap_err();
+        assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-postman-disabled");
+        let error = crate::modules::einvoicing::postman::sync(&db, &api::SyncDeliveryRequest {
+            profile_name: PROFILE.into(), delivery_id: retry.id,
+        }).await.unwrap_err();
+        assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-postman-disabled");
+        channel.participant_id = "0245:1111111111".into();
+        assert!(service::put_channel(&db, channel).await.is_err());
+        assert!(service::delete_channel(&db, PROFILE, CHANNEL).await.is_err());
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn native_inbox_checkpoints_only_settled_pages_and_never_approves_locally(pool: sqlx::PgPool) {
+        use crate::modules::einvoicing::postman::inbox::checkpoint;
+        use digital_postman::{Approval, InboxItem, Page};
+        let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
+        build_preset(&db).await;
+        service::put_channel(&db, api::Channel {
+            profile_name: PROFILE.into(), name: CHANNEL.into(), format: FORMAT.into(), mapping: MAPPING.into(),
+            protocol: api::Protocol::Ipostar.into(), participant_id: "0245:2020654321".into(),
+            credentials: HashMap::from([("api_key".into(), "ipk_test_fixture".into())]),
+            ..Default::default()
+        }).await.unwrap();
+        let mut connection = db.acquire().await.unwrap();
+        let schema = service::require_enabled(&mut connection, PROFILE).await.unwrap();
+        let channel = storage::load_channel(&mut connection, schema, CHANNEL).await.unwrap();
+        storage::keep_received(&mut connection, storage::NewReceived {
+            schema_id: schema, channel_id: channel.id, actor: writer.actor, receiver: &channel.participant_id,
+            provider_document_id: "73", metadata: &serde_json::json!({}), xml: EXPECTED, archive: false,
+        }).await.unwrap();
+        drop(connection);
+        let mut page = Page {
+            items: vec![InboxItem {
+                id: "73".into(), approval: Some(Approval::Approved), updated_at: Some(jiff::Timestamp::now()),
+            }],
+            next_cursor: Some("first".into()), has_more: false,
+        };
+        let mut result = api::ReceiveDocumentsResponse::default();
+        checkpoint(&db, schema, &channel, None, &page, &mut result).await.unwrap();
+        assert!(result.has_more);
+        sqlx::query("UPDATE e_inbox SET settled_at = CURRENT_TIMESTAMP WHERE schema_id = $1 AND channel_id = $2")
+            .bind(schema).bind(channel.id).execute(&pool).await.unwrap();
+        checkpoint(&db, schema, &channel, None, &page, &mut result).await.unwrap();
+        assert!(!result.has_more);
+        assert!(checkpoint(&db, schema, &channel, None, &page, &mut result).await.is_err());
+        page.next_cursor = Some("second".into());
+        page.items[0].updated_at = Some(jiff::Timestamp::UNIX_EPOCH);
+        page.items[0].approval = Some(Approval::Pending);
+        checkpoint(&db, schema, &channel, Some("first"), &page, &mut result).await.unwrap();
+        let received = service::list_received(&db, &api::ListReceivedDocumentsRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), ..Default::default()
+        }).await.unwrap();
+        assert_eq!(received.documents.len(), 1);
+        let document = &received.documents[0];
+        assert_eq!(document.provider_approval(), api::ProviderApproval::Approved);
+        assert_eq!(document.status(), api::ReceivedStatus::Pending);
+        assert_eq!(document.journal_id, None);
+        assert_eq!(document.xml_sha256, crate::digest::sha256_hex(EXPECTED.as_bytes()));
+    }
+
     fn outgoing_sapi_channel(endpoint: String) -> api::Channel {
         api::Channel {
             profile_name: PROFILE.into(), name: CHANNEL.into(), format: FORMAT.into(), mapping: MAPPING.into(),
@@ -1661,7 +1776,7 @@ pub(super) mod database {
 
     #[tokio::test]
     async fn sapi_unverified_submission_is_unconfirmed() {
-        use crate::modules::einvoicing::sapi::{Metadata, Sapi};
+        use crate::modules::einvoicing::postman::routing::Metadata;
         let (url, _) = sapi_stub(Box::new(|request, earlier| {
             if request.path == "/sapi/document/send" {
                 sapi_error(422, "PROCESSING", "SAPI-PROC-005", false)
@@ -1674,10 +1789,10 @@ pub(super) mod database {
             ("client_secret".to_owned(), "secret".to_owned()),
         ]);
         let metadata = Metadata::of(&super::parse(EXPECTED).unwrap(), jiff::Timestamp::now()).unwrap();
-        let result = Sapi::new(&url, &credentials, &Default::default())
+        let result = digital_postman::Provider::sapi(&url, &credentials, &Default::default())
             .send(&metadata, &metadata.submission(EXPECTED), uuid::Uuid::new_v4(),
                 tokio::time::Instant::now() + std::time::Duration::from_secs(30)).await;
-        assert_eq!(result.status, storage::DeliveryStatus::Unconfirmed);
+        assert_eq!(result.status, digital_postman::DeliveryStatus::Unconfirmed);
         assert_eq!(result.http_status, 422);
     }
 
@@ -3973,7 +4088,7 @@ pub(super) mod database {
         let credentials = provider.test_credentials.clone().into_iter().collect();
         let headers = std::collections::BTreeMap::new();
         let sapi =
-            crate::modules::einvoicing::sapi::Sapi::new(&provider.endpoint, &credentials, &headers);
+            digital_postman::Provider::sapi(&provider.endpoint, &credentials, &headers);
         let (metadata, xml) = sapi
             .fetch(&provider.test_participant_id, &id)
             .await

@@ -13,6 +13,7 @@ pub(crate) enum Protocol {
     HttpPost,
     /// SAPI-SK 1.0.
     SapiSk,
+    Ipostar,
 }
 
 impl Protocol {
@@ -20,6 +21,7 @@ impl Protocol {
         match api::Protocol::try_from(value) {
             Ok(api::Protocol::HttpPost) => Ok(Self::HttpPost),
             Ok(api::Protocol::SapiSk) => Ok(Self::SapiSk),
+            Ok(api::Protocol::Ipostar) => Ok(Self::Ipostar),
             _ => Err(invalid_channel("choose the protocol the endpoint speaks")),
         }
     }
@@ -28,6 +30,7 @@ impl Protocol {
         match self {
             Self::HttpPost => api::Protocol::HttpPost,
             Self::SapiSk => api::Protocol::SapiSk,
+            Self::Ipostar => api::Protocol::Ipostar,
         }
     }
 
@@ -35,6 +38,7 @@ impl Protocol {
         match self {
             Self::HttpPost => "http_post",
             Self::SapiSk => "sapi_sk",
+            Self::Ipostar => "ipostar",
         }
     }
 
@@ -42,6 +46,7 @@ impl Protocol {
         match value {
             "http_post" => Ok(Self::HttpPost),
             "sapi_sk" => Ok(Self::SapiSk),
+            "ipostar" => Ok(Self::Ipostar),
             other => Err(crate::error::internal(format!(
                 "unknown channel protocol '{other}'"
             ))),
@@ -53,13 +58,15 @@ impl Protocol {
         match self {
             Self::HttpPost => &[],
             Self::SapiSk => &["client_id", "client_secret"],
+            Self::Ipostar => &["api_key"],
         }
     }
 
-    pub(crate) fn receives(self) -> bool {
+    pub(super) fn postman(self) -> Option<digital_postman::Kind> {
         match self {
-            Self::HttpPost => false,
-            Self::SapiSk => true,
+            Self::HttpPost => None,
+            Self::SapiSk => Some(digital_postman::Kind::SapiSk),
+            Self::Ipostar => Some(digital_postman::Kind::Ipostar),
         }
     }
 }

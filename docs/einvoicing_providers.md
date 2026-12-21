@@ -1,89 +1,141 @@
-# E-invoicing: connecting to an access point
+# Connecting a digital postman
 
-## Verdict
+In **E-invoicing → Digital Postman**, choose the access point that serves the
+company in the current profile. Each channel uses one provider. Kompress
+never switches providers after an error.
 
-- **Slovak providers.** Choose the company's SAPI-SK access point and enter its
-  `client_id`, `client_secret` and Peppol ID. Sending additionally requires
-  validation without dispatch on that same endpoint. Confirm support for the
-  [validation contract](#provider-validation-before-sending) before going live.
-- **"Any endpoint in the world": not possible generically.** Peppol standardizes
-  only the access point ↔ access point link (AS4) and the address book (SMP).
-  The software ↔ access point link is each provider's own API outside Slovakia.
-  They differ in auth, envelope, upload model and status model (see below), so a
-  "generic connector" would be a configuration language as complex as code and
-  still wrong for the next provider. Those providers need a small adapter each.
-- **Running our own access point (AS4/SMP) is out of scope.** It requires
-  OpenPeppol membership, a PKI certificate from OpenPeppol, passing the Peppol
-  testbed, and in Slovakia certification by Finančná správa as a "digitálny
-  poštár". It is a legal/organizational step, not code.
+| Channel | Credentials | Receive | Delivery tracking |
+|---|---|---|---|
+| [iPoštár](https://ipostar.app/vyvojari) | Company REST API key | Changes since the saved cursor, including pending and rejected documents | Transfer status, MLS, evidence JSON and available AS4 receipt XML |
+| [SAPI-SK](https://www.sapi-sk.sk) | OAuth `client_id` and `client_secret` | Waiting documents with explicit acknowledgement | Submission status and provider document ID |
+| HTTP POST | Custom headers | Send only | HTTP result |
 
-## What changed
+Both digital postmen must validate the exact XML before submission. Use
+HTTP POST only for independent XML contracts. Peppol Billing documents and
+UBL type 384 corrections require a digital postman.
 
-Server (`server/src/modules/einvoicing/`):
+## Set up iPoštár
 
-| File | Change |
-|---|---|
-| `protocol.rs` (new) | `Protocol` enum: `http_post` (old behaviour) and `sapi_sk`. Each protocol declares its credentials and whether it receives. |
-| `sapi.rs` (new) | SAPI-SK client: OAuth2 client-credentials sign-in, token cache shared across requests (renewed 60 s before expiry and once on 401), `POST /document/send` with `Idempotency-Key`, `X-Peppol-Participant-Id`, SHA-256 `checksum`; routing metadata read from the UBL itself (`cbc:ID`, `cbc:CustomizationID`, `cbc:ProfileID`, `cbc:UBLVersionID`, supplier/customer `cbc:EndpointID@schemeID`); paged inbox listing, fetch, acknowledge; SAPI error model (`category`, `code`, `retryable`) and OAuth errors parsed. |
-| `providers.rs` (new) | Known SAPI-SK access points with base URLs (list below). |
-| `storage.rs`, `service.rs`, `grpc.rs` | Channels select a protocol, credentials and participant ID. Deliveries keep the provider's document ID. The inbox exposes receipts with `ListReceivedDocuments` and the original XML and review details with `GetReceivedDocument`. |
-| `incoming.rs`, `incoming_invoice.rs` | Prepare the invoice for review, record the decision and create a journal on the accountant's request. |
-| `blueprint.rs` | Channels specify a protocol, participant and outgoing mapping. |
-| `presets/sk_efaktura_peppol_bis3.json` | The SK eFaktúra preset channel now uses SAPI-SK. |
-| `migrations/modules/einvoicing/20261017213456_create_einvoicing.sql` | Columns above; `e_inbox` table, unique per (channel, provider document id) so two concurrent receives cannot keep a document twice; `settled_at` and `archive_requested` record how far a received document got. |
+1. Open the company's profile with permission to manage table structure.
+   Apply the SK eFaktúra preset if you need the tables, format and XML
+   mapping. Edit its unused **eFaktúra** channel or choose **Add channel**.
+2. Select **iPoštár** under **Access point**. For the preset use
+   **Peppol BIS Billing 3.0 (SK eFaktúra)** and **Peppol invoice**.
+   The endpoint is fixed at `https://ipostar.app/api/v1`. Custom endpoints
+   and headers are disabled for this connector.
+3. Generate an account REST key (`ipk_…`) in the iPoštár customer zone
+   under **Prepojenie s ERP**. Enter it in the API key field. An Agent API
+   key (`agk_…`) uses a different protocol and cannot be used here.
+4. Leave **Enable this channel** unchecked and choose **Save and test
+   connection**. If the Peppol ID is blank, the test only looks up the
+   account and environment. Verify the returned company, participant and
+   sandbox or production status against the account overview.
+5. Choose **Use Peppol ID** or enter the company's participant ID,
+   usually `0245:<DIČ>`, and test again. This test also checks inbox access.
+   A restricted key can have a readable account and no inbox access.
+   A successful test sends no invoice and does not establish that the
+   account can send.
+6. Enable the channel and save it when ready. Use **Receive now** to
+   start the [inbox sync](incoming_invoice_review.md). Select **Send**
+   only when ready to submit the full invoice.
 
-Receiving stores the XML, SHA-256 and provider metadata first. The server
-then prepares the invoice for review and optionally archives the original.
-It acknowledges the provider only after settlement. An interrupted receive
-resumes from the saved copy. Business mappings are reserved for standalone
-imports. See [incoming invoice review](incoming_invoice_review.md) for the
-permissions, duplicate rules and separate accounting step.
+Start with a sandbox account and synthetic invoices. The
+[iPoštár sandbox](https://ipostar.app/vyvojari) simulates transfer to your
+own participant or `0245:9999999999`. Test a transfer failure with
+`0245:9999999998` or a negative MLS with `0245:9999999997`. Sandbox
+receipts are unsigned samples. Keep production and sandbox on separate
+channels.
 
-## Provider validation before sending
+### Change or rotate credentials
 
-Review and issuance use the built-in checks and [optional local checks](peppol_validation.md).
-Only an explicit send transmits the invoice to the selected provider. Direct HTTP
-delivery remains available for independent XML contracts. Peppol Billing
-documents and all UBL type 384 corrections need SAPI for delivery, even when
-local validation is disabled. On drafts and issued invoices,
-`CheckDocument` sets `requires_provider_validation` for SAPI channels. Reviewers
-can see this requirement without permission to list channels.
+Disable the channel, replace its API key, then test the saved settings
+before enabling it again. A blank key retains the stored key for the same
+route. The server returns credential names with empty values. It sends the
+key only in the `X-API-Key` header. Exported blueprints omit secrets and
+a copied profile starts with its iPoštár channels disabled and without keys.
 
-1. Kompress posts the exact UTF-8 XML as `application/xml` to
-   `/document/validate` under the configured SAPI base URL. It uses the same
-   OAuth client and sender participant ID as submission. SAPI requests never
-   follow redirects or switch to another provider.
-2. The provider must return HTTP 200 with a JSON object containing `valid: true`.
-   The optional `errors` and `warnings` arrays may be null. Each finding supplies
-   `ruleId`, `message`, `severity` (`ERROR` or `WARNING`) and an optional
-   `location`. Any entry in `errors` blocks delivery, as does an `ERROR` anywhere
-   in `warnings`, including SK CIUS errors from
-   [MRP](https://test.ap.mrp.sk/manual/integrators/send.html). A `false` verdict
-   blocks delivery even without listed errors. The issued XML stays unchanged.
-3. Kompress accepts `requestId`, `traceId`, `correlationId`, `timestamp`, a
-   `metadata` object and additional finding context. A conflicting `error` or
-   `status`, duplicate decision fields or an unreadable report block delivery.
-   The validation response limit is 1 MiB and the timeout is 30 seconds.
-   If confirmation is unavailable, check the connection and provider support
-   before retrying. For an unreadable report, contact the provider.
-   Validation creates no pending delivery and consumes no retry key.
-4. Kompress releases the database transaction during validation, then rechecks
-   the XML, channel, credentials, source records and eligibility under lock.
-   Any change to the submission requires a new send. Only then can it reserve
-   the delivery and send the validated bytes to `/document/send`. A retry
-   must pass validation again.
+Before exchanging documents, Kompress checks the account's participant
+and pins its environment on first use. Rotation for the same company and
+environment keeps the inbox cursor and delivery history. Give the
+replacement key the same visibility over incoming documents. A key with
+limited access can hide documents from synchronization. For another
+participant, provider or environment, create a new channel and preserve the
+old channel for history. Disabling a channel stops remote operations except
+an explicit connection test. Stored XML, review data and saved evidence
+remain available to authorized users.
 
-The send result shows up to 100 provider findings, with errors first and the
-provider's order preserved within each severity. `provider_findings_omitted`
-counts the remaining findings on both successful and blocked sends. An ellipsis
-marks a shortened rule ID, location or message. These display limits never
-affect the validation decision.
+## Set up SAPI-SK
+
+Select a listed SAPI-SK access point or **Other SAPI-SK provider**. Check
+the provider's HTTPS base URL and enter the OAuth client credentials and
+your Peppol ID. Select **Save and test connection**. Kompress requests a
+fresh token and, with a participant ID, checks the inbox. Confirm support
+for validation without dispatch before enabling delivery. Leave transport
+headers such as `Authorization`, `Content-Type`, `Idempotency-Key` and
+`X-Peppol-Participant-Id` to Kompress.
 
 For MRP, create a [SAPI client](https://ap.mrp.sk/manual/users/nastavenia/sapi-klienti.html)
 for each company and use the [integration guide](https://test.ap.mrp.sk/manual/integrators/)
 and [OpenAPI contract](https://test.ap.mrp.sk/api-docs) to configure access.
-Use sample data in the sandbox before connecting live invoices. Validation
-discloses the full XML to the provider even when the subsequent send is blocked.
+The SAPI-SK test service fills public demo credentials. Use only sample data.
+
+## Provider validation before sending
+
+Review and issuance use built-in and [optional local checks](peppol_validation.md).
+`CheckDocument` indicates when a provider check is required. Only **Send**
+transmits the full XML to the provider, even if the validation result blocks
+submission. Validation uses the same credentials as submission, consumes no
+delivery key and creates no pending delivery. Neither adapter follows redirects.
+
+- **iPoštár** receives the exact UTF-8 XML at `POST /validate`. The report
+  must explicitly confirm validity, with zero errors and no fatal findings.
+  The provider may repeat warnings in two lists. Kompress displays those
+  warnings once. Submission uses `POST /invoices?attachPdf=false` to prevent
+  the provider from adding a PDF to the saved XML.
+- **SAPI-SK** receives the XML at `POST /document/validate` under the same
+  participant as `POST /document/send`. A successful report requires
+  `valid: true`. Entries in `errors` and errors in `warnings` block
+  submission, including [MRP's SK CIUS findings](https://test.ap.mrp.sk/manual/integrators/send.html).
+  The send envelope contains the original XML, SHA-256 and routing taken
+  from the UBL document.
+
+Both adapters require HTTP 200 and a readable validation report within
+30 seconds and 1 MiB. Contradictory decisions and malformed findings block
+submission. The server releases its transaction during validation, then
+rechecks the XML, channel, credentials, source records and eligibility
+under lock before reserving the send. Every retry passes validation again.
+
+The result shows up to 100 provider findings, errors first.
+`provider_findings_omitted` counts additional findings. Truncation only
+affects display. Every finding contributes to the decision.
+
+## Read the delivery status
+
+**Accepted by provider** means the access point took the document for
+processing. Open **Deliveries → Transfer and evidence** on an accepted
+iPoštár delivery and choose **Refresh provider status now** to read its
+current status. While the panel is open and waiting for changes it can
+check once per minute, up to five times. Refreshing never resends XML.
+
+| Signal | Interpretation |
+|---|---|
+| `QUEUED` or `SENDING` | Processing or transfer is in progress. |
+| `SENT` | The receiving access point acknowledged the AS4 transfer. |
+| `FAILED` | The transfer failed. Check the recorded reason with the provider. |
+| `ISSUED` | The provider recorded a document without transferring it. |
+| MLS | A separate message-level response may be positive, negative or absent. A negative MLS can follow a successful AS4 transfer. |
+| Sandbox | The provider simulated the result. No production delivery occurred. |
+
+Neither AS4 nor MLS establishes business approval, payment or tax reporting.
+**Tax reporting remains unconfirmed.** Check the provider's records separately.
+
+Before attaching iPoštár evidence, Kompress compares the downloaded XML
+with the saved submission and checks the account, document ID, environment
+and routing. The latest stored JSON and available receipt XML can be saved
+from the detail panel. Status history shows up to 50 entries. Kompress
+checks stored evidence digests on retrieval. It does not validate the
+provider's XML signature or certify retention. **Keep in legal archive**
+is a separate choice for the invoice XML.
 
 ## Sending a Slovak non-financial correction
 
@@ -131,69 +183,73 @@ submission for processing. If the requested archive is still missing, use
 **Archive saved XML** in Deliveries. It reuses the saved bytes and never
 sends the invoice. Retrying an existing archive returns the same entry.
 
-An uncertain result blocks a different issued revision. An exact retry is
-available for a failed SAPI submission while that issue is still current,
-its route and request bytes match, and the original 24 hour key lifetime has
-more than the 10 minute submission timeout remaining. Each retry has its own
-history row. Standalone sends and plain HTTP have no such replay guarantee.
+An uncertain result blocks a different issued revision. A failed
+submission can reuse the original key only for the same route, record,
+revision where applicable, and identical request bytes. The retry window
+is 30 days for iPoštár, including standalone sends, and 24 hours for
+issued SAPI-SK invoices. The full 10 minute submission timeout must fit
+inside the original window. A retry has its own history row and never
+extends that window. Standalone SAPI-SK sends and plain HTTP have no such
+replay guarantee.
 
-For unresolved submissions, verify the result with the original provider.
-Refresh Deliveries and record their decision and supporting reference. Supply
-the provider document ID for a SAPI acceptance. A pending attempt becomes
-eligible for verification after 15 minutes. Time alone never releases it.
+For an unconfirmed attempt, check the original provider's records before
+using **Record provider confirmation**. A duplicate invoice reference
+alone cannot confirm that the original XML matches. Supply the provider
+document ID for an acceptance and record the supporting reference. For
+iPoštár, Kompress also retrieves and matches the original XML and routing
+before recording acceptance. A pending attempt becomes eligible for
+verification after 15 minutes. Time alone never releases it.
+
 Reconciliation requires read access to every original source and update
 access to the source root. The server records the editor, timestamp, prior
 status and evidence. Only a verified refusal releases the reservation for
 a new send. An accepted issued invoice remains protected across revisions.
 
-## How to connect (user steps)
+## Implementation and provider limits
 
-1. Apply the "SK eFaktúra" preset (or create a channel).
-2. Edit the channel, pick the access point, enter `client_id`, `client_secret`
-   (from the provider's portal) and your Peppol ID `0245:<DIČ>`.
-3. "Test connection" signs in and reads the inbox.
-4. Send invoices as before; "Receive now" pulls incoming ones.
+The workspace's `digital-postman` crate owns the two network adapters,
+bounded responses, validation reports and typed submission outcomes.
+[The server](../src/modules/einvoicing/postman/) maintains the channel
+identity, review integration, inbox checkpoints and delivery tracking.
+`ListProviders` reports supported capabilities and credential names.
+`PutChannel` takes `PROTOCOL_IPOSTAR` with `credentials["api_key"]` or
+`PROTOCOL_SAPI_SK` with `client_id` and `client_secret`. Pass
+`disabled = true` explicitly when saving a channel for discovery.
+`TestChannel` returns the participant, environment and inbox access.
+`SyncDelivery` refreshes one accepted submission. `GetDeliveryEvidence`
+reads stored data without contacting the provider.
 
-The **SAPI-SK test service** fills public demo credentials. Use only sample
-data. Its historical send test predates the required validation endpoint.
+The [iPoštár API guide](https://ipostar.app/vyvojari) does not give a
+complete response schema for `GET /account`. The connector reads
+`peppol_id` or `peppolId` and can derive the Slovak ID from a ten-digit
+`dic`. It reads `sandbox` or requests the environment from `GET /validator`.
+Missing or mismatched identity and unknown environments block exchange.
 
-## Providers
+## SAPI-SK providers
 
-| Provider | Base URL | Verified |
-|---|---|---|
-| MRP Digitálny poštár | `https://ap.mrp.sk/sapi` | Documented validate and send API, no credentialed sandbox verification |
-| SAPI-SK test service | `https://www.sapi-sk.sk/sapi` | Historical sign-in, send, idempotent resend, inbox listing, fetch and acknowledge |
-| eFaktura.sk | `https://api.efaktura.sk/sapi` | Sign-in endpoint answers SAPI-SK error `SAPI-AUTH-001` to wrong credentials |
-| ePošťák | `https://epostak.sk/sapi/v1` | Same as above |
-| Fakturix | `https://api.fakturix.sk/api/v1/sapi` | Token endpoint exists; answers OAuth-style `invalid_client` (handled) |
-| APEX (Asseco) | sandbox `https://api.sandbox.apex.qasida.sk` | Not added: SAPI path/auth not confirmed |
-
-Real providers need a contract and credentials, which we do not have, so only
-the test service was used end to end.
-
-## Provider-specific findings
+| Access point | Base URL |
+|---|---|
+| MRP Digitálny poštár | `https://ap.mrp.sk/sapi` |
+| SAPI-SK test service | `https://www.sapi-sk.sk/sapi` |
+| eFaktura.sk | `https://api.efaktura.sk/sapi` |
+| ePošťák | `https://epostak.sk/sapi/v1` |
+| Fakturix | `https://api.fakturix.sk/api/v1/sapi` |
 
 - The SAPI-SK test service lists inbox documents by their **invoice number**
   (`documentId`) but fetches them only by its internal id (`doc_…`) from its
   seeding helper. eFaktura's documentation states the listed `documentId` is the
   id to fetch and acknowledge with, which is what the client uses (it also
-  prefers a `providerDocumentId` field if a provider adds one). Against the test
-  service this means listed samples come back as "stays waiting" failures; the
-  fetch/acknowledge path was verified with the seeded ids.
-- The test service and eFaktura return `refresh_token`; the client simply signs
-  in again with client credentials when the 15-minute token ends, which every
-  provider supports.
+  prefers a `providerDocumentId` field if a provider adds one). The test service may leave
+  listed samples waiting when those IDs differ.
+- The client renews OAuth credentials before token expiry and once on HTTP 401.
 - ePošťák documents scope `documents:send documents:read`, the standard says
   `document:send document:receive`. Scope is optional, so none is sent.
-- eFaktura deduplicates by content hash even with a new `Idempotency-Key`; a
-  "resend" of identical XML returns the original `providerDocumentId`.
+- eFaktura deduplicates by content hash even with a new `Idempotency-Key`.
+  Resending identical XML returns the original `providerDocumentId`.
 - SAPI-SK 202 means technical receipt only. SAPI-SK 1.0 has no status endpoint
-  for Peppol delivery (MLS/invoice response); providers expose that in their own
-  portals or webhooks. That status is therefore not tracked.
+  for Peppol delivery. Consult the SAPI provider’s portal for later events.
 
-## Why other providers cannot be generic
-
-From their published OpenAPI specs:
+## Other access point protocols
 
 | | Storecove | e-invoice.be | SAPI-SK |
 |---|---|---|---|
@@ -203,54 +259,32 @@ From their published OpenAPI specs:
 | Receive | pull webhook queue, then `GET /received_documents/{guid}/original`, `DELETE` the webhook | paged inbox, UBL via signed URL | paged list, get, acknowledge |
 
 The existing `http_post` protocol covers independent XML formats delivered in
-one POST with static headers (API key, Bearer). Anything else needs a
-protocol adapter like `sapi.rs` (about 400 lines). Adding one is a new `Protocol`
-variant plus its client; nothing else in the module changes.
+one POST with static headers. Additional providers with their own protocols
+need a typed adapter and matching configuration and capability declarations.
 
-## Still not covered
+## Connector tests
 
-The certified provider handles reporting to Finančná správa. Tracking
-reporting and delivery outcomes and verifying archive retention remain
-separate work.
+Run the local iPoštár fixture and loopback tests from the workspace root.
 
-## Tests
+```sh
+cargo test -p digital-postman --lib ipostar::tests::
+```
 
-Run 2026-10-13 against the test database from `.env_test`.
+The optional sandbox account probe sends only GET requests to the fixed
+iPoštár endpoint. It checks the expected participant and sandbox environment.
+Supply `IPOSTAR_SANDBOX_API_KEY` and `IPOSTAR_SANDBOX_PARTICIPANT` through
+a private process environment. Keep keys out of command history and logs.
 
-- `cargo test -p server --lib --features full -- modules::einvoicing modules::xml`:
-  **19 passed**, 1 ignored (the live test below). New:
-  `a_sapi_sk_channel_sends_and_receives` runs against a local stub that behaves
-  like a SAPI-SK access point. It covers:
-  - wrong secret → `SAPI-AUTH-001`;
-  - a refused token is renewed once, then one token serves every call;
-  - the send envelope, headers and checksum;
-  - 400 → rejected, 429 → failed (retry later);
-  - a sender that is not the channel's participant is refused before sending;
-  - receiving an invoice and a credit note over two pages, blocking a
-    document addressed to another company, archiving and handling a
-    document the access point cannot hand over
-  - a repeated listing only acknowledges again and keeps nothing twice;
-  - invalid channel settings are refused.
+```sh
+cargo test -p digital-postman --lib ipostar::tests::sandbox_account_smoke -- --ignored --exact
+```
 
-  `older_blueprint_channels_post_as_is` covers older blueprints.
-- Live, `the_sapi_sk_test_service_answers` (`--ignored`), against
-  `https://www.sapi-sk.sk/sapi` using only the provider entry:
-  ```
-  test: token 900 s, inbox readable true
-  send: 202 doc_l5m641tktfhgp7va {"providerDocumentId":"doc_l5m641tktfhgp7va","status":"ACCEPTED",...}
-  receive: 0 kept, failures [("INV-2026-1004", "HTTP 404: SAPI-PROC-002 Document INV-2026-1004 not found or not accessible"), ...]
-  fetch doc_czi0o5d36te4: "INV-2026-1000" from "0245:5551234567"
-  acknowledged doc_czi0o5d36te4
-  test result: ok. 1 passed
-  ```
-  The receive failures are the test service quirk described above. The listed
-  documents stay waiting and nothing is acknowledged wrongly.
-- Not run: the desktop client (its AGENTS.md forbids builds and checks there) and
-  the user's running server (it was not restarted; it picks the changes up with
-  the migration on its next start).
+This probe does not test validation, submission, receipt retrieval or
+production access.
 
 ## Sources
 
+- [iPoštár REST API](https://ipostar.app/vyvojari)
 - SAPI-SK: https://www.sapi-sk.sk (spec https://www.sapi-sk.sk/openapi.json)
 - eFaktura.sk: https://developers.efaktura.sk/docs/sapi-overview, https://developers.efaktura.sk/sk/docs/sapi-send-receive, https://developers.efaktura.sk/sk/docs/sapi-auth
 - ePošťák: https://epostak.sk/api/docs
