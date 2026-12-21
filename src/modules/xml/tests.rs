@@ -1194,3 +1194,5 @@ fn sk_invoice_omits_empty_amounts_but_preserves_explicit_zero() {
     assert!(xml.contains(r#"<cbc:PrepaidAmount currencyID="EUR">0.00</cbc:PrepaidAmount>"#));
     assert!(xml.contains(r#"<cbc:PayableRoundingAmount currencyID="EUR">-0.01</cbc:PayableRoundingAmount>"#));
 }
+
+pub(crate) mod invoice_fixture;

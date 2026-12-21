@@ -432,3 +432,31 @@ pub(super) async fn copy(
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires KOMPRESS_INVOICE_CASES from the desktop invoice fixture test"]
+fn sk_invoice_standalone_tables_to_reviewed_xml() {
+    use crate::modules::xml::tests::invoice_fixture::render_rows;
+    use super::review::check_content;
+    let directory = std::path::PathBuf::from(std::env::var_os("KOMPRESS_INVOICE_CASES").unwrap());
+    let fixture: serde_json::Value = serde_json::from_slice(&std::fs::read(directory.join("cases.json")).unwrap()).unwrap();
+    let blueprint = &fixture["blueprint"];
+    let portable: PortableFormat = serde_json::from_value(blueprint["profile"]["einvoicing"]["formats"][0].clone()).unwrap();
+    let format = portable.to_format().unwrap();
+    let channel = storage::Channel {
+        id: 1, name: "test".into(), format: format.name.clone(), mapping: "Peppol invoice".into(),
+        table_id: 1, endpoint: String::new(), headers: Default::default(), protocol: Protocol::SapiSk,
+        credentials: Default::default(), participant_id: "0245:2020123456".into(), disabled: true,
+    };
+    for (index, case) in fixture["cases"].as_array().unwrap().iter().enumerate() {
+        let xml = render_rows(blueprint, &case["data"]);
+        let (checked, _) = check_content(&channel, &format, &xml, jiff::civil::date(2026, 12, 10)).unwrap();
+        if case["valid"] == true {
+            assert!(checked.can_send(), "case {index}: {:?}", checked.issues);
+            assert!(checked.requires_provider);
+            std::fs::write(directory.join(format!("case-{index}.xml")), xml).unwrap();
+        } else {
+            assert!(!checked.can_send(), "invalid case {index} passed");
+        }
+    }
+}
