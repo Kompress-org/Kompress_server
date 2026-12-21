@@ -380,12 +380,16 @@ pub(crate) async fn resolve_writes_with_versions(
                     let currency = if projection.field_type.is_money() && projection.row_currency.is_row_money() {
                         row.try_get::<Option<String>, _>(format!("projection_currency_{index}").as_str()).map_err(row_error)?
                     } else { projection.currency.clone() };
-                    let cell = Cell::read(
-                        &row,
-                        &alias,
-                        &projection.field_type,
-                        currency.as_deref(),
-                    )?;
+                    let cell = if inherited.is_none()
+                        && crate::table_script::live::is_live(tx, link.target_table_id, Some(&projection.source_physical_name)).await?
+                    {
+                        let (value, _) = crate::table_script::live::read(
+                            tx, link.target_table_id, row_id, Some(&projection.source_physical_name),
+                        ).await?.take(&projection.source_physical_name)?;
+                        value
+                    } else {
+                        Cell::read(&row, &alias, &projection.field_type, currency.as_deref())?
+                    };
                     effective_data.insert(projection.output_physical_name.clone(), cell.clone());
                     projection_writes.push(ProjectionWrite {
                         target_row_id: Some(row_id),

@@ -339,7 +339,8 @@ async fn hydrate_column_values(
              WHERE link.source_table_id = $1 AND c.physical_name = $2",
         ).bind(source).bind(&column.link_column).fetch_one(&mut **transaction).await.map_err(crate::error::internal)?;
         let version = saved_link_version(transaction, link, row_data, (request.row_id > 0).then_some(request.row_id)).await?;
-        let (value, field_state) = linked.read(transaction, table, &column.column, row_id, version).await?;
+        let (value, field_state) = linked.via(transaction, link, (request.row_id > 0).then_some(request.row_id),
+            table, &column.column, row_id, version).await?;
         hydrated.push(HydratedColumnValue {
             target_table: column.target_table,
             row_id,

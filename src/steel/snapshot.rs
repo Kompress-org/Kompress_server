@@ -174,7 +174,8 @@ async fn script_context(
                             let saved_version = saved_link_version(
                                 tx, link_column_id, row_data, current_row_id,
                             ).await?;
-                            let (value, state) = linked.read(tx, target_table_id, &column, row_id, saved_version).await?;
+                            let (value, state) = linked.via(tx, link_column_id, current_row_id,
+                                target_table_id, &column, row_id, saved_version).await?;
                             waiting::merge(issue, state);
                             value.script_value(field_type.as_ref())?
                         }
@@ -377,6 +378,7 @@ async fn explain_script_reads(
 pub(crate) struct LinkedInputs {
     values: HashMap<(i64, String, i64, Option<i64>), (Cell, Option<FieldState>)>,
     prepared: Option<(i64, SteelContext)>,
+    pub(crate) refreshed: HashSet<String>,
 }
 
 impl LinkedInputs {
@@ -397,6 +399,40 @@ impl LinkedInputs {
         Ok(issue)
     }
 
+    pub(crate) async fn via(
+        &mut self,
+        tx: &mut Transaction<'_, Postgres>,
+        link: i64,
+        source_row: Option<i64>,
+        target: i64,
+        column: &str,
+        row_id: i64,
+        version: Option<i64>,
+    ) -> Result<(Cell, Option<FieldState>), Status> {
+        if let (Some(source_row), Some(version)) = (source_row, version) {
+            let (source, name, key) = sqlx::query_as::<_, (i64, String, String)>(
+                "SELECT l.source_table_id, c.physical_name, l.version_column_name
+                 FROM table_definition_links l JOIN table_definition_columns c ON c.id = l.column_id
+                 WHERE l.column_id = $1",
+            ).bind(link).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            if !self.refreshed.contains(&name)
+                && let Some(position) = crate::tables_data::operations::link_positions::referenced_position(
+                    tx, source, source_row, 0, &key,
+                ).await?
+                && position.table == target && position.id == row_id && position.version == version
+                && let Some(captured) = position.cells.get(column)
+            {
+                let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
+                    &mut **tx, target, &[],
+                ).await.map_err(crate::error::internal)?;
+                let mapping = mappings.iter().find(|c| c.physical_name == column)
+                    .ok_or_else(|| crate::error::internal("Missing copied input"))?;
+                return Ok((captured.read(mapping)?, captured.state.clone()));
+            }
+        }
+        self.read(tx, target, column, row_id, version).await
+    }
+
     pub(crate) async fn read(
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
@@ -409,7 +445,17 @@ impl LinkedInputs {
         if let Some(value) = self.values.get(&key) {
             return Ok(value.clone());
         }
-        let result = if saved_version.is_none() && live::is_live(tx, table_id, Some(column)).await? {
+        let evaluated = live::is_live(tx, table_id, Some(column)).await?;
+        let frozen = if evaluated && let Some(version) = saved_version {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM table_row_versions
+                                WHERE table_definition_id = $1 AND source_row_id = $2 AND version_number = $3)",
+            ).bind(table_id).bind(row_id).bind(version)
+                .fetch_one(&mut **tx).await.map_err(crate::error::internal)?
+        } else {
+            false
+        };
+        let result = if evaluated && !frozen {
             live::read(tx, table_id, row_id, Some(column)).await?.take(column)?
         } else {
             let value = match saved_version {

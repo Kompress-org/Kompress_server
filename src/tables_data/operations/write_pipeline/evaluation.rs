@@ -36,6 +36,7 @@ impl<'a> ResolvedRow<'a> {
         // Every entry point checks inherited requirements against the same
         // effective row and uses this cache throughout the evaluation.
         let mut linked = LinkedInputs::default();
+        linked.refreshed.extend(self.accepted.keys().cloned());
         schema
             .derived
             .check_presence(
@@ -92,7 +93,10 @@ impl<'a> ResolvedRow<'a> {
     async fn project_waiting(&mut self, tx: &mut Transaction<'_, Postgres>) -> Result<(), Status> {
         let row = &mut self.row;
         if !row.schema.derived.projection_outputs().is_empty() {
-            waiting::project(tx, row.schema.id, &row.effective, &mut row.waiting).await?;
+            waiting::project(
+                tx, row.schema.id, row.existing.map(|stored| stored.id),
+                &row.effective, &row.links.projections, &mut row.waiting,
+            ).await?;
             for name in &self.manual_copies {
                 row.waiting.remove(name);
             }

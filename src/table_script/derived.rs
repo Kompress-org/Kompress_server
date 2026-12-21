@@ -482,7 +482,11 @@ impl DerivedModel {
                 let (link_column_id, target) = self.linked_table(table_id, link_column)?;
                 let saved_version =
                     crate::steel::snapshot::saved_link_version(tx, link_column_id, row, None).await?;
-                let (value, state) = linked.read(tx, target, column, id, saved_version).await?;
+                let source_id = match row.get("id") {
+                    Some(Cell::Integer(id)) => Some(*id),
+                    _ => None,
+                };
+                let (value, state) = linked.via(tx, link_column_id, source_id, target, column, id, saved_version).await?;
                 Ok(state.is_some() || !value.is_empty())
             }
         }
@@ -514,7 +518,7 @@ impl DerivedModel {
                     };
                     let (link, table) = self.linked_table(table_id, link_column)?;
                     let version = crate::steel::snapshot::saved_link_version(tx, link, row, row_id).await?;
-                    let (value, state) = linked.read(tx, table, column, id, version).await?;
+                    let (value, state) = linked.via(tx, link, row_id, table, column, id, version).await?;
                     (!value.is_empty(), state)
                 }
             };

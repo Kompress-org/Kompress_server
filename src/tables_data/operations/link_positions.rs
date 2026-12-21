@@ -19,7 +19,7 @@ use crate::catalog::shared::{
 use crate::error::internal;
 use crate::table_definition::lifecycle_policy::declared_ledger_projection_columns_in_tx;
 
-pub(super) type Positions = BTreeMap<String, LinkPosition>;
+pub(crate) type Positions = BTreeMap<String, LinkPosition>;
 
 // Both recursion depth and breadth matter for graphs with shared targets.
 // Refuse an oversized capture atomically instead of saving a partial result.
@@ -49,6 +49,8 @@ pub(crate) struct CapturedCell {
     pub id: i64,
     pub field_type: common::field_type::FieldType,
     pub value: common::proto::kompress::common::CellValue,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<common::proto::kompress::tables_data::FieldState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     empty_currency: Option<String>,
 }
@@ -185,7 +187,7 @@ pub(crate) async fn referenced_position(
     position.map(serde_json::from_value).transpose().map_err(internal)
 }
 
-pub(super) async fn stored(conn: &mut PgConnection, table: i64, row: i64) -> Result<Positions, Status> {
+pub(crate) async fn stored(conn: &mut PgConnection, table: i64, row: i64) -> Result<Positions, Status> {
     let positions = sqlx::query_scalar::<_, sqlx::types::Json<Positions>>(
         "SELECT positions FROM table_row_link_positions WHERE table_definition_id = $1 AND row_id = $2",
     )
@@ -416,6 +418,21 @@ async fn capture(
     )
     .bind(table).fetch_all(&mut *conn).await.map_err(internal)?;
     fields.extend(projections);
+    // A linked payment can change a live total without changing the source
+    // generation. Freeze the value and state on this edge at acceptance.
+    let calculated = if crate::table_script::live::is_live(conn, table, None).await? {
+        let mut nested = sqlx::Connection::begin(&mut *conn).await.map_err(internal)?;
+        let read = crate::table_script::live::current(&mut nested, table, id).await?;
+        nested.commit().await.map_err(internal)?;
+        fields.extend(read.values.keys().cloned());
+        read
+    } else {
+        crate::table_script::live::Read {
+            values: crate::catalog::shared::row_data::PhysicalRow::from_storage(Default::default()),
+            states: crate::table_script::waiting::load(conn, table, id).await?,
+        }
+    };
+    fields.extend(calculated.states.keys().cloned());
     if !fields.is_empty() {
         let mappings = load_table_column_mappings(&mut *conn, table, &[]).await.map_err(internal)?;
         use crate::catalog::shared::{
@@ -433,7 +450,14 @@ async fn capture(
         let mut balances = read_stored_row(&row, &required, &types, &mappings)?;
         for column in &mappings {
             let name = &column.physical_name;
-            let Some(cell) = balances.get(name) else { continue };
+            let Some(cell) = calculated.values.get(name).or_else(|| balances.get(name)) else { continue };
+            let state = calculated.states.get(name).cloned();
+            if let Some(state) = state.as_ref()
+                && state.state == common::proto::kompress::tables_data::ValueState::Invalid as i32
+            {
+                return Err(crate::table_script::waiting::blocked(state));
+            }
+            let cell = if state.is_some() { &Cell::Empty } else { cell };
             let empty_currency = if matches!(cell, Cell::Empty) && column.row_currency.is_row_money() {
                 crate::column_types::row_currency::currency_on_row(
                     &row, &column.field_type, column.currency.as_deref(), &column.row_currency,
@@ -442,7 +466,7 @@ async fn capture(
                 None
             };
             position.cells.insert(name.clone(), CapturedCell {
-                id: column.id, field_type: column.field_type.clone(), value: cell.to_proto(), empty_currency,
+                id: column.id, field_type: column.field_type.clone(), value: cell.to_proto(), state, empty_currency,
             });
         }
         let ledger_columns = super::row_versioning::ledger_column_names(conn, table, &mappings).await?;

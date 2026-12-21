@@ -126,24 +126,56 @@ pub(crate) async fn public(
 pub(crate) async fn project(
     tx: &mut Transaction<'_, Postgres>,
     table: i64,
+    row_id: Option<i64>,
     row: &PhysicalRow<Cell>,
+    changed: &[crate::tables_data::operations::link_projections::ProjectionWrite],
     states: &mut States,
 ) -> Result<(), Status> {
-    let projections = sqlx::query_as::<_, (String, i64, String, i64, String)>(
-        "SELECT output.physical_name, link.id, link.physical_name, source.table_definition_id, source.physical_name
+    use common::proto::kompress::table_definition::LinkMode;
+    let projections = sqlx::query_as::<_, (String, i64, String, i64, String, i16, String)>(
+        "SELECT output.physical_name, link.id, link.physical_name, source.table_definition_id, source.physical_name,
+                p.mode, edge.version_column_name
          FROM table_definition_link_projections p
          JOIN table_definition_columns output ON output.id = p.output_column_id
          JOIN table_definition_columns link ON link.id = p.link_column_id
+         JOIN table_definition_links edge ON edge.column_id = link.id
          JOIN table_definition_columns source ON source.id = p.source_column_id
-         WHERE output.table_definition_id = $1",
+         WHERE output.table_definition_id = $1 ORDER BY output.ordinal",
     ).bind(table).fetch_all(&mut **tx).await.map_err(internal)?;
-    for (output, link_id, link, target, column) in projections {
+    let positions = match row_id {
+        Some(id) => crate::tables_data::operations::link_positions::stored(tx, table, id).await?,
+        None => Default::default(),
+    };
+    for (output, link_id, link, target, column, mode, version_key) in projections {
+        let copied = crate::table_definition::models::parse_link_mode(mode)? == LinkMode::Copied;
         states.remove(&output);
         if let Some(state) = states.get(&link).cloned() {
             states.insert(output, state);
         } else if let Some(id) = row.get(&link).and_then(Cell::link_id) {
-            let version = saved_link_version(tx, link_id, row, None).await?;
-            if let Some(state) = at(tx, target, id, version).await?.remove(&column) {
+            let pin = crate::catalog::shared::link_paths::field_position_key(&version_key, &output);
+            let captured = positions.get(&pin).or_else(|| positions.get(&version_key))
+                .filter(|position| position.id == id && position.table == target);
+            if copied && !changed.iter().any(|change| change.output_physical_name == output)
+                && let Some(cell) = captured.and_then(|position| position.cells.get(&column))
+            {
+                if let Some(state) = &cell.state {
+                    states.insert(output, state.clone());
+                }
+                continue;
+            }
+            let version = if copied && let Some(Cell::Integer(version)) = row.get(&version_key) {
+                Some(*version)
+            } else {
+                saved_link_version(tx, link_id, row, row_id).await?
+            };
+            let state = if super::live::is_live(tx, target, Some(&column)).await?
+                && (version.is_none() || changed.iter().any(|change| change.output_physical_name == output))
+            {
+                super::live::read(tx, target, id, Some(&column)).await?.take(&column)?.1
+            } else {
+                at(tx, target, id, version).await?.remove(&column)
+            };
+            if let Some(state) = state {
                 states.insert(output, state);
             }
         }

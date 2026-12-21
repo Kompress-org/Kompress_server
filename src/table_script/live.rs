@@ -41,7 +41,7 @@ impl Read {
 }
 
 pub(crate) async fn is_live(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut sqlx::PgConnection,
     table: i64,
     column: Option<&str>,
 ) -> Result<bool, Status> {
@@ -49,7 +49,7 @@ pub(crate) async fn is_live(
         "SELECT EXISTS (SELECT 1 FROM table_live_columns l
                         JOIN table_definition_columns c ON c.id = l.column_id
                         WHERE c.table_definition_id = $1 AND ($2::TEXT IS NULL OR c.physical_name = $2))",
-    ).bind(table).bind(column).fetch_one(&mut **tx).await.map_err(internal)
+    ).bind(table).bind(column).fetch_one(tx).await.map_err(internal)
 }
 
 pub(crate) async fn current(

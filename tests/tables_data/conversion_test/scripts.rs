@@ -385,6 +385,20 @@ async fn payments_change_live_paid_and_due_without_rewriting_a_sealed_invoice() 
     let (invoice, revision) = f.post("invoices", vec![("Gross", money_cell("100.00", "EUR"))]).await.unwrap();
     let payment = |amount: &str| vec![("Invoice", link(invoice)), ("Amount", money_cell(amount, "EUR"))];
     f.post("bank", payment("20.00")).await.unwrap();
+    use common::proto::kompress::table_definition::{LinkMode, LinkedValueDefinition};
+    f.create("receipts", vec![
+        ColumnDefinition { link_mode: LinkMode::Copied.into(), ..column("Ticket", "link(invoices)") },
+        ColumnDefinition {
+            name: "Paid at acceptance".into(),
+            linked_value: Some(LinkedValueDefinition {
+                link_column: "Ticket".into(), source_column: "Paid".into(),
+                mode: LinkMode::Copied.into(), overridable: false,
+            }),
+            ..Default::default()
+        },
+        column("Note", "text"),
+    ]).await.unwrap();
+    let (receipt, receipt_revision) = f.post("receipts", vec![("Ticket", link(invoice))]).await.unwrap();
     server::tables_data::seal_row(
         &f.pool, &f.profile, "invoices", invoice, revision, Some(f.actor), "Issue",
     ).await.unwrap();
@@ -398,6 +412,8 @@ async fn payments_change_live_paid_and_due_without_rewriting_a_sealed_invoice() 
     assert_eq!(current.data["Due"], "50.00");
     assert_eq!(current.data["row_revision"], issued.data["row_revision"]);
     assert_eq!(current.row_version, issued.row_version);
+    f.put("receipts", receipt, receipt_revision, vec![("Note", text("Still pinned"))]).await.unwrap();
+    assert_eq!(read(&f, "receipts", receipt).await.data["Paid at acceptance"], "20.00");
     let saved = server::tables_data::get_table_data_version_for_timezone(
         &f.pool, GetTableDataVersionRequest {
             profile_name: f.profile.clone(), table_name: "invoices".into(),
