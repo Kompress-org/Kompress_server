@@ -534,6 +534,28 @@ pub(super) fn line_inputs(columns: &[ConversionColumn], row: &PhysicalRow<Cell>)
         .collect()
 }
 
+/// Readers can only reach the line while it is still live.
+pub(super) async fn guard_line_removal(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    table_definition_id: i64,
+    source: &table_source::TableSource,
+    record_id: i64,
+    actor: Option<Uuid>,
+) -> Result<(), Status> {
+    let mappings = load_table_column_mappings(&mut **tx, table_definition_id, &[]).await.map_err(internal)?;
+    let columns = conversion::load(&mut **tx, table_definition_id, &mappings).await?;
+    let sources = CurrencySources::load(tx, table_definition_id, &mappings).await?;
+    let values = conversion::read_saved(tx, &columns, &sources, source, record_id).await?;
+    let inputs = columns.iter().zip(values)
+        .filter_map(|(column, value)| value.amount.and(column.member.as_ref()))
+        .flat_map(|member| [member.amount.clone(), member.converted.clone()])
+        .collect();
+    let names = ColumnNames::from_mappings(&mappings)?;
+    let context = SaveContext { profile_name, table_definition_id, source, names: &names, record_id, actor };
+    guard_stored_calculations(tx, &context, &inputs, None).await
+}
+
 /// TODO #40. Until a review can include a second record's recalculation,
 /// stop if a stored aggregate reads this live value. Direct linked script
 /// inputs must be COPIED, so only aggregates can read across live rows.

@@ -322,6 +322,47 @@ async fn moving_a_line_checks_saved_totals_on_both_sides_of_the_changed_link() {
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn deleting_a_line_protects_its_saved_total_but_allows_empty_or_unrelated_lines() {
+    use super::scripts::{script, total};
+    use common::proto::kompress::tables_data::DeleteTableDataRequest;
+
+    let f = Fixture::new().await;
+    f.create("quotes", vec![column("Label", "text"), total()]).await.unwrap();
+    owned(&f, "items", rate("Sale", "EUR", "EUR")).await.unwrap();
+    let (invoice, revision) = f.post("quotes", vec![("Label", text("calculated"))]).await.unwrap();
+    let (other, _) = f.post("quotes", vec![("Label", text("empty"))]).await.unwrap();
+    let item = |owner| vec![
+        ("Invoice", link(owner)), ("Quote date", temporal_cell("2026-11-02")), ("Price", money_cell("25.00", "EUR")),
+    ];
+    let priced = f.post("items", item(invoice)).await.unwrap();
+    let unrelated = f.post("items", item(other)).await.unwrap();
+    let empty = f.post("items", vec![
+        ("Invoice", link(invoice)), ("Quote date", temporal_cell("2026-11-02")),
+    ]).await.unwrap();
+    script(
+        &f,
+        "quotes",
+        r#"(steel_related_aggregate "sum" "items" "Price in EUR" "items")"#,
+    ).await;
+    f.put("quotes", invoice, revision, vec![("Total", money_cell("25.00", "EUR"))]).await.unwrap();
+
+    let remove = |(record_id, expected_revision)| server::tables_data::delete_table_data(
+        &f.pool, DeleteTableDataRequest {
+            profile_name: f.profile.clone(), table_name: "items".into(), record_id, expected_revision,
+        },
+        &f.service.indexer_tx, Some(f.actor),
+    );
+    let error = remove(priced).await.unwrap_err();
+    assert_eq!(message_key(&error), "server-conversion-dependent");
+    let blocker = common::grpc_error::rate_dependency_blocker(&error).unwrap();
+    assert_eq!(blocker.input_column, "Price in EUR");
+    assert_eq!(blocker.calculation_column, "Total");
+    assert!(remove(empty).await.unwrap().success);
+    assert!(remove(unrelated).await.unwrap().success);
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn a_first_settlement_reaches_only_the_explicit_owner_tree_and_inherited_rate() {
     let f = Fixture::new().await;
     f.create("quotes", vec![quote_date(), rate("Sale", "USD", "EUR"), converted_price("USD", "Sale"), column("Note", "text")])
