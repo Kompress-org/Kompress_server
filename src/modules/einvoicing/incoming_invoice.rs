@@ -1,6 +1,8 @@
 //! Read Peppol invoices and credit notes from the original UBL for both
 //! receipt and issuance. Validation never changes the declared amounts.
 
+mod outgoing;
+
 use std::collections::{HashMap, HashSet};
 
 use common::iso_money::{
@@ -480,7 +482,14 @@ pub(super) fn validate_outgoing(document: &XmlElement, protocol: Protocol) -> Op
         return None;
     }
     let mut path = document.name.local.clone();
-    Some(match read(document, Direction::Outgoing, &mut path) {
+    let result = read(document, Direction::Outgoing, &mut path).and_then(|invoice| {
+        if invoice.discrepancies.is_empty() {
+            path = document.name.local.clone();
+            outgoing::validate(Node(document), &invoice)?;
+        }
+        Ok(invoice)
+    });
+    Some(match result {
         Ok(invoice) => invoice.discrepancies.into_iter().map(|issue| issue.outgoing_issue()).collect(),
         Err(error) => vec![Issue {
             severity: Severity::Error,
