@@ -3514,3 +3514,9 @@ server-correction-mapping-conflict = The invoice mappings disagree about whether
 server-correction-reclassified = An issued or submitted correction cannot be posted as an ordinary invoice. Create a separate invoice record.
 server-correction-unposted-lines = Changing this correction to an ordinary invoice would leave existing lines unposted. Create a separate invoice.
 server-postman-remote-evidence = The provider returned invalid transfer evidence or an AS4 receipt that could not be linked to this transmission.
+
+server-calculation-cycle = Calculation loop in { $v0 }. Remove a dependency before saving.
+server-calculation-live-posting = The live value '{ $v0 }' cannot post to a ledger. Use an owned or copied value.
+server-calculation-live-conversion = The live value '{ $v0 }' cannot determine a saved exchange rate or conversion. Use an owned or copied value.
+server-calculation-rate-waiting = Choose an exchange rate or add the missing quote.
+server-calculation-blocked = Resolve { $v0 } on { $v1 } record { $v2 }. { $v3 }

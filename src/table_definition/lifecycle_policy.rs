@@ -606,6 +606,7 @@ async fn store_lifecycle_policy(
     .map_err(crate::error::internal)?;
     if previous.owner_link_column != policy.owner_link_column {
         crate::column_types::inherited_rate::validate(tx, table_definition_id).await?;
+        crate::table_script::flow::validate(tx, table_definition_id).await?;
     }
     Ok(Some(row_revision))
 }

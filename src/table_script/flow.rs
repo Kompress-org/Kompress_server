@@ -1,0 +1,292 @@
+//! Compile field dependencies when metadata changes. A table-level graph cannot
+//! tell a stock posting from a formula reading an unrelated field on that table.
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use common::proto::kompress::table_definition::LinkMode;
+use sqlx::{Postgres, Transaction};
+use tonic::Status;
+
+use super::dependencies::{RelationshipHop, ScriptDependencyContext};
+use super::derived::{DependencyGraph, GraphScope};
+use crate::error::internal;
+use crate::table_definition::models::parse_link_mode;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Owned,
+    Balance,
+    Live,
+    Pinned,
+}
+
+#[derive(Default)]
+struct Flow {
+    inputs: BTreeMap<i64, BTreeSet<i64>>,
+    live: BTreeSet<i64>,
+    postings: BTreeSet<i64>,
+    conversions: BTreeSet<i64>,
+}
+
+impl Flow {
+    fn edge(&mut self, input: i64, output: i64, kind: Kind) {
+        match kind {
+            Kind::Pinned => return,
+            Kind::Live => { self.live.insert(output); }
+            Kind::Balance => { self.postings.insert(input); }
+            Kind::Owned => {}
+        }
+        self.inputs.entry(output).or_default().insert(input);
+    }
+
+    fn compile(mut self, label: impl Fn(i64) -> String) -> Result<BTreeSet<i64>, Status> {
+        let mut pending = self.inputs.keys().copied().collect::<BTreeSet<_>>();
+        let mut consumers = BTreeMap::<i64, Vec<i64>>::new();
+        let mut ready = BTreeSet::new();
+        for (&output, inputs) in &mut self.inputs {
+            inputs.retain(|input| {
+                if self.live.contains(input) {
+                    self.live.insert(output);
+                }
+                pending.contains(input)
+            });
+            for input in inputs.iter() {
+                consumers.entry(*input).or_default().push(output);
+            }
+            if inputs.is_empty() {
+                ready.insert(output);
+            }
+        }
+        while let Some(input) = ready.pop_first() {
+            pending.remove(&input);
+            for &output in consumers.get(&input).into_iter().flatten() {
+                if self.live.contains(&input) {
+                    self.live.insert(output);
+                }
+                let inputs = self.inputs.get_mut(&output).expect("registered consumer");
+                inputs.remove(&input);
+                if inputs.is_empty() {
+                    ready.insert(output);
+                }
+            }
+        }
+        if let Some(mut column) = pending.pop_first() {
+            let mut path = vec![];
+            loop {
+                if let Some(start) = path.iter().position(|node| *node == column) {
+                    path.push(column);
+                    let names = path[start..].iter().copied().map(&label).collect::<Vec<_>>();
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument, "server-calculation-cycle",
+                        &[("v0", names.join(" → "))],
+                    ));
+                }
+                path.push(column);
+                column = *self.inputs[&column].first().expect("unresolved predecessor");
+            }
+        }
+        for (blocked, key) in [
+            (&self.postings, "server-calculation-live-posting"),
+            (&self.conversions, "server-calculation-live-conversion"),
+        ] {
+            if let Some(&column) = blocked.intersection(&self.live).next() {
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument, key, &[("v0", label(column))],
+                ));
+            }
+        }
+        Ok(self.live)
+    }
+}
+
+fn aggregate_kind(
+    path: &[RelationshipHop],
+    owners: &HashMap<String, (String, String)>,
+) -> Kind {
+    if path.iter().all(|hop| {
+        hop.fk_source_table == hop.to_table
+            && owners.get(&hop.to_table).is_some_and(|(parent, column)| {
+                parent == &hop.from_table && column == &hop.fk_column
+            })
+    }) {
+        Kind::Owned
+    } else {
+        Kind::Live
+    }
+}
+
+/// Physical edges for both the schema compiler and the per-row evaluator.
+/// Every declared rate is a step, even if it is only consumed by children.
+pub(super) async fn conversion_inputs(
+    tx: &mut Transaction<'_, Postgres>,
+    tables: &[i64],
+) -> Result<Vec<(i64, Option<i64>)>, Status> {
+    sqlx::query_as(
+        "SELECT rate.rate_column_id, input.id
+         FROM table_definition_rates rate
+         JOIN table_definition_columns choice ON choice.id = rate.rate_column_id
+         JOIN table_definitions t ON t.id = choice.table_definition_id
+         LEFT JOIN table_definition_columns input ON
+             input.id IN (rate.date_column_id, rate.source_currency_column_id, rate.owner_rate_column_id)
+             OR (input.table_definition_id = choice.table_definition_id AND (
+                 input.generated_from_physical_column = choice.physical_name
+                 OR (rate.owner_rate_column_id IS NOT NULL AND input.physical_name = t.lifecycle_policy->>'owner_link_column')
+             ))
+         WHERE choice.table_definition_id = ANY($1)
+         UNION ALL
+         SELECT conversion.converted_column_id, input.id
+         FROM table_definition_conversions conversion
+         JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
+         CROSS JOIN LATERAL (VALUES (conversion.amount_column_id), (conversion.rate_column_id)) AS input(id)
+         WHERE amount.table_definition_id = ANY($1)
+         ORDER BY 1, 2",
+    ).bind(tables).fetch_all(&mut **tx).await.map_err(internal)
+}
+
+pub(crate) async fn validate(tx: &mut Transaction<'_, Postgres>, table: i64) -> Result<(), Status> {
+    // Serialize declarations across tables, including two concurrent halves of
+    // a cycle. Readers use the previous complete classification until commit.
+    let schema = sqlx::query_scalar::<_, i64>(
+        "SELECT s.id FROM schemas s JOIN table_definitions t ON t.schema_id = s.id
+         WHERE t.id = $1 FOR NO KEY UPDATE OF s",
+    ).bind(table).fetch_one(&mut **tx).await.map_err(internal)?;
+    let tables = sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM active_table_definitions WHERE schema_id = $1 ORDER BY id",
+    ).bind(schema).fetch_all(&mut **tx).await.map_err(internal)?;
+    let graph = DependencyGraph::load(tx, &tables, GraphScope::Owned).await?;
+    let fields = graph.metadata.iter().map(|c| ((c.table_definition_id, c.physical_name.as_str()), c.id))
+        .collect::<HashMap<_, _>>();
+    let field = |table, name: &str| fields.get(&(table, name)).copied();
+    let table_ids = graph.tables.iter().map(|t| (t.table_name.as_str(), t.id)).collect::<HashMap<_, _>>();
+    let mut owners = HashMap::new();
+    let mut modes = HashMap::new();
+    for (id, mode, child, parent, owner) in sqlx::query_as::<_, (i64, i16, String, String, Option<String>)>(
+        "SELECT l.column_id, l.mode, child.table_name, parent.table_name, c.physical_name
+         FROM table_definition_links l
+         JOIN active_table_definitions child ON child.id = l.source_table_id
+         JOIN active_table_definitions parent ON parent.id = l.linked_table_id
+         LEFT JOIN table_definition_columns c ON c.id = l.column_id
+             AND c.physical_name = child.lifecycle_policy->>'owner_link_column'
+         WHERE child.schema_id = $1",
+    ).bind(schema).fetch_all(&mut **tx).await.map_err(internal)? {
+        modes.insert(id, parse_link_mode(mode)?);
+        if let Some(link) = owner {
+            owners.insert(child, (parent, link));
+        }
+    }
+
+    let mut flow = Flow::default();
+    for script in &graph.scripts {
+        let output = field(script.table_id, &script.target_column)
+            .ok_or_else(|| internal("Missing script output"))?;
+        for dependency in graph.dependencies.iter().filter(|d| d.script_id == script.id) {
+            let target = dependency.target_table_id;
+            if let Some(link) = dependency.link_column_id {
+                flow.edge(link, output, Kind::Owned);
+            }
+            match &dependency.context {
+                ScriptDependencyContext::RelatedAggregate { column, path, .. } => {
+                    let kind = aggregate_kind(path, &owners);
+                    // Even COUNT(*) depends on membership. It does not depend
+                    // on any of the row's monetary inputs.
+                    if kind == Kind::Live {
+                        flow.live.insert(output);
+                    }
+                    for hop in path {
+                        if let Some(&table) = table_ids.get(hop.fk_source_table.as_str())
+                            && let Some(link) = field(table, &hop.fk_column)
+                        {
+                            flow.edge(link, output, kind);
+                        }
+                    }
+                    if let Some(input) = column.as_deref().and_then(|name| field(target, name)) {
+                        flow.edge(input, output, kind);
+                    }
+                }
+                ScriptDependencyContext::ColumnAccess { column, .. } => {
+                    if let Some(input) = field(target, column) {
+                        let pinned = dependency.link_column_id.is_some_and(|link| {
+                            modes.get(&link) == Some(&LinkMode::Copied)
+                        });
+                        let kind = if pinned {
+                            Kind::Pinned
+                        } else if dependency.link_column_id.is_some() {
+                            Kind::Live
+                        } else {
+                            Kind::Owned
+                        };
+                        flow.edge(input, output, kind);
+                    }
+                }
+                ScriptDependencyContext::LedgerEffect { column, .. } => {
+                    let balance = field(target, column).ok_or_else(|| internal("Missing ledger target"))?;
+                    flow.edge(output, balance, Kind::Balance);
+                }
+            }
+        }
+    }
+    for (output, link, source, mode) in sqlx::query_as::<_, (i64, i64, i64, i16)>(
+        "SELECT p.output_column_id, p.link_column_id, p.source_column_id, p.mode
+         FROM table_definition_link_projections p
+         JOIN table_definition_columns c ON c.id = p.output_column_id
+         WHERE c.table_definition_id = ANY($1)",
+    ).bind(&tables).fetch_all(&mut **tx).await.map_err(internal)? {
+        let pinned = parse_link_mode(mode)? == LinkMode::Copied;
+        flow.edge(link, output, Kind::Owned);
+        flow.edge(source, output, if pinned { Kind::Pinned } else { Kind::Live });
+    }
+    for (output, input) in conversion_inputs(tx, &tables).await? {
+        flow.conversions.insert(output);
+        if let Some(input) = input {
+            flow.edge(input, output, Kind::Owned);
+        }
+    }
+    for (source, link, target, date) in sqlx::query_as::<_, (i64, i64, i64, Option<i64>)>(
+        "SELECT p.source_column_id, p.link_column_id, p.target_column_id, p.date_column_id
+         FROM table_definition_ledger_postings p
+         JOIN table_definition_columns c ON c.id = p.source_column_id
+         WHERE c.table_definition_id = ANY($1)",
+    ).bind(&tables).fetch_all(&mut **tx).await.map_err(internal)? {
+        for input in [Some(source), Some(link), date].into_iter().flatten() {
+            flow.edge(input, target, Kind::Balance);
+        }
+    }
+    let live = flow.compile(|id| {
+        let Some(c) = graph.metadata.iter().find(|c| c.id == id) else { return id.to_string() };
+        let table = graph.tables.iter().find(|t| t.id == c.table_definition_id)
+            .map(|t| t.table_name.as_str()).unwrap_or_default();
+        format!("{}.{}", table, c.display_name)
+    })?.into_iter().collect::<Vec<_>>();
+    sqlx::query(
+        "DELETE FROM table_live_columns l USING table_definition_columns c
+         WHERE c.id = l.column_id AND c.table_definition_id = ANY($1) AND NOT (c.id = ANY($2))",
+    ).bind(&tables).bind(&live).execute(&mut **tx).await.map_err(internal)?;
+    sqlx::query("INSERT INTO table_live_columns SELECT unnest($1::BIGINT[]) ON CONFLICT DO NOTHING")
+        .bind(&live).execute(&mut **tx).await.map_err(internal)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_follows_formulas_but_stops_at_a_copy() {
+        let mut flow = Flow::default();
+        flow.edge(1, 2, Kind::Live);
+        flow.edge(2, 3, Kind::Owned);
+        flow.edge(3, 4, Kind::Pinned);
+        flow.edge(4, 5, Kind::Balance);
+        assert_eq!(flow.compile(|id| id.to_string()).unwrap(), BTreeSet::from([2, 3]));
+    }
+
+    #[test]
+    fn posting_a_live_formula_or_feeding_a_balance_back_into_its_posting_fails() {
+        for kind in [Kind::Live, Kind::Balance] {
+            let mut flow = Flow::default();
+            flow.edge(1, 2, kind);
+            flow.edge(2, 3, Kind::Owned);
+            flow.edge(3, if kind == Kind::Live { 4 } else { 1 }, Kind::Balance);
+            assert!(flow.compile(|id| id.to_string()).is_err());
+        }
+    }
+}

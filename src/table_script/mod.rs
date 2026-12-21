@@ -2,6 +2,7 @@
 
 pub(crate) mod dependencies;
 pub(crate) mod derived;
+pub(crate) mod flow;
 pub mod dependency_graph;
 pub mod grpc;
 pub(crate) mod operations;

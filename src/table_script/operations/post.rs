@@ -391,6 +391,8 @@ pub(crate) async fn store_table_script(
         .await
         .map_err(Status::from)?;
 
+    crate::table_script::flow::validate(tx, table_def.id).await?;
+
     // Generate warnings for potential issues
     let warnings = generate_warnings(&dependencies);
 

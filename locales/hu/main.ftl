@@ -3514,3 +3514,9 @@ server-correction-mapping-conflict = A számlaleképezések eltérően jelzik, h
 server-correction-reclassified = A kiállított vagy elküldött helyesbítő számla nem könyvelhető normál számlaként. Hozzon létre külön számlarekordot.
 server-correction-unposted-lines = Ha ezt a helyesbítő számlát normál számlává alakítja, a meglévő tételek könyveletlenek maradnának. Hozzon létre külön számlát.
 server-postman-remote-evidence = A szolgáltató érvénytelen átviteli igazolást adott, vagy az AS4-nyugta nem kapcsolható ehhez az átvitelhez.
+
+server-calculation-cycle = Körkörös számítás itt: { $v0 }. Mentés előtt távolítson el egy függőséget.
+server-calculation-live-posting = A(z) '{ $v0 }' élő érték nem könyvelhető. Használjon saját vagy másolt értéket.
+server-calculation-live-conversion = A(z) '{ $v0 }' élő érték nem határozhat meg mentett árfolyamot vagy átváltást. Használjon saját vagy másolt értéket.
+server-calculation-rate-waiting = Válasszon árfolyamot vagy adja meg a hiányzó árfolyamot.
+server-calculation-blocked = Javítsa a(z) { $v0 } mezőt a(z) { $v1 } tábla { $v2 }. rekordjában. { $v3 }

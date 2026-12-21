@@ -240,6 +240,9 @@ pub(crate) async fn record_declared(
         .await
         .map_err(crate::error::internal)?;
     }
+    if !declared.is_empty() {
+        crate::table_script::flow::validate(tx, table_definition_id).await?;
+    }
     Ok(())
 }
 
@@ -425,6 +428,10 @@ pub(crate) struct LedgerPosting {
 }
 
 impl LedgerPosting {
+    pub(crate) fn target(&self) -> (&str, &str) {
+        (&self.link, &self.target)
+    }
+
     /// The columns of the posting row it reads.
     pub(crate) fn row_columns(&self) -> impl Iterator<Item = &str> {
         [Some(&self.source), Some(&self.link), self.date.as_ref()]

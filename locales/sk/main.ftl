@@ -3514,3 +3514,9 @@ server-correction-mapping-conflict = Mapovania faktúr sa nezhodujú v tom, či 
 server-correction-reclassified = Vystavenú alebo odoslanú opravnú faktúru nemožno zaúčtovať ako bežnú faktúru. Vytvorte samostatný záznam faktúry.
 server-correction-unposted-lines = Po zmene tejto opravnej faktúry na bežnú faktúru by existujúce položky zostali nezaúčtované. Vytvorte samostatnú faktúru.
 server-postman-remote-evidence = Poskytovateľ vrátil neplatný doklad o prenose alebo potvrdenie AS4, ktoré sa nepodarilo priradiť k tomuto prenosu.
+
+server-calculation-cycle = Výpočty tvoria cyklus v { $v0 }. Pred uložením odstráňte jednu závislosť.
+server-calculation-live-posting = Z aktuálnej hodnoty '{ $v0 }' nemožno účtovať. Použite vlastnú alebo skopírovanú hodnotu.
+server-calculation-live-conversion = Aktuálna hodnota '{ $v0 }' nemôže určovať uložený kurz alebo prepočet. Použite vlastnú alebo skopírovanú hodnotu.
+server-calculation-rate-waiting = Vyberte kurz alebo doplňte chýbajúci kurz.
+server-calculation-blocked = Opravte { $v0 } v tabuľke { $v1 }, záznam { $v2 }. { $v3 }

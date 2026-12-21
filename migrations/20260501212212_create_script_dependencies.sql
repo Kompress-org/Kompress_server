@@ -67,3 +67,9 @@ FROM script_dependencies sd
 JOIN table_definitions st ON sd.source_table_id = st.id
 JOIN table_definitions tt ON sd.target_table_id = tt.id
 JOIN schemas s ON st.schema_id = s.id;
+
+-- Derived by the dependency compiler. Designers cannot choose whether a
+-- formula is live. Projections may also carry a live formula through LOOKUP.
+CREATE TABLE table_live_columns (
+    column_id BIGINT PRIMARY KEY REFERENCES table_definition_columns(id) ON DELETE CASCADE
+);

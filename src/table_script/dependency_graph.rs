@@ -1,10 +1,4 @@
-//! Planned dependency-graph feature.
-//!
-//! `script_dependencies` is active metadata used by script hydration and schema
-//! operations. The analysis helpers in this module are intentionally not part of
-//! script validation: circular graphs are valid while scripts do not recursively
-//! trigger one another. This module keeps graph visualization, cycle inspection,
-//! and processing-order tools available for an explicit future graph workflow.
+//! Schema visualization and table-level paths. Field-level validation is in `flow`.
 
 use serde_json::{Value, json};
 use sqlx::PgPool;
