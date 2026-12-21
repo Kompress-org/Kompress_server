@@ -30,6 +30,7 @@ use crate::steel::builtins::functions::{
     ScriptLedgerAmount, ScriptLedgerEffects,
 };
 use crate::table_definition::models::{ColumnDeclaration, has_boolean_ledger, is_ledger_backed};
+use crate::table_script::waiting;
 
 /// The ledger a source column's values go to, decided by its type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -505,6 +506,7 @@ pub(crate) async fn reconcile(
     row_revision: i64,
     row: &PhysicalRow<Cell>,
     postings: &[LedgerPosting],
+    waiting: &waiting::States,
     touched: &mut BTreeSet<TouchedTarget>,
 ) -> Result<(), Status> {
     for column_postings in postings.chunk_by(|left, right| left.origin == right.origin) {
@@ -519,6 +521,7 @@ pub(crate) async fn reconcile(
             origin,
             kind,
             column_postings,
+            waiting,
             touched,
         )
         .await?;
@@ -527,10 +530,16 @@ pub(crate) async fn reconcile(
 }
 
 /// The same effects drive both the duplicate review and actual reconciliation.
-pub(crate) fn effects(row: &PhysicalRow<Cell>, postings: &[LedgerPosting]) -> Result<ScriptLedgerEffects, Status> {
+pub(crate) fn effects(
+    row: &PhysicalRow<Cell>,
+    postings: &[LedgerPosting],
+    waiting: &waiting::States,
+) -> Result<ScriptLedgerEffects, Status> {
     let mut effects = ScriptLedgerEffects::default();
     for posting in postings {
-        if row.get(&posting.link).is_none_or(Cell::is_empty) {
+        if posting.row_columns().any(|name| waiting.contains_key(name))
+            || row.get(&posting.link).is_none_or(Cell::is_empty)
+        {
             continue;
         }
         let Some(cell) = row.get(&posting.source) else { continue };
@@ -568,9 +577,10 @@ async fn reconcile_column(
     origin: ContributionOrigin,
     kind: PostingKind,
     postings: &[LedgerPosting],
+    waiting: &waiting::States,
     touched: &mut BTreeSet<TouchedTarget>,
 ) -> Result<(), Status> {
-    let effects = effects(row, postings)?;
+    let effects = effects(row, postings, waiting)?;
     match kind {
         PostingKind::Quantity => {
             super::numeric::reconcile_effects(
@@ -634,10 +644,20 @@ pub(crate) async fn repost_column(
         .find(|column| column.id == source_column_id)
         .ok_or_else(|| crate::error::internal("Ledger posting source column is missing"))?;
     let kind = PostingKind::of(&source_column.field_type);
-    let mut postings = load(&mut **tx, table_definition_id).await?;
-    postings.retain(|posting| posting.origin == origin);
+    let all_postings = load(&mut **tx, table_definition_id).await?;
+    let postings = all_postings.iter().filter(|posting| posting.origin == origin)
+        .cloned().collect::<Vec<_>>();
 
+    // Replacing a posting also changes which balances are waiting. Rebuild
+    // pending inputs for the row, preserving unrelated postings and scripts.
     let mut required_columns = HashSet::from(["id".to_owned(), "row_revision".to_owned()]);
+    required_columns.extend(all_postings.iter().map(|posting| posting.link.clone()));
+    required_columns.extend(sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT link.physical_name
+         FROM script_dependencies dep JOIN table_definition_columns link ON link.id = dep.link_column_id
+         WHERE dep.source_table_id = $1 AND dep.dependency_type = $2",
+    ).bind(table_definition_id).bind(crate::table_script::dependencies::DependencyKind::LedgerEffect.as_str())
+        .fetch_all(&mut **tx).await.map_err(crate::error::internal)?);
     for posting in &postings {
         required_columns.extend(posting.row_columns().map(str::to_owned));
     }
@@ -676,6 +696,10 @@ pub(crate) async fn repost_column(
         .await
         .map_err(crate::error::internal)?;
 
+    let pending = sqlx::query_scalar::<_, i64>(
+        "SELECT DISTINCT row_id FROM table_row_waiting WHERE table_definition_id = $1",
+    ).bind(table_definition_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?
+        .into_iter().collect::<HashSet<_>>();
     let mut reposted_rows = 0;
     let mut touched = BTreeSet::new();
     for stored_row in rows {
@@ -684,6 +708,15 @@ pub(crate) async fn repost_column(
         if let Some(kind) = kind {
             let row_id = stored_row.try_get("id").map_err(crate::error::internal)?;
             let row_revision = stored_row.try_get("row_revision").map_err(crate::error::internal)?;
+            let states = if pending.contains(&row_id) {
+                let states = waiting::load(tx, table_definition_id, row_id).await?;
+                crate::tables_data::operations::dependents::repost_pending(
+                    tx, table_definition_id, row_id, &row, &all_postings, &states, &mut touched,
+                ).await?;
+                states
+            } else {
+                waiting::States::new()
+            };
             reconcile_column(
                 tx,
                 profile_name,
@@ -694,6 +727,7 @@ pub(crate) async fn repost_column(
                 origin,
                 kind,
                 &postings,
+                &states,
                 &mut touched,
             )
             .await?;
@@ -758,4 +792,31 @@ fn status<const N: usize>(key: &'static str, values: [String; N]) -> Status {
         .map(|(index, value)| (["v0", "v1", "v2"][index], value))
         .collect::<Vec<_>>();
     crate::i18n::status_args(Code::InvalidArgument, key, &args)
+}
+
+#[cfg(test)]
+mod waiting_tests {
+    use super::*;
+    use common::proto::kompress::tables_data::{FieldState, ValueState};
+
+    #[test]
+    fn a_waiting_input_suppresses_only_its_own_posting_even_if_storage_has_a_value() {
+        let row = PhysicalRow::from_storage(HashMap::from([
+            ("account".into(), Cell::Link { id: 8, version: None }),
+            ("count".into(), Cell::Integer(14)),
+            ("other".into(), Cell::Integer(3)),
+        ]));
+        let posting = |source: &str, id| LedgerPosting {
+            origin: ContributionOrigin::Posting(id), kind: PostingKind::Quantity,
+            direction: LedgerPostingDirection::Add, source: source.into(),
+            source_type: FieldType::Int, link: "account".into(), target: "balance".into(), date: None,
+        };
+        let postings = [posting("count", 1), posting("other", 2)];
+        let state = FieldState { state: ValueState::Waiting.into(), ..Default::default() };
+        let pending = waiting::States::from([("count".into(), state.clone())]);
+        assert_eq!(effects(&row, &postings, &pending).unwrap().quantity.len(), 1);
+        let pending = waiting::States::from([("account".into(), state)]);
+        assert!(effects(&row, &postings, &pending).unwrap().is_empty());
+        assert_eq!(effects(&row, &postings, &waiting::States::new()).unwrap().quantity.len(), 2);
+    }
 }
