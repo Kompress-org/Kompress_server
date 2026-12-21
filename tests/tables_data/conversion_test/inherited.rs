@@ -209,6 +209,57 @@ pub(super) fn line(owner: i64, amount: &str) -> Vec<(&'static str, CellValue)> {
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn adding_or_filling_a_waiting_line_cannot_leave_a_saved_total_incomplete() {
+    use super::scripts::{script, total};
+
+    let f = Fixture::new().await;
+    f.create("quotes", vec![column("Label", "text"), total()]).await.unwrap();
+    owned(&f, "items", rate("Sale", "USD", "EUR")).await.unwrap();
+    let (invoice, revision) = f.post("quotes", vec![("Label", text("calculated"))]).await.unwrap();
+    let (other, _) = f.post("quotes", vec![("Label", text("empty"))]).await.unwrap();
+    let custom = f.custom("2026-11-02", "USD", "1.10").await;
+    let mut first = line(invoice, "110.00");
+    first.extend([("Sale rate mode", text("rate")), ("Sale rate", link(custom))]);
+    f.post("items", first).await.unwrap();
+    script(
+        &f,
+        "quotes",
+        r#"(steel_related_aggregate "sum" "items" "Price in EUR" "items")"#,
+    ).await;
+    f.put("quotes", invoice, revision, vec![("Total", money_cell("100.00", "EUR"))]).await.unwrap();
+
+    // The automatic rate is missing. A blank original is still safe to add.
+    let (empty, revision) = f.post("items", vec![
+        ("Invoice", link(invoice)), ("Quote date", temporal_cell("2026-11-02")),
+    ]).await.unwrap();
+    let insert = f.post("items", line(invoice, "50.00")).await.unwrap_err();
+    let edit = f.put("items", empty, revision, vec![("Price", money_cell("50.00", "USD"))]).await.unwrap_err();
+    for error in [insert, edit] {
+        assert_eq!(error.code(), Code::FailedPrecondition);
+        assert_eq!(message_key(&error), "server-conversion-dependent");
+        let blocker = common::grpc_error::rate_dependency_blocker(&error).unwrap();
+        assert_eq!(blocker.table_name, "quotes");
+        assert_eq!(blocker.input_column, "Price in EUR");
+        assert_eq!(blocker.calculation_column, "Total");
+    }
+
+    let rows: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COUNT(*) FROM "{}".items"#, f.profile,
+    ))).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(rows, 2);
+    let read = |table: &str, id| authorized(f.actor, GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: table.into(), id,
+    });
+    let item = f.service.get_table_data(read("items", empty)).await.unwrap().into_inner();
+    assert_eq!(item.data["Price"], "");
+    let saved = f.service.get_table_data(read("quotes", invoice)).await.unwrap().into_inner();
+    assert_eq!(saved.data["Total"], "100.00");
+    let (pending, _) = f.post("items", line(other, "50.00")).await.unwrap();
+    assert_eq!(f.stored("items", pending).await, (None, None));
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn a_first_settlement_reaches_only_the_explicit_owner_tree_and_inherited_rate() {
     let f = Fixture::new().await;
     f.create("quotes", vec![quote_date(), rate("Sale", "USD", "EUR"), converted_price("USD", "Sale"), column("Note", "text")])
