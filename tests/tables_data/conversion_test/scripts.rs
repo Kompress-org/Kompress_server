@@ -23,7 +23,7 @@ pub(super) async fn script(f: &Fixture, table: &str, expression: &str) {
     formula(f, table, "Total", expression).await;
 }
 
-async fn formula(f: &Fixture, table: &str, output: &str, expression: &str) {
+pub(super) async fn formula(f: &Fixture, table: &str, output: &str, expression: &str) {
     let table_definition_id = sqlx::query_scalar(
         "SELECT t.id FROM active_table_definitions t JOIN schemas s ON s.id = t.schema_id
          WHERE s.name = $1 AND t.table_name = $2",

@@ -393,13 +393,25 @@ impl Proposal {
         review.inspect(tx, self.table, &self.effective, effects).await
     }
 
-    pub(in crate::tables_data::operations) fn same_effects(&self, other: &Self) -> bool {
-        if self.effects != other.effects || self.postings != other.postings || self.waiting != other.waiting {
-            return false;
-        }
+    pub(in crate::tables_data::operations) fn origins(&self) -> impl Iterator<Item = ContributionOrigin> {
+        self.effects.iter().map(|(script, _)| ContributionOrigin::Script(*script))
+            .chain(self.postings.iter().map(LedgerPosting::origin))
+    }
+
+    /// Whether the selected posters would still post what `other` posted.
+    pub(in crate::tables_data::operations) fn same_effects(
+        &self,
+        other: &Self,
+        selected: impl Fn(ContributionOrigin) -> bool,
+    ) -> bool {
+        let script = |origin: &i64| selected(ContributionOrigin::Script(*origin));
+        let effects = |row: &Self| row.effects.iter().filter(|(id, _)| script(id)).cloned().collect::<Vec<_>>();
         let same_input = |name: &str| self.effective.get(name) == other.effective.get(name);
-        self.postings.iter().all(|posting| posting.row_columns().all(same_input))
-            && self.effects.iter().all(|(_, effects)| {
+        effects(self) == effects(other)
+            && self.postings.iter().filter(|posting| selected(posting.origin())).all(|posting| {
+                posting.row_columns().all(|name| same_input(name) && self.waiting.get(name) == other.waiting.get(name))
+            })
+            && self.effects.iter().filter(|(id, _)| script(id)).all(|(_, effects)| {
                 effects.quantity.iter().all(|effect| same_input(&effect.target_table))
                     && effects.boolean.iter().all(|effect| same_input(&effect.target_table))
                     && effects.enumeration.iter().all(|effect| same_input(&effect.target_table))
@@ -456,10 +468,12 @@ impl Proposal {
         Ok(())
     }
 
+    /// Replaces what the selected posters of this row contribute.
     pub(in crate::tables_data::operations) async fn reconcile(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         profile: &str,
+        selected: impl Fn(ContributionOrigin) -> bool,
     ) -> Result<BTreeSet<TouchedTarget>, Status> {
         let mut touched = BTreeSet::new();
         if self.had_pending || !self.waiting.is_empty() {
@@ -471,6 +485,7 @@ impl Proposal {
         let effective = &self.effective;
         for (script, effects) in &self.effects {
             let origin = ContributionOrigin::Script(*script);
+            if !selected(origin) { continue }
             ledgers::numeric::reconcile_effects(
                 tx,
                 profile,
@@ -506,6 +521,7 @@ impl Proposal {
             )
             .await?;
         }
+        let postings = self.postings.iter().filter(|posting| selected(posting.origin())).cloned().collect::<Vec<_>>();
         posting::reconcile(
             tx,
             profile,
@@ -513,7 +529,7 @@ impl Proposal {
             self.id,
             self.revision,
             effective,
-            &self.postings,
+            &postings,
             &self.waiting,
             &mut touched,
         )

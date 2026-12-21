@@ -1,9 +1,14 @@
 //! One queue per save, shared by every row in an import. A contribution
 //! belongs to its source row. A new calculation replaces the proposal until
 //! its inputs are final, including any upstream balance movements.
+//!
+//! The order comes from the accepted definitions: rows settle first, then
+//! each posting stage reaches its balances and the rows reading them settle
+//! again. A setup that was accepted therefore always finishes.
 mod live;
 
 pub(super) use live::redact;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use common::proto::kompress::tables_data::AffectedRecord;
@@ -15,9 +20,9 @@ use super::ledger_review::Effects;
 use super::write_pipeline::{self, Proposal};
 use crate::catalog::shared::table_source;
 use crate::error::internal;
-use crate::ledgers::TouchedTarget;
+use crate::ledgers::{ContributionOrigin, TouchedTarget};
 use crate::table_definition::lifecycle_policy::load_table_lifecycle_policy;
-use crate::table_script::flow::owner_consumers;
+use crate::table_script::flow::{owner_consumers, posting_stages};
 use crate::tables_data::row_locks::{self, OwnerChain};
 
 type Record = (i64, i64);
@@ -122,25 +127,12 @@ impl Pending {
         mut review: Option<&mut Effects>,
     ) -> Result<(Changes, BTreeMap<Record, Proposal>), Status> {
         let mut order = Order::default();
-        let mut posted = BTreeMap::<Record, Proposal>::new();
-        while !self.dirty.is_empty() || !self.proposals.is_empty() {
-            let dirty = self.dirty.iter().map(|key| key.0).collect::<BTreeSet<_>>();
-            let pending = self.proposals.keys().map(|key| key.0).collect::<BTreeSet<_>>();
-            let tables = &dirty | &pending;
-            if tables.len() > 1 {
+        let mut posted = BTreeMap::<Record, Posted>::new();
+        loop {
+            while !self.dirty.is_empty() {
+                let tables = self.dirty.iter().map(|key| key.0).collect::<BTreeSet<_>>();
                 order.load(tx, &tables).await?;
-            }
-            let table = match order.next(&dirty, &pending) {
-                Some(table) => table,
-                None => {
-                    let depths = crate::table_script::flow::posting_depths(
-                        tx, *tables.first().expect("pending table"),
-                    ).await?;
-                    *tables.iter().min_by_key(|id| (depths.get(*id).copied().unwrap_or_default(), !dirty.contains(*id)))
-                        .expect("pending table")
-                }
-            };
-            if dirty.contains(&table) {
+                let table = order.next(&tables).expect("dirty table");
                 for key @ (_, id) in rows_for(&self.dirty, table) {
                     self.dirty.remove(&key);
                     if self.deleted.contains(&key) { continue }
@@ -169,32 +161,55 @@ impl Pending {
                     }
                     self.propose(proposal);
                 }
-            } else {
-                let keys = self.proposals.range((table, i64::MIN)..=(table, i64::MAX))
-                    .map(|(key, _)| *key).collect::<Vec<_>>();
-                for key in keys {
-                    let proposal = self.proposals.remove(&key).expect("pending contribution");
-                    // A field-independent reverse edge may change other
-                    // formulas on this very row. Its contribution is final.
-                    if let Some(previous) = posted.get(&key) {
-                        if previous.same_effects(&proposal) { continue }
-                        return Err(crate::i18n::status_args(
-                            tonic::Code::FailedPrecondition, "server-calculation-cycle",
-                            &[("v0", format!("{} #{}", table, proposal.id))],
-                        ));
-                    }
-                    if let Some(review) = review.as_deref_mut() {
-                        for target in review.capture(tx, table, proposal.id, &proposal.effective).await? {
-                            self.live.before(tx, profile, target, None, true).await?;
-                        }
-                    }
-                    self.balances(proposal.reconcile(tx, profile).await?);
-                    posted.insert(key, proposal);
+            }
+            for (key, proposal) in std::mem::take(&mut self.proposals) {
+                order.load_stages(tx, key.0).await?;
+                match posted.entry(key) {
+                    Entry::Vacant(entry) => { entry.insert(Posted { proposal, next: 0 }); }
+                    Entry::Occupied(mut entry) => entry.get_mut().replace(proposal, &order)?,
                 }
+            }
+            let Some(stage) = posted.values().filter_map(|row| row.due(&order)).min() else { break };
+            for (_, row) in posted.iter_mut().filter(|(_, row)| row.due(&order) == Some(stage)) {
+                if let Some(review) = review.as_deref_mut() {
+                    let proposal = &row.proposal;
+                    for target in review.capture(tx, proposal.table, proposal.id, &proposal.effective).await? {
+                        self.live.before(tx, profile, target, None, true).await?;
+                    }
+                }
+                let table = row.proposal.table;
+                let touched = row.proposal.reconcile(tx, profile, |origin| order.stage(table, origin) == stage).await?;
+                row.next = stage + 1;
+                self.balances(touched);
             }
         }
         self.live.finish(tx, profile, actor, &mut self.result.records).await?;
-        Ok((self.result, posted))
+        Ok((self.result, posted.into_iter().map(|(key, row)| (key, row.proposal)).collect()))
+    }
+}
+
+/// The newest calculation of a row and the first stage it has not posted.
+struct Posted {
+    proposal: Proposal,
+    next: i32,
+}
+
+impl Posted {
+    fn due(&self, order: &Order) -> Option<i32> {
+        let table = self.proposal.table;
+        self.proposal.origins().map(|origin| order.stage(table, origin)).filter(|stage| *stage >= self.next).min()
+    }
+
+    /// Balances only reach later stages of this row. Anything else means the
+    /// compiled order does not match the definitions the save has used.
+    fn replace(&mut self, mut proposal: Proposal, order: &Order) -> Result<(), Status> {
+        let table = proposal.table;
+        if !proposal.same_effects(&self.proposal, |origin| order.stage(table, origin) < self.next) {
+            return Err(internal(format!("Posting order of table {table} is out of date (row {})", proposal.id)));
+        }
+        proposal.had_pending |= self.proposal.had_pending;
+        self.proposal = proposal;
+        Ok(())
     }
 }
 
@@ -202,13 +217,12 @@ fn rows_for(rows: &BTreeSet<Record>, table: i64) -> Vec<Record> {
     rows.range((table, i64::MIN)..=(table, i64::MAX)).copied().collect()
 }
 
-/// A contributing row must settle before a balance it feeds, even when
-/// there are several paths to that balance. A direct ownership edge alone
-/// needs the stored row but does not need its effects. Prefer evaluating
-/// the owner first when only the effects of the child are pending.
+/// Owned rows settle before the owner that adds them up. Posting stages
+/// belong to columns, because two tables may post to each other.
 #[derive(Default)]
 struct Order {
-    upstream: BTreeMap<i64, BTreeSet<(i64, bool)>>,
+    owned: BTreeMap<i64, BTreeSet<i64>>,
+    stages: BTreeMap<i64, BTreeMap<ContributionOrigin, i32>>,
 }
 
 impl Order {
@@ -217,48 +231,45 @@ impl Order {
         tx: &mut Transaction<'_, Postgres>,
         tables: &BTreeSet<i64>,
     ) -> Result<(), Status> {
-        let missing = tables.iter().filter(|id| !self.upstream.contains_key(*id)).copied().collect::<Vec<_>>();
-        if missing.is_empty() { return Ok(()) }
-        let edges = sqlx::query_as::<_, (i64, i64, bool)>(
-            "WITH RECURSIVE edges(input, output, posting) AS (
-                 SELECT l.source_table_id, l.linked_table_id, true
-                 FROM table_definition_ledger_postings p
-                 JOIN table_definition_links l ON l.column_id = p.link_column_id
+        let missing = tables.iter().filter(|id| !self.owned.contains_key(*id)).copied().collect::<Vec<_>>();
+        if tables.len() < 2 || missing.is_empty() { return Ok(()) }
+        let edges = sqlx::query_as::<_, (i64, i64)>(
+            "WITH RECURSIVE owned(owner, child) AS (
+                 SELECT unnest($1::BIGINT[]), unnest($1::BIGINT[])
                  UNION
-                 SELECT d.source_table_id, d.target_table_id, true
-                 FROM script_dependencies d WHERE d.dependency_type = 'quantity_effect'
-                 UNION
-                 SELECT l.source_table_id, l.linked_table_id, false
-                 FROM active_table_definitions child
-                 JOIN table_definition_columns c ON c.table_definition_id = child.id
+                 SELECT owned.owner, child.id
+                 FROM owned
+                 JOIN table_definition_links l ON l.linked_table_id = owned.child
+                 JOIN active_table_definitions child ON child.id = l.source_table_id
+                 JOIN table_definition_columns c ON c.id = l.column_id
                      AND c.physical_name = child.lifecycle_policy->>'owner_link_column'
-                 JOIN table_definition_links l ON l.column_id = c.id
-             ), predecessors(input, output, posting) AS (
-                 SELECT input, output, posting FROM edges WHERE output = ANY($1)
-                 UNION
-                 SELECT e.input, p.output, e.posting
-                 FROM predecessors p JOIN edges e ON e.output = p.input
              )
-             SELECT input, output, posting FROM predecessors WHERE input <> output",
+             SELECT owner, child FROM owned WHERE owner <> child",
         ).bind(&missing).fetch_all(&mut **tx).await.map_err(internal)?;
         for table in missing {
-            self.upstream.entry(table).or_default();
+            self.owned.entry(table).or_default();
         }
-        for (input, output, posting) in edges {
-            self.upstream.entry(output).or_default().insert((input, posting));
+        for (owner, child) in edges {
+            self.owned.entry(owner).or_default().insert(child);
         }
         Ok(())
     }
 
-    fn next(&self, dirty: &BTreeSet<i64>, proposals: &BTreeSet<i64>) -> Option<i64> {
-        let ready = |table: &&i64| {
-            self.upstream.get(*table).into_iter().flatten().all(|(input, posting)| {
-                !dirty.contains(input) && (!posting || !proposals.contains(input))
-            })
-        };
-        // Different fields can legitimately connect the same pair of
-        // tables in opposite directions. A table cycle is not a field cycle.
-        dirty.iter().find(ready).or_else(|| proposals.iter().find(ready)).copied()
+    async fn load_stages(&mut self, tx: &mut Transaction<'_, Postgres>, table: i64) -> Result<(), Status> {
+        if !self.stages.contains_key(&table) {
+            self.stages.insert(table, posting_stages(tx, table).await?);
+        }
+        Ok(())
+    }
+
+    fn stage(&self, table: i64, origin: ContributionOrigin) -> i32 {
+        self.stages.get(&table).and_then(|stages| stages.get(&origin)).copied().unwrap_or_default()
+    }
+
+    fn next(&self, dirty: &BTreeSet<i64>) -> Option<i64> {
+        dirty.iter().find(|table| {
+            self.owned.get(*table).is_none_or(|children| children.is_disjoint(dirty))
+        }).or(dirty.first()).copied()
     }
 }
 
@@ -291,26 +302,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn line_and_owner_contributions_reach_the_balance_before_it_runs() {
+    fn owned_rows_settle_before_the_owner_that_adds_them_up() {
         let order = Order {
-            upstream: BTreeMap::from([
-                (3, BTreeSet::from([(1, false)])),
-                (2, BTreeSet::from([(1, true), (3, true)])),
-            ]),
+            owned: BTreeMap::from([(1, BTreeSet::from([2, 3])), (2, BTreeSet::from([3]))]),
+            ..Default::default()
         };
-        let mut dirty = BTreeSet::from([3]);
-        let mut proposals = BTreeSet::from([1]);
-        assert_eq!(order.next(&dirty, &proposals), Some(3));
-        dirty.remove(&3);
-        proposals.insert(3);
-        assert_eq!(order.next(&dirty, &proposals), Some(1));
-        proposals.remove(&1);
-        dirty.insert(2);
-        assert_eq!(order.next(&dirty, &proposals), Some(3));
-        proposals.remove(&3);
-        dirty.insert(2);
-        assert_eq!(order.next(&dirty, &proposals), Some(2));
-        assert_eq!(dirty.len(), 1);
+        assert_eq!(order.next(&BTreeSet::from([1, 2, 3])), Some(3));
+        assert_eq!(order.next(&BTreeSet::from([1, 2])), Some(2));
+        assert_eq!(order.next(&BTreeSet::from([1])), Some(1));
     }
 
     #[test]
@@ -323,16 +322,5 @@ mod tests {
         assert_eq!(rows_for(&pending.dirty, 5), [(5, 1), (5, 2)]);
         pending.deleted(5, 1);
         assert_eq!(rows_for(&pending.dirty, 5), [(5, 2)]);
-    }
-
-    #[test]
-    fn opposite_postings_require_field_order_instead_of_id_order() {
-        let order = Order {
-            upstream: BTreeMap::from([
-                (1, BTreeSet::from([(2, true)])),
-                (2, BTreeSet::from([(1, true)])),
-            ]),
-        };
-        assert_eq!(order.next(&BTreeSet::new(), &BTreeSet::from([1, 2])), None);
     }
 }

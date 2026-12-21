@@ -34,6 +34,7 @@ use crate::common::{
 mod dependents;
 mod inherited;
 mod history;
+mod order;
 mod scripts;
 mod usage;
 

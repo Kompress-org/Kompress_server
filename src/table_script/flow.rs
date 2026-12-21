@@ -9,6 +9,7 @@ use tonic::Status;
 use super::dependencies::{RelationshipHop, ScriptDependencyContext};
 use super::derived::{DependencyGraph, GraphScope};
 use crate::error::internal;
+use crate::ledgers::ContributionOrigin;
 use crate::table_definition::models::parse_link_mode;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -26,9 +27,26 @@ struct Flow {
     postings: BTreeSet<i64>,
     balances: BTreeSet<i64>,
     conversions: BTreeSet<i64>,
+    posters: BTreeMap<i64, Poster>,
+}
+
+/// Everything one column posts is replaced together, so it waits for all
+/// inputs of all its postings and reaches all their balances in one step.
+#[derive(Default)]
+struct Poster {
+    inputs: BTreeSet<i64>,
+    balances: BTreeSet<i64>,
 }
 
 impl Flow {
+    fn post(&mut self, column: i64, inputs: impl IntoIterator<Item = i64>, balance: i64) {
+        let poster = self.posters.entry(column).or_default();
+        poster.inputs.insert(column);
+        poster.inputs.extend(inputs);
+        poster.balances.insert(balance);
+    }
+
+
     fn edge(&mut self, input: i64, output: i64, kind: Kind) {
         match kind {
             Kind::Pinned => return,
@@ -42,14 +60,18 @@ impl Flow {
         self.inputs.entry(output).or_default().insert(input);
     }
 
-    fn compile(self, label: impl Fn(i64) -> String) -> Result<BTreeSet<i64>, Status> {
-        self.order(label).map(|(live, _)| live)
-    }
-
-    /// The depth of a posting is the number of earlier balance stages it
-    /// actually reads. Independent fields in two tables may post both ways.
-    fn order(mut self, label: impl Fn(i64) -> String) -> Result<(BTreeSet<i64>, BTreeMap<i64, usize>), Status> {
-        let mut depth = BTreeMap::<i64, usize>::new();
+    /// The stage of a posting column is the number of earlier balance stages
+    /// it actually reads. Independent fields in two tables may post both ways.
+    fn order(mut self, label: impl Fn(i64) -> String) -> Result<(BTreeSet<i64>, BTreeMap<i64, i32>), Status> {
+        let posters = std::mem::take(&mut self.posters);
+        for poster in posters.values() {
+            for &balance in &poster.balances {
+                for &input in &poster.inputs {
+                    self.edge(input, balance, Kind::Balance);
+                }
+            }
+        }
+        let mut depth = BTreeMap::<i64, i32>::new();
         let mut pending = self.inputs.keys().copied().collect::<BTreeSet<_>>();
         let mut consumers = BTreeMap::<i64, Vec<i64>>::new();
         let mut ready = BTreeSet::new();
@@ -69,7 +91,7 @@ impl Flow {
         }
         while let Some(input) = ready.pop_first() {
             pending.remove(&input);
-            let level = *depth.entry(input).or_default() + usize::from(self.balances.contains(&input));
+            let level = *depth.entry(input).or_default() + i32::from(self.balances.contains(&input));
             for &output in consumers.get(&input).into_iter().flatten() {
                 if self.live.contains(&input) {
                     self.live.insert(output);
@@ -108,9 +130,11 @@ impl Flow {
                 ));
             }
         }
-        let postings = self.postings.into_iter()
-            .map(|column| (column, depth.get(&column).copied().unwrap_or_default())).collect();
-        Ok((self.live, postings))
+        let stages = posters.into_iter().map(|(column, poster)| {
+            let stage = poster.inputs.iter().filter_map(|input| depth.get(input)).max();
+            (column, stage.copied().unwrap_or_default())
+        }).collect();
+        Ok((self.live, stages))
     }
 }
 
@@ -166,39 +190,51 @@ pub(crate) async fn validate(tx: &mut Transaction<'_, Postgres>, table: i64) -> 
          WHERE t.id = $1 FOR NO KEY UPDATE OF s",
     ).bind(table).fetch_one(&mut **tx).await.map_err(internal)?;
     let (tables, graph, flow) = load(tx, schema).await?;
-    let live = flow.compile(|id| {
+    let (live, stages) = flow.order(|id| {
         let Some(c) = graph.metadata.iter().find(|c| c.id == id) else { return id.to_string() };
         let table = graph.tables.iter().find(|t| t.id == c.table_definition_id)
             .map(|t| t.table_name.as_str()).unwrap_or_default();
         format!("{}.{}", table, c.display_name)
-    })?.into_iter().collect::<Vec<_>>();
+    })?;
+    let live = live.into_iter().collect::<Vec<_>>();
     sqlx::query(
         "DELETE FROM table_live_columns l USING table_definition_columns c
          WHERE c.id = l.column_id AND c.table_definition_id = ANY($1) AND NOT (c.id = ANY($2))",
     ).bind(&tables).bind(&live).execute(&mut **tx).await.map_err(internal)?;
     sqlx::query("INSERT INTO table_live_columns SELECT unnest($1::BIGINT[]) ON CONFLICT DO NOTHING")
         .bind(&live).execute(&mut **tx).await.map_err(internal)?;
+    let (columns, stages): (Vec<i64>, Vec<i32>) = stages.into_iter().filter(|(_, stage)| *stage > 0).unzip();
+    sqlx::query(
+        "DELETE FROM table_posting_stages p USING table_definition_columns c
+         WHERE c.id = p.column_id AND c.table_definition_id = ANY($1)",
+    ).bind(&tables).execute(&mut **tx).await.map_err(internal)?;
+    sqlx::query("INSERT INTO table_posting_stages SELECT * FROM unnest($1::BIGINT[], $2::INTEGER[])")
+        .bind(&columns).bind(&stages).execute(&mut **tx).await.map_err(internal)?;
     Ok(())
 }
 
-/// A bidirectional table dependency needs the same field graph used to
-/// validate the definitions. There is no metadata write during a row save.
-pub(crate) async fn posting_depths(
+/// The stages a save follows are the ones its definitions were accepted
+/// with. Most tables have none, because they post before any balance.
+pub(crate) async fn posting_stages(
     tx: &mut Transaction<'_, Postgres>,
     table: i64,
-) -> Result<BTreeMap<i64, usize>, Status> {
-    let schema = sqlx::query_scalar("SELECT schema_id FROM active_table_definitions WHERE id = $1")
-        .bind(table).fetch_one(&mut **tx).await.map_err(internal)?;
-    let (_, graph, flow) = load(tx, schema).await?;
-    let (_, depths) = flow.order(|id| id.to_string())?;
-    let mut result = BTreeMap::<i64, usize>::new();
-    for column in &graph.metadata {
-        if let Some(depth) = depths.get(&column.id) {
-            let current = result.entry(column.table_definition_id).or_default();
-            *current = (*current).max(*depth);
+) -> Result<BTreeMap<ContributionOrigin, i32>, Status> {
+    let rows = sqlx::query_as::<_, (i64, Option<i64>, i32)>(
+        "SELECT c.id, script.id, p.stage
+         FROM table_posting_stages p
+         JOIN table_definition_columns c ON c.id = p.column_id
+         LEFT JOIN table_scripts script ON script.table_definitions_id = c.table_definition_id
+             AND script.target_column = c.physical_name
+         WHERE c.table_definition_id = $1",
+    ).bind(table).fetch_all(&mut **tx).await.map_err(internal)?;
+    let mut stages = BTreeMap::new();
+    for (column, script, stage) in rows {
+        stages.insert(ContributionOrigin::Posting(column), stage);
+        if let Some(script) = script {
+            stages.insert(ContributionOrigin::Script(script), stage);
         }
     }
-    Ok(result)
+    Ok(stages)
 }
 
 async fn load(
@@ -275,7 +311,7 @@ async fn load(
                 }
                 ScriptDependencyContext::LedgerEffect { column, .. } => {
                     let balance = field(target, column).ok_or_else(|| internal("Missing ledger target"))?;
-                    flow.edge(output, balance, Kind::Balance);
+                    flow.post(output, [], balance);
                 }
             }
         }
@@ -302,9 +338,7 @@ async fn load(
          JOIN table_definition_columns c ON c.id = p.source_column_id
          WHERE c.table_definition_id = ANY($1)",
     ).bind(&tables).fetch_all(&mut **tx).await.map_err(internal)? {
-        for input in [Some(source), Some(link), date].into_iter().flatten() {
-            flow.edge(input, target, Kind::Balance);
-        }
+        flow.post(source, std::iter::once(link).chain(date), target);
     }
     Ok((tables, graph, flow))
 }
@@ -355,12 +389,25 @@ mod tests {
     #[test]
     fn opposite_postings_follow_fields_instead_of_table_order() {
         let mut flow = Flow::default();
-        flow.edge(8, 2, Kind::Balance);
+        flow.post(8, [], 2);
         flow.edge(2, 1, Kind::Owned);
-        flow.edge(1, 9, Kind::Balance);
-        let (_, depths) = flow.order(|id| id.to_string()).unwrap();
-        assert_eq!(depths[&8], 0);
-        assert_eq!(depths[&1], 1);
+        flow.post(1, [], 9);
+        let (_, stages) = flow.order(|id| id.to_string()).unwrap();
+        assert_eq!(stages[&8], 0);
+        assert_eq!(stages[&1], 1);
+    }
+
+    #[test]
+    fn a_column_posts_everywhere_after_the_last_input_of_any_of_its_postings() {
+        let mut flow = Flow::default();
+        flow.post(8, [], 2);
+        flow.edge(2, 5, Kind::Owned);
+        flow.post(1, [4], 9);
+        flow.post(1, [5], 10);
+        flow.edge(9, 11, Kind::Owned);
+        flow.post(11, [], 12);
+        let (_, stages) = flow.order(|id| id.to_string()).unwrap();
+        assert_eq!((stages[&8], stages[&1], stages[&11]), (0, 1, 2));
     }
 
     #[test]
@@ -369,8 +416,8 @@ mod tests {
         flow.edge(1, 2, Kind::Live);
         flow.edge(2, 3, Kind::Owned);
         flow.edge(3, 4, Kind::Pinned);
-        flow.edge(4, 5, Kind::Balance);
-        assert_eq!(flow.compile(|id| id.to_string()).unwrap(), BTreeSet::from([2, 3]));
+        flow.post(4, [], 5);
+        assert_eq!(flow.order(|id| id.to_string()).unwrap().0, BTreeSet::from([2, 3]));
     }
 
     #[test]
@@ -379,8 +426,8 @@ mod tests {
             let mut flow = Flow::default();
             flow.edge(1, 2, kind);
             flow.edge(2, 3, Kind::Owned);
-            flow.edge(3, if kind == Kind::Live { 4 } else { 1 }, Kind::Balance);
-            assert!(flow.compile(|id| id.to_string()).is_err());
+            flow.post(3, [], if kind == Kind::Live { 4 } else { 1 });
+            assert!(flow.order(|id| id.to_string()).is_err());
         }
     }
 }

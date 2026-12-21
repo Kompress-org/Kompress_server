@@ -12,7 +12,7 @@ pub(crate) type TouchedTarget = (i64, i64);
 
 /// Who posts a row's contributions to a ledger. A row keeps one set of
 /// contributions per poster, and each set is reconciled on its own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ContributionOrigin {
     /// A script of the row's table, by its id.
     Script(i64),

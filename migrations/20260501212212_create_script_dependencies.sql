@@ -74,6 +74,13 @@ CREATE TABLE table_live_columns (
     column_id BIGINT PRIMARY KEY REFERENCES table_definition_columns(id) ON DELETE CASCADE
 );
 
+-- Derived together with table_live_columns. A column whose posting reads
+-- balances posts after them. No row when it reads none.
+CREATE TABLE table_posting_stages (
+    column_id BIGINT PRIMARY KEY REFERENCES table_definition_columns(id) ON DELETE CASCADE,
+    stage INTEGER NOT NULL CHECK (stage > 0)
+);
+
 -- No row for Ready or Empty. Invalid is a diagnostic, never a saved value.
 CREATE TABLE table_row_waiting (
     table_definition_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE CASCADE,

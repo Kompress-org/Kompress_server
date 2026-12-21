@@ -440,6 +440,10 @@ pub(crate) struct LedgerPosting {
 }
 
 impl LedgerPosting {
+    pub(crate) fn origin(&self) -> ContributionOrigin {
+        self.origin
+    }
+
     pub(crate) fn target(&self) -> (&str, &str) {
         (&self.link, &self.target)
     }
