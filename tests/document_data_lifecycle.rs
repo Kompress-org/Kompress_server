@@ -3877,6 +3877,273 @@ async fn issued_invoice_xml_preserves_the_reviewed_representation() {
 }
 
 #[tokio::test]
+async fn template_design_changes_keep_the_bound_data_and_the_invoice_xml() {
+    use common::proto::kompress::document_data::{
+        DocumentRevisionRequest, FinalizeDocumentRequest, InvoiceXmlReview,
+        document_data_service_server::DocumentDataService,
+    };
+    use common::proto::kompress::einvoicing::{self as api, einvoicing_server::Einvoicing};
+    use common::proto::kompress::table_definition::{
+        CopyProfileRequest, ExportProfileBlueprintRequest, ImportProfileBlueprintRequest, LinkMode,
+        PlanProfileBlueprintImportRequest,
+    };
+    use common::proto::kompress::xml::{PutXmlMappingRequest, XmlMapping, XmlMappingNode, xml_server::Xml};
+    use server::documents::{DocumentDataSnapshotRow, list_document_template_field_bindings};
+    use server::modules::{einvoicing::grpc::EinvoicingService, xml::grpc::XmlService};
+    use server::table_definition::{
+        copy_profile, export_profile_blueprint, import_profile_blueprint, plan_profile_blueprint_import,
+    };
+    use test_support::superadmin_request;
+
+    fn as_writer<T>(actor: uuid::Uuid, value: T) -> tonic::Request<T> {
+        let mut request = tonic::Request::new(value);
+        request.extensions_mut().insert(server::auth::jwt::Claims { sub: actor, exp: i64::MAX, iat: 0, epoch: 0 });
+        request
+    }
+
+    let db = setup_isolated_db().await;
+    let admin: uuid::Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&db).await.unwrap();
+    let column = |name: &str, kind: &str| ColumnDefinition {
+        name: name.into(), field_type: kind.into(), ..Default::default()
+    };
+    let node = |path: &str, column: &str| XmlMappingNode {
+        path: path.into(), column: column.into(), ..Default::default()
+    };
+    for format in [DocumentFormat::PlainText, DocumentFormat::Typst] {
+        let profile = unique_profile_name();
+        test_support::enable_profile_modules(&db, &profile, &[format.module_id(), "xml", "einvoicing"]).await;
+        let writer = test_support::data_writer(&db, &profile).await;
+        let table = |name: &str, columns: Vec<ColumnDefinition>| PostTableDefinitionRequest {
+            profile_name: profile.clone(), table_name: name.into(),
+            row_display_columns: vec![columns[0].name.clone()], columns, ..Default::default()
+        };
+        post_table_definition(&db, table("buyers", vec![column("Name", "text")])).await.unwrap();
+        let buyer = insert_source_row(&db, &profile, "buyers", &[("Name", Kind::Text("A & B".into()))]).await;
+        let name = format!("design_{}", uuid::Uuid::new_v4().simple());
+        let register = async |text: &str, fields: &str| {
+            let (source_code, renderer_version) = match format {
+                DocumentFormat::PlainText => (text.to_owned(), common::text_template::VERSION.into()),
+                DocumentFormat::Typst => (format!("#let kompress_fields = ({fields},)"), "typst 0.13.1".into()),
+            };
+            register_document_template_version(&db, DocumentTemplateVersionInput {
+                template_name: name.clone(), input_table_name: "invoices".into(), format,
+                source_code, renderer_version, pdf_layout: None, created_by: None,
+            }).await.unwrap()
+        };
+        let apply = |version: i64| apply_invoice_template_table(&db, ApplyInvoiceTemplateTableRequest {
+            profile_name: profile.clone(), template_name: name.clone(), template_version_id: version,
+            tables: vec![], field_bindings: vec![],
+        });
+        let bindings = async |profile: &str, version: i64| {
+            list_document_template_field_bindings(&db, profile, version).await.unwrap().into_iter()
+                .map(|binding| (binding.field_path, binding.column_name, binding.source_table_name, binding.source_column_name))
+                .collect::<Vec<_>>()
+        };
+        let full = register(
+            "{{number}} {{date}} {{buyer.name}} {{#lines}}{{item}}{{/lines}}",
+            r#""number", "date", "buyer.name", "lines[].item""#,
+        ).await;
+        let mut buyer_name = regular_binding("buyer.name", "", "Buyer");
+        buyer_name.source_table_name = "buyers".into();
+        buyer_name.source_column_name = "Name".into();
+        apply_invoice_template_table(&db, ApplyInvoiceTemplateTableRequest {
+            profile_name: profile.clone(), template_name: name.clone(), template_version_id: full.id,
+            tables: vec![
+                InvoiceTemplateTableDefinition {
+                    collection_path: String::new(),
+                    definition: Some(table("invoices", vec![
+                        column("Number", "text"), column("Issue date", "date"),
+                        ColumnDefinition { link_mode: LinkMode::Copied.into(), ..column("Buyer", "link(buyers)") },
+                    ])),
+                },
+                InvoiceTemplateTableDefinition {
+                    collection_path: "lines[]".into(),
+                    definition: Some(table("lines", vec![
+                        column("Item", "text"),
+                        ColumnDefinition { required: true, ..column("Invoice", "link(invoices)") },
+                    ])),
+                },
+            ],
+            field_bindings: vec![
+                regular_binding("number", "", "Number"), regular_binding("date", "", "Issue date"), buyer_name,
+                regular_binding("lines[].item", "lines[]", "Item"),
+            ],
+        }).await.unwrap();
+        let mapped = bindings(&profile, full.id).await;
+        assert_eq!(mapped.len(), 4);
+
+        let (indexer_tx, _receiver) = tokio::sync::mpsc::channel(8);
+        let xml = XmlService { db_pool: db.clone(), indexer_tx: indexer_tx.clone() };
+        let exchange = EinvoicingService { db_pool: db.clone(), indexer_tx };
+        xml.put_xml_mapping(superadmin_request(PutXmlMappingRequest {
+            mapping: Some(XmlMapping {
+                profile_name: profile.clone(), name: "invoice".into(), table_name: "invoices".into(),
+                root_element: "Invoice".into(),
+                nodes: vec![
+                    node("ID", "Number"), node("Date", "Issue date"),
+                    XmlMappingNode { via_column: "Buyer".into(), ..node("Buyer", "Name") },
+                    XmlMappingNode { repeat_table: "lines".into(), ..node("Line", "Invoice") },
+                    node("Line/Item", "Item"),
+                ],
+                ..Default::default()
+            }),
+        })).await.unwrap();
+        let rules = format!("Design {name}");
+        exchange.put_format(superadmin_request(api::PutFormatRequest {
+            format: Some(api::Format {
+                name: rules.clone(), root_element: "Invoice".into(),
+                rules: vec![api::Rule {
+                    path: "ID".into(), required: true, severity: api::Severity::Error.into(), ..Default::default()
+                }],
+                ..Default::default()
+            }),
+        })).await.unwrap();
+        exchange.put_channel(superadmin_request(api::PutChannelRequest {
+            channel: Some(api::Channel {
+                profile_name: profile.clone(), name: "out".into(), format: rules, mapping: "invoice".into(),
+                protocol: api::Protocol::HttpPost.into(), endpoint: "http://127.0.0.1:9".into(),
+                ..Default::default()
+            }),
+        })).await.unwrap();
+        let revision = |document: &DocumentDataSnapshotRow| DocumentRevisionRequest {
+            profile_name: profile.clone(), document_id: document.document_run_id,
+            expected_version_number: document.version_number,
+        };
+        let check = async |document: &DocumentDataSnapshotRow| {
+            exchange.check_document(as_writer(writer, api::CheckDocumentRequest {
+                profile_name: profile.clone(), channel: "out".into(), record_id: 0,
+                document_revision: Some(revision(document)),
+            })).await.unwrap().into_inner()
+        };
+        let invoice = async |number: &str| {
+            let invoice = insert_source_row(&db, &profile, "invoices", &[
+                ("Number", Kind::Text(number.into())), ("Issue date", Kind::Temporal("2027-01-02".into())),
+                ("Buyer", Kind::Link(LinkValue { id: buyer.record_id, version: None })),
+            ]).await;
+            insert_source_row(&db, &profile, "lines", &[
+                ("Invoice", Kind::Link(LinkValue { id: invoice.record_id, version: None })),
+                ("Item", Kind::Text("Mouse".into())),
+            ]).await;
+            invoice.record_id
+        };
+
+        let first = invoice("FA-1").await;
+        let second = invoice("FA-2").await;
+        let issued = automatic_document(&db, &profile, &name, first).await;
+        let reviewed = check(&issued).await;
+        assert!(reviewed.xml.contains("<Buyer>A &amp; B</Buyer>"));
+        assert!(reviewed.xml.contains("<Item>Mouse</Item>"));
+        let issue_pdf = (format == DocumentFormat::Typst).then(|| RenderInput {
+            snapshot_id: issued.id, template_version_id: full.id,
+            template_source: &full.source_code, data_json: &issued.data.to_string(),
+        }.rendered_pdf(b"%PDF-1.7\n%%EOF\n".to_vec(), full.renderer_version.clone()));
+        let documents = server::documents::grpc::DocumentDataServiceImpl { db_pool: db.pool().clone() };
+        documents.finalize_document(as_writer(writer, FinalizeDocumentRequest {
+            revision: Some(revision(&issued)), pdf: issue_pdf,
+            invoice_xml: Some(InvoiceXmlReview { channel: "out".into(), review_sha256: reviewed.review_sha256.clone() }),
+        })).await.unwrap();
+        let output = server::documents::get_document_output(
+            &db, &profile, issued.document_run_id, issued.version_number,
+        ).await.unwrap().content;
+        let mut draft = automatic_document(&db, &profile, &name, second).await;
+        let expected_data = draft.data.clone();
+        let expected_xml = check(&draft).await.xml;
+        assert!(expected_xml.contains("<ID>FA-2</ID>"));
+
+        // Remove a header field, then the linked field, then the collection.
+        let mut last = full.id;
+        for (text, fields) in [
+            ("{{number}} {{buyer.name}} {{#lines}}{{item}}{{/lines}}", r#""number", "buyer.name", "lines[].item""#),
+            ("{{number}} {{#lines}}{{item}}{{/lines}}", r#""number", "lines[].item""#),
+            ("{{number}}", r#""number""#),
+        ] {
+            let version = register(text, fields).await;
+            apply(version.id).await.unwrap();
+            assert_eq!(bindings(&profile, version.id).await, mapped);
+            draft = refresh_document_draft(&db, FinalizeDocumentInput {
+                profile_name: profile.clone(), document_run_id: draft.document_run_id,
+                expected_version_number: draft.version_number,
+            }, Some(version.id), None).await.unwrap();
+            assert_eq!(draft.template_version_id, version.id);
+            assert_eq!(draft.data, expected_data);
+            assert_eq!(check(&draft).await.xml, expected_xml);
+            last = version.id;
+        }
+        let third = invoice("FA-2").await;
+        let fresh = automatic_document(&db, &profile, &name, third).await;
+        assert_eq!(fresh.template_version_id, last);
+        assert_eq!(check(&fresh).await.xml, expected_xml);
+        if format == DocumentFormat::PlainText {
+            finalize_document(&db, FinalizeDocumentInput {
+                profile_name: profile.clone(), document_run_id: fresh.document_run_id,
+                expected_version_number: fresh.version_number,
+            }).await.unwrap();
+            let shown = server::documents::get_document_output(
+                &db, &profile, fresh.document_run_id, fresh.version_number,
+            ).await.unwrap();
+            assert_eq!(shown.content, b"FA-2");
+        }
+
+        // A field without a binding is refused by name and changes nothing.
+        let unbound = register("{{number}} {{buyer.phone}} {{total}}", r#""number", "buyer.phone", "total""#).await;
+        let refused = apply(unbound.id).await.unwrap_err();
+        assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+        assert_eq!(refused.metadata().get("kompress-message-key").unwrap(), "server-document-mapping-changed");
+        assert!(refused.message().contains("buyer.phone, total"), "{}", refused.message());
+        assert_eq!(list_enabled_document_templates(&db, &profile).await.unwrap()[0].id, last);
+        assert!(bindings(&profile, unbound.id).await.is_empty());
+
+        // The issued document keeps its template, input, output and XML.
+        let unchanged = get_latest_snapshot_for_run(&db, &profile, issued.document_run_id).await.unwrap().unwrap();
+        assert_eq!((unchanged.id, unchanged.template_version_id), (issued.id, full.id));
+        assert_eq!(unchanged.data, issued.data);
+        assert_eq!(check(&issued).await.xml, reviewed.xml);
+        assert_eq!(server::documents::get_document_output(
+            &db, &profile, issued.document_run_id, issued.version_number,
+        ).await.unwrap().content, output);
+
+        let copied = unique_profile_name();
+        copy_profile(&db, CopyProfileRequest {
+            source_profile_name: profile.clone(), target_profile_name: copied.clone(), table_names: vec![],
+        }).await.unwrap();
+        let export = async |profile: &str| export_profile_blueprint(&db, ExportProfileBlueprintRequest {
+            profile_name: profile.into(), table_names: vec![],
+        }).await.unwrap().blueprint_json;
+        let blueprint = export(&profile).await;
+        let imported = unique_profile_name();
+        let plan = plan_profile_blueprint_import(&db, PlanProfileBlueprintImportRequest {
+            target_profile_name: imported.clone(), keep_existing_tables: vec![], blueprint_json: blueprint.clone(),
+        }).await.unwrap();
+        assert!(plan.can_import, "{:?}", plan.actions);
+        import_profile_blueprint(&db, ImportProfileBlueprintRequest {
+            target_profile_name: imported.clone(), keep_existing_tables: vec![],
+            blueprint_json: blueprint.clone(), expected_plan_sha256: plan.plan_sha256,
+        }, admin).await.unwrap();
+        for target in [&copied, &imported] {
+            assert_eq!(list_enabled_document_templates(&db, target).await.unwrap()[0].id, last);
+            assert_eq!(bindings(target, last).await, mapped);
+        }
+        let documents_of = |json: &str| {
+            let value: serde_json::Value = serde_json::from_str(json).unwrap();
+            value["profile"][format.module_id()].clone()
+        };
+        let contract = documents_of(&blueprint);
+        assert_eq!(contract["invoice_bindings"].as_array().unwrap().len(), 4);
+        assert_eq!(documents_of(&export(&imported).await), contract);
+
+        // Showing a removed field again needs no new mapping.
+        apply(full.id).await.unwrap();
+        assert_eq!(bindings(&profile, full.id).await, mapped);
+        let restored = refresh_document_draft(&db, FinalizeDocumentInput {
+            profile_name: profile.clone(), document_run_id: draft.document_run_id,
+            expected_version_number: draft.version_number,
+        }, Some(full.id), None).await.unwrap();
+        assert_eq!(check(&restored).await.xml, expected_xml);
+    }
+}
+
+#[tokio::test]
 async fn issued_lines_keep_distinct_movements_for_the_same_product_version() {
     use common::proto::kompress::table_definition::{LedgerPostingDefinition, LedgerPostingDirection, LinkMode};
     use common::proto::kompress::tables_data::{GetTableDataVersionRequest, LedgerPositionRequest, tables_data_server::TablesData};
