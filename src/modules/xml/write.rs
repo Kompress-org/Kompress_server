@@ -128,14 +128,20 @@ fn value(slot: &Slot, record: &Record, weight: &mut Weight, text: bool) -> Optio
 fn element(template: &Element, record: &Record) -> (Option<Rendered>, Weight) {
     let mut weight = Weight::default();
     let text = value(&template.text, record, &mut weight, true);
+    // A data-backed attribute (such as currencyID) must not create an
+    // empty amount. Attribute-only elements still carry their own data.
+    let mut attribute_weight = Weight::default();
     let attributes = template
         .attributes
         .iter()
         .filter_map(|attribute| {
-            value(&attribute.slot, record, &mut weight, false)
+            value(&attribute.slot, record, &mut attribute_weight, false)
                 .map(|value| (attribute.name.to_string(), value))
         })
         .collect();
+    if template.text.export.is_none() || text.is_some() {
+        weight.add(&attribute_weight);
+    }
     let mut children = Vec::new();
     for child in &template.children {
         match child.repeat {

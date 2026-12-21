@@ -1173,3 +1173,24 @@ pub(crate) mod database {
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     }
 }
+
+#[test]
+fn sk_invoice_omits_empty_amounts_but_preserves_explicit_zero() {
+    let mut mapping = invoice_mapping();
+    for (name, column) in [("PrepaidAmount", "7"), ("PayableRoundingAmount", "8")] {
+        let path = format!("cac:LegalMonetaryTotal/cbc:{name}");
+        mapping.nodes.push(node(&path, value(1, column)));
+        mapping.nodes.push(node(&format!("{path}/@currencyID"), value(1, "9")));
+    }
+    mapping.nodes.push(node("cac:Metadata/@code", value(1, "9")));
+    let template = Template::compile(&mapping).unwrap();
+    let mut record = invoice_record();
+    record.values.extend(values(&[("7", ""), ("9", "EUR")]));
+    let xml = render(&template, &record).unwrap();
+    assert!(!xml.contains("LegalMonetaryTotal"));
+    assert!(xml.contains(r#"<cac:Metadata code="EUR"/>"#));
+    record.values.extend(values(&[("7", "0.00"), ("8", "-0.01")]));
+    let xml = render(&template, &record).unwrap();
+    assert!(xml.contains(r#"<cbc:PrepaidAmount currencyID="EUR">0.00</cbc:PrepaidAmount>"#));
+    assert!(xml.contains(r#"<cbc:PayableRoundingAmount currencyID="EUR">-0.01</cbc:PayableRoundingAmount>"#));
+}
