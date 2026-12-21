@@ -35,9 +35,6 @@ fn number_value(value: i64) -> Value {
     }
 }
 
-/// A sum over no rows is empty rather than zero, which is what a fresh invoice
-/// has to be written with. The total is text so that empty is a legal value for
-/// it; what is under test is the path the aggregate travels, not the type.
 fn text_value(value: &str) -> Value {
     Value {
         kind: Some(Kind::Text(value.to_string())),
@@ -134,7 +131,7 @@ async fn invoice_and_lines(pool: &DatabaseContext) {
             accounting_currency: String::new(),
             profile_name: PROFILE.to_string(),
             table_name: "invoice".to_string(),
-            columns: vec![text_column("total")],
+            columns: vec![text_column("label"), text_column("total")],
             ..Default::default()
         },
     )
@@ -237,7 +234,7 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
             PostTableDataRequest {
                 profile_name: PROFILE.to_string(),
                 table_name: "invoice".to_string(),
-                data: value_writes([("total".to_string(), text_value(""))]),
+                data: value_writes([("label".to_string(), text_value("Invoice"))]),
             },
             &indexer_tx,
         )
@@ -303,7 +300,6 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
                     crate::common::link_cell(invoices[0]),
                 ),
                 ("amount".to_string(), number_value(5)),
-                ("total".to_string(), text_value("10")),
                 ("own_total".to_string(), text_value("5")),
             ]),
         },
@@ -363,7 +359,7 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
             .value,
         Some(server::catalog::shared::cell::Cell::Decimal("7".parse().unwrap()).to_proto())
     );
-    for (data, expected_total, expected_own_total, succeeds) in [
+    for (data, expected_total, expected_own_total, error) in [
         (
             HashMap::from([
                 (
@@ -374,7 +370,7 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
             ]),
             "10",
             "5",
-            false,
+            Some(tonic::Code::InvalidArgument),
         ),
         (
             HashMap::from([
@@ -382,11 +378,10 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
                     "customer.invoice".to_string(),
                     crate::common::link_cell(invoices[1]),
                 ),
-                ("total".to_string(), text_value("32")),
             ]),
             "32",
             "5",
-            true,
+            None,
         ),
         (
             HashMap::from([
@@ -395,7 +390,7 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
             ]),
             "32",
             "5",
-            false,
+            Some(tonic::Code::FailedPrecondition),
         ),
         (
             HashMap::from([
@@ -404,7 +399,7 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
             ]),
             "32",
             "7",
-            true,
+            None,
         ),
         (
             HashMap::from([
@@ -414,11 +409,10 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
                         kind: Some(Kind::Empty(common::proto::kompress::common::Empty {})),
                     },
                 ),
-                ("total".to_string(), text_value("")),
             ]),
             "",
             "7",
-            true,
+            None,
         ),
     ] {
         let result = put_table_data_confirmed_for_timezone(
@@ -436,12 +430,14 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
             vec![PROFILE.to_string()],
         )
         .await;
-        if succeeds {
-            revision = result
-                .expect("pending aggregate must validate")
-                .row_revision;
+        if let Some(code) = error {
+            let refused = result.unwrap_err();
+            assert_eq!(refused.code(), code);
+            if code == tonic::Code::FailedPrecondition {
+                assert!(refused.message().contains("Script calculated"));
+            }
         } else {
-            assert!(result.unwrap_err().message().contains("Script calculated"));
+            revision = result.expect("the authoritative aggregate must validate").row_revision;
         }
         let stored = get_table_data(
             &pool,
@@ -469,7 +465,7 @@ async fn an_aggregate_sums_the_rows_reached_through_its_stored_path(pool: sqlx::
         PostTableDataRequest {
             profile_name: PROFILE.to_string(),
             table_name: "invoice".to_string(),
-            data: value_writes([("total".to_string(), text_value(""))]),
+            data: value_writes([("label".to_string(), text_value("Invoice"))]),
         },
         &indexer_tx,
     )
@@ -478,25 +474,6 @@ async fn an_aggregate_sums_the_rows_reached_through_its_stored_path(pool: sqlx::
 
     add_line(&pool, &indexer_tx, invoice.inserted_id, 10).await;
     add_line(&pool, &indexer_tx, invoice.inserted_id, 32).await;
-
-    // The owner's script runs when the owner is written, so the invoice is
-    // touched once the lines exist.
-    put_table_data_confirmed_for_timezone(
-        &pool,
-        PutTableDataRequest {
-            profile_name: PROFILE.to_string(),
-            table_name: "invoice".to_string(),
-            id: invoice.inserted_id,
-            data: value_writes([("total".to_string(), text_value("42"))]),
-            expected_revision: invoice.row_revision,
-        },
-        &indexer_tx,
-        "UTC",
-        None,
-        vec![PROFILE.to_string()],
-    )
-    .await
-    .unwrap();
 
     assert_eq!(
         invoice_total(&pool, invoice.inserted_id).await,
@@ -530,7 +507,7 @@ async fn renaming_the_travelled_link_leaves_the_aggregate_working(pool: sqlx::Pg
         PostTableDataRequest {
             profile_name: PROFILE.to_string(),
             table_name: "invoice".to_string(),
-            data: value_writes([("total".to_string(), text_value(""))]),
+            data: value_writes([("label".to_string(), text_value("Invoice"))]),
         },
         &indexer_tx,
     )
@@ -538,23 +515,6 @@ async fn renaming_the_travelled_link_leaves_the_aggregate_working(pool: sqlx::Pg
     .unwrap();
 
     add_line_named(&pool, &indexer_tx, "faktura", invoice.inserted_id, 42).await;
-
-    put_table_data_confirmed_for_timezone(
-        &pool,
-        PutTableDataRequest {
-            profile_name: PROFILE.to_string(),
-            table_name: "invoice".to_string(),
-            id: invoice.inserted_id,
-            data: value_writes([("total".to_string(), text_value("42"))]),
-            expected_revision: invoice.row_revision,
-        },
-        &indexer_tx,
-        "UTC",
-        None,
-        vec![PROFILE.to_string()],
-    )
-    .await
-    .unwrap();
 
     assert_eq!(
         invoice_total(&pool, invoice.inserted_id).await,
@@ -578,7 +538,7 @@ async fn a_column_is_renamed_while_the_table_holds_data(pool: sqlx::PgPool) {
         PostTableDataRequest {
             profile_name: PROFILE.to_string(),
             table_name: "invoice".to_string(),
-            data: value_writes([("total".to_string(), text_value(""))]),
+            data: value_writes([("label".to_string(), text_value("Invoice"))]),
         },
         &indexer_tx,
     )
@@ -607,23 +567,6 @@ async fn a_column_is_renamed_while_the_table_holds_data(pool: sqlx::PgPool) {
             )
         });
     }
-
-    put_table_data_confirmed_for_timezone(
-        &pool,
-        PutTableDataRequest {
-            profile_name: PROFILE.to_string(),
-            table_name: "invoice".to_string(),
-            id: invoice.inserted_id,
-            data: value_writes([("total".to_string(), text_value("42"))]),
-            expected_revision: invoice.row_revision,
-        },
-        &indexer_tx,
-        "UTC",
-        None,
-        vec![PROFILE.to_string()],
-    )
-    .await
-    .expect("the script still reads the same columns");
 
     assert_eq!(
         invoice_total(&pool, invoice.inserted_id).await,

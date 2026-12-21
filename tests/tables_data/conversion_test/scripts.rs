@@ -423,3 +423,61 @@ async fn payments_change_live_paid_and_due_without_rewriting_a_sealed_invoice() 
     assert_eq!(saved.data["Paid"], "20.00");
     assert_eq!(saved.data["Due"], "80.00");
 }
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn dependency_cycles_and_postings_of_live_formulas_fail_at_configuration_time() {
+    use common::proto::kompress::table_definition::{
+        LedgerPostingDefinition, LedgerPostingDirection, SetColumnLedgerPostingsRequest,
+    };
+    let f = Fixture::new().await;
+    f.create("accounts", vec![
+        column("Name", "text"),
+        ColumnDefinition { name: "Balance".into(), quantity_ledger: true, ..total() },
+    ]).await.unwrap();
+    let money = |name: &str| ColumnDefinition { name: name.into(), ..total() };
+    f.create("invoices", vec![
+        column("Account", "link(accounts)"), money("Gross"), money("Paid"), money("Due"),
+    ]).await.unwrap();
+    f.create("payments", vec![column("Invoice", "link(invoices)"), money("Amount")]).await.unwrap();
+    formula(&f, "invoices", "Due", r#"(money-sub (steel_get_column "Gross") (steel_get_column "Paid"))"#).await;
+    let (table_definition_id, column_id, expected_row_version): (i64, i64, i64) = sqlx::query_as(
+        "SELECT t.id, c.id, t.row_revision FROM table_definitions t
+         JOIN schemas s ON s.id = t.schema_id
+         JOIN table_definition_columns c ON c.table_definition_id = t.id
+         WHERE s.name = $1 AND t.table_name = 'invoices' AND c.display_name = 'Due'",
+    ).bind(&f.profile).fetch_one(&f.pool).await.unwrap();
+    let cycle = server::table_script::post_table_script(&f.pool, PostTableScriptRequest {
+        table_definition_id, target_column: "Paid".into(), script: r#"(steel_get_column "Due")"#.into(),
+        ..Default::default()
+    }).await.unwrap_err();
+    assert_eq!(message_key(&cycle), "server-calculation-cycle");
+
+    let posting = LedgerPostingDefinition {
+        link_column: "Account".into(), target_column: "Balance".into(),
+        date_column: String::new(), direction: LedgerPostingDirection::Add.into(),
+    };
+    let live = r#"(steel_related_aggregate "sum" "payments" "Amount" "payments")"#;
+    let configure = |ledger_postings, expected_row_version| server::table_definition::set_column_ledger_postings(
+        &f.pool, SetColumnLedgerPostingsRequest {
+            profile_name: f.profile.clone(), table_name: "invoices".into(), column_id,
+            ledger_postings, expected_row_version,
+        },
+    );
+    let posted = configure(vec![posting.clone()], expected_row_version).await.unwrap();
+    let error = server::table_script::post_table_script(&f.pool, PostTableScriptRequest {
+        table_definition_id, target_column: "Paid".into(), script: live.into(), ..Default::default()
+    }).await.unwrap_err();
+    assert_eq!(message_key(&error), "server-calculation-live-posting");
+
+    configure(vec![], posted.row_version).await.unwrap();
+    formula(&f, "invoices", "Paid", live).await;
+    let revision = sqlx::query_scalar("SELECT row_revision FROM table_definitions WHERE id = $1")
+        .bind(table_definition_id).fetch_one(&f.pool).await.unwrap();
+    let error = configure(vec![posting], revision).await.unwrap_err();
+    assert_eq!(message_key(&error), "server-calculation-live-posting");
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM table_definition_ledger_postings WHERE source_column_id = $1",
+    ).bind(column_id).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(count, 0);
+}
