@@ -7,6 +7,8 @@ use sqlx::PgConnection;
 use tonic::{Code, Status};
 
 use super::{CBC, INVOICE, Node};
+use crate::catalog::shared::cell::Cell;
+use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::table_source::{self, quote};
 use crate::i18n;
 use crate::modules::xml::{
@@ -18,6 +20,31 @@ use crate::modules::xml::{
 enum Treatment {
     Ordinary,
     Correction,
+}
+
+pub(crate) const POSTING_MODULES: [&str; 3] = [crate::modules::einvoicing::ID, xml::ID, "accounting"];
+
+// An XML repeat can use a plain link without the table's owner lifecycle.
+// The insert reads the type and the header edit reads the lines, so both
+// must participate in serializable conflict detection.
+pub(crate) async fn inserts_invoice_lines(
+    connection: &mut PgConnection,
+    table_ids: &[i64],
+) -> Result<bool, Status> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM xml_mapping_nodes n
+             JOIN xml_mappings m ON m.id = n.mapping_id
+             JOIN einvoicing_channels c ON c.mapping_id = m.id AND c.schema_id = m.schema_id
+             JOIN table_accounting_definitions a ON a.table_definition_id = n.repeat_table_id AND a.schema_id = m.schema_id
+             WHERE n.repeat_table_id = ANY($1) AND n.direction <> 'import'
+               AND (m.root_element = 'Invoice' OR m.root_element LIKE '%:Invoice')
+         )",
+    )
+    .bind(table_ids)
+    .fetch_one(connection)
+    .await
+    .map_err(crate::error::internal)
 }
 
 fn conflict() -> Status {
@@ -112,12 +139,19 @@ async fn posted(
     .map_err(crate::error::internal)
 }
 
-async fn tree_posted(
+#[derive(Clone, Copy)]
+enum TreeCheck {
+    Posted,
+    AutomaticChildren,
+}
+
+async fn tree_matches(
     connection: &mut PgConnection,
     schema_id: i64,
     template: &Template,
     start: usize,
     record_id: i64,
+    check: TreeCheck,
 ) -> Result<bool, Status> {
     let mut records = vec![vec![]; template.scopes.len()];
     records[start].push(record_id);
@@ -152,7 +186,16 @@ async fn tree_posted(
                 .await
                 .map_err(crate::error::internal)?;
         }
-        if posted(connection, schema_id, scope.table_id, &records[index]).await? {
+        let found = match check {
+            TreeCheck::Posted => posted(connection, schema_id, scope.table_id, &records[index]).await?,
+            TreeCheck::AutomaticChildren if index != start && !records[index].is_empty() => {
+                crate::modules::accounting::accounting_columns(connection, scope.table_id)
+                    .await?
+                    .is_some()
+            }
+            TreeCheck::AutomaticChildren => false,
+        };
+        if found {
             return Ok(true);
         }
     }
@@ -193,6 +236,7 @@ pub(crate) async fn nonfinancial(
     schema_id: i64,
     table_id: i64,
     record_id: i64,
+    previous: Option<&PhysicalRow<Cell>>,
 ) -> Result<bool, Status> {
     let enabled: bool = sqlx::query_scalar(
         "SELECT to_regclass('einvoicing_channels') IS NOT NULL
@@ -261,8 +305,25 @@ pub(crate) async fn nonfinancial(
                     "server-correction-reclassified",
                 ));
             }
+            // A header edit does not replay the posting rules skipped when
+            // its correction lines were written. Compare effective codes so
+            // defaults and a change of the type link behave like an export.
+            if kind == Treatment::Ordinary && index == 0 && template.scopes.len() > 1
+                && let (Some(previous), Some(code)) = (previous, &code)
+            {
+                let before = xml::root_text_record(connection, code, root, previous).await?;
+                let before = xml::service::render(code, &before)?;
+                if super::is_correction(&xml::parse(&before)?)
+                    && tree_matches(connection, schema_id, &template, index, root, TreeCheck::AutomaticChildren).await?
+                {
+                    return Err(i18n::status(
+                        Code::FailedPrecondition,
+                        "server-correction-unposted-lines",
+                    ));
+                }
+            }
             if kind == Treatment::Correction
-                && tree_posted(connection, schema_id, &template, index, record_id).await?
+                && tree_matches(connection, schema_id, &template, index, record_id, TreeCheck::Posted).await?
             {
                 return Err(i18n::status(
                     Code::FailedPrecondition,
@@ -295,7 +356,7 @@ pub(in crate::modules::einvoicing) async fn was_posted(
         return Ok(false);
     }
     match records {
-        Records::Live(template) => tree_posted(connection, schema_id, template, 0, root_id).await,
+        Records::Live(template) => tree_matches(connection, schema_id, template, 0, root_id, TreeCheck::Posted).await,
         Records::Snapshot(mapping, sources) => {
             let (_, template) = xml::service::mapping_on(connection, schema_id, mapping).await?;
             for scope in template

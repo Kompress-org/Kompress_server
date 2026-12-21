@@ -4125,7 +4125,7 @@ pub(super) mod database {
         remapped.nodes.iter_mut().find(|node| node.path == "cbc:InvoiceTypeCode").unwrap().column.clear();
         crate::modules::xml::service::put_mapping(&db, remapped).await.unwrap();
         let mut tx = db.begin().await.unwrap();
-        let error = super::super::nonfinancial_correction(&mut tx, schema_id, table_id, correction).await.unwrap_err();
+        let error = super::super::nonfinancial_correction(&mut tx, schema_id, table_id, correction, None).await.unwrap_err();
         assert_eq!(error.message(), crate::i18n::text("server-correction-reclassified"));
         tx.rollback().await.unwrap();
         crate::modules::xml::service::put_mapping(&db, peppol_mapping(PROFILE)).await.unwrap();

@@ -71,7 +71,10 @@ async fn commit_attempt(
     // so whether a staged table feeds a related aggregate is read ahead of it
     // and checked again once the staged table definitions are locked.
     let staged_ids = staged_table_ids(pool, import_id).await?;
-    let serializable = requires_serializable_insert(pool, &staged_ids).await?;
+    let serializable = requires_serializable_insert(
+        &mut *pool.acquire().await.map_err(crate::error::internal)?,
+        &staged_ids,
+    ).await?;
     let mut transaction = pool.begin().await.map_err(|error| {
         crate::error::internal(format!("Failed to start import transaction: {error}"))
     })?;

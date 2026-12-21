@@ -3493,3 +3493,4 @@ server-correction-unchanged = The correction must change a nonfinancial field.
 server-correction-posted = A posted invoice or line cannot become a correction. Create a separate correction record.
 server-correction-mapping-conflict = The invoice mappings disagree about whether this row belongs to a correction. Check the type code and invoice links.
 server-correction-reclassified = An issued or submitted correction cannot be posted as an ordinary invoice. Create a separate invoice record.
+server-correction-unposted-lines = Changing this correction to an ordinary invoice would leave existing lines unposted. Create a separate invoice.

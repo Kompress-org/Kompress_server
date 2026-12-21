@@ -3493,3 +3493,4 @@ server-correction-unchanged = A helyesbítő számlának legalább egy nem pénz
 server-correction-posted = Könyvelt számla vagy számlatétel nem alakítható át helyesbítő számlává. Hozzon létre külön rekordot a helyesbítéshez.
 server-correction-mapping-conflict = A számlaleképezések eltérően jelzik, hogy ez a sor helyesbítő számlához tartozik-e. Ellenőrizze a típuskódot és a számlahivatkozásokat.
 server-correction-reclassified = A kiállított vagy elküldött helyesbítő számla nem könyvelhető normál számlaként. Hozzon létre külön számlarekordot.
+server-correction-unposted-lines = Ha ezt a helyesbítő számlát normál számlává alakítja, a meglévő tételek könyveletlenek maradnának. Hozzon létre külön számlát.

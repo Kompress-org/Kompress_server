@@ -40,6 +40,7 @@ impl<'pool, 'borrow> TransactionScope<'pool, 'borrow> {
 
 /// Owned inserts must participate in the owner's serializable delete check:
 /// a waiting delete can already have a snapshot from before the child insert.
+/// Mapped invoice lines also participate in the owner's type change check.
 /// Also checks whether rows of any of `table_definition_ids` feed a script's related
 /// aggregate: as the scripted table, the aggregated table or a table on the
 /// aggregate's path. Such writes run SERIALIZABLE, so that concurrent writes
@@ -48,10 +49,10 @@ impl<'pool, 'borrow> TransactionScope<'pool, 'borrow> {
 /// A path names its tables, not their ids, so a same-named table of another
 /// profile matches too; that only costs it the stricter isolation.
 pub(crate) async fn requires_serializable_insert(
-    executor: impl sqlx::PgExecutor<'_>,
+    connection: &mut sqlx::PgConnection,
     table_definition_ids: &[i64],
 ) -> Result<bool, Status> {
-    sqlx::query_scalar::<_, bool>(
+    let (required, invoice_candidate) = sqlx::query_as::<_, (bool, bool)>(
         r#"SELECT EXISTS (
                SELECT 1 FROM table_definitions WHERE id = ANY($1)
                  AND lifecycle_policy->>'owner_link_column' IS NOT NULL
@@ -63,14 +64,26 @@ pub(crate) async fn requires_serializable_insert(
                       OR dependency.target_table_id = written.id
                       OR EXISTS (SELECT 1 FROM jsonb_array_elements(dependency.context_info -> 'path') hop
                                  WHERE written.table_name IN (hop ->> 'from_table', hop ->> 'to_table', hop ->> 'fk_source_table')))
+           ), EXISTS (
+               SELECT 1 FROM table_definitions written
+               JOIN schemas s ON s.id = written.schema_id
+               JOIN profile_modules p ON p.scope_name = s.name
+               WHERE written.id = ANY($1) AND p.module_id = ANY($2::TEXT[])
+                 AND EXISTS (SELECT 1 FROM table_definition_links WHERE source_table_id = written.id)
+               GROUP BY written.id HAVING count(*) = cardinality($2)
            )"#,
     )
     .bind(table_definition_ids)
-    .fetch_one(executor)
+    .bind(&crate::modules::einvoicing::POSTING_MODULES[..])
+    .fetch_one(&mut *connection)
     .await
     .map_err(|error| {
         crate::error::internal(format!("Failed to determine insert isolation: {error}"))
-    })
+    })?;
+    if required || !invoice_candidate {
+        return Ok(required);
+    }
+    crate::modules::einvoicing::inserts_invoice_lines(connection, table_definition_ids).await
 }
 
 /// Inserts new record into a table with validation through associated scripts.
@@ -405,7 +418,8 @@ async fn post_table_data_attempt(
         .await
         {
             Ok(resolved) => {
-                requires_serializable_insert(db_pool, &[resolved.table_definition_id]).await?
+                let mut connection = db_pool.acquire().await.map_err(crate::error::internal)?;
+                requires_serializable_insert(&mut connection, &[resolved.table_definition_id]).await?
             }
             // The transaction below reports why the table cannot be resolved.
             Err(_) => false,

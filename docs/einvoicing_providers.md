@@ -101,8 +101,11 @@ The server uses the configured UBL mapping to keep type 384 rows and their
 mapped repeating lines out of automatic journal posting. A row already
 posted to a journal cannot be converted into a correction. The server
 also blocks conflicting outbound mappings and attempts to post an issued
-or submitted correction as an ordinary invoice. Use a new source row for
-each document.
+or submitted correction as an ordinary invoice. You can edit a draft
+correction and change its type while it is empty. Once it contains lines
+with automatic posting rules, changing it to an ordinary invoice would
+leave those lines unposted. Kompress blocks that change. Create a separate
+invoice instead.
 
 Kompress compares the correction against exactly one issued 380 XML or
 accepted standalone 380 send in this profile. Both parties must be Slovak

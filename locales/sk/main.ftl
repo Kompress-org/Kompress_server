@@ -3493,3 +3493,4 @@ server-correction-unchanged = Opravná faktúra musí zmeniť aspoň jeden nefin
 server-correction-posted = Zaúčtovanú faktúru ani jej položku nemožno zmeniť na opravnú faktúru. Vytvorte samostatný záznam opravy.
 server-correction-mapping-conflict = Mapovania faktúr sa nezhodujú v tom, či tento riadok patrí k opravnej faktúre. Skontrolujte kód typu a odkazy na faktúry.
 server-correction-reclassified = Vystavenú alebo odoslanú opravnú faktúru nemožno zaúčtovať ako bežnú faktúru. Vytvorte samostatný záznam faktúry.
+server-correction-unposted-lines = Po zmene tejto opravnej faktúry na bežnú faktúru by existujúce položky zostali nezaúčtované. Vytvorte samostatnú faktúru.
