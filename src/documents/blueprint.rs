@@ -481,10 +481,7 @@ fn validate_contract(
             common::alias::canonical_table_name(&binding.template_name),
             binding.template_source_sha256.clone(),
         );
-        if !template_fields
-            .get(&template_key)
-            .is_some_and(|fields| fields.contains(&binding.field_path))
-        {
+        if !template_fields.contains_key(&template_key) {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-fc9543550a0a",
@@ -734,11 +731,16 @@ fn validate_contract(
         let declared = template_fields
             .get(&key)
             .expect("validated template version");
-        let bound = binding_paths
-            .iter()
-            .filter_map(|(binding_key, path)| (binding_key == &key).then_some(path))
-            .collect::<HashSet<_>>();
-        if declared.len() != bound.len() || !declared.iter().all(|path| bound.contains(path)) {
+        let bound = blueprint.invoice_bindings.iter()
+            .filter(|binding| {
+                common::alias::canonical_table_name(&binding.template_name) == key.0
+                    && binding.template_source_sha256 == key.1
+            })
+            .map(|binding| binding.field_path.clone())
+            .collect::<Vec<_>>();
+        // The template shows a subset of the bound fields.
+        super::table_definition::group_fields_by_scope(bound.clone())?;
+        if !declared.iter().all(|path| bound.contains(path)) {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-af794fb6a8bb",
@@ -1468,6 +1470,20 @@ mod operation_tests {
         normalize_contract(&mut contract);
         normalize_contract(&mut expected);
         assert_eq!(contract, expected);
+        // The template source shows only a subset of the bound fields.
+        let mut extra = contract.invoice_bindings[0].clone();
+        extra.field_path = "customer_name".into();
+        extra.ordinal = 1;
+        contract.invoice_bindings.push(extra);
+        assert!(validate_contract(&contract, &tables, &created, DocumentFormat::PlainText).is_ok());
+        contract.invoice_bindings[1].field_path = "customer.name".into();
+        let overlap = validate_contract(&contract, &tables, &created, DocumentFormat::PlainText).unwrap_err();
+        assert_eq!(overlap.metadata().get("kompress-message-key").unwrap(), "server-document-field-path-overlap");
+        contract.invoice_bindings[1].field_path = "customer_name".into();
+        let shown = contract.invoice_bindings.remove(0);
+        let missing = validate_contract(&contract, &tables, &created, DocumentFormat::PlainText).unwrap_err();
+        assert_eq!(missing.metadata().get("kompress-message-key").unwrap(), "server-template-af794fb6a8bb");
+        contract.invoice_bindings = vec![shown];
         tables[0].columns[0].field_type = Some(common::field_type::FieldType::Link("Other".into()));
         let created = created_from(&tables);
         assert!(validate_contract(&contract, &tables, &created, DocumentFormat::PlainText).is_err());
