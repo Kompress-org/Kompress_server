@@ -46,6 +46,50 @@ own participant or `0245:9999999999`. Test a transfer failure with
 receipts are unsigned samples. Keep production and sandbox on separate
 channels.
 
+### Send an invoice for two chairs to your own sandbox inbox
+
+Under **E-invoicing → Ready-made setups**, select **Apply** for
+[`sk-efaktura-peppol-bis3`](../src/modules/einvoicing/presets/sk_efaktura_peppol_bis3.json)
+once. Configure **eFaktúra** as above and confirm **Sandbox (simulated)**.
+Use **Record → New row** and **Save** in this order. The link picker uses
+saved record IDs for **Seller**, **Buyer** and **Invoice**. Keep the IČO
+and invoice number in their own fields.
+
+| Table | Enter these values | UBL result |
+|---|---|---|
+| 1. `einvoice_parties` | Create two rows with **Name**, **Street**, **City**, **Postal code**, **Country**. A is `Kompress Sandbox A`, `Testovacia 1`, `Bratislava`, `81101`, `SK`. B is `Kompress Sandbox B`, `Testovacia 2`, `Žilina`, `01001`, `SK`. | Supplier and customer names and addresses |
+| Both party rows | From your sandbox `0245:<DIČ>`, enter the ten digits in both **Tax ID** and **Electronic address**. Set **Electronic address scheme** to `0245`, **Registration ID** (test IČO) to `12345679` and **VAT ID** to `SK<DIČ>`. | `EndpointID` uses **Electronic address** and its `schemeID`. Legal and VAT identifiers map to separate `CompanyID` elements. |
+| 2. `einvoices` | Link **Seller** to A and **Buyer** to B. Use a fresh **Number** such as `KOMPRESS-CHAIRS-1`, today for **Issue date**, **Delivery date** and **Due date**, **Type code** `380`, **Currency code** `EUR`, **Buyer reference** `SANDBOX`, **Payment means** `10`. | Invoice `ID`, parties, dates and `PaymentMeansCode` |
+| Same invoice row | **Line total** and **Tax exclusive total** `20.00`, **Tax total** `4.60`, **Tax inclusive total** and **Payable amount** `24.60`. | `TaxTotal` and `LegalMonetaryTotal` |
+| 3. `einvoice_lines` | Link **Invoice** to the saved invoice. **Line ID** `1`, **Item** `Stolička`, **Quantity** `2`, **Unit** `H87`, **Unit price** `10.00`, **Line amount** `20.00`, **VAT category** `S`, **VAT rate** `23`. | One `InvoiceLine` |
+| 4. `einvoice_vat` | Link **Invoice** to the same invoice. **Taxable amount** `20.00`, **VAT category** `S`, **VAT rate** `23`, **Tax amount** `4.60`. | One `TaxSubtotal` |
+
+In **E-invoicing → Check and send**, select **eFaktúra** and enter the
+`einvoices` row's **Record ID**. **Check** builds and displays the XML
+locally. Verify the two matching endpoints and the **24.60 EUR** payable.
+**Send** transmits the XML to iPoštár for validation and submission.
+After simulated delivery, choose **Received documents → Receive now**
+and open the invoice's **Original XML**. **Refresh** reloads the stored
+list only. Receiving neither approves the invoice nor posts a journal.
+
+To generate this XML locally without an API key, use a SQLx test database
+and set `IPOSTAR_SANDBOX_XML_PATH` to a file that does not yet exist.
+
+```sh
+IPOSTAR_SANDBOX_XML_PATH=chairs.xml cargo test -p server --lib modules::einvoicing::tests::database::ipostar::blueprint_chairs_xml -- --exact
+```
+
+The optional [server test](../src/modules/einvoicing/tests/database/ipostar.rs)
+**sends one invoice**. With SQLx test database access, privately set
+`IPOSTAR_SANDBOX_API_KEY`, `IPOSTAR_SANDBOX_PARTICIPANT` and a fresh
+`IPOSTAR_SANDBOX_REFERENCE` (up to 40 ASCII letters, digits or hyphens).
+Use an empty sandbox inbox or set `IPOSTAR_SANDBOX_PREVIOUS_REFERENCE`
+to a previous copy of this example. From the workspace root run
+
+```sh
+cargo test -p server --lib modules::einvoicing::tests::database::ipostar::sandbox_blueprint_round_trip -- --ignored --exact --nocapture
+```
+
 ### Change or rotate credentials
 
 Disable the channel, replace its API key, then test the saved settings

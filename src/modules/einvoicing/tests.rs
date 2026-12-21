@@ -114,6 +114,8 @@ fn formats_that_cannot_check_anything_are_rejected() {
 }
 
 pub(super) mod database {
+    mod ipostar;
+
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
