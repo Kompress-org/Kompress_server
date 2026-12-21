@@ -207,8 +207,9 @@ a new send. An accepted issued invoice remains protected across revisions.
 
 ## Implementation and provider limits
 
-The workspace's `digital-postman` crate owns the two network adapters,
-bounded responses, validation reports and typed submission outcomes.
+The server's standalone [`digital-postman` crate](../crates/digital-postman/)
+contains the two network adapters, bounded responses, validation reports
+and typed submission outcomes.
 [The server](../src/modules/einvoicing/postman/) maintains the channel
 identity, review integration, inbox checkpoints and delivery tracking.
 `ListProviders` reports supported capabilities and credential names.
