@@ -1,6 +1,8 @@
 //! Automatic posting for the accounting workflow.
 
 use crate::modules::accounting::accounts::tracking::record_journal_lines;
+use crate::catalog::shared::cell::Cell;
+use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::column_types::stored_decimal::StoredDecimal;
 use jiff::civil::Date;
@@ -133,6 +135,7 @@ pub async fn post_after_insert(
         source_row_revision,
         selected_by_user_id,
         None,
+        None,
     )
     .await?;
     set_conversion_link(tx, schema_id, table_definition_id, source_record_id).await?;
@@ -231,6 +234,7 @@ async fn plan_source(
     _qualified_table: &str,
     source_record_id: i64,
     original_journal_id: Option<i64>,
+    previous: Option<&PhysicalRow<Cell>>,
 ) -> Result<Option<SourcePlan>, Status> {
     let definition = sqlx::query_as!(
         AccountingDefinition,
@@ -254,6 +258,11 @@ async fn plan_source(
     let Some(definition) = definition else {
         return Ok(None);
     };
+    if crate::modules::einvoicing::nonfinancial_correction(
+        tx, schema_id, table_definition_id, source_record_id, previous,
+    ).await? {
+        return Ok(None);
+    }
     validate_accounting_columns(
         &definition.name_physical_column,
         &definition.account_physical_column,
@@ -337,9 +346,10 @@ async fn post_source(
     tx: &mut Transaction<'_, Postgres>, schema_id: i64, table_definition_id: i64,
     table_name: &str, qualified_table: &str, source_record_id: i64,
     source_row_revision: i64, selected_by_user_id: Option<Uuid>, original_journal_id: Option<i64>,
+    previous: Option<&PhysicalRow<Cell>>,
 ) -> Result<Option<i64>, Status> {
     let Some(plan) = plan_source(tx, schema_id, table_definition_id, table_name, qualified_table,
-        source_record_id, original_journal_id).await? else {
+        source_record_id, original_journal_id, previous).await? else {
         return Ok(None);
     };
     apply_source_plan(tx, schema_id, table_definition_id, source_record_id, source_row_revision,
@@ -355,6 +365,7 @@ pub async fn repost_after_update(
     qualified_table: &str,
     source_record_id: i64,
     source_row_revision: i64,
+    previous: Option<&PhysicalRow<Cell>>,
     row_changed: bool,
     selected_by_user_id: Option<Uuid>,
 ) -> Result<Option<i64>, Status> {
@@ -373,6 +384,13 @@ pub async fn repost_after_update(
         ))
     })?;
     if !accounting_enabled {
+        // A header without its own posting rule can still change the
+        // accounting treatment of its lines.
+        if row_changed {
+            crate::modules::einvoicing::nonfinancial_correction(
+                tx, schema_id, table_definition_id, source_record_id, previous,
+            ).await?;
+        }
         return Ok(None);
     }
 
@@ -396,6 +414,7 @@ pub async fn repost_after_update(
         source_row_revision,
         selected_by_user_id,
         original_journal_id,
+        previous,
     )
     .await?;
     set_conversion_link(tx, schema_id, table_definition_id, source_record_id).await?;

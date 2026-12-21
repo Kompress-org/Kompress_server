@@ -1,7 +1,5 @@
-//! Shared calculations for Peppol invoice and credit note XML. The V3 snapshot
+//! Shared calculations for Peppol invoice and credit note XML. The snapshot
 //! captures the inputs and findings so opening a review never reruns a rule.
-
-use std::ops::Deref;
 
 use common::iso_money::{
     IsoMoney, can_pad_to_currency, format_decimal, money_text, money_to_proto,
@@ -14,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use tonic::Status;
 
 use super::format::{Issue, Severity};
-use super::incoming_snapshot::{Amount, InvoiceV2};
+use crate::digest::sha256_hex;
 use crate::modules::xml::invalid_document;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -23,10 +21,64 @@ pub(super) enum Direction {
     Outgoing,
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Kind {
+    Invoice,
+    CreditNote,
+    Correction,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(transparent)]
+pub(super) struct Amount(#[serde(with = "common::iso_money::serde")] pub IsoMoney);
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct InvoiceV3 {
-    pub review: InvoiceV2,
+pub(super) struct Line {
+    pub id: String,
+    pub description: String,
+    pub quantity: String,
+    pub unit: String,
+    pub net: Amount,
+    pub vat_rate: String,
+    pub pricing: Pricing,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct VatBreakdown {
+    pub category: String,
+    pub rate: String,
+    pub taxable: Amount,
+    pub tax: Amount,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Invoice {
+    pub kind: Kind,
+    pub number: String,
+    pub issue_date: String,
+    pub due_date: String,
+    pub supplier: String,
+    pub supplier_id: String,
+    pub customer: String,
+    pub customer_id: String,
+    pub net: Amount,
+    pub tax: Amount,
+    pub gross: Amount,
+    pub payable: Amount,
+    pub lines: Vec<Line>,
+    pub prepaid: Option<Amount>,
+    pub rounding: Option<Amount>,
+    pub buyer_reference: String,
+    pub order_reference: String,
+    pub prior_invoice_numbers: Vec<String>,
+    pub vat_breakdown: Vec<VatBreakdown>,
+    pub allowances: Option<Amount>,
+    pub charges: Option<Amount>,
+    pub vat_differences: Vec<Difference>,
     pub supplier_details: PartyDetails,
     pub customer_details: PartyDetails,
     pub payee_name: String,
@@ -35,14 +87,30 @@ pub(super) struct InvoiceV3 {
     pub delivery_address: Option<Address>,
     pub payments: Vec<Payment>,
     pub adjustments: Vec<Adjustment>,
-    pub pricing: Vec<Pricing>,
     pub discrepancies: Vec<Discrepancy>,
 }
 
-impl Deref for InvoiceV3 {
-    type Target = InvoiceV2;
-    fn deref(&self) -> &Self::Target {
-        &self.review
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Difference {
+    pub category: String,
+    pub rate: String,
+    pub taxable: Amount,
+    pub declared: Amount,
+    pub calculated: Amount,
+    pub difference: Amount,
+}
+
+impl Difference {
+    pub fn to_proto(&self) -> api::ReceivedVatDifference {
+        api::ReceivedVatDifference {
+            category: self.category.clone(),
+            rate: self.rate.clone(),
+            taxable: Some(money_to_proto(&self.taxable.0)),
+            declared: Some(money_to_proto(&self.declared.0)),
+            calculated: Some(money_to_proto(&self.calculated.0)),
+            difference: Some(money_to_proto(&self.difference.0)),
+        }
     }
 }
 
@@ -91,7 +159,6 @@ pub(super) struct Payment {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Pricing {
-    pub line_id: String,
     pub unit_price: Amount,
     #[serde(with = "common::decimal::serde")]
     pub base_quantity: Decimal,
@@ -241,7 +308,48 @@ impl Discrepancy {
     }
 }
 
-impl InvoiceV3 {
+impl Invoice {
+    /// The duplicate key stays independent of protobuf numbering, receiving
+    /// channel, snapshot format and future changes to the review fields.
+    pub(super) fn identity(&self) -> Result<String, Status> {
+        let key = serde_json::to_vec(&(
+            self.supplier_id.to_ascii_lowercase(),
+            // A correction has its own invoice number. It cannot reserve a
+            // second copy of the same supplier invoice under a different kind.
+            match self.kind {
+                Kind::Correction => Kind::Invoice,
+                kind => kind,
+            },
+            self.number.trim(),
+            &self.issue_date,
+        ))
+        .map_err(crate::error::internal)?;
+        Ok(sha256_hex(&key))
+    }
+
+    // Validate the links and signed amounts in the frozen evidence without
+    // running today's parser or replacing any historical VAT decision.
+    fn consistent_differences(&self) -> bool {
+        let mut breakdown = self.vat_breakdown.iter();
+        let currency = self.gross.0.currency();
+        self.vat_differences.iter().all(|warning| {
+            let Some(group) = breakdown.find(|vat| {
+                vat.category == warning.category && vat.rate == warning.rate
+            }) else {
+                return false;
+            };
+            warning.taxable.0 == group.taxable.0
+                && warning.declared.0 == group.tax.0
+                && warning.taxable.0.currency() == currency
+                && warning.declared.0.currency() == currency
+                && warning.calculated.0.currency() == currency
+                && warning.difference.0.currency() == currency
+                && !warning.difference.0.amount().is_zero()
+                && warning.declared.0.amount().checked_sub(*warning.calculated.0.amount())
+                    == Some(*warning.difference.0.amount())
+        })
+    }
+
     pub(super) fn blocked(&self) -> bool {
         self.discrepancies
             .iter()
@@ -273,25 +381,31 @@ impl InvoiceV3 {
         };
         // Findings are stored in XML order. Match each to its captured
         // source once, without trusting display paths or rerunning the math.
-        let mut prices = self.pricing.iter();
+        let mut prices = self.lines.iter();
         let mut lines = self.lines.iter();
         let mut adjustments = self
-            .pricing
+            .lines
             .iter()
-            .flat_map(|price| {
-                price
+            .flat_map(|line| {
+                line.pricing
                     .adjustments
                     .iter()
-                    .map(move |item| (price.line_id.as_str(), item))
+                    .map(move |item| (line.id.as_str(), item))
             })
             .chain(self.adjustments.iter().map(|item| ("", item)));
         let mut seen = std::collections::HashSet::new();
-        self.review.consistent_differences()
+        let mut line_ids = std::collections::HashSet::new();
+        self.consistent_differences()
+            && [&self.net, &self.tax, &self.payable].into_iter().all(same_currency)
+            && [&self.prepaid, &self.rounding, &self.allowances, &self.charges]
+                .into_iter().flatten().all(same_currency)
+            && !self.vat_breakdown.is_empty()
+            && self.vat_breakdown.iter().all(|vat| same_currency(&vat.taxable) && same_currency(&vat.tax))
             && !self.lines.is_empty()
-            && self.lines.len() == self.pricing.len()
-            && self.lines.iter().zip(&self.pricing).all(|(line, price)| {
+            && self.lines.iter().all(|line| {
+                let price = &line.pricing;
                 !line.id.is_empty()
-                    && line.id == price.line_id
+                    && line_ids.insert(&line.id)
                     && same_currency(&line.net)
                     && same_currency(&price.unit_price)
                     && price.base_quantity > Decimal::ZERO
@@ -320,10 +434,10 @@ impl InvoiceV3 {
                         Rule::LineNet => lines.any(|line| {
                             line.id == finding.line_id && line.net.0 == finding.declared.0
                         }),
-                        Rule::Price => prices.any(|price| {
-                            price.line_id == finding.line_id
-                                && price.gross_price.is_some()
-                                && price.unit_price.0 == finding.declared.0
+                        Rule::Price => prices.any(|line| {
+                            line.id == finding.line_id
+                                && line.pricing.gross_price.is_some()
+                                && line.pricing.unit_price.0 == finding.declared.0
                         }),
                         Rule::Adjustment => adjustments.any(|(id, item)| {
                             id == finding.line_id.as_str()
@@ -336,52 +450,81 @@ impl InvoiceV3 {
     }
 
     pub(super) fn to_proto(&self) -> api::ReceivedInvoice {
-        let mut value = self.review.invoice.to_proto();
-        value.supplier_vat_ids = self.supplier_details.vat_ids.clone();
-        value.customer_vat_ids = self.customer_details.vat_ids.clone();
-        value.supplier_address = self
-            .supplier_details
-            .address
-            .as_ref()
-            .map(Address::to_proto);
-        value.customer_address = self
-            .customer_details
-            .address
-            .as_ref()
-            .map(Address::to_proto);
-        value.payee_name = self.payee_name.clone();
-        value.tax_representative = self.tax_representative.clone();
-        if let Some(details) = &self.representative_details {
-            value.representative_vat_ids = details.vat_ids.clone();
-            value.representative_address = details.address.as_ref().map(Address::to_proto);
-        }
-        value.delivery_address = self.delivery_address.as_ref().map(Address::to_proto);
-        value.payments = self
-            .payments
-            .iter()
-            .map(|payment| api::ReceivedPayment {
+        let optional =
+            |value: &Option<Amount>| value.as_ref().map(|value| money_to_proto(&value.0));
+        api::ReceivedInvoice {
+            kind: match self.kind {
+                Kind::Invoice => api::ReceivedKind::Invoice,
+                Kind::CreditNote => api::ReceivedKind::CreditNote,
+                Kind::Correction => api::ReceivedKind::Correction,
+            }
+            .into(),
+            number: self.number.clone(),
+            issue_date: self.issue_date.clone(),
+            due_date: self.due_date.clone(),
+            supplier: self.supplier.clone(),
+            supplier_id: self.supplier_id.clone(),
+            customer: self.customer.clone(),
+            customer_id: self.customer_id.clone(),
+            currency: self.gross.0.currency().iso_alpha_code.into(),
+            net: Some(money_to_proto(&self.net.0)),
+            tax: Some(money_to_proto(&self.tax.0)),
+            gross: Some(money_to_proto(&self.gross.0)),
+            payable: Some(money_to_proto(&self.payable.0)),
+            lines: self
+                .lines
+                .iter()
+                .map(|line| api::ReceivedLine {
+                    id: line.id.clone(),
+                    description: line.description.clone(),
+                    quantity: line.quantity.clone(),
+                    unit: line.unit.clone(),
+                    net: Some(money_to_proto(&line.net.0)),
+                    vat_rate: line.vat_rate.clone(),
+                    unit_price: Some(money_to_proto(&line.pricing.unit_price.0)),
+                    base_quantity: format_decimal(&line.pricing.base_quantity),
+                    vat_category: line.pricing.vat_category.clone(),
+                    gross_price: optional(&line.pricing.gross_price),
+                    price_discount: optional(&line.pricing.price_discount),
+                    adjustments: line.pricing.adjustments.iter().map(Adjustment::to_proto).collect(),
+                })
+                .collect(),
+            prepaid: optional(&self.prepaid),
+            rounding: optional(&self.rounding),
+            buyer_reference: self.buyer_reference.clone(),
+            order_reference: self.order_reference.clone(),
+            prior_invoice_numbers: self.prior_invoice_numbers.clone(),
+            vat_breakdown: self
+                .vat_breakdown
+                .iter()
+                .map(|vat| api::ReceivedVat {
+                    category: vat.category.clone(),
+                    rate: vat.rate.clone(),
+                    taxable: Some(money_to_proto(&vat.taxable.0)),
+                    tax: Some(money_to_proto(&vat.tax.0)),
+                })
+                .collect(),
+            allowances: optional(&self.allowances),
+            charges: optional(&self.charges),
+            supplier_vat_ids: self.supplier_details.vat_ids.clone(),
+            customer_vat_ids: self.customer_details.vat_ids.clone(),
+            supplier_address: self.supplier_details.address.as_ref().map(Address::to_proto),
+            customer_address: self.customer_details.address.as_ref().map(Address::to_proto),
+            payee_name: self.payee_name.clone(),
+            tax_representative: self.tax_representative.clone(),
+            representative_vat_ids: self.representative_details.as_ref()
+                .map(|details| details.vat_ids.clone()).unwrap_or_default(),
+            representative_address: self.representative_details.as_ref()
+                .and_then(|details| details.address.as_ref()).map(Address::to_proto),
+            delivery_address: self.delivery_address.as_ref().map(Address::to_proto),
+            payments: self.payments.iter().map(|payment| api::ReceivedPayment {
                 code: payment.code.clone(),
                 account_id: payment.account_id.clone(),
                 account_name: payment.account_name.clone(),
                 reference: payment.reference.clone(),
-            })
-            .collect();
-        value.adjustments = self.adjustments.iter().map(Adjustment::to_proto).collect();
-        for (line, price) in value.lines.iter_mut().zip(&self.pricing) {
-            line.unit_price = Some(money_to_proto(&price.unit_price.0));
-            line.base_quantity = format_decimal(&price.base_quantity);
-            line.vat_category = price.vat_category.clone();
-            line.gross_price = price
-                .gross_price
-                .as_ref()
-                .map(|value| money_to_proto(&value.0));
-            line.price_discount = price
-                .price_discount
-                .as_ref()
-                .map(|value| money_to_proto(&value.0));
-            line.adjustments = price.adjustments.iter().map(Adjustment::to_proto).collect();
+            }).collect(),
+            adjustments: self.adjustments.iter().map(Adjustment::to_proto).collect(),
         }
-        value
     }
 }
 
@@ -542,11 +685,11 @@ impl Validator {
     pub(super) fn line(
         &mut self,
         path: &str,
+        line: &str,
         price: &Pricing,
         quantity: Decimal,
         declared: IsoMoney,
     ) -> Result<(), Status> {
-        let line = &price.line_id;
         // The price-level discount is already reflected in PriceAmount (R046).
         if let (Some(gross), Some(discount)) = (&price.gross_price, &price.price_discount) {
             self.record(

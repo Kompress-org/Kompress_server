@@ -28,7 +28,7 @@ Server (`server/src/modules/einvoicing/`):
 | `providers.rs` (new) | Known SAPI-SK access points with base URLs (list below). |
 | `storage.rs`, `service.rs`, `grpc.rs` | Channels select a protocol, credentials and participant ID. Deliveries keep the provider's document ID. The inbox exposes receipts with `ListReceivedDocuments` and the original XML and review details with `GetReceivedDocument`. |
 | `incoming.rs`, `incoming_invoice.rs` | Prepare the invoice for review, record the decision and create a journal on the accountant's request. |
-| `blueprint.rs` | Channels carry protocol, participant and inbound mapping. Older blueprints without `protocol` import as `http_post` (unchanged behaviour). |
+| `blueprint.rs` | Channels specify a protocol, participant and outgoing mapping. |
 | `presets/sk_efaktura_peppol_bis3.json` | The SK eFaktúra preset channel now uses SAPI-SK. |
 | `migrations/modules/einvoicing/20261017213456_create_einvoicing.sql` | Columns above; `e_inbox` table, unique per (channel, provider document id) so two concurrent receives cannot keep a document twice; `settled_at` and `archive_requested` record how far a received document got. |
 
@@ -43,9 +43,9 @@ permissions, duplicate rules and separate accounting step.
 
 Review and issuance use the built-in checks and [optional local checks](peppol_validation.md).
 Only an explicit send transmits the invoice to the selected provider. Direct HTTP
-delivery remains available for independent XML contracts. An invoice or credit
-note claiming Peppol Billing by its customization or process ID needs SAPI for
-delivery, even when local validation is disabled. On drafts and issued invoices,
+delivery remains available for independent XML contracts. Peppol Billing
+documents and all UBL type 384 corrections need SAPI for delivery, even when
+local validation is disabled. On drafts and issued invoices,
 `CheckDocument` sets `requires_provider_validation` for SAPI channels. Reviewers
 can see this requirement without permission to list channels.
 
@@ -84,6 +84,44 @@ for each company and use the [integration guide](https://test.ap.mrp.sk/manual/i
 and [OpenAPI contract](https://test.ap.mrp.sk/api-docs) to configure access.
 Use sample data in the sandbox before connecting live invoices. Validation
 discloses the full XML to the provider even when the subsequent send is blocked.
+
+## Sending a Slovak non-financial correction
+
+Create a separate invoice row with its own number and issue date. Set
+`Type code` to `384`, enter the 380 invoice's `Original invoice number`
+(BT-25) and optionally its `Original issue date` (BT-26). The SK preset
+maps these to the invoice document reference under `cac:BillingReference`.
+Add the same fields to custom mappings. Keep the original row intact.
+
+The optional `Payment provider ID` field (BT-86) accepts a BIC or clearing
+code. Leave it empty to omit the bank branch from the XML. The correction
+review flags changes to this field separately from the IBAN.
+
+The server uses the configured UBL mapping to keep type 384 rows and their
+mapped repeating lines out of automatic journal posting. A row already
+posted to a journal cannot be converted into a correction. The server
+also blocks conflicting outbound mappings and attempts to post an issued
+or submitted correction as an ordinary invoice. You can edit a draft
+correction and change its type while it is empty. Once it contains lines
+with automatic posting rules, changing it to an ordinary invoice would
+leave those lines unposted. Kompress blocks that change. Create a separate
+invoice instead.
+
+Kompress compares the correction against exactly one issued 380 XML or
+accepted standalone 380 send in this profile. Both parties must be Slovak
+and their electronic addresses must match. Use the same source table and
+include all original source tables in the current authorized selection.
+Missing or ambiguous originals, changed amounts and unsupported changes
+block the correction. Review each before and after value, especially any
+bank details, before issuing or sending.
+
+Issuing a document freezes the comparison and original XML digest with
+the new revision. For a standalone send, pass the checked
+`review_sha256` in `correction_review_sha256`. Changes to the XML,
+destination, format or comparison require another review. The optional local
+report cannot authorize a correction or invalidate a completed review. After
+provider validation the server checks the original and the changes again
+before reserving the delivery.
 
 ## Recovering an outgoing submission
 
@@ -188,9 +226,9 @@ Run 2026-10-13 against the test database from `.env_test`.
   - the send envelope, headers and checksum;
   - 400 → rejected, 429 → failed (retry later);
   - a sender that is not the channel's participant is refused before sending;
-  - receiving over two pages: an invoice, a credit note read by the credit
-    note mapping, a document addressed to another company kept but not
-    imported, archiving, a document the access point cannot hand over;
+  - receiving an invoice and a credit note over two pages, blocking a
+    document addressed to another company, archiving and handling a
+    document the access point cannot hand over
   - a repeated listing only acknowledges again and keeps nothing twice;
   - invalid channel settings are refused.
 

@@ -697,6 +697,7 @@ impl Capability for AccountingCapability {
                         table.qualified_table,
                         record_id()?,
                         context.revision,
+                        context.previous,
                         context.changes.is_some_and(|changes| changes.iter().any(|(column, value)|
                             !value.same_value(context.previous.and_then(|previous| previous.get(column)).unwrap_or(&crate::catalog::shared::cell::Cell::Empty)))),
                         context.actor_id,

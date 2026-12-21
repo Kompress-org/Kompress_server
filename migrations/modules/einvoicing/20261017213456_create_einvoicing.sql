@@ -46,7 +46,6 @@ CREATE TABLE einvoicing_channels (
     protocol TEXT NOT NULL,
     credentials JSONB NOT NULL DEFAULT '{}',
     participant_id TEXT NOT NULL DEFAULT '',
-    inbound_mapping_id BIGINT REFERENCES xml_mappings(id),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -76,6 +75,9 @@ CREATE TABLE einvoicing_deliveries (
     http_status INTEGER NOT NULL DEFAULT 0,
     response TEXT NOT NULL DEFAULT '',
     document_sha256 TEXT NOT NULL,
+    invoice_number_key TEXT,
+    invoice_issue_date DATE,
+    corrects_xml_sha256 TEXT,
     provider_document_id TEXT NOT NULL DEFAULT '',
     xml TEXT NOT NULL DEFAULT '',
     archive_requested BOOLEAN NOT NULL DEFAULT FALSE,
@@ -84,6 +86,16 @@ CREATE TABLE einvoicing_deliveries (
 );
 
 CREATE INDEX einvoicing_deliveries_record_idx ON einvoicing_deliveries (channel_id, record_id);
+
+CREATE INDEX einvoicing_delivery_invoice_reference
+    ON einvoicing_deliveries (schema_id, invoice_number_key, invoice_issue_date)
+    WHERE invoice_number_key IS NOT NULL;
+
+-- A correction keeps its own number even when sent via another mapping or record.
+CREATE UNIQUE INDEX einvoicing_correction_send_idx
+    ON einvoicing_deliveries (schema_id, invoice_number_key)
+    WHERE corrects_xml_sha256 IS NOT NULL AND NOT retried
+      AND status IN ('pending', 'accepted', 'failed', 'unconfirmed');
 
 -- A new layout or channel is still the same invoice. Reserve the send
 -- before calling the provider, including while its answer is uncertain.
@@ -95,8 +107,6 @@ CREATE UNIQUE INDEX einvoicing_issued_send_idx
 CREATE UNIQUE INDEX einvoicing_standalone_send_idx
     ON einvoicing_deliveries (channel_id, source_table_id, record_id)
     WHERE document_run_id IS NULL AND status IN ('pending', 'failed', 'unconfirmed');
-
-CREATE INDEX einvoicing_channels_inbound_mapping_idx ON einvoicing_channels (inbound_mapping_id);
 
 -- Documents received on a channel, kept as received. A document is settled
 -- once its review data or error and any requested archive are durable.
@@ -111,10 +121,7 @@ CREATE TABLE e_inbox (
     xml_sha256 TEXT NOT NULL,
     receiver TEXT NOT NULL,
     archive_requested BOOLEAN NOT NULL DEFAULT FALSE,
-    record_id BIGINT,
-    import_id BIGINT REFERENCES xml_imports(id) ON DELETE SET NULL,
-    import_error TEXT NOT NULL DEFAULT '',
-    -- Opaque, versioned review evidence. Number and identity are lookup fields.
+    -- Immutable review evidence. Number and identity are lookup fields.
     invoice_snapshot BYTEA,
     invoice_number TEXT,
     invoice_identity TEXT,
@@ -129,6 +136,9 @@ CREATE TABLE e_inbox (
     decided_snapshot_sha256 TEXT,
     vat_acknowledged BOOLEAN NOT NULL DEFAULT FALSE,
     calculation_acknowledged BOOLEAN NOT NULL DEFAULT FALSE,
+    correction_original_id BIGINT REFERENCES e_inbox(id),
+    replaces_payment_correction_id BIGINT REFERENCES e_inbox(id),
+    payment_change_acknowledged BOOLEAN NOT NULL DEFAULT FALSE,
     rejection_reason TEXT NOT NULL DEFAULT '',
     journal_id BIGINT,
     journal_request_sha256 TEXT,
@@ -146,11 +156,13 @@ CREATE TABLE e_inbox (
 CREATE UNIQUE INDEX einvoicing_received_document_key ON e_inbox (channel_id, provider_document_id);
 -- Preserve every provider receipt. Only one can be approved for this supplier document.
 CREATE UNIQUE INDEX einvoicing_approved_invoice_key ON e_inbox (schema_id, invoice_identity)
+    WHERE review_status IN ('approved', 'journaled', 'closed_without_posting', 'correction_accepted');
+CREATE INDEX einvoicing_original_number_idx ON e_inbox USING HASH (invoice_number)
     WHERE review_status IN ('approved', 'journaled', 'closed_without_posting');
+CREATE INDEX einvoicing_accepted_correction_idx ON e_inbox (schema_id, correction_original_id)
+    WHERE review_status = 'correction_accepted';
 CREATE INDEX einvoicing_received_channel_idx ON e_inbox (channel_id, id DESC);
 CREATE INDEX einvoicing_received_schema_idx ON e_inbox (schema_id, id DESC);
-
-CREATE INDEX einvoicing_received_import_idx ON e_inbox (import_id);
 
 -- One event per committed review revision. A re-check may yield the same digest.
 CREATE TABLE e_inbox_review_history (
@@ -165,9 +177,11 @@ CREATE TABLE e_inbox_review_history (
     review_error TEXT NOT NULL,
     vat_acknowledged BOOLEAN NOT NULL,
     calculation_acknowledged BOOLEAN NOT NULL,
+    payment_change_acknowledged BOOLEAN NOT NULL,
+    replaces_payment_correction_id BIGINT,
     journal_id BIGINT,
     source_xml_sha256 TEXT NOT NULL,
-    -- Preserve the superseded bytes on refresh. Other events refer to their digest.
+    -- Preserve the superseded bytes on recheck. Other events refer to their digest.
     prior_snapshot BYTEA,
     prior_sha256 TEXT,
     replacement_sha256 TEXT NOT NULL,

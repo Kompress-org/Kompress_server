@@ -3330,6 +3330,9 @@ async fn finalized_runs_and_snapshots_are_immutable_in_database() {
         "UPDATE doc_draft_cycles SET output_sha256 = 'tampered' WHERE document_run_id = $1 AND schema_id = $2",
         "UPDATE doc_draft_cycles SET invoice_validation = 'tampered' WHERE document_run_id = $1 AND schema_id = $2",
         "UPDATE doc_draft_cycles SET invoice_validation_sha256 = 'tampered' WHERE document_run_id = $1 AND schema_id = $2",
+        "UPDATE doc_draft_cycles SET corrects_xml_sha256 = 'tampered' WHERE document_run_id = $1 AND schema_id = $2",
+        "UPDATE doc_draft_cycles SET invoice_correction = 'tampered' WHERE document_run_id = $1 AND schema_id = $2",
+        "UPDATE doc_draft_cycles SET invoice_correction_sha256 = 'tampered' WHERE document_run_id = $1 AND schema_id = $2",
         "UPDATE doc_runs SET finalized_at = NULL WHERE id = $1 AND schema_id = $2",
         "UPDATE doc_runs SET version = version + 1 WHERE id = $1 AND schema_id = $2",
         "UPDATE doc_runs SET updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND schema_id = $2",
@@ -3790,6 +3793,7 @@ async fn issued_invoice_xml_preserves_the_reviewed_representation() {
     let reviewed = exchange.check_document(check()).await.unwrap().into_inner();
     assert!(reviewed.can_send);
     assert!(reviewed.official_validation.is_none() && reviewed.issued_official_validation.is_none());
+    assert!(reviewed.correction.is_none());
     assert!(reviewed.xml.contains("<Buyer>A &amp; B</Buyer>"));
     assert!(reviewed.xml.contains("<Price currencyID=\"EUR\">10.50</Price>"));
     assert!(reviewed.xml.contains("<Date>2027-01-02</Date>"));
@@ -3822,6 +3826,7 @@ async fn issued_invoice_xml_preserves_the_reviewed_representation() {
     let issued = exchange.check_document(check()).await.unwrap().into_inner();
     assert_eq!(issued.xml, reviewed.xml);
     assert!(issued.official_validation.is_none() && issued.issued_official_validation.is_none());
+    assert!(issued.correction.is_none());
     assert!(issued.xml.contains("<ID>FA-1</ID>"));
     let latest = automatic_document(&db, &profile, &template.template_name, invoice.record_id).await;
     let summary = latest.invoice_xml.unwrap();

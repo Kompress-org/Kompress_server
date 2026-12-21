@@ -11,20 +11,19 @@ use rust_decimal::{Decimal, RoundingStrategy};
 use tonic::Status;
 
 use super::format::{Issue, Severity};
-use super::incoming_snapshot::{Amount, Difference, InvoiceV1, InvoiceV2, Kind, LineV1, VatV1};
 use super::invoice_validation::{
-    Address, Adjustment, AdjustmentKind, Direction, InvoiceV3, PartyDetails, Payment, Pricing,
-    Rule, Validator, add,
+    Address, Adjustment, AdjustmentKind, Amount, Difference, Direction, Invoice, Kind, Line,
+    PartyDetails, Payment, Pricing, Rule, Validator, VatBreakdown, add,
 };
 use super::protocol::Protocol;
 use super::received::{CAC, CBC, CREDIT_NOTE, INVOICE};
 use crate::modules::xml::{self, XmlElement, invalid_document};
 
 #[derive(Clone, Copy)]
-struct Node<'a>(&'a XmlElement);
+pub(super) struct Node<'a>(pub(super) &'a XmlElement);
 
 impl<'a> Node<'a> {
-    fn children(self, ns: &'static str, name: &'static str) -> impl Iterator<Item = Self> {
+    pub(super) fn children(self, ns: &'static str, name: &'static str) -> impl Iterator<Item = Self> {
         self.0.children.iter().filter_map(move |child| {
             (child.name.namespace.as_deref() == Some(ns) && child.name.local == name)
                 .then_some(Self(child))
@@ -40,7 +39,7 @@ impl<'a> Node<'a> {
         Ok(first)
     }
 
-    fn one(self, ns: &'static str, name: &'static str) -> Result<Self, Status> {
+    pub(super) fn one(self, ns: &'static str, name: &'static str) -> Result<Self, Status> {
         self.optional(ns, name)?
             .ok_or_else(|| invalid_document(format!("missing {name}")))
     }
@@ -55,7 +54,7 @@ impl<'a> Node<'a> {
             .ok_or_else(|| invalid_document(format!("missing {}/{key}", self.0.name.local)))
     }
 
-    fn text(self) -> Result<&'a str, Status> {
+    pub(super) fn text(self) -> Result<&'a str, Status> {
         let text = self.0.text.trim();
         if self.0.has_element_children() || text.is_empty() {
             return Err(invalid_document(format!(
@@ -66,15 +65,15 @@ impl<'a> Node<'a> {
         Ok(text)
     }
 
-    fn value(self, name: &'static str) -> Result<&'a str, Status> {
+    pub(super) fn value(self, name: &'static str) -> Result<&'a str, Status> {
         self.one(CBC, name)?.text()
     }
 
-    fn optional_value(self, name: &'static str) -> Result<Option<&'a str>, Status> {
+    pub(super) fn optional_value(self, name: &'static str) -> Result<Option<&'a str>, Status> {
         self.optional(CBC, name)?.map(Node::text).transpose()
     }
 
-    fn decimal(self) -> Result<Decimal, Status> {
+    pub(super) fn decimal(self) -> Result<Decimal, Status> {
         let value = self.text()?;
         if !value
             .bytes()
@@ -129,7 +128,7 @@ impl<'a> Node<'a> {
     }
 }
 
-fn date(text: &str) -> Result<Date, Status> {
+pub(super) fn date(text: &str) -> Result<Date, Status> {
     text.parse::<Date>()
         .ok()
         .filter(|date| date.to_string() == text)
@@ -179,7 +178,7 @@ fn payment(node: Node<'_>) -> Result<Payment, Status> {
     })
 }
 
-fn party(root: Node<'_>, role: &'static str) -> Result<(String, String, PartyDetails), Status> {
+pub(super) fn party(root: Node<'_>, role: &'static str) -> Result<(String, String, PartyDetails), Status> {
     let party = root.one(CAC, role)?.one(CAC, "Party")?;
     let name = party
         .one(CAC, "PartyLegalEntity")?
@@ -336,7 +335,7 @@ fn adjustment(node: Node<'_>, currency: &str, vat: Vat<'_>) -> Result<Adjustment
 }
 
 fn pricing(
-    line: Node<'_>, id: &str, currency: &str, unit: &str, vat: Vat<'_>,
+    line: Node<'_>, currency: &str, unit: &str, vat: Vat<'_>,
 ) -> Result<Pricing, Status> {
     let price = line.one(CAC, "Price")?;
     let unit_price = price.one(CBC, "PriceAmount")?.price(currency)?;
@@ -371,7 +370,7 @@ fn pricing(
         .map(|node| adjustment(node, currency, vat))
         .collect::<Result<_, _>>()?;
     Ok(Pricing {
-        line_id: id.into(), unit_price: Amount(unit_price), base_quantity,
+        unit_price: Amount(unit_price), base_quantity,
         vat_category: vat.category.into(), gross_price, price_discount, adjustments,
     })
 }
@@ -382,7 +381,7 @@ fn vat_total<'a>(
     mut taxable: HashMap<Vat<'a>, IsoMoney>,
     direction: Direction,
     checks: &mut Validator,
-) -> Result<(IsoMoney, Vec<VatV1>, Vec<Difference>), Status> {
+) -> Result<(IsoMoney, Vec<VatBreakdown>, Vec<Difference>), Status> {
     let currency = net.currency().iso_alpha_code;
     let zero = IsoMoney::from_decimal(Decimal::ZERO, net.currency());
     let mut accounting = root.optional_value("TaxCurrencyCode")?;
@@ -436,7 +435,7 @@ fn vat_total<'a>(
         }
         sum_net = add(sum_net, base)?;
         sum_tax = add(sum_tax, amount)?;
-        breakdown.push(VatV1 {
+        breakdown.push(VatBreakdown {
             category: vat.category.into(),
             rate: vat.rate_text(),
             taxable: Amount(base),
@@ -451,7 +450,7 @@ fn vat_total<'a>(
     Ok((tax, breakdown, differences))
 }
 
-pub(super) fn parse(xml: &str) -> Result<InvoiceV3, Status> {
+pub(super) fn parse(xml: &str) -> Result<Invoice, Status> {
     let document = xml::parse(xml)?;
     if let Some(issue) = super::presets::peppol_reference_issue(&document) {
         return Err(invalid_document(issue.message));
@@ -477,7 +476,7 @@ fn claims_billing(document: &XmlElement) -> bool {
 /// None means this channel and document are outside Peppol Billing.
 /// A clean calculation still requires validation by the sending provider.
 pub(super) fn validate_outgoing(document: &XmlElement, protocol: Protocol) -> Option<Vec<Issue>> {
-    if protocol != Protocol::SapiSk && !claims_billing(document) {
+    if protocol != Protocol::SapiSk && !claims_billing(document) && !super::correction::is_correction(document) {
         return None;
     }
     let mut path = document.name.local.clone();
@@ -491,7 +490,7 @@ pub(super) fn validate_outgoing(document: &XmlElement, protocol: Protocol) -> Op
     })
 }
 
-fn read(document: &XmlElement, direction: Direction, path: &mut String) -> Result<InvoiceV3, Status> {
+fn read(document: &XmlElement, direction: Direction, path: &mut String) -> Result<Invoice, Status> {
     let root = Node(document);
     let mut checks = Validator::new(direction);
     let (kind, line_name, quantity_name) = match (
@@ -499,12 +498,17 @@ fn read(document: &XmlElement, direction: Direction, path: &mut String) -> Resul
         document.name.local.as_str(),
     ) {
         (Some(INVOICE), "Invoice")
-            if root.value("InvoiceTypeCode")? == "380"
+            if matches!(root.value("InvoiceTypeCode")?, "380" | "384")
                 && root.optional(CBC, "CreditNoteTypeCode")?.is_none()
                 && root.children(CAC, "CreditNoteLine").next().is_none() =>
         {
             (
-                Kind::Invoice,
+                if super::correction::is_correction(document) {
+                    super::correction::read_reference(document)?;
+                    Kind::Correction
+                } else {
+                    Kind::Invoice
+                },
                 "InvoiceLine",
                 "InvoicedQuantity",
             )
@@ -521,9 +525,7 @@ fn read(document: &XmlElement, direction: Direction, path: &mut String) -> Resul
             )
         }
         _ => {
-            return Err(invalid_document(
-                "expected a UBL invoice (380) or credit note (381)",
-            ));
+            return Err(invalid_document(crate::i18n::text("server-peppol-document-type")));
         }
     };
     for name in ["CustomizationID", "ProfileID", "UBLVersionID"] {
@@ -539,7 +541,6 @@ fn read(document: &XmlElement, direction: Direction, path: &mut String) -> Resul
     let zero = money_from_decimal(Decimal::ZERO, currency).map_err(invalid_document)?;
     let mut taxable = HashMap::new();
     let mut lines = Vec::new();
-    let mut prices = Vec::new();
     let mut line_ids = HashSet::new();
     let mut line_total = zero;
     for (index, line) in root.children(CAC, line_name).enumerate() {
@@ -558,20 +559,20 @@ fn read(document: &XmlElement, direction: Direction, path: &mut String) -> Resul
         let vat = Vat::read(item.one(CAC, "ClassifiedTaxCategory")?)?;
         let units = quantity.decimal()?;
         let unit = quantity.attribute("unitCode")?;
-        let price = pricing(line, id, currency, unit, vat)?;
+        let price = pricing(line, currency, unit, vat)?;
         let amount = line.amount("LineExtensionAmount", currency)?;
-        checks.line(&format!("{path}/"), &price, units, amount)?;
-        prices.push(price);
+        checks.line(&format!("{path}/"), id, &price, units, amount)?;
         // The supplier's declared amounts drive all subsequent reconciliations.
         line_total = add(line_total, amount)?;
         vat.record(&mut taxable, amount)?;
-        lines.push(LineV1 {
+        lines.push(Line {
             id: id.into(),
             description,
             quantity: format_decimal(&units),
             unit: unit.into(),
             net: Amount(amount),
             vat_rate: vat.rate_text(),
+            pricing: price,
         });
     }
     if lines.is_empty() {
@@ -635,7 +636,7 @@ fn read(document: &XmlElement, direction: Direction, path: &mut String) -> Resul
         let previous = reference.one(CAC, "InvoiceDocumentReference")?;
         prior_invoice_numbers.push(previous.value("ID")?.to_owned());
     }
-    let invoice = InvoiceV1 {
+    Ok(Invoice {
         kind,
         number: root.value("ID")?.into(),
         issue_date: date(root.value("IssueDate")?)?.to_string(),
@@ -665,9 +666,7 @@ fn read(document: &XmlElement, direction: Direction, path: &mut String) -> Resul
         vat_breakdown,
         allowances: allowances.map(Amount),
         charges: charges.map(Amount),
-    };
-    Ok(InvoiceV3 {
-        review: InvoiceV2 { invoice, vat_differences },
+        vat_differences,
         supplier_details,
         customer_details,
         payee_name,
@@ -676,7 +675,6 @@ fn read(document: &XmlElement, direction: Direction, path: &mut String) -> Resul
         delivery_address,
         payments,
         adjustments,
-        pricing: prices,
         discrepancies: checks.discrepancies,
     })
 }

@@ -1,5 +1,9 @@
 //! One immutable source, an evidence-bound decision and at most one journal.
 
+mod original;
+
+pub(super) use original::apply_context;
+
 use common::proto::kompress::accounting::{JournalLineInput, JournalSide, PostJournalRequest};
 use common::proto::kompress::einvoicing as api;
 use prost::Message;
@@ -9,8 +13,8 @@ use tokio::sync::mpsc;
 use tonic::Status;
 use uuid::Uuid;
 
-use super::incoming_snapshot::{Stored, Unreadable, VerifiedReview};
-use super::invoice_validation::InvoiceV3;
+use super::incoming_snapshot::{CorrectionReview, Original, Sealed, Stored, Unreadable, VerifiedReview};
+use super::invoice_validation::{Invoice, Kind};
 use super::{incoming_invoice, service, storage};
 use crate::column_types::money::{self, IsoMoney, money_to_proto, read_money_proto_in};
 use crate::currency_conversion::ConversionResult;
@@ -28,6 +32,7 @@ pub(super) enum State {
     Journaled,
     Blocked,
     ClosedWithoutPosting,
+    CorrectionAccepted,
 }
 
 impl State {
@@ -38,6 +43,7 @@ impl State {
             Self::Rejected => api::ReceivedStatus::Rejected,
             Self::Journaled => api::ReceivedStatus::Journaled,
             Self::Blocked => api::ReceivedStatus::Blocked,
+            Self::CorrectionAccepted => api::ReceivedStatus::CorrectionAccepted,
             Self::ClosedWithoutPosting => api::ReceivedStatus::ClosedWithoutPosting,
         }
     }
@@ -52,27 +58,44 @@ pub(super) fn verify_xml(xml: &str, digest: &str) -> Result<(), Status> {
     Ok(())
 }
 
-pub(super) fn initial_state(invoice: Option<&InvoiceV3>) -> State {
-    match invoice {
-        Some(value) if !value.blocked() => State::Pending,
-        _ => State::Blocked,
-    }
-}
-
-pub(super) fn evaluate(receipt: &storage::Claimed) -> Result<(Option<InvoiceV3>, String), Status> {
+pub(super) async fn evaluate(
+    tx: &mut Transaction<'_, Postgres>, schema_id: i64, receipt: &storage::Claimed,
+) -> Result<Sealed, Status> {
     verify_xml(&receipt.xml, &receipt.xml_sha256)?;
-    match project(receipt) {
+    let (invoice, mut error) = match project(receipt) {
         Ok(invoice) if invoice.blocked() => {
-            Ok((Some(invoice), crate::i18n::text("server-receipt-calculation-blocked")))
+            (Some(invoice), crate::i18n::text("server-receipt-calculation-blocked"))
         }
-        Ok(invoice) => Ok((Some(invoice), String::new())),
-        Err(status) if status.code() == tonic::Code::Internal => Err(status),
-        Err(status) => Ok((None, status.message().to_string())),
-    }
+        Ok(invoice) => (Some(invoice), String::new()),
+        Err(status) if status.code() == tonic::Code::Internal => return Err(status),
+        Err(status) => (None, status.message().to_string()),
+    };
+    let correction = if invoice.as_ref().map_or_else(
+        || crate::modules::xml::parse(&receipt.xml).is_ok_and(|doc| super::correction::is_correction(&doc)),
+        |value| matches!(value.kind, Kind::Correction),
+    ) {
+        let comparison = if invoice.as_ref().is_some_and(|value| !value.blocked()) {
+            let (comparison, problem) = original::resolve(tx, schema_id, &receipt.xml).await?;
+            error = problem;
+            comparison
+        } else {
+            CorrectionReview::Invalid
+        };
+        if let (Some(value), CorrectionReview::Linked(link)) = (&invoice, &comparison)
+            && !fits_review(receipt, value, link.comparison.to_proto().encoded_len())
+        {
+            return Sealed::new(
+                &receipt.xml_sha256, None, &crate::i18n::text("server-receipt-too-large"), Some(CorrectionReview::Invalid),
+            );
+        }
+        Some(comparison)
+    } else {
+        None
+    };
+    Sealed::new(&receipt.xml_sha256, invoice, &error, correction)
 }
 
-fn project(receipt: &storage::Claimed) -> Result<InvoiceV3, Status> {
-    let invoice = incoming_invoice::parse(&receipt.xml)?;
+fn fits_review(receipt: &storage::Claimed, invoice: &Invoice, comparison_bytes: usize) -> bool {
     // GetReceivedDocument also carries the original XML. Leave space for
     // receipt metadata within the service's 110 MiB response limit.
     let warnings = api::ReceivedDocument {
@@ -80,7 +103,12 @@ fn project(receipt: &storage::Claimed) -> Result<InvoiceV3, Status> {
         discrepancies: invoice.discrepancies(),
         ..Default::default()
     };
-    if receipt.xml.len() + invoice.to_proto().encoded_len() + warnings.encoded_len() > 109 * 1024 * 1024 {
+    receipt.xml.len() + invoice.to_proto().encoded_len() + warnings.encoded_len() + comparison_bytes <= 109 * 1024 * 1024
+}
+
+fn project(receipt: &storage::Claimed) -> Result<Invoice, Status> {
+    let invoice = incoming_invoice::parse(&receipt.xml)?;
+    if !fits_review(receipt, &invoice, 0) {
         return Err(Status::resource_exhausted(
             "Invoice too large for interactive review.",
         ));
@@ -114,6 +142,8 @@ struct Review {
     decided_by: Option<Uuid>,
     rejection_reason: String,
     invoice: Option<api::ReceivedInvoice>,
+    correction: Option<(Original, String)>,
+    replaces_payment_correction_id: Option<i64>,
     validation: api::ReceivedValidation,
     vat_differences: Vec<api::ReceivedVatDifference>,
     discrepancies: Vec<api::ReceivedDiscrepancy>,
@@ -139,11 +169,6 @@ impl Review {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-receipt-review-again")
         })
     }
-
-    fn needs_refresh(&self) -> bool {
-        use api::ReceivedValidation::{V1Passed, V2Passed, V2VatRounding};
-        self.review_status == State::Pending && matches!(self.validation, V1Passed | V2Passed | V2VatRounding)
-    }
 }
 
 /// Acknowledgements use the existing decision and posting actors, times and
@@ -155,10 +180,16 @@ pub(super) fn verify_review(
     state: State,
 ) -> Result<VerifiedReview, Unreadable> {
     let review = evidence.verify(xml_sha256, state)?;
-    let approved = matches!(state, State::Approved | State::Journaled | State::ClosedWithoutPosting);
+    let accepted = state == State::CorrectionAccepted;
+    let approved = accepted || matches!(state, State::Approved | State::Journaled | State::ClosedWithoutPosting);
+    let original = review.original();
+    let payment = accepted && original.is_some_and(|link| link.comparison.payment_sensitive());
     let decided = approved || state == State::Rejected;
     let posted = state == State::Journaled;
     if row.get::<i64, _>("review_revision") < 1
+        || row.get::<bool, _>("payment_change_acknowledged") != payment
+        || row.get::<Option<i64>, _>("correction_original_id") != original.filter(|_| accepted).map(|link| link.id)
+        || (row.get::<Option<i64>, _>("replaces_payment_correction_id").is_some() && !payment)
         || row.get::<bool, _>("vat_acknowledged") != (approved && evidence.has_vat_rounding)
         || row.get::<bool, _>("journal_vat_acknowledged") != (posted && evidence.has_vat_rounding)
         || row.get::<bool, _>("calculation_acknowledged") != (approved && evidence.has_calculation_warning)
@@ -203,6 +234,14 @@ fn require_calculation_acknowledgement(required: bool, confirmed: bool) -> Resul
     }
 }
 
+const REVIEW_COLUMNS: &str =
+    "review_status, review_revision, decided_by, decided_at, rejection_reason, invoice_snapshot, invoice_identity, invoice_sha256,
+     invoice_number, decided_snapshot_sha256, review_error, journal_request_sha256,
+     has_vat_rounding, vat_acknowledged, journal_vat_acknowledged, journaled_by, journaled_at, journal_id,
+     has_calculation_warning, calculation_acknowledged, journal_calculation_acknowledged,
+     correction_original_id, payment_change_acknowledged, replaces_payment_correction_id,
+     xml, xml_sha256, settled_at IS NOT NULL AS settled";
+
 async fn lock_review(
     tx: &mut Transaction<'_, Postgres>,
     profile: &str,
@@ -213,14 +252,9 @@ async fn lock_review(
 ) -> Result<(i64, storage::Channel, Review, Vec<u8>), Status> {
     let schema_id = service::require_enabled(tx, profile).await?;
     let channel = storage::load_channel(tx, schema_id, name).await?;
-    let row = sqlx::query(
-        "SELECT review_status, review_revision, decided_by, decided_at, rejection_reason, invoice_snapshot, invoice_identity, invoice_sha256,
-                invoice_number, decided_snapshot_sha256, review_error, journal_request_sha256,
-                has_vat_rounding, vat_acknowledged, journal_vat_acknowledged, journaled_by, journaled_at, journal_id,
-                has_calculation_warning, calculation_acknowledged, journal_calculation_acknowledged,
-                xml, xml_sha256, settled_at IS NOT NULL AS settled
-         FROM e_inbox WHERE schema_id = $1 AND channel_id = $2 AND id = $3 FOR UPDATE",
-    )
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {REVIEW_COLUMNS} FROM e_inbox WHERE schema_id = $1 AND channel_id = $2 AND id = $3 FOR UPDATE"
+    )))
     .bind(schema_id).bind(channel.id).bind(id)
     .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-5e2a9c7d1b84"))?;
@@ -246,13 +280,17 @@ async fn lock_review(
         decided_by: row.get("decided_by"),
         rejection_reason: row.get("rejection_reason"),
         invoice: verified.invoice,
+        correction: match verified.correction {
+            Some(CorrectionReview::Linked(link)) => Some((link, row.get("xml"))),
+            _ => None,
+        },
+        replaces_payment_correction_id: row.get("replaces_payment_correction_id"),
         validation: verified.validation,
         vat_differences: verified.vat_differences,
         discrepancies: verified.discrepancies,
         journal_request_sha256: row.get("journal_request_sha256"),
     };
-    // Only re-evaluation needs the original bytes. Other operations can drop
-    // them immediately, before posting or loading the updated document.
+    // A re-evaluation preserves the original review bytes in the history.
     Ok((schema_id, channel, review, evidence.invoice_snapshot.ok_or_else(stale)?))
 }
 
@@ -268,7 +306,7 @@ async fn commit(
     // A detail read intentionally returns damaged receipts for inspection.
     // A write must roll back instead of committing an unreadable review.
     match document.validation() {
-        api::ReceivedValidation::UnsupportedVersion => return Err(Unreadable::UnsupportedVersion.status()),
+        api::ReceivedValidation::UnsupportedFormat => return Err(Unreadable::UnsupportedFormat.status()),
         api::ReceivedValidation::Damaged | api::ReceivedValidation::Unspecified => {
             return Err(Unreadable::Damaged.status());
         }
@@ -280,10 +318,10 @@ async fn commit(
 
 /// A blocked receipt may have no projected invoice at all. Verify the frozen
 /// result first, then evaluate the original XML and routing data again.
-pub(super) async fn refresh(
+pub(super) async fn recheck(
     db: &DatabaseContext,
     actor: Uuid,
-    request: &api::RefreshReceivedDocumentRequest,
+    request: &api::RecheckReceivedDocumentRequest,
 ) -> Result<api::ReceivedDocument, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let (schema_id, channel, review, snapshot) = lock_review(
@@ -291,13 +329,9 @@ pub(super) async fn refresh(
         &request.xml_sha256, &request.snapshot_sha256,
     ).await?;
     review.require_revision(request.review_revision)?;
-    let kind = if review.review_status == State::Blocked {
-        api::ReceivedHistoryKind::Rechecked
-    } else if review.needs_refresh() {
-        api::ReceivedHistoryKind::Refreshed
-    } else {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-receipt-refresh-unavailable"));
-    };
+    if review.review_status != State::Blocked {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-receipt-recheck-unavailable"));
+    }
     drop(review);
     let original = sqlx::query_as::<_, storage::Claimed>(
         "SELECT provider_document_id, metadata, xml, xml_sha256, receiver, archive_requested AS archive
@@ -305,11 +339,8 @@ pub(super) async fn refresh(
     )
     .bind(schema_id).bind(channel.id).bind(request.id)
     .fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
-    let (invoice, error) = evaluate(&original)?;
-    let state = initial_state(invoice.as_ref());
-    let evidence = Stored::seal(&original.xml_sha256, invoice, &error)?;
+    let Sealed { state, validation, evidence } = evaluate(&mut tx, schema_id, &original).await?;
     drop(original);
-    let validation = evidence.v3_validation(state);
     sqlx::query(
         "UPDATE e_inbox SET invoice_snapshot = $4, invoice_identity = $5, invoice_sha256 = $6,
                             invoice_number = $7, review_status = $8, review_error = $9,
@@ -323,7 +354,8 @@ pub(super) async fn refresh(
     .bind(evidence.has_vat_rounding).bind(evidence.has_calculation_warning)
     .execute(&mut *tx).await.map_err(crate::error::database)?;
     storage::append_history(
-        &mut tx, schema_id, channel.id, request.id, kind, Some(actor), "", Some(&snapshot), validation,
+        &mut tx, schema_id, channel.id, request.id, api::ReceivedHistoryKind::Rechecked,
+        Some(actor), "", Some(&snapshot), validation,
     ).await?;
     drop(snapshot);
     commit(tx, &channel, request.id).await
@@ -365,9 +397,6 @@ pub(super) async fn decide(
         &request.snapshot_sha256,
     )
     .await?;
-    if next == State::Approved && review.needs_refresh() {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-receipt-refresh-required"));
-    }
     require_vat_acknowledgement(
         next == State::Approved && !review.vat_differences.is_empty(),
         request.acknowledge_vat_rounding,
@@ -376,7 +405,24 @@ pub(super) async fn decide(
         next == State::Approved && !review.discrepancies.is_empty(),
         request.acknowledge_calculation_warning,
     )?;
+    let payment_change = next == State::Approved && review.correction.as_ref()
+        .is_some_and(|(link, _)| link.comparison.payment_sensitive());
+    if request.acknowledge_payment_change != payment_change
+        || (!payment_change && request.replaces_payment_correction_id.is_some())
+    {
+        return Err(if payment_change {
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-receipt-payment-acknowledge")
+        } else {
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-receipt-payment-unexpected")
+        });
+    }
+    let (next, kind) = if next == State::Approved && review.correction.is_some() {
+        (State::CorrectionAccepted, api::ReceivedHistoryKind::CorrectionAccepted)
+    } else {
+        (next, kind)
+    };
     if review.review_status == next
+        && review.replaces_payment_correction_id == request.replaces_payment_correction_id
         && review.follows(request.review_revision)
         && review.decided_by == Some(actor)
         && review.rejection_reason == reason
@@ -389,10 +435,41 @@ pub(super) async fn decide(
             "Only a pending, readable invoice can be decided.",
         ));
     }
+    let original_id = match next {
+        State::CorrectionAccepted => {
+            let stale = || crate::i18n::status(tonic::Code::FailedPrecondition, "server-receipt-original-changed");
+            let (expected, xml) = review.correction.as_ref().ok_or_else(stale)?;
+            let (current, _) = original::resolve(&mut tx, schema_id, xml).await?;
+            if !matches!(current, CorrectionReview::Linked(ref link) if link == expected) {
+                return Err(stale());
+            }
+            // resolve holds the original number lock until commit. Never let a
+            // concurrent payment acceptance change what this reviewer confirmed.
+            if payment_change {
+                let active = original::active_payment(
+                    &mut tx, schema_id, expected.id, &expected.comparison.original_xml_sha256,
+                ).await?;
+                if active.map(|(id, _)| id) != request.replaces_payment_correction_id {
+                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-receipt-payment-changed"));
+                }
+            }
+            Some(expected.id)
+        }
+        State::Approved => {
+            let invoice = review.invoice()?;
+            if invoice.kind() == api::ReceivedKind::Invoice {
+                original::lock_number(&mut tx, schema_id, &invoice.number).await?;
+            }
+            None
+        }
+        _ => None,
+    };
     sqlx::query(
         "UPDATE e_inbox SET review_status = $4, decided_by = $5, decided_at = statement_timestamp(),
                             rejection_reason = $6, decided_snapshot_sha256 = invoice_sha256,
                             vat_acknowledged = $7, calculation_acknowledged = $8,
+                            correction_original_id = $9, payment_change_acknowledged = $10,
+                            replaces_payment_correction_id = $11,
                             review_revision = review_revision + 1
          WHERE schema_id = $1 AND channel_id = $2 AND id = $3",
     )
@@ -404,6 +481,9 @@ pub(super) async fn decide(
     .bind(reason)
     .bind(request.acknowledge_vat_rounding)
     .bind(request.acknowledge_calculation_warning)
+    .bind(original_id)
+    .bind(request.acknowledge_payment_change)
+    .bind(request.replaces_payment_correction_id)
     .execute(&mut *tx)
     .await
     .map_err(|error| {
@@ -435,6 +515,10 @@ pub(super) async fn withdraw(
     review.require_revision(request.review_revision)?;
     if !matches!(review.review_status, State::Approved | State::Rejected) {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-receipt-withdraw-unavailable"));
+    }
+    // The row lock above conflicts with the original's FOR SHARE on acceptance.
+    if review.review_status == State::Approved && original::has_accepted(&mut tx, schema_id, request.id).await? {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-receipt-original-referenced"));
     }
     sqlx::query(
         "UPDATE e_inbox SET review_status = $4, decided_by = NULL, decided_at = NULL,
@@ -473,7 +557,7 @@ pub(super) fn accounting(
     let adjustment_is_zero = |item: &api::ReceivedAdjustment| {
         item.amount.as_ref().is_some_and(zero) && item.base.as_ref().is_none_or(zero)
     };
-    if validation == api::ReceivedValidation::V3Passed
+    if validation == api::ReceivedValidation::Passed
         && invoice.net.as_ref().is_some_and(zero)
         && invoice.tax.as_ref().is_some_and(zero)
         && invoice.payable.as_ref().is_some_and(zero)
@@ -544,6 +628,9 @@ fn journal(
     let credit_note = match api::ReceivedKind::try_from(invoice.kind) {
         Ok(api::ReceivedKind::Invoice) => false,
         Ok(api::ReceivedKind::CreditNote) => true,
+        Ok(api::ReceivedKind::Correction) => return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition, "server-receipt-correction-not-postable",
+        )),
         _ => return Err(crate::error::data_loss("Unknown invoice kind")),
     };
     let currency = &invoice.currency;
@@ -628,6 +715,9 @@ async fn journal_context(
         &request.snapshot_sha256,
     )
     .await?;
+    if review.correction.is_some() {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-receipt-correction-not-postable"));
+    }
     let relations = accounting_relations(tx, &request.profile_name, schema_id).await?;
     Ok((relations, channel, review))
 }
@@ -955,22 +1045,22 @@ mod tests {
             receiver: "0245:2020654321".into(),
             archive: false,
         };
-        use super::super::incoming_snapshot::{Amount, Kind, Unreadable};
+        use super::super::invoice_validation::Amount;
 
-        let seal = |invoice| Stored::seal(&receipt.xml_sha256, Some(invoice), "").unwrap();
+        let seal = |invoice| Sealed::new(&receipt.xml_sha256, Some(invoice), "", None).unwrap().evidence;
         let original = seal(project(&receipt).unwrap());
         let invoice = original.verify(&receipt.xml_sha256, State::Pending).unwrap().invoice.unwrap();
         assert_eq!(invoice, project(&receipt).unwrap().to_proto());
         assert!(matches!(original.verify("another XML", State::Pending), Err(Unreadable::Damaged)));
         let mut invoice = project(&receipt).unwrap();
-        invoice.review.invoice.gross = Amount(read_money_proto_in(amount("1.00").as_ref(), "EUR").unwrap());
+        invoice.gross = Amount(read_money_proto_in(amount("1.00").as_ref(), "EUR").unwrap());
         let mut changed = seal(invoice);
         assert_eq!(changed.invoice_identity, original.invoice_identity);
         assert_ne!(changed.invoice_sha256, original.invoice_sha256);
         changed.invoice_sha256 = original.invoice_sha256;
         assert!(matches!(changed.verify(&receipt.xml_sha256, State::Pending), Err(Unreadable::Damaged)));
         let mut credit = project(&receipt).unwrap();
-        credit.review.invoice.kind = Kind::CreditNote;
+        credit.kind = Kind::CreditNote;
         assert_ne!(seal(credit).invoice_identity, original.invoice_identity);
         for field in ["senderParticipantId", "receiverParticipantId"] {
             receipt.metadata = serde_json::json!({ (field): "0245:1111111111" });

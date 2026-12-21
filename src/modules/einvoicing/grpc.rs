@@ -357,14 +357,14 @@ impl Einvoicing for EinvoicingService {
         Ok(Response::new(service::list_received_history(&self.db_pool, input).await?))
     }
 
-    async fn refresh_received_document(
+    async fn recheck_received_document(
         &self,
-        request: Request<RefreshReceivedDocumentRequest>,
+        request: Request<RecheckReceivedDocumentRequest>,
     ) -> Result<Response<ReceivedDocument>, Status> {
         let input = request.get_ref();
         self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
         let actor = self.authorize_inbox(&request, &input.profile_name, action::UPDATE).await?;
-        Ok(Response::new(incoming::refresh(&self.db_pool, actor, input).await?))
+        Ok(Response::new(incoming::recheck(&self.db_pool, actor, input).await?))
     }
 
     async fn decide_received_document(
