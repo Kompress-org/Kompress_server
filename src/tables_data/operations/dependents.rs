@@ -27,12 +27,11 @@ pub(crate) async fn repost_pending(
     table: i64,
     id: i64,
     effective: &crate::catalog::shared::row_data::PhysicalRow<crate::catalog::shared::cell::Cell>,
+    postings: &[crate::ledgers::posting::LedgerPosting],
+    waiting: &crate::table_script::waiting::States,
     touched: &mut BTreeSet<TouchedTarget>,
 ) -> Result<(), Status> {
-    let waiting = crate::table_script::waiting::load(tx, table, id).await?;
-    if waiting.is_empty() { return Ok(()) }
-    let postings = crate::ledgers::posting::load(&mut **tx, table).await?;
-    Proposal::reconcile_pending(tx, table, id, effective, &postings, &waiting, touched).await
+    Proposal::reconcile_pending(tx, table, id, effective, postings, waiting, touched).await
 }
 
 #[derive(Default)]

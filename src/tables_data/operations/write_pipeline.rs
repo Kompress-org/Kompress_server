@@ -514,7 +514,7 @@ impl<'a> EvaluatedRow<'a> {
         review: record_duplicate::LedgerReview<'_>,
     ) -> Result<bool, Status> {
         let row = &self.row;
-        let declared = posting::effects(&row.effective, &row.schema.postings)?;
+        let declared = posting::effects(&row.effective, &row.schema.postings, &row.waiting)?;
         let effects = row
             .effects
             .iter()

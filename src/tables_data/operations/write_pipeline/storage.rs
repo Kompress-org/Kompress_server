@@ -504,6 +504,7 @@ impl Proposal {
             self.revision,
             effective,
             &self.postings,
+            &self.waiting,
             &mut touched,
         )
         .await?;
