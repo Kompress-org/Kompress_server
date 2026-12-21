@@ -31,6 +31,7 @@ use crate::common::{
     temporal_cell, test_profile_name,
 };
 
+mod dependents;
 mod inherited;
 mod history;
 mod scripts;
