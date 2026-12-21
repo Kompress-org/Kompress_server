@@ -1,0 +1,463 @@
+{
+ "format": "kompress-profile-blueprint",
+ "version": 5,
+ "source_profile": "sk_efaktura",
+ "modules": [
+  "xml",
+  "einvoicing"
+ ],
+ "module_tables": [],
+ "reports": [],
+ "profile": {
+  "description": null,
+  "is_active": true
+ },
+ "tables": [
+  {
+   "columns": [
+    {
+     "field_type": "link(einvoices)",
+     "name": "Invoice",
+     "required": true
+    },
+    {
+     "field_type": "text",
+     "name": "Line ID",
+     "required": true
+    },
+    {
+     "field_type": "text",
+     "name": "Item",
+     "required": true
+    },
+    {
+     "field_type": "numeric",
+     "name": "Quantity",
+     "required": true
+    },
+    {
+     "field_type": "text",
+     "name": "Unit",
+     "required": true
+    },
+    {
+     "field_type": "numeric",
+     "name": "Unit price",
+     "required": true
+    },
+    {
+     "field_type": "numeric",
+     "name": "Line amount",
+     "required": true
+    },
+    {
+     "field_type": "text",
+     "name": "VAT category",
+     "required": true
+    },
+    {
+     "field_type": "numeric",
+     "name": "VAT rate"
+    },
+    {
+     "name": "Line key",
+     "field_type": "text",
+     "unique": true
+    },
+    {
+     "name": "Base quantity",
+     "field_type": "numeric"
+    },
+    {
+     "name": "Gross price",
+     "field_type": "numeric"
+    },
+    {
+     "name": "Price discount",
+     "field_type": "numeric"
+    },
+    {
+     "name": "Description",
+     "field_type": "text"
+    },
+    {
+     "name": "Seller item ID",
+     "field_type": "text"
+    }
+   ],
+   "name": "einvoice_lines",
+   "root_table": "einvoices",
+   "lifecycle_policy": {
+    "owner_link_column": "Invoice"
+   }
+  },
+  {
+   "columns": [
+    {
+     "field_type": "text",
+     "name": "Name",
+     "required": true
+    },
+    {
+     "field_type": "text",
+     "name": "Registration ID"
+    },
+    {
+     "field_type": "text",
+     "name": "Tax ID",
+     "required": true
+    },
+    {
+     "field_type": "text",
+     "name": "VAT ID"
+    },
+    {
+     "field_type": "text",
+     "name": "Street",
+     "required": true
+    },
+    {
+     "field_type": "text",
+     "name": "City",
+     "required": true
+    },
+    {
+     "field_type": "text",
+     "name": "Postal code",
+     "required": true
+    },
+    {
+     "field_type": "text",
+     "name": "Country",
+     "required": true
+    },
+    {
+     "name": "Snapshot key",
+     "field_type": "text",
+     "unique": true
+    },
+    {
+     "name": "Legal information",
+     "field_type": "text"
+    },
+    {
+     "name": "Tax registration",
+     "field_type": "text"
+    }
+   ],
+   "name": "einvoice_parties",
+   "row_display_columns": [
+    "Name"
+   ]
+  },
+  {
+   "columns": [
+    {
+     "field_type": "link(einvoices)",
+     "name": "Invoice",
+     "required": true
+    },
+    {
+     "field_type": "numeric",
+     "name": "Taxable amount",
+     "required": true
+    },
+    {
+     "field_type": "numeric",
+     "name": "Tax amount",
+     "required": true
+    },
+    {
+     "field_type": "text",
+     "name": "VAT category",
+     "required": true
+    },
+    {
+     "field_type": "numeric",
+     "name": "VAT rate"
+    },
+    {
+     "name": "Exemption reason code",
+     "field_type": "text"
+    },
+    {
+     "name": "Exemption reason",
+     "field_type": "text"
+    }
+   ],
+   "name": "einvoice_vat",
+   "root_table": "einvoices",
+   "lifecycle_policy": {
+    "owner_link_column": "Invoice"
+   }
+  },
+  {
+   "columns": [
+    {
+     "field_type": "text",
+     "name": "Number",
+     "unique": true,
+     "required": true
+    },
+    {
+     "field_type": "date",
+     "name": "Issue date",
+     "required": true
+    },
+    {
+     "field_type": "date",
+     "name": "Due date"
+    },
+    {
+     "field_type": "date",
+     "name": "Delivery date"
+    },
+    {
+     "field_type": "text",
+     "name": "Type code",
+     "required": true
+    },
+    {
+     "field_type": "text",
+     "name": "Currency code",
+     "required": true
+    },
+    {
+     "field_type": "text",
+     "name": "Buyer reference"
+    },
+    {
+     "field_type": "text",
+     "name": "Order reference"
+    },
+    {
+     "field_type": "text",
+     "name": "Note"
+    },
+    {
+     "field_type": "link(einvoice_parties)",
+     "name": "Seller",
+     "required": true
+    },
+    {
+     "field_type": "link(einvoice_parties)",
+     "name": "Buyer",
+     "required": true
+    },
+    {
+     "field_type": "numeric",
+     "name": "Line total",
+     "required": true
+    },
+    {
+     "field_type": "numeric",
+     "name": "Tax exclusive total",
+     "required": true
+    },
+    {
+     "field_type": "numeric",
+     "name": "Tax total",
+     "required": true
+    },
+    {
+     "field_type": "numeric",
+     "name": "Tax inclusive total",
+     "required": true
+    },
+    {
+     "field_type": "numeric",
+     "name": "Payable amount",
+     "required": true
+    },
+    {
+     "name": "Payment terms",
+     "field_type": "text"
+    },
+    {
+     "name": "Tax point date",
+     "field_type": "date"
+    },
+    {
+     "name": "VAT currency",
+     "field_type": "text"
+    },
+    {
+     "name": "VAT total in EUR",
+     "field_type": "numeric"
+    },
+    {
+     "name": "Allowances",
+     "field_type": "numeric"
+    },
+    {
+     "name": "Charges",
+     "field_type": "numeric"
+    },
+    {
+     "name": "Paid amount",
+     "field_type": "numeric"
+    },
+    {
+     "name": "Rounding",
+     "field_type": "numeric"
+    }
+   ],
+   "name": "einvoices",
+   "row_display_columns": [
+    "Number"
+   ]
+  },
+  {
+   "name": "einvoice_references",
+   "columns": [
+    {
+     "name": "Invoice",
+     "field_type": "link(einvoices)",
+     "required": true
+    },
+    {
+     "field_type": "text",
+     "name": "Original invoice number",
+     "required": true
+    },
+    {
+     "field_type": "date",
+     "name": "Original issue date"
+    }
+   ],
+   "root_table": "einvoices",
+   "lifecycle_policy": {
+    "owner_link_column": "Invoice"
+   }
+  },
+  {
+   "name": "einvoice_payments",
+   "columns": [
+    {
+     "name": "Invoice",
+     "field_type": "link(einvoices)",
+     "required": true
+    },
+    {
+     "field_type": "text",
+     "name": "Payment means",
+     "required": true
+    },
+    {
+     "field_type": "text",
+     "name": "IBAN"
+    },
+    {
+     "field_type": "text",
+     "name": "Payment provider ID"
+    },
+    {
+     "field_type": "text",
+     "name": "Payment ID"
+    },
+    {
+     "name": "Mandate reference",
+     "field_type": "text"
+    }
+   ],
+   "root_table": "einvoices",
+   "lifecycle_policy": {
+    "owner_link_column": "Invoice"
+   }
+  },
+  {
+   "name": "einvoice_adjustments",
+   "columns": [
+    {
+     "name": "Invoice",
+     "field_type": "link(einvoices)",
+     "required": true
+    },
+    {
+     "name": "Charge",
+     "field_type": "text",
+     "required": true
+    },
+    {
+     "name": "Reason",
+     "field_type": "text"
+    },
+    {
+     "name": "Amount",
+     "field_type": "numeric",
+     "required": true
+    },
+    {
+     "name": "Reason code",
+     "field_type": "text"
+    },
+    {
+     "name": "Base amount",
+     "field_type": "numeric"
+    },
+    {
+     "name": "Percentage",
+     "field_type": "numeric"
+    },
+    {
+     "name": "VAT category",
+     "field_type": "text",
+     "required": true
+    },
+    {
+     "name": "VAT rate",
+     "field_type": "numeric"
+    }
+   ],
+   "root_table": "einvoices",
+   "lifecycle_policy": {
+    "owner_link_column": "Invoice"
+   }
+  },
+  {
+   "name": "einvoice_line_adjustments",
+   "columns": [
+    {
+     "name": "Line",
+     "field_type": "link(einvoice_lines)",
+     "required": true
+    },
+    {
+     "name": "Currency code",
+     "field_type": "text",
+     "required": true
+    },
+    {
+     "name": "Charge",
+     "field_type": "text",
+     "required": true
+    },
+    {
+     "name": "Reason",
+     "field_type": "text"
+    },
+    {
+     "name": "Amount",
+     "field_type": "numeric",
+     "required": true
+    },
+    {
+     "name": "Reason code",
+     "field_type": "text"
+    },
+    {
+     "name": "Base amount",
+     "field_type": "numeric"
+    },
+    {
+     "name": "Percentage",
+     "field_type": "numeric"
+    }
+   ],
+   "root_table": "einvoices",
+   "lifecycle_policy": {
+    "owner_link_column": "Line"
+   }
+  }
+ ]
+}

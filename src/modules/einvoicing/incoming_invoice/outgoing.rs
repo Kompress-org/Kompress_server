@@ -1,8 +1,10 @@
 //! Cross-field rules that must run on the issued values, regardless of
 //! which application populated the tables. Incoming parsing stays separate.
+use invoice_calculation::CodeList;
+
 use super::{
     Adjustment, AdjustmentKind, CAC, CBC, Decimal, Invoice, Issue, Kind, Node, Severity, Status,
-    VatCategory, invalid_document,
+    VatCategory, invalid_document, parse_vat_category,
 };
 
 #[derive(Default)]
@@ -46,10 +48,10 @@ fn adjustment(item: &Adjustment, line: bool) -> Result<(), Status> {
     // OpenPeppol BIS Billing 3.0.22, BR-CL-19 and BR-CL-20. The same
     // XML path uses a different list depending on ChargeIndicator.
     let codes = match item.kind {
-        AdjustmentKind::Allowance => include_str!("UNCL5189.txt"),
-        AdjustmentKind::Charge => include_str!("UNCL7161.txt"),
+        AdjustmentKind::Allowance => CodeList::AllowanceReason,
+        AdjustmentKind::Charge => CodeList::ChargeReason,
     };
-    if !item.reason_code.is_empty() && !codes.split_ascii_whitespace().any(|c| c == item.reason_code) {
+    if !item.reason_code.is_empty() && !codes.contains(&item.reason_code) {
         return Err(invalid_document(match item.kind {
             AdjustmentKind::Allowance => "BR-CL-19 invalid allowance reason code",
             AdjustmentKind::Charge => "BR-CL-20 invalid charge reason code",
@@ -146,7 +148,7 @@ struct TaxContext {
 impl TaxContext {
     fn check(&self, vat: Node<'_>, root: Node<'_>, invoice: &Invoice, path: &str, issues: &mut Findings) -> Result<(), Status> {
         use VatCategory::*;
-        let category = VatCategory::parse(vat.value("ID")?)?;
+        let category = parse_vat_category(vat.value("ID")?)?;
         let reason = vat.optional_value("TaxExemptionReason")?;
         let code = vat.optional_value("TaxExemptionReasonCode")?;
         let has_reason = reason.is_some() || code.is_some();

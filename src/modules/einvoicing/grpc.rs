@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
-use super::{archive, incoming, local_validation, postman, presets, providers, service, storage};
+use super::{archive, incoming, local_validation, postman, presets, providers, service, source, storage};
 use crate::auth::rbac::{self, action};
 use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
@@ -98,6 +98,13 @@ impl EinvoicingService {
             action,
         )
         .await
+    }
+
+    async fn caller<T>(&self, request: &Request<T>) -> Result<source::service::Caller, Status> {
+        Ok(source::service::Caller {
+            role: rbac::role_of(&self.db_pool, request).await?,
+            actor: rbac::claims(request)?.sub,
+        })
     }
 }
 
@@ -510,5 +517,77 @@ impl Einvoicing for EinvoicingService {
         Ok(Response::new(ListPresetsResponse {
             presets: presets::all(),
         }))
+    }
+
+    async fn put_invoice_source(
+        &self,
+        request: Request<PutInvoiceSourceRequest>,
+    ) -> Result<Response<InvoiceSource>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let source = request.into_inner().source.unwrap_or_default();
+        Ok(Response::new(source::service::put(&self.db_pool, source).await?))
+    }
+
+    async fn get_invoice_source(
+        &self,
+        request: Request<GetInvoiceSourceRequest>,
+    ) -> Result<Response<InvoiceSource>, Status> {
+        rbac::role_of(&self.db_pool, &request).await?;
+        let input = request.get_ref();
+        Ok(Response::new(
+            source::service::get(&self.db_pool, &input.profile_name, &input.table_name).await?,
+        ))
+    }
+
+    async fn list_invoice_sources(
+        &self,
+        request: Request<ListInvoiceSourcesRequest>,
+    ) -> Result<Response<ListInvoiceSourcesResponse>, Status> {
+        rbac::role_of(&self.db_pool, &request).await?;
+        Ok(Response::new(ListInvoiceSourcesResponse {
+            sources: source::service::list(&self.db_pool, &request.get_ref().profile_name).await?,
+        }))
+    }
+
+    async fn delete_invoice_source(
+        &self,
+        request: Request<DeleteInvoiceSourceRequest>,
+    ) -> Result<Response<DeleteInvoiceSourceResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let input = request.get_ref();
+        source::service::delete(&self.db_pool, &input.profile_name, &input.table_name).await?;
+        Ok(Response::new(DeleteInvoiceSourceResponse {}))
+    }
+
+    /// Preparing and creating take `read` on every table the source reads.
+    async fn prepare_invoice(
+        &self,
+        request: Request<PrepareInvoiceRequest>,
+    ) -> Result<Response<PrepareInvoiceResponse>, Status> {
+        let caller = self.caller(&request).await?;
+        Ok(Response::new(
+            source::service::prepare(&self.db_pool, &caller, request.get_ref()).await?,
+        ))
+    }
+
+    /// Calculating touches no stored data.
+    async fn calculate_invoice(
+        &self,
+        request: Request<CalculateInvoiceRequest>,
+    ) -> Result<Response<CalculateInvoiceResponse>, Status> {
+        rbac::role_of(&self.db_pool, &request).await?;
+        let draft = request.into_inner().draft.unwrap_or_default();
+        Ok(Response::new(source::service::calculate(&draft)?))
+    }
+
+    /// Creating also takes `insert` on the invoice tables it writes.
+    async fn create_invoice(
+        &self,
+        request: Request<CreateInvoiceRequest>,
+    ) -> Result<Response<CreateInvoiceResponse>, Status> {
+        let caller = self.caller(&request).await?;
+        Ok(Response::new(
+            source::service::create(&self.db_pool, &self.indexer_tx, &caller, request.get_ref()).await?,
+        ))
     }
 }

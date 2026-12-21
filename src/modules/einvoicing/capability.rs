@@ -1,8 +1,11 @@
-use sqlx::{Postgres, Transaction};
+use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 
-use crate::capabilities::contracts::{Capability, ModuleContext};
+use crate::capabilities::contracts::{
+    Capability, ColumnRestrictions, DefinitionContext, DefinitionPhase, ModuleContext,
+};
 use crate::catalog::module_tables::exposure::ExposedTable;
+use crate::table_definition::managed_table::ManagedColumnDefinition;
 
 #[derive(Clone, Copy)]
 pub(crate) struct EinvoicingCapability;
@@ -90,6 +93,40 @@ impl Capability for EinvoicingCapability {
         super::blueprint::copy(tx, phase, context).await
     }
 
+    async fn column_restrictions(
+        &self,
+        connection: &mut PgConnection,
+        table_definition_id: i64,
+    ) -> Result<Vec<(i64, ColumnRestrictions)>, Status> {
+        let ids = super::source::used_columns(connection, table_definition_id).await?;
+        Ok(ids
+            .into_iter()
+            .map(|id| {
+                (id, ColumnRestrictions { remove_error: Some("server-invoice-source-column"), ..Default::default() })
+            })
+            .collect())
+    }
+
+    async fn definition(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        phase: DefinitionPhase,
+        table: DefinitionContext<'_>,
+        _columns: &[ManagedColumnDefinition],
+        _state: Option<&()>,
+    ) -> Result<(), Status> {
+        let Some(table_id) = table.table_definition_id else {
+            return Ok(());
+        };
+        if phase == DefinitionPhase::BeforeDelete && super::source::uses_table(tx, table_id).await? {
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-invoice-source-table",
+            ));
+        }
+        Ok(())
+    }
+
     async fn activate(
         &self,
         _tx: &mut Transaction<'_, Postgres>,
@@ -130,6 +167,13 @@ impl Capability for EinvoicingCapability {
                 "server-4b9d2f7e1a35",
             ));
         }
+        // Mapped columns are protected only while the module is on.
+        if super::source::exist(tx, context.schema_id).await? {
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-invoice-source-active",
+            ));
+        }
         Ok(())
     }
 
@@ -138,6 +182,10 @@ impl Capability for EinvoicingCapability {
         tx: &mut Transaction<'_, Postgres>,
         schema_id: i64,
     ) -> Result<(), Status> {
+        sqlx::query!("DELETE FROM einvoicing_sources WHERE schema_id = $1", schema_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?;
         sqlx::query!("DELETE FROM einvoicing_channels WHERE schema_id = $1", schema_id)
             .execute(&mut **tx)
             .await

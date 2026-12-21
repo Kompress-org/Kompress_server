@@ -7,6 +7,9 @@
 //!   over HTTP POST or a Digital Postman provider;
 //! - deliveries: what each send returned; received documents: what came in.
 //!
+//! Beside them, an invoice source turns the records of a profile's own table
+//! into outgoing invoices.
+//!
 //! The document itself comes from the XML module. Ready setups ship as
 //! profile blueprints in `presets/`.
 
@@ -28,6 +31,7 @@ mod providers;
 mod received;
 mod review;
 mod service;
+mod source;
 mod storage;
 mod transport;
 

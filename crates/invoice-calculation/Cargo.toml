@@ -1,0 +1,11 @@
+[package]
+name = "invoice-calculation"
+version.workspace = true
+edition.workspace = true
+license = "AGPL-3.0-or-later"
+description = "Exact amounts, VAT breakdown and totals of a domestic Slovak invoice"
+
+[dependencies]
+jiff = { version = "0.2.15", default-features = false, features = ["std"] }
+num-bigint = "0.4.6"
+rust_decimal.workspace = true

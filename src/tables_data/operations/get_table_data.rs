@@ -217,23 +217,7 @@ pub(crate) async fn load_table_data_version_with_resolved(
             // this edge only, since another edge can use the same generation
             // at a different movement. Never reintroduce a filtered field.
             let mut resolved = saved.saved.clone();
-            for column in &target_plan.column_mappings {
-                let Some(captured) = link.read.cells.get(&column.physical_name) else { continue };
-                let Some(output) = resolved.data.get_mut(&column.display_name) else { continue };
-                let cell = captured.read(column)?;
-                // GetTableData exposes formatted columns. Resolve aliases for
-                // actual text only, and use the currency from the same pin.
-                *output = match cell {
-                    crate::catalog::shared::cell::Cell::Text(text) => target_plan.option_aliases
-                        .get(&column.display_name).and_then(|aliases| aliases.get(&text)).cloned().unwrap_or(text),
-                    other => other.to_string(),
-                };
-                if let Some(field) = column.row_currency.source_currency_field()
-                    && let Some(output) = resolved.data.get_mut(field)
-                {
-                    *output = captured.currency().unwrap_or_default().to_owned();
-                }
-            }
+            link.read.apply_captured(&target_plan, &mut resolved.data)?;
             if let Some(label) = link.read.label {
                 resolved.row_display_values = label;
             }
@@ -270,6 +254,39 @@ pub(crate) struct LinkRead {
     cells: std::collections::BTreeMap<String, super::link_positions::CapturedCell>,
 }
 
+impl LinkRead {
+    /// The version to read the linked row at; 0 is the live row. A suspended
+    /// lookup keeps its label and stays at the version it was suspended at.
+    pub(crate) fn row_version(&self, mode: LinkMode) -> i64 {
+        if mode == LinkMode::Lookup && self.label.is_none() { 0 } else { self.version }
+    }
+
+    pub(crate) fn apply_captured(
+        &self,
+        target_plan: &TableReadPlan,
+        data: &mut HashMap<String, String>,
+    ) -> Result<(), Status> {
+        for column in &target_plan.column_mappings {
+            let Some(captured) = self.cells.get(&column.physical_name) else { continue };
+            let Some(output) = data.get_mut(&column.display_name) else { continue };
+            let cell = captured.read(column)?;
+            // GetTableData exposes formatted columns. Resolve aliases for
+            // actual text only, and use the currency from the same pin.
+            *output = match cell {
+                crate::catalog::shared::cell::Cell::Text(text) => target_plan.option_aliases
+                    .get(&column.display_name).and_then(|aliases| aliases.get(&text)).cloned().unwrap_or(text),
+                other => other.to_string(),
+            };
+            if let Some(field) = column.row_currency.source_currency_field()
+                && let Some(output) = data.get_mut(field)
+            {
+                *output = captured.currency().unwrap_or_default().to_owned();
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct LinkColumnPlan {
     pub(crate) display_name: String,
@@ -298,6 +315,12 @@ pub(crate) struct TableReadPlan {
     column_visibility: crate::capabilities::ColumnVisibility,
     option_aliases: crate::catalog::shared::option_aliases::OutputAliases,
     currency_sources: crate::column_types::row_currency::CurrencySources,
+}
+
+impl TableReadPlan {
+    pub(crate) fn column_mappings(&self) -> &[TableColumnMapping] {
+        &self.column_mappings
+    }
 }
 
 struct LoadedRowPayload {
@@ -501,6 +524,28 @@ pub(crate) async fn load_link_rows_batch(
     if requested_rows.is_empty() {
         return Ok(HashMap::new());
     }
+    let mut connection = db_pool.acquire().await.map_err(crate::error::internal)?;
+    load_link_rows_batch_on(
+        &mut connection, db_pool, profile_name, plan, requested_rows, instants, include_full_data,
+    )
+    .await
+}
+
+/// [`load_link_rows_batch`] with the rows read on `connection`, so that a
+/// transaction reads all of them from one snapshot. Only the names behind
+/// module references are still looked up through the pool.
+pub(crate) async fn load_link_rows_batch_on(
+    connection: &mut sqlx::PgConnection,
+    db_pool: &DatabaseContext,
+    profile_name: &str,
+    plan: &TableReadPlan,
+    requested_rows: &[(i64, i64)],
+    instants: InstantText<'_>,
+    include_full_data: bool,
+) -> Result<HashMap<(i64, i64), BatchedLinkRow>, Status> {
+    if requested_rows.is_empty() {
+        return Ok(HashMap::new());
+    }
     let ids = requested_rows.iter().map(|(id, _)| *id).collect::<Vec<_>>();
     let versions = requested_rows
         .iter()
@@ -640,7 +685,7 @@ pub(crate) async fn load_link_rows_batch(
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(ids)
         .bind(versions)
-        .fetch_all(db_pool)
+        .fetch_all(connection)
         .await
         .map_err(|error| {
             crate::error::internal(format!("Batch linked-row lookup failed: {error}"))

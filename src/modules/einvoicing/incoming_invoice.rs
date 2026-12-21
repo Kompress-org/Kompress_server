@@ -2,14 +2,13 @@
 //! receipt and issuance. Validation never changes the declared amounts.
 
 mod outgoing;
-mod vat_category;
-use vat_category::VatCategory;
 
 use std::collections::{HashMap, HashSet};
 
 use common::iso_money::{
     IsoMoney, can_pad_to_currency, format_decimal, money_from_decimal, parse_decimal_exact,
 };
+use invoice_calculation::VatCategory;
 use jiff::civil::Date;
 use rust_decimal::{Decimal, RoundingStrategy};
 use tonic::Status;
@@ -225,12 +224,16 @@ struct Vat {
     rate: Option<Decimal>,
 }
 
+fn parse_vat_category(code: &str) -> Result<VatCategory, Status> {
+    VatCategory::parse(code).ok_or_else(|| invalid_document("unsupported VAT category"))
+}
+
 impl Vat {
     fn read(node: Node<'_>) -> Result<Self, Status> {
         if node.one(CAC, "TaxScheme")?.value("ID")? != "VAT" {
             return Err(invalid_document("unsupported tax scheme"));
         }
-        let category = VatCategory::parse(node.value("ID")?)?;
+        let category = parse_vat_category(node.value("ID")?)?;
         let rate = node
             .optional(CBC, "Percent")?
             .map(Node::decimal)

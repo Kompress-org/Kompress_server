@@ -1,7 +1,8 @@
-use super::{Decimal, Status, invalid_document};
+use rust_decimal::Decimal;
 
+/// The VAT categories of UNCL5305 that EN 16931 invoices use.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(super) enum VatCategory {
+pub enum VatCategory {
     Standard,
     Zero,
     Exempt,
@@ -14,8 +15,8 @@ pub(super) enum VatCategory {
 }
 
 impl VatCategory {
-    pub(super) fn parse(code: &str) -> Result<Self, Status> {
-        Ok(match code {
+    pub fn parse(code: &str) -> Option<Self> {
+        Some(match code {
             "S" => Self::Standard,
             "Z" => Self::Zero,
             "E" => Self::Exempt,
@@ -25,11 +26,11 @@ impl VatCategory {
             "G" => Self::Export,
             "L" => Self::Igic,
             "M" => Self::Ipsi,
-            _ => return Err(invalid_document("unsupported VAT category")),
+            _ => return None,
         })
     }
 
-    pub(super) fn code(self) -> &'static str {
+    pub fn code(self) -> &'static str {
         match self {
             Self::Standard => "S",
             Self::Zero => "Z",
@@ -43,7 +44,7 @@ impl VatCategory {
         }
     }
 
-    pub(super) fn accepts_rate(self, rate: Option<Decimal>) -> bool {
+    pub fn accepts_rate(self, rate: Option<Decimal>) -> bool {
         match self {
             Self::Standard => rate.is_some_and(|v| v > Decimal::ZERO),
             Self::Igic | Self::Ipsi => rate.is_some_and(|v| v >= Decimal::ZERO),
@@ -57,7 +58,7 @@ impl VatCategory {
     }
 
     // PEPPOL-EN16931-P0104 through P0111 compare upper-case VATEX codes.
-    pub(super) fn for_reason(code: &str) -> Option<Self> {
+    pub fn for_reason(code: &str) -> Option<Self> {
         match code.to_ascii_uppercase().as_str() {
             "VATEX-EU-G" => Some(Self::Export),
             "VATEX-EU-O" => Some(Self::OutsideScope),

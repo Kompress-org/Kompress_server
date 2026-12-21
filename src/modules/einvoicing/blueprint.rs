@@ -1,5 +1,6 @@
-//! Formats and channels in profile blueprints and profile copies. A blueprint
-//! carries the formats its channels use, so a preset is one import. Header
+//! Formats, channels and invoice sources in profile blueprints and profile
+//! copies. A blueprint carries the formats its channels use, so a preset is one
+//! import, and an invoice source travels with the table it reads. Header
 //! and credential values are secrets and never leave the server; an imported
 //! channel lists them empty until someone fills them.
 
@@ -12,13 +13,15 @@ use tonic::Status;
 
 use super::format::{Format, Severity};
 use super::protocol::Protocol;
+use super::source::{self, PortableSource};
 use super::storage;
+use crate::capabilities::TableContract;
 use crate::capabilities::contracts::{
     BlueprintAction, BlueprintActionKind, BlueprintApplyResult, BlueprintImportContext,
     BlueprintImportPhase, BlueprintOperation, BlueprintPlanContext,
     BlueprintStep, ProfileBlueprint, ProfileCopyContext, ProfileCopyPhase,
 };
-use common::blueprint::BlueprintSettings;
+use common::blueprint::{BlueprintSettings, TableDeclaration};
 
 const FIELD: &str = "einvoicing";
 
@@ -174,11 +177,13 @@ pub(crate) struct Configuration {
     pub formats: Vec<PortableFormat>,
     #[serde(default)]
     pub channels: Vec<PortableChannel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invoice_sources: Vec<PortableSource>,
 }
 
 impl Configuration {
     fn is_empty(&self) -> bool {
-        self.formats.is_empty() && self.channels.is_empty()
+        self.formats.is_empty() && self.channels.is_empty() && self.invoice_sources.is_empty()
     }
 }
 
@@ -191,10 +196,14 @@ fn decode(settings: &BlueprintSettings) -> Result<Configuration, Status> {
     for format in &configuration.formats {
         format.to_format()?;
     }
+    for source in &configuration.invoice_sources {
+        source.to_proto()?;
+    }
     Ok(configuration)
 }
 
-/// The profile's channels with the formats they use.
+/// The profile's channels with the formats they use. Invoice sources are
+/// captured apart, as they follow their tables.
 async fn capture(connection: &mut PgConnection, schema_id: i64) -> Result<Configuration, Status> {
     let channels = storage::list_channels(&mut *connection, schema_id).await?;
     let mut formats: Vec<PortableFormat> = Vec::new();
@@ -211,6 +220,7 @@ async fn capture(connection: &mut PgConnection, schema_id: i64) -> Result<Config
     Ok(Configuration {
         formats,
         channels: channels.iter().map(PortableChannel::from_channel).collect(),
+        invoice_sources: Vec::new(),
     })
 }
 
@@ -254,13 +264,36 @@ impl ProfileBlueprint for EinvoicingBlueprint {
         decode(settings).map(|_| ())
     }
 
+    async fn table_dependencies(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        schema_id: i64,
+        table: &TableContract,
+    ) -> Result<Vec<(i64, String)>, Status> {
+        if table.global {
+            return Ok(Vec::new());
+        }
+        let ids = source::dependencies(tx, schema_id, &table.name).await?;
+        Ok(ids.into_iter().map(|id| (id, "invoice source".to_owned())).collect())
+    }
+
+    fn validate_tables(
+        &self,
+        settings: &BlueprintSettings,
+        tables: &[TableDeclaration],
+        _created: &crate::capabilities::CreatedTables,
+    ) -> Result<(), Status> {
+        source::validate_tables(&decode(settings)?.invoice_sources, tables)
+    }
+
     async fn export(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         schema_id: i64,
-        _table_ids: &[i64],
+        table_ids: &[i64],
     ) -> Result<BlueprintSettings, Status> {
-        let configuration = capture(tx, schema_id).await?;
+        let mut configuration = capture(tx, schema_id).await?;
+        configuration.invoice_sources = source::export(tx, schema_id, table_ids).await?;
         if configuration.is_empty() {
             return Ok(BlueprintSettings::new());
         }
@@ -277,6 +310,7 @@ impl ProfileBlueprint for EinvoicingBlueprint {
         settings: &BlueprintSettings,
     ) -> Result<Vec<BlueprintStep<EinvoicingOperation>>, Status> {
         let configuration = decode(settings)?;
+        source::validate_tables(&configuration.invoice_sources, context.tables)?;
         let mut steps = Vec::new();
         for format in configuration.formats {
             let resource = format!("einvoicing/format/{}", format.name);
@@ -321,6 +355,24 @@ impl ProfileBlueprint for EinvoicingBlueprint {
                 },
             );
         }
+        let current = match context.target_schema_id {
+            Some(schema_id) => source::capture(tx, schema_id).await?,
+            None => Vec::new(),
+        };
+        for source in configuration.invoice_sources {
+            let resource = format!("einvoicing/invoice-source/{}", source.table);
+            steps.push(match current.iter().find(|existing| existing.is_for(&source.table)) {
+                Some(existing) if existing.same_as(&source) => BlueprintStep::Reuse {
+                    resource,
+                    detail: "The invoice source already matches".into(),
+                },
+                Some(_) => BlueprintStep::Conflict {
+                    resource,
+                    detail: "A different invoice source for this table exists".into(),
+                },
+                None => BlueprintStep::Execute(EinvoicingOperation::InvoiceSource(source)),
+            });
+        }
         Ok(steps)
     }
 }
@@ -329,12 +381,13 @@ impl ProfileBlueprint for EinvoicingBlueprint {
 pub(crate) enum EinvoicingOperation {
     Format(PortableFormat),
     Channel(PortableChannel),
+    InvoiceSource(PortableSource),
 }
 
 impl BlueprintOperation for EinvoicingOperation {
     fn phase(&self) -> BlueprintImportPhase {
         match self {
-            Self::Format(_) => BlueprintImportPhase::AfterTables,
+            Self::Format(_) | Self::InvoiceSource(_) => BlueprintImportPhase::AfterTables,
             // After the XML mappings the channel sends.
             Self::Channel(_) => BlueprintImportPhase::AfterScripts,
         }
@@ -374,6 +427,12 @@ impl BlueprintOperation for EinvoicingOperation {
                     }
                 },
             },
+            Self::InvoiceSource(source) => BlueprintAction {
+                differences: None,
+                action: BlueprintActionKind::Create,
+                resource: format!("einvoicing/invoice-source/{}", source.table),
+                detail: format!("Make invoices from the records of table '{}'", source.table),
+            },
         }
     }
 
@@ -399,6 +458,9 @@ impl BlueprintOperation for EinvoicingOperation {
                 )
                 .await?
             }
+            Self::InvoiceSource(source) => {
+                source::apply(tx, context.target_schema_id, std::slice::from_ref(source)).await?
+            }
         }
         Ok(BlueprintApplyResult::default())
     }
@@ -410,6 +472,10 @@ pub(super) async fn copy(
     phase: ProfileCopyPhase,
     context: &ProfileCopyContext<'_>,
 ) -> Result<(), Status> {
+    if phase == ProfileCopyPhase::AfterTables {
+        let sources = source::capture(tx, context.source_schema_id).await?;
+        source::apply(tx, context.target_schema_id, &sources).await?;
+    }
     if phase != ProfileCopyPhase::AfterScripts {
         return Ok(());
     }
