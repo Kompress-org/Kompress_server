@@ -73,3 +73,15 @@ JOIN schemas s ON st.schema_id = s.id;
 CREATE TABLE table_live_columns (
     column_id BIGINT PRIMARY KEY REFERENCES table_definition_columns(id) ON DELETE CASCADE
 );
+
+-- No row for Ready or Empty. Invalid is a diagnostic, never a saved value.
+CREATE TABLE table_row_waiting (
+    table_definition_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE CASCADE,
+    row_id BIGINT NOT NULL,
+    target_column TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    source_table TEXT NOT NULL,
+    source_id BIGINT NOT NULL,
+    source_column TEXT NOT NULL,
+    PRIMARY KEY (table_definition_id, row_id, target_column)
+);

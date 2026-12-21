@@ -1,0 +1,143 @@
+//! Persist only unresolved inputs. NULL by itself still means Empty.
+use std::collections::HashMap;
+
+use common::proto::kompress::tables_data::{FieldState, ValueState};
+use sqlx::{PgConnection, Postgres, Transaction, types::Json};
+use tonic::Status;
+
+use crate::catalog::shared::cell::Cell;
+use crate::catalog::shared::row_data::PhysicalRow;
+use crate::error::internal;
+use crate::steel::snapshot::saved_link_version;
+
+pub(crate) type States = HashMap<String, FieldState>;
+pub(crate) const SNAPSHOT: &str = "$waiting";
+
+pub(crate) fn blocked(state: &FieldState) -> Status {
+    crate::i18n::status_args(
+        tonic::Code::FailedPrecondition,
+        "server-calculation-blocked",
+        &[
+            ("v0", state.source_column.clone()),
+            ("v1", state.source_table.clone()),
+            ("v2", state.source_id.to_string()),
+            ("v3", state.reason.clone()),
+        ],
+    )
+}
+
+pub(crate) async fn load(conn: &mut PgConnection, table: i64, row: i64) -> Result<States, Status> {
+    let rows = sqlx::query_as::<_, (String, String, String, i64, String)>(
+        "SELECT target_column, reason, source_table, source_id, source_column
+         FROM table_row_waiting WHERE table_definition_id = $1 AND row_id = $2",
+    ).bind(table).bind(row).fetch_all(conn).await.map_err(internal)?;
+    Ok(rows.into_iter().map(|(key, reason, source_table, source_id, source_column)| {
+        (key, FieldState { state: ValueState::Waiting.into(), reason, source_table, source_id, source_column })
+    }).collect())
+}
+
+/// A version can be pinned while it is still current. Once saved, a pin
+/// always reads its own absence or presence of waiting values.
+pub(crate) async fn at(
+    conn: &mut PgConnection,
+    table: i64,
+    row: i64,
+    version: Option<i64>,
+) -> Result<States, Status> {
+    if let Some(version) = version
+        && let Some(Json(saved)) = sqlx::query_scalar::<_, Json<States>>(
+            "SELECT COALESCE(snapshot -> $4::text, '{}'::jsonb) FROM table_row_versions
+             WHERE table_definition_id = $1 AND source_row_id = $2 AND version_number = $3",
+        ).bind(table).bind(row).bind(version).bind(SNAPSHOT)
+            .fetch_optional(&mut *conn).await.map_err(internal)?
+    {
+        return Ok(saved);
+    }
+    load(conn, table, row).await
+}
+
+pub(crate) async fn save(
+    conn: &mut PgConnection,
+    table: i64,
+    row: i64,
+    states: &States,
+) -> Result<(), Status> {
+    for state in states.values() {
+        if ValueState::try_from(state.state) != Ok(ValueState::Waiting) {
+            return Err(blocked(state));
+        }
+    }
+    sqlx::query("DELETE FROM table_row_waiting WHERE table_definition_id = $1 AND row_id = $2")
+        .bind(table).bind(row).execute(&mut *conn).await.map_err(internal)?;
+    for (name, state) in states {
+        sqlx::query(
+            "INSERT INTO table_row_waiting
+                 (table_definition_id, row_id, target_column, reason, source_table, source_id, source_column)
+             SELECT $1, $2, $3, $4, $5, $6, $7
+             WHERE NOT EXISTS (SELECT 1 FROM table_live_columns live
+                               JOIN table_definition_columns c ON c.id = live.column_id
+                               WHERE c.table_definition_id = $1 AND c.physical_name = $3)",
+        )
+        .bind(table).bind(row).bind(name).bind(&state.reason).bind(&state.source_table)
+        .bind(if state.source_id == 0 { row } else { state.source_id })
+        .bind(&state.source_column).execute(&mut *conn).await.map_err(internal)?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn public(
+    conn: &mut PgConnection,
+    table: i64,
+    states: &States,
+) -> Result<States, Status> {
+    let mut result = States::new();
+    for (column, state) in states {
+        let names = sqlx::query_as::<_, (String, Option<String>)>(
+            "SELECT output.display_name, origin.display_name
+             FROM table_definition_columns output
+             JOIN table_definitions t ON t.id = output.table_definition_id
+             LEFT JOIN active_table_definitions source ON source.schema_id = t.schema_id AND source.table_name = $3
+             LEFT JOIN table_definition_columns origin ON origin.table_definition_id = source.id AND origin.physical_name = $4
+             WHERE output.table_definition_id = $1 AND output.physical_name = $2",
+        ).bind(table).bind(column).bind(&state.source_table).bind(&state.source_column)
+            .fetch_optional(&mut *conn).await.map_err(internal)?;
+        if let Some((alias, origin)) = names {
+            let mut exposed = state.clone();
+            if let Some(origin) = origin {
+                exposed.source_column = origin;
+            }
+            result.insert(alias, exposed);
+        }
+    }
+    Ok(result)
+}
+
+/// Resolve the same version as the value, including suspended LOOKUPs.
+/// In particular a link to a genuinely empty amount is *not* pending.
+pub(crate) async fn project(
+    tx: &mut Transaction<'_, Postgres>,
+    table: i64,
+    row: &PhysicalRow<Cell>,
+    states: &mut States,
+) -> Result<(), Status> {
+    let projections = sqlx::query_as::<_, (String, i64, String, i64, String)>(
+        "SELECT output.physical_name, link.id, link.physical_name, source.table_definition_id, source.physical_name
+         FROM table_definition_link_projections p
+         JOIN table_definition_columns output ON output.id = p.output_column_id
+         JOIN table_definition_columns link ON link.id = p.link_column_id
+         JOIN table_definition_columns source ON source.id = p.source_column_id
+         WHERE output.table_definition_id = $1",
+    ).bind(table).fetch_all(&mut **tx).await.map_err(internal)?;
+    for (output, link_id, link, target, column) in projections {
+        states.remove(&output);
+        if let Some(state) = states.get(&link).cloned() {
+            states.insert(output, state);
+        } else if let Some(id) = row.get(&link).and_then(Cell::link_id) {
+            let version = saved_link_version(tx, link_id, row, None).await?;
+            if let Some(state) = at(tx, target, id, version).await?.remove(&column) {
+                states.insert(output, state);
+            }
+        }
+    }
+    Ok(())
+}

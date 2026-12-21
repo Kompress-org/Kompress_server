@@ -9,6 +9,7 @@ pub(crate) mod operations;
 mod repo;
 pub(crate) mod usage;
 pub(crate) mod validation;
+pub(crate) mod waiting;
 
 pub use dependencies::{
     Dependency, DependencyAnalyzer, DependencyError, DependencyType, ScriptDependencyContext,
