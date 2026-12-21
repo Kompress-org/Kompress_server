@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM einvoicing_sources WHERE table_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7fd2e9e9333c2fadb379290c12f0f182809b3ea65509c3a7b1ffd7bfb58cbb38"
+}

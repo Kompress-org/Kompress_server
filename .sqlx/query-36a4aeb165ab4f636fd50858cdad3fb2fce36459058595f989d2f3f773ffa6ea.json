@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO table_scripts\n        (table_definitions_id, target_table, target_column,\n         target_column_type, script, description, schema_id, enforcement, display_equation)\n        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)\n        ON CONFLICT (table_definitions_id, target_column)\n        DO UPDATE SET\n            script = EXCLUDED.script,\n            description = EXCLUDED.description,\n            display_equation = EXCLUDED.display_equation,\n            target_column_type = EXCLUDED.target_column_type,\n            enforcement = EXCLUDED.enforcement\n        RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "36a4aeb165ab4f636fd50858cdad3fb2fce36459058595f989d2f3f773ffa6ea"
+}

@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n                   SELECT 1 FROM journal_lines line\n                   WHERE line.schema_id = $1\n                     AND line.journal_book_id = $2\n                     AND NOT line.deleted\n                     AND line.reverses_line_id IS NULL\n                     AND NOT EXISTS (\n                         SELECT 1 FROM journal_lines reversal\n                         WHERE reversal.schema_id = $1 AND reversal.reverses_line_id = line.id\n                     )\n                     AND (\n                         line.source_table_definition_id IS DISTINCT FROM $3\n                         OR NOT (line.source_record_id = ANY($4::BIGINT[]))\n                     )\n               ) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "0abefc79bd0a79fda1278ced68d5fda22272a5e49819e96410b6bccc8dd53f33"
+}

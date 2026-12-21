@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT output.display_name FROM table_definition_link_projections projection\n           JOIN table_definition_columns output ON output.id = projection.output_column_id\n           WHERE output.table_definition_id = $1 AND output.physical_name = ANY($2::text[])\n             AND NOT projection.overridable LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c90c5a59861be85b4321bffccd0380735ac562890e6baaf3980056ff7bfc4b8c"
+}

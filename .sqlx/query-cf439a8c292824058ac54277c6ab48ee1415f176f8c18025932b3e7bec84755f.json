@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COUNT(*) AS \"count!\" FROM table_definition_link_projections p\n         JOIN table_definition_columns c ON c.id = p.output_column_id\n         WHERE c.table_definition_id = $1 AND c.id = ANY($2) AND NOT p.overridable",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "cf439a8c292824058ac54277c6ab48ee1415f176f8c18025932b3e7bec84755f"
+}

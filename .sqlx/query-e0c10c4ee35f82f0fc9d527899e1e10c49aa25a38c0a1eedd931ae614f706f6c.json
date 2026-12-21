@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n                               SELECT 1 FROM journal_books\n                               WHERE schema_id = $1 AND journal_name = $2 AND id <> $3\n                           ) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "e0c10c4ee35f82f0fc9d527899e1e10c49aa25a38c0a1eedd931ae614f706f6c"
+}

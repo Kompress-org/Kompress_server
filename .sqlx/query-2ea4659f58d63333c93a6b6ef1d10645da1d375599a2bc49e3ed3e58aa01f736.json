@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT invoice_ids FROM einvoicing_source_records\n             WHERE table_id = $1 AND record_id = $2 AND invoice_table_id = $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "invoice_ids",
+        "type_info": "Int8Array",
+        "origin": {
+          "Table": {
+            "table": "einvoicing_source_records",
+            "name": "invoice_ids"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2ea4659f58d63333c93a6b6ef1d10645da1d375599a2bc49e3ed3e58aa01f736"
+}

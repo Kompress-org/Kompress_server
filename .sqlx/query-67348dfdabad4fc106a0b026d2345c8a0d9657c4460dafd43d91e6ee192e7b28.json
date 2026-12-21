@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT target_column, target_column_type, script, description, display_equation, enforcement FROM table_scripts WHERE table_definitions_id = $1 ORDER BY target_column",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "target_column",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "target_column"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "target_column_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "target_column_type"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "script",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "script"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "description",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "display_equation",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "display_equation"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "enforcement",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "enforcement"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "67348dfdabad4fc106a0b026d2345c8a0d9657c4460dafd43d91e6ee192e7b28"
+}

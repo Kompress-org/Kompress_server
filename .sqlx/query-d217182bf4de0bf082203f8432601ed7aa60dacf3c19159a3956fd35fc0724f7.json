@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT output.physical_name AS output_physical,\n                      link_column.physical_name AS link_physical,\n                      source_column.display_name AS source_name, projection.mode, projection.overridable\n               FROM table_definition_link_projections projection\n               JOIN table_definition_columns output ON output.id = projection.output_column_id\n               JOIN table_definition_columns link_column ON link_column.id = projection.link_column_id\n               JOIN table_definition_columns source_column ON source_column.id = projection.source_column_id\n               WHERE output.table_definition_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "output_physical",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "link_physical",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "source_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "mode",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "table_definition_link_projections",
+            "name": "mode"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "overridable",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "table_definition_link_projections",
+            "name": "overridable"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "d217182bf4de0bf082203f8432601ed7aa60dacf3c19159a3956fd35fc0724f7"
+}

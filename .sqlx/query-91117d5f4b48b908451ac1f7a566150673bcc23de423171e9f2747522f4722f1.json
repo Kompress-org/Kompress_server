@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO einvoicing_source_records AS record (table_id, record_id, invoice_table_id)\n         VALUES ($1, $2, $3)\n         ON CONFLICT (table_id, record_id, invoice_table_id) DO UPDATE SET invoice_ids = record.invoice_ids\n         RETURNING invoice_ids",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "invoice_ids",
+        "type_info": "Int8Array",
+        "origin": {
+          "Table": {
+            "table": "einvoicing_source_records",
+            "name": "invoice_ids"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "91117d5f4b48b908451ac1f7a566150673bcc23de423171e9f2747522f4722f1"
+}

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT column_meta.id FROM table_definition_columns column_meta\n         WHERE column_meta.table_definition_id = $1\n           AND (EXISTS (SELECT 1 FROM einvoicing_sources source WHERE source.line_link_column_id = column_meta.id)\n             OR EXISTS (SELECT 1 FROM einvoicing_source_fields field WHERE field.column_id = column_meta.id)\n             OR EXISTS (SELECT 1 FROM einvoicing_source_fields field WHERE field.link_column_id = column_meta.id))\n         ORDER BY column_meta.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "26c45b393cb23fe41ef0680e1199961da6ee75af15c3ed85d3e16b9e76f7e76d"
+}

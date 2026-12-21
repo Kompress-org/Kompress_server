@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(projection.mode, link.mode) AS \"mode!\"\n           FROM table_definition_columns col\n           JOIN table_definition_links link ON link.column_id = col.id\n           LEFT JOIN table_definition_link_projections projection ON projection.output_column_id = col.id\n           WHERE col.table_definition_id = $1 AND col.physical_name = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "mode!",
+        "type_info": "Int2",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "9cf86216748d2f5d4f94e6dc343f724d97153b75bfbd6dae492d436a18ffe13b"
+}

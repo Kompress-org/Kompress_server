@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT output.physical_name, link.version_column_name AS \"version_column_name?\"\n         FROM table_definition_link_projections p\n         JOIN table_definition_columns output ON output.id = p.output_column_id\n         LEFT JOIN table_definition_links link ON link.column_id = output.id\n         WHERE output.id = ANY($1) AND NOT p.overridable",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "physical_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "version_column_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_links",
+            "name": "version_column_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "5a38016790d44516424f535f2f6e82031f30c51d5c3ee7fb9f4e76132677a2b4"
+}

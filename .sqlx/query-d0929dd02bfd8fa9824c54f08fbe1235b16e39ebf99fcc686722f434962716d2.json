@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE journal_books SET journal_name = $2 WHERE schema_id = $1 AND id = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d0929dd02bfd8fa9824c54f08fbe1235b16e39ebf99fcc686722f434962716d2"
+}

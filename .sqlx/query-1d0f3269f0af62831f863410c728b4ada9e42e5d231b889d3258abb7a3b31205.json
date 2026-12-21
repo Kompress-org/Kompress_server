@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT table_meta.table_name, column_meta.id AS \"id?\", column_meta.physical_name AS \"physical_name?\",\n                          column_meta.display_name AS \"display_name?\", link.linked_table_id AS \"linked_table_id?\"\n                   FROM table_definitions table_meta\n                   LEFT JOIN table_definition_columns column_meta\n                     ON column_meta.table_definition_id = table_meta.id AND column_meta.child_link_column_id IS NULL\n                   LEFT JOIN table_definition_links link ON link.column_id = column_meta.id\n                   WHERE table_meta.id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "table_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "table_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "id?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "physical_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "physical_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "display_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "linked_table_id?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definition_links",
+            "name": "linked_table_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "1d0f3269f0af62831f863410c728b4ada9e42e5d231b889d3258abb7a3b31205"
+}

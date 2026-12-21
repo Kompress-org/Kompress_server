@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO einvoicing_sources (schema_id, table_id, line_table_id, line_link_column_id)\n         VALUES ($1, $2, $3, $4)\n         ON CONFLICT (table_id) DO UPDATE\n         SET line_table_id = excluded.line_table_id, line_link_column_id = excluded.line_link_column_id, updated_at = now()\n         RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "einvoicing_sources",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "b338ee836fde6a7633e7299e474ef7644c397409ecc04c852b3743823d58c65e"
+}
