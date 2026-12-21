@@ -567,22 +567,37 @@ fn dependency_column_sql(source: &str, column: &str, cast: &str) -> Result<Strin
     ))
 }
 
-/// A generated target amount is required whenever its original is present.
-/// Resolve the original by ID, even after a rename.
-async fn aggregate_original(
+#[derive(sqlx::FromRow)]
+struct AggregateInput {
+    physical_name: String,
+    projected: bool,
+}
+
+/// An original amount requires a target. A projection can hide that original,
+/// so require a result whenever the local link is present. Use the same
+/// visible row as the aggregate, including any pinned or suspended values.
+async fn aggregate_input(
     tx: &mut Transaction<'_, Postgres>,
     schema: &str,
     table: &str,
     column: &str,
-) -> Result<Option<String>, Status> {
-    sqlx::query_scalar(
-        "SELECT amount.physical_name
-         FROM active_table_definitions target
-         JOIN schemas profile ON profile.id = target.schema_id
-         JOIN table_definition_columns output ON output.table_definition_id = target.id
-         JOIN table_definition_conversions conversion ON conversion.converted_column_id = output.id
-         JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
-         WHERE profile.name = $1 AND target.table_name = $2 AND output.physical_name = $3",
+) -> Result<Option<AggregateInput>, Status> {
+    sqlx::query_as(
+        "WITH RECURSIVE sources(id, local_link) AS (
+             SELECT output.id, NULL::BIGINT
+             FROM active_table_definitions target
+             JOIN schemas profile ON profile.id = target.schema_id
+             JOIN table_definition_columns output ON output.table_definition_id = target.id
+             WHERE profile.name = $1 AND target.table_name = $2 AND output.physical_name = $3
+             UNION
+             SELECT p.source_column_id, COALESCE(sources.local_link, p.link_column_id)
+             FROM sources
+             JOIN table_definition_link_projections p ON p.output_column_id = sources.id
+         )
+         SELECT input.physical_name, sources.local_link IS NOT NULL AS projected
+         FROM sources
+         JOIN table_definition_conversions conversion ON conversion.converted_column_id = sources.id
+         JOIN table_definition_columns input ON input.id = COALESCE(sources.local_link, conversion.amount_column_id)",
     )
     .bind(schema).bind(table).bind(column)
     .fetch_optional(&mut **tx).await.map_err(crate::error::internal)
@@ -661,13 +676,18 @@ pub(crate) async fn aggregate_dependency_value(
         None
     };
 
-    let original = match (money_currency, column) {
-        (Some(_), Some(column)) => aggregate_original(tx, schema_name, target_table, column).await?,
+    let input = match (money_currency, column) {
+        (Some(_), Some(column)) => aggregate_input(tx, schema_name, target_table, column).await?,
         _ => None,
     };
+    let required = input.as_ref().map(|input| input.physical_name.as_str());
     let waiting = || crate::i18n::status_args(
         tonic::Code::FailedPrecondition,
-        "server-conversion-aggregate-waiting",
+        if input.as_ref().is_some_and(|input| input.projected) {
+            "server-conversion-aggregate-linked"
+        } else {
+            "server-conversion-aggregate-waiting"
+        },
         &[("v0", target_table.to_owned())],
     );
     // A partial request for a saved row can omit the generated column.
@@ -676,10 +696,10 @@ pub(crate) async fn aggregate_dependency_value(
         && (current_row_id.is_none()
             || column.is_none()
             || (column.is_some_and(|column| row_data.contains_key(column))
-                && original.as_ref().is_none_or(|amount| row_data.contains_key(amount))))
+                && required.is_none_or(|name| row_data.contains_key(name))))
     {
-        if let Some(amount) = &original
-            && row_data.get(amount).is_some_and(|value| !value.is_empty())
+        if let Some(name) = required
+            && row_data.get(name).is_some_and(|value| !value.is_empty())
             && column.and_then(|name| row_data.get(name)).is_none_or(Cell::is_empty)
         {
             return Err(waiting());
@@ -722,7 +742,7 @@ pub(crate) async fn aggregate_dependency_value(
         target_table,
         query_path,
         column,
-        original.as_deref(),
+        required,
         &sources,
     )?;
 
@@ -730,8 +750,8 @@ pub(crate) async fn aggregate_dependency_value(
         AggregateOperation::Min | AggregateOperation::Max => field_type.map_or("", read_cast),
         _ => "",
     };
-    let completeness = if original.is_some() {
-        ", COUNT(*) FILTER (WHERE has_original AND value IS NULL) > 0 AS waiting"
+    let completeness = if required.is_some() {
+        ", COUNT(*) FILTER (WHERE has_input AND value IS NULL) > 0 AS waiting"
     } else {
         ""
     };
@@ -742,7 +762,7 @@ pub(crate) async fn aggregate_dependency_value(
         .map_err(|error| crate::error::internal(format!("Related aggregate failed: {}", error)))?;
     let read_error =
         |error: sqlx::Error| crate::error::internal(format!("Related aggregate failed: {}", error));
-    if original.is_some() && row.try_get::<bool, _>("waiting").map_err(read_error)? {
+    if required.is_some() && row.try_get::<bool, _>("waiting").map_err(read_error)? {
         return Err(waiting());
     }
     match operation {
@@ -868,7 +888,7 @@ fn reachable_rows_sql(
     target_table: &str,
     path: &[RelationshipHop],
     physical_column: Option<&str>,
-    original_column: Option<&str>,
+    required_column: Option<&str>,
     sources: &HashMap<String, String>,
 ) -> Result<String, Status> {
     if let Some(column) = physical_column {
@@ -881,7 +901,7 @@ fn reachable_rows_sql(
         physical_column
             .map(|column| format!(", t{}.\"{}\" AS value", path.len(), column))
             .unwrap_or_default(),
-        original_column.map(|name| format!(", t{}.{} IS NOT NULL AS has_original", path.len(), quote_identifier(name)))
+        required_column.map(|name| format!(", t{}.{} IS NOT NULL AS has_input", path.len(), quote_identifier(name)))
             .unwrap_or_default(),
     ))
 }
@@ -1107,7 +1127,7 @@ mod tests {
 
         assert!(sql.contains("\"finance\".\"invoice\" t0"));
         assert!(sql.contains("t1.\"column_2\" AS value"));
-        assert!(sql.contains("t1.\"column_1\" IS NOT NULL AS has_original"));
+        assert!(sql.contains("t1.\"column_1\" IS NOT NULL AS has_input"));
         assert!(sql.contains("t1.deleted = FALSE"));
         assert!(sql.contains("t0.deleted = FALSE"));
         assert!(sql.contains("t1.\"4\" = t0.id"));

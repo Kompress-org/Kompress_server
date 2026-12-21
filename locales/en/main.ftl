@@ -2660,6 +2660,7 @@ server-conversion-inherited = To inherit '{ $v0 }', use the same currency pair a
 server-conversion-dependent = The rate change involving '{ $v0 }' would leave a calculation or ledger posting out of date. Review the dependency before saving.
 server-conversion-calculation = Saving this rate would change '{ $v0 }' after a calculation or ledger posting used it. Review the calculation or posting before saving.
 server-conversion-aggregate-waiting = A value in the target currency is missing in '{ $v0 }'. Resolve any pending rate and save the source record. If the calculation runs on that same record, ask the table designer to use the original amount.
+server-conversion-aggregate-linked = A linked amount in '{ $v0 }' is missing. Check the linked record and resolve any pending rate. If the amount can be empty, calculate directly on the target currency column in the source table.
 server-conversion-restore-children = Restore the affected items together with their owner to keep their exchange rates in sync.
 server-conversion-removal = Cannot remove '{ $v0 }' while '{ $v1 }' depends on it.
 server-conversion-final = { $v0 } already has a saved conversion. Review and confirm the proposed change before saving.

@@ -194,6 +194,51 @@ async fn current_row_aggregate_requires_a_target_value_even_in_the_original_curr
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn projected_target_aggregates_require_values_for_present_links_only() {
+    use common::proto::kompress::table_definition::{LinkMode, LinkedValueDefinition};
+
+    let f = Fixture::new().await;
+    f.quotes().await;
+    let projected = |name: &str, link: &str, source: &str| ColumnDefinition {
+        name: name.into(),
+        linked_value: Some(LinkedValueDefinition {
+            link_column: link.into(), source_column: source.into(),
+            mode: LinkMode::Lookup.into(), overridable: false,
+        }),
+        ..Default::default()
+    };
+    f.create("products", vec![
+        column("Quote", "link(quotes)"), projected("Price", "Quote", "Price in EUR"),
+        ColumnDefinition { currency: "EUR".into(), ..column("Fee", "money") },
+    ]).await.unwrap();
+    f.create("invoices", vec![column("Label", "text"), total()]).await.unwrap();
+    f.create("items", vec![
+        column("Invoice", "link(invoices)"), column("Product", "link(products)"),
+        projected("Cost", "Product", "Price"), projected("Extra", "Product", "Fee"),
+    ]).await.unwrap();
+
+    let (waiting, revision) = f.post("quotes", quote_row("55.00")).await.unwrap();
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+    let (ready, _) = f.post("quotes", quote_row("110.00")).await.unwrap();
+    let (invoice, _) = f.post("invoices", vec![("Label", text("Order"))]).await.unwrap();
+    f.post("items", vec![("Invoice", link(invoice))]).await.unwrap();
+    for quote in [waiting, ready] {
+        let (product, _) = f.post("products", vec![("Quote", link(quote))]).await.unwrap();
+        f.post("items", vec![("Invoice", link(invoice)), ("Product", link(product))]).await.unwrap();
+    }
+
+    // An ordinary optional money column can be empty, even on a linked product.
+    script(&f, "invoices", r#"(steel_related_aggregate "sum" "items" "Extra" "items")"#).await;
+    assert_eq!(aggregate(&f, invoice).await.unwrap(), money_cell("0.00", "EUR"));
+    script(&f, "invoices", r#"(steel_related_aggregate "sum" "items" "Cost" "items")"#).await;
+    let error = aggregate(&f, invoice).await.unwrap_err();
+    assert_eq!(message_key(&error), "server-conversion-aggregate-linked");
+    f.put("quotes", waiting, revision, vec![]).await.unwrap();
+    assert_eq!(aggregate(&f, invoice).await.unwrap(), money_cell("150.00", "EUR"));
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn settling_a_script_input_rolls_back_but_independent_conversions_still_work() {
     let f = Fixture::new().await;
     let extra = ColumnDefinition {

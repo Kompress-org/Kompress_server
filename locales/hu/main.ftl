@@ -2660,6 +2660,7 @@ server-conversion-inherited = A(z) „{ $v0 }” árfolyam örökléséhez haszn
 server-conversion-dependent = A(z) „{ $v0 }” táblát érintő árfolyamváltozás miatt egy számítás vagy nyilvántartási bejegyzés elavulna. Mentés előtt ellenőrizze a függőséget.
 server-conversion-calculation = Az árfolyam mentése módosítaná a(z) „{ $v0 }” értékét, amelyet egy számítás vagy nyilvántartási bejegyzés már felhasznált. Mentés előtt ellenőrizze a számítást vagy a bejegyzést.
 server-conversion-aggregate-waiting = A(z) „{ $v0 }” táblában hiányzik egy összeg a célpénznemben. Pótolja az esetleg hiányzó árfolyamot, majd mentse a forrásrekordot. Ha a számítás ugyanebben a rekordban történik, kérje meg a tábla tervezőjét, hogy az eredeti összeget használja.
+server-conversion-aggregate-linked = A(z) „{ $v0 }” táblában hiányzik egy kapcsolt összeg. Ellenőrizze a kapcsolt rekordot, és pótolja az esetleg hiányzó árfolyamot. Ha az összeg üres is lehet, a számításhoz használja közvetlenül a forrástábla célpénznemben megadott oszlopát.
 server-conversion-restore-children = Az érintett tételeket a tulajdonosukkal együtt állítsa vissza, hogy az árfolyamok megegyezzenek.
 server-conversion-removal = A(z) „{ $v0 }” oszlop nem távolítható el, amíg a(z) „{ $v1 }” oszlop használja.
 server-conversion-final = A(z) { $v0 } átváltását már mentette. Mentés előtt ellenőrizze és erősítse meg a javasolt módosítást.

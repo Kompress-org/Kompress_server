@@ -2660,6 +2660,7 @@ server-conversion-inherited = Chcete-li převzít kurz „{ $v0 }“, použijte 
 server-conversion-dependent = Změna kurzu související s tabulkou „{ $v0 }“ by způsobila, že výpočet nebo zápis do evidence už nebude aktuální. Před uložením zkontrolujte závislost.
 server-conversion-calculation = Uložení kurzu by změnilo hodnotu ve sloupci „{ $v0 }“, kterou už použil výpočet nebo zápis do evidence. Před uložením zkontrolujte výpočet nebo zápis.
 server-conversion-aggregate-waiting = V tabulce „{ $v0 }“ chybí částka v cílové měně. Pokud chybí kurz, doplňte ho a uložte zdrojový záznam. Pokud výpočet probíhá ve stejném záznamu, požádejte tvůrce tabulky, aby použil původní částku.
+server-conversion-aggregate-linked = V tabulce „{ $v0 }“ chybí propojená částka. Zkontrolujte propojený záznam a doplňte případný chybějící kurz. Pokud může částka zůstat prázdná, použijte pro výpočet přímo sloupec v cílové měně ve zdrojové tabulce.
 server-conversion-restore-children = Obnovte příslušné položky společně s jejich vlastníkem, aby se jejich směnné kurzy shodovaly.
 server-conversion-removal = Sloupec „{ $v0 }“ nelze odstranit, dokud na něm závisí sloupec „{ $v1 }“.
 server-conversion-final = Pro { $v0 } už je uložen přepočet. Před uložením zkontrolujte a potvrďte navrhovanou změnu.
