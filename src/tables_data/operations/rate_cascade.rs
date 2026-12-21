@@ -22,6 +22,7 @@ use crate::table_definition::models::companion_role;
 #[derive(Default)]
 pub(super) struct CascadeChanges {
     pub records: Vec<AffectedRecord>,
+    pub changed: BTreeSet<(i64, i64)>,
     pub proposals: Vec<Proposal>,
     pub has_children: bool,
 }
@@ -248,9 +249,10 @@ impl Cascade<'_> {
                     return Err(crate::i18n::status(Code::FailedPrecondition, "server-link-review-required"));
                 }
                 changes.has_children = true;
+                changes.changed.insert((table.id, id));
                 if has_inheriting_children(tx, table.id, id, &local).await? {
                     Box::pin(write_pipeline::recalculate(
-                        tx, self.profile, table.id, id, Some(actor),
+                        tx, self.profile, table.id, id, Some(actor), None,
                     )).await?;
                     let next = conversion::read_saved(tx, &columns, &sources, &table.source, id).await?;
                     let groups = changed_rates(&columns, &saved, &next);
@@ -260,7 +262,7 @@ impl Cascade<'_> {
                 }
                 let Purpose::Settle(effects) = &mut self.purpose else { return Err(restore_children()) };
                 let (record, proposal) = Box::pin(write_pipeline::recalculate(
-                    tx, self.profile, table.id, id, Some(actor),
+                    tx, self.profile, table.id, id, Some(actor), None,
                 )).await?;
                 changes.proposals.extend(proposal);
                 let after = table.read(tx, id).await?;

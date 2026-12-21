@@ -378,7 +378,7 @@ pub(in crate::tables_data::operations) struct Proposal {
     revision: i64,
     effects: Vec<(i64, ScriptLedgerEffects)>,
     postings: Vec<LedgerPosting>,
-    had_pending: bool,
+    pub(in crate::tables_data::operations) had_pending: bool,
     waiting: waiting::States,
 }
 

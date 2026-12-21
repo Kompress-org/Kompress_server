@@ -221,7 +221,8 @@ impl Effects {
         table_id: i64,
         row_id: i64,
         values: &PhysicalRow<Cell>,
-    ) -> Result<(), Status> {
+    ) -> Result<Vec<TouchedTarget>, Status> {
+        let mut first_seen = Vec::new();
         let mut targets: BTreeSet<TouchedTarget> = sqlx::query_as(
             "SELECT target_table_definition_id, target_row_id FROM quantity_ledger_contributions
              WHERE source_table_definition_id = $1 AND source_row_id = $2
@@ -260,10 +261,15 @@ impl Effects {
                 self.tables.insert(target, table);
             }
             if !self.before.contains_key(&(target, id)) {
-                self.before.insert((target, id), self.tables[&target].read(tx, id).await?);
+                let mut before = self.tables[&target].read(tx, id).await?;
+                for column in crate::table_script::waiting::load(tx, target, id).await?.into_keys() {
+                    before.values.insert(column, Cell::Empty);
+                }
+                self.before.insert((target, id), before);
+                first_seen.push((target, id));
             }
         }
-        Ok(())
+        Ok(first_seen)
     }
 
     pub(super) async fn finish(
@@ -274,15 +280,24 @@ impl Effects {
         for &(target, id) in touched {
             let before = self.before.get(&(target, id)).ok_or_else(unsupported)?;
             let table = &self.tables[&target];
-            let after = table.read(tx, id).await?;
+            let mut after = table.read(tx, id).await?;
             let policy = load_table_lifecycle_policy(&mut **tx, target).await?;
             let blocked_columns = table.columns.iter()
                 .filter(|column| policy.nonnegative_ledger_columns.contains(&column.physical_name)
                     && negative(&after.values[&column.physical_name]))
                 .map(|column| column.display_name.clone()).collect();
+            // The physical balance can be partial while another contribution
+            // waits. Apply the same visibility rule as the record reader.
+            for column in crate::table_script::waiting::load(tx, target, id).await?.into_keys() {
+                after.values.insert(column, Cell::Empty);
+            }
+            let mut changes = table.changes(id, before, &after, false).changes;
+            changes.retain(|change| !table.columns.iter().any(|column| {
+                column.display_name == change.column && (column.field_type.is_exchange_rate()
+                    || column.generated_role.as_deref() == Some(companion_role::CONVERSION))
+            }));
             self.changes.push(LedgerTargetChange {
-                table_name: table.name.clone(), id, blocked_columns,
-                changes: table.changes(id, before, &after, false).changes,
+                table_name: table.name.clone(), id, blocked_columns, changes,
             });
         }
         Ok(())

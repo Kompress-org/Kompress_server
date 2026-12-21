@@ -711,6 +711,13 @@ pub(super) async fn clear_pending(
 }
 
 
+/// A scheduled balance or aggregate can itself change a rate input.
+/// During an explicit rate traversal the caller already owns this work.
+pub(super) struct Scheduled<'a> {
+    pub review: Option<&'a mut super::ledger_review::Effects>,
+    pub cascade: &'a mut super::rate_cascade::CascadeChanges,
+}
+
 /// No client cells enter a dependent recalculation. The caller collects its
 /// proposal and reconciles it after its owned inputs and balances are final.
 pub(super) async fn recalculate(
@@ -719,6 +726,7 @@ pub(super) async fn recalculate(
     table_id: i64,
     id: i64,
     actor: Option<Uuid>,
+    scheduled: Option<Scheduled<'_>>,
 ) -> Result<(Option<AffectedRecord>, Option<Proposal>), Status> {
     use crate::catalog::shared::row_data::{read_stored_row, stored_row_select};
     use crate::catalog::shared::table_resolution::resolve_visible_table;
@@ -771,6 +779,15 @@ pub(super) async fn recalculate(
     }
     let bound = validated.bind("UTC", None)?;
     let changed = bound.differences(tx).await?;
+    let rate_change = schema.conversions.iter().any(|column| {
+        changed.contains(&column.accepted)
+            || column.member.as_ref().is_some_and(|member| changed.contains(&member.link))
+    });
+    let before_rates = if rate_change && let Some(review) = scheduled.as_ref().and_then(|s| s.review.as_deref()) {
+        let reader = super::ledger_correction::Table::for_review(tx, &review.role, profile, &table_name).await?;
+        let before = reader.read(tx, id).await?;
+        Some((reader, before))
+    } else { None };
     let written = if changed.is_empty() {
         bound.unchanged()?
     } else {
@@ -800,5 +817,24 @@ pub(super) async fn recalculate(
     } else {
         written.finish(tx, profile).await?.affected
     };
+    if rate_change && let Some(mut work) = scheduled {
+        let context = conversion::SaveContext {
+            profile_name: profile, table_definition_id: table_id, source: &schema.source,
+            names: &schema.names, record_id: id, actor,
+        };
+        *work.cascade = Box::pin(super::rate_cascade::after_settlement(
+            tx, &context, &schema.conversions, &saved, Some(&rates), work.review.as_deref_mut(),
+        )).await?;
+        let final_proposal = if work.cascade.has_children {
+            let (owner, final_proposal) = Box::pin(recalculate(tx, profile, table_id, id, actor, None)).await?;
+            work.cascade.records.extend(owner);
+            final_proposal
+        } else { proposal };
+        if let (Some((reader, before)), Some(review)) = (before_rates, work.review) {
+            let after = reader.read(tx, id).await?;
+            review.capture_conversions(tx, &reader, id, &before, &after).await?;
+        }
+        return Ok((affected, final_proposal));
+    }
     Ok((affected, proposal))
 }

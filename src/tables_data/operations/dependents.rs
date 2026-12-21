@@ -52,8 +52,12 @@ pub(crate) struct Changes {
 
 impl Pending {
     pub(super) fn propose(&mut self, proposal: Option<Proposal>) {
-        if let Some(proposal) = proposal {
-            self.proposals.insert((proposal.table, proposal.id), proposal);
+        if let Some(mut proposal) = proposal {
+            let key = (proposal.table, proposal.id);
+            if let Some(old) = self.proposals.get(&key) {
+                proposal.had_pending |= old.had_pending;
+            }
+            self.proposals.insert(key, proposal);
         }
     }
 
@@ -138,11 +142,19 @@ impl Pending {
                         }
                     }
                     self.live.before(tx, profile, key, None, review.is_some()).await?;
+                    let mut cascade = super::rate_cascade::CascadeChanges::default();
+                    let work = write_pipeline::Scheduled { review: review.as_deref_mut(), cascade: &mut cascade };
                     let (affected, proposal) = Box::pin(write_pipeline::recalculate(
-                        tx, profile, table, id, actor,
+                        tx, profile, table, id, actor, Some(work),
                     )).await?;
                     self.result.records.extend(affected);
-                    self.proposals.remove(&key);
+                    self.result.records.extend(cascade.records);
+                    for row in cascade.changed {
+                        self.live.changed(row);
+                    }
+                    for child in cascade.proposals {
+                        self.propose(Some(child));
+                    }
                     self.propose(proposal);
                 }
             } else {
@@ -160,7 +172,9 @@ impl Pending {
                         ));
                     }
                     if let Some(review) = review.as_deref_mut() {
-                        review.capture(tx, table, proposal.id, &proposal.effective).await?;
+                        for target in review.capture(tx, table, proposal.id, &proposal.effective).await? {
+                            self.live.before(tx, profile, target, None, true).await?;
+                        }
                     }
                     self.balances(proposal.reconcile(tx, profile).await?);
                     posted.insert(key, proposal);

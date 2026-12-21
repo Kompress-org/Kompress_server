@@ -882,12 +882,15 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     // The owner's new acceptance drives the lines. Only after every line has
     // settled can the owner's totals and effects be final.
     pending.owners(tx, table_def.id, history.owners.as_ref()).await?;
+    for record in cascade.changed {
+        pending.live.changed(record);
+    }
     for proposal in cascade.proposals {
         pending.propose(Some(proposal));
     }
     let (settled_owner, proposal) = if cascade.has_children {
         Box::pin(super::write_pipeline::recalculate(
-            tx, &profile_name, table_def.id, updated_id, selected_by_user_id,
+            tx, &profile_name, table_def.id, updated_id, selected_by_user_id, None,
         )).await?
     } else {
         (None, stored.proposal())
