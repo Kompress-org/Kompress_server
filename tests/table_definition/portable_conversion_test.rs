@@ -2,7 +2,7 @@
 
 use common::proto::kompress::common::{CellValue, cell_value::Kind};
 use common::proto::kompress::table_definition::{
-    ColumnDefinition, ConversionDefinition, ExchangeRateDefinition, LinkMode, PostTableDefinitionRequest,
+    ColumnDefinition, ConversionDefinition, ExchangeRateDefinition, PostTableDefinitionRequest,
 };
 use common::proto::kompress::tables_data::tables_data_server::TablesData;
 use common::proto::kompress::tables_data::{
@@ -37,12 +37,11 @@ fn quote_date() -> ColumnDefinition {
 
 fn rate(name: &str) -> ColumnDefinition {
     ColumnDefinition {
-        link_mode: LinkMode::Copied.into(),
         exchange_rate: Some(ExchangeRateDefinition {
             source_currency: "USD".into(), target_currency: "EUR".into(),
             date_column: "Quote date".into(), ..Default::default()
         }),
-        ..column(name, "link(rate_evidence)")
+        ..column(name, "exchange_rate")
     }
 }
 
@@ -52,6 +51,7 @@ fn amount(name: &str, rate_column: &str) -> ColumnDefinition {
         conversion: Some(ConversionDefinition {
             column: String::new(),
             rate_column: rate_column.into(),
+            ledger_postings: Vec::new(),
         }),
         ..column(name, "money")
     }
@@ -237,6 +237,7 @@ async fn portable_conversion_round_trip_and_copy() {
         .unwrap();
     assert_eq!(price["conversion"]["rate_column"], "Purchase");
     let reporting = table["columns"].as_array().unwrap().iter().find(|c| c["name"] == "Reporting").unwrap();
+    assert_eq!(reporting["field_type"], "exchange_rate");
     assert_eq!(reporting["exchange_rate"]["date_column"], "Quote date");
     assert_eq!(table["columns"].as_array().unwrap().iter()
         .filter(|column| column["conversion"]["rate_column"] == "Invoice").count(), 2);
@@ -312,6 +313,8 @@ async fn portable_conversion_round_trip_and_copy() {
             .await
             .unwrap()
             .into_inner();
+        assert!(read.data["Invoice"].parse::<i64>().unwrap() > 0);
+        assert!(!read.resolved_links.contains_key("Invoice"));
         assert_eq!(read.data["Net in EUR"], "50.00");
         assert_eq!(read.data["Tax in EUR"], "10.00");
         assert_ne!(read.resolved_links["Net in EUR conversion"].id, read.resolved_links["Tax in EUR conversion"].id);
@@ -320,7 +323,7 @@ async fn portable_conversion_round_trip_and_copy() {
             link.unwrap()
         );
     }
-    for mutation in ["missing", "optional", "text", "currency", "wrong_rate", "row_currency", "absent_rate", "legacy"] {
+    for mutation in ["missing", "optional", "text", "currency", "wrong_rate", "row_currency", "absent_rate", "legacy", "evidence_link"] {
         let mut invalid = blueprint.clone();
         let table = invalid["tables"]
             .as_array_mut()
@@ -343,6 +346,7 @@ async fn portable_conversion_round_trip_and_copy() {
             // Neither side is the accounting currency.
             "currency" => column(table, "Purchase")["exchange_rate"]["target_currency"] = "CZK".into(),
             "absent_rate" => column(table, "Price")["conversion"]["rate_column"] = "missing".into(),
+            "evidence_link" => column(table, "Invoice")["field_type"] = "link(rate_evidence)".into(),
             "legacy" => column(table, "Price")["conversion"] = serde_json::json!({
                 "target_currency": "EUR", "date_column": "Quote date"
             }),

@@ -524,13 +524,12 @@ mod tests {
                 source: CurrencySource { link_column: "Date".into(), source_column: "Date".into() },
             },
         });
-        let mut rate = ColumnDeclaration::new("Invoice", FieldType::Link("rate_evidence".into()));
-        rate.link_mode = common::proto::kompress::table_definition::LinkMode::Copied;
+        let mut rate = ColumnDeclaration::new("Invoice", FieldType::ExchangeRates(common::field_type::ExchangeRatesField::Rate));
         rate.exchange_rate = Some(common::blueprint::ExchangeRateDeclaration {
             source_currency: String::new(), source_currency_column: "Date".into(),
             target_currency: "EUR".into(), date_column: "Date".into(), owner_rate_column: String::new(),
         });
-        amount.conversion = Some(ConversionDeclaration { column: String::new(), rate_column: "Invoice".into() });
+        amount.conversion = Some(ConversionDeclaration { column: String::new(), rate_column: "Invoice".into(), ledger_postings: vec![] });
         amount.ledger_postings.push(LedgerPostingDeclaration {
             link_column: "Date".into(), target_column: "Date".into(), date_column: Some("Date".into()),
             direction: Default::default(),

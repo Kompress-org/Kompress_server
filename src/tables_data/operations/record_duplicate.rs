@@ -617,8 +617,7 @@ async fn plan(
                 // Its identity is local, just like the new owner's identity.
                 for (column, saved) in rates.columns.iter().zip(saved) {
                     let proof = column.member.as_ref().and_then(|member| saved.link.map(|id| (&member.link, id)));
-                    let acceptance = saved.accepted.map(|id| (&column.accepted, id));
-                    for (name, receipt) in proof.into_iter().chain(acceptance) {
+                    if let Some((name, receipt)) = proof {
                         let target = columns.iter().find(|mapping| &mapping.physical_name == name)
                             .and_then(|mapping| links.get(&mapping.id)).ok_or_else(unsupported)?.target;
                         let local = -(generated.rows.len() as i64) - 1;

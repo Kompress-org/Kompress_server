@@ -73,18 +73,18 @@ pub(crate) fn declared(
     use common::proto::kompress::table_definition::LinkMode;
     let mut declared = Vec::new();
     for column in columns {
-        let evidence = column.field_type.link_target().is_some_and(|target| {
+        let evidence_link = column.field_type.link_target().is_some_and(|target| {
             common::alias::canonical_table_name(target)
                 == crate::modules::exchange_rates::application::storage::METADATA
         });
-        if evidence != column.exchange_rate.is_some() {
+        if evidence_link || column.field_type.is_exchange_rate() != column.exchange_rate.is_some() {
             return Err(rate_error(&column.name));
         }
-        if global && (evidence || column.conversion.is_some()) {
+        if global && (column.exchange_rate.is_some() || column.conversion.is_some()) {
             return Err(status("server-conversion-global", [column.name.clone()]));
         }
         if let Some(rate) = &column.exchange_rate {
-            if column.link_mode != LinkMode::Copied || column.required || column.unique
+            if column.link_mode != LinkMode::Lookup || column.required || column.unique
                 || column.linked_value.is_some() || !column.ledger_postings.is_empty()
                 || column.row_currency.is_some() || column.accounting.is_some()
             {
@@ -519,11 +519,6 @@ pub(crate) fn prepare_modes(
     Ok(())
 }
 
-pub(crate) fn is_accepted_link(mapping: &TableColumnMapping) -> bool {
-    mapping.generated_from_physical_column.is_none() && mapping.field_type.link_target().is_some_and(|target|
-        common::alias::canonical_table_name(target) == crate::modules::exchange_rates::application::storage::METADATA)
-}
-
 /// Only the server fills the generated columns.
 pub(crate) fn reject_user_writes(
     mappings: &[TableColumnMapping],
@@ -535,7 +530,7 @@ pub(crate) fn reject_user_writes(
             mapping.generated_role.as_deref(),
             Some(companion_role::CONVERTED | companion_role::CONVERSION)
         );
-        if (server_filled || is_accepted_link(mapping)) && data.contains_key(&mapping.physical_name) {
+        if (server_filled || mapping.field_type.is_exchange_rate()) && data.contains_key(&mapping.physical_name) {
             return Err(status(
                 "server-conversion-generated",
                 [names.alias(&mapping.physical_name)?.to_string()],
@@ -1027,6 +1022,7 @@ pub(crate) async fn apply_settlement(
         }
         links.push((&rate.column.accepted, rate.accepted));
     }
+    let accepted_count = links.len();
     for write in plan.amounts {
         let proof = if let Some((request, quote)) = write.proof {
             let accepted = plan.rates[write.selection].accepted
@@ -1042,8 +1038,14 @@ pub(crate) async fn apply_settlement(
     }
     let assignments = links.iter().enumerate().map(|(index, (name, _))| {
         let param = index + 2;
-        format!("{} = ${param}, {} = CASE WHEN ${param}::BIGINT IS NULL THEN NULL ELSE 1 END",
-            quote_identifier(name), quote_identifier(&link_version_column_name(name)))
+        let assignment = format!("{} = ${param}", quote_identifier(name));
+        if index < accepted_count {
+            assignment
+        } else {
+            // Only the generated amount proof is a versioned link.
+            format!("{assignment}, {} = CASE WHEN ${param}::BIGINT IS NULL THEN NULL ELSE 1 END",
+                quote_identifier(&link_version_column_name(name)))
+        }
     }).collect::<Vec<_>>().join(", ");
     let sql = format!(
         "UPDATE {} SET {assignments} WHERE id = $1 AND ({}) RETURNING row_revision",
@@ -1345,9 +1347,8 @@ mod tests {
     }
 
     fn rate(name: &str) -> ColumnDeclaration {
-        use common::proto::kompress::table_definition::{ExchangeRateDefinition, LinkMode};
-        let mut rate = ColumnDeclaration::new(name, FieldType::Link("rate_evidence".into()));
-        rate.link_mode = LinkMode::Copied;
+        use common::proto::kompress::table_definition::ExchangeRateDefinition;
+        let mut rate = ColumnDeclaration::new(name, ExchangeRatesField::Rate);
         rate.exchange_rate = Some(ExchangeRateDefinition {
             source_currency: "USD".into(), target_currency: "EUR".into(),
             date_column: "Quote date".into(), ..Default::default()
@@ -1544,6 +1545,19 @@ mod tests {
         assert_eq!(owners(companion_role::CONVERSION), ["Net", "VAT", "Payment"]);
         assert!(expand(vec![amount("Net", "Unknown")]).is_err());
         assert!(expand(vec![rate("Invoice"), amount("Net", "1")]).is_err());
+    }
+
+    #[test]
+    fn accepted_rates_are_server_owned_fields_without_link_metadata() {
+        let mut selection = rate("Invoice");
+        assert_eq!(crate::column_types::storage::Storage::of(&selection.field_type),
+            Some(crate::column_types::storage::Storage::BigInt));
+        assert!(crate::table_definition::models::column_semantics(&selection.field_type, None).read_only);
+        assert!(declared(&[selection.clone()], false).is_ok());
+        selection.link_mode = common::proto::kompress::table_definition::LinkMode::Copied;
+        assert!(declared(&[selection.clone()], false).is_err());
+        selection.field_type = FieldType::Link("rate_evidence".into());
+        assert!(declared(&[selection], false).is_err());
     }
 
     #[test]
