@@ -403,6 +403,9 @@ async fn execute_copy_profile(
         .await?;
     let scripts_copied =
         copy_scripts(tx, source_schema_id, target_schema_id, &table_id_map).await?;
+    if let Some(&target) = table_id_map.values().next() {
+        crate::table_script::flow::validate(tx, target).await?;
+    }
     crate::capabilities::registry()
         .profile_copy(
             tx,

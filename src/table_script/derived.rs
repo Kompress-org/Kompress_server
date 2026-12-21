@@ -38,6 +38,10 @@ struct Link {
 
 pub struct DerivedModel {
     pub columns: Vec<DerivedColumn>,
+    live: BTreeSet<String>,
+    // Optional selectors and aggregate links order calculations, but do
+    // not become mandatory inputs when a formula is required.
+    order_only: BTreeMap<String, BTreeSet<String>>,
     /// Local inputs that need no value to run a script, with the first
     /// calculation to inspect if a conversion changes that input.
     pub(crate) aggregate_and_effect_inputs: BTreeMap<String, String>,
@@ -109,7 +113,29 @@ fn script_inputs(
 impl DerivedModel {
     pub async fn load(tx: &mut Transaction<'_, Postgres>, table_id: i64) -> Result<Self, Status> {
         let graph = DependencyGraph::load(tx, &[table_id], GraphScope::Owned).await?;
-        graph.model(table_id)
+        let mut model = graph.model(table_id)?;
+        model.live = sqlx::query_scalar::<_, String>(
+            "SELECT c.physical_name FROM table_live_columns l
+             JOIN table_definition_columns c ON c.id = l.column_id
+             WHERE c.table_definition_id = $1",
+        ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?
+            .into_iter().collect();
+        let names = model.metadata.iter().filter(|c| c.table_definition_id == table_id)
+            .map(|c| (c.id, c.physical_name.clone())).collect::<HashMap<_, _>>();
+        let mut conversions = BTreeSet::new();
+        for (output, input) in super::flow::conversion_inputs(tx, &[table_id]).await? {
+            let name = names.get(&output).ok_or_else(|| crate::error::internal("Missing conversion output"))?;
+            conversions.insert(name.clone());
+            if let Some(input) = input.and_then(|id| names.get(&id)) {
+                model.order_only.entry(name.clone()).or_default().insert(input.clone());
+            }
+        }
+        model.columns.extend(conversions.into_iter().map(|output| DerivedColumn { output, inputs: vec![] }));
+        Ok(model)
+    }
+
+    pub(crate) fn is_live(&self, output: &str) -> bool {
+        self.live.contains(output)
     }
 }
 
@@ -261,6 +287,7 @@ impl DependencyGraph {
         };
         let mut columns = Vec::new();
         let mut aggregate_and_effect_inputs = BTreeMap::new();
+        let mut order_only = BTreeMap::<String, BTreeSet<String>>::new();
         for script in self.scripts.iter().filter(|script| script.table_id == table_id) {
             let output = &script.target_column;
             let mut inputs = BTreeSet::new();
@@ -269,14 +296,17 @@ impl DependencyGraph {
                     ScriptDependencyContext::RelatedAggregate { column, path, .. } => {
                         if let Some(first) = path.first() {
                             if first.fk_source_table == first.from_table {
+                                order_only.entry(output.clone()).or_default().insert(first.fk_column.clone());
                                 aggregate_and_effect_inputs.entry(first.fk_column.clone()).or_insert_with(|| output.clone());
                             }
                         } else if dependency.target_table_id == table_id && let Some(column) = column {
+                            order_only.entry(output.clone()).or_default().insert(column.clone());
                             aggregate_and_effect_inputs.entry(column.clone()).or_insert_with(|| output.clone());
                         }
                     }
                     ScriptDependencyContext::LedgerEffect { .. } => {
                         if let Some(id) = dependency.link_column_id {
+                            order_only.entry(output.clone()).or_default().insert(name(id)?);
                             aggregate_and_effect_inputs.entry(name(id)?).or_insert_with(|| output.clone());
                         }
                     }
@@ -315,6 +345,8 @@ impl DependencyGraph {
         Ok(DerivedModel {
             columns,
             aggregate_and_effect_inputs,
+            order_only,
+            live: BTreeSet::new(),
             metadata,
             links,
             projection_outputs,
@@ -325,6 +357,7 @@ impl DependencyGraph {
 impl DerivedModel {
     pub fn ordered_outputs(&self) -> Result<Vec<String>, Status> {
         let mut pending = self.columns.iter().collect::<Vec<_>>();
+        pending.sort_by_key(|column| &column.output);
         let mut ordered = Vec::new();
         while !pending.is_empty() {
             let index = pending
@@ -336,6 +369,8 @@ impl DerivedModel {
                             Input::LinkedRow { link_column, .. } => link_column,
                         };
                         name == &column.output || !pending.iter().any(|other| &other.output == name)
+                    }) && self.order_only.get(&column.output).into_iter().flatten().all(|name| {
+                        !pending.iter().any(|other| &other.output == name)
                     })
                 })
                 .ok_or_else(|| {
@@ -602,6 +637,8 @@ mod tests {
         let model = DerivedModel {
             columns: vec![],
             aggregate_and_effect_inputs: BTreeMap::new(),
+            order_only: BTreeMap::new(),
+            live: BTreeSet::new(),
             metadata: vec![
                 Column { id: 1, table_definition_id: 10, physical_name: "customer".into(), display_name: "Customer".into() },
                 Column { id: 2, table_definition_id: 10, physical_name: "copied".into(), display_name: "Copied".into() },
@@ -708,11 +745,18 @@ mod tests {
                 derived("subtotal", &["amount"]),
             ],
             aggregate_and_effect_inputs: BTreeMap::new(),
+            order_only: BTreeMap::new(),
+            live: BTreeSet::new(),
             metadata: vec![],
             links: vec![],
             projection_outputs: BTreeSet::new(),
         };
         assert_eq!(model.ordered_outputs().unwrap(), vec!["subtotal", "total"]);
+        model.columns.push(derived("converted", &[]));
+        model.columns.push(derived("accepted", &[]));
+        model.order_only.insert("converted".into(), BTreeSet::from(["accepted".into(), "total".into()]));
+        model.columns.push(derived("commission", &["converted"]));
+        assert_eq!(model.ordered_outputs().unwrap(), vec!["accepted", "subtotal", "total", "converted", "commission"]);
         model.columns.push(derived("amount", &["total"]));
         assert!(model.ordered_outputs().is_err());
     }

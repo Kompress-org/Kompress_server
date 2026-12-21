@@ -689,7 +689,7 @@ async fn register_projection(
     for member in &members {
         register_single_projection(tx, source_table_id, member).await?;
     }
-    Ok(())
+    crate::table_script::flow::validate(tx, source_table_id).await
 }
 
 async fn register_single_projection(

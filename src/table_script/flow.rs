@@ -265,9 +265,48 @@ pub(crate) async fn validate(tx: &mut Transaction<'_, Postgres>, table: i64) -> 
     Ok(())
 }
 
+/// A stored aggregate can only cross ownership links. A membership change
+/// at any point in its path affects the result, even for COUNT(*) or when
+/// the changed table is an intermediate owner rather than the last child.
+pub(crate) async fn owner_consumers(
+    tx: &mut Transaction<'_, Postgres>,
+    changed_table: i64,
+) -> Result<BTreeSet<i64>, Status> {
+    let ids = sqlx::query_scalar::<_, i64>(
+        "SELECT DISTINCT script.table_definitions_id
+         FROM active_table_definitions changed
+         JOIN table_scripts script ON script.schema_id = changed.schema_id
+         JOIN table_definition_columns output ON output.table_definition_id = script.table_definitions_id
+             AND output.physical_name = script.target_column
+         JOIN script_dependencies d ON d.script_id = script.id
+         WHERE changed.id = $1 AND d.dependency_type = 'related_aggregate'
+             AND NOT EXISTS (SELECT 1 FROM table_live_columns live WHERE live.column_id = output.id)
+             AND EXISTS (SELECT 1 FROM jsonb_array_elements(d.context_info->'path') hop
+                         WHERE hop->>'to_table' = changed.table_name)",
+    ).bind(changed_table).fetch_all(&mut **tx).await.map_err(internal)?;
+    Ok(ids.into_iter().collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_path_made_entirely_of_owner_links_is_stored() {
+        let owners = HashMap::from([
+            ("line".into(), ("invoice".into(), "invoice_id".into())),
+            ("part".into(), ("line".into(), "line_id".into())),
+        ]);
+        let hop = |from: &str, to: &str, column: &str| RelationshipHop {
+            from_table: from.into(), to_table: to.into(),
+            fk_source_table: to.into(), fk_column: column.into(),
+        };
+        let mut path = vec![hop("invoice", "line", "invoice_id"), hop("line", "part", "line_id")];
+        assert!(aggregate_kind(&path, &owners) == Kind::Owned);
+        path[1].fk_column = "other_line".into();
+        assert!(aggregate_kind(&path, &owners) == Kind::Live);
+        assert!(aggregate_kind(&[hop("invoice", "bank", "invoice_id")], &owners) == Kind::Live);
+    }
 
     #[test]
     fn live_follows_formulas_but_stops_at_a_copy() {
