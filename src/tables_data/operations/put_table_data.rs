@@ -763,6 +763,12 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             return Err(stale_move());
         }
     }
+    let mut single = super::dependents::Pending::default();
+    let deferred = batch.is_some();
+    let pending = batch.unwrap_or(&mut single);
+    pending.live.before(
+        tx, &profile_name, (table_def.id, record_id), Some(data), effects_review.is_some(),
+    ).await?;
     let history = EditHistory {
         owners,
         shared,
@@ -875,9 +881,6 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     )).await?;
     // The owner's new acceptance drives the lines. Only after every line has
     // settled can the owner's totals and effects be final.
-    let mut single = super::dependents::Pending::default();
-    let deferred = batch.is_some();
-    let pending = batch.unwrap_or(&mut single);
     pending.owners(tx, table_def.id, history.owners.as_ref()).await?;
     for proposal in cascade.proposals {
         pending.propose(Some(proposal));

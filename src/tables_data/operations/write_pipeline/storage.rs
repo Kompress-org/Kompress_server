@@ -590,20 +590,9 @@ impl StoredRow<'_> {
             .column_visibility(&row.schema.table.table_name, &row.schema.mappings)?;
         let mut field_states = waiting::public(tx, row.schema.id, &row.waiting).await?;
         field_states.retain(|name, _| visibility.is_visible(name));
-        if let Some(role) = role && !field_states.is_empty() {
-            let mut readable = HashSet::new();
-            for state in field_states.values() {
-                let Some(source) = crate::catalog::repo::tables::find_visible(
-                    &mut **tx, &row.schema.table.schema_name, &state.source_table,
-                ).await.map_err(internal)? else { continue };
-                match crate::auth::rbac::authorize_catalogue_read_on(tx, &role, source.table_definition_id).await {
-                    Ok(()) => { readable.insert(source.table_definition_id); }
-                    Err(status) if status.code() == tonic::Code::PermissionDenied => {}
-                    Err(status) => return Err(status),
-                }
-            }
-            waiting::redact(tx, row.schema.id, &mut field_states, Some(&readable)).await?;
-        }
+        super::super::dependents::redact(
+            tx, &row.schema.table.schema_name, row.schema.id, role.as_deref(), &mut field_states,
+        ).await?;
         let mut changes = Vec::new();
         for mapping in &row.schema.mappings {
             if !visibility.is_visible(&mapping.display_name) || mapping.field_type.is_exchange_rate()

@@ -711,6 +711,7 @@ async fn post_table_data_attempt(
     let mut single = super::dependents::Pending::default();
     let deferred = batch.is_some();
     let pending = batch.unwrap_or(&mut single);
+    pending.live.changed((table_def.id, inserted_id));
     pending.owners(tx, table_def.id, owners.as_ref()).await?;
     pending.propose(stored.proposal());
     let changes = if deferred {

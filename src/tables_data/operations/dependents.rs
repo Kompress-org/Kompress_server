@@ -1,6 +1,9 @@
 //! One queue per save, shared by every row in an import. A contribution
 //! belongs to its source row. A new calculation replaces the proposal until
 //! its inputs are final, including any upstream balance movements.
+mod live;
+
+pub(super) use live::redact;
 use std::collections::{BTreeMap, BTreeSet};
 
 use common::proto::kompress::tables_data::AffectedRecord;
@@ -34,6 +37,7 @@ pub(crate) async fn repost_pending(
 
 #[derive(Default)]
 pub(crate) struct Pending {
+    pub(super) live: live::Readers,
     owners: BTreeMap<i64, BTreeSet<i64>>,
     dirty: BTreeSet<Record>,
     proposals: BTreeMap<Record, Proposal>,
@@ -134,6 +138,7 @@ impl Pending {
                             self.owners(tx, table, owners.as_ref()).await?;
                         }
                     }
+                    self.live.before(tx, profile, key, None, review.is_some()).await?;
                     let (affected, proposal) = Box::pin(write_pipeline::recalculate(
                         tx, profile, table, id, actor,
                     )).await?;
@@ -163,6 +168,7 @@ impl Pending {
                 }
             }
         }
+        self.live.finish(tx, profile, actor, &mut self.result.records).await?;
         Ok(self.result)
     }
 }

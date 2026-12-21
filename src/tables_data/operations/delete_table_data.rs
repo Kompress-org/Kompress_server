@@ -273,6 +273,12 @@ async fn delete_table_data_attempt_with_transaction(
         ).await?;
     }
 
+    let mut single = super::dependents::Pending::default();
+    let deferred = batch.is_some();
+    let pending = batch.unwrap_or(&mut single);
+    pending.live.before(
+        tx, &request.profile_name, (resolved.table_definition_id, request.record_id), None, false,
+    ).await?;
     if let Some(owners) = &owners {
         super::owned_history::before_change(
             &mut tx, owners, actor_id.unwrap_or_else(uuid::Uuid::nil),
@@ -408,9 +414,6 @@ async fn delete_table_data_attempt_with_transaction(
         crate::table_script::waiting::save(
             tx, resolved.table_definition_id, request.record_id, &Default::default(),
         ).await?;
-        let mut single = super::dependents::Pending::default();
-        let deferred = batch.is_some();
-        let pending = batch.unwrap_or(&mut single);
         pending.deleted(resolved.table_definition_id, request.record_id);
         pending.owners(tx, resolved.table_definition_id, owners.as_ref()).await?;
         pending.balances(touched_ledger_targets);
@@ -419,7 +422,7 @@ async fn delete_table_data_attempt_with_transaction(
             if matches!(purpose, DeletePurpose::Restore) && !changes.targets.is_empty() {
                 return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-ledger"));
             }
-            affected_records = changes.records;
+            affected_records = super::dependents::merged(changes.records);
         }
         affected_records.push(common::proto::kompress::tables_data::AffectedRecord {
             table_name: resolved.table_name.clone(), id: request.record_id, row_revision: source_row_revision,

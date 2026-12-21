@@ -66,3 +66,45 @@ async fn import_settles_one_invoice_once_then_posts_the_final_balance_script() {
         assert_eq!(row.row_revision.to_string(), read(&f, name, id).await["row_revision"]);
     }
 }
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn live_reader_refresh_has_the_unchanged_revision_and_both_totals_in_review() {
+    use common::proto::kompress::tables_data::RecordChangeReview;
+
+    let f = Fixture::new().await;
+    f.create("invoices", vec![column("Label", "text"), total()]).await.unwrap();
+    f.create("payments", vec![
+        column("Invoice", "link(invoices)"),
+        ColumnDefinition { name: "Amount".into(), ..total() },
+    ]).await.unwrap();
+    script(&f, "invoices", r#"(steel_related_aggregate "sum" "payments" "Amount" "payments")"#).await;
+    let (invoice, revision) = f.post("invoices", vec![("Label", text("A"))]).await.unwrap();
+    let payment = f.row("payments", vec![("Invoice", link(invoice)), ("Amount", money_cell("11.00", "EUR"))]);
+    let posted = f.service.post_table_data(new_operation(f.actor, payment)).await.unwrap().into_inner();
+    let reader = posted.affected_records.iter().find(|row| row.table_name == "invoices").unwrap();
+    assert_eq!((reader.id, reader.row_revision), (invoice, revision));
+    let change = PutTableDataConfirmedRequest {
+        update: Some(PutTableDataRequest {
+            profile_name: f.profile.clone(), table_name: "payments".into(), id: posted.inserted_id,
+            expected_revision: posted.row_revision,
+            data: f.row("payments", vec![("Amount", money_cell("22.00", "EUR"))]).data,
+        }),
+        change_review: Some(RecordChangeReview::default()),
+        ..Default::default()
+    };
+    let preview = f.service.preview_record_change(authorized(f.actor, change.clone())).await.unwrap().into_inner();
+    let reader = preview.affected_records.iter().find(|row| row.table_name == "invoices").unwrap();
+    let total = reader.changes.iter().find(|change| change.column == "Total").unwrap();
+    assert_eq!(total.before, Some(money_cell("11.00", "EUR")));
+    assert_eq!(total.after, Some(money_cell("22.00", "EUR")));
+    assert_eq!(read(&f, "invoices", invoice).await["Total"], "11.00");
+    let confirmed = PutTableDataConfirmedRequest {
+        change_review: Some(RecordChangeReview { preview_token: preview.preview_token, ..Default::default() }),
+        ..change
+    };
+    f.service.put_table_data_confirmed(authorized(f.actor, confirmed)).await.unwrap();
+    let updated = read(&f, "invoices", invoice).await;
+    assert_eq!(updated["Total"], "22.00");
+    assert_eq!(updated["row_revision"], revision.to_string());
+}
