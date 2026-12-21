@@ -193,6 +193,17 @@ async fn analytics_rejects_unsettled_values_in_aggregates_and_filters_but_allows
          WHERE s.name = $1 AND t.table_name = $2 AND c.display_name = 'invoice_total'",
     ).bind(profile).bind(&table).bind(row_id).execute(&harness.pool).await.unwrap();
     assert_eq!(affected.rows_affected(), 1);
+    // The provider checks again on the scan connection if the status
+    // changed after the Rust preflight. It must fail instead of filtering
+    // these rows out and sending an apparently successful empty result.
+    let scan = sqlx::query_scalar::<_, i32>(
+        "SELECT 1 FROM active_table_definitions t
+         JOIN schemas s ON t.schema_id = s.id
+         JOIN table_definition_columns c ON c.table_definition_id = t.id
+         WHERE s.name = $1 AND t.table_name = $2 AND c.display_name = 'invoice_total'
+           AND public.require_report_values(t.id, jsonb_build_array(c.physical_name)::TEXT)",
+    ).bind(profile).bind(&table).fetch_all(&harness.pool).await.unwrap_err();
+    assert!(scan.to_string().contains("invoice_total"), "{scan}");
     for sql in [
         format!(r#"SELECT SUM(invoice_total) FROM "{table}""#),
         format!(r#"SELECT customer FROM "{table}" WHERE invoice_total IS NOT NULL"#),
