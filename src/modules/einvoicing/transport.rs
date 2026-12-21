@@ -14,6 +14,7 @@ pub(crate) struct Outcome {
     pub response: String,
     /// The endpoint's id of the document, when it gives one.
     pub provider_document_id: String,
+    pub(super) tracking: Option<super::postman::Summary>,
 }
 
 pub(super) fn client_builder() -> reqwest::ClientBuilder {
@@ -69,6 +70,7 @@ pub(crate) async fn post(
                 http_status: i32::from(http_status.as_u16()),
                 response: truncate(body),
                 provider_document_id: String::new(),
+                tracking: None,
             }
         }
         Err(error) => Outcome {
@@ -76,6 +78,7 @@ pub(crate) async fn post(
             http_status: 0,
             response: truncate(error.to_string()),
             provider_document_id: String::new(),
+            tracking: None,
         },
     }
 }

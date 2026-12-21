@@ -1,0 +1,12 @@
+{
+  "valid": true,
+  "errors": 0,
+  "issues": [
+    {"ruleId":"TEST-01","flag":"warning","message":"Review the buyer reference","location":"/Invoice","source":"SK"}
+  ],
+  "warnings": [
+    {"ruleId":"TEST-01","flag":"warning","message":"Review the buyer reference","location":"/Invoice"}
+  ],
+  "validator":{"release":"OpenPeppol 2026.5","environment":"sandbox"},
+  "requestId":"synthetic-trace"
+}

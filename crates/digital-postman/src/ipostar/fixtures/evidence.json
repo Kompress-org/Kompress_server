@@ -1,0 +1,23 @@
+{
+  "id": 812,
+  "sender_id": "0245:2020123456",
+  "receiver_id": "0245:9999999997",
+  "transmission": {
+    "sbdh_instance_id": "sandbox-1234",
+    "as4_message_id": "sandbox-2345",
+    "receiver_ap": "SANDBOX-AP",
+    "sent_at": "2026-12-01T10:00:00Z",
+    "attempts": 1
+  },
+  "receipt": {
+    "received": true,
+    "received_at": "2026-12-01T10:00:01Z",
+    "message_id": "sandbox-3456",
+    "ref_to_message_id": "sandbox-2345",
+    "xml_available": true,
+    "sandbox": true
+  },
+  "mls": {"status":"REJECTED","reason":"Test rejection","at":"2026-12-01T10:00:02Z"},
+  "failure": null,
+  "simulated": true
+}

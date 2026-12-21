@@ -4,7 +4,7 @@
 //! - a format: the root element a document must have and rules on places in
 //!   it (required, allowed values), plus an optional sending deadline;
 //! - a channel: one profile's XML mapping, sent in a format to an endpoint
-//!   in a protocol (plain HTTP POST, or SAPI-SK, which also receives);
+//!   over HTTP POST or a Digital Postman provider;
 //! - deliveries: what each send returned; received documents: what came in.
 //!
 //! The document itself comes from the XML module. Ready setups ship as
@@ -21,12 +21,12 @@ mod incoming_invoice;
 mod incoming_snapshot;
 mod invoice_validation;
 mod local_validation;
+mod postman;
 mod presets;
 mod protocol;
 mod providers;
 mod received;
 mod review;
-mod sapi;
 mod service;
 mod storage;
 mod transport;
@@ -105,7 +105,10 @@ fn credential_missing(name: &str) -> tonic::Status {
 }
 
 /// The access point did not do what was asked.
-fn provider_failed(failure: sapi::Failure) -> tonic::Status {
+fn provider_failed(failure: digital_postman::Failure) -> tonic::Status {
+    if failure.kind == digital_postman::FailureKind::AccountMismatch {
+        return crate::i18n::status(tonic::Code::FailedPrecondition, "server-postman-account");
+    }
     crate::i18n::status_args(
         if failure.retryable {
             tonic::Code::Unavailable

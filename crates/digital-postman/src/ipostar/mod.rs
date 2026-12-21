@@ -1,0 +1,316 @@
+//! iPoštár single-company REST API (https://ipostar.app/vyvojari).
+//! The Agent API has different authentication, dispatch and acknowledgement
+//! semantics and is never selected by inspecting or retrying a request.
+
+mod report;
+mod sync;
+#[cfg(test)]
+mod tests;
+
+use std::time::Duration;
+
+use reqwest::header::{CONTENT_TYPE, HeaderValue, RETRY_AFTER};
+use reqwest::{Method, StatusCode, Url};
+use serde::Deserialize;
+use tokio::sync::{Mutex, Semaphore};
+use tokio::time::Instant;
+use uuid::Uuid;
+
+use crate::http::{JsonObject, MAX_CONTROL_RESPONSE, bounded_body, client};
+use crate::{Failure, Metadata, Outcome, Test, ValidationResult};
+
+pub const IPOSTAR_ENDPOINT: &str = "https://ipostar.app/api/v1";
+const XML_LIMIT: usize = 10 * 1024 * 1024;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy)]
+pub(super) struct Ipostar<'a> {
+    api_key: &'a str,
+    #[cfg(test)]
+    endpoint: &'a str,
+}
+
+struct Response {
+    status: StatusCode,
+    body: String,
+    replayed: bool,
+    retry_after: Option<u64>,
+}
+
+fn object<T: serde::de::DeserializeOwned>(body: &str) -> Result<T, Failure> {
+    serde_json::from_str::<JsonObject<T>>(body)
+        .map(|object| object.0)
+        .map_err(|_| Failure::invalid_response())
+}
+
+#[derive(Clone, Copy)]
+enum Request<'a> {
+    Get,
+    Xml,
+    Validate(&'a str),
+    Submit {
+        xml: &'a str,
+        key: Uuid,
+        deadline: Instant,
+    },
+}
+
+// Published default limits apply across companies sharing the same IP.
+static CONNECTIONS: Semaphore = Semaphore::const_new(10);
+static NEXT_REQUEST: Mutex<Option<Instant>> = Mutex::const_new(None);
+
+async fn pace() {
+    let mut next = NEXT_REQUEST.lock().await;
+    if let Some(at) = *next {
+        tokio::time::sleep_until(at).await;
+    }
+    *next = Some(Instant::now() + Duration::from_millis(334));
+}
+
+impl<'a> Ipostar<'a> {
+    pub(super) fn new(api_key: &'a str) -> Result<Self, Failure> {
+        if api_key.is_empty()
+            || api_key.len() > 4096
+            || !api_key.bytes().all(|c| c.is_ascii_graphic())
+            || api_key.starts_with("agk_")
+        {
+            return Err(Failure::local("A company REST API key is required"));
+        }
+        Ok(Self {
+            api_key,
+            #[cfg(test)]
+            endpoint: IPOSTAR_ENDPOINT,
+        })
+    }
+
+    fn url(&self, segments: &[&str]) -> Url {
+        #[cfg(not(test))]
+        let endpoint = IPOSTAR_ENDPOINT;
+        #[cfg(test)]
+        let endpoint = self.endpoint;
+        let mut url = Url::parse(endpoint).expect("fixed HTTPS endpoint");
+        url.path_segments_mut()
+            .expect("fixed base URL")
+            .extend(segments);
+        url
+    }
+
+    async fn request(&self, url: Url, action: Request<'_>) -> Result<Response, Failure> {
+        let mut secret =
+            HeaderValue::from_str(self.api_key).map_err(|_| Failure::local("Invalid API key"))?;
+        secret.set_sensitive(true);
+        let method = match action {
+            Request::Get | Request::Xml => Method::GET,
+            _ => Method::POST,
+        };
+        let mut request = client()
+            .request(method, url)
+            .header("X-API-Key", secret)
+            .timeout(REQUEST_TIMEOUT);
+        let xml_response = matches!(action, Request::Xml);
+        let submission = matches!(action, Request::Submit { .. });
+        if let Request::Validate(xml) | Request::Submit { xml, .. } = action {
+            if xml.len() > XML_LIMIT || xml.trim().is_empty() || xml.contains('\0') {
+                return Err(Failure::local(
+                    "Invalid XML input or size exceeds iPoštár limit",
+                ));
+            }
+            request = request
+                .header(CONTENT_TYPE, "application/xml")
+                .body(xml.to_owned());
+        }
+        let _slot = CONNECTIONS
+            .acquire()
+            .await
+            .map_err(|_| Failure::unavailable())?;
+        pace().await;
+        if let Request::Submit { key, deadline, .. } = action {
+            if Instant::now() >= deadline {
+                return Err(Failure::unavailable());
+            }
+            request = request.header("Idempotency-Key", key.to_string());
+        }
+        let response = request.send().await.map_err(Failure::unreachable)?;
+        let status = response.status();
+        let replayed = response
+            .headers()
+            .get("Idempotent-Replayed")
+            .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"true"));
+        let retry_after = response
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            let at = Instant::now() + Duration::from_secs(retry_after.unwrap_or(1).min(60));
+            let mut next = NEXT_REQUEST.lock().await;
+            *next = Some(next.map_or(at, |pending| pending.max(at)));
+        }
+        let xml = xml_response && status == StatusCode::OK;
+        if xml {
+            let mime = response
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.split(';').next())
+                .unwrap_or_default()
+                .trim();
+            if !["application/xml", "text/xml", "application/soap+xml"]
+                .iter()
+                .any(|allowed| mime.eq_ignore_ascii_case(allowed))
+            {
+                return Err(Failure::invalid_envelope());
+            }
+        }
+        let body =
+            bounded_body(response, if xml { XML_LIMIT } else { MAX_CONTROL_RESPONSE }).await?;
+        if xml
+            && (body.contains('\0')
+                || !body
+                    .trim_start_matches('\u{feff}')
+                    .trim_start()
+                    .starts_with('<'))
+        {
+            return Err(Failure::invalid_envelope());
+        }
+        // Never persist a reflected key in a diagnostic, evidence or metadata.
+        if body.contains(self.api_key) {
+            return Err(Failure::invalid_response());
+        }
+        let result = Response {
+            status,
+            body,
+            replayed,
+            retry_after,
+        };
+        if !submission && status != StatusCode::OK {
+            return Err(result.failure());
+        }
+        Ok(result)
+    }
+
+    async fn get(&self, segments: &[&str]) -> Result<String, Failure> {
+        Ok(self.request(self.url(segments), Request::Get).await?.body)
+    }
+
+    pub(super) async fn account(&self, participant: &str) -> Result<Test, Failure> {
+        if !sync::valid_participant(participant) {
+            return Err(Failure::account_mismatch());
+        }
+        self.profile(Some(participant)).await
+    }
+
+    async fn profile(&self, expected: Option<&str>) -> Result<Test, Failure> {
+        // /account's profile is not fully specified. Only accept an explicit
+        // Peppol identity or the account's own Slovak tax identifier.
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Identifier {
+            Text(String),
+            Number(u64),
+        }
+        impl Identifier {
+            fn text(self) -> String {
+                match self {
+                    Self::Text(text) => text,
+                    Self::Number(number) => number.to_string(),
+                }
+            }
+        }
+        #[derive(Deserialize)]
+        struct Account {
+            #[serde(alias = "peppolId")]
+            peppol_id: Option<String>,
+            dic: Option<Identifier>,
+            ico: Option<Identifier>,
+            name: Option<String>,
+            sandbox: Option<bool>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "lowercase")]
+        enum Environment {
+            Production,
+            Sandbox,
+        }
+        #[derive(Deserialize)]
+        struct Validator {
+            #[serde(deserialize_with = "crate::http::enum_string")]
+            environment: Environment,
+        }
+
+        let profile: Account = object(&self.get(&["account"]).await?)?;
+        let participant_id = profile
+            .peppol_id
+            .or_else(|| {
+                profile
+                    .dic
+                    .map(Identifier::text)
+                    .filter(|dic| dic.len() == 10 && dic.bytes().all(|b| b.is_ascii_digit()))
+                    .map(|dic| format!("0245:{dic}"))
+            })
+            .ok_or_else(Failure::account_mismatch)?;
+        if expected.is_some_and(|id| !participant_id.eq_ignore_ascii_case(id))
+            || !sync::valid_participant(&participant_id)
+        {
+            return Err(Failure::account_mismatch());
+        }
+        let sandbox = match profile.sandbox {
+            Some(sandbox) => sandbox,
+            None => matches!(
+                object::<Validator>(&self.get(&["validator"]).await?)?.environment,
+                Environment::Sandbox
+            ),
+        };
+        let company_id = profile.ico.map(Identifier::text).unwrap_or_default();
+        let company_name = profile.name.unwrap_or_default();
+        if company_id.contains('\0') || company_name.contains('\0') {
+            return Err(Failure::invalid_response());
+        }
+        Ok(Test {
+            token_seconds: 0,
+            inbox_readable: false,
+            company_id,
+            company_name,
+            participant_id,
+            sandbox: Some(sandbox),
+        })
+    }
+
+    pub(super) async fn test(&self, participant: &str) -> Result<Test, Failure> {
+        // Discovery may only read the account profile and environment.
+        if participant.is_empty() {
+            return self.profile(None).await;
+        }
+        let mut test = self.account(participant).await?;
+        match self.inbox(None).await {
+            Ok(_) => test.inbox_readable = true,
+            Err(error) if error.http_status == 403 => {}
+            Err(error) => return Err(error),
+        }
+        Ok(test)
+    }
+
+    pub(super) async fn validate(&self, xml: &str) -> Result<ValidationResult, Failure> {
+        let response = self
+            .request(self.url(&["validate"]), Request::Validate(xml))
+            .await?;
+        report::validation(&response.body).ok_or_else(Failure::invalid_report)
+    }
+
+    pub(super) async fn send(
+        &self,
+        metadata: &Metadata,
+        xml: &str,
+        key: Uuid,
+        deadline: Instant,
+    ) -> Outcome {
+        let mut url = self.url(&["invoices"]);
+        url.query_pairs_mut().append_pair("attachPdf", "false");
+        match self
+            .request(url, Request::Submit { xml, key, deadline })
+            .await
+        {
+            Ok(response) => response.outcome(&metadata.document_id),
+            Err(failure) => failure.outcome(),
+        }
+    }
+}

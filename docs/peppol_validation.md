@@ -67,8 +67,8 @@ an empty list of issues means no findings.
 
 ## When the helper runs
 
-- `CheckDocument` checks the current XML locally for SAPI-SK and for documents
-  declaring Peppol Billing on an HTTP channel. Other XML formats keep their
+- `CheckDocument` checks the current XML locally for SAPI-SK, iPoštár and
+  documents declaring Peppol Billing on an HTTP channel. Other XML formats keep their
   existing checks.
 - Finalizing an invoice may record a new local report bound to the exact XML
   digest. The server releases its database connection before running the

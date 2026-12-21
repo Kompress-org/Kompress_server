@@ -46,6 +46,9 @@ CREATE TABLE einvoicing_channels (
     protocol TEXT NOT NULL,
     credentials JSONB NOT NULL DEFAULT '{}',
     participant_id TEXT NOT NULL DEFAULT '',
+    disabled BOOLEAN NOT NULL DEFAULT FALSE,
+    sandbox BOOLEAN,
+    inbox_cursor TEXT,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -106,7 +109,18 @@ CREATE UNIQUE INDEX einvoicing_issued_send_idx
 
 CREATE UNIQUE INDEX einvoicing_standalone_send_idx
     ON einvoicing_deliveries (channel_id, source_table_id, record_id)
-    WHERE document_run_id IS NULL AND status IN ('pending', 'failed', 'unconfirmed');
+    WHERE document_run_id IS NULL AND NOT retried AND status IN ('pending', 'failed', 'unconfirmed');
+
+-- Submission acceptance, transport and recipient confirmation are independent.
+-- Keep successive provider reports and the exact receipt bytes with the delivery.
+CREATE TABLE einvoicing_tracking (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    delivery_id BIGINT NOT NULL REFERENCES einvoicing_deliveries(id) ON DELETE CASCADE,
+    summary BYTEA NOT NULL,
+    evidence_json TEXT NOT NULL DEFAULT '',
+    receipt_xml BYTEA NOT NULL DEFAULT ''
+);
+CREATE INDEX einvoicing_tracking_history ON einvoicing_tracking (delivery_id, id DESC);
 
 -- Documents received on a channel, kept as received. A document is settled
 -- once its review data or error and any requested archive are durable.
@@ -116,6 +130,8 @@ CREATE TABLE e_inbox (
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     channel_id BIGINT NOT NULL REFERENCES einvoicing_channels(id) ON DELETE CASCADE,
     provider_document_id TEXT NOT NULL,
+    provider_approval INTEGER,
+    provider_updated_at TIMESTAMPTZ,
     metadata JSONB NOT NULL,
     xml TEXT NOT NULL,
     xml_sha256 TEXT NOT NULL,

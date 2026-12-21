@@ -1,0 +1,436 @@
+//! Complete the original, review and optional archive before acknowledging
+//! a transient listing or checkpointing a provider's durable feed.
+
+use super::super::storage::{self, Channel, NewReceived, Progress};
+use super::super::{archive, incoming, provider_failed, service};
+use super::{changed, routing};
+use crate::db::DatabaseContext;
+use crate::modules::legal_archive;
+use common::proto::kompress::einvoicing as api;
+use digital_postman::{Approval, Direction, InboxItem, Kind, Page, Provider};
+use jiff_sqlx::ToSqlx;
+use tonic::Status;
+use uuid::Uuid;
+
+fn approval(value: Option<Approval>) -> api::ProviderApproval {
+    match value {
+        Some(Approval::Approved) => api::ProviderApproval::Approved,
+        Some(Approval::Pending) => api::ProviderApproval::Pending,
+        Some(Approval::Rejected) => api::ProviderApproval::Rejected,
+        None => api::ProviderApproval::Unspecified,
+    }
+}
+
+// iPoštár can omit the environment from a specifically identified inbound
+// transfer. Its network source has no bearing on the verified account mode.
+fn matches_inbox_evidence(metadata: &serde_json::Value, id: &str, sandbox: Option<bool>) -> bool {
+    let Some(sandbox) = sandbox else { return false };
+    let Some(evidence) = metadata.get("evidence").and_then(serde_json::Value::as_object) else {
+        return false;
+    };
+    let direction = match evidence.get("direction").map(serde_json::Value::as_str) {
+        Some(Some("inbound")) => Some(Direction::Incoming),
+        Some(Some("outbound")) => Some(Direction::Outgoing),
+        Some(_) => return false,
+        None => None,
+    };
+    let document = match evidence.get("id").map(serde_json::Value::as_u64) {
+        Some(Some(number)) if number != 0 && number.to_string() == id => Some(number),
+        Some(_) => return false,
+        None => None,
+    };
+    if direction == Some(Direction::Outgoing) {
+        return false;
+    }
+    match evidence.get("simulated") {
+        Some(value) => value.as_bool() == Some(sandbox),
+        None => document.is_some() && direction == Some(Direction::Incoming),
+    }
+}
+
+#[test]
+fn omitted_inbox_environment_requires_a_pinned_account_and_matching_inbound_id() {
+    use serde_json::json;
+    let metadata = json!({"evidence":{"id":73,"direction":"inbound","source":"PEPPOL","receipt":{"sent":true}}});
+    assert!(matches_inbox_evidence(&metadata, "73", Some(true)));
+    assert!(matches_inbox_evidence(&metadata, "73", Some(false)));
+    assert!(!matches_inbox_evidence(&metadata, "73", None));
+    assert!(!matches_inbox_evidence(&metadata, "74", Some(true)));
+    for bad in [
+        json!({}), json!({"evidence":null}), json!({"evidence":{"id":73}}),
+        json!({"evidence":{"direction":"inbound"}}),
+        json!({"evidence":{"id":"73","direction":"inbound"}}),
+        json!({"evidence":{"id":73,"direction":"outbound"}}),
+    ] {
+        assert!(!matches_inbox_evidence(&bad, "73", Some(false)));
+    }
+}
+
+#[test]
+fn explicit_inbox_environment_must_be_boolean_and_match_the_pin() {
+    use serde_json::json;
+    let mut metadata = json!({"evidence":{"id":73,"direction":"inbound","simulated":true}});
+    assert!(matches_inbox_evidence(&metadata, "73", Some(true)));
+    assert!(!matches_inbox_evidence(&metadata, "73", Some(false)));
+    for bad in [json!(false), json!(null), json!("true"), json!(1)] {
+        metadata["evidence"]["simulated"] = bad;
+        assert!(!matches_inbox_evidence(&metadata, "73", Some(true)));
+    }
+}
+
+fn next_cursor<'a>(
+    page: &'a Page<InboxItem>,
+    current: Option<&str>,
+) -> Result<Option<&'a str>, Status> {
+    let next = page
+        .next_cursor
+        .as_deref()
+        .filter(|value| !value.is_empty());
+    if (page.has_more || !page.items.is_empty()) && (next.is_none() || next == current) {
+        return Err(crate::i18n::status(
+            tonic::Code::Unavailable,
+            "server-postman-cursor",
+        ));
+    }
+    Ok(next)
+}
+
+#[test]
+fn even_the_last_nonempty_page_requires_a_new_checkpoint() {
+    let mut page = Page {
+        items: vec![InboxItem {
+            id: "4".into(),
+            approval: Some(Approval::Pending),
+            updated_at: Some(jiff::Timestamp::UNIX_EPOCH),
+        }],
+        has_more: false,
+        next_cursor: None,
+    };
+    assert!(next_cursor(&page, None).is_err());
+    page.next_cursor = Some("next".into());
+    assert!(next_cursor(&page, Some("next")).is_err());
+    assert_eq!(next_cursor(&page, Some("prior")).unwrap(), Some("next"));
+    page.items.clear();
+    assert_eq!(next_cursor(&page, Some("next")).unwrap(), Some("next"));
+}
+
+pub(in crate::modules::einvoicing) async fn receive(
+    db: &DatabaseContext,
+    actor: Uuid,
+    may_archive: bool,
+    request: &api::ReceiveDocumentsRequest,
+    schema_id: i64,
+    channel: &Channel,
+) -> Result<api::ReceiveDocumentsResponse, Status> {
+    let profile = request.profile_name.as_str();
+    let (provider, sandbox) = super::connect(db, profile, schema_id, channel).await?;
+    let inbox = Inbox {
+        db,
+        actor,
+        profile,
+        schema_id,
+        channel,
+        provider,
+        sandbox,
+        archive: request.archive,
+        may_archive,
+    };
+    let mut response = api::ReceiveDocumentsResponse::default();
+    if !provider.capabilities().durable_cursor {
+        let waiting = provider
+            .waiting(&channel.participant_id)
+            .await
+            .map_err(provider_failed)?;
+        for id in waiting {
+            inbox.process(&id, &mut response).await;
+        }
+        return Ok(response);
+    }
+
+    let cursor = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT inbox_cursor FROM einvoicing_channels WHERE schema_id = $1 AND id = $2 AND NOT disabled",
+    )
+    .bind(schema_id).bind(channel.id)
+    .fetch_optional(db.pool()).await.map_err(crate::error::internal)?.ok_or_else(changed)?;
+    inbox.current().await?;
+    // Bound a receive to one durable page. A failed or busy page is replayed
+    // from its original cursor, skipping all already-settled XML.
+    let page = provider
+        .inbox(&channel.participant_id, cursor.as_deref())
+        .await
+        .map_err(provider_failed)?;
+    for item in &page.items {
+        inbox.process(&item.id, &mut response).await;
+    }
+    checkpoint(
+        db,
+        schema_id,
+        channel,
+        cursor.as_deref(),
+        &page,
+        &mut response,
+    )
+    .await?;
+    Ok(response)
+}
+
+/// Keep provider state separate from review, archive and journal references.
+/// Serialize the checkpoint against other receives and channel changes. Even
+/// settled rows can recur in a later page with a changed provider decision.
+pub(in crate::modules::einvoicing) async fn checkpoint(
+    db: &DatabaseContext,
+    schema: i64,
+    channel: &Channel,
+    current: Option<&str>,
+    page: &Page<InboxItem>,
+    response: &mut api::ReceiveDocumentsResponse,
+) -> Result<(), Status> {
+    let next = next_cursor(page, current)?;
+    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    sqlx::query(
+        "SELECT id FROM einvoicing_channels
+         WHERE schema_id = $1 AND id = $2 AND inbox_cursor IS NOT DISTINCT FROM $3 AND NOT disabled
+         FOR UPDATE",
+    )
+    .bind(schema)
+    .bind(channel.id)
+    .bind(current)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(crate::error::internal)?
+    .ok_or_else(changed)?;
+    storage::lock_receiver(&mut tx, schema, channel).await?;
+    let mut complete = response.failures.is_empty();
+    for item in &page.items {
+        let at = item.updated_at.ok_or_else(changed)?;
+        let state = sqlx::query_as::<_, (i32, jiff_sqlx::Timestamp)>(
+            "UPDATE e_inbox
+             SET provider_approval = CASE WHEN provider_updated_at > $5 THEN provider_approval ELSE $4 END,
+                 provider_updated_at = GREATEST(provider_updated_at, $5)
+             WHERE schema_id = $1 AND channel_id = $2 AND provider_document_id = $3 AND settled_at IS NOT NULL
+             RETURNING provider_approval, provider_updated_at",
+        )
+        .bind(schema).bind(channel.id).bind(&item.id)
+        .bind(approval(item.approval) as i32).bind(at.to_sqlx())
+        .fetch_optional(&mut *tx).await.map_err(crate::error::internal)?;
+        let Some((approval, updated)) = state else {
+            complete = false;
+            continue;
+        };
+        if let Some(document) = response
+            .documents
+            .iter_mut()
+            .find(|row| row.provider_document_id == item.id)
+        {
+            document.provider_approval = approval;
+            document.provider_updated_at = updated.to_jiff().to_string();
+        }
+    }
+    if complete
+        && let Some(next) = next
+        && Some(next) != current
+    {
+        sqlx::query(
+            "UPDATE einvoicing_channels SET inbox_cursor = $3 WHERE schema_id = $1 AND id = $2",
+        )
+        .bind(schema)
+        .bind(channel.id)
+        .bind(next)
+        .execute(&mut *tx)
+        .await
+        .map_err(crate::error::internal)?;
+    }
+    tx.commit().await.map_err(crate::error::database)?;
+    response.has_more = !complete || page.has_more;
+    Ok(())
+}
+
+/// What a receive did with one listed document.
+enum Taken {
+    /// Finished now.
+    Finished(api::ReceivedDocument),
+    /// Finished before; only the acknowledgement may be missing.
+    Settled,
+    /// Another receive is finishing it.
+    Busy,
+}
+
+/// One receive on a channel.
+struct Inbox<'a> {
+    db: &'a DatabaseContext,
+    actor: Uuid,
+    profile: &'a str,
+    schema_id: i64,
+    channel: &'a Channel,
+    provider: Provider<'a>,
+    sandbox: Option<bool>,
+    archive: bool,
+    /// The writer may insert into the legal archive.
+    may_archive: bool,
+}
+
+impl Inbox<'_> {
+    async fn current(&self) -> Result<(), Status> {
+        let mut tx = self.db.begin().await.map_err(crate::error::internal)?;
+        if service::require_enabled(&mut tx, self.profile).await? != self.schema_id {
+            return Err(changed());
+        }
+        storage::lock_receiver(&mut tx, self.schema_id, self.channel).await?;
+        tx.rollback().await.map_err(crate::error::internal)
+    }
+
+    async fn process(&self, id: &str, response: &mut api::ReceiveDocumentsResponse) {
+        let failed = |error| api::ReceiveFailure {
+            provider_document_id: id.into(),
+            error,
+        };
+        match self.take_up(id).await {
+            Ok(Taken::Finished(document)) => response.documents.push(document),
+            Ok(Taken::Settled) => {}
+            Ok(Taken::Busy) => return,
+            Err(error) => {
+                response.failures.push(failed(error));
+                return;
+            }
+        }
+        if self.provider.capabilities().acknowledgement {
+            if let Err(status) = self.current().await {
+                response.failures.push(failed(status.message().into()));
+                return;
+            }
+            if let Err(failure) = self
+                .provider
+                .acknowledge(&self.channel.participant_id, id)
+                .await
+            {
+                response.failures.push(failed(failure.message));
+            }
+        }
+    }
+
+    async fn progress(&self, id: &str) -> Result<Progress, Status> {
+        let mut connection = self.db.acquire().await.map_err(crate::error::internal)?;
+        storage::received_progress(&mut connection, self.channel.id, id).await
+    }
+
+    /// Keeps a document unless it is kept, then finishes it unless it is
+    /// finished.
+    async fn take_up(&self, id: &str) -> Result<Taken, String> {
+        let message = |status: Status| status.message().to_string();
+        let kept = match self.progress(id).await.map_err(message)? {
+            Progress::Settled => return Ok(Taken::Settled),
+            Progress::Kept(kept) => kept,
+            Progress::New => {
+                self.current().await.map_err(message)?;
+                let (metadata, xml) = self
+                    .provider
+                    .fetch(&self.channel.participant_id, id)
+                    .await
+                    .map_err(routing::receive_error)?;
+                let mut tx = self
+                    .db
+                    .begin()
+                    .await
+                    .map_err(|error| message(crate::error::internal(error)))?;
+                storage::lock_receiver(&mut tx, self.schema_id, self.channel)
+                    .await
+                    .map_err(message)?;
+                if self.provider.kind() == Kind::Ipostar {
+                    let pinned = sqlx::query_scalar::<_, Option<bool>>(
+                        "SELECT sandbox FROM einvoicing_channels WHERE schema_id = $1 AND id = $2",
+                    )
+                    .bind(self.schema_id).bind(self.channel.id)
+                    .fetch_one(&mut *tx).await.map_err(|error| message(crate::error::internal(error)))?;
+                    if pinned != self.sandbox || !matches_inbox_evidence(&metadata, id, pinned) {
+                        return Err(message(super::wrong_account()));
+                    }
+                }
+                let received = NewReceived {
+                    schema_id: self.schema_id,
+                    channel_id: self.channel.id,
+                    actor: self.actor,
+                    receiver: &self.channel.participant_id,
+                    provider_document_id: id,
+                    metadata: &metadata,
+                    xml: &xml,
+                    archive: self.archive,
+                };
+                storage::keep_received(&mut tx, received)
+                    .await
+                    .map_err(message)?;
+                tx.commit()
+                    .await
+                    .map_err(|error| message(crate::error::internal(error)))?;
+                // A receive running at the same time may have kept it first.
+                match self.progress(id).await.map_err(message)? {
+                    Progress::Kept(kept) => kept,
+                    Progress::Settled => return Ok(Taken::Settled),
+                    Progress::New => return Err("the received document was not kept".into()),
+                }
+            }
+        };
+        match self.finish(kept).await.map_err(message)? {
+            Some(document) => Ok(Taken::Finished(document)),
+            None => match self.progress(id).await.map_err(message)? {
+                Progress::Settled => Ok(Taken::Settled),
+                _ => Ok(Taken::Busy),
+            },
+        }
+    }
+
+    /// Claim one receipt until review preparation and optional archival commit.
+    async fn finish(&self, id: i64) -> Result<Option<api::ReceivedDocument>, Status> {
+        let channel = self.channel;
+        let mut tx = self.db.begin().await.map_err(crate::error::internal)?;
+        storage::lock_receiver(&mut tx, self.schema_id, channel).await?;
+        let Some(claimed) =
+            storage::claim_received(&mut tx, self.schema_id, channel.id, id, self.archive).await?
+        else {
+            tx.rollback().await.map_err(crate::error::internal)?;
+            return Ok(None);
+        };
+        if claimed.archive {
+            legal_archive::service::require_enabled(&mut tx, self.profile).await?;
+            // Left unsettled for a receive by someone who may archive it.
+            if !self.may_archive {
+                return Err(crate::i18n::status(
+                    tonic::Code::PermissionDenied,
+                    "server-76a832c965bf",
+                ));
+            }
+        }
+        let review = incoming::evaluate(&mut tx, self.schema_id, &claimed).await?;
+        let archive_id = if claimed.archive {
+            Some(
+                archive::store_received(
+                    &mut tx,
+                    self.schema_id,
+                    channel,
+                    id,
+                    &claimed,
+                    review.evidence.invoice_number.as_deref(),
+                    &review.evidence.review_error,
+                    Some(self.actor),
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
+        storage::settle_received(
+            &mut tx,
+            storage::Settled {
+                schema_id: self.schema_id,
+                channel_id: channel.id,
+                id,
+                xml_sha256: &claimed.xml_sha256,
+                review,
+                archive_id,
+            },
+        )
+        .await?;
+        let document = storage::received_summary(&mut tx, channel, id).await?;
+        tx.commit().await.map_err(crate::error::internal)?;
+        Ok(Some(document))
+    }
+}
