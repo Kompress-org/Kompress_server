@@ -151,14 +151,7 @@ pub(crate) async fn store_table_script(
         "SELECT EXISTS (
              SELECT 1 FROM table_definition_columns target
              WHERE target.table_definition_id = $1 AND target.physical_name = $2
-               AND (target.generated_role IN ($3, $4) OR EXISTS (
-                   SELECT 1 FROM table_definition_rates rate
-                   JOIN table_definition_columns selection ON selection.id = rate.rate_column_id
-                   WHERE selection.table_definition_id = target.table_definition_id AND (
-                       selection.id = target.id OR (selection.physical_name = target.generated_from_physical_column
-                                                  AND rate.owner_rate_column_id IS NOT NULL)
-                   )
-               ))
+               AND target.generated_role IN ($3, $4)
          )",
     )
     .bind(table_def.id)
