@@ -356,17 +356,9 @@ async fn execute_copy_profile(
     crate::table_definition::lifecycle_policy::copy_lifecycle_policies(tx, &table_id_map).await?;
     crate::table_definition::qr_input_config::copy_qr_input_configs(tx, &table_id_map).await?;
     crate::table_definition::ui_helper::copy_ui_helpers(tx, &table_id_map).await?;
-    for (source_table_id, target_table_id) in &table_id_map {
-        crate::column_types::conversion::copy_table(tx, *source_table_id, *target_table_id).await?;
-    }
-    for target_table_id in table_id_map.values() {
-        crate::column_types::inherited_rate::validate(tx, *target_table_id).await?;
-    }
-    crate::ledgers::posting::copy_tables(
-        tx,
-        &table_id_map.iter().map(|(source, target)| (*source, *target)).collect::<Vec<_>>(),
-    )
-    .await?;
+    let copied = table_id_map.iter().map(|(source, target)| (*source, *target)).collect::<Vec<_>>();
+    crate::column_types::conversion::copy_tables(tx, &copied).await?;
+    crate::ledgers::posting::copy_tables(tx, &copied).await?;
 
     for table in &source_tables {
         let columns = load_column_mappings(tx, table.id).await?;

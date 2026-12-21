@@ -216,6 +216,7 @@ pub(crate) async fn record_declared(
     schema_id: i64,
     declared: &[DeclaredConversion],
     columns: &[ColumnDeclaration],
+    declared_owner_link: Option<&str>,
 ) -> Result<(), Status> {
     if declared.is_empty() { return Ok(()) }
     let accounting_currency =
@@ -234,10 +235,6 @@ pub(crate) async fn record_declared(
     for declaration in declared {
         let DeclaredConversion::Rate { name, source, target, basis } = declaration else { continue };
         validate_declared(declaration, columns, accounting_currency.as_deref())?;
-        let (date, owner) = match basis {
-            RateBasis::Date(date) => (Some(resolve(date)?.id), None),
-            RateBasis::Owner(owner) => (None, Some(owner)),
-        };
         let (currency, source_id, field) = match source {
             RateCurrency::Fixed(iso) => (Some(iso.iso_alpha_code), None, None),
             RateCurrency::Column(alias) => {
@@ -252,10 +249,20 @@ pub(crate) async fn record_declared(
                 }
             }
         };
+        let (date, owner) = match basis {
+            RateBasis::Date(date) => (Some(resolve(date)?.id), None),
+            RateBasis::Owner(owner) => {
+                let link = declared_owner_link.map(|alias| names.physical(alias)).transpose()?;
+                let id = super::inherited_rate::owner_rate(
+                    tx, table_definition_id, link, owner, currency, target.iso_alpha_code,
+                ).await?;
+                (None, Some(id))
+            }
+        };
         sqlx::query(
             "INSERT INTO table_definition_rates
                  (rate_column_id, target_currency, source_currency, source_currency_column_id,
-                  source_currency_field, date_column_id, owner_rate_name)
+                  source_currency_field, date_column_id, owner_rate_column_id)
              VALUES ($1, $2, $3, $4, $5, $6, $7)",
         ).bind(resolve(name)?.id).bind(target.iso_alpha_code).bind(currency).bind(source_id)
             .bind(field).bind(date).bind(owner).execute(&mut **tx).await.map_err(crate::error::internal)?;
@@ -295,29 +302,36 @@ pub(crate) async fn record_declared(
     Ok(())
 }
 
-pub(crate) async fn copy_table(
+/// Copy the complete set in one statement so that every owner reference
+/// already points at the destination by the time the foreign keys are checked.
+pub(crate) async fn copy_tables(
     tx: &mut Transaction<'_, Postgres>,
-    source_table_id: i64,
-    target_table_id: i64,
+    tables: &[(i64, i64)],
 ) -> Result<(), Status> {
-    // The target owner's rates may not be copied yet. Resolve their aliases
-    // through the new lifecycle link once every table is present.
+    let (originals, copies): (Vec<i64>, Vec<i64>) = tables.iter().copied().unzip();
     sqlx::query(
         "INSERT INTO table_definition_rates
              (rate_column_id, target_currency, source_currency, source_currency_column_id,
-              source_currency_field, date_column_id, owner_rate_name)
+              source_currency_field, date_column_id, owner_rate_column_id)
          SELECT copy.id, rate.target_currency, rate.source_currency, copy_source.id,
-                rate.source_currency_field, copy_date.id, owner.display_name
+                rate.source_currency_field, copy_date.id, copy_owner.id
          FROM table_definition_rates rate
          JOIN table_definition_columns original ON original.id = rate.rate_column_id
-         JOIN table_definition_columns copy ON copy.table_definition_id = $2 AND copy.physical_name = original.physical_name
+         JOIN UNNEST($1::BIGINT[], $2::BIGINT[]) AS copied (original_id, target_id)
+           ON copied.original_id = original.table_definition_id
+         JOIN table_definitions child ON child.id = copied.target_id
+         JOIN table_definition_columns copy ON copy.table_definition_id = child.id AND copy.physical_name = original.physical_name
          LEFT JOIN table_definition_columns source ON source.id = rate.source_currency_column_id
-         LEFT JOIN table_definition_columns copy_source ON copy_source.table_definition_id = $2 AND copy_source.physical_name = source.physical_name
+         LEFT JOIN table_definition_columns copy_source ON copy_source.table_definition_id = child.id AND copy_source.physical_name = source.physical_name
          LEFT JOIN table_definition_columns date ON date.id = rate.date_column_id
-         LEFT JOIN table_definition_columns copy_date ON copy_date.table_definition_id = $2 AND copy_date.physical_name = date.physical_name
+         LEFT JOIN table_definition_columns copy_date ON copy_date.table_definition_id = child.id AND copy_date.physical_name = date.physical_name
          LEFT JOIN table_definition_columns owner ON owner.id = rate.owner_rate_column_id
-         WHERE original.table_definition_id = $1",
-    ).bind(source_table_id).bind(target_table_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+         LEFT JOIN table_definition_columns owner_link ON owner_link.table_definition_id = child.id
+             AND owner_link.physical_name = child.lifecycle_policy->>'owner_link_column'
+         LEFT JOIN table_definition_links link ON link.column_id = owner_link.id
+         LEFT JOIN table_definition_columns copy_owner ON copy_owner.table_definition_id = link.linked_table_id
+             AND copy_owner.canonical_display_name = owner.canonical_display_name",
+    ).bind(&originals).bind(&copies).execute(&mut **tx).await.map_err(crate::error::internal)?;
     sqlx::query(
         "INSERT INTO table_definition_conversions
              (amount_column_id, converted_column_id, link_column_id, rate_column_id)
@@ -327,12 +341,16 @@ pub(crate) async fn copy_table(
          JOIN table_definition_columns converted ON converted.id = conversion.converted_column_id
          JOIN table_definition_columns link ON link.id = conversion.link_column_id
          JOIN table_definition_columns rate ON rate.id = conversion.rate_column_id
-         JOIN table_definition_columns target_amount ON target_amount.table_definition_id = $2 AND target_amount.physical_name = amount.physical_name
-         JOIN table_definition_columns target_converted ON target_converted.table_definition_id = $2 AND target_converted.physical_name = converted.physical_name
-         JOIN table_definition_columns target_link ON target_link.table_definition_id = $2 AND target_link.physical_name = link.physical_name
-         JOIN table_definition_columns target_rate ON target_rate.table_definition_id = $2 AND target_rate.physical_name = rate.physical_name
-         WHERE amount.table_definition_id = $1",
-    ).bind(source_table_id).bind(target_table_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+         JOIN UNNEST($1::BIGINT[], $2::BIGINT[]) AS copied (original_id, target_id)
+           ON copied.original_id = amount.table_definition_id
+         JOIN table_definition_columns target_amount ON target_amount.table_definition_id = copied.target_id AND target_amount.physical_name = amount.physical_name
+         JOIN table_definition_columns target_converted ON target_converted.table_definition_id = copied.target_id AND target_converted.physical_name = converted.physical_name
+         JOIN table_definition_columns target_link ON target_link.table_definition_id = copied.target_id AND target_link.physical_name = link.physical_name
+         JOIN table_definition_columns target_rate ON target_rate.table_definition_id = copied.target_id AND target_rate.physical_name = rate.physical_name",
+    ).bind(&originals).bind(&copies).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    for &table in &copies {
+        super::inherited_rate::validate(tx, table).await?;
+    }
     Ok(())
 }
 

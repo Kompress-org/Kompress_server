@@ -1,5 +1,4 @@
--- Each declared rate is an independent COPIED link to the accepted quote.
--- A lifecycle owner is resolved after every table in the blueprint exists.
+-- Each rate has a local basis date or inherits a rate from its lifecycle owner.
 CREATE TABLE table_definition_rates (
     rate_column_id BIGINT PRIMARY KEY REFERENCES table_definition_columns(id) ON DELETE CASCADE,
     target_currency TEXT NOT NULL,
@@ -7,8 +6,7 @@ CREATE TABLE table_definition_rates (
     source_currency_column_id BIGINT REFERENCES table_definition_columns(id),
     source_currency_field TEXT,
     date_column_id BIGINT REFERENCES table_definition_columns(id),
-    owner_rate_column_id BIGINT REFERENCES table_definition_rates(rate_column_id),
-    owner_rate_name TEXT
+    owner_rate_column_id BIGINT REFERENCES table_definition_rates(rate_column_id)
 );
 
 CREATE INDEX idx_table_definition_rates_date ON table_definition_rates (date_column_id);

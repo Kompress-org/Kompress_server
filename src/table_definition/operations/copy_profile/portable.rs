@@ -3035,9 +3035,10 @@ async fn create_tables(
     ids: &mut crate::capabilities::BlueprintTableIds,
 ) -> Result<(), Status> {
     let independent = |column: &ColumnDeclaration| {
-        // The second batch installs the rate link and every amount that
+        // The second batch installs the rate and every amount that
         // references it, including a rate's generated currency source.
         column.linked_value.is_none()
+            && column.exchange_rate.is_none()
             && column.conversion.is_none()
             && column
                 .field_type
@@ -3092,7 +3093,20 @@ async fn create_tables(
         ids.insert(table_key(table), id);
     }
 
-    for table in created {
+    // Every link target exists. Install each owner's rates before the rows
+    // that inherit them, independent of the order in the blueprint.
+    let mut pending = created.to_vec();
+    while !pending.is_empty() {
+        let index = pending.iter().position(|table| {
+            let Some(alias) = &table.lifecycle_policy.owner_link_column else { return true };
+            let owner = table.columns.iter()
+                .find(|column| canonical_alias(&column.name) == canonical_alias(alias))
+                .and_then(|column| column.field_type.as_ref()?.link_target());
+            owner.is_none_or(|name| !pending.iter().any(|other| {
+                other.global == table.global && canonical_table_name(&other.name) == canonical_table_name(name)
+            }))
+        }).ok_or_else(crate::table_definition::lifecycle_policy::invalid_owner)?;
+        let table = pending.remove(index);
         let columns = table
             .columns
             .iter()
@@ -3337,7 +3351,7 @@ async fn add_columns(
             indexes: Vec::new(),
             generated_aliases,
         },
-        ChildReferenceCreation::Deferred,
+        ChildReferenceCreation::Deferred { owner_link_column: table.lifecycle_policy.owner_link_column.clone() },
     )
     .await?;
     Ok(())

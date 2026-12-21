@@ -40,6 +40,7 @@ pub(crate) struct PreparedTableDefinition {
     capability_state: Vec<crate::capabilities::ModuleDefinition>,
     required_modules: Vec<&'static str>,
     prepared_modules: Vec<&'static str>,
+    pub(super) owner_link_column: Option<String>,
     conversions: Vec<crate::column_types::conversion::DeclaredConversion>,
     ledger_postings: Vec<crate::ledgers::posting::DeclaredPosting>,
     table_kind: ManagedTableKind,
@@ -642,6 +643,7 @@ fn prepare_table_definition_with_scope(
         capability_state,
         required_modules,
         prepared_modules: modules.ids(),
+        owner_link_column: None,
         conversions,
         ledger_postings,
         table_kind: ManagedTableKind::Dynamic,
@@ -654,9 +656,6 @@ pub async fn post_table_definition(
     db_pool: &DatabaseContext,
     request: PostTableDefinitionRequest,
 ) -> Result<TableDefinitionResponse, Status> {
-    if request.columns.iter().any(|column| column.exchange_rate.as_ref().is_some_and(|rate| !rate.owner_rate_column.is_empty())) {
-        return Err(crate::table_definition::lifecycle_policy::invalid_owner());
-    }
     if request
         .columns
         .iter()
@@ -735,6 +734,7 @@ pub(crate) async fn execute_table_definition(
         capability_state,
         required_modules,
         prepared_modules,
+        owner_link_column,
         conversions,
         ledger_postings,
         table_kind,
@@ -923,6 +923,7 @@ pub(crate) async fn execute_table_definition(
         schema_id,
         &conversions,
         &managed_table.stored_columns,
+        owner_link_column.as_deref(),
     )
     .await?;
     crate::ledgers::posting::record_declared(

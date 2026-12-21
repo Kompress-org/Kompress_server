@@ -25,36 +25,53 @@ pub(crate) fn invalid(group: &str) -> Status {
     )
 }
 
-/// Called after resolving the lifecycle link, including on an owner change.
+/// A new owned table and a blueprint both declare the owner before the
+/// lifecycle policy is saved. An addition uses the existing policy.
+pub(super) async fn owner_rate(
+    tx: &mut Transaction<'_, Postgres>,
+    child: i64,
+    declared_link: Option<&str>,
+    alias: &str,
+    source: Option<&str>,
+    target: &str,
+) -> Result<i64, Status> {
+    let parent = match declared_link {
+        Some(link) => super::row_currency::linked_table_of(&mut **tx, child, link).await?,
+        None => owner_link(tx, child).await?.ok_or_else(invalid_owner)?.0,
+    };
+    sqlx::query_scalar(
+        "SELECT rate.rate_column_id
+         FROM table_definition_rates rate
+         JOIN table_definition_columns selection ON selection.id = rate.rate_column_id
+         WHERE selection.table_definition_id = $1 AND selection.canonical_display_name = $2
+           AND (rate.source_currency IS NULL OR $3::TEXT IS NULL OR rate.source_currency = $3)
+           AND rate.target_currency = $4
+         FOR SHARE OF rate, selection",
+    ).bind(parent).bind(common::alias::canonical_alias(alias)).bind(source).bind(target)
+        .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
+        .ok_or_else(|| invalid(alias))
+}
+
+/// Changing an owner cannot silently rebind an accepted rate to another field.
 pub(crate) async fn validate(
     tx: &mut Transaction<'_, Postgres>,
     child_id: i64,
 ) -> Result<(), Status> {
-    let inherited = sqlx::query_as::<_, (i64, String, Option<String>, String)>(
-        "SELECT rate.rate_column_id, COALESCE(parent.display_name, rate.owner_rate_name),
-                rate.source_currency, rate.target_currency
+    let parent = owner_link(tx, child_id).await?.map(|(table, _)| table);
+    let invalid_selection = sqlx::query_scalar::<_, String>(
+        "SELECT child.display_name
          FROM table_definition_rates rate
          JOIN table_definition_columns child ON child.id = rate.rate_column_id
          LEFT JOIN table_definition_columns parent ON parent.id = rate.owner_rate_column_id
-         WHERE child.table_definition_id = $1 AND rate.date_column_id IS NULL",
-    ).bind(child_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-    if inherited.is_empty() { return Ok(()) }
-    let (parent, _) = owner_link(tx, child_id).await?.ok_or_else(invalid_owner)?;
-    let rates = sqlx::query_as::<_, (i64, String, Option<String>, String)>(
-        "SELECT rate.rate_column_id, selection.display_name, rate.source_currency, rate.target_currency
-         FROM table_definition_rates rate
-         JOIN table_definition_columns selection ON selection.id = rate.rate_column_id
-         WHERE selection.table_definition_id = $1 FOR SHARE OF rate, selection",
-    ).bind(parent).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-    for (child, owner_rate, source, target) in inherited {
-        let (id, _, _, _) = rates.iter().find(|(_, alias, currency, to)| {
-            common::alias::canonical_alias(alias) == common::alias::canonical_alias(&owner_rate)
-                && *to == target && currency.as_ref().zip(source.as_ref()).is_none_or(|(a, b)| a == b)
-        }).ok_or_else(|| invalid(&owner_rate))?;
-        sqlx::query(
-            "UPDATE table_definition_rates SET owner_rate_column_id = $2, owner_rate_name = NULL
-             WHERE rate_column_id = $1 AND owner_rate_column_id IS DISTINCT FROM $2",
-        ).bind(child).bind(id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+         LEFT JOIN table_definition_rates original ON original.rate_column_id = parent.id
+         WHERE child.table_definition_id = $1 AND rate.date_column_id IS NULL
+           AND (parent.table_definition_id IS DISTINCT FROM $2 OR original.rate_column_id IS NULL
+                OR original.target_currency <> rate.target_currency
+                OR original.source_currency <> rate.source_currency)
+         LIMIT 1",
+    ).bind(child_id).bind(parent).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    if let Some(alias) = invalid_selection {
+        return Err(invalid(&alias));
     }
     Ok(())
 }

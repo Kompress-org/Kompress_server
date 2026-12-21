@@ -432,3 +432,70 @@ async fn removing_the_first_amount_preserves_the_renamed_rate_and_its_other_cons
     assert_eq!(table.columns.iter().filter_map(|column| column.conversion.as_ref())
         .filter(|conversion| conversion.rate_column == "Order quote").count(), 2);
 }
+
+#[tokio::test]
+#[serial(db)]
+async fn inherited_rate_is_bound_to_the_new_owner_even_when_lines_import_first() {
+    use common::proto::kompress::table_definition::{
+        CopyProfileRequest, CreateOwnedTableRequest, ExportProfileBlueprintRequest, GetProfileDetailsRequest,
+        ImportProfileBlueprintRequest, PlanProfileBlueprintImportRequest, table_definition_server::TableDefinition,
+    };
+    use server::table_definition::{
+        copy_profile, export_profile_blueprint, get_profile_details, grpc::TableDefinitionService,
+        import_profile_blueprint, plan_profile_blueprint_import,
+    };
+    use crate::common::superadmin_request;
+
+    let f = Fixture::new().await;
+    f.create("invoices", vec![quote_date(), rate("Invoice quote")]).await.unwrap();
+    let mut inherited = rate("Line quote");
+    let definition = inherited.exchange_rate.as_mut().unwrap();
+    definition.date_column.clear();
+    definition.owner_rate_column = "Invoice quote".into();
+    TableDefinitionService::new(f.pool.clone())
+        .create_owned_table(superadmin_request(CreateOwnedTableRequest {
+            definition: Some(PostTableDefinitionRequest {
+                profile_name: f.profile.clone(),
+                table_name: "items".into(),
+                columns: vec![
+                    column("Invoice", "link(invoices)"), amount("Price", "Line quote"), inherited,
+                ],
+                ..Default::default()
+            }),
+            owner_link_column: "Invoice".into(),
+            nonnegative_ledger_columns: Vec::new(),
+        })).await.unwrap();
+    let tables = vec!["items".into(), "invoices".into()];
+    let exported = export_profile_blueprint(&f.pool, ExportProfileBlueprintRequest {
+        profile_name: f.profile.clone(), table_names: tables.clone(),
+    }).await.unwrap();
+    let mut blueprint: serde_json::Value = serde_json::from_str(&exported.blueprint_json).unwrap();
+    blueprint["tables"].as_array_mut().unwrap().sort_by_key(|table| table["name"] != "items");
+    let imported = crate::common::unique_profile_name();
+    let plan = plan_profile_blueprint_import(&f.pool, PlanProfileBlueprintImportRequest {
+        target_profile_name: imported.clone(), blueprint_json: blueprint.to_string(),
+        keep_existing_tables: Vec::new(),
+    }).await.unwrap();
+    assert!(plan.can_import, "{:?}", plan.actions);
+    import_profile_blueprint(&f.pool, ImportProfileBlueprintRequest {
+        target_profile_name: imported.clone(), blueprint_json: blueprint.to_string(),
+        expected_plan_sha256: plan.plan_sha256, keep_existing_tables: Vec::new(),
+    }, f.actor).await.unwrap();
+    let copied = crate::common::unique_profile_name();
+    copy_profile(&f.pool, CopyProfileRequest {
+        source_profile_name: f.profile.clone(), target_profile_name: copied.clone(), table_names: tables,
+    }).await.unwrap();
+    for profile_name in [f.profile.clone(), imported, copied] {
+        let details = get_profile_details(&f.pool, superadmin_request(GetProfileDetailsRequest { profile_name }))
+            .await.unwrap().into_inner();
+        let owner = details.tables.iter().find(|table| table.name == "invoices").unwrap();
+        let child = details.tables.iter().find(|table| table.name == "items").unwrap();
+        let line = child.columns.iter().find(|column| column.name == "Line quote").unwrap();
+        assert_eq!(line.exchange_rate.as_ref().unwrap().owner_rate_column, "Invoice quote");
+        assert!(!child.column_behaviors.values().any(|field| field.generated_from == "Line quote"));
+        let target = sqlx::query_scalar::<_, i64>(
+            "SELECT owner_rate_column_id FROM table_definition_rates WHERE rate_column_id = $1",
+        ).bind(child.column_behaviors["Line quote"].column_id).fetch_one(&f.pool).await.unwrap();
+        assert_eq!(target, owner.column_behaviors["Invoice quote"].column_id);
+    }
+}

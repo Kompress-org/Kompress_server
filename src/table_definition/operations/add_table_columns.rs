@@ -72,7 +72,7 @@ struct SqlColumnAddition {
 pub(crate) enum ChildReferenceCreation {
     Immediate,
     /// The caller synchronizes child references in the same transaction.
-    Deferred,
+    Deferred { owner_link_column: Option<String> },
 }
 
 pub(crate) struct PreparedAddColumns {
@@ -881,13 +881,12 @@ pub(crate) async fn execute_add_columns(
         resolved.schema_id,
         &prepared.conversions,
         &stored_columns,
+        match &prepared.child_reference_creation {
+            ChildReferenceCreation::Immediate => None,
+            ChildReferenceCreation::Deferred { owner_link_column } => owner_link_column.as_deref(),
+        },
     )
     .await?;
-    if matches!(prepared.child_reference_creation, ChildReferenceCreation::Immediate)
-        && prepared.recipe_columns.iter().any(|column| column.exchange_rate.as_ref().is_some_and(|rate| !rate.owner_rate_column.is_empty()))
-    {
-        crate::column_types::inherited_rate::validate(tx, table_def.id).await?;
-    }
     crate::ledgers::posting::record_declared(
         tx,
         table_def.id,

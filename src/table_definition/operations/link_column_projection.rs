@@ -131,11 +131,6 @@ pub(crate) async fn post_table_definition(
     definition: PostTableDefinitionRequest,
     policy: Option<common::lifecycle_policy::TableLifecyclePolicy>,
 ) -> Result<TableDefinitionResponse, Status> {
-    if policy.as_ref().is_none_or(|policy| policy.owner_link_column.is_none())
-        && definition.columns.iter().any(|column| column.exchange_rate.as_ref().is_some_and(|rate| !rate.owner_rate_column.is_empty()))
-    {
-        return Err(crate::table_definition::lifecycle_policy::invalid_owner());
-    }
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool
         .begin()
@@ -198,6 +193,7 @@ pub(crate) async fn execute_post_table_definition_with_projections(
     )
     .await?;
     let mut prepared = prepare_table_definition(definition, &modules)?;
+    prepared.owner_link_column = policy.as_ref().and_then(|policy| policy.owner_link_column.clone());
     prepared.recipe_columns = recipe_columns;
     let response = execute_table_definition(tx, prepared).await?;
     let source_table = crate::catalog::shared::table_resolution::resolve_visible_table(
