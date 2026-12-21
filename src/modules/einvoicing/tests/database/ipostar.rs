@@ -5,7 +5,7 @@ use super::{CHANNEL, FORMAT, MAPPING, import_blueprint, insert, setup};
 use crate::column_types::money::{money_text, read_money_proto_in};
 use crate::db::DatabaseContext;
 use crate::digest::sha256_hex;
-use crate::modules::einvoicing::{incoming_invoice, postman, presets, service};
+use crate::modules::einvoicing::{incoming, incoming_invoice, postman, presets, service, storage};
 use common::proto::kompress::einvoicing as api;
 use digital_postman::IPOSTAR_ENDPOINT;
 use futures::FutureExt;
@@ -243,7 +243,7 @@ fn verify_invoice(invoice: &api::ReceivedInvoice, participant: &str, reference: 
 
 #[sqlx::test(migrations = false)]
 async fn blueprint_chairs_xml(pool: sqlx::PgPool) {
-    let (db, _) = profile(&pool).await;
+    let (db, actor) = profile(&pool).await;
     let synthetic = "0245:1234567890";
     configure(&db, synthetic, "").await;
     let (record, xml) = mapped_invoice(&db, synthetic, "KOMPRESS-CHAIRS", today()).await;
@@ -254,6 +254,40 @@ async fn blueprint_chairs_xml(pool: sqlx::PgPool) {
             .unwrap()
             .is_empty()
     );
+
+    let mut tx = db.begin().await.unwrap();
+    let schema_id = service::require_enabled(&mut tx, PROFILE).await.unwrap();
+    let channel_id = storage::load_channel(&mut tx, schema_id, CHANNEL).await.unwrap().id;
+    let metadata = serde_json::json!({
+        "senderParticipantId": synthetic,
+        "receiverParticipantId": synthetic,
+        "evidence": {"id": 73, "direction": "inbound", "simulated": true, "receipt": {"sent": true}}
+    });
+    let receipt = || storage::NewReceived {
+        schema_id, channel_id, actor, receiver: synthetic, provider_document_id: "73",
+        metadata: &metadata, xml: &xml, archive: false,
+    };
+    storage::keep_received(&mut tx, receipt()).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let mut tx = db.begin().await.unwrap();
+    let storage::Progress::Kept(id) = storage::received_progress(&mut tx, channel_id, "73").await.unwrap() else {
+        panic!("Expected an unsettled inbox entry");
+    };
+    let claimed = storage::claim_received(&mut tx, schema_id, channel_id, id, false)
+        .await.unwrap().expect("Missing inbox entry");
+    let snapshot = incoming::evaluate(&mut tx, schema_id, &claimed).await.unwrap();
+    storage::settle_received(&mut tx, storage::Settled {
+        schema_id, channel_id, id, xml_sha256: &claimed.xml_sha256, review: snapshot, archive_id: None,
+    }).await.unwrap();
+    tx.commit().await.unwrap();
+
+    storage::keep_received(&mut db.acquire().await.unwrap(), receipt()).await.unwrap();
+    let inbox = service::list_received(&db, &api::ListReceivedDocumentsRequest {
+        profile_name: PROFILE.into(), channel: CHANNEL.into(), ..Default::default()
+    }).await.unwrap();
+    assert!(inbox.documents.len() == 1 && inbox.documents[0].id == id);
+    review(&db, id, synthetic, "KOMPRESS-CHAIRS", Some(&xml)).await;
 }
 
 async fn require_sandbox(db: &DatabaseContext, participant: &str, key: &str) {

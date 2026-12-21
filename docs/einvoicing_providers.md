@@ -74,6 +74,8 @@ list only. Receiving neither approves the invoice nor posts a journal.
 
 To generate this XML locally without an API key, use a SQLx test database
 and set `IPOSTAR_SANDBOX_XML_PATH` to a file that does not yet exist.
+The test simulates delivery and checks that PostgreSQL stores one pending,
+unposted inbox entry with the exact XML even after a duplicate arrival.
 
 ```sh
 IPOSTAR_SANDBOX_XML_PATH=chairs.xml cargo test -p server --lib modules::einvoicing::tests::database::ipostar::blueprint_chairs_xml -- --exact
