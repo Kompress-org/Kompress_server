@@ -19,3 +19,17 @@ CREATE INDEX idx_table_definition_ledger_postings_target
     ON table_definition_ledger_postings (target_column_id);
 CREATE INDEX idx_table_definition_ledger_postings_date
     ON table_definition_ledger_postings (date_column_id);
+
+-- An unresolved source contributes no number. Remember every affected balance,
+-- including the first contribution to an otherwise untouched ledger.
+CREATE TABLE pending_ledger_inputs (
+    source_table_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE CASCADE,
+    source_row_id BIGINT NOT NULL,
+    source_column TEXT NOT NULL,
+    target_table_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE CASCADE,
+    target_row_id BIGINT NOT NULL,
+    target_column TEXT NOT NULL,
+    PRIMARY KEY (source_table_id, source_row_id, source_column, target_table_id, target_row_id, target_column)
+);
+
+CREATE INDEX pending_ledger_inputs_target ON pending_ledger_inputs (target_table_id, target_row_id);

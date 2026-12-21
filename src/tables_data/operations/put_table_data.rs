@@ -941,6 +941,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
                     row_revision,
                     module_records: Vec::new(),
                     value_overrides,
+                    affected_records: Vec::new(),
                 });
             }
         }
@@ -950,6 +951,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             updated_id: record_id,
             row_revision: current_revision,
             module_records: Vec::new(),
+            affected_records: Vec::new(),
             value_overrides: super::value_overrides::warnings(
                 &mut **tx,
                 table_def.id,
@@ -1124,6 +1126,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         row_revision: committed.revision,
         module_records: Vec::new(),
         value_overrides: committed.value_overrides,
+        affected_records: vec![committed.affected],
     };
     crate::capabilities::registry().decorate_response(
         &capability_output,

@@ -660,6 +660,7 @@ async fn post_table_data_attempt(
                 inserted_id,
                 row_revision,
                 module_records: Vec::new(),
+                affected_records: Vec::new(),
                 value_overrides: super::value_overrides::warnings(
                     &mut **tx,
                     table_def.id,
@@ -831,6 +832,7 @@ async fn post_table_data_attempt(
         row_revision,
         module_records: Vec::new(),
         value_overrides: committed.value_overrides,
+        affected_records: vec![committed.affected],
     };
     crate::capabilities::registry().decorate_response(
         &capability_output,

@@ -11,7 +11,7 @@ use common::blueprint::ScriptEnforcement;
 use common::field_type::FieldType;
 use common::proto::kompress::table_definition::ColumnDefinition;
 use common::proto::kompress::table_validation::FieldValidation;
-use common::proto::kompress::tables_data::OverrideSource;
+use common::proto::kompress::tables_data::{AffectedRecord, FieldState, OverrideSource, ValueState};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 use uuid::Uuid;
@@ -37,6 +37,7 @@ use crate::table_definition::lifecycle_policy::{
 };
 use crate::table_definition::models::{ColumnDeclaration, is_ledger_backed};
 use crate::table_script::derived::DerivedModel;
+use crate::table_script::waiting;
 use crate::table_validation::runtime::{load_runtime_validations, validate_post_input};
 use crate::tables_data::row_locks::{self, OwnerChain};
 
@@ -406,33 +407,17 @@ impl<'a> ParsedWrite<'a> {
                 projection.cell.clone(),
             );
         }
-        let mut changed = self.data.keys().cloned().collect::<HashSet<_>>();
         for (name, value) in copies {
-            if previous
-                .and_then(|row| row.get(&name))
-                .is_some_and(|old| old.same_value(&value))
-            {
-                changed.remove(&name);
-            } else {
-                changed.insert(name.clone());
-            }
             effective.insert(name, value);
         }
-        if let (Some(plan), Some(previous)) = (terms, previous) {
-            changed.extend(
-                plan.changed
-                    .iter()
-                    .filter(|name| {
-                        effective
-                            .get(*name)
-                            .zip(previous.get(*name))
-                            .is_some_and(|(new, old)| !old.same_value(new))
-                    })
-                    .cloned(),
-            );
-        }
         expose_link_versions(&mut effective, &links.versions);
+        let previous_waiting = match existing {
+            Some(stored) => waiting::load(tx, schema.id, stored.id).await?,
+            None => HashMap::new(),
+        };
         let row = RowWrite {
+            waiting: previous_waiting.clone(),
+            previous_waiting,
             schema,
             existing,
             changes: self.data,
@@ -448,7 +433,6 @@ impl<'a> ParsedWrite<'a> {
             accepted,
             duplicate_inputs,
             manual_copies,
-            changed,
         })
     }
 }
@@ -473,6 +457,21 @@ struct RowWrite<'a> {
     overrides: Vec<(String, Option<ManualOverride>)>,
     stored_manual: HashSet<String>,
     effects: Vec<(i64, ScriptLedgerEffects)>,
+    previous_waiting: HashMap<String, FieldState>,
+    waiting: HashMap<String, FieldState>,
+}
+
+impl RowWrite<'_> {
+    fn validations(&self) -> std::borrow::Cow<'_, HashMap<String, FieldValidation>> {
+        let rules = &self.schema.validations;
+        let deferred = |name: &str| self.waiting.contains_key(name) || self.schema.derived.is_live(name);
+        if !rules.keys().any(|name| deferred(name)) {
+            return std::borrow::Cow::Borrowed(rules);
+        }
+        let mut current = rules.clone();
+        current.retain(|name, _| !deferred(name));
+        std::borrow::Cow::Owned(current)
+    }
 }
 
 pub(super) struct ResolvedRow<'a> {
@@ -481,7 +480,6 @@ pub(super) struct ResolvedRow<'a> {
     accepted: &'a HashMap<String, i64>,
     duplicate_inputs: Option<PhysicalRow<Cell>>,
     manual_copies: HashSet<String>,
-    changed: HashSet<String>,
 }
 
 pub(super) struct EvaluatedRow<'a> {
@@ -543,11 +541,11 @@ impl<'a> EvaluatedRow<'a> {
                     (name.clone(), kind)
                 })
                 .collect();
-            validate_post_input(&schema.validations, &validation_types, &row.effective)?;
+            validate_post_input(&row.validations(), &validation_types, &row.effective)?;
             row_currency::hold_locked_sources(tx, schema.id, &schema.mappings, &row.changes, None)
                 .await?;
         } else {
-            validate_post_input(&schema.validations, &schema.storage, &row.effective)?;
+            validate_post_input(&row.validations(), &schema.storage, &row.effective)?;
         }
 
         crate::modules::company_directory::check_company_sources(
@@ -661,4 +659,46 @@ mod tests {
         expose_link_versions(&mut row, &[("product_version".to_string(), None)]);
         assert_eq!(row.get("product_version"), Some(&Cell::Empty));
     }
+}
+
+impl RowWrite<'_> {
+    /// A ledger may have several unresolved contributors. Resolve the visible
+    /// source deterministically and only clear it after the last one settles.
+    async fn refresh_balance_states(&mut self, tx: &mut Transaction<'_, Postgres>) -> Result<(), Status> {
+        let Some(existing) = self.existing else { return Ok(()) };
+        if !self.schema.columns.iter().any(is_ledger_backed) {
+            return Ok(());
+        }
+        for column in self.schema.columns.iter().filter(|column| is_ledger_backed(column)) {
+            self.waiting.remove(&column.name);
+        }
+        let rows = sqlx::query_as::<_, (String, String, String, i64, String)>(
+            "SELECT DISTINCT ON (p.target_column) p.target_column, w.reason, w.source_table, w.source_id, w.source_column
+             FROM pending_ledger_inputs p
+             JOIN table_row_waiting w ON w.table_definition_id = p.source_table_id
+                 AND w.row_id = p.source_row_id AND w.target_column = p.source_column
+             WHERE p.target_table_id = $1 AND p.target_row_id = $2
+             ORDER BY p.target_column, p.source_table_id, p.source_row_id, p.source_column",
+        ).bind(self.schema.id).bind(existing.id).fetch_all(&mut **tx).await.map_err(internal)?;
+        for (name, reason, source_table, source_id, source_column) in rows {
+            self.effective.insert(name.clone(), Cell::Empty);
+            self.waiting.insert(name, FieldState {
+                state: ValueState::Waiting.into(), reason, source_table, source_id, source_column,
+            });
+        }
+        Ok(())
+    }
+}
+
+pub(super) async fn clear_pending(
+    tx: &mut Transaction<'_, Postgres>,
+    table: i64,
+    id: i64,
+    touched: &mut std::collections::BTreeSet<crate::ledgers::TouchedTarget>,
+) -> Result<(), Status> {
+    touched.extend(sqlx::query_as::<_, (i64, i64)>(
+        "DELETE FROM pending_ledger_inputs WHERE source_table_id = $1 AND source_row_id = $2
+         RETURNING target_table_id, target_row_id",
+    ).bind(table).bind(id).fetch_all(&mut **tx).await.map_err(internal)?);
+    Ok(())
 }

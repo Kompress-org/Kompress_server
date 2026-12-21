@@ -107,7 +107,8 @@ fn include_mode_changes(
 
 impl<'a> BoundWrite<'a> {
     pub fn is_empty(&self) -> bool {
-        self.assignments.is_empty() && self.validated.row.overrides.is_empty()
+        let row = &self.validated.row;
+        self.assignments.is_empty() && row.overrides.is_empty() && row.previous_waiting == row.waiting
     }
 
     pub fn projection_names(&self) -> impl Iterator<Item = &String> {
@@ -153,6 +154,11 @@ impl<'a> BoundWrite<'a> {
             }
         }
         include_mode_changes(&row.stored_manual, &row.overrides, &mut changed);
+        for name in row.previous_waiting.keys().chain(row.waiting.keys()) {
+            if row.previous_waiting.get(name) != row.waiting.get(name) && !changed.contains(name) {
+                changed.push(name.clone());
+            }
+        }
         Ok(changed)
     }
 
@@ -161,7 +167,7 @@ impl<'a> BoundWrite<'a> {
         tx: &mut Transaction<'_, Postgres>,
         module_state: &[ModuleWriteState],
     ) -> Result<StoredRow<'a>, Status> {
-        let row = self.validated.row;
+        let mut row = self.validated.row;
         let schema = row.schema;
         let source = &schema.source;
         let relation = source.physical_relation();
@@ -223,6 +229,14 @@ impl<'a> BoundWrite<'a> {
             self.validated.actor,
         )
         .await?;
+        for state in row.waiting.values_mut() {
+            if state.source_id == 0 {
+                state.source_id = id;
+            }
+        }
+        if row.previous_waiting != row.waiting {
+            waiting::save(tx, schema.id, id, &row.waiting).await?;
+        }
         Ok(StoredRow {
             id,
             revision,
@@ -301,6 +315,7 @@ pub(in crate::tables_data::operations) struct CommittedRow {
     pub id: i64,
     pub revision: i64,
     pub value_overrides: Vec<ValueOverride>,
+    pub affected: AffectedRecord,
 }
 
 impl StoredRow<'_> {
@@ -316,12 +331,64 @@ impl StoredRow<'_> {
         !self.row.links.versions.is_empty()
     }
 
+    async fn reconcile_pending(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        touched: &mut BTreeSet<TouchedTarget>,
+    ) -> Result<(), Status> {
+        use crate::table_script::dependencies::{DependencyKind, ScriptDependencyContext};
+        let row = &self.row;
+        if row.previous_waiting.is_empty() && row.waiting.is_empty() {
+            return Ok(());
+        }
+        let table = row.schema.id;
+        clear_pending(tx, table, self.id, touched).await?;
+        if row.waiting.is_empty() { return Ok(()) }
+        let mut pending = BTreeSet::new();
+        for posting in &row.schema.postings {
+            let Some(name) = posting.row_columns().find(|name| row.waiting.contains_key(*name)) else { continue };
+            let (link, column) = posting.target();
+            let Some(id) = row.effective.get(link).and_then(Cell::link_id) else { continue };
+            let target = row_currency::linked_table_of(&mut **tx, table, link).await?;
+            pending.insert((name.to_owned(), target, id, column.to_owned()));
+        }
+        // A waiting script never executes. Its declared effects identify the
+        // balances that cannot be complete until the script can run.
+        let effects = sqlx::query_as::<_, (String, String, i64, serde_json::Value)>(
+            "SELECT s.target_column, link.physical_name, dep.target_table_id, dep.context_info
+             FROM script_dependencies dep
+             JOIN table_scripts s ON s.id = dep.script_id
+             JOIN table_definition_columns link ON link.id = dep.link_column_id
+             WHERE dep.source_table_id = $1 AND dep.dependency_type = $2",
+        ).bind(table).bind(DependencyKind::LedgerEffect.as_str())
+            .fetch_all(&mut **tx).await.map_err(internal)?;
+        for (name, link, target, info) in effects {
+            if !row.waiting.contains_key(&name) { continue }
+            let Some(id) = row.effective.get(&link).and_then(Cell::link_id) else { continue };
+            let ScriptDependencyContext::LedgerEffect { column, .. } =
+                crate::table_script::derived::decode_dependency(DependencyKind::LedgerEffect, info)?
+                else { return Err(internal("Expected a ledger dependency")) };
+            pending.insert((name, target, id, column));
+        }
+        for (name, target, id, column) in pending {
+            sqlx::query(
+                "INSERT INTO pending_ledger_inputs
+                    (source_table_id, source_row_id, source_column, target_table_id, target_row_id, target_column)
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+            ).bind(table).bind(self.id).bind(name).bind(target).bind(id).bind(column)
+                .execute(&mut **tx).await.map_err(internal)?;
+            touched.insert((target, id));
+        }
+        Ok(())
+    }
+
     pub async fn reconcile(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         profile: &str,
     ) -> Result<BTreeSet<TouchedTarget>, Status> {
         let mut touched = BTreeSet::new();
+        self.reconcile_pending(tx, &mut touched).await?;
         let table = self.row.schema.id;
         let effective = &self.row.effective;
         for (script, effects) in &self.row.effects {
@@ -437,6 +504,31 @@ impl StoredRow<'_> {
             .map_err(internal)
     }
 
+    async fn affected(&self, tx: &mut Transaction<'_, Postgres>, revision: i64) -> Result<AffectedRecord, Status> {
+        let row = &self.row;
+        let field_states = waiting::public(tx, row.schema.id, &row.waiting).await?;
+        let mut changes = Vec::new();
+        for mapping in &row.schema.mappings {
+            if conversion::is_accepted_link(mapping)
+                || mapping.generated_role.as_deref() == Some(crate::table_definition::models::companion_role::CONVERSION)
+            {
+                continue;
+            }
+            let name = &mapping.physical_name;
+            let Some(after) = row.effective.get(name) else { continue };
+            let before = row.existing.and_then(|stored| stored.data.get(name)).unwrap_or(&Cell::Empty);
+            if let Some(change) = super::super::ledger_correction::value_change(
+                mapping, before, after, Default::default(), Default::default(),
+            ) {
+                changes.push(change);
+            }
+        }
+        Ok(AffectedRecord {
+            table_name: row.schema.table.table_name.clone(), id: self.id, row_revision: revision,
+            field_states, changes,
+        })
+    }
+
     pub async fn finish(
         self,
         tx: &mut Transaction<'_, Postgres>,
@@ -459,7 +551,9 @@ impl StoredRow<'_> {
         )
         .await
         .map_err(|error| internal(format!("Failed to persist search indexing job: {error}")))?;
+        let affected = self.affected(tx, revision).await?;
         Ok(CommittedRow {
+            affected,
             id: self.id,
             revision,
             value_overrides,

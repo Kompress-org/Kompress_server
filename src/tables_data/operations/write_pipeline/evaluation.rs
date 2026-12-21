@@ -27,6 +27,8 @@ impl<'a> ResolvedRow<'a> {
         if self.row.existing.is_some() {
             check_extensions(schema, &self.row.effective)?;
         }
+        self.project_waiting(tx).await?;
+        self.row.refresh_balance_states(tx).await?;
         // Every entry point checks inherited requirements against the same
         // effective row and uses this cache throughout the evaluation.
         let mut linked = LinkedInputs::default();
@@ -35,13 +37,17 @@ impl<'a> ResolvedRow<'a> {
             .check_presence(
                 tx,
                 schema.id,
-                &schema.validations,
+                &self.row.validations(),
                 &self.row.effective,
                 &mut linked,
             )
             .await?;
         let mut timings = ScriptTimings::default();
         for script in &schema.scripts {
+            if schema.derived.is_live(&script.target_column) {
+                self.live_override(script)?;
+                continue;
+            }
             self.evaluate_one(tx, script, &mut linked, &mut timings)
                 .await?;
         }
@@ -49,6 +55,41 @@ impl<'a> ResolvedRow<'a> {
             row: self.row,
             timings,
         })
+    }
+
+    async fn project_waiting(&mut self, tx: &mut Transaction<'_, Postgres>) -> Result<(), Status> {
+        let row = &mut self.row;
+        if !row.schema.derived.projection_outputs().is_empty() {
+            waiting::project(tx, row.schema.id, &row.effective, &mut row.waiting).await?;
+            for name in &self.manual_copies {
+                row.waiting.remove(name);
+            }
+        }
+        Ok(())
+    }
+
+    fn live_override(&mut self, script: &Script) -> Result<(), Status> {
+        let name = &script.target_column;
+        let row = &mut self.row;
+        row.waiting.remove(name);
+        match self.modes.get(name) {
+            Some(OverrideWrite::Manual) => {
+                row.overrides.push((name.clone(), Some(ManualOverride::script(&Cell::Empty))));
+            }
+            Some(OverrideWrite::Automatic) => {
+                row.overrides.push((name.clone(), None));
+                row.changes.insert(name.clone(), Cell::Empty);
+                row.effective.insert(name.clone(), Cell::Empty);
+            }
+            None if row.changes.contains_key(name) => {
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument, "server-cell-value-mode",
+                    &[("v0", row.schema.names.alias(name)?.to_owned())],
+                ));
+            }
+            None => {}
+        }
+        Ok(())
     }
 
     async fn evaluate_one(
@@ -88,12 +129,18 @@ impl<'a> ResolvedRow<'a> {
                 })
             })
             .transpose()?;
-        let decision = schema
+        let (decision, state) = schema
             .derived
-            .decision(tx, schema.id, name, &row.effective, linked)
+            .decision(tx, schema.id, id, name, &row.effective, &row.waiting, linked)
             .await?;
         let (automatic, effects) = match decision {
-            DerivationDecision::Empty => (Cell::Empty, ScriptLedgerEffects::default()),
+            DerivationDecision::Waiting | DerivationDecision::Empty => {
+                (Cell::Empty, ScriptLedgerEffects::default())
+            }
+            DerivationDecision::Invalid => {
+                let state = state.ok_or_else(|| internal("Invalid input has no diagnostic"))?;
+                return Err(waiting::blocked(&state));
+            }
             DerivationDecision::Run => {
                 let start = Instant::now();
                 let context = snapshot::prepare_script_context(
@@ -115,7 +162,8 @@ impl<'a> ResolvedRow<'a> {
                             crate::i18n::status_args(
                                 tonic::Code::InvalidArgument,
                                 "server-template-bd3109af328e",
-                                &[("v0", label.to_owned()), ("detail1", error.to_string())],
+                                &[("v0", format!("{} #{} · {label}", table.table_name, id.unwrap_or_default())),
+                                    ("detail1", error.to_string())],
                             )
                         })?;
                 timings.engine_ms += engine_start.elapsed().as_millis();
@@ -128,12 +176,21 @@ impl<'a> ResolvedRow<'a> {
             }
         };
         row.effects.push((script.id, effects));
+        row.waiting.remove(name);
+        if decision == DerivationDecision::Waiting {
+            row.waiting.insert(name.clone(), state.ok_or_else(|| internal("Waiting input has no source"))?);
+        }
+        let mode = self.modes.get(name).copied();
+        // A refresh pins an existing custom rate before the calculated link
+        // runs. That pin is not a request assertion or manual override.
+        let refresh_pin = mapping.generated_role.as_deref() == Some(crate::table_definition::models::companion_role::RATE)
+            && mode != Some(OverrideWrite::Manual) && self.accepted.contains_key(name);
+        let supplied = supplied.filter(|_| !refresh_pin);
         let effective = match script.enforcement {
             ScriptEnforcement::Strict => {
                 match strict_result(supplied, current, &automatic, mapping)? {
                     StrictResult::Store => {
                         row.changes.insert(name.clone(), automatic.clone());
-                        self.changed.insert(name.clone());
                     }
                     StrictResult::Unchanged => {}
                     StrictResult::Mismatch(value, source) => {
@@ -155,23 +212,20 @@ impl<'a> ResolvedRow<'a> {
                 automatic
             }
             ScriptEnforcement::Overridable => {
-                let mode = self.modes.get(name).copied();
-                // Unrelated edits retain the stored result and its original evidence.
-                if let Some(stored) = row.existing
-                    && mode.is_none()
-                    && !schema.derived.own_row_inputs(name).iter().any(|key| {
-                        self.changed.contains(*key)
-                            || row
-                                .effective
-                                .get(*key)
-                                .zip(stored.data.get(*key))
-                                .is_some_and(|(new, old)| !old.same_value(new))
-                    })
-                {
-                    return Ok(());
-                }
                 let previous = current.filter(|_| row.stored_manual.contains(name));
                 if let Some(value) = value_overrides::resolve(mode, supplied, previous)? {
+                    if let Some(state) = row.waiting.remove(name)
+                        && sqlx::query_scalar::<_, bool>(
+                            "SELECT EXISTS(SELECT 1 FROM script_dependencies WHERE script_id = $1 AND dependency_type = $2)",
+                        ).bind(script.id).bind(crate::table_script::dependencies::DependencyKind::LedgerEffect.as_str())
+                            .fetch_one(&mut **tx).await.map_err(internal)?
+                    {
+                        // A manual output cannot supply a missing posting instruction.
+                        return Err(waiting::blocked(&state));
+                    }
+                    if mode.is_none() && !refresh_pin {
+                        return Ok(());
+                    }
                     let entry = ManualOverride::script(&automatic);
                     let entry = if previous.is_some_and(|old| old.same_value(&value)) {
                         entry.retained()
@@ -184,8 +238,9 @@ impl<'a> ResolvedRow<'a> {
                     if previous.is_some() {
                         row.overrides.push((name.clone(), None));
                     }
-                    row.changes.insert(name.clone(), automatic.clone());
-                    self.changed.insert(name.clone());
+                    if previous.is_some() || !current.is_some_and(|old| old.same_value(&automatic)) {
+                        row.changes.insert(name.clone(), automatic.clone());
+                    }
                     automatic
                 }
             }
@@ -194,11 +249,15 @@ impl<'a> ResolvedRow<'a> {
         if !schema.derived.is_calculated_link(schema.id, name) {
             return Ok(());
         }
-        let empty = HashMap::new();
-        let accepted = if row.existing.is_some() {
+        let mut pins = HashMap::new();
+        let accepted = if refresh_pin && current.and_then(Cell::link_id) != row.effective.get(name).and_then(Cell::link_id) {
+            pins.clone_from(self.accepted);
+            pins.remove(name);
+            &pins
+        } else if row.existing.is_some() {
             self.accepted
         } else {
-            &empty
+            &pins
         };
         link_projections::refresh_calculated_link(
             tx,
@@ -216,7 +275,7 @@ impl<'a> ResolvedRow<'a> {
         )
         .await?;
         expose_link_versions(&mut row.effective, &row.links.versions);
-        Ok(())
+        self.project_waiting(tx).await
     }
 }
 
