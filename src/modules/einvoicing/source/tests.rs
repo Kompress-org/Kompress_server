@@ -363,8 +363,8 @@ fn euro(amount: &str) -> Option<Money> {
 async fn a_record_with_a_customer_and_lines_becomes_an_invoice(pool: sqlx::PgPool) {
     let fixture = Fixture::new(pool, td::LinkMode::Lookup).await;
     let saved = fixture.put(source()).await;
-    assert_eq!(service::get(&fixture.db, PROFILE, "orders").await.unwrap(), saved);
-    assert_eq!(service::list(&fixture.db, PROFILE).await.unwrap(), [saved]);
+    assert_eq!(service::get(&fixture.db, &fixture.caller.role, PROFILE, "orders").await.unwrap(), saved);
+    assert_eq!(service::list(&fixture.db, &fixture.caller.role, PROFILE).await.unwrap(), [saved]);
 
     let prepared = fixture.prepare(fixture.order).await.unwrap().unwrap();
     assert!(prepared.invoice_ids.is_empty());
@@ -486,7 +486,7 @@ async fn a_mapping_survives_renames_and_protects_what_it_reads(pool: sqlx::PgPoo
     fixture.put(complete_source()).await;
     fixture.rename("order_items", &[("price", "unit cost"), ("order", "for order")]).await;
     fixture.rename("orders", &[("customer", "buyer")]).await;
-    let source = service::get(&fixture.db, PROFILE, "orders").await.unwrap();
+    let source = service::get(&fixture.db, &fixture.caller.role, PROFILE, "orders").await.unwrap();
     assert_eq!(source.line_link_column, "for order");
     let columns = source
         .fields
@@ -549,7 +549,7 @@ async fn mapped_tables_and_columns_stay_until_the_mapping_is_deleted(pool: sqlx:
     let refused = table("job_items", fixture.revision("job_items").await).await.unwrap_err();
     assert!(refused.message().contains("invoice mapping"), "{refused}");
     service::delete(&fixture.db, PROFILE, "jobs").await.unwrap();
-    assert_eq!(service::get(&fixture.db, PROFILE, "jobs").await.unwrap_err().code(), Code::NotFound);
+    assert_eq!(service::get(&fixture.db, &fixture.caller.role, PROFILE, "jobs").await.unwrap_err().code(), Code::NotFound);
     table("job_items", fixture.revision("job_items").await).await.unwrap();
 }
 
@@ -570,7 +570,7 @@ async fn a_mapping_travels_with_blueprints_and_copies(pool: sqlx::PgPool) {
     .await
     .unwrap();
     for profile in ["imported", "copied"] {
-        let arrived = service::get(&fixture.db, profile, "orders").await.unwrap();
+        let arrived = service::get(&fixture.db, &fixture.caller.role, profile, "orders").await.unwrap();
         assert_eq!(arrived, api::InvoiceSource { profile_name: profile.into(), ..source.clone() });
     }
 }
@@ -739,8 +739,13 @@ async fn every_source_table_has_to_be_readable(pool: sqlx::PgPool) {
         assert_eq!(fixture.prepare(fixture.order).await.unwrap_err().code(), Code::PermissionDenied, "{table}");
         let refused = fixture.create(fixture.order, None, false).await.unwrap_err();
         assert_eq!(refused.code(), Code::PermissionDenied, "{table}");
+        // The mapping itself shows columns and constants of these tables.
+        let hidden = service::get(&fixture.db, "accountant", PROFILE, "orders").await.unwrap_err();
+        assert_eq!(hidden.code(), Code::PermissionDenied, "{table}");
+        assert!(service::list(&fixture.db, "accountant", PROFILE).await.unwrap().is_empty(), "{table}");
         grant(&fixture, table, rbac::action::READ).await;
     }
+    assert_eq!(service::list(&fixture.db, "accountant", PROFILE).await.unwrap().len(), 1);
     fixture.prepare(fixture.order).await.unwrap().unwrap();
     // Reading is enough to prepare. Creating writes invoice rows, and access
     // to an invoice covers the tables that belong to it.

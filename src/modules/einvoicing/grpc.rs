@@ -532,10 +532,10 @@ impl Einvoicing for EinvoicingService {
         &self,
         request: Request<GetInvoiceSourceRequest>,
     ) -> Result<Response<InvoiceSource>, Status> {
-        rbac::role_of(&self.db_pool, &request).await?;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
         let input = request.get_ref();
         Ok(Response::new(
-            source::service::get(&self.db_pool, &input.profile_name, &input.table_name).await?,
+            source::service::get(&self.db_pool, &role, &input.profile_name, &input.table_name).await?,
         ))
     }
 
@@ -543,9 +543,9 @@ impl Einvoicing for EinvoicingService {
         &self,
         request: Request<ListInvoiceSourcesRequest>,
     ) -> Result<Response<ListInvoiceSourcesResponse>, Status> {
-        rbac::role_of(&self.db_pool, &request).await?;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
         Ok(Response::new(ListInvoiceSourcesResponse {
-            sources: source::service::list(&self.db_pool, &request.get_ref().profile_name).await?,
+            sources: source::service::list(&self.db_pool, &role, &request.get_ref().profile_name).await?,
         }))
     }
 

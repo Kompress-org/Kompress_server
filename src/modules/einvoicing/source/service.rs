@@ -42,17 +42,49 @@ pub(crate) async fn put(
     Ok(source.to_proto(profile))
 }
 
-pub(crate) async fn get(db: &DatabaseContext, profile: &str, table: &str) -> Result<api::InvoiceSource, Status> {
-    let mut connection = db.acquire().await.map_err(crate::error::internal)?;
-    let schema_id = require_enabled(&mut connection, profile).await?;
-    Ok(load(&mut connection, schema_id, table).await?.to_proto(profile))
+pub(crate) async fn get(
+    db: &DatabaseContext,
+    role: &str,
+    profile: &str,
+    table: &str,
+) -> Result<api::InvoiceSource, Status> {
+    guard::authorize_table_read_for_role(db, role, profile, table).await?;
+    let source = {
+        let mut connection = db.acquire().await.map_err(crate::error::internal)?;
+        let schema_id = require_enabled(&mut connection, profile).await?;
+        load(&mut connection, schema_id, table).await?
+    };
+    if !may_read(db, role, &source).await? {
+        return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-invoice-source-read"));
+    }
+    Ok(source.to_proto(profile))
 }
 
-pub(crate) async fn list(db: &DatabaseContext, profile: &str) -> Result<Vec<api::InvoiceSource>, Status> {
-    let mut connection = db.acquire().await.map_err(crate::error::internal)?;
-    let schema_id = require_enabled(&mut connection, profile).await?;
-    let sources = storage::load(&mut connection, schema_id, None).await?;
-    Ok(sources.iter().map(|source| source.to_proto(profile)).collect())
+/// Only the sources whose tables the role reads.
+pub(crate) async fn list(db: &DatabaseContext, role: &str, profile: &str) -> Result<Vec<api::InvoiceSource>, Status> {
+    let sources = {
+        let mut connection = db.acquire().await.map_err(crate::error::internal)?;
+        let schema_id = require_enabled(&mut connection, profile).await?;
+        storage::load(&mut connection, schema_id, None).await?
+    };
+    let mut readable = Vec::with_capacity(sources.len());
+    for source in &sources {
+        if may_read(db, role, source).await? {
+            readable.push(source.to_proto(profile));
+        }
+    }
+    Ok(readable)
+}
+
+/// A source shows the columns of its tables and its constants, so seeing it
+/// takes reading every one of them.
+async fn may_read(db: &DatabaseContext, role: &str, source: &InvoiceSource) -> Result<bool, Status> {
+    for table_id in source.read_tables() {
+        if !may_read_table_definition(db, role, table_id).await? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub(crate) async fn delete(db: &DatabaseContext, profile: &str, table: &str) -> Result<(), Status> {
@@ -101,10 +133,8 @@ async fn open(
         record: guard::authorize_table_read_for_role(db, &caller.role, profile, &source.table.name).await?,
         lines: guard::authorize_table_read_for_role(db, &caller.role, profile, &source.line_table.name).await?,
     };
-    for table_id in source.read_tables() {
-        if !may_read_table_definition(db, &caller.role, table_id).await? {
-            return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-invoice-source-read"));
-        }
+    if !may_read(db, &caller.role, &source).await? {
+        return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-invoice-source-read"));
     }
     let timezone = load_user_table_preferences(db, caller.actor).await?.timezone;
     Ok(ReadableSource { schema_id, source, tables, timezone })
