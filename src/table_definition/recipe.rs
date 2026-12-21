@@ -268,6 +268,11 @@ fn currency_source(column: &mut ColumnDeclaration) -> Option<&mut common::row_cu
     }
 }
 
+fn postings(column: &mut ColumnDeclaration) -> impl Iterator<Item = &mut common::blueprint::LedgerPostingDeclaration> {
+    column.ledger_postings.iter_mut()
+        .chain(column.conversion.iter_mut().flat_map(|conversion| &mut conversion.ledger_postings))
+}
+
 fn move_alias(recipe: &mut TableRecipe, old: &str, new: &str) {
     let current = recipe.generated_aliases.remove(old).unwrap_or_else(|| old.to_owned());
     if current != new {
@@ -305,7 +310,7 @@ fn rename(
             if let Some(source) = currency_source(column) {
                 replace(&mut source.link_column, old, new);
             }
-            for posting in &mut column.ledger_postings {
+            for posting in postings(column) {
                 replace(&mut posting.link_column, old, new);
                 if let Some(date) = &mut posting.date_column {
                     replace(date, old, new);
@@ -390,7 +395,7 @@ fn rename_source(recipe: &mut TableRecipe, link: &str, old: &str, new: &str) {
                 replace(&mut source.source_column, old, new);
             }
         }
-        for posting in &mut column.ledger_postings {
+        for posting in postings(column) {
             if canonical_alias(&posting.link_column) == canonical_alias(link) {
                 replace(&mut posting.target_column, old, new);
             }
@@ -480,6 +485,37 @@ pub(crate) async fn record_table_renamed(
     Ok(())
 }
 
+/// Keep the declaration on the input amount when the editor changes the
+/// postings of its generated result. The result can have any public alias.
+pub(crate) async fn record_postings(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    column_id: i64,
+    column: &models::ColumnDeclaration,
+) -> Result<(), Status> {
+    let Some(mut recipe) = load_for_update(tx, table_id).await? else { return Ok(()) };
+    let amount = sqlx::query_scalar::<_, String>(
+        "SELECT amount.display_name FROM table_definition_conversions conversion
+         JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
+         WHERE amount.table_definition_id = $1 AND conversion.converted_column_id = $2",
+    ).bind(table_id).bind(column_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    let source = amount.as_ref().unwrap_or(&column.name);
+    let Some(declaration) = recipe.columns.iter_mut().find(|item| {
+        canonical_alias(&item.name) == canonical_alias(source)
+    }) else {
+        return Ok(());
+    };
+    let postings = match amount {
+        Some(_) => &mut declaration.conversion.as_mut()
+            .ok_or_else(|| crate::error::internal("Converted posting has no amount declaration"))?.ledger_postings,
+        None => &mut declaration.ledger_postings,
+    };
+    *postings = column.ledger_postings.iter()
+        .map(common::blueprint::LedgerPostingDeclaration::from_definition)
+        .collect::<Result<_, _>>().map_err(crate::error::internal)?;
+    save(tx, table_id, &recipe).await
+}
+
 pub(crate) async fn record_unique(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
@@ -534,6 +570,7 @@ mod tests {
             link_column: "Date".into(), target_column: "Date".into(), date_column: Some("Date".into()),
             direction: Default::default(),
         });
+        amount.conversion.as_mut().unwrap().ledger_postings = amount.ledger_postings.clone();
         let mut recipe = TableRecipe {
             columns: vec![ColumnDeclaration::new("Date", FieldType::Date), amount, linked("Value", "Date", "Date"), rate],
             ..Default::default()
@@ -547,6 +584,7 @@ mod tests {
         assert_eq!(amount.ledger_postings[0].link_column, "Changed");
         assert_eq!(amount.ledger_postings[0].date_column.as_deref(), Some("Changed"));
         assert_eq!(amount.ledger_postings[0].target_column, "Date");
+        assert_eq!(amount.conversion.as_ref().unwrap().ledger_postings, amount.ledger_postings);
         assert_eq!(recipe.columns[2].linked_value.as_ref().unwrap().source_column, "Date");
         rename(&mut recipe, "Invoice", "Sale", &crate::capabilities::registry(), None).unwrap();
         assert_eq!(recipe.columns[1].conversion.as_ref().unwrap().rate_column, "Sale");
@@ -555,6 +593,7 @@ mod tests {
         assert_eq!(recipe.columns[1].ledger_postings[0].target_column, "Date");
         rename_source(&mut recipe, "Changed", "Date", "Remote");
         assert_eq!(recipe.columns[1].ledger_postings[0].target_column, "Remote");
+        assert_eq!(recipe.columns[1].conversion.as_ref().unwrap().ledger_postings[0].target_column, "Remote");
         assert_eq!(currency_source(&mut recipe.columns[1]).unwrap().source_column, "Remote");
         assert_eq!(recipe.columns[2].linked_value.as_ref().unwrap().source_column, "Remote");
     }

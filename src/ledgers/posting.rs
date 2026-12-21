@@ -62,9 +62,20 @@ pub(crate) struct DeclaredPosting {
     definition: LedgerPostingDefinition,
 }
 
+/// Resolve a converted posting against its generated column after aliasing.
+pub(crate) fn converted(
+    columns: &[crate::table_definition::models::ExpandedColumn],
+    global: bool,
+) -> Result<Vec<DeclaredPosting>, Status> {
+    let money = columns.iter()
+        .filter(|column| column.generated_role == Some(crate::table_definition::models::companion_role::CONVERTED))
+        .map(|column| &column.definition);
+    declared(money, global)
+}
+
 /// Reads the postings a request declares.
-pub(crate) fn declared(
-    columns: &[ColumnDeclaration],
+pub(crate) fn declared<'a>(
+    columns: impl IntoIterator<Item = &'a ColumnDeclaration>,
     global: bool,
 ) -> Result<Vec<DeclaredPosting>, Status> {
     let pair = |posting: &LedgerPostingDefinition| {

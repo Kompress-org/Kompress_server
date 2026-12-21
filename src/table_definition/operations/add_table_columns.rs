@@ -255,10 +255,11 @@ pub(super) fn prepare_with_rate_targets(
     // provenance, and so may be named by the request like any other column.
     let aliases = GeneratedAliases::new(&request.generated_aliases)?;
     let conversions = crate::column_types::conversion::declared(&columns, false)?;
-    let ledger_postings = crate::ledgers::posting::declared(&columns, false)?;
+    let mut ledger_postings = crate::ledgers::posting::declared(&columns, false)?;
     let virtual_names = columns.iter().filter(|column| column.linked_value.as_ref().is_some_and(|linked| !linked.overridable))
         .map(|column| column.name.clone()).collect::<HashSet<_>>();
     let requested_columns = expand_with_rate_targets(columns, &aliases, &crate::capabilities::registry(), targets)?;
+    ledger_postings.extend(crate::ledgers::posting::converted(&requested_columns, false)?);
     let mut seen_columns = HashSet::new();
     let mut columns = Vec::with_capacity(requested_columns.len());
     for expanded in requested_columns {

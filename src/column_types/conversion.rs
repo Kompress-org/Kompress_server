@@ -174,6 +174,7 @@ pub(crate) fn expand(
         generate(result.clone(), column.field_type.clone(), companion_role::CONVERTED)?;
         generate(format!("{result} conversion"), FieldType::Link(CONVERSIONS_TABLE.into()), companion_role::CONVERSION)?;
         columns[0].definition.currency = target.to_string();
+        columns[0].definition.ledger_postings = conversion.ledger_postings.clone();
         // The quote already rounds foreign amounts. A domestic amount must
         // pass through the normal SQL binder without losing its source scale.
         columns[0].definition.rounding = MoneyRounding::None.into();

@@ -447,7 +447,17 @@ async fn inherited_rate_is_bound_to_the_new_owner_even_when_lines_import_first()
     use crate::common::superadmin_request;
 
     let f = Fixture::new().await;
-    f.create("invoices", vec![quote_date(), rate("Invoice quote")]).await.unwrap();
+    f.create("invoices", vec![
+        quote_date(), rate("Invoice quote"),
+        ColumnDefinition { currency: "EUR".into(), quantity_ledger: true, ..column("Balance", "money") },
+    ]).await.unwrap();
+    let mut price = amount("Price", "Line quote");
+    let conversion = price.conversion.as_mut().unwrap();
+    conversion.column = "Price at issue".into();
+    let posting = common::proto::kompress::table_definition::LedgerPostingDefinition {
+        link_column: "Invoice".into(), target_column: "Balance".into(), ..Default::default()
+    };
+    conversion.ledger_postings.push(posting.clone());
     let mut inherited = rate("Line quote");
     let definition = inherited.exchange_rate.as_mut().unwrap();
     definition.date_column.clear();
@@ -458,7 +468,7 @@ async fn inherited_rate_is_bound_to_the_new_owner_even_when_lines_import_first()
                 profile_name: f.profile.clone(),
                 table_name: "items".into(),
                 columns: vec![
-                    column("Invoice", "link(invoices)"), amount("Price", "Line quote"), inherited,
+                    column("Invoice", "link(invoices)"), price, inherited,
                 ],
                 ..Default::default()
             }),
@@ -490,6 +500,11 @@ async fn inherited_rate_is_bound_to_the_new_owner_even_when_lines_import_first()
             .await.unwrap().into_inner();
         let owner = details.tables.iter().find(|table| table.name == "invoices").unwrap();
         let child = details.tables.iter().find(|table| table.name == "items").unwrap();
+        let price = child.columns.iter().find(|column| column.name == "Price").unwrap();
+        assert!(price.ledger_postings.is_empty());
+        let result = price.conversion.as_ref().unwrap();
+        assert_eq!(result.column, "Price at issue");
+        assert_eq!(result.ledger_postings, [posting.clone()]);
         let line = child.columns.iter().find(|column| column.name == "Line quote").unwrap();
         assert_eq!(line.exchange_rate.as_ref().unwrap().owner_rate_column, "Invoice quote");
         assert!(!child.column_behaviors.values().any(|field| field.generated_from == "Line quote"));

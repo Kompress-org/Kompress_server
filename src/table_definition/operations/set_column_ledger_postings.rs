@@ -101,7 +101,7 @@ pub async fn set_column_ledger_postings(
         .cloned()
         .ok_or_else(missing_column)?;
     column.ledger_postings = request.ledger_postings;
-    let declared = posting::declared(&[column], resolved.is_global)?;
+    let declared = posting::declared(std::slice::from_ref(&column), resolved.is_global)?;
 
     sqlx::query!(
         "DELETE FROM table_definition_ledger_postings WHERE source_column_id = $1",
@@ -111,6 +111,7 @@ pub async fn set_column_ledger_postings(
     .await
     .map_err(crate::error::internal)?;
     posting::record_declared(&mut tx, table.id, &declared, &columns).await?;
+    crate::table_definition::recipe::record_postings(&mut tx, table.id, column_id, &column).await?;
     let reposted_rows =
         posting::repost_column(&mut tx, &resolved.schema_name, table.id, &source, column_id)
             .await?;

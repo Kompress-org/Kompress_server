@@ -411,6 +411,10 @@ pub async fn get_profile_details(
                 target_currency, source_currency, source_currency_column, date_column, owner_rate_column,
             })
         }).collect::<HashMap<_, _>>();
+    // Like a conversion, a ledger posting lives in its own table.
+    let postings_by_column =
+        crate::ledgers::posting::details(db_pool, &visible_table_ids).await?;
+
     let conversions_by_column = sqlx::query_as::<_, (i64, String, String, String)>(
         "SELECT amount.table_definition_id, amount.display_name, converted.display_name, selection.display_name
          FROM table_definition_conversions conversion
@@ -420,7 +424,10 @@ pub async fn get_profile_details(
          WHERE amount.table_definition_id = ANY($1::bigint[])",
     ).bind(visible_table_ids.as_slice()).fetch_all(db_pool).await.map_err(crate::error::internal)?
         .into_iter().map(|(table_id, name, column, rate_column)| {
-            ((table_id, name), common::proto::kompress::table_definition::ConversionDefinition { column, rate_column })
+            let ledger_postings = postings_by_column.get(&(table_id, column.clone())).cloned().unwrap_or_default();
+            ((table_id, name), common::proto::kompress::table_definition::ConversionDefinition {
+                column, rate_column, ledger_postings,
+            })
         }).collect::<HashMap<_, _>>();
 
     let rate_companion_rows = sqlx::query!(
@@ -440,10 +447,6 @@ pub async fn get_profile_details(
             .or_default()
             .push((row.display_name, row.generated_role));
     }
-
-    // Like a conversion, a ledger posting lives in its own table.
-    let postings_by_column =
-        crate::ledgers::posting::details(db_pool, &visible_table_ids).await?;
 
     let requirements_by_table = crate::table_script::derived::display_requirements(db_pool, &visible_table_ids).await?;
 

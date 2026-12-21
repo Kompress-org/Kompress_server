@@ -2017,11 +2017,9 @@ async fn plan_in_tx(
             &own_columns,
             &prospective,
         )?)?;
-        let expanded =
-            models::expand_generated_columns_with_modules(own_columns, &aliases, &prospective)?
-                .into_iter()
-                .map(|column| column.definition)
-                .collect::<Vec<_>>();
+        let expanded = models::expand_generated_columns_with_modules(own_columns, &aliases, &prospective)?;
+        crate::ledgers::posting::converted(&expanded, table.global)?;
+        let expanded = expanded.into_iter().map(|column| column.definition).collect::<Vec<_>>();
         let default = table.default_currency.as_deref().or_else(|| accounting_currency.map(|currency| currency.iso_alpha_code));
         let mut currencies = HashMap::new();
         for column in &expanded {
