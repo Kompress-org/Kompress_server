@@ -574,35 +574,67 @@ async fn a_new_owner_basis_replaces_proofs_even_with_the_same_observation_and_em
 
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn a_script_reading_the_old_converted_value_cannot_be_left_stale() {
-    use common::proto::kompress::table_script::PostTableScriptRequest;
+async fn inherited_refresh_reviews_formula_total_and_ledger_and_rejects_a_stale_line_atomically() {
+    use common::proto::kompress::table_definition::{LedgerPostingDefinition, LedgerPostingDirection};
     let f = Fixture::new().await;
     f.grant_rates().await;
-    f.create("quotes", vec![quote_date(), rate("Sale", "USD", "EUR"), converted_price("USD", "Sale")]).await.unwrap();
-    let derived = ColumnDefinition { currency: "EUR".into(), ..column("Net", "money") };
-    owned_columns(&f, "items", "quotes", vec![
-        quote_date(), from_owner("Sale", "USD", "Sale"), converted_price("USD", "Sale"), derived,
+    f.create("accounts", vec![
+        column("Name", "text"),
+        ColumnDefinition { name: "Balance".into(), quantity_ledger: true, ..total() },
     ]).await.unwrap();
+    let (account, _) = f.post("accounts", vec![("Name", text("Income"))]).await.unwrap();
+    f.create("quotes", vec![quote_date(), rate("Sale", "USD", "EUR"), total()]).await.unwrap();
+    let mut price = converted_price("USD", "Sale");
+    price.conversion.as_mut().unwrap().ledger_postings.push(LedgerPostingDefinition {
+        link_column: "Account".into(), target_column: "Balance".into(),
+        date_column: String::new(), direction: LedgerPostingDirection::Add.into(),
+    });
+    owned_columns(&f, "items", "quotes", vec![
+        from_owner("Sale", "USD", "Sale"), price, total(),
+        column("Account", "link(accounts)"), column("Note", "text"),
+    ]).await.unwrap();
+    script(&f, "items", r#"(steel_get_column "Price in EUR")"#).await;
+    script(&f, "quotes", r#"(steel_related_aggregate "sum" "items" "Total" "items")"#).await;
+
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
-    let (parent, revision) = f.post("quotes", quote_row("110.00")).await.unwrap();
-    let (item, _) = f.post("items", line(parent, "55.00")).await.unwrap();
-    let table_definition_id = sqlx::query_scalar(
-        "SELECT t.id FROM active_table_definitions t JOIN schemas s ON s.id = t.schema_id
-         WHERE s.name = $1 AND t.table_name = 'items'",
-    ).bind(&f.profile).fetch_one(&f.pool).await.unwrap();
-    server::table_script::post_table_script(&f.pool, PostTableScriptRequest {
-        table_definition_id, target_column: "Net".into(),
-        script: r#"(steel_get_column "Price in EUR")"#.into(),
-        ..Default::default()
-    }).await.unwrap();
+    let (parent, _) = f.post("quotes", vec![("Quote date", temporal_cell("2026-11-02"))]).await.unwrap();
+    let (item, item_revision) = f.post("items", vec![
+        ("Invoice", link(parent)), ("Price", money_cell("55.00", "USD")), ("Account", link(account)),
+    ]).await.unwrap();
+    let header = read(&f, "quotes", parent).await;
+    assert_eq!(header.data["Total"], "50.00");
+    assert_eq!(read(&f, "items", item).await.data["Total"], "50.00");
+    assert_eq!(read(&f, "accounts", account).await.data["Balance"], "50.00");
+    let original = f.stored("items", item).await;
+    let revision = header.data["row_revision"].parse().unwrap();
+    let request = f.review(parent, revision, vec![], &["Sale"]);
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
-    let err = f.preview(&f.review(parent, revision, vec![], &["Sale"])).await.unwrap_err();
-    assert_eq!(message_key(&err), "server-conversion-dependent");
-    let blocker = common::grpc_error::rate_dependency_blocker(&err).unwrap();
-    assert_eq!(blocker.table_name, "items");
-    assert_eq!(blocker.input_column, "Price in EUR");
-    assert_eq!(blocker.calculation_column, "Net");
-    assert_eq!(f.stored("items", item).await.0.as_deref(), Some("50"));
+
+    let stale = f.preview(&request).await.unwrap();
+    f.put("items", item, item_revision, vec![("Note", text("Changed during review"))]).await.unwrap();
+    assert_eq!(f.apply(request.clone(), stale).await.unwrap_err().code(), Code::Aborted);
+    let preview = f.preview(&request).await.unwrap();
+    for (table, id) in [("quotes", parent), ("items", item)] {
+        let affected = preview.affected_records.iter().find(|row| row.table_name == table && row.id == id).unwrap();
+        assert!(affected.changes.iter().any(|change| change.column == "Total"
+            && change.before == Some(money_cell("50.00", "EUR"))
+            && change.after == Some(money_cell("25.00", "EUR"))));
+        assert_eq!(read(&f, table, id).await.data["Total"], "50.00");
+    }
+    let balance = preview.ledgers.iter().find(|row| row.table_name == "accounts" && row.id == account).unwrap();
+    assert!(balance.changes.iter().any(|change| change.column == "Balance"
+        && change.before == Some(money_cell("50.00", "EUR"))
+        && change.after == Some(money_cell("25.00", "EUR"))));
+    assert_eq!(read(&f, "accounts", account).await.data["Balance"], "50.00");
+    assert_eq!(f.stored("items", item).await, original);
+    assert_eq!(f.conversion_count().await, 1);
+
+    f.apply(request, preview).await.unwrap();
+    assert_eq!(read(&f, "quotes", parent).await.data["Total"], "25.00");
+    assert_eq!(read(&f, "items", item).await.data["Total"], "25.00");
+    assert_eq!(read(&f, "accounts", account).await.data["Balance"], "25.00");
+    assert_eq!(f.stored("items", item).await.0.as_deref(), Some("25"));
+    assert_ne!(f.stored("items", item).await.1, original.1);
     assert_eq!(f.conversion_count().await, 2);
 }
 
