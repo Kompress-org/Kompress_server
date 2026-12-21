@@ -196,3 +196,45 @@ mod tests {
         assert!(!state.reason.contains("secret"));
     }
 }
+
+/// A pinned copy can still be waiting after the current source was fixed.
+/// Use the originating rate's date, including its lifecycle owner, so a
+/// future invoice does not hold an earlier accounting period open.
+pub(crate) async fn require_settled_until(
+    conn: &mut PgConnection,
+    schema: i64,
+    until: jiff::civil::Date,
+) -> Result<(), Status> {
+    use crate::catalog::shared::{column_mapping::load_table_column_mappings, table_source};
+    use crate::column_types::conversion;
+
+    let origins = sqlx::query_as::<_, (Option<i64>, String, i64, String, String)>(
+        "SELECT DISTINCT origin.id, w.source_table, w.source_id, w.source_column, w.reason
+         FROM table_row_waiting w
+         JOIN active_table_definitions holder ON holder.id = w.table_definition_id
+         LEFT JOIN active_table_definitions origin ON origin.schema_id = holder.schema_id
+             AND origin.table_name = w.source_table
+         WHERE holder.schema_id = $1 ORDER BY 1, 3, 4",
+    ).bind(schema).fetch_all(&mut *conn).await.map_err(internal)?;
+    for (table, source_table, source_id, source_column, reason) in origins {
+        if let Some(table) = table {
+            let mappings = load_table_column_mappings(&mut *conn, table, &[]).await.map_err(internal)?;
+            let conversions = conversion::load(&mut *conn, table, &mappings).await?;
+            if let Some(rate) = conversions.iter().find(|rate| rate.accepted == source_column)
+                && let Some(basis) = conversion::waiting_basis(conn, table, rate, None).await?
+            {
+                let source = table_source::load(&mut *conn, table).await?;
+                let date = sqlx::query_scalar::<_, Option<jiff_sqlx::Date>>(sqlx::AssertSqlSafe(format!(
+                    "SELECT {basis} FROM {} current_source WHERE current_source.id = $1",
+                    source.read_sql(),
+                ))).bind(source_id).fetch_optional(&mut *conn).await.map_err(internal)?.flatten();
+                if date.is_some_and(|date| date.to_jiff() > until) {
+                    continue;
+                }
+            }
+        }
+        let state = FieldState { state: ValueState::Waiting.into(), reason, source_table, source_id, source_column };
+        return Err(blocked(&state));
+    }
+    Ok(())
+}
