@@ -33,20 +33,8 @@ impl<'a> ResolvedRow<'a> {
         }
         self.project_waiting(tx).await?;
         self.row.refresh_balance_states(tx).await?;
-        // Every entry point checks inherited requirements against the same
-        // effective row and uses this cache throughout the evaluation.
         let mut linked = LinkedInputs::default();
         linked.refreshed.extend(self.accepted.keys().cloned());
-        schema
-            .derived
-            .check_presence(
-                tx,
-                schema.id,
-                &self.row.validations(),
-                &self.row.effective,
-                &mut linked,
-            )
-            .await?;
         let mut timings = ScriptTimings::default();
         let context = conversion::SaveContext {
             profile_name: profile,
@@ -84,6 +72,19 @@ impl<'a> ResolvedRow<'a> {
                 )?;
             }
         }
+        // A newly waiting price defers the total's inherited quantity
+        // requirement. A newly resolved price must restore it on this save.
+        // Explicit requirements on editable fields remain in force.
+        schema
+            .derived
+            .check_presence(
+                tx,
+                schema.id,
+                &self.row.validations(),
+                &self.row.effective,
+                &mut linked,
+            )
+            .await?;
         Ok(EvaluatedRow {
             row: self.row,
             timings,
