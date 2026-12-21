@@ -104,7 +104,7 @@ impl Evidence {
         &self, schema_id: i64, record_id: i64, channel: &Channel, format: &Format, xml: &str, checked: &Checked,
     ) -> Result<String, Status> {
         let Some(correction) = &self.correction else { return Ok(String::new()) };
-        if !checked.can_send() {
+        if channel.protocol != Protocol::SapiSk || !checked.can_send() {
             return Ok(String::new());
         }
         let reviewed = serde_json::to_vec(&(

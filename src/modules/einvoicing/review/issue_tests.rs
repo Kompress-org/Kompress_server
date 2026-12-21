@@ -361,6 +361,9 @@ async fn issue_a_reviewed_correction_without_a_local_validator(pool: PgPool) {
     assert!(!current.review_sha256.is_empty(), "{:?}", current.issues);
     assert!(current.official_validation.is_none());
     assert!(!current.can_send); // Direct HTTP cannot bypass provider validation.
+    let provider_required = crate::i18n::text("server-invoice-provider-required");
+    assert!(current.issues.iter().any(|issue| issue.message == provider_required
+        && issue.severity() == api::Severity::Warning));
     let comparison = current.correction.unwrap();
     assert_eq!(comparison.original_number, "FA-17");
     assert_eq!(comparison.original_xml_sha256, sha256_hex(reviewed.xml.as_bytes()));
@@ -368,6 +371,11 @@ async fn issue_a_reviewed_correction_without_a_local_validator(pool: PgPool) {
     assert_eq!(comparison.changes[0].before, "Order-42");
     assert_eq!(comparison.changes[0].after, "Order-44");
     documents.finalize_document(finalize(&request, current.review_sha256)).await.unwrap();
+
+    let issued = service::check_document(&db, &request, today).await.unwrap();
+    assert!(!issued.can_send && issued.review_sha256.is_empty());
+    assert!(issued.issues.iter().any(|issue| issue.message == provider_required
+        && issue.severity() == api::Severity::Error));
 
     let mut tx = pool.begin().await.unwrap();
     let (_, frozen) = documents::invoice_revision_on(&mut tx, request.document_revision.as_ref().unwrap())

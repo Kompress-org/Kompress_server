@@ -4063,8 +4063,13 @@ pub(super) mod database {
         http_channel(&db, "202 Accepted").await;
         let direct = service::check_document(&db, &check(correction), today).await.unwrap();
         assert!(!direct.can_send && direct.correction.is_some());
+        assert!(direct.review_sha256.is_empty());
+        let provider_required = crate::i18n::text("server-invoice-provider-required");
+        assert!(direct.issues.iter().any(|issue| issue.message == provider_required
+            && issue.severity() == api::Severity::Error));
         let bypass = service::send_document(&db, &send(correction, &direct.review_sha256), None, today).await.unwrap();
         assert!(bypass.delivery.is_none());
+        assert_eq!(bypass.check.unwrap().issues, direct.issues);
 
         // The provider must still accept the exact reviewed XML. A rejected
         // validation does not reserve a number or consume a submission key.

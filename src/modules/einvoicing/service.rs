@@ -119,6 +119,13 @@ pub(crate) async fn channel_mapping(
     Ok(channel.mapping)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DocumentSource {
+    Draft,
+    Issued(Option<jiff::Timestamp>),
+    Standalone,
+}
+
 struct Prepared {
     schema_id: i64,
     channel: Option<Channel>,
@@ -132,7 +139,7 @@ struct Prepared {
     issued_validation: Option<super::local_validation::Report>,
     already_sent: bool,
     review_sha256: String,
-    issued_at: Option<jiff::Timestamp>,
+    source: DocumentSource,
 }
 
 impl Prepared {
@@ -140,7 +147,7 @@ impl Prepared {
         self.channel == other.channel && self.schema_id == other.schema_id
             && self.table_id == other.table_id && self.record_id == other.record_id
             && self.source_table_ids == other.source_table_ids
-            && self.issued_at == other.issued_at && self.xml == other.xml
+            && self.source == other.source && self.xml == other.xml
             && self.evidence == other.evidence && self.review_sha256 == other.review_sha256
     }
 
@@ -158,7 +165,7 @@ impl Prepared {
                 .due_date
                 .map(|date| date.to_string())
                 .unwrap_or_default(),
-            can_send: self.checked.can_send() && (self.review_sha256.is_empty()
+            can_send: self.checked.can_send() && (self.source != DocumentSource::Draft
                 || self.channel.as_ref().is_some_and(|channel| delivery_problem(channel).is_none())),
             already_sent: self.already_sent,
             review_sha256: self.review_sha256.clone(),
@@ -169,14 +176,18 @@ impl Prepared {
                 .is_some_and(|channel| channel.protocol == Protocol::SapiSk),
             provider_findings_omitted: 0,
         };
-        // A direct HTTP channel can still preview and issue XML, but cannot
-        // deliver Peppol Billing without validation by the selected provider.
+        // Only a draft can still be issued for download. A standalone
+        // correction review authorizes submission, never issuance.
         if self.checked.requires_provider && let Some(channel) = &self.channel
             && channel.protocol == Protocol::HttpPost
         {
             response.can_send = false;
             response.issues.push(Issue {
-                severity: if self.review_sha256.is_empty() { Severity::Error } else { Severity::Warning },
+                severity: if self.source == DocumentSource::Draft && !self.review_sha256.is_empty() {
+                    Severity::Warning
+                } else {
+                    Severity::Error
+                },
                 path: channel.name.clone(),
                 message: crate::i18n::text("server-invoice-provider-required"),
             }.to_proto());
@@ -196,11 +207,12 @@ fn provider_validation_follows_the_prepared_channel_for_drafts_and_issues() {
         }),
         xml: "<Invoice/>".into(),
         checked: Checked { issues: vec![], due_date: None, requires_provider: true, official: None },
-        evidence: Default::default(), issued_validation: None, already_sent: false, review_sha256: "draft".into(), issued_at: None,
+        evidence: Default::default(), issued_validation: None, already_sent: false, review_sha256: "draft".into(),
+        source: DocumentSource::Draft,
     };
     assert!(prepared.response().requires_provider_validation);
     prepared.review_sha256.clear();
-    prepared.issued_at = Some(jiff::Timestamp::now());
+    prepared.source = DocumentSource::Issued(Some(jiff::Timestamp::now()));
     assert!(prepared.response().requires_provider_validation);
     prepared.channel.as_mut().unwrap().protocol = Protocol::HttpPost;
     assert!(!prepared.response().requires_provider_validation);
@@ -293,7 +305,7 @@ async fn prepare(
             }
             return Ok(Prepared {
                 schema_id, channel, table_id, source_table_ids, record_id, xml: saved.xml, checked, already_sent,
-                review_sha256: String::new(), issued_at: snapshot.finalized_at, issued_validation, evidence,
+                review_sha256: String::new(), source: DocumentSource::Issued(snapshot.finalized_at), issued_validation, evidence,
             });
         }
         if operation == Operation::Send {
@@ -306,7 +318,7 @@ async fn prepare(
         delivery_readiness(&channel, &mut preview.checked, Severity::Warning);
         return Ok(Prepared {
             schema_id, channel: Some(channel), table_id, source_table_ids, record_id, xml: preview.invoice.xml,
-            checked: preview.checked, already_sent, review_sha256: preview.review_sha256, issued_at: None,
+            checked: preview.checked, already_sent, review_sha256: preview.review_sha256, source: DocumentSource::Draft,
             issued_validation: None, evidence: preview.evidence,
         });
     }
@@ -340,7 +352,7 @@ async fn prepare(
         issued_validation: None,
         already_sent,
         review_sha256,
-        issued_at: None,
+        source: DocumentSource::Standalone,
     })
 }
 
@@ -423,9 +435,10 @@ pub(crate) async fn send_document(
         }
         Protocol::SapiSk => {
             let sapi = sapi_of(channel)?;
-            let created = prepared.issued_at.unwrap_or_else(jiff::Timestamp::now)
-                .round(jiff::Unit::Millisecond)
-                .map_err(crate::error::internal)?;
+            let created = match prepared.source {
+                DocumentSource::Issued(Some(issued_at)) => issued_at,
+                _ => jiff::Timestamp::now(),
+            }.round(jiff::Unit::Millisecond).map_err(crate::error::internal)?;
             let metadata = sapi::Metadata::for_sender(
                 &xml::parse(&prepared.xml)?, created, &channel.participant_id,
             ).map_err(xml::invalid_document)?;
