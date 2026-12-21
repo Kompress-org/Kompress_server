@@ -17,7 +17,6 @@ use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use tokio::sync::mpsc;
 use tracing::warn;
 
-use super::computed_value::ComputedValues;
 use super::value_overrides::OverrideWrite;
 use super::write_pipeline::{WriteSchema, WriteTarget};
 use super::{
@@ -119,7 +118,6 @@ pub async fn post_table_data_for_timezone(
         None,
         None,
         None,
-        ComputedValues::Supplied,
     )
     .await
 }
@@ -172,13 +170,11 @@ pub(crate) async fn post_table_data_idempotent_with_options_for_timezone(
             request_hash,
         }),
         None,
-        ComputedValues::Supplied,
     )
     .await
 }
 
-/// An idempotent insert by a server-side writer. Script-computed columns it
-/// leaves out are filled with what the scripts compute; see [`ComputedValues`].
+/// An idempotent insert by an internal writer in UTC.
 pub(crate) async fn post_table_data_server_computed(
     db_pool: &PgPool,
     request: PostTableDataRequest,
@@ -203,7 +199,6 @@ pub(crate) async fn post_table_data_server_computed(
             request_hash,
         }),
         None,
-        ComputedValues::Server,
     )
     .await
 }
@@ -289,7 +284,6 @@ pub(crate) struct TransactionalInsert<'a> {
     pub profile_name: String,
     pub table_name: String,
     pub row: IncomingRow<'a>,
-    pub computed: ComputedValues,
     pub actor: Uuid,
     pub user_timezone: String,
     pub phone_country: Option<String>,
@@ -306,7 +300,6 @@ async fn post_table_data_with_script_engine(
     selected_by_user_id: Option<Uuid>,
     idempotency: Option<PostIdempotency>,
     mut link_display_cache: Option<&mut LinkDisplayCache>,
-    computed: ComputedValues,
 ) -> Result<PostTableDataResponse, Status> {
     for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
         let result = Box::pin(post_table_data_attempt(
@@ -323,7 +316,6 @@ async fn post_table_data_with_script_engine(
             idempotency.clone(),
             link_display_cache.as_deref_mut(),
             None,
-            computed,
         ))
         .await;
         match result {
@@ -382,7 +374,6 @@ pub(super) async fn insert_row_in_transaction_with_options(
         None,
         Some(link_display_cache),
         Some(transaction),
-        insert.computed,
     ))
     .await
 }
@@ -401,7 +392,6 @@ async fn post_table_data_attempt(
     idempotency: Option<PostIdempotency>,
     link_display_cache: Option<&mut LinkDisplayCache>,
     external_transaction: Option<&mut Transaction<'_, Postgres>>,
-    computed: ComputedValues,
 ) -> Result<PostTableDataResponse, Status> {
     let request_started = Instant::now();
 
@@ -679,7 +669,7 @@ async fn post_table_data_attempt(
             });
         }
     }
-    let evaluated = resolved_row.evaluate(tx, computed).await?;
+    let evaluated = resolved_row.evaluate(tx).await?;
     let timings = evaluated.timings;
     if let Some(assertions) = import_assertions {
         evaluated.verify_import_assertions(tx, assertions).await?;

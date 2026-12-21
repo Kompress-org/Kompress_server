@@ -625,7 +625,7 @@ async fn recreate(
     let inserted = insert_row_in_transaction(pool, tx, TransactionalInsert {
         profile_name: request.profile_name.clone(), table_name: table.target.table_name.clone(),
         row: IncomingRow::Restore { data: PhysicalRow::from_storage(data), modes: choices, terms: &terms, snapshot: &original },
-        computed: super::computed_value::ComputedValues::Server, actor,
+        actor,
         user_timezone: "UTC".into(), phone_country: Some(phone_country.to_owned()),
     }, indexer, &mut LinkDisplayCache::default()).await?;
     let id = inserted.inserted_id;

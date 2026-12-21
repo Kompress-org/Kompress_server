@@ -18,7 +18,6 @@ use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::column_types::column_text::reads_natively;
 use crate::db::DatabaseContext;
 use crate::search::{BulkIndexCommandData, IndexCommand, notify_indexer};
-use crate::tables_data::operations::computed_value::ComputedValues;
 use crate::tables_data::operations::get_table_data::decode_column_value;
 use crate::catalog::shared::link_paths::LinkDisplayCache;
 use crate::tables_data::operations::post_table_data::{
@@ -366,7 +365,6 @@ impl Inserter<'_> {
                 table_name: scope_def.table_name.clone(),
                 // Keys come from the mapping, which stores physical columns.
                 row: IncomingRow::MappedInputs(PhysicalRow::from_storage(data)),
-                computed: ComputedValues::Server,
                 actor: self.writer.actor,
                 user_timezone: self.writer.timezone.clone(),
                 phone_country: None,

@@ -16,7 +16,6 @@ use tokio::sync::mpsc;
 use tonic::{Code, Status};
 use uuid::Uuid;
 
-use super::computed_value::ComputedValues;
 use super::link_positions::{self, LinkPosition, Positions};
 use super::link_projections::{self, LinkWrites, ProjectionWrite, StoredCopy};
 use super::{ledger_review, put_table_data, row_history};
@@ -793,7 +792,7 @@ pub(crate) async fn run(
     let mut effects = ledger_review::Effects::new(role, &request.profile_name);
     Box::pin(put_table_data::put_table_data_attempt_with_transaction(
         pool, update, indexer, &preferences.timezone, Some(&preferences.phone_country),
-        false, &[], None, Some(actor), ComputedValues::Server, Some(&mut tx),
+        false, &[], None, Some(actor), Some(&mut tx),
         put_table_data::UpdatePurpose::Refresh(&plan), None, Some(&mut effects),
     )).await?;
     let after = table.read(&mut tx, id).await?;

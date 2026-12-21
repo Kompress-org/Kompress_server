@@ -8,17 +8,6 @@ use crate::column_types::money::column_money;
 use crate::column_types::storage::Storage;
 use crate::steel::builtins::functions::ScriptValue;
 
-/// Who supplies the values of script-computed columns on a write.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ComputedValues {
-    /// The writer computed them, as the desktop app does; the server checks each one.
-    Supplied,
-    /// A server-side writer (the eshop exchange) has no script runtime of its
-    /// own. The server stores what the scripts compute for any value left out;
-    /// a value that is sent is still checked.
-    Server,
-}
-
 /// A script result as the value of a column of `storage`, by the rule
 /// clients preview it with: see [`ScriptValue::column_value`].
 pub(crate) fn request_value(
@@ -245,10 +234,9 @@ mod server_computed_tests {
         CellValue { kind: Some(Kind::Integer(value)) }.into()
     }
 
-    /// The app supplies script-computed values and the server checks them; a
-    /// server-side writer may leave them out and the server stores the result.
+    /// All writers can omit computed values. Supplied assertions are checked.
     #[sqlx::test(migrations = false)]
-    async fn server_side_writers_get_computed_values_filled(pool: sqlx::PgPool) {
+    async fn public_and_internal_writers_share_the_same_computation(pool: sqlx::PgPool) {
         crate::db::migrate(&pool).await.unwrap();
         sqlx::query("INSERT INTO schemas (name) VALUES ('computed')")
             .execute(&pool)
@@ -321,14 +309,13 @@ mod server_computed_tests {
         assert_eq!(missing_input.code(), tonic::Code::InvalidArgument);
         assert_eq!(common::grpc_error::import_row_problem(&missing_input).unwrap().column, "quantity");
 
-        // The app's path still requires the value.
-        let missing = super::super::post_table_data(
+        let public = super::super::post_table_data(
             &pool,
             request(HashMap::from([("quantity".into(), integer(3))])),
             &indexer,
         )
-        .await;
-        assert_eq!(missing.unwrap_err().code(), tonic::Code::InvalidArgument);
+        .await.unwrap();
+        assert_eq!(read(public.inserted_id).await.unwrap().data["double"], "6");
 
         for (assertion, code) in [
             (integer(7), tonic::Code::FailedPrecondition),
@@ -373,7 +360,7 @@ mod server_computed_tests {
         // A sent value that differs from the script's result is a mismatch.
         assert_eq!(wrong.unwrap_err().code(), tonic::Code::FailedPrecondition);
 
-        // Changing an input: the app must resend the result, the server refreshes it.
+        // An explicit stale result aborts the whole change. A partial edit recalculates it.
         let revision: i64 = row.data["row_revision"].parse().unwrap();
         let update = |revision: i64| PutTableDataRequest {
             profile_name: "computed".into(),
@@ -382,18 +369,6 @@ mod server_computed_tests {
             expected_revision: revision,
             data: HashMap::from([("quantity".into(), integer(5))]),
         };
-        assert!(
-            super::super::put_table_data_for_actor_timezone(
-                &pool,
-                update(revision),
-                actor,
-                &indexer,
-                "UTC",
-                None
-            )
-            .await
-            .is_err()
-        );
         let mut stale = update(revision);
         stale.data.insert("double".into(), integer(6));
         let mismatch = super::super::put_table_data_for_actor_timezone(
@@ -401,14 +376,8 @@ mod server_computed_tests {
         ).await.unwrap_err();
         assert_eq!(mismatch.code(), tonic::Code::FailedPrecondition);
         assert_eq!(read(id).await.unwrap().data["quantity"], "3");
-        super::super::put_table_data_server_computed(
-            &pool,
-            update(revision),
-            actor,
-            &indexer,
-            false,
-            Vec::new(),
-            None,
+        super::super::put_table_data_for_actor_timezone(
+            &pool, update(revision), actor, &indexer, "UTC", None,
         )
         .await
         .unwrap();

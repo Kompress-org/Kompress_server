@@ -2,7 +2,7 @@ use common::proto::kompress::tables_data::ImportRowProblem;
 use common::steel::presence::DerivationDecision;
 
 use super::super::computed_value::{
-    ComparedValueSource, ComputedValues, request_value, values_match,
+    ComparedValueSource, request_value, values_match,
 };
 use super::super::computed_value_mismatch_status;
 use super::*;
@@ -22,7 +22,6 @@ impl<'a> ResolvedRow<'a> {
     pub async fn evaluate(
         mut self,
         tx: &mut Transaction<'_, Postgres>,
-        computed: ComputedValues,
     ) -> Result<EvaluatedRow<'a>, Status> {
         let schema = self.row.schema;
         if self.row.existing.is_some() {
@@ -43,7 +42,7 @@ impl<'a> ResolvedRow<'a> {
             .await?;
         let mut timings = ScriptTimings::default();
         for script in &schema.scripts {
-            self.evaluate_one(tx, script, computed, &mut linked, &mut timings)
+            self.evaluate_one(tx, script, &mut linked, &mut timings)
                 .await?;
         }
         Ok(EvaluatedRow {
@@ -56,7 +55,6 @@ impl<'a> ResolvedRow<'a> {
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
         script: &Script,
-        computed: ComputedValues,
         linked: &mut LinkedInputs,
         timings: &mut ScriptTimings,
     ) -> Result<(), Status> {
@@ -90,18 +88,6 @@ impl<'a> ResolvedRow<'a> {
                 })
             })
             .transpose()?;
-        if script.enforcement.is_strict()
-            && supplied.is_none()
-            && current.is_none()
-            && computed == ComputedValues::Supplied
-        {
-            return Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-15659259e089",
-                &[("v0", label.to_owned())],
-            ));
-        }
-
         let decision = schema
             .derived
             .decision(tx, schema.id, name, &row.effective, linked)
@@ -144,7 +130,7 @@ impl<'a> ResolvedRow<'a> {
         row.effects.push((script.id, effects));
         let effective = match script.enforcement {
             ScriptEnforcement::Strict => {
-                match strict_result(computed, supplied, current, &automatic, mapping)? {
+                match strict_result(supplied, current, &automatic, mapping)? {
                     StrictResult::Store => {
                         row.changes.insert(name.clone(), automatic.clone());
                         self.changed.insert(name.clone());
@@ -241,9 +227,8 @@ enum StrictResult<'a> {
 }
 
 /// An explicit assertion is always binding, even for trusted internal writers.
-/// A partial public edit may omit an unchanged strict result only.
+/// Omission asks the server to calculate, including on partial edits.
 fn strict_result<'a>(
-    policy: ComputedValues,
     submitted: Option<&'a Cell>,
     current: Option<&'a Cell>,
     automatic: &Cell,
@@ -262,15 +247,6 @@ fn strict_result<'a>(
         if values_match(value, automatic, mapping, source)? {
             return Ok(StrictResult::Unchanged);
         }
-        if policy == ComputedValues::Supplied {
-            return Ok(StrictResult::Mismatch(value, source));
-        }
-    } else if policy == ComputedValues::Supplied {
-        return Err(crate::i18n::status_args(
-            tonic::Code::InvalidArgument,
-            "server-template-15659259e089",
-            &[("v0", mapping.display_name.clone())],
-        ));
     }
     Ok(StrictResult::Store)
 }
@@ -355,4 +331,41 @@ fn check_extensions(schema: &WriteSchema, effective: &PhysicalRow<Cell>) -> Resu
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn number() -> TableColumnMapping {
+        TableColumnMapping {
+            id: 1,
+            ordinal: 1,
+            physical_name: "1".into(),
+            display_name: "Total".into(),
+            field_type: FieldType::Int,
+            rounding: common::money::MoneyRounding::None,
+            currency: None,
+            row_currency: Default::default(),
+            generated_from_physical_column: None,
+            generated_role: None,
+        }
+    }
+
+    #[test]
+    fn omitted_values_are_calculated_for_inserts_and_partial_changes() {
+        let mapping = number();
+        let new = Cell::Integer(20);
+        for previous in [None, Some(&Cell::Integer(10))] {
+            assert!(matches!(strict_result(None, previous, &new, &mapping).unwrap(), StrictResult::Store));
+        }
+        assert!(matches!(strict_result(None, Some(&new), &new, &mapping).unwrap(), StrictResult::Unchanged));
+    }
+
+    #[test]
+    fn an_explicit_strict_value_is_an_assertion_even_if_it_matches_the_old_row() {
+        let old = Cell::Integer(10);
+        let result = strict_result(Some(&old), Some(&old), &Cell::Integer(20), &number()).unwrap();
+        assert!(matches!(result, StrictResult::Mismatch(_, ComparedValueSource::Request)));
+    }
 }

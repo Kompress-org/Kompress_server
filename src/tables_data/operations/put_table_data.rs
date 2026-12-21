@@ -22,7 +22,6 @@ use crate::search::{
 use crate::column_types::conversion::{ConversionColumn, RateReview, SavedConversion};
 use tokio::sync::mpsc;
 
-use super::computed_value::ComputedValues;
 use super::owner_move::stale as stale_move;
 use super::row_stale_status;
 use super::write_pipeline::{ExistingRow, WriteSchema, WriteTarget};
@@ -151,14 +150,12 @@ pub(crate) async fn put_table_data_with_confirmation_for_timezone(
         &expected_affected_profiles,
         capability_options,
         selected_by_user_id,
-        ComputedValues::Supplied,
         None,
     )
     .await
 }
 
-/// An update by a server-side writer. Script-computed columns it leaves out
-/// are stored as the scripts compute them; see [`ComputedValues`].
+/// An update by an internal writer in UTC.
 pub(crate) async fn put_table_data_server_computed(
     db_pool: &PgPool,
     request: PutTableDataRequest,
@@ -178,7 +175,6 @@ pub(crate) async fn put_table_data_server_computed(
         &expected_affected_profiles,
         options,
         Some(actor_id),
-        ComputedValues::Server,
         None,
     )
     .await
@@ -196,13 +192,12 @@ pub(super) async fn update_row_in_transaction(
     phone_country: Option<&str>,
     confirmed: bool,
     affected_profiles: &[String],
-    computed: ComputedValues,
     options: crate::capabilities::RowOptions,
 ) -> Result<PutTableDataResponse, Status> {
     Box::pin(put_table_data_attempt_with_transaction(
         db_pool, request, indexer_tx, user_timezone, phone_country,
         confirmed, affected_profiles, Some(options), Some(actor),
-        computed, Some(transaction), UpdatePurpose::Edit, None, None,
+        Some(transaction), UpdatePurpose::Edit, None, None,
     ))
     .await
 }
@@ -224,7 +219,7 @@ pub(super) async fn restore_row_in_transaction(
 ) -> Result<PutTableDataResponse, Status> {
     Box::pin(put_table_data_attempt_with_transaction(
         pool, request, indexer, "UTC", Some(phone_country), false, &[], None,
-        Some(actor), ComputedValues::Server, Some(tx),
+        Some(actor), Some(tx),
         UpdatePurpose::Restore { version: from_version, already_preserved, copies, snapshot }, owner_review, None,
     )).await
 }
@@ -241,7 +236,6 @@ pub(crate) async fn put_table_data_attempt(
     expected_affected_profiles: &[String],
     capability_options: Option<crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
-    computed: ComputedValues,
     review: Option<OwnerMoveReview>,
 ) -> Result<PutTableDataResponse, Status> {
     if let Some(review) = review {
@@ -254,7 +248,7 @@ pub(crate) async fn put_table_data_attempt(
     Box::pin(put_table_data_attempt_with_transaction(
         db_pool, request, indexer_tx, user_timezone, phone_country,
         confirmed, expected_affected_profiles, capability_options,
-        selected_by_user_id, computed, None, UpdatePurpose::Edit, None, None,
+        selected_by_user_id, None, UpdatePurpose::Edit, None, None,
     ))
     .await
 }
@@ -478,7 +472,6 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     expected_affected_profiles: &[String],
     capability_options: Option<crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
-    computed: ComputedValues,
     external_transaction: Option<&mut Transaction<'_, Postgres>>,
     purpose: UpdatePurpose<'_>,
     review: Option<OwnerMoveReview>,
@@ -760,11 +753,11 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         id: record_id, revision: current_revision, data: &current_row_data,
     });
     let resolved_row = parsed.resolve(tx, target, &accepted_link_versions, terms).await?;
-    let evaluated = resolved_row.evaluate(tx, computed).await?;
+    let evaluated = resolved_row.evaluate(tx).await?;
     // Only the exchange can construct Received. Its binding is verified on
     // this transaction before commit, including for partial conflict imports.
     // The owner check below is independent and still applies to every writer.
-    let shop_exchange = cfg!(feature = "custom_eshop") && computed == ComputedValues::Server
+    let shop_exchange = cfg!(feature = "custom_eshop")
         && capability_values.is_some_and(|options| options.eshop.is_some());
     if matches!(purpose, UpdatePurpose::Edit) && !shop_exchange && !resolved.is_global && source.storage.is_none() {
         let links = PhysicalRow::from_storage(explicit_links.into_iter().filter_map(|name| {
