@@ -50,7 +50,7 @@ const DOCUMENT: &str = r#"<Invoice xmlns="urn:inv" xmlns:cbc="urn:cbc">
 
 fn issues(format: &Format, xml: &str, today: jiff::civil::Date) -> Vec<(Severity, String)> {
     format
-        .check(&parse(xml).unwrap(), today)
+        .check(&parse(xml).unwrap(), Some(today))
         .issues
         .into_iter()
         .map(|issue| (issue.severity, issue.path))
@@ -60,7 +60,7 @@ fn issues(format: &Format, xml: &str, today: jiff::civil::Date) -> Vec<(Severity
 #[test]
 fn rules_check_every_occurrence_and_the_deadline() {
     let format = Format::from_proto(&small_format()).unwrap();
-    let checked = format.check(&parse(DOCUMENT).unwrap(), date(2027, 1, 20));
+    let checked = format.check(&parse(DOCUMENT).unwrap(), Some(date(2027, 1, 20)));
     assert_eq!(checked.due_date, Some(date(2027, 1, 20)));
     assert!(!checked.can_send());
     assert_eq!(
@@ -255,6 +255,7 @@ pub(super) mod database {
             node("cbc:DueDate", "Due date"),
             with_default("cbc:InvoiceTypeCode", "Type code", "380"),
             node("cbc:Note", "Note"),
+            node("cbc:TaxPointDate", "Tax point date"),
             with_default("cbc:DocumentCurrencyCode", "Currency code", "EUR"),
             node("cbc:BuyerReference", "Buyer reference"),
             node("cac:OrderReference/cbc:ID", "Order reference"),
@@ -402,15 +403,6 @@ pub(super) mod database {
             ] {
                 rules.push(required(&format!("cac:{party}/{place}")));
             }
-            rules.push(api::Rule {
-                message: "Slovak participants are addressed by DIČ under scheme 0245".into(),
-                ..super::rule(
-                    &format!("cac:{party}/cac:Party/cbc:EndpointID/@schemeID"),
-                    false,
-                    &["0245"],
-                    Warning,
-                )
-            });
         }
         for place in [
             "cac:TaxTotal/cbc:TaxAmount",
@@ -499,6 +491,7 @@ pub(super) mod database {
                 ("Issue date", "date"),
                 ("Due date", "date"),
                 ("Delivery date", "date"),
+                ("Tax point date", "date"),
                 ("Type code", "text"),
                 ("Currency code", "text"),
                 ("Buyer reference", "text"),
@@ -624,6 +617,8 @@ pub(super) mod database {
             .unwrap();
         tx.commit().await.unwrap();
         build_preset(&db).await;
+        let mapping = crate::modules::xml::service::get_mapping(&db, PROFILE, MAPPING).await.unwrap();
+        assert!(mapping.nodes.iter().any(|node| node.path == "cbc:TaxPointDate" && node.column == "Tax point date"));
         let mut exported: serde_json::Value =
             serde_json::from_str(&export_blueprint(&db, PROFILE).await).unwrap();
         exported["source_profile"] = "sk_efaktura".into();
@@ -823,7 +818,7 @@ pub(super) mod database {
         let reference = "<cbc:BuyerReference>PO-77</cbc:BuyerReference>";
         let checked = |replacement: &str| {
             let xml = EXPECTED.replace(reference, replacement);
-            format.check(&super::parse(&xml).unwrap(), date(2027, 1, 10))
+            format.check(&super::parse(&xml).unwrap(), Some(date(2027, 1, 10)))
         };
         assert!(checked(reference).can_send());
         assert!(checked("<cac:OrderReference><cbc:ID>PO-77</cbc:ID></cac:OrderReference>").can_send());
@@ -946,6 +941,7 @@ pub(super) mod database {
                 ("Issue date", if original.is_some() { "2027-01-10" } else { "2027-01-05" }),
                 ("Due date", "2027-01-19"),
                 ("Delivery date", "2027-01-05"),
+                ("Tax point date", if original.is_some() { "2027-01-05" } else { "" }),
                 ("Buyer reference", if original.is_some() { "PO-78" } else { "PO-77" }),
                 ("Seller", &seller.to_string()),
                 ("Buyer", &buyer.to_string()),
@@ -1061,9 +1057,7 @@ pub(super) mod database {
             .await
             .unwrap();
         assert_eq!(checked.xml, EXPECTED);
-        assert_eq!(checked.issues.len(), 1);
-        assert_eq!(checked.issues[0].path, CHANNEL);
-        assert_eq!(checked.issues[0].severity(), api::Severity::Error);
+        assert!(checked.issues.iter().any(|issue| issue.path == CHANNEL && issue.severity() == api::Severity::Error));
         assert_eq!(checked.due_date, "2027-01-20");
         assert!(!checked.can_send);
         assert!(checked.requires_provider_validation);
@@ -1071,8 +1065,8 @@ pub(super) mod database {
             .await
             .unwrap();
         assert!(!late.can_send);
-        assert_eq!(late.issues.len(), 2);
-        assert!(late.issues.iter().any(|issue| issue.severity() == api::Severity::Warning));
+        assert!(late.issues.iter().any(|issue| issue.path.ends_with("ActualDeliveryDate")
+            && issue.severity() == api::Severity::Warning));
 
         // The imported channel has no endpoint and an empty secret yet.
         let send = api::SendDocumentRequest {
@@ -1132,7 +1126,9 @@ pub(super) mod database {
         let sent = service::send_document(&db, &send, None, date(2027, 1, 10))
             .await
             .unwrap();
-        assert!(!sent.check.unwrap().requires_provider_validation);
+        let private = sent.check.unwrap();
+        assert!(!private.requires_provider_validation);
+        assert!(private.issues.is_empty(), "{:?}", private.issues);
         let delivery = sent.delivery.unwrap();
         assert_eq!(delivery.status, api::DeliveryStatus::Accepted as i32);
         assert_eq!(delivery.http_status, 202);
@@ -1790,10 +1786,23 @@ pub(super) mod database {
             ..Default::default()
         };
         let today = date(2027, 1, 10);
-        let preview = service::check_document(&db, &api::CheckDocumentRequest {
+        let request = api::CheckDocumentRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: invoice,
             ..Default::default()
-        }, today).await.unwrap();
+        };
+        let mut mapping = crate::modules::xml::service::get_mapping(&db, PROFILE, MAPPING).await.unwrap();
+        mapping.nodes.retain(|node| node.path != "cbc:DueDate");
+        let mut invalid = mapping.clone();
+        invalid.nodes.iter_mut().find(|node| node.path.ends_with("PartyTaxScheme/cac:TaxScheme/cbc:ID")).unwrap().value = "TAX".into();
+        crate::modules::xml::service::put_mapping(&db, invalid).await.unwrap();
+        let blocked = service::send_document(&db, &send, None, today).await.unwrap();
+        assert!(blocked.delivery.is_none());
+        assert!(blocked.check.unwrap().issues.iter().any(|issue| issue.severity() == api::Severity::Error
+            && issue.message == crate::i18n::text("server-invoice-seller-sk-vat")));
+        crate::modules::xml::service::put_mapping(&db, mapping).await.unwrap();
+        let preview = service::check_document(&db, &request, today).await.unwrap();
+        assert!(preview.can_send, "{:?}", preview.issues);
+        assert!(preview.issues.iter().any(|issue| issue.path == "cbc:DueDate" && issue.severity() == api::Severity::Warning));
         assert!(preview.requires_provider_validation);
         assert_eq!(preview.provider_findings_omitted, 0);
         assert!(seen.lock().unwrap().is_empty());
@@ -1825,6 +1834,11 @@ pub(super) mod database {
         assert!(check.can_send);
         assert!(check.requires_provider_validation);
         assert_eq!(check.provider_findings_omitted, 3);
+        assert!(check.issues.iter().any(|issue| issue.path == "cbc:DueDate" && issue.severity() == api::Severity::Warning));
+        let history = service::check_document(&db, &request, date(2028, 1, 10)).await.unwrap();
+        assert!(history.already_sent);
+        assert_eq!(history.xml, preview.xml);
+        assert!(!history.issues.iter().any(|issue| issue.path == "cbc:IssueDate" || issue.path.ends_with("ActualDeliveryDate")));
         assert_eq!(check.issues.iter().filter(|issue| {
             issue.path == "SAPI SK-02" && issue.severity() == api::Severity::Warning
         }).count(), 100);

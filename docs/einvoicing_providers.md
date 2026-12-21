@@ -125,6 +125,35 @@ for each company and use the [integration guide](https://test.ap.mrp.sk/manual/i
 and [OpenAPI contract](https://test.ap.mrp.sk/api-docs) to configure access.
 The SAPI-SK test service fills public demo credentials. Use only sample data.
 
+## Built-in checks for outgoing eFaktúra documents
+
+The server checks the XML before issuing a document with invoice XML and
+again before sending. Errors prevent both actions. Warnings leave them
+available when the channel and provider are ready. Issuing never sends.
+
+- A Slovak seller charging standard VAT (category `S`) needs its own
+  **VAT ID** (IČ DPH, `SK` followed by ten digits). A DIČ alone does not
+  satisfy this check. A Slovak buyer without an IČO or IČ DPH gets a warning.
+- If **Delivery date** differs from **Issue date**, enter the delivery
+  date in **Tax point date** for the Slovak seller. This maps to
+  `cbc:TaxPointDate` (BT-7) on both an [invoice](https://docs.peppol.eu/poacc/billing/3.0/syntax/ubl-invoice/cbc-TaxPointDate/)
+  and a [credit note](https://docs.peppol.eu/poacc/billing/3.0/syntax/ubl-creditnote/cbc-TaxPointDate/).
+  An invoice period can still specify start and end dates.
+  Its `cbc:DescriptionCode` (BT-8) cannot replace the required date or
+  [accompany it](https://docs.peppol.eu/poacc/billing/3.0/rules/ubl-tc434/BR-CO-03/).
+- Slovak credit notes (381) and corrections (384) need the original invoice
+  number in `cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID`.
+  The preset writes invoices and corrections. A credit note needs a
+  `CreditNote` mapping and format.
+- A positive balance without a due date or payment terms produces a
+  warning on invoices and corrections. [Peppol removed BR-CO-25](https://docs.peppol.eu/poacc/billing/3.0/release-notes/).
+- An unsent Slovak document also gets a warning if its issue date differs
+  from today in Bratislava. The [Financial Administration](https://www.financnasprava.sk/_img/pfsedit/Dokumenty_PFS/Zverejnovanie_dok/Aktualne/DPH/2026/2026.11.10_009_DPH_IM_FaQ__eFakt.pdf#page=30)
+  treats handoff to the delivery service as the issue date. Kompress keeps
+  the dates entered and skips time-based warnings on dispatched documents.
+
+See [Slovak VAT Act §§ 74 and 85o](https://static.slov-lex.sk/static/SK/ZZ/2004/222/20270101.print.html).
+
 ## Provider validation before sending
 
 Review and issuance use built-in and [optional local checks](peppol_validation.md).
@@ -190,6 +219,9 @@ Create a separate invoice row with its own number and issue date. Set
 (BT-25) and optionally its `Original issue date` (BT-26). The SK preset
 maps these to the invoice document reference under `cac:BillingReference`.
 Add the same fields to custom mappings. Keep the original row intact.
+If the original was issued on the delivery date without a separate tax
+point date, enter that same delivery date as the tax point date on a
+later correction. The correction cannot change the underlying supply date.
 
 The optional `Payment provider ID` field (BT-86) accepts a BIC or clearing
 code. Leave it empty to omit the bank branch from the XML. The correction

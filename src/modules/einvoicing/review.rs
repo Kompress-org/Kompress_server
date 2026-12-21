@@ -234,10 +234,17 @@ pub(super) fn check_content(
     format: &Format,
     content: &str,
     today: Date,
+    sending_at: Option<jiff::Timestamp>,
 ) -> Result<(Checked, xml::XmlElement), Status> {
     let document = xml::parse(content)?;
-    let mut checked = format.check(&document, today);
-    if let Some(issues) = incoming_invoice::validate_outgoing(&document, channel.protocol) {
+    // The user's day controls the configured deadline. The Slovak issue
+    // date is compared only when reviewing an unsent document for delivery.
+    let sending_on = sending_at.map(|now| now.in_tz("Europe/Bratislava").map(|time| time.date()))
+        .transpose().map_err(crate::error::internal)?;
+    let outgoing = incoming_invoice::validate_outgoing(&document, channel.protocol, sending_on);
+    let check_deadline = outgoing.is_none() || sending_on.is_some();
+    let mut checked = format.check(&document, check_deadline.then_some(today));
+    if let Some(issues) = outgoing {
         checked.issues.extend(issues);
         checked.requires_provider = true;
     }
@@ -249,8 +256,9 @@ pub(super) fn validate(
     format: &Format,
     content: &str,
     today: Date,
+    sending_at: Option<jiff::Timestamp>,
 ) -> Result<(Checked, xml::XmlElement), Status> {
-    let (mut checked, document) = check_content(channel, format, content, today)?;
+    let (mut checked, document) = check_content(channel, format, content, today, sending_at)?;
     if channel.protocol.postman().is_some() && checked.can_send() {
         let routing =
             routing::Metadata::for_sender(&document, jiff::Timestamp::now(), &channel.participant_id);
@@ -280,11 +288,12 @@ pub(super) async fn preview(
     channel: &Channel,
     format: &Format,
     today: Date,
+    sending_at: Option<jiff::Timestamp>,
 ) -> Result<Preview, Status> {
     let xml = documents::render_invoice_xml(tx, draft, &channel.mapping)
         .await
         .map_err(documents::status)?;
-    let (mut checked, document) = validate(channel, format, &xml, today)?;
+    let (mut checked, document) = validate(channel, format, &xml, today, sending_at)?;
     let root = draft.source_records.first().ok_or_else(|| crate::error::internal("missing invoice source"))?;
     let tables = draft.source_records.iter().map(|source| source.table_def_id).collect::<Vec<_>>();
     let evidence = evidence(tx, Sources {
@@ -357,7 +366,7 @@ async fn reviewed_preview(
     let channel = storage::load_channel(tx, schema, &review.channel).await?;
     let (_, format) = storage::load_format(tx, &channel.format).await?;
     // The local date affects deadline warnings only.
-    let result = preview(tx, draft, &channel, &format, jiff::Zoned::now().date()).await?;
+    let result = preview(tx, draft, &channel, &format, jiff::Zoned::now().date(), None).await?;
     if review.review_sha256.is_empty() || result.review_sha256 != review.review_sha256 {
         return Err(stale_review());
     }
@@ -537,6 +546,38 @@ fn an_issued_route_allows_credentials_to_rotate_but_pins_the_destination() {
 }
 
 #[test]
+fn sk_invoice_send_warning_uses_bratislava_midnight_and_stops_after_dispatch() {
+    use super::tests::database::{EXPECTED, peppol_format};
+    use jiff::civil::date;
+
+    let channel = Channel {
+        id: 1, name: "invoice".into(), format: "BIS".into(), mapping: "UBL".into(), table_id: 17,
+        endpoint: String::new(), headers: Default::default(), protocol: Protocol::SapiSk,
+        credentials: Default::default(), participant_id: "0245:2020123456".into(), disabled: false,
+    };
+    let format = Format::from_proto(&peppol_format()).unwrap();
+    let check = |xml: &str, instant: Option<&str>, local_day| {
+        check_content(&channel, &format, xml, local_day, instant.map(|s| s.parse().unwrap())).unwrap().0
+    };
+    for (time, warn) in [
+        ("2027-01-04T22:59:59Z", true), ("2027-01-04T23:00:00Z", false),
+        ("2027-01-05T22:59:59Z", false), ("2027-01-05T23:00:00Z", true),
+    ] {
+        let checked = check(EXPECTED, Some(time), date(2027, 1, 5));
+        assert!(checked.can_send(), "{:?}", checked.issues);
+        assert_eq!(checked.issues.iter().any(|issue| issue.path == "cbc:IssueDate"
+            && issue.severity == Severity::Warning), warn, "{time}");
+    }
+    let summer = EXPECTED.replace("2027-01-05", "2027-07-05");
+    assert!(check(&summer, Some("2027-07-04T22:00:00Z"), date(2027, 7, 4)).issues.is_empty());
+    let foreign = EXPECTED.replacen(">SK<", ">CZ<", 1).replacen("0245", "0088", 1);
+    assert!(check(&foreign, Some("2027-01-06T12:00:00Z"), date(2027, 1, 6)).issues.is_empty());
+    let sent = check(EXPECTED, None, date(2028, 1, 5));
+    assert!(sent.issues.is_empty());
+    assert_eq!(sent.due_date, Some(date(2027, 1, 20)));
+}
+
+#[test]
 fn balanced_peppol_xml_requires_a_provider_regardless_of_local_diagnostics() {
     use common::proto::kompress::einvoicing as api;
     use super::received::INVOICE;
@@ -562,13 +603,13 @@ fn balanced_peppol_xml_requires_a_provider_regardless_of_local_diagnostics() {
         ..Default::default()
     }).unwrap();
     let xml = EXPECTED.replace(r#"unitCode="HUR""#, r#"unitCode="INVALID""#);
-    let (checked, _) = validate(&channel, &format, &xml, jiff::civil::date(2027, 1, 10)).unwrap();
+    let (checked, _) = validate(&channel, &format, &xml, jiff::civil::date(2027, 1, 10), None).unwrap();
     assert!(checked.issues.is_empty(), "{:?}", checked.issues);
     assert!(checked.can_send());
     assert!(checked.requires_provider);
 
     let invalid = xml.replace(">12.00</cbc:PriceAmount>", ">15.00</cbc:PriceAmount>");
-    let (checked, _) = validate(&channel, &format, &invalid, jiff::civil::date(2027, 1, 10)).unwrap();
+    let (checked, _) = validate(&channel, &format, &invalid, jiff::civil::date(2027, 1, 10), None).unwrap();
     assert!(checked.requires_provider);
     assert!(!checked.can_send());
     assert!(checked.issues.iter().any(|issue| issue.severity == Severity::Error));

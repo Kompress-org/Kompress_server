@@ -2,13 +2,23 @@
 //! which application populated the tables. Incoming parsing stays separate.
 use super::{
     Adjustment, AdjustmentKind, CAC, CBC, Decimal, Invoice, Issue, Kind, Node, Severity, Status,
-    VatCategory, invalid_document,
+    VatCategory, date, invalid_document,
 };
+use crate::i18n;
+use jiff::civil::Date;
 
 #[derive(Default)]
 struct Findings(Vec<Issue>);
 
 impl Findings {
+    fn warning(&mut self, path: &str, message: String) {
+        self.0.push(Issue {
+            severity: Severity::Warning,
+            path: path.into(),
+            message,
+        });
+    }
+
     fn error(&mut self, path: &str, message: impl Into<String>) {
         self.0.push(Issue {
             severity: Severity::Error,
@@ -65,12 +75,21 @@ fn scheme_id(node: Node<'_>) -> Result<Option<&str>, Status> {
     Ok(None)
 }
 
-fn registration(party: Node<'_>) -> Result<Option<&str>, Status> {
+enum Registration {
+    SlovakIco,
+    Other,
+}
+
+fn registration(party: Node<'_>) -> Result<Option<Registration>, Status> {
     let Some(company) = party.one(CAC, "PartyLegalEntity")?.optional(CBC, "CompanyID")? else {
         return Ok(None);
     };
-    scheme_id(company)?;
-    company.text().map(Some)
+    let id = company.text()?;
+    Ok(Some(if matches!(scheme_id(company)?, None | Some("0158")) && digits(id, 8) {
+        Registration::SlovakIco
+    } else {
+        Registration::Other
+    }))
 }
 
 fn slovak_party(party: Node<'_>) -> Result<(), Status> {
@@ -89,7 +108,7 @@ fn slovak_party(party: Node<'_>) -> Result<(), Status> {
         if scheme.one(CAC, "TaxScheme")?.value("ID")? == "VAT"
             && !id.strip_prefix("SK").is_some_and(|number| digits(number, 10))
         {
-            return Err(invalid_document("Invalid Slovak IČ DPH"));
+            return Err(invalid_document(i18n::text("server-invoice-invalid-sk-vat")));
         }
     }
     let endpoint = party.one(CBC, "EndpointID")?;
@@ -162,8 +181,14 @@ impl TaxContext {
         }
         match category {
             Standard => {
-                require(seller_tax, "BR-S-02 requires seller tax identification");
+                if !self.seller_sk {
+                    require(seller_tax, "BR-S-02 requires seller tax identification");
+                }
                 require(!has_reason, "BR-S-10 prohibits VAT exemption reasons");
+                if self.seller_sk && !self.seller_vat {
+                    issues.error("cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme/cbc:CompanyID",
+                        i18n::text("server-invoice-seller-sk-vat"));
+                }
             }
             Zero => {
                 require(seller_tax, "BR-Z-02 requires seller tax identification");
@@ -219,25 +244,59 @@ impl TaxContext {
     }
 }
 
-fn taxes(root: Node<'_>, invoice: &Invoice, issues: &mut Findings) -> Result<(), Status> {
+fn tax_point(root: Node<'_>, issue_date: Date, seller_sk: bool, issues: &mut Findings) {
+    let path = "cbc:TaxPointDate";
+    let Ok(point) = root.optional_value("TaxPointDate").and_then(|v| v.map(date).transpose()) else {
+        issues.error(path, i18n::text("server-invoice-invalid-tax-date"));
+        return;
+    };
+    let coded = root.has_tax_point_code();
+    if point.is_some() && coded {
+        issues.error("cac:InvoicePeriod/cbc:DescriptionCode", i18n::text("server-invoice-tax-date-code"));
+    }
+    if !seller_sk {
+        return;
+    }
+    let Some(delivery) = root.children(CAC, "Delivery").next() else { return };
+    match delivery.optional_value("ActualDeliveryDate").and_then(|v| v.map(date).transpose()) {
+        Err(_) => issues.error("cac:Delivery/cbc:ActualDeliveryDate", i18n::text("server-invoice-invalid-delivery")),
+        Ok(Some(day)) if day != issue_date && point != Some(day) => {
+            issues.error(path, i18n::text(if coded && point.is_none() {
+                "server-invoice-replace-tax-code"
+            } else {
+                "server-invoice-tax-date"
+            }));
+        }
+        _ => {}
+    }
+}
+
+fn taxes(root: Node<'_>, invoice: &Invoice, sending_on: Option<Date>, issues: &mut Findings) -> Result<(), Status> {
     let seller = root.one(CAC, "AccountingSupplierParty")?.one(CAC, "Party")?;
     let buyer = root.one(CAC, "AccountingCustomerParty")?.one(CAC, "Party")?;
     let seller_path = "cac:AccountingSupplierParty/cac:Party";
     let buyer_path = "cac:AccountingCustomerParty/cac:Party";
     let seller_sk = invoice.supplier_details.address.as_ref().is_some_and(|a| a.country == "SK");
     let buyer_sk = invoice.customer_details.address.as_ref().is_some_and(|a| a.country == "SK");
-    if !matches!(invoice.kind, Kind::CreditNote) {
-        if seller_sk {
-            issues.check(seller_path, slovak_party(seller));
-            if invoice.net.0.currency().iso_alpha_code != "EUR"
-                && root.optional_value("TaxCurrencyCode")? != Some("EUR")
-            {
-                issues.error("cbc:TaxCurrencyCode", "Slovak VAT requires a separate EUR tax total");
-            }
+    let issue_date = date(&invoice.issue_date)?;
+    tax_point(root, issue_date, seller_sk, issues);
+    if seller_sk {
+        issues.check(seller_path, slovak_party(seller));
+        if matches!(invoice.kind, Kind::CreditNote) && invoice.prior_invoice_numbers.is_empty() {
+            issues.error("cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID",
+                i18n::text("server-invoice-original-number"));
         }
-        if buyer_sk {
-            issues.check(buyer_path, slovak_party(buyer));
+        if sending_on.is_some_and(|today| today != issue_date) {
+            issues.warning("cbc:IssueDate", i18n::text("server-invoice-send-date"));
         }
+        if invoice.net.0.currency().iso_alpha_code != "EUR"
+            && root.optional_value("TaxCurrencyCode")? != Some("EUR")
+        {
+            issues.error("cbc:TaxCurrencyCode", "Slovak VAT requires a separate EUR tax total");
+        }
+    }
+    if buyer_sk {
+        issues.check(buyer_path, slovak_party(buyer));
     }
     let seller_vat = !invoice.supplier_details.vat_ids.is_empty();
     let seller_id = issues.identifier(seller_path, has_seller_identifier(seller));
@@ -245,11 +304,16 @@ fn taxes(root: Node<'_>, invoice: &Invoice, issues: &mut Findings) -> Result<(),
     if !seller_vat && !seller_registered && !seller_id {
         issues.error(seller_path, "BR-CO-26 requires a seller identifier");
     }
+    let buyer_registration = registration(buyer);
+    let buyer_vat = !invoice.customer_details.vat_ids.is_empty();
+    if buyer_sk && !buyer_vat && matches!(buyer_registration, Ok(None | Some(Registration::Other))) {
+        issues.warning(buyer_path, i18n::text("server-invoice-buyer-id"));
+    }
     let parties = TaxContext {
         seller_vat,
         seller_sk,
-        buyer_vat: !invoice.customer_details.vat_ids.is_empty(),
-        buyer_registration: issues.identifier(buyer_path, registration(buyer).map(|id| id.is_some())),
+        buyer_vat,
+        buyer_registration: issues.identifier(buyer_path, buyer_registration.map(|id| id.is_some())),
         representative: invoice.representative_details.as_ref().is_some_and(|party| !party.vat_ids.is_empty()),
         seller_tax: seller.children(CAC, "PartyTaxScheme").any(|scheme| scheme.value("CompanyID").is_ok()),
     };
@@ -269,7 +333,7 @@ fn taxes(root: Node<'_>, invoice: &Invoice, issues: &mut Findings) -> Result<(),
     Ok(())
 }
 
-pub(super) fn validate(root: Node<'_>, invoice: &Invoice) -> Vec<Issue> {
+pub(super) fn validate(root: Node<'_>, invoice: &Invoice, sending_on: Option<Date>) -> Vec<Issue> {
     let mut issues = Findings::default();
     let line_name = match invoice.kind {
         Kind::CreditNote => "CreditNoteLine",
@@ -277,7 +341,7 @@ pub(super) fn validate(root: Node<'_>, invoice: &Invoice) -> Vec<Issue> {
             if *invoice.payable.0.amount() > Decimal::ZERO && root.value("DueDate").is_err()
                 && root.one(CAC, "PaymentTerms").and_then(|terms| terms.value("Note")).is_err()
             {
-                issues.error("cbc:DueDate", "BR-CO-25 requires DueDate or PaymentTerms");
+                issues.warning("cbc:DueDate", i18n::text("server-invoice-payment-terms"));
             }
             "InvoiceLine"
         }
@@ -291,7 +355,7 @@ pub(super) fn validate(root: Node<'_>, invoice: &Invoice) -> Vec<Issue> {
                 adjustment(item, true));
         }
     }
-    let result = taxes(root, invoice, &mut issues);
+    let result = taxes(root, invoice, sending_on, &mut issues);
     issues.check("cac:TaxTotal", result);
     issues.0
 }

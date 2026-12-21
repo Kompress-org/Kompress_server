@@ -112,15 +112,6 @@
               "severity": "error"
             },
             {
-              "allowed_values": [
-                "0245"
-              ],
-              "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
-              "required": false,
-              "severity": "warning"
-            },
-            {
               "path": "cac:AccountingCustomerParty",
               "required": true,
               "severity": "error"
@@ -144,15 +135,6 @@
               "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
               "required": true,
               "severity": "error"
-            },
-            {
-              "allowed_values": [
-                "0245"
-              ],
-              "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
-              "required": false,
-              "severity": "warning"
             },
             {
               "path": "cac:TaxTotal/cbc:TaxAmount",
@@ -322,6 +304,10 @@
           {
             "column": "Note",
             "path": "cbc:Note"
+          },
+          {
+            "column": "Tax point date",
+            "path": "cbc:TaxPointDate"
           },
           {
             "column": "Currency code",
@@ -738,6 +724,10 @@
         {
           "field_type": "date",
           "name": "Delivery date"
+        },
+        {
+          "field_type": "date",
+          "name": "Tax point date"
         },
         {
           "field_type": "text",

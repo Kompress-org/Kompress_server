@@ -130,9 +130,10 @@ pub(super) fn read_reference(document: &XmlElement) -> Result<Reference, Status>
         return Err(invalid_document(i18n::text("server-correction-type")));
     }
     let correction = header(root, true)?;
-    let reference = root.one(CAC, "BillingReference")?;
-    let target = reference.one(CAC, "InvoiceDocumentReference")?;
-    let number = target.value("ID")?;
+    let missing_number = |_| invalid_document(i18n::text("server-invoice-original-number"));
+    let reference = root.one(CAC, "BillingReference").map_err(missing_number)?;
+    let target = reference.one(CAC, "InvoiceDocumentReference").map_err(missing_number)?;
+    let number = target.value("ID").map_err(missing_number)?;
     let issue_date = target.optional_value("IssueDate")?.map(date).transpose()?;
     // Only the preceding invoice ID and its optional date may be added in
     // this branch. Other UBL reference children must not escape comparison.
@@ -374,6 +375,20 @@ pub(super) fn compare(original_xml: &str, correction_xml: &str) -> Result<Correc
     {
         return Err(invalid_document(i18n::text("server-correction-mismatch")));
     }
+    // A later correction must spell out BT-7 even when the original's
+    // delivery and issue dates coincided. Keep the delivery itself protected.
+    let root = Node(&original);
+    if source.issue_date < reference.issue_date
+        && root.optional_value("TaxPointDate")?.is_none()
+        && !root.has_tax_point_code()
+        && let Ok(delivery) = root.one(CAC, "Delivery")
+        && let Some(day) = delivery.optional_value("ActualDeliveryDate")?
+        && date(day)? == source.issue_date
+        && let Ok(point) = Node(&corrected).one(CBC, "TaxPointDate")
+        && point.0.attributes.is_empty() && point.text()? == day
+    {
+        corrected.children.retain(|child| child.name.namespace.as_deref() != Some(CBC) || child.name.local != "TaxPointDate");
+    }
     let mut before = Values::new();
     let mut after = Values::new();
     extract(
@@ -451,6 +466,7 @@ mod tests {
     #[test]
     fn typed_correction_retains_the_original_financial_view_and_exposes_only_real_changes() {
         let xml = corrected()
+            .replace("</cbc:InvoiceTypeCode>", "</cbc:InvoiceTypeCode><cbc:TaxPointDate>2027-01-05</cbc:TaxPointDate>")
             .replace("12.00</cbc:PriceAmount>", "12.0</cbc:PriceAmount>")
             .replace("10</cbc:InvoicedQuantity>", "10.000</cbc:InvoicedQuantity>")
             .replace("SK3112000000198742637541", "SK8975000000000012345671")
@@ -467,6 +483,7 @@ mod tests {
         assert_eq!(target.number, "OP-2027-0002");
         assert_eq!(target.original_issue_date, Some(baseline.issue_date));
         let linked = compare(EXPECTED, &xml).unwrap();
+        assert!(compare(EXPECTED, &xml.replace("2027-01-05</basic:TaxPointDate>", "2027-01-04</basic:TaxPointDate>")).is_err());
         assert_eq!(linked.original_xml_sha256, sha256_hex(EXPECTED.as_bytes()));
         assert!(linked.payment_sensitive());
         let view = linked.to_proto();
@@ -499,7 +516,7 @@ mod tests {
         );
         let doc = xml::parse(&xml).unwrap();
         assert!(
-            incoming_invoice::validate_outgoing(&doc, Protocol::HttpPost)
+            incoming_invoice::validate_outgoing(&doc, Protocol::HttpPost, None)
                 .unwrap()
                 .is_empty()
         );
@@ -690,10 +707,10 @@ mod tests {
             .replace("billing:3.0", "other")
             .replace("billing:01:1.0", "other");
         let doc = xml::parse(&xml).unwrap();
-        assert!(incoming_invoice::validate_outgoing(&doc, Protocol::HttpPost).is_some());
+        assert!(incoming_invoice::validate_outgoing(&doc, Protocol::HttpPost, None).is_some());
         let invalid = xml::parse(&xml.replace(REFERENCE, "")).unwrap();
         assert!(
-            !incoming_invoice::validate_outgoing(&invalid, Protocol::HttpPost)
+            !incoming_invoice::validate_outgoing(&invalid, Protocol::HttpPost, None)
                 .unwrap()
                 .is_empty()
         );

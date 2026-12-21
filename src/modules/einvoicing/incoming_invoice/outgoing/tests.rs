@@ -1,13 +1,168 @@
 use super::*;
 use crate::modules::einvoicing::{
     incoming_invoice::validate_outgoing,
+    presets::SK_EFAKTURA,
     protocol::Protocol,
+    received::CREDIT_NOTE,
     tests::database::{EXPECTED, FULL_CREDIT_NOTE, FULL_INVOICE},
 };
 use crate::modules::xml;
 
 fn findings(content: &str) -> Vec<Issue> {
-    validate_outgoing(&xml::parse(content).unwrap(), Protocol::SapiSk).unwrap()
+    validate_outgoing(&xml::parse(content).unwrap(), Protocol::SapiSk, None).unwrap()
+}
+
+fn has(issues: &[Issue], severity: Severity, path: &str) -> bool {
+    issues.iter().any(|issue| issue.path == path && issue.severity == severity)
+}
+
+#[test]
+fn sk_invoice_terms_are_advisory_only_for_a_positive_balance() {
+    let missing = EXPECTED.replace("<cbc:DueDate>2027-01-19</cbc:DueDate>", "");
+    let issues = findings(&missing);
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(has(&issues, Severity::Warning, "cbc:DueDate"));
+    let terms = missing.replace("<cac:TaxTotal>",
+        "<cac:PaymentTerms><cbc:Note>14 days</cbc:Note></cac:PaymentTerms><cac:TaxTotal>");
+    let paid = missing.replace(r#"<cbc:PayableAmount currencyID="EUR">184.50"#,
+        r#"<cbc:PrepaidAmount currencyID="EUR">184.50</cbc:PrepaidAmount><cbc:PayableAmount currencyID="EUR">0.00"#);
+    for xml in [EXPECTED, &terms, &paid] {
+        assert!(findings(xml).is_empty(), "{:?}", findings(xml));
+    }
+}
+
+#[test]
+fn sk_invoice_standard_vat_needs_the_sellers_own_slovak_vat_id() {
+    let tax_only = EXPECTED.replace("SK2020123456", "2020123456").replacen(">VAT<", ">TAX<", 1);
+    let representative = tax_only.replace("<cac:Delivery>",
+        "<cac:TaxRepresentativeParty><cac:PartyName><cbc:Name>Agent</cbc:Name></cac:PartyName>\
+         <cac:PartyTaxScheme><cbc:CompanyID>SK2022222222</cbc:CompanyID><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme>\
+         </cac:PartyTaxScheme></cac:TaxRepresentativeParty><cac:Delivery>");
+    for xml in [&tax_only, &representative] {
+        let issues = findings(xml);
+        assert!(issues.iter().any(|i| i.severity == Severity::Error && i.message == i18n::text("server-invoice-seller-sk-vat")), "{issues:?}");
+    }
+    let wrong = EXPECTED.replace("SK2020123456", "CZ2020123456");
+    assert!(has(&findings(&wrong), Severity::Error, "cac:AccountingSupplierParty/cac:Party"));
+    assert!(findings(EXPECTED).is_empty());
+    assert!(findings(&tax_only.replacen(">SK<", ">CZ<", 1)).is_empty());
+
+    let zero = tax_only.replace(">S<", ">Z<").replace(">23<", ">0<")
+        .replace(">34.50<", ">0.00<").replace(">184.50<", ">150.00<");
+    let exempt = zero.replace(">Z<", ">E<").replacen("</cbc:Percent>",
+        "</cbc:Percent><cbc:TaxExemptionReason>Exempt</cbc:TaxExemptionReason>", 1);
+    for xml in [zero, exempt] {
+        let issues = findings(&xml);
+        assert!(issues.is_empty(), "{issues:?}");
+    }
+}
+
+#[test]
+fn sk_invoice_buyer_registration_or_vat_id_suffices() {
+    let id = "<cbc:CompanyID>87654321</cbc:CompanyID>";
+    let missing = EXPECTED.replace(id, "");
+    for xml in [missing.clone(), EXPECTED.replace(id, r#"<cbc:CompanyID schemeID="0088">87654321</cbc:CompanyID>"#)] {
+        let issues = findings(&xml);
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert!(has(&issues, Severity::Warning, "cac:AccountingCustomerParty/cac:Party"));
+    }
+    let vat = missing.replace("<cac:PartyLegalEntity>\n        <cbc:RegistrationName>Odberateľ",
+        "<cac:PartyTaxScheme><cbc:CompanyID>SK2020654321</cbc:CompanyID><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:PartyTaxScheme><cac:PartyLegalEntity><cbc:RegistrationName>Odberateľ");
+    let (seller, buyer) = missing.split_once("<cac:AccountingCustomerParty>").unwrap();
+    let foreign = format!("{seller}<cac:AccountingCustomerParty>{}", buyer.replace(">SK<", ">CZ<").replace("0245", "0088"));
+    for xml in [EXPECTED, &vat, &foreign] {
+        assert!(findings(xml).is_empty(), "{:?}", findings(xml));
+    }
+}
+
+#[test]
+fn sk_invoice_delivery_requires_an_explicit_matching_tax_date() {
+    let earlier = EXPECTED.replace("2027-01-05</cbc:ActualDeliveryDate>", "2027-01-04</cbc:ActualDeliveryDate>");
+    let point = "<cbc:TaxPointDate>2027-01-04</cbc:TaxPointDate>";
+    let valid = earlier.replace("<cbc:DocumentCurrencyCode>", &format!("{point}<cbc:DocumentCurrencyCode>"));
+    let period = "<cac:InvoicePeriod><cbc:StartDate>2027-01-01</cbc:StartDate></cac:InvoicePeriod>";
+    let coded = "<cac:InvoicePeriod><cbc:DescriptionCode>35</cbc:DescriptionCode></cac:InvoicePeriod>";
+    let with_period = |xml: &str, value: &str| xml.replace("<cac:AccountingSupplierParty>", &format!("{value}<cac:AccountingSupplierParty>"));
+    for xml in [
+        earlier.clone(), with_period(&earlier, period), with_period(&earlier, coded),
+        valid.replace(point, "<cbc:TaxPointDate>2027-01-02</cbc:TaxPointDate>"),
+        valid.replace(point, "<cbc:TaxPointDate>2027-02-31</cbc:TaxPointDate>"),
+        valid.replace(point, &point.repeat(2)),
+    ] {
+        let issues = findings(&xml);
+        assert!(has(&issues, Severity::Error, "cbc:TaxPointDate"), "{issues:?}");
+    }
+    for xml in [valid.clone(), with_period(&valid, period), with_period(EXPECTED, coded),
+        earlier.replacen(">SK<", ">CZ<", 1)]
+    {
+        let issues = findings(&xml);
+        assert!(issues.is_empty(), "{issues:?}");
+    }
+    assert!(has(&findings(&with_period(&valid, coded)), Severity::Error, "cac:InvoicePeriod/cbc:DescriptionCode"));
+    let private = earlier.replace("billing:3.0", "custom").replace("billing:01:1.0", "custom");
+    assert!(validate_outgoing(&xml::parse(&private).unwrap(), Protocol::HttpPost, Some(jiff::civil::date(2027, 1, 10))).is_none());
+}
+
+#[test]
+fn sk_invoice_writer_emits_a_domestic_invoice_and_credit_note() {
+    use crate::modules::xml::tests::invoice_fixture::render_rows;
+    use serde_json::json;
+
+    let mut preset: serde_json::Value = serde_json::from_str(SK_EFAKTURA).unwrap();
+    let mut rows = json!({
+        "einvoices": [{
+            "Number": "INV-42", "Issue date": "2027-01-05", "Delivery date": "2027-01-04",
+            "Tax point date": "2027-01-04", "Buyer reference": "PO-8", "Currency code": "EUR",
+            "Seller": {"Name": "Test A", "Electronic address": "2020123456", "VAT ID": "SK2020123456",
+                "Street": "Hlavná 1", "City": "Bratislava", "Postal code": "81101", "Country": "SK"},
+            "Buyer": {"Name": "Test B", "Electronic address": "2020654321", "Registration ID": "87654321",
+                "Street": "Dlhá 2", "City": "Košice", "Postal code": "04001", "Country": "SK"},
+            "IBAN": "SK3112000000198742637541", "Line total": "10.00", "Tax exclusive total": "10.00",
+            "Tax total": "2.30", "Tax inclusive total": "12.30", "Payable amount": "12.30"
+        }],
+        "einvoice_lines": [{"Line ID": "1", "Quantity": "1", "Unit": "H87", "Unit price": "10.00",
+            "Line amount": "10.00", "Item": "Cup", "VAT category": "S", "VAT rate": "23"}],
+        "einvoice_vat": [{"Taxable amount": "10.00", "Tax amount": "2.30", "VAT category": "S", "VAT rate": "23"}]
+    });
+    let invoice = render_rows(&preset, &rows);
+    let issues = findings(&invoice);
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(has(&issues, Severity::Warning, "cbc:DueDate"));
+
+    // The bundled mapping is for invoices. Bind the same rows to the
+    // CreditNote vocabulary before compiling the test mapping.
+    let mapping = &mut preset["profile"]["xml_mappings"][0];
+    mapping["root"] = "CreditNote".into();
+    mapping["namespaces"][0]["uri"] = CREDIT_NOTE.into();
+    for node in mapping["nodes"].as_array_mut().unwrap() {
+        let path = node["path"].as_str().unwrap()
+            .replace("InvoiceTypeCode", "CreditNoteTypeCode")
+            .replace("InvoiceLine", "CreditNoteLine")
+            .replace("InvoicedQuantity", "CreditedQuantity");
+        node["path"] = path.into();
+    }
+    rows["einvoices"][0]["Number"] = "CN-42".into();
+    rows["einvoices"][0]["Type code"] = "381".into();
+    let missing = render_rows(&preset, &rows);
+    let path = "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID";
+    assert!(has(&findings(&missing), Severity::Error, path));
+    assert!(findings(&missing.replacen(">SK<", ">CZ<", 1)).is_empty());
+    rows["einvoices"][0]["Original invoice number"] = "INV-42".into();
+    let credit = render_rows(&preset, &rows);
+    let issues = findings(&credit);
+    assert!(issues.is_empty(), "{issues:?}");
+    assert!(has(&findings(&credit.replace("<cbc:ID>INV-42</cbc:ID>", "")), Severity::Error, path));
+    let no_point = credit.replace("<cbc:TaxPointDate>2027-01-04</cbc:TaxPointDate>", "");
+    assert!(has(&findings(&no_point), Severity::Error, "cbc:TaxPointDate"));
+    let wrong_scheme = credit.replace("0245", "0088");
+    assert!(has(&findings(&wrong_scheme), Severity::Error, "cac:AccountingCustomerParty/cac:Party"));
+    let tax_only = credit.replacen(">VAT<", ">TAX<", 1);
+    assert!(findings(&tax_only).iter().any(|issue| issue.message == i18n::text("server-invoice-seller-sk-vat")));
+    if let Some(directory) = std::env::var_os("KOMPRESS_INVOICE_CASES") {
+        let directory = std::path::PathBuf::from(directory);
+        std::fs::write(directory.join("invoice.xml"), invoice).unwrap();
+        std::fs::write(directory.join("credit-note.xml"), credit).unwrap();
+    }
 }
 
 #[test]
@@ -17,6 +172,8 @@ fn sk_invoice_payment_paths_survive_other_discrepancies() {
         .replace("PayeeFinancialAccount", "MissingAccount")
         .replace("</cac:PaymentMeans>", "</cac:PaymentMeans><cac:PaymentMeans><cbc:PaymentMeansCode>59</cbc:PaymentMeansCode></cac:PaymentMeans>");
     let issues = findings(&bad);
+    assert!(has(&issues, Severity::Warning, "cbc:DueDate"));
+    assert!(has(&issues, Severity::Error, "cac:LegalMonetaryTotal/cbc:PayableAmount"));
     for (path, rule) in [
         (
             "cac:PaymentMeans[1]/cac:PayeeFinancialAccount/cbc:ID",
@@ -41,6 +198,9 @@ fn sk_invoice_credit_notes_and_corrections_share_checks() {
         FULL_CREDIT_NOTE.replace(">30</cbc:PaymentMeansCode>", ">49</cbc:PaymentMeansCode>");
     let issues = findings(&credit);
     assert!(issues.iter().any(|issue| issue.message.contains("R061")));
+    for party in ["cac:AccountingSupplierParty/cac:Party", "cac:AccountingCustomerParty/cac:Party"] {
+        assert!(has(&issues, Severity::Error, party), "{issues:?}");
+    }
     assert!(
         !issues
             .iter()
@@ -56,6 +216,9 @@ fn sk_invoice_credit_notes_and_corrections_share_checks() {
         .replace(">380</cbc:InvoiceTypeCode>", ">384</cbc:InvoiceTypeCode>")
         .replace("<cac:AccountingSupplierParty>", "<cac:BillingReference><cac:InvoiceDocumentReference><cbc:ID>OLD</cbc:ID></cac:InvoiceDocumentReference></cac:BillingReference><cac:AccountingSupplierParty>")
         .replace("<cbc:StreetName>Hlavná 1</cbc:StreetName>", "");
+    let missing = EXPECTED.replace(">380</cbc:InvoiceTypeCode>", ">384</cbc:InvoiceTypeCode>");
+    assert!(findings(&missing).iter().any(|i| i.severity == Severity::Error
+        && i.message.contains(&i18n::text("server-invoice-original-number"))));
     assert!(
         findings(&correction)
             .iter()
@@ -88,7 +251,10 @@ fn sk_invoice_cross_border_addresses_and_vat_sign() {
         );
     }
     let empty = FULL_INVOICE.replace("schemeID=\"0158\"", "schemeID=\"\"");
-    assert!(!findings(&empty).is_empty());
+    assert!(has(&findings(&empty), Severity::Error, "cac:AccountingSupplierParty/cac:Party"));
+    let credit = FULL_CREDIT_NOTE.replace("EUR", "USD");
+    assert!(has(&findings(&credit), Severity::Error, "cbc:TaxCurrencyCode"));
+    assert!(!has(&findings(&credit.replacen(">SK<", ">CZ<", 1)), Severity::Error, "cbc:TaxCurrencyCode"));
 }
 
 #[test]
@@ -116,6 +282,9 @@ fn sk_invoice_vat_rules_cover_all_supported_categories() {
         ("G", "", "BR-G-10"),
         ("L", "VATEX-EU-132", "BR-AF-10"),
         ("M", "VATEX-EU-132", "BR-AG-10"),
+        ("S", "", ""),
+        ("Z", "", ""),
+        ("E", "VATEX-EU-132", ""),
         ("S", "VATEX-EU-132", "BR-S-10"),
         ("Z", "VATEX-EU-132", "BR-Z-10"),
         ("E", "vatex-eu-ic", "VATEX"),

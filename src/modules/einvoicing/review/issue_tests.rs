@@ -194,6 +194,7 @@ async fn issue_releases_the_connection_and_rechecks_the_route_after_local_valida
         &channel,
         &format,
         jiff::civil::date(2027, 3, 1),
+        None,
     )
     .await
     .unwrap();
@@ -327,12 +328,26 @@ async fn issue_a_reviewed_correction_without_a_local_validator(pool: PgPool) {
     };
     let today = jiff::civil::date(2027, 3, 1);
     let request = check(&original);
+    let mut mapping = xml::service::get_mapping(&db, PROFILE, "UBL").await.unwrap();
+    mapping.nodes.retain(|node| node.path != "cbc:DueDate");
+    xml::service::put_mapping(&db, mapping.clone()).await.unwrap();
     let reviewed = service::check_document(&db, &request, today).await.unwrap();
     assert!(reviewed.correction.is_none());
+    for path in ["cbc:DueDate", "cac:AccountingCustomerParty/cac:Party"] {
+        assert!(reviewed.issues.iter().any(|issue| issue.path == path && issue.severity() == api::Severity::Warning));
+    }
     assert!(!reviewed.review_sha256.is_empty(), "{:?}", reviewed.issues);
+    let mut invalid = mapping.clone();
+    invalid.nodes.iter_mut().find(|node| node.path.ends_with("/cbc:ActualDeliveryDate")).unwrap().value = "2027-02-28".into();
+    xml::service::put_mapping(&db, invalid).await.unwrap();
+    let blocked = service::check_document(&db, &request, today).await.unwrap();
+    assert!(blocked.review_sha256.is_empty());
+    assert!(blocked.issues.iter().any(|issue| issue.path == "cbc:TaxPointDate" && issue.severity() == api::Severity::Error));
+    let error = documents.finalize_document(finalize(&request, reviewed.review_sha256.clone())).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::Aborted);
+    xml::service::put_mapping(&db, mapping.clone()).await.unwrap();
     documents.finalize_document(finalize(&request, reviewed.review_sha256)).await.unwrap();
 
-    let mut mapping = xml::service::get_mapping(&db, PROFILE, "UBL").await.unwrap();
     let node = |path: &str| mapping.nodes.iter().position(|node| node.path == path).unwrap();
     let code = node("cbc:InvoiceTypeCode");
     let buyer = node("cbc:BuyerReference");

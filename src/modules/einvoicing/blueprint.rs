@@ -450,8 +450,11 @@ fn sk_invoice_standalone_tables_to_reviewed_xml() {
     };
     for (index, case) in fixture["cases"].as_array().unwrap().iter().enumerate() {
         let xml = render_rows(blueprint, &case["data"]);
-        let (checked, _) = check_content(&channel, &format, &xml, jiff::civil::date(2026, 12, 10)).unwrap();
-        if case["valid"] == true {
+        let (checked, _) = check_content(&channel, &format, &xml, jiff::civil::date(2026, 12, 10), None).unwrap();
+        if case["expected"] == "BR-CO-25" {
+            assert!(checked.can_send(), "case {index}: {:?}", checked.issues);
+            assert!(checked.issues.iter().any(|issue| issue.path == "cbc:DueDate" && issue.severity == Severity::Warning));
+        } else if case["valid"] == true {
             assert!(checked.can_send(), "case {index}: {:?}", checked.issues);
             assert!(checked.requires_provider);
             std::fs::write(directory.join(format!("case-{index}.xml")), xml).unwrap();
