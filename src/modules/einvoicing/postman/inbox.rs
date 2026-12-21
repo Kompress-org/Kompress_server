@@ -7,7 +7,7 @@ use super::{changed, routing};
 use crate::db::DatabaseContext;
 use crate::modules::legal_archive;
 use common::proto::kompress::einvoicing as api;
-use digital_postman::{Approval, InboxItem, Page, Provider};
+use digital_postman::{Approval, Direction, InboxItem, Kind, Page, Provider};
 use jiff_sqlx::ToSqlx;
 use tonic::Status;
 use uuid::Uuid;
@@ -18,6 +18,63 @@ fn approval(value: Option<Approval>) -> api::ProviderApproval {
         Some(Approval::Pending) => api::ProviderApproval::Pending,
         Some(Approval::Rejected) => api::ProviderApproval::Rejected,
         None => api::ProviderApproval::Unspecified,
+    }
+}
+
+// iPoštár can omit the environment from a specifically identified inbound
+// transfer. Its network source has no bearing on the verified account mode.
+fn matches_inbox_evidence(metadata: &serde_json::Value, id: &str, sandbox: Option<bool>) -> bool {
+    let Some(sandbox) = sandbox else { return false };
+    let Some(evidence) = metadata.get("evidence").and_then(serde_json::Value::as_object) else {
+        return false;
+    };
+    let direction = match evidence.get("direction").map(serde_json::Value::as_str) {
+        Some(Some("inbound")) => Some(Direction::Incoming),
+        Some(Some("outbound")) => Some(Direction::Outgoing),
+        Some(_) => return false,
+        None => None,
+    };
+    let document = match evidence.get("id").map(serde_json::Value::as_u64) {
+        Some(Some(number)) if number != 0 && number.to_string() == id => Some(number),
+        Some(_) => return false,
+        None => None,
+    };
+    if direction == Some(Direction::Outgoing) {
+        return false;
+    }
+    match evidence.get("simulated") {
+        Some(value) => value.as_bool() == Some(sandbox),
+        None => document.is_some() && direction == Some(Direction::Incoming),
+    }
+}
+
+#[test]
+fn omitted_inbox_environment_requires_a_pinned_account_and_matching_inbound_id() {
+    use serde_json::json;
+    let metadata = json!({"evidence":{"id":73,"direction":"inbound","source":"PEPPOL","receipt":{"sent":true}}});
+    assert!(matches_inbox_evidence(&metadata, "73", Some(true)));
+    assert!(matches_inbox_evidence(&metadata, "73", Some(false)));
+    assert!(!matches_inbox_evidence(&metadata, "73", None));
+    assert!(!matches_inbox_evidence(&metadata, "74", Some(true)));
+    for bad in [
+        json!({}), json!({"evidence":null}), json!({"evidence":{"id":73}}),
+        json!({"evidence":{"direction":"inbound"}}),
+        json!({"evidence":{"id":"73","direction":"inbound"}}),
+        json!({"evidence":{"id":73,"direction":"outbound"}}),
+    ] {
+        assert!(!matches_inbox_evidence(&bad, "73", Some(false)));
+    }
+}
+
+#[test]
+fn explicit_inbox_environment_must_be_boolean_and_match_the_pin() {
+    use serde_json::json;
+    let mut metadata = json!({"evidence":{"id":73,"direction":"inbound","simulated":true}});
+    assert!(matches_inbox_evidence(&metadata, "73", Some(true)));
+    assert!(!matches_inbox_evidence(&metadata, "73", Some(false)));
+    for bad in [json!(false), json!(null), json!("true"), json!(1)] {
+        metadata["evidence"]["simulated"] = bad;
+        assert!(!matches_inbox_evidence(&metadata, "73", Some(true)));
     }
 }
 
@@ -270,11 +327,6 @@ impl Inbox<'_> {
                     .fetch(&self.channel.participant_id, id)
                     .await
                     .map_err(routing::receive_error)?;
-                if self.sandbox.is_some()
-                    && self.sandbox != metadata["evidence"]["simulated"].as_bool()
-                {
-                    return Err(super::wrong_account().message().into());
-                }
                 let mut tx = self
                     .db
                     .begin()
@@ -283,6 +335,16 @@ impl Inbox<'_> {
                 storage::lock_receiver(&mut tx, self.schema_id, self.channel)
                     .await
                     .map_err(message)?;
+                if self.provider.kind() == Kind::Ipostar {
+                    let pinned = sqlx::query_scalar::<_, Option<bool>>(
+                        "SELECT sandbox FROM einvoicing_channels WHERE schema_id = $1 AND id = $2",
+                    )
+                    .bind(self.schema_id).bind(self.channel.id)
+                    .fetch_one(&mut *tx).await.map_err(|error| message(crate::error::internal(error)))?;
+                    if pinned != self.sandbox || !matches_inbox_evidence(&metadata, id, pinned) {
+                        return Err(message(super::wrong_account()));
+                    }
+                }
                 let received = NewReceived {
                     schema_id: self.schema_id,
                     channel_id: self.channel.id,

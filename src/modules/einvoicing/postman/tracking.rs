@@ -302,7 +302,7 @@ pub(in crate::modules::einvoicing) async fn verify_submission(
         .evidence(Direction::Outgoing, id)
         .await
         .map_err(provider_failed)?;
-    if evidence.simulated != sandbox
+    if evidence.simulated != Some(sandbox)
         || !evidence
             .sender_id
             .eq_ignore_ascii_case(&metadata.sender_participant_id)
@@ -316,7 +316,7 @@ pub(in crate::modules::einvoicing) async fn verify_submission(
         receipt_bytes(
             provider.receipt(id).await.map_err(provider_failed)?,
             &evidence.raw,
-            evidence.simulated,
+            sandbox,
         )?
     } else {
         vec![]
