@@ -305,10 +305,9 @@ pub(super) async fn preserve_reviewed_sources(
     for record in &mut records {
         let (target, source) = &tables[&record.table_def_id];
         if let Some(version) = record.row_version {
-            let states = crate::table_script::waiting::at(tx, record.table_def_id, record.record_id, Some(version)).await?;
-            if let Some(state) = states.values().next() {
-                return Err(crate::table_script::waiting::blocked(state).into());
-            }
+            crate::tables_data::operations::owned_history::require_ready_version(
+                tx, record.table_def_id, record.record_id, version,
+            ).await?;
         } else {
             crate::table_script::live::current(tx, record.table_def_id, record.record_id).await?.require_ready()?;
         }

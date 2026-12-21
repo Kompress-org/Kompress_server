@@ -125,8 +125,11 @@ pub async fn seal_row(
     )
     .await?;
     let table = row.target.table_definition_id;
+    // A line can have its own pending rate or live formula even when no
+    // header formula reads it. Seal the same tree a document would issue.
     if row.source.history() == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions
-        && crate::table_script::live::is_live(&mut tx, table, None).await?
+        && (crate::table_script::live::is_live(&mut tx, table, None).await?
+            || !row_locks::owned_child_links(&mut tx, table, row.target.schema_id).await?.is_empty())
     {
         super::row_versioning::preserve_row_in_tx(
             &mut tx, &row.target, &row.source, row_id, actor_id.unwrap_or_else(Uuid::nil),

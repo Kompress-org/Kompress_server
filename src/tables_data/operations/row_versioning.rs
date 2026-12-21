@@ -180,6 +180,9 @@ pub(super) async fn preserve(
         .map_err(row_error)?;
         if let Some(version) = pinned {
             verify_row_version_digest(tx, target.table_definition_id, row_id, version).await?;
+            if purpose == SnapshotPurpose::Consumer {
+                super::owned_history::require_ready_version(tx, target.table_definition_id, row_id, version).await?;
+            }
             return Ok(version);
         }
     }
@@ -363,9 +366,6 @@ async fn load_row_snapshot(
     }) {
         return Err(crate::table_script::waiting::blocked(state));
     }
-    if !calculated.states.is_empty() {
-        snapshot[crate::table_script::waiting::SNAPSHOT] = serde_json::to_value(&calculated.states).map_err(crate::error::internal)?;
-    }
     let values = snapshot.as_object_mut()
         .ok_or_else(|| crate::error::internal("Saved version snapshot is not a row"))?;
     // SQL rehydration uses canonical scalars. The history descriptor keeps
@@ -397,6 +397,9 @@ async fn load_row_snapshot(
                     .iter()
                     .any(|link| link.version_column == *physical)
         });
+    }
+    if !calculated.states.is_empty() {
+        snapshot[crate::table_script::waiting::SNAPSHOT] = serde_json::to_value(&calculated.states).map_err(crate::error::internal)?;
     }
     // Current reads will continue to recalculate after issue. The signed
     // version contains the cells the user actually reviewed at issue time.

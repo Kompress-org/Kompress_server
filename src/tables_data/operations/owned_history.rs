@@ -23,6 +23,44 @@ pub(super) struct SavedGroup {
     pub(super) rows: Vec<OwnedChildVersion>,
 }
 
+/// A protected generation may have been pinned while still a draft. Check
+/// the membership and the states it had then, even if a line has since moved.
+pub(crate) async fn require_ready_version(
+    tx: &mut Transaction<'_, Postgres>,
+    table: i64,
+    row: i64,
+    version: i64,
+) -> Result<(), Status> {
+    use crate::table_script::{live, waiting};
+    use sqlx::types::Json;
+
+    let root = (table, row, version);
+    let mut pending = vec![root];
+    while let Some((table, row, version)) = pending.pop() {
+        let saved = sqlx::query_as::<_, (Json<waiting::States>, Json<Vec<SavedGroup>>)>(
+            "SELECT COALESCE(snapshot -> $4::text, '{}'::jsonb), COALESCE(snapshot -> $5::text, '[]'::jsonb)
+             FROM table_row_versions
+             WHERE table_definition_id = $1 AND source_row_id = $2 AND version_number = $3",
+        ).bind(table).bind(row).bind(version).bind(waiting::SNAPSHOT).bind(CHILDREN)
+            .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+        let Some((Json(states), Json(groups))) = saved else {
+            // A copied link may already name the current, unsaved generation.
+            if (table, row, version) != root {
+                return Err(crate::error::data_loss("Missing owned row version"));
+            }
+            live::current(tx, table, row).await?.require_ready()?;
+            continue;
+        };
+        if let Some((_, state)) = states.iter().min_by_key(|(column, _)| *column) {
+            return Err(waiting::blocked(state));
+        }
+        for group in groups {
+            pending.extend(group.rows.into_iter().map(|line| (group.table_id, line.id, line.version)));
+        }
+    }
+    Ok(())
+}
+
 // Owners and children use profile-local tables, including generated document collections.
 pub(super) fn dynamic_table(source: &TableSource, id: i64) -> Result<ResolvedTable, Status> {
     if source.storage.is_some() {
