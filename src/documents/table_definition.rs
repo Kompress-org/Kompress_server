@@ -186,7 +186,8 @@ pub async fn apply_invoice_template_table(
 }
 
 /// An existing table family can adopt new presentation without recreating
-/// its tables. Keep older bindings available to the documents using them.
+/// its tables. The bindings are the data contract of the document and its XML.
+/// The new version keeps all of them, including fields it no longer shows.
 async fn apply_layout_revision(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     profile: &str,
@@ -206,8 +207,13 @@ async fn apply_layout_revision(
     let bound: Vec<String> = sqlx::query_scalar(
         "SELECT field_path FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2",
     ).bind(schema).bind(previous).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-    if bound.iter().collect::<HashSet<_>>() != fields.iter().collect::<HashSet<_>>() {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-document-mapping-changed"));
+    let missing = fields.iter().filter(|path| !bound.contains(path)).cloned().collect::<Vec<_>>();
+    if !missing.is_empty() {
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-document-mapping-changed",
+            &[("fields", missing.join(", "))],
+        ));
     }
     sqlx::query(
         "INSERT INTO doc_bindings
@@ -266,7 +272,14 @@ fn validate_admin_bundle(
             "server-57318ff7ee1f",
         ));
     }
-    let scopes = group_fields_by_scope(contract.to_vec())?;
+    // A binding can supply the XML with a field the template does not show.
+    let mut fields = contract.to_vec();
+    for binding in &bindings {
+        if !fields.contains(&binding.field_path) {
+            fields.push(binding.field_path.clone());
+        }
+    }
+    let scopes = group_fields_by_scope(fields)?;
     let expected_scopes = scopes
         .iter()
         .map(|scope| scope.collection_path.clone())
@@ -396,13 +409,6 @@ fn validate_admin_bundle(
     let mut submitted_paths = HashSet::new();
     let mut approved_bindings = Vec::with_capacity(bindings.len());
     for (ordinal, binding) in bindings.into_iter().enumerate() {
-        if !contract_set.contains(&binding.field_path) {
-            return Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-97a1f09c8489",
-                &[("v0", format!("{}", binding.field_path))],
-            ));
-        }
         if !submitted_paths.insert(binding.field_path.clone()) {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
@@ -542,11 +548,11 @@ fn validate_admin_bundle(
             })?,
         });
     }
-    if submitted_paths != contract_set {
-        let mut missing = contract_set
-            .difference(&submitted_paths)
-            .cloned()
-            .collect::<Vec<_>>();
+    let mut missing = contract_set
+        .difference(&submitted_paths)
+        .cloned()
+        .collect::<Vec<_>>();
+    if !missing.is_empty() {
         missing.sort();
         return Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
@@ -801,13 +807,48 @@ async fn register_collections(
 }
 
 #[derive(Debug)]
-struct TableScope {
+pub(super) struct TableScope {
     collection_path: Option<String>,
     parent_collection_path: Option<String>,
     fields: Vec<String>,
 }
 
-fn group_fields_by_scope(fields: Vec<String>) -> Result<Vec<TableScope>, Status> {
+#[derive(Clone, Copy, PartialEq)]
+enum PathNode {
+    Object,
+    Collection,
+    Field,
+}
+
+/// A field no template shows is never checked by rendering, so two paths
+/// writing to the same place in the document data are rejected here.
+fn reject_overlap(nodes: &mut HashMap<Vec<String>, PathNode>, path: &str) -> Result<(), Status> {
+    let segments = common::typst_contract::path_segments(path)
+        .map_err(|error| Status::invalid_argument(error.to_string()))?;
+    let mut key = Vec::with_capacity(segments.len());
+    for (index, segment) in segments.iter().enumerate() {
+        let node = if index + 1 == segments.len() {
+            PathNode::Field
+        } else if segment.ends_with("[]") {
+            PathNode::Collection
+        } else {
+            PathNode::Object
+        };
+        key.push(segment.trim_end_matches("[]").to_string());
+        if nodes.insert(key.clone(), node)
+            .is_some_and(|previous| previous != node || node == PathNode::Field)
+        {
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-document-field-path-overlap",
+                &[("field", path.to_string())],
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn group_fields_by_scope(fields: Vec<String>) -> Result<Vec<TableScope>, Status> {
     let mut scopes = vec![TableScope {
         collection_path: None,
         parent_collection_path: None,
@@ -815,6 +856,7 @@ fn group_fields_by_scope(fields: Vec<String>) -> Result<Vec<TableScope>, Status>
     }];
     let mut scope_indexes = HashMap::from([(None, 0_usize)]);
     let mut paths = HashSet::new();
+    let mut nodes = HashMap::new();
     for path in fields {
         if path.trim().is_empty() {
             return Err(crate::i18n::status(
@@ -837,6 +879,7 @@ fn group_fields_by_scope(fields: Vec<String>) -> Result<Vec<TableScope>, Status>
             ));
         }
         let collection_paths = collection_paths(&path)?;
+        reject_overlap(&mut nodes, &path)?;
         let mut parent_collection_path = None;
         for collection_path in &collection_paths {
             let key = Some(collection_path.clone());
@@ -1020,6 +1063,45 @@ mod tests {
         .unwrap_err();
 
         assert!(error.message().contains("missing: issued_at"));
+    }
+
+    #[test]
+    fn bindings_can_carry_fields_and_collections_the_template_does_not_show() {
+        let validate = |extra: Vec<InvoiceTemplateFieldBinding>, tables| {
+            let mut bindings = vec![regular("number", "", "number")];
+            bindings.extend(extra);
+            validate_admin_bundle("sales", "invoice", &["number".to_string()], tables, bindings)
+        };
+        let root = || table("", "invoice", vec![column("number", FieldType::Text), column("note", FieldType::Text)]);
+        let items = || table("items[]", "invoice_items", vec![
+            ColumnDefinition { required: true, ..column("Owner", FieldType::Link("invoice".into())) },
+            column("quantity", FieldType::Int),
+        ]);
+        let quantity = || regular("items[].quantity", "items[]", "quantity");
+        let approved = validate(vec![regular("note", "", "note"), quantity()], vec![root(), items()]).unwrap();
+        assert_eq!(
+            approved.bindings.iter().map(|binding| binding.field_path.as_str()).collect::<Vec<_>>(),
+            ["number", "note", "items[].quantity"]
+        );
+        assert_eq!(approved.owners.get("invoice_items").map(String::as_str), Some("Owner"));
+
+        let key = |error: tonic::Status| error.metadata().get("kompress-message-key").unwrap().to_str().unwrap().to_owned();
+        assert_eq!(key(validate(vec![quantity()], vec![root()]).unwrap_err()), "server-c490d938d980");
+        assert_eq!(key(validate(vec![], vec![root(), items()]).unwrap_err()), "server-template-f975d462d6c3");
+        let note = || regular("note", "", "note");
+        assert_eq!(key(validate(vec![note(), note()], vec![root()]).unwrap_err()), "server-template-2d11436e17cb");
+        for path in ["number.text", "\"number\""] {
+            assert_eq!(
+                key(validate(vec![regular(path, "", "note")], vec![root()]).unwrap_err()),
+                "server-document-field-path-overlap"
+            );
+        }
+        let scalar = regular("items", "", "note");
+        assert_eq!(
+            key(validate(vec![scalar, quantity()], vec![root(), items()]).unwrap_err()),
+            "server-document-field-path-overlap"
+        );
+        assert!(validate(vec![regular("note[", "", "note")], vec![root()]).is_err());
     }
 
     #[test]

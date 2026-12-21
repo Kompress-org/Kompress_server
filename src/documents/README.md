@@ -34,9 +34,12 @@ history, the frozen input preserves the values used.
    `doc_template_heads` tracks the selection. `doc_template_releases` assigns a
    public number on first issue across profiles. An unused edit has no number.
 2. `ApplyInvoiceTemplateTable` installs the profile's tables and bindings.
+   The bindings are the data contract. A template shows any subset of them.
    Supplying empty tables and bindings switches an existing installation to
-   another layout with the same fields. New invoices use that layout. Existing
-   documents keep their layout until the user applies the update.
+   another layout and copies every binding, including fields the layout no
+   longer shows. A layout using a field without a binding is rejected and the
+   error names the field. New invoices use the new layout. Existing documents
+   keep their layout until the user applies the update.
 3. Each generated collection belongs to its immediate parent through an owner
    link. Saving an invoice or line refreshes one draft per invoice and template.
    Moving a line refreshes both invoices. A live LOOKUP follows its source.
@@ -135,8 +138,10 @@ These bindings project the reviewed values into a small example XML format.
 
 With Typst, declare all of those paths in
 `#let kompress_fields = ("number", "buyer.name", "date", "lines[].price", "currency")`.
-The layout can omit a field from the page while keeping it in the reviewed
-input. Plain text declares its fields through the actual placeholders.
+Plain text declares its fields through the actual placeholders. Every bound
+field stays in the reviewed input and in the XML when a later layout removes it
+from the page, from its placeholders or from `kompress_fields`.
+The first mapping can also bind fields the template never shows.
 Include the currency code in the contract when the XML needs it. Stored
 document values already carry canonical dates and currency-scaled amount
 text. For a typed money amount the XML element needs a `currencyID` matching
@@ -179,8 +184,9 @@ Invoice {{invoice.number}}
 {{/invoice.lines}}Total {{invoice.total}}
 ```
 
-This declares bindings for `invoice.number`, `invoice.lines[].description`,
-`invoice.lines[].quantity`, and `invoice.total`. Sections may nest. Values are
+This requires bindings for `invoice.number`, `invoice.lines[].description`,
+`invoice.lines[].quantity`, and `invoice.total`. Additional bound fields are
+ignored when rendering. Sections may nest. Values are
 literal text, null becomes empty text, and missing fields or wrong value types
 are errors. There is no calculation or scripting language.
 
