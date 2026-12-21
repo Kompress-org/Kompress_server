@@ -165,7 +165,7 @@ pub async fn run_server(
     // The analytics gRPC service owns the DataFusion memory pool, PostgreSQL
     // table factory, and concurrency limit.
     let analytics_runtime =
-        AnalyticsRuntime::new(db_pool.clone(), AnalyticsEngine::new(db_config).await?);
+        AnalyticsRuntime::new(db_pool.clone(), AnalyticsEngine::new(db_config, &db_pool).await?);
     let table_script_service = TableScriptService {
         db_pool: db_pool.clone(),
     };

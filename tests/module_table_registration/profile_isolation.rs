@@ -1448,7 +1448,7 @@ async fn analytics_joins_aggregates_and_broad_predicates_keep_profile_rows_priva
             .await
             .unwrap(),
     };
-    let engine = server::analytics::AnalyticsEngine::new(&config)
+    let engine = server::analytics::AnalyticsEngine::new(&config, &pool)
         .await
         .unwrap();
     let service = server::analytics::AnalyticsServiceImpl::new(

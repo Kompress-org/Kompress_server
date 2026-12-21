@@ -90,7 +90,7 @@ impl AnalyticsHarness {
             .await
             .expect("The isolated analytics database must report its name");
         let config = test_database_config(database_name);
-        let engine = AnalyticsEngine::new(&config)
+        let engine = AnalyticsEngine::new(&config, &pool)
             .await
             .expect("DataFusion PostgreSQL provider must connect to the test database");
         let runtime = AnalyticsRuntime::new(pool.pool().clone(), engine);
@@ -172,6 +172,39 @@ impl AnalyticsHarness {
             .await
             .expect("Analytics integration table cleanup failed");
     }
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn analytics_rejects_unsettled_values_in_aggregates_and_filters_but_allows_counting_rows() {
+    let mut harness = AnalyticsHarness::start().await;
+    let _ = rbac::init_rbac(&harness.pool).await;
+    let table = harness.table_name.clone();
+    let profile = &harness.profile_name;
+    let row_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT id FROM "{profile}"."{table}" WHERE NOT deleted ORDER BY id LIMIT 1"#,
+    ))).fetch_one(&harness.pool).await.unwrap();
+    let affected = sqlx::query(
+        "INSERT INTO table_row_waiting
+             (table_definition_id, row_id, target_column, reason, source_table, source_id, source_column)
+         SELECT t.id, $3, c.physical_name, 'Missing rate', t.table_name, $3, c.physical_name
+         FROM active_table_definitions t JOIN schemas s ON t.schema_id = s.id
+         JOIN table_definition_columns c ON c.table_definition_id = t.id
+         WHERE s.name = $1 AND t.table_name = $2 AND c.display_name = 'invoice_total'",
+    ).bind(profile).bind(&table).bind(row_id).execute(&harness.pool).await.unwrap();
+    assert_eq!(affected.rows_affected(), 1);
+    for sql in [
+        format!(r#"SELECT SUM(invoice_total) FROM "{table}""#),
+        format!(r#"SELECT customer FROM "{table}" WHERE invoice_total IS NOT NULL"#),
+    ] {
+        let error = harness.query(sql, 10).await.unwrap_err();
+        assert!(error.message().contains("invoice_total"), "{error}");
+    }
+    let count = harness.query(format!(r#"SELECT COUNT(*) FROM "{table}""#), 10).await.unwrap();
+    let row = count.iter().flat_map(|batch| &batch.rows).next().unwrap();
+    assert_eq!(int64_value(&row.values[0]), 3);
+    harness.query(format!(r#"SELECT customer FROM "{table}""#), 10).await.unwrap();
+    harness.stop().await;
 }
 
 #[tokio::test]

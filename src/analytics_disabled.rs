@@ -13,7 +13,7 @@ use crate::db::DatabaseConfig;
 pub struct AnalyticsEngine;
 
 impl AnalyticsEngine {
-    pub async fn new(_config: &DatabaseConfig) -> Result<Self, Box<dyn std::error::Error>> {
+    pub async fn new(_config: &DatabaseConfig, _db_pool: &sqlx::PgPool) -> Result<Self, Box<dyn std::error::Error>> {
         Ok(Self)
     }
 }

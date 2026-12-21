@@ -49,6 +49,7 @@ pub struct ViewDateFilter {
 #[derive(Clone)]
 pub struct AnalyticsEngine {
     table_factory: Arc<PostgresTableFactory>,
+    db_pool: sqlx::PgPool,
     runtime: Arc<RuntimeEnv>,
     concurrency: Arc<Semaphore>,
 }
@@ -153,7 +154,7 @@ impl PreparedAnalyticsQuery {
 }
 
 impl AnalyticsEngine {
-    pub async fn new(config: &DatabaseConfig) -> Result<Self, Box<dyn std::error::Error>> {
+    pub async fn new(config: &DatabaseConfig, db_pool: &sqlx::PgPool) -> Result<Self, Box<dyn std::error::Error>> {
         let params = to_secret_map(HashMap::from([
             ("host".to_string(), config.host.clone()),
             ("port".to_string(), config.port.to_string()),
@@ -177,6 +178,7 @@ impl AnalyticsEngine {
 
         Ok(Self {
             table_factory: Arc::new(PostgresTableFactory::new(connection_pool)),
+            db_pool: db_pool.clone(),
             runtime,
             concurrency: Arc::new(Semaphore::new(QUERY_CONCURRENCY)),
         })
@@ -365,7 +367,11 @@ impl AnalyticsEngine {
                         ],
                     ))
                 })?;
-            let provider = Arc::new(super::postgres_provider::PostgresProvider(provider));
+            let provider = Arc::new(super::postgres_provider::PostgresProvider {
+                inner: provider,
+                db_pool: self.db_pool.clone(),
+                table: table.id,
+            });
             let view = alias_view(&context, provider, table)?;
             let view = match date_filter.filter(|filter| filter.table == table.table_name) {
                 Some(filter) => date_filtered_view(&context, view, filter)?,
