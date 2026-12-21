@@ -354,6 +354,18 @@ async fn load_row_snapshot(
     let version: i64 = row.try_get("version").map_err(row_error)?;
     let mut snapshot: Value = row.try_get("snapshot").map_err(row_error)?;
     let mut typed = selection.read(&row, &columns)?;
+    let calculated = crate::table_script::live::current(tx, target.table_definition_id, row_id).await?;
+    if child_purpose == SnapshotPurpose::Consumer {
+        calculated.require_ready()?;
+    }
+    if let Some(state) = calculated.states.values().find(|state| {
+        state.state == common::proto::kompress::tables_data::ValueState::Invalid as i32
+    }) {
+        return Err(crate::table_script::waiting::blocked(state));
+    }
+    if !calculated.states.is_empty() {
+        snapshot[crate::table_script::waiting::SNAPSHOT] = serde_json::to_value(&calculated.states).map_err(crate::error::internal)?;
+    }
     let values = snapshot.as_object_mut()
         .ok_or_else(|| crate::error::internal("Saved version snapshot is not a row"))?;
     // SQL rehydration uses canonical scalars. The history descriptor keeps
@@ -386,6 +398,16 @@ async fn load_row_snapshot(
                     .any(|link| link.version_column == *physical)
         });
     }
+    // Current reads will continue to recalculate after issue. The signed
+    // version contains the cells the user actually reviewed at issue time.
+    for (name, value) in calculated.values.iter() {
+        snapshot[name] = match value {
+            Cell::Empty => Value::Null,
+            Cell::Integer(number) | Cell::Link { id: number, .. } => Value::from(*number),
+            Cell::Boolean(flag) => Value::Bool(*flag),
+            _ => Value::String(value.to_string()),
+        };
+    }
     let modes = super::value_overrides::manual_modes(tx, target.table_definition_id, row_id).await?;
     if modes.values().any(|manual| *manual) {
         // Keep the explanation and its author with the original generation.
@@ -399,7 +421,7 @@ async fn load_row_snapshot(
     }
     super::link_positions::snapshot(tx, target.table_definition_id, source, row_id, &mut snapshot).await?;
     super::row_history::capture_fields(
-        tx, target, source, row_id, &columns, projected.as_deref(), &row, &typed, &mut snapshot,
+        tx, target, source, row_id, &columns, projected.as_deref(), &row, &typed, &calculated, &mut snapshot,
     ).await?;
     if let Some(held) = sqlx::query_scalar::<_, Value>(
         "SELECT lookup_values FROM table_row_lookup_suspensions

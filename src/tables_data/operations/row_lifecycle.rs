@@ -124,6 +124,16 @@ pub async fn seal_row(
         },
     )
     .await?;
+    let table = row.target.table_definition_id;
+    if row.source.history() == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions
+        && crate::table_script::live::is_live(&mut tx, table, None).await?
+    {
+        super::row_versioning::preserve_row_in_tx(
+            &mut tx, &row.target, &row.source, row_id, actor_id.unwrap_or_else(Uuid::nil),
+        ).await?;
+    } else {
+        crate::table_script::live::current(&mut tx, table, row_id).await?.require_ready()?;
+    }
     let event = audit_event(&row, row_id, RowAuditEventKind::RowSealed, actor_id, reason);
     finish(tx, &row, row_id, event, None).await
 }

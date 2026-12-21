@@ -304,6 +304,14 @@ pub(super) async fn preserve_reviewed_sources(
     let mut preserved = HashMap::new();
     for record in &mut records {
         let (target, source) = &tables[&record.table_def_id];
+        if let Some(version) = record.row_version {
+            let states = crate::table_script::waiting::at(tx, record.table_def_id, record.record_id, Some(version)).await?;
+            if let Some(state) = states.values().next() {
+                return Err(crate::table_script::waiting::blocked(state).into());
+            }
+        } else {
+            crate::table_script::live::current(tx, record.table_def_id, record.record_id).await?.require_ready()?;
+        }
         // COPIED references can already name an earlier immutable version.
         // Current-only module data stays in the document's frozen input.
         if record.row_version.is_none() && source.history() == HistoryPolicy::ManagedVersions {
@@ -771,6 +779,7 @@ fn hydrate<'a>(
         let (row, _) = read_row(tx, scope.table, record, &columns, None).await?;
         let origin_index = source_record(tx, scope.table, record, sources, None, None).await?;
         let mut data = json!({});
+        let mut calculated = HashMap::new();
         'fields: for binding in bindings.iter().filter(|binding| binding.scope == path) {
             let mut column = columns.iter().find(|column| column.id == binding.column)
                 .ok_or_else(|| anyhow::anyhow!("Bound document column is missing"))?;
@@ -854,7 +863,22 @@ fn hydrate<'a>(
                 column = linked_columns.iter().find(|column| column.id == source.target.column)
                     .ok_or_else(|| anyhow::anyhow!("Linked document column is missing"))?;
             }
-            let value = cell(linked_row.as_ref().unwrap_or(&row), column, *money, position.as_ref())?;
+            let overlay = if parent_frozen || position.is_some() {
+                None
+            } else {
+                if !calculated.contains_key(&(table, current)) {
+                    calculated.insert((table, current), crate::table_script::live::current(tx, table, current).await?);
+                }
+                Some(&calculated[&(table, current)])
+            };
+            let value = match overlay {
+                Some(read) if read.states.contains_key(&column.physical_name) => Value::String(String::new()),
+                Some(read) if read.values.contains_key(&column.physical_name) => document_value(
+                    read.values[&column.physical_name].clone(),
+                    column.field_type.is_money() && matches!(money, MoneyOutput::WithCurrency),
+                )?,
+                _ => cell(linked_row.as_ref().unwrap_or(&row), column, *money, position.as_ref())?,
+            };
             set_path(&mut data, &binding.relative, value)?;
         }
         for (child_path, child) in scopes.iter().filter(|(key, child)| !key.is_empty() && child.parent == path) {

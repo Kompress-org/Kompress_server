@@ -262,6 +262,16 @@ pub(super) async fn live_fields(
     }))
 }
 
+fn overlay_calculations(fields: &mut [Field], calculated: &crate::table_script::live::Read) {
+    for field in fields {
+        if calculated.states.contains_key(&field.physical) {
+            field.value = Cell::Empty;
+        } else if let Some(value) = calculated.values.get(&field.physical) {
+            field.value = value.clone();
+        }
+    }
+}
+
 pub(super) async fn capture_fields(
     conn: &mut PgConnection,
     table: &ResolvedTable,
@@ -271,6 +281,7 @@ pub(super) async fn capture_fields(
     projected: Option<&[TableColumnMapping]>,
     row: &PgRow,
     typed: &PhysicalRow<Cell>,
+    calculated: &crate::table_script::live::Read,
     snapshot: &mut Value,
 ) -> Result<(), Status> {
     let visibility = crate::capabilities::for_table_on(conn, table.table_definition_id).await?
@@ -283,6 +294,7 @@ pub(super) async fn capture_fields(
     } else {
         describe(stored, &visibility, row, typed)?
     };
+    overlay_calculations(&mut fields, calculated);
     // Module bindings (such as accounting numbers) are internal identities
     // whose public labels may change independently. Do not preserve an id as
     // a historical label, or expose a future label for an old generation.
@@ -467,9 +479,11 @@ pub(crate) async fn get(
         let links = links(&mut tx, table_id, readable, &fields, Some(&saved), None).await?;
         (current.unwrap_or_default(), saved.get(FIELDS).is_some(), fields, links)
     } else {
-        let live = live_fields(&mut tx, &table, &source, request.id, &columns, &visibility)
+        let mut live = live_fields(&mut tx, &table, &source, request.id, &columns, &visibility)
             .await?.ok_or_else(missing)?;
         if request.version != 0 && request.version != live.version { return Err(missing()) }
+        let calculated = crate::table_script::live::current(&mut tx, table_id, request.id).await?;
+        overlay_calculations(&mut live.fields, &calculated);
         let links = links(&mut tx, table_id, readable, &live.fields, None, Some(&live)).await?;
         (live.version, true, live.fields, links)
     };
