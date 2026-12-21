@@ -94,21 +94,21 @@ impl Pricing for PricingService {
         Ok(Response::new(result))
     }
 
-    async fn preview_priced_owner_move(
+    async fn preview_priced_record_change(
         &self,
         request: Request<PutPricedRecordRequest>,
-    ) -> Result<Response<common::proto::kompress::tables_data::OwnerMovePreview>, Status> {
-        use crate::tables_data::operations::owner_move;
+    ) -> Result<Response<common::proto::kompress::tables_data::RecordChangePreview>, Status> {
+        use crate::tables_data::operations::record_change;
         let actor = rbac::claims(&request)?.sub;
         let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
         let input = request.into_inner();
-        let row = input.row.ok_or_else(owner_move::stale)?;
+        let row = input.row.ok_or_else(record_change::stale)?;
         let pricing = super::options::SaveOptions::from_proto(input.choices)?;
         let options = super::record_api::options(&self.db_pool, &row.profile_name, pricing).await?;
-        let (_, preview) = owner_move::run(
+        let (_, preview) = record_change::run(
             &self.db_pool, &self.indexer_tx, row, actor, &preferences.timezone,
             Some(&preferences.phone_country), input.confirmed, &input.expected_affected_profiles,
-            Some(options), input.owner_move.ok_or_else(owner_move::stale)?, false,
+            Some(options), input.change_review.ok_or_else(record_change::stale)?, false,
         ).await?;
         Ok(Response::new(preview))
     }
@@ -128,7 +128,7 @@ impl Pricing for PricingService {
             action::UPDATE,
         )
         .await?;
-        if request.get_ref().owner_move.is_some() {
+        if request.get_ref().change_review.is_some() {
             authorize_table_action(
                 &self.db_pool, &request, &row.profile_name, &row.table_name, action::READ,
             ).await?;
@@ -149,7 +149,7 @@ impl Pricing for PricingService {
             Some(&preferences.phone_country),
             input.confirmed,
             input.expected_affected_profiles,
-            input.owner_move,
+            input.change_review,
         )
         .await?;
         Ok(Response::new(result))

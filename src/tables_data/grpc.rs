@@ -48,7 +48,7 @@ use common::proto::kompress::tables_data::{
     LookupRestoreRequest, LookupRestoreResponse,
     RecordDuplicateRequest, RecordDuplicateResponse,
     LedgerSourcesRequest, LedgerSourcesResponse, LedgerCorrectionRequest, LedgerCorrectionResponse,
-    CopiedFieldsRequest, CopiedFieldsResponse, OwnerMovePreview,
+    CopiedFieldsRequest, CopiedFieldsResponse, RecordChangePreview,
     RowAuditEvent, RowAuditEventKind, RowFreezeState, RowLifecycleActionRequest,
     RowLifecycleActionResponse,
     GetTableDataVersionRequest, PostAccountingTableDataRequest, PostConvertedTableDataRequest, PostTableDataRequest, PutConvertedTableDataRequest,
@@ -790,19 +790,19 @@ impl TablesData for TablesDataService {
         Ok(Response::new(response))
     }
 
-    async fn preview_owner_move(
+    async fn preview_record_change(
         &self,
         request: Request<PutTableDataConfirmedRequest>,
-    ) -> Result<Response<OwnerMovePreview>, Status> {
+    ) -> Result<Response<RecordChangePreview>, Status> {
         let actor = rbac::claims(&request)?.sub;
         let input = request.into_inner();
         let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
-        let (_, preview) = super::operations::owner_move::run(
+        let (_, preview) = super::operations::record_change::run(
             &self.db_pool, &self.indexer_tx,
-            input.update.ok_or_else(super::operations::owner_move::stale)?, actor,
+            input.update.ok_or_else(super::operations::record_change::stale)?, actor,
             &preferences.timezone, Some(&preferences.phone_country), true,
             &input.expected_affected_profiles, None,
-            input.owner_move.ok_or_else(super::operations::owner_move::stale)?, false,
+            input.change_review.ok_or_else(super::operations::record_change::stale)?, false,
         ).await?;
         Ok(Response::new(preview))
     }
@@ -822,7 +822,7 @@ impl TablesData for TablesDataService {
             action::UPDATE,
         )
         .await?;
-        if request.get_ref().owner_move.is_some() {
+        if request.get_ref().change_review.is_some() {
             authorize_table_action(
                 &self.db_pool, &request, &update.profile_name, &update.table_name, action::READ,
             ).await?;
@@ -837,7 +837,7 @@ impl TablesData for TablesDataService {
             &self.db_pool, update, &self.indexer_tx, &preferences.timezone,
             Some(&preferences.phone_country), true, &request.expected_affected_profiles,
             None, Some(actor_id),
-            request.owner_move,
+            request.change_review,
         )
         .await?;
         ensure_pricing_conversion_links(&self.db_pool, &written_table.0, &written_table.1).await?;

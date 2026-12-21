@@ -214,7 +214,7 @@ impl Cascade<'_> {
             };
             let table = Table::for_review(tx, &role, self.profile, &child.table_name).await?;
             if table.id != child.id {
-                return Err(super::owner_move::stale());
+                return Err(super::record_change::stale());
             }
             let mut columns = conversion::load(&mut **tx, table.id, &table.columns).await?;
             columns

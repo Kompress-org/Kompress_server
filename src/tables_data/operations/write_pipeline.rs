@@ -747,7 +747,7 @@ pub(super) async fn evaluate_dependent(
         .await.and_then(crate::catalog::repo::required).map_err(internal)?;
     let table = resolve_visible_table(&mut **tx, profile, &table_name).await?;
     if table.table_definition_id != table_id {
-        return Err(super::owner_move::stale());
+        return Err(super::record_change::stale());
     }
     let schema = WriteSchema::load(tx, &table).await?;
     let required = schema.read_columns();
@@ -758,7 +758,7 @@ pub(super) async fn evaluate_dependent(
     let stored = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {fields}, version AS __version FROM {relation} current_source
          WHERE id = $1 AND NOT deleted FOR UPDATE",
-    ))).bind(id).fetch_optional(&mut **tx).await.map_err(internal)?.ok_or_else(super::owner_move::stale)?;
+    ))).bind(id).fetch_optional(&mut **tx).await.map_err(internal)?.ok_or_else(super::record_change::stale)?;
     let revision = stored.try_get("row_revision").map_err(internal)?;
     let version = stored.try_get("__version").map_err(internal)?;
     let data = read_stored_row(&stored, &required, &schema.logical_types, &schema.mappings)?;

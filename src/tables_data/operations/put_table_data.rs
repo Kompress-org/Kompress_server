@@ -22,7 +22,7 @@ use crate::search::{
 use crate::column_types::conversion::{ConversionColumn, RateReview, SavedConversion};
 use tokio::sync::mpsc;
 
-use super::owner_move::stale as stale_move;
+use super::record_change::stale as stale_move;
 use super::row_stale_status;
 use super::write_pipeline::{ExistingRow, WriteSchema, WriteTarget};
 
@@ -239,7 +239,7 @@ pub(crate) async fn put_table_data_attempt(
     review: Option<RecordChangeReview>,
 ) -> Result<PutTableDataResponse, Status> {
     if let Some(review) = review {
-        return super::owner_move::run(
+        return super::record_change::run(
             db_pool, indexer_tx, request, selected_by_user_id.ok_or_else(stale_move)?,
             user_timezone, phone_country, confirmed, expected_affected_profiles,
             capability_options, review, true,
@@ -590,7 +590,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             ..Default::default()
         }),
         (UpdatePurpose::Edit, Some(approval), Some(effects)) => {
-            Some(super::owner_move::rate_review(
+            Some(super::record_change::rate_review(
                 tx, table_def.id, &table_def.names, conversions, &current_row_data, data,
                 &mut accepted_link_versions, approval, effects,
             ).await?)
@@ -733,7 +733,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         let links = PhysicalRow::from_storage(explicit_links.into_iter().filter_map(|name| {
             evaluated.changes().get(&name).cloned().map(|value| (name, value))
         }).collect());
-        super::owner_move::guard_replacements(
+        super::record_change::guard_replacements(
             tx, table_def.id, table_def.lifecycle.owner_link_column.as_deref(), &current_row_data, &links,
             &accepted_link_versions, review.as_ref(), effects_review.as_deref_mut(),
         ).await?;

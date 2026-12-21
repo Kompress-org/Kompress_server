@@ -12,12 +12,12 @@ use crate::tables_data::{
     grpc::{UserTablePreferences, authorize_table_action, load_user_table_preferences},
     operations::{
         get_table_data::{load_link_rows_batch, load_table_read_plan, unavailable_link},
-        owner_move,
+        record_change,
         row_batch::RowBatch,
     },
     retry::{TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry},
 };
-use common::proto::kompress::tables_data::{OwnerMovePreview, OwnerMoveReview, PutTableDataRequest, ResolvedTableLinkStatus};
+use common::proto::kompress::tables_data::{RecordChangePreview, RecordChangeReview, PutTableDataRequest, ResolvedTableLinkStatus};
 use std::collections::{BTreeSet, HashSet};
 
 const MAX_ROWS: usize = 200;
@@ -212,7 +212,7 @@ pub(super) async fn list(
     }
     let mut page = offers(&mut tx, &link, input.after_row_id, limit + 1, None).await?;
     let requires_impact_review = !page.is_empty() && link.supports_review
-        && owner_move::review_links(&mut tx, link.table_id).await?.iter()
+        && record_change::review_links(&mut tx, link.table_id).await?.iter()
             .any(|candidate| candidate.physical_name == link.column);
     tx.commit().await.map_err(db)?;
     let mut response = ListCompanyUpdatesResponse::default();
@@ -265,7 +265,7 @@ struct Writer<'a> {
 pub(super) async fn preview(
     service: &CompaniesService,
     request: Request<PreviewCompanyUpdateRequest>,
-) -> Result<OwnerMovePreview, Status> {
+) -> Result<RecordChangePreview, Status> {
     let input = request.get_ref();
     let target = input.target.as_ref().ok_or_else(|| Status::invalid_argument("Missing company link target"))?;
     let proposal = input.proposal.as_ref().ok_or_else(|| Status::invalid_argument("Missing company update proposal"))?;
@@ -324,18 +324,18 @@ impl<'a> Writer<'a> {
         proposal: &CompanyUpdateProposal,
         profiles: &[String],
         confirmation: Option<&str>,
-    ) -> Result<OwnerMovePreview, Status> {
-        let mut tx = owner_move::begin_review(&self.service.pool).await?;
+    ) -> Result<RecordChangePreview, Status> {
+        let mut tx = record_change::begin_review(&self.service.pool).await?;
         let offer = self.lock_offer(&mut tx, proposal).await?
             .filter(|offer| offer.outcome != CompanyCheckOutcome::NotFound)
-            .ok_or_else(owner_move::stale)?;
+            .ok_or_else(record_change::stale)?;
         // The user can authorize only this version of this link. The ordinary
         // review computes and binds the resulting row, copies and ledger effects.
-        let review = OwnerMoveReview {
+        let review = RecordChangeReview {
             preview_token: confirmation.unwrap_or_default().to_owned(),
             ..Default::default()
         };
-        let (_, preview) = owner_move::run_locked(
+        let (_, preview) = record_change::run_locked(
             tx, &self.service.pool, &self.service.indexer, self.update(&offer)?, self.actor,
             &self.preferences.timezone, Some(&self.preferences.phone_country), !profiles.is_empty(),
             profiles, None, review, confirmation.is_some(),
@@ -482,7 +482,7 @@ mod tests {
     fn write_conflicts_are_distinct_from_stale_rows_and_validation_errors() {
         let stale = crate::tables_data::status::row_stale("server-detail-fcc3736dc10b", &[("v0", "42".into())]);
         assert_eq!(save_failure(&stale), CompanyApplyOutcome::Stale);
-        assert_eq!(save_failure(&owner_move::stale()), CompanyApplyOutcome::Stale);
+        assert_eq!(save_failure(&record_change::stale()), CompanyApplyOutcome::Stale);
         assert_eq!(save_failure(&Status::aborted("serialization conflict")), CompanyApplyOutcome::Unavailable);
         assert_eq!(save_failure(&Status::failed_precondition("locked")), CompanyApplyOutcome::Rejected);
     }

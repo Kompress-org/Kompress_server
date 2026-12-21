@@ -846,7 +846,7 @@ async fn ledger_postings_and_repost_work_through_projected_link_column(pool: sql
     use crate::tables_data::grpc::TablesDataService;
     use common::proto::kompress::table_definition::{LinkMode, LinkedValueDefinition};
     use common::proto::kompress::tables_data::{
-        OwnerMoveReview, PutTableDataConfirmedRequest, tables_data_server::TablesData,
+        RecordChangeReview, PutTableDataConfirmedRequest, tables_data_server::TablesData,
     };
 
     crate::db::migrate(&pool).await.unwrap();
@@ -1025,13 +1025,13 @@ async fn ledger_postings_and_repost_work_through_projected_link_column(pool: sql
     let request = |preview_token| {
         let mut request = tonic::Request::new(PutTableDataConfirmedRequest {
             update: Some(relink.clone()),
-            owner_move: Some(OwnerMoveReview { preview_token, ..Default::default() }),
+            change_review: Some(RecordChangeReview { preview_token, ..Default::default() }),
             ..Default::default()
         });
         request.extensions_mut().insert(Claims { sub: actor, exp: i64::MAX, iat: 0, epoch: 0 });
         request
     };
-    let preview = service.preview_owner_move(request(String::new())).await.unwrap().into_inner();
+    let preview = service.preview_record_change(request(String::new())).await.unwrap().into_inner();
     assert_eq!(preview.ledgers.len(), 2);
     for (id, old, new) in [(chair, 9, 0), (table, 6, 15)] {
         let target = preview.ledgers.iter().find(|row| row.table_name == "goods" && row.id == id).unwrap();

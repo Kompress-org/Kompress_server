@@ -122,7 +122,7 @@ pub(super) async fn get_record_status(
                 "SELECT table_kind = 'dynamic' FROM table_definitions WHERE id = $1"
             ).bind(table_id).fetch_one(&mut *tx).await.map_err(internal)?;
             if result.dynamic && !target.is_global {
-                result.review_link_columns = super::operations::owner_move::review_links(&mut tx, table_id)
+                result.review_link_columns = super::operations::record_change::review_links(&mut tx, table_id)
                     .await?.into_iter().map(|link| link.display_name).collect();
             }
             result.row_revision = row.0;

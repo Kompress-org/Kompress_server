@@ -49,7 +49,7 @@ pub(super) async fn put(
     phone_country: Option<&str>,
     confirmed: bool,
     expected_affected_profiles: Vec<String>,
-    review: Option<common::proto::kompress::tables_data::OwnerMoveReview>,
+    review: Option<common::proto::kompress::tables_data::RecordChangeReview>,
 ) -> Result<PutTableDataResponse, Status> {
     if request.data.is_empty() {
         return Err(crate::i18n::status(
