@@ -176,18 +176,18 @@ async fn current_row_aggregate_requires_a_target_value_even_in_the_original_curr
     script(&f, "invoices", r#"(steel_related_aggregate "sum" "invoices" "Price in EUR" "invoices")"#).await;
     assert_eq!(aggregate(&f, id).await.unwrap(), money_cell("25.00", "EUR"));
 
-    // Neither zero nor the previously saved amount describes this draft.
-    for row_id in [0, id] {
-        let error = server::table_script::hydrate_script_dependencies(
-            &f.pool,
-            HydrateScriptDependenciesRequest {
-                profile_name: f.profile.clone(),
-                table_name: "invoices".into(),
-                row_id,
-                row_data: HashMap::from([("Price".into(), money_cell("30.00", "EUR"))]),
-                ..Default::default()
-            },
-        ).await.unwrap_err();
+    let request = |row_id, price| HydrateScriptDependenciesRequest {
+        profile_name: f.profile.clone(),
+        table_name: "invoices".into(),
+        row_id,
+        row_data: HashMap::from([("Price".into(), money_cell(price, "EUR"))]),
+    };
+    let partial = server::table_script::hydrate_script_dependencies(&f.pool, request(id, "25.00")).await.unwrap();
+    assert_eq!(partial.aggregates[0].value, Some(money_cell("25.00", "EUR")));
+    let mut cleared = request(id, "30.00");
+    cleared.row_data.insert("Price in EUR".into(), CellValue { kind: Some(Kind::Empty(Default::default())) });
+    for draft in [request(0, "30.00"), cleared] {
+        let error = server::table_script::hydrate_script_dependencies(&f.pool, draft).await.unwrap_err();
         assert_eq!(message_key(&error), "server-conversion-aggregate-waiting");
     }
 }

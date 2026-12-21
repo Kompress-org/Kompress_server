@@ -670,19 +670,21 @@ pub(crate) async fn aggregate_dependency_value(
         "server-conversion-aggregate-waiting",
         &[("v0", target_table.to_owned())],
     );
-    if path.is_empty() {
+    // A partial request for a saved row can omit the generated column.
+    // In that case check the stored pair together below.
+    if path.is_empty()
+        && (current_row_id.is_none()
+            || column.is_none()
+            || (column.is_some_and(|column| row_data.contains_key(column))
+                && original.as_ref().is_none_or(|amount| row_data.contains_key(amount))))
+    {
         if let Some(amount) = &original
             && row_data.get(amount).is_some_and(|value| !value.is_empty())
             && column.and_then(|name| row_data.get(name)).is_none_or(Cell::is_empty)
         {
             return Err(waiting());
         }
-        if current_row_id.is_none() || column.is_none()
-            || (column.is_some_and(|column| row_data.contains_key(column))
-                && original.as_ref().is_none_or(|amount| row_data.contains_key(amount)))
-        {
-            return pending_current_row_aggregate_value(operation, column, row_data, money_currency, field_type);
-        }
+        return pending_current_row_aggregate_value(operation, column, row_data, money_currency, field_type);
     }
 
     let pending_link = if let Some(first) = path
