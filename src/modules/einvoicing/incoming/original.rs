@@ -323,6 +323,53 @@ mod tests {
     }
 
     #[sqlx::test(migrations = false)]
+    async fn matched_correction_requires_opening_the_full_review(pool: sqlx::PgPool) {
+        use crate::modules::einvoicing::tests::database::configure_supplier_pair;
+
+        let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
+        build_preset(&db).await;
+        let xml = correction_xml();
+        configure_supplier_pair(&db, EXPECTED.into(), xml.clone()).await;
+        let mut conn = db.acquire().await.unwrap();
+        let schema = service::require_enabled(&mut conn, PROFILE).await.unwrap();
+        let channel = storage::load_channel(&mut conn, schema, CHANNEL).await.unwrap();
+        drop(conn);
+        let original = receive(&db, writer.actor, schema, &channel, "original", EXPECTED).await;
+        incoming::decide(&db, writer.actor, &approval(&original)).await.unwrap();
+
+        let received = service::receive_documents(&db, writer.actor, false, &api::ReceiveDocumentsRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), archive: false,
+        }).await.unwrap();
+        assert!(received.failures.is_empty(), "{:?}", received.failures);
+        let summary = received.documents.iter().find(|row| row.provider_document_id == "in-2").unwrap();
+        let page = service::list_received(&db, &api::ListReceivedDocumentsRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), ..Default::default()
+        }).await.unwrap();
+        assert_eq!(page.documents.iter().find(|row| row.id == summary.id), Some(summary));
+        assert_eq!(summary.status(), api::ReceivedStatus::Pending);
+        assert_eq!(summary.validation(), api::ReceivedValidation::Unspecified);
+        assert!(summary.snapshot_sha256.is_empty());
+        assert!(summary.correction.is_none() && summary.correction_original_id.is_none());
+        let mut decision = approval(summary);
+        decision.acknowledge_payment_change = true;
+        assert_eq!(incoming::decide(&db, writer.actor, &decision).await.unwrap_err().code(), tonic::Code::FailedPrecondition);
+
+        let opened = service::get_received(&db, &api::GetReceivedDocumentRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), id: summary.id,
+        }).await.unwrap();
+        assert_eq!(opened.xml, xml);
+        assert_eq!(opened.invoice.unwrap().kind(), api::ReceivedKind::Correction);
+        let review = opened.document.unwrap();
+        assert_eq!(review.validation(), api::ReceivedValidation::V5Passed);
+        assert_eq!(review.correction_original_id, Some(original.id));
+        assert_eq!(review.correction.as_ref().unwrap().original_xml_sha256, original.xml_sha256);
+        assert!(!review.snapshot_sha256.is_empty());
+        decision.snapshot_sha256 = review.snapshot_sha256;
+        let accepted = incoming::decide(&db, writer.actor, &decision).await.unwrap();
+        assert_eq!(accepted.status(), api::ReceivedStatus::CorrectionAccepted);
+    }
+
+    #[sqlx::test(migrations = false)]
     async fn correction_waits_for_the_original_and_acceptance_is_terminal(pool: sqlx::PgPool) {
         let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
         build_preset(&db).await;
@@ -628,7 +675,7 @@ mod tests {
                 .replace(">12.00<", ">0.00<").replace(">30.00<", ">0.00<")
         };
         let pair = receive_supplier_pair(&db, writer.actor, "EUR", zero(EXPECTED), zero(&correction_xml())).await;
-        let original = incoming::decide(&db, writer.actor, &approval(&pair.documents[0])).await.unwrap();
+        let original = incoming::decide(&db, writer.actor, &approval(&pair[0])).await.unwrap();
         let closed = incoming::close_without_posting(&db, writer.actor, &api::CloseReceivedWithoutPostingRequest {
             profile_name: PROFILE.into(),
             channel: CHANNEL.into(),
@@ -640,7 +687,7 @@ mod tests {
             confirm_no_impact: true,
         }).await.unwrap();
         assert_eq!(closed.status(), api::ReceivedStatus::ClosedWithoutPosting);
-        let correction = &pair.documents[1];
+        let correction = &pair[1];
         assert_eq!(correction.status(), api::ReceivedStatus::Blocked);
         let current = incoming::refresh(&db, writer.actor, &api::RefreshReceivedDocumentRequest {
             profile_name: PROFILE.into(),

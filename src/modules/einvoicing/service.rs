@@ -764,14 +764,7 @@ pub(crate) async fn receive_documents(
             error,
         };
         match inbox.take_up(&id).await {
-            Ok(Taken::Finished(mut document)) => {
-                // Keep full comparisons and active payment details on individual reads.
-                document.correction = None;
-                document.correction_original_id = None;
-                document.active_payment_correction = None;
-                document.active_payment_correction_id = None;
-                response.documents.push(document);
-            }
+            Ok(Taken::Finished(document)) => response.documents.push(document),
             Ok(Taken::Settled) => {}
             Ok(Taken::Busy) => continue,
             Err(error) => {
@@ -903,10 +896,7 @@ impl Inbox<'_> {
             },
         )
         .await?;
-        let document = storage::received_with_xml(&mut tx, channel, id)
-            .await?
-            .and_then(|found| found.document)
-            .ok_or_else(|| crate::error::internal("the received document is missing"))?;
+        let document = storage::received_summary(&mut tx, channel, id).await?;
         tx.commit().await.map_err(crate::error::internal)?;
         Ok(Some(document))
     }

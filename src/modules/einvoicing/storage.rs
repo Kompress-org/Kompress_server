@@ -1299,6 +1299,24 @@ fn received_document(channel: &Channel, row: &sqlx::postgres::PgRow) -> Result<a
     })
 }
 
+/// Return the same summary on settlement as on a list read. Only a verified
+/// detail read can supply the snapshot and comparison for a decision.
+pub(super) async fn received_summary(
+    connection: &mut PgConnection,
+    channel: &Channel,
+    id: i64,
+) -> Result<api::ReceivedDocument, Status> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {RECEIVED_COLUMNS} {RECEIVED_FROM} WHERE channel_id = $1 AND id = $2"
+    )))
+    .bind(channel.id)
+    .bind(id)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?;
+    received_document(channel, &row)
+}
+
 /// Up to `limit` received documents older than `before_id` (any when None),
 /// newest first.
 pub(crate) async fn received_page(

@@ -2256,8 +2256,8 @@ pub(super) mod database {
         let credit_note = &received.documents[0];
         assert!(credit_note.settled);
         assert_eq!(credit_note.status(), api::ReceivedStatus::Pending, "{}", credit_note.review_error);
-        assert_eq!(credit_note.validation(), api::ReceivedValidation::V3Passed);
-        assert!(!credit_note.snapshot_sha256.is_empty());
+        assert_eq!(credit_note.validation(), api::ReceivedValidation::Unspecified);
+        assert!(credit_note.snapshot_sha256.is_empty());
         assert!(credit_note.import_id.is_none());
         assert!(credit_note.record_id.is_none());
         assert_eq!(credit_note.problem_count, 0);
@@ -2271,9 +2271,11 @@ pub(super) mod database {
             },
         )
         .await
-        .unwrap()
-        .invoice
         .unwrap();
+        let review = credit.document.unwrap();
+        assert_eq!(review.validation(), api::ReceivedValidation::V3Passed);
+        assert!(!review.snapshot_sha256.is_empty());
+        let credit = credit.invoice.unwrap();
         assert_eq!(credit.number, "CN-7");
         assert_eq!(credit.kind(), api::ReceivedKind::CreditNote);
         let misdirected = &received.documents[1];
@@ -2281,10 +2283,16 @@ pub(super) mod database {
         assert!(misdirected.record_id.is_none());
         assert!(misdirected.import_id.is_none());
         assert_eq!(misdirected.status(), api::ReceivedStatus::Blocked);
-        assert_eq!(misdirected.validation(), api::ReceivedValidation::V3Blocked);
+        assert_eq!(misdirected.validation(), api::ReceivedValidation::Unspecified);
+        assert!(misdirected.snapshot_sha256.is_empty());
         let error = &misdirected.review_error;
         assert!(error.contains("0245:1111111111"), "{error}");
-        let blocked = incoming::decide(&db, writer.actor, &approval(misdirected)).await.unwrap_err();
+        let review = service::get_received(&db, &api::GetReceivedDocumentRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), id: misdirected.id,
+        }).await.unwrap().document.unwrap();
+        assert_eq!(review.validation(), api::ReceivedValidation::V3Blocked);
+        assert!(!review.snapshot_sha256.is_empty());
+        let blocked = incoming::decide(&db, writer.actor, &approval(&review)).await.unwrap_err();
         assert_eq!(blocked.code(), tonic::Code::FailedPrecondition);
         let acknowledged = |seen: &[Seen]| {
             seen.iter()
@@ -2438,6 +2446,7 @@ pub(super) mod database {
         assert_eq!(second.next_before_id, 0);
         let all = service::list_received(&db, &page(0, 0)).await.unwrap();
         assert_eq!(ids(&all.documents), ["in-3", "in-2", "in-1"]);
+        assert_eq!(all.documents, [misdirected.clone(), credit_note.clone(), invoice_in.clone()]);
         assert!(all.documents.iter().all(|document| document.snapshot_sha256.is_empty()));
         assert_eq!(all.next_before_id, 0);
         let opened = service::get_received(
@@ -2515,7 +2524,7 @@ pub(super) mod database {
 
     async fn receive_supplier_invoices(
         db: &DatabaseContext, actor: uuid::Uuid, currency: &'static str,
-    ) -> api::ReceiveDocumentsResponse {
+    ) -> Vec<api::ReceivedDocument> {
         receive_supplier_pair(db, actor, currency, EXPECTED.replace("EUR", currency), midpoint_invoice(currency)).await
     }
 
@@ -2584,11 +2593,9 @@ pub(super) mod database {
         ).await.unwrap();
     }
 
-    pub(in crate::modules::einvoicing) async fn receive_supplier_pair(
-        db: &DatabaseContext, actor: uuid::Uuid, currency: &'static str, first: String, second: String,
-    ) -> api::ReceiveDocumentsResponse {
-        setup_accounts(db, currency).await;
-        build_preset(db).await;
+    pub(in crate::modules::einvoicing) async fn configure_supplier_pair(
+        db: &DatabaseContext, first: String, second: String,
+    ) {
         let (endpoint, _) = sapi_stub(Box::new(move |request, before| {
             if matches!(request.path.as_str(), "/sapi/document/receive/in-2" | "/sapi/document/receive/gone") {
                 let id = request.path.rsplit('/').next().unwrap();
@@ -2618,13 +2625,34 @@ pub(super) mod database {
             inbound_mapping: RECEIVED_INVOICE.into(),
             ..Default::default()
         }).await.unwrap();
+    }
+
+    pub(in crate::modules::einvoicing) async fn receive_supplier_pair(
+        db: &DatabaseContext, actor: uuid::Uuid, currency: &'static str, first: String, second: String,
+    ) -> Vec<api::ReceivedDocument> {
+        setup_accounts(db, currency).await;
+        build_preset(db).await;
+        configure_supplier_pair(db, first, second).await;
         let received = service::receive_documents(db, actor, false, &api::ReceiveDocumentsRequest {
             profile_name: PROFILE.into(),
             channel: CHANNEL.into(),
             archive: false,
         }).await.unwrap();
         assert_eq!(received.documents.len(), 4, "{:?}", received.failures);
-        received
+        let mut reviews = Vec::new();
+        for summary in received.documents {
+            assert!(summary.snapshot_sha256.is_empty());
+            assert_eq!(summary.validation(), api::ReceivedValidation::Unspecified);
+            assert!(summary.vat_differences.is_empty() && summary.discrepancies.is_empty());
+            let review = service::get_received(db, &api::GetReceivedDocumentRequest {
+                profile_name: PROFILE.into(), channel: CHANNEL.into(), id: summary.id,
+            }).await.unwrap().document.unwrap();
+            assert_eq!(summary.has_vat_rounding, review.has_vat_rounding);
+            assert_eq!(summary.has_calculation_warning, review.has_calculation_warning);
+            assert!(!review.snapshot_sha256.is_empty());
+            reviews.push(review);
+        }
+        reviews
     }
 
     #[sqlx::test(migrations = false)]
@@ -2641,10 +2669,10 @@ pub(super) mod database {
     <cbc:PayableAmount currencyID="EUR">0.00</cbc:PayableAmount>"#,
         );
         let received = receive_supplier_pair(&db, writer.actor, "EUR", warned, prepaid).await;
-        let paid = incoming::decide(&db, writer.actor, &approval(&received.documents[1])).await.unwrap();
+        let paid = incoming::decide(&db, writer.actor, &approval(&received[1])).await.unwrap();
         assert_eq!(paid.accounting(), api::ReceivedAccounting::Journal);
         assert!(incoming::close_without_posting(&db, writer.actor, &closure(&paid)).await.is_err());
-        let original = &received.documents[0];
+        let original = &received[0];
         let mut decision = approval(original);
         decision.acknowledge_vat_rounding = true;
         decision.acknowledge_calculation_warning = true;
@@ -2746,9 +2774,9 @@ pub(super) mod database {
             .replace(">1</cbc:InvoicedQuantity>", ">-4</cbc:InvoicedQuantity>")
             .replace(">30.00</cbc:LineExtensionAmount>", ">-120.00</cbc:LineExtensionAmount>");
         let received = receive_supplier_pair(&db, writer.actor, "EUR", zero, offsets).await;
-        let approved = incoming::decide(&db, writer.actor, &approval(&received.documents[0])).await.unwrap();
+        let approved = incoming::decide(&db, writer.actor, &approval(&received[0])).await.unwrap();
         assert_eq!(approved.accounting(), NoImpact);
-        let offset = incoming::decide(&db, writer.actor, &approval(&received.documents[1])).await.unwrap();
+        let offset = incoming::decide(&db, writer.actor, &approval(&received[1])).await.unwrap();
         assert_eq!(offset.accounting(), NeedsReview);
         assert!(incoming::close_without_posting(&db, writer.actor, &closure(&offset)).await.is_err());
         let close = closure(&approved);
@@ -2767,7 +2795,7 @@ pub(super) mod database {
         assert!(closed.journal_id.is_none() && closed.journaled_by.is_empty());
         assert!(incoming::withdraw(&db, writer.actor, &withdrawal(&closed)).await.is_err());
         assert!(incoming::close_without_posting(&db, writer.actor, &close).await.is_err());
-        let duplicate = approval(&received.documents[3]);
+        let duplicate = approval(&received[3]);
         assert_eq!(incoming::decide(&db, writer.actor, &duplicate).await.unwrap_err().code(), Code::AlreadyExists);
         let entries = service::list_received_history(&db, &history(approved.id)).await.unwrap().events;
         assert_eq!(entries.len(), 3);
@@ -2788,8 +2816,8 @@ pub(super) mod database {
         let (db, writer) = setup(&pool, &["xml", "einvoicing", "accounting"]).await;
         let (indexer, _rx) = mpsc::channel(64);
         let received = receive_supplier_invoices(&db, writer.actor, "EUR").await;
-        let a = approval(&received.documents[0]);
-        let b = approval(&received.documents[3]);
+        let a = approval(&received[0]);
+        let b = approval(&received[3]);
         assert_eq!(a.xml_sha256, b.xml_sha256);
         let mut stale = a.clone();
         stale.acknowledge_vat_rounding = true;
@@ -2831,9 +2859,9 @@ pub(super) mod database {
         assert_eq!(error.code(), tonic::Code::Unauthenticated);
         let error = grpc.list_received_history(tonic::Request::new(history(a.id))).await.unwrap_err();
         assert_eq!(error.code(), tonic::Code::Unauthenticated);
-        let error = grpc.withdraw_received_decision(tonic::Request::new(withdrawal(&received.documents[0]))).await.unwrap_err();
+        let error = grpc.withdraw_received_decision(tonic::Request::new(withdrawal(&received[0]))).await.unwrap_err();
         assert_eq!(error.code(), tonic::Code::Unauthenticated);
-        let error = grpc.close_received_without_posting(tonic::Request::new(closure(&received.documents[0]))).await.unwrap_err();
+        let error = grpc.close_received_without_posting(tonic::Request::new(closure(&received[0]))).await.unwrap_err();
         assert_eq!(error.code(), tonic::Code::Unauthenticated);
         let error = grpc.create_received_journal(tonic::Request::new(request.clone())).await.unwrap_err();
         assert_eq!(error.code(), tonic::Code::Unauthenticated);
@@ -2876,7 +2904,7 @@ pub(super) mod database {
         };
         let schema_id = relations.schema_id();
         let mut stale_review = request.clone();
-        stale_review.snapshot_sha256 = received.documents[1].snapshot_sha256.clone();
+        stale_review.snapshot_sha256 = received[1].snapshot_sha256.clone();
         let stale_preview = incoming::preview_journal(&db, &stale_review).await.unwrap_err();
         assert_eq!(stale_preview.code(), tonic::Code::FailedPrecondition);
         let stale_error = incoming::create_journal(&db, &indexer, writer.actor, &stale_review).await.unwrap_err();
@@ -2967,7 +2995,7 @@ pub(super) mod database {
         let warned = price(">30.01</cbc:PriceAmount>");
         let invalid = price(">30.03</cbc:PriceAmount>").replace("FA-2027-0001", "FA-2027-0002");
         let received = receive_supplier_pair(&db, writer.actor, "EUR", warned.clone(), invalid).await;
-        let receipt = &received.documents[0];
+        let receipt = &received[0];
         assert_eq!(receipt.status(), api::ReceivedStatus::Pending);
         assert_eq!(receipt.validation(), api::ReceivedValidation::V3Warnings);
         assert!(receipt.has_calculation_warning);
@@ -2987,7 +3015,7 @@ pub(super) mod database {
         assert_eq!(issue.line_id, "2");
         assert_eq!(issue.difference.as_ref().unwrap().amount, "-0.01");
 
-        let blocked = &received.documents[1];
+        let blocked = &received[1];
         assert_eq!(blocked.validation(), api::ReceivedValidation::V3Blocked);
         assert_eq!(blocked.status(), api::ReceivedStatus::Blocked);
         assert_eq!(blocked.discrepancies[0].severity(), api::Severity::Error);
@@ -3041,7 +3069,7 @@ pub(super) mod database {
         let (db, writer) = setup(&pool, &["xml", "einvoicing", "accounting"]).await;
         let (indexer, _rx) = mpsc::channel(64);
         let received = receive_supplier_invoices(&db, writer.actor, "EUR").await;
-        let receipt = &received.documents[1];
+        let receipt = &received[1];
         assert_eq!(receipt.status(), api::ReceivedStatus::Pending);
         assert_eq!(receipt.validation(), api::ReceivedValidation::V3Warnings);
         assert!(receipt.has_vat_rounding);
@@ -3069,14 +3097,14 @@ pub(super) mod database {
         assert_eq!(incoming::decide(&db, writer.actor, &decision).await.unwrap_err().code(), Code::FailedPrecondition);
         decision.acknowledge_vat_rounding = true;
         let mut stale = decision.clone();
-        stale.snapshot_sha256 = received.documents[0].snapshot_sha256.clone();
+        stale.snapshot_sha256 = received[0].snapshot_sha256.clone();
         assert_eq!(incoming::decide(&db, writer.actor, &stale).await.unwrap_err().code(), Code::FailedPrecondition);
         let approved = incoming::decide(&db, writer.actor, &decision).await.unwrap();
         assert_eq!(approved.vat_acknowledged_by, writer.actor.to_string());
         assert!(!approved.vat_acknowledged_at.is_empty());
         assert_eq!(approved.vat_acknowledged_at, approved.decided_at);
         assert_eq!(incoming::decide(&db, writer.actor, &decision).await.unwrap(), approved);
-        let mut duplicate = approval(&received.documents[2]);
+        let mut duplicate = approval(&received[2]);
         duplicate.acknowledge_vat_rounding = true;
         assert_eq!(incoming::decide(&db, writer.actor, &duplicate).await.unwrap_err().code(), Code::AlreadyExists);
         duplicate.decision = api::ReceivedDecision::Reject.into();
@@ -3166,7 +3194,7 @@ pub(super) mod database {
         let (db, writer) = setup(&pool, &["xml", "einvoicing", "accounting", "exchange_rates"]).await;
         let (indexer, _rx) = mpsc::channel(64);
         let received = receive_supplier_invoices(&db, writer.actor, "USD").await;
-        let a = approval(&received.documents[0]);
+        let a = approval(&received[0]);
         let approved = incoming::decide(&db, writer.actor, &a).await.unwrap();
         let mut request = api::CreateReceivedJournalRequest {
             profile_name: PROFILE.into(),
@@ -3249,7 +3277,7 @@ pub(super) mod database {
         }
 
         // A VAT warning is acknowledged after preview and is independent of FX rounding.
-        let mut decision = approval(&received.documents[1]);
+        let mut decision = approval(&received[1]);
         decision.acknowledge_vat_rounding = true;
         let approved = incoming::decide(&db, writer.actor, &decision).await.unwrap();
         let mut warned = midpoint_journal(&approved, "USD");
