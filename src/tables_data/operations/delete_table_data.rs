@@ -140,9 +140,11 @@ async fn delete_table_data_attempt_with_transaction(
     };
     let context_query = format!(
         "SELECT id, deleted, row_revision, {version},
-                EXISTS (SELECT 1 FROM table_definition_conversions conversion
-                        JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
-                        WHERE amount.table_definition_id = $2) AS has_conversions
+                EXISTS (SELECT 1 FROM table_definition_columns field
+                        WHERE field.table_definition_id = $2 AND (
+                            EXISTS (SELECT 1 FROM table_definition_conversions c WHERE c.converted_column_id = field.id)
+                            OR EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.output_column_id = field.id)
+                        )) AS has_conversions
          FROM {} WHERE id = $1 AND {scope} FOR UPDATE",
         qualified_table,
     );

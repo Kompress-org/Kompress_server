@@ -22,6 +22,7 @@ use crate::column_types::row_currency::CurrencySources;
 use crate::error::internal;
 use crate::ledgers::posting::LedgerPosting;
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
+use crate::steel::snapshot::{AggregateInput, aggregate_inputs as money_inputs};
 use crate::table_script::dependencies::{DependencyKind, RelationshipHop, ScriptDependencyContext};
 use crate::table_script::derived::{DerivedModel, Input, effective_requirements};
 use crate::tables_data::row_locks::{self, RowMutationKind};
@@ -525,13 +526,38 @@ struct Lookup {
     target: String,
 }
 
-/// A populated line contributes through both columns, even while the target
-/// amount is waiting for its rate. Empty optional amounts contribute neither.
-pub(super) fn line_inputs(columns: &[ConversionColumn], row: &PhysicalRow<Cell>) -> BTreeSet<String> {
-    columns.iter().filter_map(|column| column.member.as_ref())
-        .filter(|member| row.get(&member.amount).is_some_and(|value| !value.is_empty()))
-        .flat_map(|member| [member.amount.clone(), member.converted.clone()])
-        .collect()
+/// Resolve linked targets in one pass. Direct conversions already have their
+/// source and result columns available on the writer.
+pub(super) async fn line_amounts(
+    tx: &mut Transaction<'_, Postgres>,
+    context: &SaveContext<'_>,
+    columns: &[ConversionColumn],
+    model: &DerivedModel,
+) -> Result<Vec<AggregateInput>, Status> {
+    if !model.projection_outputs().is_empty() {
+        return money_inputs(tx, context.profile_name, &context.source.relation, None).await;
+    }
+    Ok(columns.iter().filter_map(|column| column.member.as_ref()).map(|member| AggregateInput {
+        output: member.converted.clone(), physical_name: member.amount.clone(), projected: false,
+    }).collect())
+}
+
+fn include_amount(inputs: &mut BTreeSet<String>, amount: &AggregateInput) {
+    if !amount.projected { inputs.insert(amount.physical_name.clone()); }
+    inputs.insert(amount.output.clone());
+}
+
+/// A pending amount still contributes to the total's completeness. For a
+/// projected target, check the local link, including when its value is absent.
+pub(super) fn line_inputs(amounts: &[AggregateInput], row: &PhysicalRow<Cell>) -> BTreeSet<String> {
+    let present = |name: &str| row.get(name).is_some_and(|value| !value.is_empty());
+    let mut inputs = BTreeSet::new();
+    for amount in amounts {
+        if present(&amount.physical_name) || (amount.projected && present(&amount.output)) {
+            include_amount(&mut inputs, amount);
+        }
+    }
+    inputs
 }
 
 /// Readers can only reach the line while it is still live.
@@ -543,14 +569,20 @@ pub(super) async fn guard_line_removal(
     record_id: i64,
     actor: Option<Uuid>,
 ) -> Result<(), Status> {
+    let amounts = money_inputs(tx, profile_name, &source.relation, None).await?;
+    if amounts.is_empty() { return Ok(()) }
+    let present = amounts.iter().map(|amount| {
+        format!("{} IS NOT NULL OR {} IS NOT NULL", quote(&amount.physical_name), quote(&amount.output))
+    }).collect::<Vec<_>>().join(", ");
+    let populated: Vec<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT ARRAY[{present}] FROM {} WHERE id = $1", source.read_sql(),
+    ))).bind(record_id).fetch_one(&mut **tx).await.map_err(internal)?;
+    let mut inputs = BTreeSet::new();
+    for (amount, present) in amounts.iter().zip(populated) {
+        if present { include_amount(&mut inputs, amount); }
+    }
+    if inputs.is_empty() { return Ok(()) }
     let mappings = load_table_column_mappings(&mut **tx, table_definition_id, &[]).await.map_err(internal)?;
-    let columns = conversion::load(&mut **tx, table_definition_id, &mappings).await?;
-    let sources = CurrencySources::load(tx, table_definition_id, &mappings).await?;
-    let values = conversion::read_saved(tx, &columns, &sources, source, record_id).await?;
-    let inputs = columns.iter().zip(values)
-        .filter_map(|(column, value)| value.amount.and(column.member.as_ref()))
-        .flat_map(|member| [member.amount.clone(), member.converted.clone()])
-        .collect();
     let names = ColumnNames::from_mappings(&mappings)?;
     let context = SaveContext { profile_name, table_definition_id, source, names: &names, record_id, actor };
     guard_stored_calculations(tx, &context, &inputs, None).await
@@ -604,7 +636,7 @@ pub(super) async fn guard_stored_calculations(
     for reader in readers {
         // A move changes membership only along the link on this line.
         // Incoming lookups still point to the same amount.
-        if let Some(links) = moved_links {
+        if let Some(links) = moved_links && !links.contains(&reader.input) {
             let Some(hop) = reader.path.last() else { continue };
             if !reader.projections.is_empty() || hop.fk_source_table == hop.from_table || !links.contains(&hop.fk_column) {
                 continue;

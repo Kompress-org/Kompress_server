@@ -568,39 +568,40 @@ fn dependency_column_sql(source: &str, column: &str, cast: &str) -> Result<Strin
 }
 
 #[derive(sqlx::FromRow)]
-struct AggregateInput {
-    physical_name: String,
-    projected: bool,
+pub(crate) struct AggregateInput {
+    pub(crate) output: String,
+    pub(crate) physical_name: String,
+    pub(crate) projected: bool,
 }
 
 /// An original amount requires a target. A projection can hide that original,
 /// so require a result whenever the local link is present. Use the same
 /// visible row as the aggregate, including any pinned or suspended values.
-async fn aggregate_input(
+pub(crate) async fn aggregate_inputs(
     tx: &mut Transaction<'_, Postgres>,
     schema: &str,
     table: &str,
-    column: &str,
-) -> Result<Option<AggregateInput>, Status> {
+    column: Option<&str>,
+) -> Result<Vec<AggregateInput>, Status> {
     sqlx::query_as(
-        "WITH RECURSIVE sources(id, local_link) AS (
-             SELECT output.id, NULL::BIGINT
+        "WITH RECURSIVE sources(id, result_column, local_link) AS (
+             SELECT output.id, output.physical_name, NULL::BIGINT
              FROM active_table_definitions target
              JOIN schemas profile ON profile.id = target.schema_id
              JOIN table_definition_columns output ON output.table_definition_id = target.id
-             WHERE profile.name = $1 AND target.table_name = $2 AND output.physical_name = $3
+             WHERE profile.name = $1 AND target.table_name = $2 AND ($3::TEXT IS NULL OR output.physical_name = $3)
              UNION
-             SELECT p.source_column_id, COALESCE(sources.local_link, p.link_column_id)
+             SELECT p.source_column_id, sources.result_column, COALESCE(sources.local_link, p.link_column_id)
              FROM sources
              JOIN table_definition_link_projections p ON p.output_column_id = sources.id
          )
-         SELECT input.physical_name, sources.local_link IS NOT NULL AS projected
+         SELECT sources.result_column AS output, input.physical_name, sources.local_link IS NOT NULL AS projected
          FROM sources
          JOIN table_definition_conversions conversion ON conversion.converted_column_id = sources.id
          JOIN table_definition_columns input ON input.id = COALESCE(sources.local_link, conversion.amount_column_id)",
     )
     .bind(schema).bind(table).bind(column)
-    .fetch_optional(&mut **tx).await.map_err(crate::error::internal)
+    .fetch_all(&mut **tx).await.map_err(crate::error::internal)
 }
 
 pub(crate) async fn aggregate_dependency_value(
@@ -677,7 +678,7 @@ pub(crate) async fn aggregate_dependency_value(
     };
 
     let input = match (money_currency, column) {
-        (Some(_), Some(column)) => aggregate_input(tx, schema_name, target_table, column).await?,
+        (Some(_), Some(column)) => aggregate_inputs(tx, schema_name, target_table, Some(column)).await?.pop(),
         _ => None,
     };
     let required = input.as_ref().map(|input| input.physical_name.as_str());

@@ -196,6 +196,7 @@ async fn current_row_aggregate_requires_a_target_value_even_in_the_original_curr
 #[serial_test::serial(db)]
 async fn projected_target_aggregates_require_values_for_present_links_only() {
     use common::proto::kompress::table_definition::{LinkMode, LinkedValueDefinition};
+    use common::proto::kompress::tables_data::DeleteTableDataRequest;
 
     let f = Fixture::new().await;
     f.quotes().await;
@@ -222,10 +223,15 @@ async fn projected_target_aggregates_require_values_for_present_links_only() {
     let (ready, _) = f.post("quotes", quote_row("110.00")).await.unwrap();
     let (invoice, _) = f.post("invoices", vec![("Label", text("Order"))]).await.unwrap();
     f.post("items", vec![("Invoice", link(invoice))]).await.unwrap();
+    let mut products = Vec::new();
     for quote in [waiting, ready] {
         let (product, _) = f.post("products", vec![("Quote", link(quote))]).await.unwrap();
+        products.push(product);
         f.post("items", vec![("Invoice", link(invoice)), ("Product", link(product))]).await.unwrap();
     }
+    let (saved, saved_revision) = f.post("invoices", vec![("Label", text("Saved"))]).await.unwrap();
+    let row = |product| vec![("Invoice", link(saved)), ("Product", link(product))];
+    let (item, item_revision) = f.post("items", row(products[1])).await.unwrap();
 
     // An ordinary optional money column can be empty, even on a linked product.
     script(&f, "invoices", r#"(steel_related_aggregate "sum" "items" "Extra" "items")"#).await;
@@ -233,6 +239,32 @@ async fn projected_target_aggregates_require_values_for_present_links_only() {
     script(&f, "invoices", r#"(steel_related_aggregate "sum" "items" "Cost" "items")"#).await;
     let error = aggregate(&f, invoice).await.unwrap_err();
     assert_eq!(message_key(&error), "server-conversion-aggregate-linked");
+
+    // The line has no conversion of its own. Its linked cost still matters
+    // when it is added to a saved total, moved, relinked or removed.
+    f.put("invoices", saved, saved_revision, vec![("Total", money_cell("100.00", "EUR"))]).await.unwrap();
+    f.post("items", vec![("Invoice", link(saved))]).await.unwrap();
+    for product in products.iter().copied() {
+        let error = f.post("items", row(product)).await.unwrap_err();
+        let blocker = common::grpc_error::rate_dependency_blocker(&error).unwrap();
+        assert_eq!(blocker.input_column, "Cost");
+        assert_eq!(blocker.calculation_column, "Total");
+    }
+    let error = f.put("items", item, item_revision, vec![("Invoice", link(invoice))]).await.unwrap_err();
+    assert_eq!(message_key(&error), "server-conversion-dependent");
+    let mut request = f.review(item, item_revision, vec![("Product", link(products[0]))], &[]);
+    request.update.as_mut().unwrap().table_name = "items".into();
+    let error = f.preview(&request).await.unwrap_err();
+    assert_eq!(message_key(&error), "server-conversion-dependent");
+    let error = server::tables_data::delete_table_data(
+        &f.pool, DeleteTableDataRequest {
+            profile_name: f.profile.clone(), table_name: "items".into(), record_id: item,
+            expected_revision: item_revision,
+        },
+        &f.service.indexer_tx, Some(f.actor),
+    ).await.unwrap_err();
+    assert_eq!(message_key(&error), "server-conversion-dependent");
+    assert_eq!(aggregate(&f, saved).await.unwrap(), money_cell("100.00", "EUR"));
     f.put("quotes", waiting, revision, vec![]).await.unwrap();
     assert_eq!(aggregate(&f, invoice).await.unwrap(), money_cell("150.00", "EUR"));
 }

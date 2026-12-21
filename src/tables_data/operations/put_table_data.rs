@@ -1453,7 +1453,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
                 .map_err(crate::error::internal)?;
         for ((column, _), differs) in assignments.iter().zip(differences) {
             if differs {
-                if !conversions.is_empty() && logical_types.get(column).and_then(FieldType::link_target).is_some() {
+                if logical_types.get(column).and_then(FieldType::link_target).is_some() {
                     moved_links.insert(column.clone());
                 }
                 changed.push(column.clone());
@@ -1614,10 +1614,21 @@ pub(super) async fn put_table_data_attempt_with_transaction(
 
     // A move can leave every money value unchanged. Check the original
     // membership before the link moves, and the destination after the write.
-    if !moved_links.is_empty() {
-        let inputs = super::rate_cascade::line_inputs(&conversions, &current_row_data);
+    let moved_amounts = if moved_links.is_empty() {
+        Vec::new()
+    } else {
+        let amounts = super::rate_cascade::line_amounts(tx, &save_context, &conversions, &derived_model).await?;
+        // Changing which product a line reads can change its projected cost
+        // without changing which invoice the line belongs to.
+        for amount in &amounts {
+            if amount.projected && moved_links.contains(&amount.physical_name) {
+                moved_links.insert(amount.output.clone());
+            }
+        }
+        let inputs = super::rate_cascade::line_inputs(&amounts, &current_row_data);
         super::rate_cascade::guard_stored_calculations(tx, &save_context, &inputs, Some(&moved_links)).await?;
-    }
+        amounts
+    };
     let wrote_data = !changed.is_empty();
     if wrote_data {
         let mut affected = changed.iter().cloned().collect::<BTreeSet<_>>();
@@ -1717,8 +1728,8 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     if let Some(plan) = terms {
         plan.save(tx, table_def.id, updated_id).await?;
     }
-    if !moved_links.is_empty() {
-        let inputs = super::rate_cascade::line_inputs(&conversions, &final_context_data);
+    if !moved_amounts.is_empty() {
+        let inputs = super::rate_cascade::line_inputs(&moved_amounts, &final_context_data);
         super::rate_cascade::guard_stored_calculations(tx, &save_context, &inputs, Some(&moved_links)).await?;
     }
 

@@ -1374,7 +1374,8 @@ async fn post_table_data_attempt(
     )?;
     // A new amount changes the inputs of related totals even when its rate
     // is missing and settlement writes nothing. Include scripted amounts too.
-    let mut aggregate_inputs = super::rate_cascade::line_inputs(&conversions, &script_data);
+    let amounts = super::rate_cascade::line_amounts(tx, &save_context, &conversions, &derived_model).await?;
+    let mut aggregate_inputs = super::rate_cascade::line_inputs(&amounts, &script_data);
     aggregate_inputs.extend(plan.changed_columns().iter().cloned());
     super::rate_cascade::guard_stored_calculations(tx, &save_context, &aggregate_inputs, None).await?;
     crate::column_types::conversion::apply_settlement(&mut *tx, plan, &save_context).await?;
