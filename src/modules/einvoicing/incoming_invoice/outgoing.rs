@@ -1,6 +1,35 @@
 //! Cross-field rules that must run on the issued values, regardless of
 //! which application populated the tables. Incoming parsing stays separate.
-use super::{Adjustment, AdjustmentKind, CAC, CBC, Decimal, Invoice, Kind, Node, Status, invalid_document};
+use super::{
+    Adjustment, AdjustmentKind, CAC, CBC, Decimal, Invoice, Issue, Kind, Node, Severity, Status,
+    VatCategory, invalid_document,
+};
+
+#[derive(Default)]
+struct Findings(Vec<Issue>);
+
+impl Findings {
+    fn error(&mut self, path: &str, message: impl Into<String>) {
+        self.0.push(Issue {
+            severity: Severity::Error,
+            path: path.into(),
+            message: message.into(),
+        });
+    }
+
+    fn check(&mut self, path: &str, result: Result<(), Status>) {
+        if let Err(error) = result {
+            self.error(path, error.message());
+        }
+    }
+
+    fn identifier(&mut self, path: &str, result: Result<bool, Status>) -> bool {
+        result.unwrap_or_else(|error| {
+            self.error(path, error.message());
+            false
+        })
+    }
+}
 
 fn adjustment(item: &Adjustment, line: bool) -> Result<(), Status> {
     if item.reason.is_empty() && item.reason_code.is_empty() {
@@ -21,15 +50,27 @@ fn adjustment(item: &Adjustment, line: bool) -> Result<(), Status> {
         AdjustmentKind::Charge => include_str!("UNCL7161.txt"),
     };
     if !item.reason_code.is_empty() && !codes.split_ascii_whitespace().any(|c| c == item.reason_code) {
-        return Err(invalid_document("Invalid allowance or charge reason code"));
+        return Err(invalid_document(match item.kind {
+            AdjustmentKind::Allowance => "BR-CL-19 invalid allowance reason code",
+            AdjustmentKind::Charge => "BR-CL-20 invalid charge reason code",
+        }));
     }
     Ok(())
 }
 
+fn scheme_id(node: Node<'_>) -> Result<Option<&str>, Status> {
+    if node.0.attributes.iter().any(|(name, _)| name.namespace.is_none() && name.local == "schemeID") {
+        return node.attribute("schemeID").map(Some);
+    }
+    Ok(None)
+}
+
 fn registration(party: Node<'_>) -> Result<Option<&str>, Status> {
-    party
-        .one(CAC, "PartyLegalEntity")?
-        .optional_value("CompanyID")
+    let Some(company) = party.one(CAC, "PartyLegalEntity")?.optional(CBC, "CompanyID")? else {
+        return Ok(None);
+    };
+    scheme_id(company)?;
+    company.text().map(Some)
 }
 
 fn slovak_party(party: Node<'_>) -> Result<(), Status> {
@@ -38,7 +79,7 @@ fn slovak_party(party: Node<'_>) -> Result<(), Status> {
         address.value(field)?;
     }
     if let Some(company) = party.one(CAC, "PartyLegalEntity")?.optional(CBC, "CompanyID")?
-        && company.attribute("schemeID").ok() == Some("0158")
+        && scheme_id(company)? == Some("0158")
         && !digits(company.text()?, 8)
     {
         return Err(invalid_document("Invalid Slovak IČO"));
@@ -65,158 +106,195 @@ fn digits(value: &str, count: usize) -> bool {
     value.len() == count && value.bytes().all(|b| b.is_ascii_digit())
 }
 
-pub(super) fn validate(root: Node<'_>, invoice: &Invoice) -> Result<(), Status> {
-    if !matches!(invoice.kind, Kind::Invoice) {
-        return Ok(());
-    }
-    if *invoice.payable.0.amount() > Decimal::ZERO
-        && root.optional_value("DueDate")?.is_none()
-        && root
-            .optional(CAC, "PaymentTerms")?
-            .map(|terms| terms.value("Note"))
-            .transpose()?
-            .is_none()
-    {
-        return Err(invalid_document(
-            "BR-CO-25 requires DueDate or PaymentTerms",
-        ));
-    }
-    for payment in root.children(CAC, "PaymentMeans") {
-        match payment.value("PaymentMeansCode")? {
-            "30" | "58" => {
-                payment
-                    .one(CAC, "PayeeFinancialAccount")?
-                    .value("ID")
-                    .map_err(|_| invalid_document("BR-61 requires a payment account"))?;
-            }
-            "49" | "59" => {
-                payment
-                    .one(CAC, "PaymentMandate")?
-                    .value("ID")
-                    .map_err(|_| invalid_document("PEPPOL-EN16931-R061 requires a mandate"))?;
-            }
-            _ => {}
+// Check these paths before parsing the account so that an absent account
+// and a missing ID inside an existing account report the same business rule.
+pub(super) fn payments(root: Node<'_>) -> Vec<Issue> {
+    let mut issues = Findings::default();
+    for (index, payment) in root.children(CAC, "PaymentMeans").enumerate() {
+        let (container, message) = match payment.value("PaymentMeansCode") {
+            Ok("30" | "58") => ("PayeeFinancialAccount", "BR-61 requires a payment account"),
+            Ok("49" | "59") => ("PaymentMandate", "PEPPOL-EN16931-R061 requires a mandate"),
+            _ => continue,
+        };
+        if payment.one(CAC, container).and_then(|n| n.value("ID")).is_err() {
+            let path = format!("cac:PaymentMeans[{}]/cac:{container}/cbc:ID", index + 1);
+            issues.error(&path, message);
         }
     }
-    for item in &invoice.adjustments {
-        adjustment(item, false)?;
-    }
-    for line in &invoice.lines {
-        for item in &line.pricing.adjustments {
-            adjustment(item, true)?;
-        }
-    }
+    issues.0
+}
 
-    let seller = root
-        .one(CAC, "AccountingSupplierParty")?
-        .one(CAC, "Party")?;
-    let buyer = root
-        .one(CAC, "AccountingCustomerParty")?
-        .one(CAC, "Party")?;
-    let domestic = [&invoice.supplier_details, &invoice.customer_details]
-        .iter()
-        .all(|party| {
-            party
-                .address
-                .as_ref()
-                .is_some_and(|address| address.country == "SK")
-        });
-    if domestic {
-        slovak_party(seller)?;
-        slovak_party(buyer)?;
-        if invoice.net.0.currency().iso_alpha_code != "EUR"
-            && root.optional_value("TaxCurrencyCode")? != Some("EUR")
-        {
-            return Err(invalid_document(
-                "Slovak VAT requires a separate EUR tax total",
-            ));
+fn has_seller_identifier(seller: Node<'_>) -> Result<bool, Status> {
+    let mut present = false;
+    for party in seller.children(CAC, "PartyIdentification") {
+        let id = party.one(CBC, "ID")?;
+        id.text()?;
+        present |= scheme_id(id)? != Some("SEPA");
+    }
+    Ok(present)
+}
+
+struct TaxContext {
+    seller_vat: bool,
+    buyer_vat: bool,
+    seller_tax: bool,
+    buyer_registration: bool,
+    seller_sk: bool,
+    representative: bool,
+}
+
+impl TaxContext {
+    fn check(&self, vat: Node<'_>, root: Node<'_>, invoice: &Invoice, path: &str, issues: &mut Findings) -> Result<(), Status> {
+        use VatCategory::*;
+        let category = VatCategory::parse(vat.value("ID")?)?;
+        let reason = vat.optional_value("TaxExemptionReason")?;
+        let code = vat.optional_value("TaxExemptionReasonCode")?;
+        let has_reason = reason.is_some() || code.is_some();
+        let seller_vat = self.seller_vat || self.representative;
+        let seller_tax = self.seller_tax || self.representative;
+        let mut require = |valid: bool, message: &str| {
+            if !valid {
+                issues.error(path, message);
+            }
+        };
+        if let Some(expected) = code.and_then(VatCategory::for_reason) {
+            require(category == expected, "VATEX code does not match the VAT category");
+        }
+        match category {
+            Standard => {
+                require(seller_tax, "BR-S-02 requires seller tax identification");
+                require(!has_reason, "BR-S-10 prohibits VAT exemption reasons");
+            }
+            Zero => {
+                require(seller_tax, "BR-Z-02 requires seller tax identification");
+                require(!has_reason, "BR-Z-10 prohibits VAT exemption reasons");
+            }
+            Igic => {
+                require(seller_tax, "BR-AF-02 requires seller tax identification for IGIC");
+                require(!has_reason, "BR-AF-10 prohibits IGIC exemption reasons");
+            }
+            Ipsi => {
+                require(seller_tax, "BR-AG-02 requires seller tax identification for IPSI");
+                require(!has_reason, "BR-AG-10 prohibits IPSI exemption reasons");
+            }
+            Exempt => {
+                require(seller_tax, "BR-E-02 requires seller tax identification");
+                require(has_reason, "BR-E-10 requires an exemption reason or code");
+            }
+            ReverseCharge => {
+                require(seller_tax, "BR-AE-02 requires seller tax identification");
+                require(self.buyer_vat || self.buyer_registration, "BR-AE-02 requires buyer VAT or registration ID");
+                require(has_reason && code.is_none_or(|v| v.eq_ignore_ascii_case("VATEX-EU-AE")),
+                    "BR-AE-10 requires a reverse charge reason");
+                if self.seller_sk {
+                    require(reason.is_some_and(|text| text.to_lowercase().contains("prenesenie daňovej povinnosti")),
+                        "Missing Slovak reverse charge wording");
+                }
+            }
+            OutsideScope => {
+                require(invoice.vat_breakdown.len() == 1 && !seller_vat && !self.buyer_vat,
+                    "BR-O-02 / BR-O-11 require O alone, without VAT IDs");
+                require(has_reason && code.is_none_or(|v| v.eq_ignore_ascii_case("VATEX-EU-O")),
+                    "BR-O-10 requires a not subject to VAT reason");
+            }
+            IntraCommunity => {
+                require(seller_vat && self.buyer_vat, "BR-IC-02 requires seller and buyer VAT identification");
+                require(has_reason && code.is_none_or(|v| v.eq_ignore_ascii_case("VATEX-EU-IC")),
+                    "BR-IC-10 requires an intra-community supply reason or code");
+                let delivery = root.optional(CAC, "Delivery")?;
+                let supplied = delivery.map(|n| n.optional_value("ActualDeliveryDate")).transpose()?.flatten();
+                let period = root.optional(CAC, "InvoicePeriod")?;
+                require(supplied.is_some() || period.is_some_and(|p| p.0.has_element_children()),
+                    "BR-IC-11 requires delivery date or invoice period");
+                require(invoice.delivery_address.as_ref().is_some_and(|a| !a.country.is_empty()),
+                    "BR-IC-12 requires delivery country");
+            }
+            Export => {
+                require(seller_vat, "BR-G-02 requires seller VAT identification");
+                require(has_reason && code.is_none_or(|v| v.eq_ignore_ascii_case("VATEX-EU-G")),
+                    "BR-G-10 requires an export reason or code");
+            }
+        }
+        Ok(())
+    }
+}
+
+fn taxes(root: Node<'_>, invoice: &Invoice, issues: &mut Findings) -> Result<(), Status> {
+    let seller = root.one(CAC, "AccountingSupplierParty")?.one(CAC, "Party")?;
+    let buyer = root.one(CAC, "AccountingCustomerParty")?.one(CAC, "Party")?;
+    let seller_path = "cac:AccountingSupplierParty/cac:Party";
+    let buyer_path = "cac:AccountingCustomerParty/cac:Party";
+    let seller_sk = invoice.supplier_details.address.as_ref().is_some_and(|a| a.country == "SK");
+    let buyer_sk = invoice.customer_details.address.as_ref().is_some_and(|a| a.country == "SK");
+    if !matches!(invoice.kind, Kind::CreditNote) {
+        if seller_sk {
+            issues.check(seller_path, slovak_party(seller));
+            if invoice.net.0.currency().iso_alpha_code != "EUR"
+                && root.optional_value("TaxCurrencyCode")? != Some("EUR")
+            {
+                issues.error("cbc:TaxCurrencyCode", "Slovak VAT requires a separate EUR tax total");
+            }
+        }
+        if buyer_sk {
+            issues.check(buyer_path, slovak_party(buyer));
         }
     }
     let seller_vat = !invoice.supplier_details.vat_ids.is_empty();
-    let buyer_vat = !invoice.customer_details.vat_ids.is_empty();
-    let representative = invoice
-        .representative_details
-        .as_ref()
-        .is_some_and(|party| !party.vat_ids.is_empty());
-    let seller_tax = seller
-        .children(CAC, "PartyTaxScheme")
-        .any(|scheme| scheme.value("CompanyID").is_ok());
-    let seller_id = seller.children(CAC, "PartyIdentification").any(|party_id| {
-        party_id.one(CBC, "ID").is_ok_and(|id| {
-            id.text().is_ok() && id.attribute("schemeID").ok() != Some("SEPA")
-        })
-    });
-    if !seller_vat && registration(seller)?.is_none() && !seller_id {
-        return Err(invalid_document("BR-CO-26 requires a seller identifier"));
+    let seller_id = issues.identifier(seller_path, has_seller_identifier(seller));
+    let seller_registered = issues.identifier(seller_path, registration(seller).map(|id| id.is_some()));
+    if !seller_vat && !seller_registered && !seller_id {
+        issues.error(seller_path, "BR-CO-26 requires a seller identifier");
     }
-    for total in root.children(CAC, "TaxTotal") {
-        for part in total.children(CAC, "TaxSubtotal") {
-            let vat = part.one(CAC, "TaxCategory")?;
-            let category = vat.value("ID")?;
-            let reason = vat.optional_value("TaxExemptionReason")?;
-            let code = vat.optional_value("TaxExemptionReasonCode")?;
-            if matches!(category, "S" | "Z" | "E" | "AE") && !seller_tax && !representative {
-                return Err(invalid_document("Missing seller tax identifier"));
-            }
-            if matches!(category, "E" | "AE" | "O") && reason.is_none() && code.is_none() {
-                return Err(invalid_document("Missing VAT exemption reason or code"));
-            }
-            match category {
-                "S" | "Z" if reason.is_some() || code.is_some() => {
-                    return Err(invalid_document(
-                        "BR-S-10 / BR-Z-10 prohibit VAT exemption reasons",
-                    ));
-                }
-                "AE" => {
-                    if !buyer_vat && registration(buyer)?.is_none() {
-                        return Err(invalid_document(
-                            "BR-AE-02 requires buyer VAT or registration ID",
-                        ));
-                    }
-                    if code.is_some_and(|value| value != "VATEX-EU-AE") {
-                        return Err(invalid_document(
-                            "BR-AE-10 requires a reverse charge reason",
-                        ));
-                    }
-                    if domestic
-                        && !reason.is_some_and(|text| {
-                            text.to_lowercase()
-                                .contains("prenesenie daňovej povinnosti")
-                        })
-                    {
-                        return Err(invalid_document("Missing Slovak reverse charge wording"));
-                    }
-                }
-                "O" => {
-                    if invoice.vat_breakdown.len() != 1 || seller_vat || buyer_vat || representative
-                    {
-                        return Err(invalid_document(
-                            "BR-O-02 / BR-O-11 require O alone, without VAT IDs",
-                        ));
-                    }
-                    if code.is_some_and(|value| value != "VATEX-EU-O") {
-                        return Err(invalid_document(
-                            "BR-O-10 requires a not subject to VAT reason",
-                        ));
-                    }
-                }
-                _ => {}
-            }
-            // P0104 through P0111 constrain these VATEX codes to one category.
-            let required = match code {
-                Some("VATEX-EU-G") => Some("G"),
-                Some("VATEX-EU-O") => Some("O"),
-                Some("VATEX-EU-IC") => Some("K"),
-                Some("VATEX-EU-AE") => Some("AE"),
-                Some("VATEX-EU-D" | "VATEX-EU-F" | "VATEX-EU-I" | "VATEX-EU-J") => Some("E"),
-                _ => None,
-            };
-            if required.is_some_and(|expected| expected != category) {
-                return Err(invalid_document(
-                    "VAT exemption code does not match the category",
-                ));
-            }
+    let parties = TaxContext {
+        seller_vat,
+        seller_sk,
+        buyer_vat: !invoice.customer_details.vat_ids.is_empty(),
+        buyer_registration: issues.identifier(buyer_path, registration(buyer).map(|id| id.is_some())),
+        representative: invoice.representative_details.as_ref().is_some_and(|party| !party.vat_ids.is_empty()),
+        seller_tax: seller.children(CAC, "PartyTaxScheme").any(|scheme| scheme.value("CompanyID").is_ok()),
+    };
+    for (i, total) in root.children(CAC, "TaxTotal").enumerate() {
+        let path = format!("cac:TaxTotal[{}]", i + 1);
+        let amount = total.one(CBC, "TaxAmount")?.decimal()?;
+        let tax = *invoice.tax.0.amount();
+        if (amount < Decimal::ZERO && tax > Decimal::ZERO) || (amount > Decimal::ZERO && tax < Decimal::ZERO) {
+            issues.error(&format!("{path}/cbc:TaxAmount"), "PEPPOL-EN16931-R055 requires matching VAT signs");
+        }
+        for (j, part) in total.children(CAC, "TaxSubtotal").enumerate() {
+            let group = format!("{path}/cac:TaxSubtotal[{}]/cac:TaxCategory", j + 1);
+            let result = parties.check(part.one(CAC, "TaxCategory")?, root, invoice, &group, issues);
+            issues.check(&group, result);
         }
     }
     Ok(())
 }
+
+pub(super) fn validate(root: Node<'_>, invoice: &Invoice) -> Vec<Issue> {
+    let mut issues = Findings::default();
+    let line_name = match invoice.kind {
+        Kind::CreditNote => "CreditNoteLine",
+        Kind::Invoice | Kind::Correction => {
+            if *invoice.payable.0.amount() > Decimal::ZERO && root.value("DueDate").is_err()
+                && root.one(CAC, "PaymentTerms").and_then(|terms| terms.value("Note")).is_err()
+            {
+                issues.error("cbc:DueDate", "BR-CO-25 requires DueDate or PaymentTerms");
+            }
+            "InvoiceLine"
+        }
+    };
+    for (i, item) in invoice.adjustments.iter().enumerate() {
+        issues.check(&format!("cac:AllowanceCharge[{}]", i + 1), adjustment(item, false));
+    }
+    for (i, line) in invoice.lines.iter().enumerate() {
+        for (j, item) in line.pricing.adjustments.iter().enumerate() {
+            issues.check(&format!("cac:{line_name}[{}]/cac:AllowanceCharge[{}]", i + 1, j + 1),
+                adjustment(item, true));
+        }
+    }
+    let result = taxes(root, invoice, &mut issues);
+    issues.check("cac:TaxTotal", result);
+    issues.0
+}
+
+#[cfg(test)]
+mod tests;

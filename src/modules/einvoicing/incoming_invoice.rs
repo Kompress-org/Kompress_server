@@ -2,6 +2,8 @@
 //! receipt and issuance. Validation never changes the declared amounts.
 
 mod outgoing;
+mod vat_category;
+use vat_category::VatCategory;
 
 use std::collections::{HashMap, HashSet};
 
@@ -218,29 +220,22 @@ fn delivery_address(delivery: Node<'_>) -> Result<Option<Address>, Status> {
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
-struct Vat<'a> {
-    category: &'a str,
+struct Vat {
+    category: VatCategory,
     rate: Option<Decimal>,
 }
 
-impl<'a> Vat<'a> {
-    fn read(node: Node<'a>) -> Result<Self, Status> {
+impl Vat {
+    fn read(node: Node<'_>) -> Result<Self, Status> {
         if node.one(CAC, "TaxScheme")?.value("ID")? != "VAT" {
             return Err(invalid_document("unsupported tax scheme"));
         }
-        let category = node.value("ID")?;
+        let category = VatCategory::parse(node.value("ID")?)?;
         let rate = node
             .optional(CBC, "Percent")?
             .map(Node::decimal)
             .transpose()?;
-        let supported = match (category, rate) {
-            ("S", Some(rate)) => rate > Decimal::ZERO,
-            ("L" | "M", Some(rate)) => rate >= Decimal::ZERO,
-            ("AE" | "E" | "G" | "K" | "Z", Some(rate)) => rate.is_zero(),
-            ("O", None) => true,
-            _ => false,
-        };
-        if !supported {
+        if !category.accepts_rate(rate) {
             return Err(invalid_document("unsupported VAT category or rate"));
         }
         Ok(Self { category, rate })
@@ -288,7 +283,7 @@ impl<'a> Vat<'a> {
         }
         let difference = add(declared, -calculated)?;
         Ok(Tax::Midpoint(Difference {
-            category: self.category.into(),
+            category: self.category.code().into(),
             rate: self.rate_text(),
             taxable: Amount(taxable),
             declared: Amount(declared),
@@ -313,7 +308,7 @@ enum Tax {
     Mismatch(IsoMoney),
 }
 
-fn adjustment(node: Node<'_>, currency: &str, vat: Vat<'_>) -> Result<Adjustment, Status> {
+fn adjustment(node: Node<'_>, currency: &str, vat: Vat) -> Result<Adjustment, Status> {
     let kind = match node.value("ChargeIndicator")? {
         "true" => AdjustmentKind::Charge,
         "false" => AdjustmentKind::Allowance,
@@ -331,13 +326,13 @@ fn adjustment(node: Node<'_>, currency: &str, vat: Vat<'_>) -> Result<Adjustment
         percentage,
         reason: node.optional_value("AllowanceChargeReason")?.unwrap_or_default().into(),
         reason_code: node.optional_value("AllowanceChargeReasonCode")?.unwrap_or_default().into(),
-        vat_category: vat.category.into(),
+        vat_category: vat.category.code().into(),
         vat_rate: vat.rate_text(),
     })
 }
 
 fn pricing(
-    line: Node<'_>, currency: &str, unit: &str, vat: Vat<'_>,
+    line: Node<'_>, currency: &str, unit: &str, vat: Vat,
 ) -> Result<Pricing, Status> {
     let price = line.one(CAC, "Price")?;
     let unit_price = price.one(CBC, "PriceAmount")?.price(currency)?;
@@ -373,14 +368,14 @@ fn pricing(
         .collect::<Result<_, _>>()?;
     Ok(Pricing {
         unit_price: Amount(unit_price), base_quantity,
-        vat_category: vat.category.into(), gross_price, price_discount, adjustments,
+        vat_category: vat.category.code().into(), gross_price, price_discount, adjustments,
     })
 }
 
-fn vat_total<'a>(
-    root: Node<'a>,
+fn vat_total(
+    root: Node<'_>,
     net: IsoMoney,
-    mut taxable: HashMap<Vat<'a>, IsoMoney>,
+    mut taxable: HashMap<Vat, IsoMoney>,
     direction: Direction,
     checks: &mut Validator,
 ) -> Result<(IsoMoney, Vec<VatBreakdown>, Vec<Difference>), Status> {
@@ -438,7 +433,7 @@ fn vat_total<'a>(
         sum_net = add(sum_net, base)?;
         sum_tax = add(sum_tax, amount)?;
         breakdown.push(VatBreakdown {
-            category: vat.category.into(),
+            category: vat.category.code().into(),
             rate: vat.rate_text(),
             taxable: Amount(base),
             tax: Amount(amount),
@@ -482,21 +477,19 @@ pub(super) fn validate_outgoing(document: &XmlElement, protocol: Protocol) -> Op
         return None;
     }
     let mut path = document.name.local.clone();
-    let result = read(document, Direction::Outgoing, &mut path).and_then(|invoice| {
-        if invoice.discrepancies.is_empty() {
-            path = document.name.local.clone();
-            outgoing::validate(Node(document), &invoice)?;
+    let mut issues = outgoing::payments(Node(document));
+    match read(document, Direction::Outgoing, &mut path) {
+        Ok(invoice) => {
+            issues.extend(outgoing::validate(Node(document), &invoice));
+            issues.extend(invoice.discrepancies.into_iter().map(|issue| issue.outgoing_issue()));
         }
-        Ok(invoice)
-    });
-    Some(match result {
-        Ok(invoice) => invoice.discrepancies.into_iter().map(|issue| issue.outgoing_issue()).collect(),
-        Err(error) => vec![Issue {
+        Err(error) => issues.push(Issue {
             severity: Severity::Error,
             path,
             message: error.message().to_owned(),
-        }],
-    })
+        }),
+    }
+    Some(issues)
 }
 
 fn read(document: &XmlElement, direction: Direction, path: &mut String) -> Result<Invoice, Status> {
@@ -821,6 +814,8 @@ mod tests {
         assert_eq!(invoice.lines[0].base_quantity, "3");
         assert!(validate_outgoing(&xml::parse(&divided).unwrap(), Protocol::HttpPost).unwrap().is_empty());
         let signed = FULL_CREDIT_NOTE
+            .replace("<cac:PartyLegalEntity><cbc:RegistrationName>Seller",
+                "<cac:PartyTaxScheme><cbc:CompanyID>SK2020123456</cbc:CompanyID><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:PartyTaxScheme><cac:PartyLegalEntity><cbc:RegistrationName>Seller")
             .replace(">10.00<", ">-10.00<")
             .replace(">2.30<", ">-2.30<")
             .replace(">12.30<", ">-12.30<")
@@ -1086,7 +1081,7 @@ mod tests {
     fn checks_signed_vat_midpoints_and_rejects_lost_precision() {
         let eur = |amount| money_from_decimal(amount, "EUR").unwrap();
         let vat = Vat {
-            category: "S",
+            category: VatCategory::Standard,
             rate: Some(Decimal::new(23, 0)),
         };
         for sign in [1, -1] {
