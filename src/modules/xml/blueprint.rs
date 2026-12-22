@@ -41,6 +41,8 @@ pub(crate) struct PortableNode {
     pub value: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub repeat_table: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub row_number: bool,
     #[serde(default, skip_serializing_if = "is_both")]
     pub direction: Direction,
 }
@@ -84,6 +86,7 @@ impl PortableMapping {
                         via_column: node.via_column,
                         value: node.value,
                         repeat_table: node.repeat_table,
+                        row_number: node.row_number,
                         direction: Direction::from_proto(node.direction)?,
                     })
                 })
@@ -114,6 +117,7 @@ impl PortableMapping {
                     via_column: node.via_column.clone(),
                     value: node.value.clone(),
                     repeat_table: node.repeat_table.clone(),
+                    row_number: node.row_number,
                     direction: node.direction.to_proto() as i32,
                 })
                 .collect(),

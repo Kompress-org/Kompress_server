@@ -23,6 +23,7 @@ CREATE TABLE xml_mapping_nodes (
     via_column_id BIGINT REFERENCES table_definition_columns(id),
     repeat_table_id BIGINT REFERENCES table_definitions(id),
     value TEXT,
+    row_number BOOLEAN NOT NULL,
     direction TEXT NOT NULL,
     UNIQUE (mapping_id, ordinal)
 );

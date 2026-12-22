@@ -199,6 +199,61 @@ fn export_writes_values_constants_and_repeats_and_omits_empty_data() {
 }
 
 #[test]
+fn row_numbers_count_only_written_rows_and_restart_inside_each_repeat() {
+    let mut mapping = invoice_mapping();
+    mapping.nodes = vec![
+        node("Line", Source::Repeat {
+            table: table(2, "lines"),
+            link: link(2, "1", "Invoice", mapping.table.clone()),
+            via: None,
+        }),
+        node("Line/ID", Source::RowNumber),
+        node("Line/Part", Source::Repeat {
+            table: table(3, "parts"),
+            link: link(3, "1", "Line", table(2, "lines")),
+            via: None,
+        }),
+        node("Line/Part/@id", Source::RowNumber),
+        node("Line/Part", value(3, "2")),
+        node("Line/Details/ID", Source::RowNumber),
+    ];
+    let part = |name| Record { values: values(&[("2", name)]), ..Default::default() };
+    let line = |parts| Record { children: HashMap::from([(2, parts)]), ..Default::default() };
+    let record = Record {
+        children: HashMap::from([(1, vec![
+            line(vec![part("a"), part(""), part("b")]),
+            line(vec![part("")]),
+            line(vec![part("c")]),
+        ])]),
+        ..Default::default()
+    };
+    let template = Template::compile(&mapping).unwrap();
+    let xml = render(&template, &record).unwrap();
+    assert!(xml.contains(r#"  <Line>
+    <ID>1</ID>
+    <Part id="1">a</Part>
+    <Part id="2">b</Part>
+    <Details>
+      <ID>1</ID>
+    </Details>
+  </Line>
+  <Line>
+    <ID>2</ID>
+    <Part id="1">c</Part>
+    <Details>
+      <ID>2</ID>
+    </Details>
+  </Line>"#), "{xml}");
+    let extracted = extract(&template, &parse(&xml.replace(r#"id="1""#, r#"id="99""#)).unwrap()).unwrap();
+    assert!(extracted.misfits.is_empty());
+    assert_eq!(extracted.record.children[&1], [line(vec![part("a"), part("b")]), line(vec![part("c")])]);
+
+    mapping.nodes.truncate(2);
+    let only_numbers = Template::compile(&mapping).unwrap();
+    assert!(!render(&only_numbers, &record).unwrap().contains("<Line>"));
+}
+
+#[test]
 fn import_reads_back_what_export_wrote() {
     let template = Template::compile(&invoice_mapping()).unwrap();
     let extracted = extract(&template, &parse(INVOICE_XML).unwrap()).unwrap();
@@ -897,6 +952,11 @@ pub(crate) mod database {
                     column: "Invoice".into(),
                     ..Default::default()
                 },
+                api::XmlMappingNode {
+                    path: "Line/cbc:ID".into(),
+                    row_number: true,
+                    ..Default::default()
+                },
                 field("Line/cbc:Name", "Item"),
                 field("Line/cbc:Quantity", "Qty"),
             ],
@@ -910,14 +970,44 @@ pub(crate) mod database {
   <Buyer>Odberateľ s.r.o.</Buyer>
   <cbc:Total currencyID="EUR">123.40</cbc:Total>
   <Line>
+    <cbc:ID>1</cbc:ID>
     <cbc:Name>Consulting</cbc:Name>
     <cbc:Quantity>2.5</cbc:Quantity>
   </Line>
   <Line>
+    <cbc:ID>2</cbc:ID>
     <cbc:Name>Travel</cbc:Name>
     <cbc:Quantity>1</cbc:Quantity>
   </Line>
 </Invoice>"#;
+
+    #[sqlx::test(migrations = false)]
+    async fn row_numbers_require_an_exported_repeat_and_no_other_source(pool: sqlx::PgPool) {
+        let (db, _) = setup(&pool, &["xml"]).await;
+        create_table(&db, "invoices", &[("Number", "text")]).await;
+        create_table(&db, "xml_test_invoice_lines", &[("Invoice", "link(invoices)"), ("Item", "text")]).await;
+        let repeat = mapping().nodes[5].clone();
+        let number = mapping().nodes[6].clone();
+        for other in [
+            api::XmlMappingNode { column: "Item".into(), ..number.clone() },
+            api::XmlMappingNode { via_column: "Invoice".into(), ..number.clone() },
+            api::XmlMappingNode { value: "1".into(), ..number.clone() },
+            api::XmlMappingNode { repeat_table: "xml_test_invoice_lines".into(), ..number.clone() },
+        ] {
+            let invalid = api::XmlMapping { nodes: vec![repeat.clone(), other], ..mapping() };
+            let error = service::put_mapping(&db, invalid).await.unwrap_err();
+            assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-xml-row-number-exclusive");
+        }
+        let import = api::XmlDirection::Import as i32;
+        for nodes in [
+            vec![number.clone()],
+            vec![repeat.clone(), api::XmlMappingNode { direction: import, ..number.clone() }],
+            vec![api::XmlMappingNode { direction: import, ..repeat }, number],
+        ] {
+            let error = service::put_mapping(&db, api::XmlMapping { nodes, ..mapping() }).await.unwrap_err();
+            assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-xml-row-number-scope");
+        }
+    }
 
     #[sqlx::test(migrations = false)]
     async fn mapping_exports_imports_and_survives_renames(pool: sqlx::PgPool) {
@@ -1245,6 +1335,7 @@ pub(crate) mod database {
         assert_eq!(portable["name"], "Simple invoice");
         assert_eq!(portable["nodes"][2]["via_column"], "Customer");
         assert_eq!(portable["nodes"][5]["repeat_table"], "xml_test_invoice_lines");
+        assert_eq!(portable["nodes"][6]["row_number"], true);
 
         let plan = crate::table_definition::plan_profile_blueprint_import(
             &db,

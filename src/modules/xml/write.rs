@@ -44,6 +44,7 @@ struct Weight {
     data: bool,
     data_backed: bool,
     constant: bool,
+    row_number: bool,
 }
 
 impl Weight {
@@ -51,15 +52,17 @@ impl Weight {
         self.data |= other.data;
         self.data_backed |= other.data_backed;
         self.constant |= other.constant;
+        self.row_number |= other.row_number;
     }
 
-    fn emits(&self) -> bool {
-        self.data || (!self.data_backed && self.constant)
+    fn emits(&self, repeat: bool) -> bool {
+        // A number can supply its own element, but cannot create the row it numbers.
+        self.data || (!self.data_backed && (self.constant || (self.row_number && !repeat)))
     }
 }
 
 pub(crate) fn render(template: &Template, record: &Record) -> Result<String, Status> {
-    serialize(template, element(&template.root, record).0)
+    serialize(template, element(&template.root, record, None).0)
 }
 
 /// An omitted sibling can change the position a validator reports. Keep only
@@ -73,7 +76,7 @@ pub(crate) struct RenderedMapping {
 
 impl RenderedMapping {
     pub(crate) fn render(template: &Template, record: &Record, mapping: Mapping) -> Result<(String, Self), Status> {
-        let (root, _) = element(&template.root, record);
+        let (root, _) = element(&template.root, record, None);
         let mut export = Self { mapping, positions: Vec::new() };
         if let Some(root) = &root {
             export.collect(root, &mut Vec::new());
@@ -132,13 +135,17 @@ fn serialize<'a>(template: &'a Template, mut root: Option<Rendered<'a>>) -> Resu
 impl Slot {
     /// Resolve an attribute exactly as it will appear on the exported element.
     pub(crate) fn attribute_value(&self, record: &Record) -> Option<String> {
-        value(self, record, &mut Weight::default(), false)
+        value(self, record, None, &mut Weight::default(), false)
     }
 }
 
-fn value(slot: &Slot, record: &Record, weight: &mut Weight, text: bool) -> Option<String> {
+fn value(slot: &Slot, record: &Record, row_number: Option<usize>, weight: &mut Weight, text: bool) -> Option<String> {
     let non_empty = |value: Option<&String>| value.filter(|value| !value.is_empty()).cloned();
     let (data, default) = match slot.export.as_ref()? {
+        Value::RowNumber => {
+            weight.row_number = true;
+            return row_number.map(|number| number.to_string());
+        }
         Value::Constant(value) => {
             weight.constant |= !value.is_empty();
             return non_empty(Some(value));
@@ -167,9 +174,9 @@ fn value(slot: &Slot, record: &Record, weight: &mut Weight, text: bool) -> Optio
     default
 }
 
-fn element<'a>(template: &'a Element, record: &Record) -> (Option<Rendered<'a>>, Weight) {
+fn element<'a>(template: &'a Element, record: &Record, row_number: Option<usize>) -> (Option<Rendered<'a>>, Weight) {
     let mut weight = Weight::default();
-    let text = value(&template.text, record, &mut weight, true);
+    let text = value(&template.text, record, row_number, &mut weight, true);
     let unstated = text.is_none() && template.text.export.is_some() && template.attributes_require_text;
     let mut ignored = Weight::default();
     let counted = if unstated { &mut ignored } else { &mut weight };
@@ -177,7 +184,7 @@ fn element<'a>(template: &'a Element, record: &Record) -> (Option<Rendered<'a>>,
         .attributes
         .iter()
         .filter_map(|attribute| {
-            value(&attribute.slot, record, counted, false)
+            value(&attribute.slot, record, row_number, counted, false)
                 .map(|value| (attribute.name.to_string(), value))
         })
         .collect();
@@ -186,23 +193,25 @@ fn element<'a>(template: &'a Element, record: &Record) -> (Option<Rendered<'a>>,
         match child.repeat {
             Some(repeat) if repeat.exports => {
                 weight.data_backed = true;
+                let mut next = 1;
                 for row in record.children.get(&repeat.scope).into_iter().flatten() {
-                    let (rendered, child_weight) = element(child, row);
+                    let (rendered, child_weight) = element(child, row, Some(next));
                     if let Some(rendered) = rendered {
                         weight.data |= child_weight.data || child_weight.constant;
                         children.push(rendered);
+                        next += 1;
                     }
                 }
             }
             Some(_) => {}
             None => {
-                let (rendered, child_weight) = element(child, record);
+                let (rendered, child_weight) = element(child, record, row_number);
                 weight.add(&child_weight);
                 children.extend(rendered);
             }
         }
     }
-    let rendered = weight.emits().then(|| Rendered {
+    let rendered = weight.emits(template.repeat.is_some()).then(|| Rendered {
         template,
         attributes,
         text,

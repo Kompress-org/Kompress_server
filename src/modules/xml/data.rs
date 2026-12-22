@@ -270,7 +270,7 @@ pub(crate) async fn root_text_record(
         let input = match element.text.export.as_ref()? {
             Value::Column { physical, .. } => physical,
             Value::Linked { via, .. } => via,
-            Value::Constant(_) => return None,
+            Value::Constant(_) | Value::RowNumber => return None,
         };
         row.get(input).map(|value| (input.clone(), value.to_string()))
     }).collect();

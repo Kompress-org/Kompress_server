@@ -43,6 +43,7 @@ pub(crate) enum Value {
         default: Option<String>,
     },
     Constant(String),
+    RowNumber,
 }
 
 /// What one text or attribute place exports and imports.
@@ -332,6 +333,13 @@ impl Template {
                     )
                 }
                 Source::Constant(value) => (Value::Constant(value.clone()), None),
+                Source::RowNumber => {
+                    if scope == 0 || !direction.exports() {
+                        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-xml-row-number-scope",
+                            &[("path", node.path.to_string())]));
+                    }
+                    (Value::RowNumber, None)
+                }
                 Source::Repeat { .. } => unreachable!("repeats are skipped above"),
             };
             if direction.exports() {
