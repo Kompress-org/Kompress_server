@@ -3627,7 +3627,16 @@ async fn a_bound_lookup_requires_buyer_access_and_keeps_the_reviewed_buyer_on_lo
     edit_source(&db, &buyer, "Name", "Later").await;
     let retained = refresh_document_draft(&db, revision(reviewed.version_number), None, None).await.unwrap();
     assert_eq!(retained.data, reviewed.data);
-    finalize_document(&db, revision(retained.version_number)).await.unwrap();
+    // Simulate the database clock moving backwards between lock and issue.
+    let held: jiff_sqlx::Timestamp = sqlx::query_scalar(
+        "UPDATE table_row_locks SET held_since = clock_timestamp() + INTERVAL '1 hour'
+         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3 RETURNING held_since",
+    ).bind(draft.schema_id).bind(invoice.table_def_id).bind(invoice.record_id).fetch_one(&db).await.unwrap();
+    let finalized = finalize_document(&db, revision(retained.version_number)).await.unwrap();
+    assert!(finalized >= held.to_jiff());
+    let run_at: jiff_sqlx::Timestamp = sqlx::query_scalar("SELECT finalized_at FROM doc_runs WHERE schema_id = $1 AND id = $2")
+        .bind(draft.schema_id).bind(draft.document_run_id).fetch_one(&db).await.unwrap();
+    assert_eq!(run_at.to_jiff(), finalized);
     let issued = get_latest_snapshot_for_run(&db, &profile, draft.document_run_id).await.unwrap().unwrap();
     assert_eq!(issued.state, DocumentState::Finalized);
     assert_eq!(issued.data, reviewed.data);

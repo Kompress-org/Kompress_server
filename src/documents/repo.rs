@@ -464,8 +464,13 @@ async fn mark_finalized(
     invoice: Option<&FrozenInvoiceXml>,
 ) -> Result<Timestamp> {
     templates::release(tx, draft.template_version_id).await?;
+    let root = sources.first().ok_or_else(|| crate::error::data_loss("Missing document root"))?;
+    // The database clock can move back after the row was locked.
     let at: jiff_sqlx::Timestamp = sqlx::query_scalar(
-        "UPDATE doc_draft_cycles SET finalized_at = clock_timestamp(), issued_sources = $4,
+        "UPDATE doc_draft_cycles SET finalized_at = GREATEST(clock_timestamp(), (
+             SELECT min(held_since) FROM table_row_locks
+             WHERE schema_id = $1 AND table_definition_id = $22 AND row_id = $23
+         )), issued_sources = $4,
              issued_output = $5, output_sha256 = $6, invoice_xml = $7, invoice_xml_sha256 = $8,
              invoice_channel_id = $9, invoice_channel = $10, invoice_routing_sha256 = $11,
              invoice_validation = $12, invoice_validation_sha256 = $13,
@@ -475,7 +480,7 @@ async fn mark_finalized(
          WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3
            AND finalized_at IS NULL AND discarded_at IS NULL RETURNING finalized_at",
     ).bind(context.schema_id).bind(draft.document_run_id).bind(draft.version_number)
-        .bind(serde_json::to_value(sources)?).bind(output).bind(sha256_hex(output))
+        .bind(serde_json::to_value(&sources)?).bind(output).bind(sha256_hex(output))
         .bind(invoice.map(|value| &value.xml)).bind(invoice.map(|value| &value.xml_sha256))
         .bind(invoice.map(|value| value.channel_id)).bind(invoice.map(|value| &value.channel))
         .bind(invoice.map(|value| &value.routing_sha256))
@@ -489,13 +494,14 @@ async fn mark_finalized(
         .bind(invoice.and_then(|value| value.due_date))
         .bind(invoice.map(|value| &value.mapping))
         .bind(invoice.map(|value| &value.mapping_sha256))
+        .bind(root.table_def_id).bind(root.record_id)
         .fetch_one(&mut **tx).await?;
     // Links to doc_runs pin the issue number, independent of the number of draft saves.
     if draft.document_version == 1 {
         sqlx::query(
-            "UPDATE doc_runs SET finalized_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+            "UPDATE doc_runs SET finalized_at = $3, updated_at = $3
              WHERE schema_id = $1 AND id = $2",
-        ).bind(context.schema_id).bind(draft.document_run_id).execute(&mut **tx).await?;
+        ).bind(context.schema_id).bind(draft.document_run_id).bind(at).execute(&mut **tx).await?;
     } else {
         let target = crate::catalog::shared::table_resolution::resolve_visible_table(
             &mut **tx, &context.profile_name, super::tables::RUNS,
