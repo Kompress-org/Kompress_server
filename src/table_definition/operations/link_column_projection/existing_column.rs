@@ -12,6 +12,7 @@ use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 pub(super) struct ExistingColumn {
+    id: i64,
     physical_name: String,
     field_type: FieldType,
     currency: Option<String>,
@@ -50,8 +51,8 @@ pub(super) async fn find(
     }) else {
         return Ok(None);
     };
-    let (physical_name, field_type, currency): (String, String, Option<String>) = sqlx::query_as(
-        "SELECT physical_name, field_type, currency FROM table_definition_columns
+    let (id, physical_name, field_type, currency): (i64, String, String, Option<String>) = sqlx::query_as(
+        "SELECT id, physical_name, field_type, currency FROM table_definition_columns
          WHERE table_definition_id = $1 AND display_name = $2 AND child_link_column_id IS NULL",
     )
     .bind(table_id)
@@ -60,6 +61,7 @@ pub(super) async fn find(
     .await
     .map_err(crate::error::internal)?;
     Ok(Some(ExistingColumn {
+        id,
         physical_name,
         field_type: FieldType::parse(&field_type).map_err(crate::error::internal)?,
         currency,
@@ -207,8 +209,52 @@ async fn require_adoptable(
     .await
     .map_err(crate::error::internal)?;
     let indexed = indexes.iter().any(|name| canonical_alias(name) == canonical_alias(column.name()));
-    if scripted || indexed || !column.is_plain() {
+    if scripted || indexed || !column.is_plain()
+        || crate::modules::vat::calculated_columns(&mut **tx, table_id).await?.contains(&column.physical_name)
+    {
         return refused("server-linked-value-existing-settings");
+    }
+    if projection.definition.mode == LinkMode::Lookup {
+        let ids = [column.id];
+        crate::column_types::conversion::guard_column_removal(tx, &ids).await?;
+        crate::column_types::row_currency::guard_column_removal(tx, &ids).await?;
+        crate::ledgers::posting::guard_column_removal(tx, &ids).await?;
+        super::reject_direct_ledger_input(&mut **tx, projection.source_column_id).await?;
+        let modules = crate::capabilities::for_table_on(&mut **tx, table_id).await?;
+        if modules.contains("accounting")
+            && crate::modules::accounting::column_restrictions::load(&mut **tx, table_id).await?
+                .iter().any(|(id, policy)| *id == column.id && policy.remove_error.is_some())
+        {
+            return refused("server-linked-value-existing-settings");
+        }
+        let documents: bool = sqlx::query_scalar("SELECT to_regclass('public.doc_bindings') IS NOT NULL")
+            .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        if documents && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM doc_bindings WHERE source_column_definition_id = $1)",
+        )
+        .bind(column.id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)? {
+            return refused("server-linked-value-existing-settings");
+        }
+        let dependent: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM script_dependencies WHERE target_table_id = $1 AND context_info->>'column' = $2)
+                 OR EXISTS (SELECT 1 FROM table_definition_link_projections WHERE source_column_id = $3 OR output_column_id = $4)
+                 OR NOT EXISTS (
+                     SELECT 1 FROM table_definition_columns c JOIN table_definition_links l ON l.column_id = c.id
+                     WHERE c.table_definition_id = $1 AND c.display_name = $5 AND l.mode = $6
+                       AND NOT EXISTS (SELECT 1 FROM table_definition_link_projections WHERE output_column_id = c.id)
+                 )",
+        )
+        .bind(table_id).bind(&column.physical_name).bind(column.id).bind(projection.source_column_id)
+        .bind(&projection.definition.link_column).bind(LinkMode::Lookup as i16)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+        if dependent {
+            return refused("server-linked-value-existing-settings");
+        }
     }
     Ok(())
 }

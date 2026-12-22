@@ -13,7 +13,7 @@ mod search;
 pub(crate) mod tables;
 pub(crate) mod value_binding;
 pub(crate) use column_roles::AccountingColumnRole;
-mod column_restrictions;
+pub(crate) mod column_restrictions;
 mod operations;
 mod record_api;
 pub mod schema;

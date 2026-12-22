@@ -136,6 +136,13 @@ These bindings project the reviewed values into a small example XML format.
 | `lines[].price` | `lines.Price` | `Line/Price`, repeating `Line` on `lines.Invoice` |
 | `currency` | `invoices.Currency code` | `Line/Price/@currencyID` via `lines.Invoice` |
 
+An invoice can also have a `Buyer name` LOOKUP column that reads `buyers.Name`
+through its `Buyer` link. Bind the document and XML to `invoices.Buyer name`.
+The template then requires read access to both tables, and the issued document
+records the buyer version that supplied the value. Lock retains that value
+through Unlock until Restore LOOKUPs. This direct binding supports a scalar
+through one live link. Use a COPIED value for a script input such as Unit price.
+
 With Typst, declare all of those paths in
 `#let kompress_fields = ("number", "buyer.name", "date", "lines[].price", "currency")`.
 Plain text declares its fields through the actual placeholders. Every bound

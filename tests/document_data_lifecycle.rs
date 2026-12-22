@@ -3501,6 +3501,138 @@ async fn invoice_paths_follow_declared_links_and_reject_scalar_hops() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
+async fn a_bound_lookup_requires_buyer_access_and_keeps_the_reviewed_buyer_on_lock() {
+    use common::proto::kompress::document_data::{
+        ListEnabledDocumentTemplatesRequest, PrepareDocumentRequest,
+        document_data_service_server::DocumentDataService,
+    };
+    use common::proto::kompress::table_definition::{LinkMode, LinkedValueDefinition};
+    use server::auth::{middleware::AuthenticatedUser, rbac};
+    use server::documents::grpc::DocumentDataServiceImpl;
+
+    let db = setup_isolated_db().await;
+    let profile = unique_profile_name();
+    test_support::enable_profile_modules(&db, &profile, &["documents_text"]).await;
+    post_table_definition(&db, PostTableDefinitionRequest {
+        profile_name: profile.clone(),
+        table_name: "buyers".into(),
+        columns: vec![ColumnDefinition { name: "Name".into(), field_type: "text".into(), ..Default::default() }],
+        row_display_columns: vec!["Name".into()],
+        ..Default::default()
+    }).await.unwrap();
+    let template = register_document_template_version(&db, DocumentTemplateVersionInput {
+        template_name: format!("invoice_{}", uuid::Uuid::new_v4().simple()),
+        input_table_name: "invoices".into(),
+        format: DocumentFormat::PlainText,
+        source_code: "Buyer {{buyer.name}}".into(),
+        renderer_version: common::text_template::VERSION.into(),
+        pdf_layout: None,
+        created_by: None,
+    }).await.unwrap();
+    apply_invoice_template_table(&db, ApplyInvoiceTemplateTableRequest {
+        profile_name: profile.clone(),
+        template_name: template.template_name.clone(),
+        template_version_id: template.id,
+        tables: vec![InvoiceTemplateTableDefinition {
+            collection_path: String::new(),
+            definition: Some(PostTableDefinitionRequest {
+                profile_name: profile.clone(),
+                table_name: "invoices".into(),
+                columns: vec![
+                    ColumnDefinition {
+                        name: "Buyer".into(), field_type: "link(buyers)".into(),
+                        link_mode: LinkMode::Lookup as i32, ..Default::default()
+                    },
+                    ColumnDefinition {
+                        name: "Buyer name".into(),
+                        linked_value: Some(LinkedValueDefinition {
+                            link_column: "Buyer".into(), source_column: "Name".into(),
+                            mode: LinkMode::Lookup as i32, overridable: false,
+                        }),
+                        ..Default::default()
+                    },
+                ],
+                row_display_columns: vec!["Buyer".into()],
+                ..Default::default()
+            }),
+        }],
+        field_bindings: vec![regular_binding("buyer.name", "", "Buyer name")],
+    }).await.unwrap();
+    let buyer = insert_source_row(&db, &profile, "buyers", &[("Name", Kind::Text("First".into()))]).await;
+    let invoice = insert_source_row(&db, &profile, "invoices", &[
+        ("Buyer", Kind::Link(LinkValue { id: buyer.record_id, version: None })),
+    ]).await;
+    let draft = automatic_document(&db, &profile, &template.template_name, invoice.record_id).await;
+    assert_eq!(draft.data["buyer"]["name"], "First");
+    assert_eq!(draft.source_records, vec![invoice.clone(), buyer.clone()]);
+
+    let role = format!("invoice_reader_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query("INSERT INTO roles (name, kind, built_in, parent) VALUES ($1, 'data', FALSE, NULL)")
+        .bind(&role).execute(&db).await.unwrap();
+    let service = DocumentDataServiceImpl { db_pool: db.pool().clone() };
+    for (table, visible) in [("invoices", false), ("buyers", true)] {
+        sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ($1, $2, 'read')")
+            .bind(&role).bind(format!("data:{profile}/{table}")).execute(&db).await.unwrap();
+        rbac::reload(&db).await.unwrap();
+        let mut list = test_support::superadmin_request(ListEnabledDocumentTemplatesRequest {
+            profile_name: profile.clone(),
+        });
+        list.extensions_mut().get_mut::<AuthenticatedUser>().unwrap().role = role.clone();
+        let templates = service.list_enabled_document_templates(list).await.unwrap().into_inner().templates;
+        assert_eq!(!templates.is_empty(), visible);
+        let mut prepare = test_support::superadmin_request(PrepareDocumentRequest {
+            profile_name: profile.clone(), template_name: template.template_name.clone(),
+            expected_template_version_id: template.id, record_id: invoice.record_id,
+        });
+        prepare.extensions_mut().get_mut::<AuthenticatedUser>().unwrap().role = role.clone();
+        let result = service.prepare_document(prepare).await;
+        if visible {
+            assert_eq!(result.unwrap().into_inner().source_records, draft.source_records);
+            assert_eq!(templates[0].field_bindings[0].column_name, "Buyer name");
+        } else {
+            assert_eq!(result.unwrap_err().code(), tonic::Code::PermissionDenied);
+        }
+    }
+
+    let revision = |expected_version_number| FinalizeDocumentInput {
+        profile_name: profile.clone(), document_run_id: draft.document_run_id, expected_version_number,
+    };
+    edit_source(&db, &buyer, "Name", "Reviewed").await;
+    let conflict = finalize_document(&db, revision(1)).await.unwrap_err();
+    assert_eq!(conflict.downcast_ref::<tonic::Status>().unwrap().code(), tonic::Code::Aborted);
+    let reviewed = get_latest_snapshot_for_run(&db, &profile, draft.document_run_id).await.unwrap().unwrap();
+    assert_eq!(reviewed.data["buyer"]["name"], "Reviewed");
+    let row = server::tables_data::get_table_data(&db, common::proto::kompress::tables_data::GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "invoices".into(), id: invoice.record_id,
+    }).await.unwrap();
+    let locked = server::tables_data::freeze_row(
+        &db, &profile, "invoices", invoice.record_id, row.data["row_revision"].parse().unwrap(), None, "review",
+    ).await.unwrap();
+    edit_source(&db, &buyer, "Name", "Later").await;
+    let retained = refresh_document_draft(&db, revision(reviewed.version_number), None, None).await.unwrap();
+    assert_eq!(retained.data, reviewed.data);
+    finalize_document(&db, revision(retained.version_number)).await.unwrap();
+    let issued = get_latest_snapshot_for_run(&db, &profile, draft.document_run_id).await.unwrap().unwrap();
+    assert_eq!(issued.state, DocumentState::Finalized);
+    assert_eq!(issued.data, reviewed.data);
+    assert_eq!(issued.source_records[1].record_id, buyer.record_id);
+    let saved = server::tables_data::get_table_data_version_for_timezone(
+        &db,
+        common::proto::kompress::tables_data::GetTableDataVersionRequest {
+            profile_name: profile.clone(), table_name: "buyers".into(),
+            id: buyer.record_id, version: issued.source_records[1].row_version.unwrap(),
+        },
+        "UTC",
+    ).await.unwrap();
+    assert_eq!(saved.data["Name"], "Reviewed");
+    server::tables_data::unfreeze_row(
+        &db, &profile, "invoices", invoice.record_id, locked.row_revision, None, "reviewed",
+    ).await.unwrap();
+    assert_eq!(refresh_document_draft(&db, revision(issued.version_number), None, None).await.unwrap().id, issued.id);
+}
+
+#[tokio::test]
 async fn lookup_refresh_preserves_the_layout_and_requires_review_before_issue() {
     use common::proto::kompress::table_definition::LinkMode;
 

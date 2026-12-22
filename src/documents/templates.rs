@@ -289,6 +289,19 @@ pub async fn list_document_template_field_bindings(
         version,
         context.schema_id,
     ).fetch_all(&mut *tx).await?;
+    // Keep the public binding on its local column. A role also needs permission
+    // for the table that supplies the LOOKUP, even before a buyer is selected.
+    let lookups = sqlx::query_as::<_, (String, i64)>(
+        "SELECT b.field_path, source.table_definition_id FROM doc_bindings b
+         JOIN table_definition_link_projections p ON p.output_column_id = b.column_definition_id
+         JOIN table_definition_columns source ON source.id = p.source_column_id
+         WHERE b.schema_id = $1 AND b.template_version_id = $2 AND p.mode = $3",
+    )
+    .bind(context.schema_id)
+    .bind(version)
+    .bind(common::proto::kompress::table_definition::LinkMode::Lookup as i16)
+    .fetch_all(&mut *tx).await?
+    .into_iter().collect::<std::collections::HashMap<_, _>>();
     let mut bindings = Vec::with_capacity(rows.len());
     for row in rows {
         let field_path: String = row.field_path;
@@ -296,6 +309,9 @@ pub async fn list_document_template_field_bindings(
             .pop()
             .unwrap_or_default();
         let mut source_tables = Vec::new();
+        if let Some(table) = lookups.get(&field_path) {
+            source_tables.push(*table);
+        }
         if let (Some(table), Some(column)) = (row.source_table_definition_id, row.source_column_definition_id) {
             let first = super::repo::SourceColumn { table, column };
             let route = super::repo::linked_path(&mut tx, context.schema_id, &field_path, first).await?;

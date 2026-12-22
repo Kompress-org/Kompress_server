@@ -6,7 +6,7 @@ use common::alias::{canonical_alias, canonical_table_name};
 use common::proto::kompress::table_definition::{
     ApplyInvoiceTemplateTableRequest, CreateInvoiceTemplateTableRequest,
     CreateInvoiceTemplateTableResponse, GeneratedInvoiceTemplateTable, InvoiceTemplateFieldBinding,
-    InvoiceTemplateTableDefinition,
+    InvoiceTemplateTableDefinition, PostTableDefinitionRequest,
 };
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
@@ -93,34 +93,22 @@ pub async fn apply_invoice_template_table(
         request.tables,
         request.field_bindings,
     )?;
-    let mut prepared = approved
-        .tables
-        .into_iter()
-        .map(|table| {
-            let definition = prepare_table_definition(table.definition, &modules)?;
-            Ok((
-                table.collection_path,
-                table.parent_collection_path,
-                table.table_name,
-                definition,
-            ))
-        })
-        .collect::<Result<Vec<_>, Status>>()?;
-    prepared.sort_by_key(|(scope, _, _, _)| scope_depth(scope));
+    let mut prepared = approved.tables;
+    prepared.sort_by_key(|table| scope_depth(&table.collection_path));
 
     let mut tables = Vec::with_capacity(prepared.len());
     let mut table_names_by_scope = HashMap::new();
-    for (collection_path, parent_collection_path, table_name, definition) in prepared {
+    for ApprovedTable { collection_path, parent_collection_path, table_name, definition, projected } in prepared {
         let parent_table_name = collection_path
             .as_ref()
             .and_then(|_| table_names_by_scope.get(&parent_collection_path))
             .cloned();
-        let result = match execute_table_definition(&mut tx, definition).await {
-            Ok(result) => result,
-            Err(error) => {
-                let _ = tx.rollback().await;
-                return Err(error);
-            }
+        let result = if let Some(request) = projected {
+            crate::table_definition::operations::link_column_projection::execute_post_table_definition_with_projections(
+                &mut tx, request, None,
+            ).await?
+        } else {
+            execute_table_definition(&mut tx, prepare_table_definition(definition, &modules)?).await?
         };
         table_names_by_scope.insert(collection_path.clone(), table_name.clone());
         tables.push(GeneratedInvoiceTemplateTable {
@@ -244,6 +232,7 @@ struct ApprovedTable {
     parent_collection_path: Option<String>,
     table_name: String,
     definition: TableDefinitionRequest,
+    projected: Option<PostTableDefinitionRequest>,
 }
 
 #[derive(Debug)]
@@ -288,6 +277,7 @@ fn validate_admin_bundle(
         .collect::<HashMap<_, _>>();
     let mut approved_tables = Vec::with_capacity(tables.len());
     let mut definitions_by_scope = HashMap::new();
+    let mut linked_values = HashSet::new();
     for table in tables {
         let collection_path = normalize_collection_path(&table.collection_path)?;
         if !expected_scopes.contains(&collection_path) {
@@ -297,13 +287,20 @@ fn validate_admin_bundle(
                 &[("v0", format!("{}", table.collection_path))],
             ));
         }
-        let definition = table.definition.ok_or_else(|| {
+        let mut definition = table.definition.ok_or_else(|| {
             crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-1343e8f1b537",
                 &[("v0", format!("{}", table.collection_path))],
             )
         })?;
+        // A linked value takes its type from its source. Resolve it through the ordinary
+        // table writer once any parent collection it refers to has been created.
+        let projected = definition.columns.iter().any(|column| column.linked_value.is_some())
+            .then(|| definition.clone());
+        for column in definition.columns.extract_if(.., |column| column.linked_value.is_some()) {
+            linked_values.insert((collection_path.clone(), canonical_alias(&column.name)));
+        }
         let definition = TableDefinitionRequest::try_from(definition)?;
         if definition.profile_name != profile_name {
             return Err(crate::i18n::status_args(
@@ -348,6 +345,7 @@ fn validate_admin_bundle(
             table_name: definition.table_name.clone(),
             collection_path,
             definition,
+            projected,
         });
     }
     if definitions_by_scope.keys().cloned().collect::<HashSet<_>>() != expected_scopes {
@@ -485,7 +483,8 @@ fn validate_admin_bundle(
                         &[("v0", format!("{}", binding.field_path))],
                     ));
                 }
-                if !definition.columns.iter().any(|column| {
+                let projected = linked_values.contains(&(collection_path.clone(), canonical_alias(column_name)));
+                if !projected && !definition.columns.iter().any(|column| {
                     !crate::column_types::registry::column_type_catalog()
                         .iter()
                         .any(|spec| spec.compound && spec.describes(&column.field_type))
@@ -498,18 +497,6 @@ fn validate_admin_bundle(
                             ("v0", format!("{}", column_name)),
                             ("v1", format!("{}", definition.table_name)),
                         ],
-                    ));
-                }
-                // A linked value reads with its own mode: a COPIED link carries only COPIED values.
-                if let Some(linked) = definition.columns.iter()
-                    .find(|column| canonical_alias(&column.name) == canonical_alias(column_name))
-                    .and_then(|column| column.linked_value.as_ref())
-                    .filter(|linked| linked.mode != common::proto::kompress::table_definition::LinkMode::Copied as i32)
-                {
-                    return Err(crate::i18n::status_args(
-                        tonic::Code::InvalidArgument,
-                        "server-input-requires-copied",
-                        &[("input", column_name.to_string()), ("link", linked.link_column.clone())],
                     ));
                 }
                 if !source_table_name.is_empty() {

@@ -944,6 +944,63 @@ pub(super) struct SourceColumn {
     pub column: i64,
 }
 
+/// A directly bound LOOKUP keeps its own column id for output and follows the
+/// underlying link for source history and access checks.
+pub(super) struct LookupInput {
+    pub link: i64,
+    pub target: SourceColumn,
+    pub version_column: String,
+}
+
+pub(super) async fn lookup_inputs(
+    tx: &mut Transaction<'_, Postgres>,
+    columns: &[i64],
+) -> Result<std::collections::HashMap<i64, LookupInput>, Status> {
+    use common::proto::kompress::table_definition::LinkMode;
+    #[derive(sqlx::FromRow)]
+    struct Projection {
+        output_column_id: i64,
+        link_column_id: i64,
+        linked_table_id: i64,
+        source_column_id: i64,
+        version_column_name: String,
+        direct: bool,
+        input: String,
+        link: String,
+    }
+    let rows = sqlx::query_as::<_, Projection>(
+        "SELECT p.output_column_id, p.link_column_id, l.linked_table_id, p.source_column_id,
+                l.version_column_name, output.display_name AS input, via.display_name AS link,
+                l.mode = $2 AND NOT EXISTS (SELECT 1 FROM table_definition_links WHERE column_id = p.output_column_id)
+                    AND NOT EXISTS (SELECT 1 FROM table_definition_link_projections WHERE output_column_id = p.link_column_id)
+                    AND NOT EXISTS (SELECT 1 FROM table_definition_link_projections WHERE output_column_id = p.source_column_id AND mode = $2)
+                    AS direct
+         FROM table_definition_link_projections p
+         JOIN table_definition_links l ON l.column_id = p.link_column_id
+         JOIN table_definition_columns output ON output.id = p.output_column_id
+         JOIN table_definition_columns via ON via.id = p.link_column_id
+         WHERE p.output_column_id = ANY($1) AND p.mode = $2",
+    )
+    .bind(columns)
+    .bind(LinkMode::Lookup as i16)
+    .fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    let mut inputs = std::collections::HashMap::new();
+    for row in rows {
+        if !row.direct {
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument, "server-input-requires-copied",
+                &[("input", row.input), ("link", row.link)],
+            ));
+        }
+        inputs.insert(row.output_column_id, LookupInput {
+            link: row.link_column_id,
+            target: SourceColumn { table: row.linked_table_id, column: row.source_column_id },
+            version_column: row.version_column_name,
+        });
+    }
+    Ok(inputs)
+}
+
 // A binding identifies the first source column by ID. Only a qualified field
 // on that source continues through its named links. Other paths are document
 // structure chosen by the author of an explicit mapping.
@@ -1017,11 +1074,13 @@ pub(crate) async fn store_template_binding(
         // are reviewed with the rest of the draft at issuance.
         linked_path(tx, binding.schema_id, binding.field_path, SourceColumn { table, column }).await?;
     }
-    // Explicit source paths participate in preview validation and issuance.
-    // A projected scalar has no separate source record and still needs COPIED.
-    crate::table_definition::operations::link_column_projection::require_copied_input(
-        &mut **tx, binding.column_id, false, binding.field_path,
-    ).await?;
+    if binding.source_table_id.is_some() || binding.module_role.is_some() {
+        crate::table_definition::operations::link_column_projection::require_copied_input(
+            &mut **tx, binding.column_id, false, binding.field_path,
+        ).await?;
+    } else {
+        lookup_inputs(tx, &[binding.column_id]).await?;
+    }
     let existing = sqlx::query!(
         r#"SELECT ordinal, table_definition_id, column_definition_id, source_table_definition_id, source_column_definition_id, module_role AS "module_role: crate::capabilities::contracts::ModuleColumnRole" FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2 AND field_path = $3 FOR UPDATE"#,
         binding.schema_id,

@@ -27,7 +27,15 @@ struct Binding {
     scope: String,
     relative: String,
     column: i64,
+    // XML still maps the local scalar. Only the source trail starts at the link.
+    lookup: Option<(i64, SourceStep)>,
     source: Vec<SourceStep>,
+}
+
+impl Binding {
+    fn sources(&self) -> impl Iterator<Item = &SourceStep> {
+        self.source.iter().chain(self.lookup.iter().map(|(_, step)| step))
+    }
 }
 
 struct SourceStep {
@@ -392,6 +400,8 @@ async fn load_plan(
     );
     let mut bindings = Vec::new();
     let mut links_by_table = HashMap::new();
+    let columns = rows.iter().map(|row| row.column_definition_id).collect::<Vec<_>>();
+    let lookups = repo::lookup_inputs(tx, &columns).await?;
     for row in rows {
         let path: String = row.field_path;
         let collections = common::typst_contract::collection_paths(&path)?;
@@ -431,10 +441,18 @@ async fn load_plan(
             (None, None) => Vec::new(),
             _ => bail!("Incomplete linked document binding"),
         };
+        let lookup = lookups.get(&row.column_definition_id).map(|input| {
+            (input.link, SourceStep {
+                target: input.target,
+                version_column: input.version_column.clone(),
+                copied: false,
+            })
+        });
         bindings.push(Binding {
             scope,
             relative,
             column: row.column_definition_id,
+            lookup,
             source,
         });
     }
@@ -509,7 +527,7 @@ pub(super) async fn prepare_document(
     let plan = load_plan(&mut tx, profile.schema_id, version, root, money).await?;
     let tables: HashSet<_> = plan.scopes.values().map(|scope| scope.table).collect();
     let linked: HashSet<_> = plan.bindings.iter()
-        .flat_map(|binding| binding.source.iter().map(|source| source.target.table))
+        .flat_map(|binding| binding.sources().map(|source| source.target.table))
         .collect();
     for &table in tables.union(&linked) {
         if table != root {
@@ -802,8 +820,14 @@ fn hydrate<'a>(
         let origin_index = source_record(tx, scope.table, record, sources, None, None).await?;
         let mut data = json!({});
         'fields: for binding in bindings.iter().filter(|binding| binding.scope == path) {
-            let mut column = columns.iter().find(|column| column.id == binding.column)
+            let bound = columns.iter().find(|column| column.id == binding.column)
                 .ok_or_else(|| anyhow::anyhow!("Bound document column is missing"))?;
+            let mut column = if let Some((link, _)) = &binding.lookup {
+                columns.iter().find(|column| column.id == *link)
+                    .ok_or_else(|| anyhow::anyhow!("Document LOOKUP link is missing"))?
+            } else {
+                bound
+            };
             let mut table = scope.table;
             let mut current = record;
             let mut linked_row = None;
@@ -811,7 +835,7 @@ fn hydrate<'a>(
             let mut route = Vec::new();
             let mut position: Option<crate::tables_data::operations::link_positions::LinkPosition> = None;
             let mut linked_columns;
-            for source in &binding.source {
+            for source in binding.sources() {
                 ensure!(matches!(column.field_type, FieldType::Link(_)), "Source binding must use a link");
                 route.push(SourceLink { column_id: column.id, column_name: column.display_name.clone() });
                 let input = linked_row.as_ref().unwrap_or(&row);
@@ -843,7 +867,12 @@ fn hydrate<'a>(
                             &[("column", column.display_name.clone()), ("record", current.to_string())],
                         ).into());
                     }
-                    set_path(&mut data, &binding.relative, Value::String(String::new()))?;
+                    let value = if binding.lookup.is_some() {
+                        cell(&row, bound, *money, None)?
+                    } else {
+                        Value::String(String::new())
+                    };
+                    set_path(&mut data, &binding.relative, value)?;
                     continue 'fields;
                 };
                 let version = match position.as_ref().map(|pin| pin.version).or(frozen) {
@@ -884,7 +913,13 @@ fn hydrate<'a>(
                 column = linked_columns.iter().find(|column| column.id == source.target.column)
                     .ok_or_else(|| anyhow::anyhow!("Linked document column is missing"))?;
             }
-            let value = cell(linked_row.as_ref().unwrap_or(&row), column, *money, position.as_ref())?;
+            let value = if binding.lookup.is_some() {
+                // The record reader already resolved the LOOKUP, including a suspended
+                // NULL or historical value. Keep the same value that the user reviewed.
+                cell(&row, bound, *money, None)?
+            } else {
+                cell(linked_row.as_ref().unwrap_or(&row), column, *money, position.as_ref())?
+            };
             set_path(&mut data, &binding.relative, value)?;
         }
         for (child_path, child) in scopes.iter().filter(|(key, child)| !key.is_empty() && child.parent == path) {
