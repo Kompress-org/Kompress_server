@@ -22,8 +22,9 @@ use crate::tables_data::operations::post_table_data::requires_serializable_inser
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Rules {
-    HeaderAndLines,
-    LinesOnly,
+    Header,
+    Lines,
+    LinesWithLinkedForm,
 }
 
 async fn bills(pool: &sqlx::PgPool, rules: Rules) -> (DatabaseContext, XmlMapping, api::Channel) {
@@ -33,7 +34,11 @@ async fn bills(pool: &sqlx::PgPool, rules: Rules) -> (DatabaseContext, XmlMappin
         ("bills", "Form", "text"),
         ("bill_rows", "Parent", "link(bills)"),
     ] {
-        if table == "bills" && rules == Rules::LinesOnly {
+        if (table == "bill_rows" && rules == Rules::Header) || (table == "bills" && rules == Rules::Lines) {
+            create_table(&db, table, &[("name", "text"), (name, field_type)]).await;
+            continue;
+        }
+        if table == "bills" && rules == Rules::LinesWithLinkedForm {
             create_table(&db, "forms", &[("Code", "text")]).await;
             create_table(&db, "bills", &[("name", "text"), ("Form", "link(forms)")]).await;
             continue;
@@ -96,7 +101,7 @@ async fn bills(pool: &sqlx::PgPool, rules: Rules) -> (DatabaseContext, XmlMappin
             },
         ],
     };
-    if rules == Rules::LinesOnly {
+    if rules == Rules::LinesWithLinkedForm {
         mapping.nodes[0].via_column = "Form".into();
         mapping.nodes[0].column = "Code".into();
     }
@@ -137,18 +142,16 @@ fn posting(table: &str, number: &str, extra: Option<(&str, Cell)>) -> PostTableD
 
 #[sqlx::test(migrations = false)]
 async fn correction_and_owned_rows_do_not_post_or_replace_an_existing_posting(pool: sqlx::PgPool) {
-    let (db, mapping, mut channel) = bills(&pool, Rules::HeaderAndLines).await;
+    let (db, mapping, mut channel) = bills(&pool, Rules::Header).await;
     let (indexer, _rx) = mpsc::channel(64);
     let insert = |table: &str, number: &str, extra: Option<(&str, Cell)>| {
         post_table_data(&db, posting(table, number, extra), &indexer)
     };
-    let row = |id| Some(("Parent", Cell::Link { id, version: None }));
     let correction = || Some(("Form", Cell::Text("384".into())));
     let original = insert("bills", "A1", None).await.unwrap();
     assert_eq!(original.module_records.len(), 1);
 
-    // Updating a posted header must reject the entire edit, including the
-    // change in type. A subsequent line under that header still posts.
+    // Updating a posted header must reject the entire edit, including the change in type.
     let change = |id, revision, code: Cell| {
         put_table_data(
             &db,
@@ -169,19 +172,70 @@ async fn correction_and_owned_rows_do_not_post_or_replace_an_existing_posting(po
         error.message(),
         crate::i18n::text("server-correction-posted")
     );
-    let line = insert("bill_rows", "A2", row(original.inserted_id))
+    let corrected = insert("bills", "B1", correction()).await.unwrap();
+    assert!(corrected.module_records.is_empty());
+    // Another outbound mapping of the same records as fixed 380s cannot
+    // cause either a missed ordinary posting or a new correction posting.
+    let mut conflicting = mapping;
+    conflicting.name = "Other bills".into();
+    conflicting.nodes[0].column.clear();
+    xml::put_mapping(&db, conflicting).await.unwrap();
+    channel.name = "Other bills".into();
+    channel.mapping = channel.name.clone();
+    service::put_channel(&db, channel)
+        .await
+        .unwrap();
+    let error = insert("bills", "C1", correction()).await.unwrap_err();
+    assert_eq!(
+        error.message(),
+        crate::i18n::text("server-correction-mapping-conflict")
+    );
+
+    let lines: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)"
+    ).bind(PROFILE).fetch_one(&pool).await.unwrap();
+    assert_eq!(lines, 1);
+}
+
+#[sqlx::test(migrations = false)]
+async fn correction_lines_do_not_post_or_allow_reclassification(pool: sqlx::PgPool) {
+    let (db, _, _) = bills(&pool, Rules::Lines).await;
+    let (indexer, _rx) = mpsc::channel(64);
+    let insert = |table: &str, number: &str, extra: Option<(&str, Cell)>| {
+        post_table_data(&db, posting(table, number, extra), &indexer)
+    };
+    let row = |id| Some(("Parent", Cell::Link { id, version: None }));
+    let change = |id, revision, code: Cell| {
+        put_table_data(
+            &db,
+            PutTableDataRequest {
+                profile_name: PROFILE.into(),
+                table_name: "bills".into(),
+                id,
+                expected_revision: revision,
+                data: value_writes([("Form".into(), code.to_proto())]),
+            },
+            &indexer,
+        )
+    };
+    let original = crate::modules::xml::tests::database::insert(&db, "bills", &[("name", "A1")]).await;
+    let line = insert("bill_rows", "A2", row(original))
         .await
         .unwrap();
     assert_eq!(line.module_records.len(), 1);
 
-    let corrected = insert("bills", "B1", correction()).await.unwrap();
-    assert!(corrected.module_records.is_empty());
+    let corrected = post_table_data(&db, PostTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "bills".into(),
+        data: value_writes([
+            ("name".into(), Cell::Text("B1".into()).to_proto()),
+            ("Form".into(), Cell::Text("384".into()).to_proto()),
+        ]),
+    }, &indexer).await.unwrap();
     let corrected_line = insert("bill_rows", "B2", row(corrected.inserted_id))
         .await
         .unwrap();
     assert!(corrected_line.module_records.is_empty());
-    // Neither an explicit 380 nor clearing the code to its default may
-    // leave the lines unposted while posting the header.
+    // Neither an explicit 380 nor clearing the code may leave ordinary lines unposted.
     for form in [Cell::Text("380".into()), Cell::Empty] {
         let error = change(corrected.inserted_id, corrected.row_revision, form)
             .await
@@ -204,34 +258,17 @@ async fn correction_and_owned_rows_do_not_post_or_replace_an_existing_posting(po
     .unwrap();
     assert!(changed.module_records.is_empty());
 
-    // Another outbound mapping of the same records as fixed 380s cannot
-    // cause either a missed ordinary posting or a new correction posting.
-    let mut conflicting = mapping;
-    conflicting.name = "Other bills".into();
-    conflicting.nodes[0].column.clear();
-    xml::put_mapping(&db, conflicting).await.unwrap();
-    channel.name = "Other bills".into();
-    channel.mapping = channel.name.clone();
-    service::put_channel(&db, channel)
-        .await
-        .unwrap();
-    let error = insert("bills", "C1", correction()).await.unwrap_err();
-    assert_eq!(
-        error.message(),
-        crate::i18n::text("server-correction-mapping-conflict")
-    );
-
     let lines: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)"
     ).bind(PROFILE).fetch_one(&pool).await.unwrap();
-    assert_eq!(lines, 2);
+    assert_eq!(lines, 1);
 }
 
 #[sqlx::test(migrations = false)]
 async fn a_correction_with_automatic_lines_cannot_become_ordinary_without_a_header_rule(
     pool: sqlx::PgPool,
 ) {
-    let (db, _, _) = bills(&pool, Rules::LinesOnly).await;
+    let (db, _, _) = bills(&pool, Rules::LinesWithLinkedForm).await;
     let template = xml::template(&db, PROFILE, "Bills").await.unwrap();
     {
         let mut connection = pool.acquire().await.unwrap();
