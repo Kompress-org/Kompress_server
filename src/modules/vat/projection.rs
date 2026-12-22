@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 use vat_calculation::{Summary, VatCategory};
 
-pub(super) type Reasons = BTreeMap<(VatCategory, Option<Decimal>), Option<String>>;
+pub(super) type Reasons = BTreeMap<(VatCategory, Option<Decimal>), rates::ReasonFields>;
 
 async fn guard(
     tx: Tx<'_, '_>,
@@ -67,6 +67,7 @@ struct Stored {
     base: Option<Decimal>,
     tax: Option<Decimal>,
     reason: Option<String>,
+    reason_code: Option<String>,
 }
 
 pub(super) async fn save(
@@ -81,17 +82,19 @@ pub(super) async fn save(
 ) -> Result<(), Status> {
     let source = table_source::load(&mut **tx, family.summary).await?;
     let table = source.physical_relation();
-    let [owner, category, rate, base, tax, reason] = [
-        SummaryOwner,
-        SummaryCategory,
-        SummaryRate,
-        Base,
-        Vat,
-        Reason,
-    ]
-    .map(|role| fields.sql(role));
+    let [owner, category, rate, base, tax] =
+        [SummaryOwner, SummaryCategory, SummaryRate, Base, Vat].map(|role| fields.sql(role));
+    let optional = |role| {
+        fields
+            .physical
+            .get(&role)
+            .map(|_| fields.sql(role))
+            .unwrap_or_else(|| "NULL::text".into())
+    };
+    let reason = optional(Reason);
+    let reason_code = optional(ReasonCode);
     let mut existing:Vec<Stored>=sqlx::query_as(AssertSqlSafe(format!(
-        "SELECT id, {category} AS category, {rate} AS rate, {base} AS base, {tax} AS tax, {reason} AS reason
+        "SELECT id, {category} AS category, {rate} AS rate, {base} AS base, {tax} AS tax, {reason} AS reason, {reason_code} AS reason_code
          FROM {table} WHERE {owner} = $1 AND NOT deleted ORDER BY id FOR UPDATE")))
         .bind(id).fetch_all(&mut **tx).await.map_err(internal)?;
     let mut changed = BTreeSet::new();
@@ -99,7 +102,14 @@ pub(super) async fn save(
     for group in summary.into_iter().flat_map(|s| &s.groups) {
         let key = (group.category, group.rate);
         let code = group.category.code();
-        let exemption = reasons.get(&key).and_then(|v| v.as_deref());
+        let detail = &reasons[&key];
+        let mut extra = Vec::new();
+        if fields.physical.contains_key(&Reason) {
+            extra.push((Reason, detail.text.as_deref()));
+        }
+        if fields.physical.contains_key(&ReasonCode) {
+            extra.push((ReasonCode, detail.code.as_deref()));
+        }
         let target = if let Some(index) = existing
             .iter()
             .position(|row| row.category.as_deref() == Some(code) && row.rate == group.rate)
@@ -107,7 +117,8 @@ pub(super) async fn save(
             let row = existing.remove(index);
             if row.base.as_ref() == Some(group.base.amount())
                 && row.tax.as_ref() == Some(group.vat.amount())
-                && row.reason.as_deref() == exemption
+                && (!fields.physical.contains_key(&Reason) || row.reason == detail.text)
+                && (!fields.physical.contains_key(&ReasonCode) || row.reason_code == detail.code)
             {
                 continue;
             }
@@ -116,29 +127,56 @@ pub(super) async fn save(
                 &source,
                 family.summary,
                 row.id,
-                [Base, Vat, Reason]
-                    .map(|role| fields.physical[&role].clone())
-                    .into(),
+                [Base, Vat, Reason, ReasonCode]
+                    .into_iter()
+                    .filter_map(|role| fields.physical.get(&role).cloned())
+                    .collect(),
                 RowMutationKind::Update,
                 actor,
             )
             .await?;
-            sqlx::query(AssertSqlSafe(format!(
-                "UPDATE {table} SET {base} = $2, {tax} = $3, {reason} = $4 WHERE id = $1"
+            let mut assignments = vec![format!("{base} = $2"), format!("{tax} = $3")];
+            for (index, (role, _)) in extra.iter().enumerate() {
+                assignments.push(format!("{} = ${}", fields.sql(*role), index + 4));
+            }
+            let mut query = sqlx::query(AssertSqlSafe(format!(
+                "UPDATE {table} SET {} WHERE id = $1",
+                assignments.join(", ")
             )))
             .bind(row.id)
             .bind(*group.base.amount())
-            .bind(*group.vat.amount())
-            .bind(exemption)
-            .execute(&mut **tx)
-            .await
-            .map_err(storage_error)?;
+            .bind(*group.vat.amount());
+            for (_, value) in extra {
+                query = query.bind(value);
+            }
+            query.execute(&mut **tx).await.map_err(storage_error)?;
             row.id
         } else {
-            let target:i64=sqlx::query_scalar(AssertSqlSafe(format!(
-                "INSERT INTO {table} ({owner}, {category}, {rate}, {base}, {tax}, {reason}) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id")))
-                .bind(id).bind(code).bind(group.rate).bind(*group.base.amount()).bind(*group.vat.amount()).bind(exemption)
-                .fetch_one(&mut **tx).await.map_err(storage_error)?;
+            let mut names = vec![
+                owner.clone(),
+                category.clone(),
+                rate.clone(),
+                base.clone(),
+                tax.clone(),
+            ];
+            names.extend(extra.iter().map(|(role, _)| fields.sql(*role)));
+            let params = (1..=names.len())
+                .map(|n| format!("${n}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut query = sqlx::query_scalar::<_, i64>(AssertSqlSafe(format!(
+                "INSERT INTO {table} ({}) VALUES ({params}) RETURNING id",
+                names.join(", ")
+            )))
+            .bind(id)
+            .bind(code)
+            .bind(group.rate)
+            .bind(*group.base.amount())
+            .bind(*group.vat.amount());
+            for (_, value) in extra {
+                query = query.bind(value);
+            }
+            let target = query.fetch_one(&mut **tx).await.map_err(storage_error)?;
             link_positions::after_write(tx, family.summary, &source, target, None).await?;
             target
         };

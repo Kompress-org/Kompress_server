@@ -89,8 +89,11 @@ impl Family {
     fn table(&self, role: Role) -> i64 {
         match role {
             Owner | Amount | Rate | Category => self.lines,
-            SummaryOwner | SummaryCategory | SummaryRate | Base | Vat | Reason => self.summary,
-            RateName | RateValue | RateCategory | ValidFrom | ValidTo | Exemption => self.rates,
+            SummaryOwner | SummaryCategory | SummaryRate | Base | Vat | Reason | ReasonCode => {
+                self.summary
+            }
+            RateName | RateValue | RateCategory | ValidFrom | ValidTo | Exemption
+            | ExemptionCode => self.rates,
             _ => self.header,
         }
     }
@@ -217,13 +220,13 @@ async fn resolve(tx: Tx<'_, '_>, f: &Family, s: &Spec) -> Result<Vec<(Role, i64)
         SummaryRate,
         Base,
         Vat,
-        Reason,
         RateName,
         RateValue,
         RateCategory,
         ValidFrom,
         ValidTo,
         Exemption,
+        ExemptionCode,
     ] {
         if !fields.contains_key(&role) {
             return Err(invalid());
@@ -245,9 +248,8 @@ async fn resolve(tx: Tx<'_, '_>, f: &Family, s: &Spec) -> Result<Vec<(Role, i64)
             Currency => matches!(c.field_type, FieldType::Currency | FieldType::Text),
             Owner | SummaryOwner => links.contains(&c.id),
             Rate | SummaryRate | RateValue => c.field_type == FieldType::Numeric,
-            Category | SummaryCategory | Reason | RateName | RateCategory | Exemption => {
-                c.field_type == FieldType::Text
-            }
+            Category | SummaryCategory | Reason | ReasonCode | RateName | RateCategory
+            | Exemption | ExemptionCode => c.field_type == FieldType::Text,
             Amount | Net | Tax | Gross | LineTotal | Payable | Base | Vat => {
                 compatible_amount(c, role, f, &fields)
             }
@@ -356,8 +358,12 @@ pub(super) async fn enable(
         (Base, amount("Base")),
         (Vat, amount("VAT")),
         (Reason, Column::new("Exemption reason", FieldType::Text)),
+        (
+            ReasonCode,
+            Column::new("Exemption reason code", FieldType::Text),
+        ),
     ] {
-        if create || (role == Reason && !s.columns.contains_key(&role)) {
+        if create {
             s.columns.insert(role, def.name.clone());
             additions.push(def);
         }
@@ -388,6 +394,24 @@ pub(super) async fn enable(
     }
     if new_rates {
         define(tx, profile, &s.rates, defs, true).await?
+    } else if existing.is_empty() {
+        let table = local(tx, profile, &s.rates).await?;
+        let columns = load_table_column_mappings_by_table(&mut **tx, &[table])
+            .await
+            .map_err(internal)?;
+        let mut missing = Vec::new();
+        for role in [Exemption, ExemptionCode] {
+            let name = &s.columns[&role];
+            if !columns
+                .get(&table)
+                .into_iter()
+                .flatten()
+                .any(|c| canonical_alias(&c.display_name) == canonical_alias(name))
+            {
+                missing.push(Column::new(name, FieldType::Text));
+            }
+        }
+        define(tx, profile, &s.rates, missing, false).await?;
     }
     let rates = local(tx, profile, &s.rates).await?;
     let family = Family {
