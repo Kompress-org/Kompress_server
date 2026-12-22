@@ -50,6 +50,46 @@ AS $$
     GROUP BY output.id ORDER BY output.id
 $$;
 
+-- Whether one row's value is still incomplete. A LOOKUP shows the row it
+-- links to. A LOOKUP of another LOOKUP is judged by its whole source column,
+-- which can only be too careful.
+CREATE FUNCTION public.value_waits(requested_table BIGINT, requested_row BIGINT, field TEXT, linked_row BIGINT)
+RETURNS BOOLEAN
+LANGUAGE sql STABLE
+AS $$
+    SELECT CASE
+        WHEN p.output_column_id IS NULL OR linked_row IS NULL THEN EXISTS (
+            SELECT 1 FROM public.table_row_waiting w
+            WHERE w.table_definition_id = requested_table AND w.row_id = requested_row AND w.target_column = field)
+        WHEN nested.output_column_id IS NULL THEN EXISTS (
+            SELECT 1 FROM public.table_row_waiting w
+            WHERE w.table_definition_id = source.table_definition_id AND w.row_id = linked_row
+                AND w.target_column = source.physical_name)
+        ELSE EXISTS (
+            SELECT 1 FROM public.unavailable_stored_columns(source.table_definition_id) c
+            WHERE c.physical_name = source.physical_name)
+    END
+    FROM public.table_definition_columns output
+    LEFT JOIN public.table_definition_link_projections p ON p.output_column_id = output.id AND p.mode = 0
+    LEFT JOIN public.table_definition_columns source ON source.id = p.source_column_id
+    LEFT JOIN public.table_definition_link_projections nested ON nested.output_column_id = source.id AND nested.mode = 0
+    WHERE output.table_definition_id = requested_table AND output.physical_name = field
+$$;
+
+-- A row can start waiting after the report was prepared. Stop the report
+-- instead of leaving the row out of a total.
+CREATE FUNCTION public.require_complete_report_row(waits BOOLEAN)
+RETURNS BOOLEAN
+LANGUAGE plpgsql IMMUTABLE
+AS $$
+BEGIN
+    IF waits THEN
+        RAISE EXCEPTION 'A record in this report became incomplete. Run the report again.';
+    END IF;
+    RETURN TRUE;
+END;
+$$;
+
 -- A report scan runs on a different connection from its preparation.
 -- Recheck the requested fields in the snapshot of the actual SELECT.
 CREATE FUNCTION public.require_report_values(requested_table BIGINT, requested_fields TEXT)

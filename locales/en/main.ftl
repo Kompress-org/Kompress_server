@@ -3521,3 +3521,4 @@ server-calculation-blocked = Resolve { $v0 } on { $v1 } record { $v2 }. { $v3 }
 server-calculation-restricted-source = A calculation depends on a restricted record. Ask someone with access to check the source.
 server-query-live-field = The field '{ $v0 }' is calculated when a record opens. View it there. Reports, filters and sorting require a stored value.
 server-query-waiting-field = The field '{ $v0 }' has incomplete values. Resolve the waiting inputs before reporting, filtering or sorting by this field.
+server-query-waiting-rows = The field '{ $fields }' is not complete yet in table { $table }, records { $rows }. Complete them and run the report again.

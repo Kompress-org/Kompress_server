@@ -93,6 +93,22 @@ async fn grid_reads_live_payment_totals_and_masks_a_waiting_contribution() {
         assert!(data.get(name).unwrap().is_null());
         assert_eq!(hit.field_states[name].state, ValueState::Waiting as i32);
     }
+    let unpaid = server::tables_data::post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "payments".into(),
+        data: common::cell_input::value_writes([("Amount".into(), money_cell("5.00", "EUR"))]),
+    }, &sender).await.unwrap();
+    // One waiting row neither blocks the grid nor disappears from it.
+    for order_desc in [false, true] {
+        let page = service.search_table(superadmin_request(Search2Request {
+            profile_name: profile.clone(), table_name: "payments".into(), order_by: Some("Amount".into()),
+            order_desc: Some(order_desc),
+            column_filters: vec![ColumnFilter {
+                column_name: "Amount".into(), filter_type: FilterType::Equals.into(), value: "5".into(), ..Default::default()
+            }],
+            ..Default::default()
+        })).await.unwrap().into_inner();
+        assert_eq!(page.hits.iter().map(|hit| hit.id).collect::<Vec<_>>(), [unpaid.inserted_id, payment.inserted_id]);
+    }
     query.order_by = Some("Paid".into());
     assert_eq!(service.search_table(superadmin_request(query.clone())).await.unwrap_err().code(), Code::FailedPrecondition);
     query.order_by = None;

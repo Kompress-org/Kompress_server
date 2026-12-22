@@ -64,6 +64,11 @@ enum UnavailableReason {
 }
 
 impl UnavailableColumn {
+    /// Only some rows are incomplete. The others can be used as they are.
+    pub(crate) fn waits(&self) -> bool {
+        matches!(self.reason, UnavailableReason::Waiting)
+    }
+
     pub(crate) fn message(&self) -> String {
         let key = match self.reason {
             UnavailableReason::LiveFormula => "server-query-live-field",
@@ -71,6 +76,22 @@ impl UnavailableColumn {
         };
         crate::i18n::text_args(key, &[("v0", self.alias.clone())])
     }
+}
+
+/// The link each LOOKUP of a table follows, both by physical name.
+pub(crate) async fn lookup_links(
+    conn: &mut sqlx::PgConnection,
+    table: i64,
+) -> Result<HashMap<String, String>, Status> {
+    let rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT output.physical_name, link.physical_name
+         FROM table_definition_link_projections p
+         JOIN table_definition_columns output ON output.id = p.output_column_id
+         JOIN table_definition_columns link ON link.id = p.link_column_id
+         WHERE output.table_definition_id = $1 AND p.mode = $2",
+    ).bind(table).bind(common::proto::kompress::table_definition::LinkMode::Lookup as i16)
+        .fetch_all(conn).await.map_err(internal)?;
+    Ok(rows.into_iter().collect())
 }
 
 /// A SQL predicate or aggregate cannot use the stored placeholder for a

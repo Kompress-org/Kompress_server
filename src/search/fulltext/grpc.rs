@@ -248,7 +248,7 @@ async fn resolve_option_alias_constraints(
         ).await?;
         for column in request.order.iter().map(|order| &order.column).chain(request.must.iter().map(|filter| &filter.column)) {
             let name = common::alias::canonical_alias(column);
-            if let Some(issue) = unavailable.iter().find(|field| common::alias::canonical_alias(&field.alias) == name) {
+            if let Some(issue) = unavailable.iter().find(|field| !field.waits() && common::alias::canonical_alias(&field.alias) == name) {
                 return Err(Status::failed_precondition(issue.message()));
             }
         }

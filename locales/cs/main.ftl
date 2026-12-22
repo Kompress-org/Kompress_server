@@ -3521,3 +3521,4 @@ server-calculation-blocked = Opravte { $v0 } v tabulce { $v1 }, záznam { $v2 }.
 server-calculation-restricted-source = Výpočet závisí na záznamu s omezeným přístupem. Požádejte o kontrolu uživatele s přístupem ke zdroji.
 server-query-live-field = Pole „{ $v0 }“ se vypočítá při otevření záznamu. Zobrazte ho tam. Sestavy, filtry a řazení vyžadují uloženou hodnotu.
 server-query-waiting-field = Pole „{ $v0 }“ obsahuje neúplné hodnoty. Před použitím v sestavě, filtru nebo řazení doplňte chybějící vstupy.
+server-query-waiting-rows = Pole „{ $fields }“ ještě není úplné v tabulce { $table }, záznamy { $rows }. Doplňte je a spusťte sestavu znovu.

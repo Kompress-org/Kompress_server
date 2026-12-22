@@ -210,7 +210,13 @@ async fn analytics_rejects_unsettled_values_in_aggregates_and_filters_but_allows
     ] {
         let error = harness.query(sql, 10).await.unwrap_err();
         assert!(error.message().contains("invoice_total"), "{error}");
+        assert!(error.message().contains(&format!("#{row_id}")), "{error}");
     }
+    // The report does not include the waiting record, so it is complete.
+    let total = harness.query(
+        format!(r#"SELECT SUM(invoice_total) FROM "{table}" WHERE id <> {row_id}"#), 10,
+    ).await.unwrap();
+    assert_eq!(total.iter().map(|batch| batch.rows.len()).sum::<usize>(), 1);
     let count = harness.query(format!(r#"SELECT COUNT(*) FROM "{table}""#), 10).await.unwrap();
     let row = count.iter().flat_map(|batch| &batch.rows).next().unwrap();
     assert_eq!(int64_value(&row.values[0]), 3);

@@ -202,6 +202,24 @@ async fn build_search_query(
             view.relation,
         ));
     }
+    // A row whose value still waits has nothing to compare. Keep it in view,
+    // so it can be found and completed.
+    let (waiting, lookup_links) = {
+        let mut connection = db_pool.acquire().await.map_err(|e| e.to_string())?;
+        let waiting = crate::table_script::live::unavailable_columns(&mut connection, table_definition_id)
+            .await.map_err(|error| error.message().to_string())?
+            .into_iter().filter(|field| field.waits()).map(|field| field.physical)
+            .collect::<std::collections::HashSet<_>>();
+        let links = if waiting.is_empty() { Default::default() } else {
+            crate::table_script::live::lookup_links(&mut connection, table_definition_id)
+                .await.map_err(|error| error.message().to_string())?
+        };
+        (waiting, links)
+    };
+    let waits = |physical: &str| waiting.contains(physical).then(|| {
+        let link = lookup_links.get(physical).map_or("NULL".to_string(), |link| format!("t.\"{link}\""));
+        format!("public.value_waits({table_definition_id}, t.id, '{physical}', {link}::BIGINT)")
+    });
     let mut bind_values = Vec::new();
 
     for filter in &request.column_filters {
@@ -226,7 +244,11 @@ async fn build_search_query(
             &column_sql_types,
             &mut bind_values,
         )?;
-        conditions.push(condition);
+        let physical = resolve_public_column(&filter.column_name, &display_to_physical)?;
+        conditions.push(match waits(&physical) {
+            Some(waits) => format!("({condition} OR {waits})"),
+            None => condition,
+        });
     }
 
     if let Some(text_query) = &request.text_query {
@@ -263,7 +285,10 @@ async fn build_search_query(
             "ASC"
         };
         let sql_order_by = resolve_public_column(order_by, &display_to_physical)?;
-        format!("ORDER BY \"{}\" {}", sql_order_by, direction)
+        match waits(&sql_order_by) {
+            Some(waits) => format!("ORDER BY {waits}, \"{sql_order_by}\" {direction}"),
+            None => format!("ORDER BY \"{}\" {}", sql_order_by, direction),
+        }
     } else {
         "ORDER BY id DESC".to_string()
     };
@@ -492,7 +517,7 @@ async fn execute_query(
         let unavailable = crate::table_script::live::unavailable_columns(&mut tx, table).await?;
         for column in request.order_by.iter().chain(request.column_filters.iter().map(|filter| &filter.column_name)) {
             let physical = resolve_public_column(column, &aliases).map_err(Status::invalid_argument)?;
-            if let Some(issue) = unavailable.iter().find(|field| field.physical == physical) {
+            if let Some(issue) = unavailable.iter().find(|field| !field.waits() && field.physical == physical) {
                 return Err(Status::failed_precondition(issue.message()));
             }
         }
