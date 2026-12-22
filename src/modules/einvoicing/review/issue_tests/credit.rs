@@ -31,6 +31,7 @@ enum Case {
     Linked,
     Empty,
     Lookup,
+    TwoHops,
     Mixed,
     Refreshed,
     Posting,
@@ -95,7 +96,7 @@ async fn design(db: &DatabaseContext, name: &str, lines: &str, linked: bool, cas
         root.push(column("Customer name", "text"));
     } else {
         root.push(td::ColumnDefinition {
-            link_mode: td::LinkMode::Copied.into(),
+            link_mode: if case == Case::TwoHops { td::LinkMode::Lookup } else { td::LinkMode::Copied }.into(),
             ..column("Job", "link(jobs)")
         });
     }
@@ -336,7 +337,20 @@ async fn scenario(pool: PgPool, case: Case, two_full: bool) {
         private = insert(&db, PROFILE, "regions", &[("Name", "West")]).await.to_string();
         job_columns.push(("Region", "link(regions)"));
     }
-    create_table(&db, "jobs", &job_columns).await;
+    if case == Case::TwoHops {
+        crate::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
+            profile_name: PROFILE.into(), table_name: "jobs".into(),
+            columns: vec![
+                td::ColumnDefinition { name: "Name".into(), field_type: "text".into(), ..Default::default() },
+                td::ColumnDefinition {
+                    name: "Customer".into(), field_type: "link(customers)".into(),
+                    link_mode: td::LinkMode::Copied.into(), ..Default::default()
+                },
+            ], ..Default::default()
+        }).await.unwrap();
+    } else {
+        create_table(&db, "jobs", &job_columns).await;
+    }
     if case == Case::Posting {
         crate::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
             profile_name: PROFILE.into(), table_name: "products".into(),
@@ -558,6 +572,10 @@ async fn scenario(pool: PgPool, case: Case, two_full: bool) {
     }
     let invoice = get("sales", sale).await;
     let xml = issue(&invoice).await;
+    if case == Case::TwoHops {
+        crate::modules::einvoicing::credit::check_lookup_then_copy(&db, &revision(&invoice)).await;
+        return;
+    }
     let create = async || {
         exchange
             .create_credit_note(request(
@@ -930,6 +948,12 @@ async fn a_full_credit_in_flight_blocks_a_second_full_credit(pool: PgPool) {
 #[serial_test::serial]
 async fn credit_lookup_rejects_renamed_buyer(pool: PgPool) {
     scenario(pool, Case::Lookup, false).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn credit_lookup_uses_the_jobs_copied_customer_position(pool: PgPool) {
+    scenario(pool, Case::TwoHops, false).await;
 }
 
 #[sqlx::test(migrations = false)]
