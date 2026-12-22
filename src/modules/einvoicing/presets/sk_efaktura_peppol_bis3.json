@@ -16,7 +16,7 @@
           "input_table_name": "einvoices",
           "root_table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         }
       ],
       "invoice_bindings": [
@@ -30,7 +30,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Type code",
@@ -42,7 +42,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Issue date",
@@ -54,7 +54,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Delivery date",
@@ -66,7 +66,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Due date",
@@ -78,7 +78,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Order reference",
@@ -90,7 +90,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Buyer reference",
@@ -102,7 +102,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Original invoice number",
@@ -114,7 +114,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Original issue date",
@@ -126,7 +126,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Note",
@@ -138,7 +138,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Payment means",
@@ -150,7 +150,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Payment ID",
@@ -162,7 +162,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "IBAN",
@@ -174,7 +174,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "BIC",
@@ -186,7 +186,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Seller",
@@ -198,7 +198,7 @@
           "source_table": "einvoice_sellers",
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Seller",
@@ -210,7 +210,7 @@
           "source_table": "einvoice_sellers",
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Seller",
@@ -222,7 +222,7 @@
           "source_table": "einvoice_sellers",
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Seller",
@@ -234,7 +234,7 @@
           "source_table": "einvoice_sellers",
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Seller",
@@ -246,7 +246,7 @@
           "source_table": "einvoice_sellers",
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Seller",
@@ -258,7 +258,7 @@
           "source_table": "einvoice_sellers",
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Seller",
@@ -270,7 +270,7 @@
           "source_table": "einvoice_sellers",
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Seller",
@@ -282,7 +282,7 @@
           "source_table": "einvoice_sellers",
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Seller",
@@ -294,7 +294,7 @@
           "source_table": "einvoice_sellers",
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Seller",
@@ -306,7 +306,7 @@
           "source_table": "einvoice_sellers",
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Seller",
@@ -318,7 +318,7 @@
           "source_table": "einvoice_sellers",
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Buyer name",
@@ -330,7 +330,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Buyer registration ID",
@@ -342,7 +342,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Buyer tax ID",
@@ -354,7 +354,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Buyer VAT ID",
@@ -366,7 +366,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Buyer street",
@@ -378,7 +378,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Buyer postal code",
@@ -390,7 +390,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Buyer city",
@@ -402,7 +402,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Buyer country",
@@ -414,7 +414,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Line ID",
@@ -426,7 +426,7 @@
           "source_table": null,
           "table": "einvoice_lines",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Item",
@@ -438,7 +438,7 @@
           "source_table": null,
           "table": "einvoice_lines",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Quantity",
@@ -450,7 +450,7 @@
           "source_table": null,
           "table": "einvoice_lines",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Unit",
@@ -462,7 +462,7 @@
           "source_table": null,
           "table": "einvoice_lines",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Unit price",
@@ -474,7 +474,7 @@
           "source_table": null,
           "table": "einvoice_lines",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "VAT rate",
@@ -486,7 +486,7 @@
           "source_table": null,
           "table": "einvoice_lines",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Line amount",
@@ -498,7 +498,7 @@
           "source_table": null,
           "table": "einvoice_lines",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "VAT rate",
@@ -510,7 +510,7 @@
           "source_table": null,
           "table": "einvoice_vat",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Taxable amount",
@@ -522,7 +522,7 @@
           "source_table": null,
           "table": "einvoice_vat",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Tax amount",
@@ -534,7 +534,7 @@
           "source_table": null,
           "table": "einvoice_vat",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Exemption reason",
@@ -546,7 +546,7 @@
           "source_table": null,
           "table": "einvoice_vat",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Tax exclusive total",
@@ -558,7 +558,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Tax total",
@@ -570,7 +570,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Tax inclusive total",
@@ -582,7 +582,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Payable amount",
@@ -594,7 +594,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Seller",
@@ -606,7 +606,7 @@
           "source_table": "einvoice_sellers",
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Seller",
@@ -618,7 +618,7 @@
           "source_table": "einvoice_sellers",
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Seller",
@@ -630,7 +630,7 @@
           "source_table": "einvoice_sellers",
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Buyer country code",
@@ -642,7 +642,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Buyer electronic address",
@@ -654,7 +654,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Buyer electronic address scheme",
@@ -666,7 +666,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Buyer VAT ID for XML",
@@ -678,7 +678,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "VAT category",
@@ -690,7 +690,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Line total",
@@ -702,7 +702,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Unit code",
@@ -714,7 +714,7 @@
           "source_table": null,
           "table": "einvoice_lines",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "VAT category",
@@ -726,7 +726,7 @@
           "source_table": null,
           "table": "einvoice_lines",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "VAT category",
@@ -738,7 +738,7 @@
           "source_table": null,
           "table": "einvoice_vat",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Exemption reason code",
@@ -750,7 +750,7 @@
           "source_table": null,
           "table": "einvoice_vat",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Document title",
@@ -762,7 +762,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Original reference",
@@ -774,7 +774,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Payment label",
@@ -786,7 +786,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
           "column": "Balance label",
@@ -798,7 +798,7 @@
           "source_table": null,
           "table": "einvoices",
           "template_name": "Slovenská faktúra",
-          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         }
       ],
       "templates": [
@@ -807,20 +807,20 @@
           "name": "Slovenská faktúra",
           "pdf_layout": null,
           "renderer_version": "typst 0.14.2",
-          "source_code": "#let kompress_fields = (\n  \"number\", \"type\", \"title\", \"issued\", \"delivered\", \"due\",\n  \"order\", \"buyer_reference\", \"original\", \"original_issued\", \"note\",\n  \"payment\", \"payment_label\", \"payment_symbol\", \"iban\", \"bic\",\n  \"seller.name\", \"seller.registration_id\", \"seller.tax_id\", \"seller.vat_id\",\n  \"seller.street\", \"seller.postal_code\", \"seller.city\", \"seller.country\",\n  \"seller.register\", \"seller.email\", \"seller.phone\",\n  \"buyer.name\", \"buyer.registration_id\", \"buyer.tax_id\", \"buyer.vat_id\",\n  \"buyer.street\", \"buyer.postal_code\", \"buyer.city\", \"buyer.country\",\n  \"lines[].number\", \"lines[].item\", \"lines[].quantity\", \"lines[].unit\",\n  \"lines[].unit_price\", \"lines[].vat_rate\", \"lines[].amount\",\n  \"vat[].rate\", \"vat[].base\", \"vat[].tax\", \"vat[].reason\",\n  \"net\", \"tax\", \"gross\", \"balance_label\", \"payable\",\n)\n\n// Money arrives as text on an issued document and as amount with currency in a preview.\n#let text_of(value) = {\n  if value == none { \"\" } else if type(value) == dictionary {\n    value.at(\"amount\", default: \"\")\n  } else { str(value) }\n}\n\n#let field(record, key) = text_of(record.at(key, default: none))\n\n// 2027-01-05 -> 5. 1. 2027\n#let date_sk(raw) = {\n  let parts = raw.split(\"-\")\n  if parts.len() != 3 { raw } else {\n    str(int(parts.at(2))) + \". \" + str(int(parts.at(1))) + \". \" + parts.at(0)\n  }\n}\n\n// 1234567.5 -> 1 234 567,5\n#let number_sk(raw) = {\n  if raw == \"\" { return \"\" }\n  let negative = raw.starts-with(\"-\")\n  let digits = raw.trim(\"-\", at: start)\n  let (whole, fraction) = if digits.contains(\".\") { digits.split(\".\") } else { (digits, \"\") }\n  let groups = ()\n  while whole.len() > 3 {\n    groups.insert(0, whole.slice(whole.len() - 3))\n    whole = whole.slice(0, whole.len() - 3)\n  }\n  groups.insert(0, whole)\n  let body = groups.join(\"\\u{a0}\")\n  if fraction != \"\" { body += \",\" + fraction }\n  if negative { \"-\" + body } else { body }\n}\n\n// 23.00 -> 23, 0.500 -> 0,5\n#let short_number_sk(raw) = {\n  number_sk(if raw.contains(\".\") { raw.trim(\"0\", at: end).trim(\".\", at: end) } else { raw })\n}\n\n#let rate_sk(raw) = if raw == \"\" { \"bez DPH\" } else { short_number_sk(raw) + \" %\" }\n\n// SK3112000000198742637541 -> SK31 1200 0000 1987 4263 7541\n#let iban_sk(raw) = {\n  let rest = raw.replace(\" \", \"\")\n  let groups = ()\n  while rest.len() > 4 {\n    groups.push(rest.slice(0, 4))\n    rest = rest.slice(4)\n  }\n  groups.push(rest)\n  groups.join(\"\\u{a0}\")\n}\n\n#let kompress_render(data) = {\n  let ink = rgb(\"1d2731\")\n  let accent = rgb(\"1f5f8b\")\n  let muted = rgb(\"5d6a75\")\n  let pale = rgb(\"f1f4f7\")\n  let rule = rgb(\"cfd8df\")\n\n  let record(key) = {\n    let value = data.at(key, default: none)\n    if value == none { (:) } else { value }\n  }\n  let rows(key) = {\n    let value = data.at(key, default: none)\n    if value == none { () } else { value }\n  }\n  let seller = record(\"seller\")\n  let buyer = record(\"buyer\")\n  let lines = rows(\"lines\")\n  let recap = rows(\"vat\")\n  let title = field(data, \"title\")\n  let number = field(data, \"number\")\n  let payable = data.at(\"payable\", default: none)\n  let currency = if type(payable) == dictionary { payable.at(\"currency\", default: \"EUR\") } else { \"EUR\" }\n\n  set page(paper: \"a4\", margin: (x: 16mm, top: 15mm, bottom: 20mm),\n    footer: context [\n      #set text(size: 7.5pt, fill: muted)\n      #line(length: 100%, stroke: 0.5pt + rule)\n      #grid(columns: (1fr, auto), gutter: 5mm,\n        [#field(seller, \"name\")#if number != \"\" [ · #title #number]],\n        [Strana #counter(page).display(\"1 / 1\", both: true)])\n    ])\n  set text(font: (\"DejaVu Sans\", \"Liberation Sans\", \"Noto Sans\", \"Libertinus Serif\"),\n    size: 8.8pt, fill: ink, lang: \"sk\")\n  set par(leading: 0.6em)\n\n  let label(body) = text(size: 7pt, fill: muted, weight: \"bold\", tracking: 0.5pt, body)\n  let filled(items) = items.filter(item => item != none and item != \"\")\n  let stacked(items) = filled(items).join(linebreak())\n  let named(name, value) = if value != \"\" { [#text(fill: muted, name + \":\") #value] }\n  let party(record, more) = {\n    text(size: 10.5pt, weight: \"bold\", field(record, \"name\"))\n    v(1mm)\n    stacked((\n      field(record, \"street\"),\n      filled((field(record, \"postal_code\"), field(record, \"city\"))).join(\" \"),\n      field(record, \"country\"),\n    ))\n    v(1.5mm)\n    let ids = stacked((\n      named(\"IČO\", field(record, \"registration_id\")),\n      named(\"DIČ\", field(record, \"tax_id\")),\n      named(\"IČ DPH\", field(record, \"vat_id\")),\n      ..more,\n    ))\n    text(size: 8pt)[#ids]\n  }\n\n  grid(columns: (1fr, auto), gutter: 8mm, align: (left + bottom, right + bottom),\n    text(size: 14pt, weight: \"bold\", field(seller, \"name\")),\n    [#label(title)\n     #linebreak()#text(size: 16pt, weight: \"bold\", fill: accent, number)])\n  v(2mm)\n  line(length: 100%, stroke: 1.4pt + accent)\n  v(4mm)\n\n  grid(columns: (1fr, 1fr), gutter: 8mm,\n    block(width: 100%, inset: (y: 4mm))[\n      #label[DODÁVATEĽ]\n      #v(1mm)\n      #party(seller, (\n        field(seller, \"register\"),\n        named(\"E-mail\", field(seller, \"email\")),\n        named(\"Telefón\", field(seller, \"phone\")),\n      ))\n    ],\n    block(width: 100%, stroke: 0.8pt + rule, radius: 3pt, inset: 4mm)[\n      #label[ODBERATEĽ]\n      #v(1mm)\n      #party(buyer, ())\n    ])\n  v(4mm)\n\n  let facts = (\n    (\"DÁTUM VYHOTOVENIA\", date_sk(field(data, \"issued\"))),\n    (\"DÁTUM DODANIA\", date_sk(field(data, \"delivered\"))),\n    (\"DÁTUM SPLATNOSTI\", date_sk(field(data, \"due\"))),\n    (\"ÚHRADA\", field(data, \"payment_label\")),\n    (\"OBJEDNÁVKA\", field(data, \"order\")),\n    (\"ZNAČKA ODBERATEĽA\", field(data, \"buyer_reference\")),\n    (\"K FAKTÚRE\", filled((\n      field(data, \"original\"),\n      if field(data, \"original_issued\") != \"\" { \"zo dňa \" + date_sk(field(data, \"original_issued\")) },\n    )).join(\" \")),\n  ).filter(fact => fact.at(1) != none and fact.at(1) != \"\")\n  block(width: 100%, fill: pale, radius: 3pt, inset: 3.5mm,\n    grid(columns: (1fr,) * 4, column-gutter: 4mm, row-gutter: 3.5mm,\n      ..facts.map(((name, value)) => [#label(name)#linebreak()#value])))\n  v(3mm)\n\n  let payment = (\n    (\"IBAN\", iban_sk(field(data, \"iban\"))),\n    (\"BIC\", field(data, \"bic\")),\n    (\"Variabilný symbol\", field(data, \"payment_symbol\")),\n  ).filter(entry => entry.at(1) != \"\")\n  if payment.len() > 0 {\n    block(width: 100%, stroke: 0.8pt + accent, radius: 3pt, inset: 3.5mm,\n      payment.map(((name, value)) => [#text(fill: muted, name + \":\") *#value*]).join(h(8mm)))\n    v(3mm)\n  }\n\n  let head(title) = text(size: 7pt, fill: white, weight: \"bold\", title)\n  set table.cell(breakable: false)\n  table(\n    columns: (10mm, 1fr, 17mm, 14mm, 24mm, 16mm, 27mm),\n    align: (left, left, right, left, right, right, right),\n    inset: (x: 1.8mm, y: 2.2mm), stroke: none,\n    fill: (x, y) => if y == 0 { ink } else if calc.even(y) { pale } else { none },\n    table.header(..(\"Č.\", \"Názov tovaru alebo služby\", \"Množstvo\", \"MJ\", \"Cena za MJ bez DPH\", \"DPH\", \"Spolu bez DPH\")\n      .map(head)),\n    ..lines.map(row => (\n      field(row, \"number\"),\n      field(row, \"item\"),\n      short_number_sk(field(row, \"quantity\")),\n      field(row, \"unit\"),\n      number_sk(field(row, \"unit_price\")),\n      rate_sk(field(row, \"vat_rate\")),\n      number_sk(field(row, \"amount\")),\n    )).flatten(),\n  )\n  v(4mm)\n\n  let reasons = filled(recap.map(row => field(row, \"reason\"))).dedup()\n  block(width: 100%, breakable: false,\n    grid(columns: (1fr, 74mm), gutter: 8mm,\n      [\n        #label[REKAPITULÁCIA DPH V #currency]\n        #v(1mm)\n        #table(columns: (auto, 1fr, 1fr, 1fr), align: right,\n          inset: (x: 1.8mm, y: 1.8mm), stroke: (x, y) => (bottom: 0.4pt + rule),\n          ..(\"Sadzba\", \"Základ dane\", \"DPH\", \"Spolu\").map(label),\n          ..recap.map(row => (\n            rate_sk(field(row, \"rate\")),\n            number_sk(field(row, \"base\")),\n            number_sk(field(row, \"tax\")),\n            if field(row, \"base\") != \"\" and field(row, \"tax\") != \"\" {\n              number_sk(str(decimal(field(row, \"base\")) + decimal(field(row, \"tax\"))))\n            } else { \"\" },\n          )).flatten())\n        #if reasons.len() > 0 [\n          #v(2mm)\n          #text(size: 8pt, weight: \"bold\", reasons.join(linebreak()))\n        ]\n      ],\n      block(width: 100%, inset: 4mm, radius: 3pt, stroke: 0.8pt + rule)[\n        #grid(columns: (1fr, auto), row-gutter: 2.4mm,\n          [Základ dane spolu], [#number_sk(field(data, \"net\")) #currency],\n          [DPH spolu], [#number_sk(field(data, \"tax\")) #currency],\n          [Spolu s DPH], [#number_sk(field(data, \"gross\")) #currency])\n        #v(1.5mm)\n        #line(length: 100%, stroke: 1pt + accent)\n        #v(1mm)\n        #grid(columns: (1fr, auto), align: (left + horizon, right + horizon),\n          text(weight: \"bold\", field(data, \"balance_label\")),\n          text(size: 13pt, weight: \"bold\", fill: accent)[#number_sk(field(data, \"payable\")) #currency])\n      ]))\n  if field(data, \"note\") != \"\" {\n    v(4mm)\n    label[POZNÁMKA]\n    linebreak()\n    field(data, \"note\")\n  }\n}\n",
-          "source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+          "source_code": "#let kompress_fields = (\n  \"number\", \"type\", \"title\", \"issued\", \"delivered\", \"due\",\n  \"order\", \"buyer_reference\", \"original\", \"original_issued\", \"note\",\n  \"payment\", \"payment_label\", \"payment_symbol\", \"iban\", \"bic\",\n  \"seller.name\", \"seller.registration_id\", \"seller.tax_id\", \"seller.vat_id\",\n  \"seller.street\", \"seller.postal_code\", \"seller.city\", \"seller.country\",\n  \"seller.register\", \"seller.email\", \"seller.phone\",\n  \"buyer.name\", \"buyer.registration_id\", \"buyer.tax_id\", \"buyer.vat_id\",\n  \"buyer.street\", \"buyer.postal_code\", \"buyer.city\", \"buyer.country\",\n  \"lines[].number\", \"lines[].item\", \"lines[].quantity\", \"lines[].unit\",\n  \"lines[].unit_price\", \"lines[].vat_rate\", \"lines[].amount\",\n  \"vat[].rate\", \"vat[].base\", \"vat[].tax\", \"vat[].reason\",\n  \"net\", \"tax\", \"gross\", \"balance_label\", \"payable\",\n)\n\n// Money arrives as text on an issued document and as amount with currency in a preview.\n#let text_of(value) = {\n  if value == none { \"\" } else if type(value) == dictionary {\n    value.at(\"amount\", default: \"\")\n  } else { str(value) }\n}\n\n#let field(record, key) = text_of(record.at(key, default: none))\n\n// 2027-01-05 -> 5. 1. 2027\n#let date_sk(raw) = {\n  let parts = raw.split(\"-\")\n  if parts.len() != 3 { raw } else {\n    str(int(parts.at(2))) + \". \" + str(int(parts.at(1))) + \". \" + parts.at(0)\n  }\n}\n\n// 1234567.5 -> 1 234 567,5\n#let number_sk(raw) = {\n  if raw == \"\" { return \"\" }\n  let negative = raw.starts-with(\"-\")\n  let digits = raw.trim(\"-\", at: start)\n  let (whole, fraction) = if digits.contains(\".\") { digits.split(\".\") } else { (digits, \"\") }\n  let groups = ()\n  while whole.len() > 3 {\n    groups.insert(0, whole.slice(whole.len() - 3))\n    whole = whole.slice(0, whole.len() - 3)\n  }\n  groups.insert(0, whole)\n  let body = groups.join(\"\\u{a0}\")\n  if fraction != \"\" { body += \",\" + fraction }\n  if negative { \"-\" + body } else { body }\n}\n\n// 23.00 -> 23, 0.500 -> 0,5\n#let short_number_sk(raw) = {\n  number_sk(if raw.contains(\".\") { raw.trim(\"0\", at: end).trim(\".\", at: end) } else { raw })\n}\n\n#let rate_sk(raw) = if raw == \"\" { \"bez DPH\" } else { short_number_sk(raw) + \" %\" }\n\n// SK3112000000198742637541 -> SK31 1200 0000 1987 4263 7541\n#let iban_sk(raw) = {\n  let rest = raw.replace(\" \", \"\")\n  let groups = ()\n  while rest.len() > 4 {\n    groups.push(rest.slice(0, 4))\n    rest = rest.slice(4)\n  }\n  groups.push(rest)\n  groups.join(\"\\u{a0}\")\n}\n\n#let kompress_render(data) = {\n  let ink = rgb(\"1d2731\")\n  let accent = rgb(\"1f5f8b\")\n  let muted = rgb(\"5d6a75\")\n  let pale = rgb(\"f1f4f7\")\n  let rule = rgb(\"cfd8df\")\n\n  let record(key) = {\n    let value = data.at(key, default: none)\n    if value == none { (:) } else { value }\n  }\n  let rows(key) = {\n    let value = data.at(key, default: none)\n    if value == none { () } else { value }\n  }\n  let seller = record(\"seller\")\n  let buyer = record(\"buyer\")\n  let lines = rows(\"lines\")\n  let recap = rows(\"vat\")\n  let title = field(data, \"title\")\n  let number = field(data, \"number\")\n  let payable = data.at(\"payable\", default: none)\n  let currency = if type(payable) == dictionary { payable.at(\"currency\", default: \"EUR\") } else { \"EUR\" }\n\n  set page(paper: \"a4\", margin: (x: 16mm, top: 15mm, bottom: 20mm),\n    footer: context [\n      #set text(size: 7.5pt, fill: muted)\n      #line(length: 100%, stroke: 0.5pt + rule)\n      #grid(columns: (1fr, auto), gutter: 5mm,\n        [#field(seller, \"name\")#if number != \"\" [ · #title #number]],\n        [Strana #counter(page).display(\"1 / 1\", both: true)])\n    ])\n  set text(font: (\"DejaVu Sans\", \"Liberation Sans\", \"Noto Sans\", \"Libertinus Serif\"),\n    size: 8.8pt, fill: ink, lang: \"sk\")\n  set par(leading: 0.6em)\n\n  let label(body) = text(size: 7pt, fill: muted, weight: \"bold\", tracking: 0.5pt, body)\n  let filled(items) = items.filter(item => item != none and item != \"\")\n  let stacked(items) = filled(items).join(linebreak())\n  let named(name, value) = if value != \"\" { [#text(fill: muted, name + \":\") #value] }\n  let party(record, more) = {\n    text(size: 10.5pt, weight: \"bold\", field(record, \"name\"))\n    v(1mm)\n    stacked((\n      field(record, \"street\"),\n      filled((field(record, \"postal_code\"), field(record, \"city\"))).join(\" \"),\n      field(record, \"country\"),\n    ))\n    v(1.5mm)\n    let ids = stacked((\n      named(\"IČO\", field(record, \"registration_id\")),\n      named(\"DIČ\", field(record, \"tax_id\")),\n      named(\"IČ DPH\", field(record, \"vat_id\")),\n      ..more,\n    ))\n    text(size: 8pt)[#ids]\n  }\n\n  grid(columns: (1fr, auto), gutter: 8mm, align: (left + bottom, right + bottom),\n    text(size: 14pt, weight: \"bold\", field(seller, \"name\")),\n    [#label(title)\n     #linebreak()#text(size: 16pt, weight: \"bold\", fill: accent, number)])\n  v(2mm)\n  line(length: 100%, stroke: 1.4pt + accent)\n  v(4mm)\n\n  grid(columns: (1fr, 1fr), gutter: 8mm,\n    block(width: 100%, inset: (y: 4mm))[\n      #label[DODÁVATEĽ]\n      #v(1mm)\n      #party(seller, (\n        field(seller, \"register\"),\n        named(\"E-mail\", field(seller, \"email\")),\n        named(\"Telefón\", field(seller, \"phone\")),\n      ))\n    ],\n    block(width: 100%, stroke: 0.8pt + rule, radius: 3pt, inset: 4mm)[\n      #label[ODBERATEĽ]\n      #v(1mm)\n      #party(buyer, ())\n    ])\n  v(4mm)\n\n  let facts = (\n    (\"DÁTUM VYHOTOVENIA\", date_sk(field(data, \"issued\"))),\n    (\"DÁTUM DODANIA\", date_sk(field(data, \"delivered\"))),\n    (\"DÁTUM SPLATNOSTI\", date_sk(field(data, \"due\"))),\n    (\"ÚHRADA\", field(data, \"payment_label\")),\n    (\"OBJEDNÁVKA\", field(data, \"order\")),\n    (\"ZNAČKA ODBERATEĽA\", field(data, \"buyer_reference\")),\n    (\"K FAKTÚRE\", filled((\n      field(data, \"original\"),\n      if field(data, \"original_issued\") != \"\" { \"zo dňa \" + date_sk(field(data, \"original_issued\")) },\n    )).join(\" \")),\n  ).filter(fact => fact.at(1) != none and fact.at(1) != \"\")\n  block(width: 100%, fill: pale, radius: 3pt, inset: 3.5mm,\n    grid(columns: (1fr,) * 4, column-gutter: 4mm, row-gutter: 3.5mm,\n      ..facts.map(((name, value)) => [#label(name)#linebreak()#value])))\n  v(3mm)\n\n  let payment = (\n    (\"IBAN\", iban_sk(field(data, \"iban\"))),\n    (\"BIC\", field(data, \"bic\")),\n    (\"Variabilný symbol\", field(data, \"payment_symbol\")),\n  ).filter(entry => entry.at(1) != \"\")\n  if payment.len() > 0 {\n    block(width: 100%, stroke: 0.8pt + accent, radius: 3pt, inset: 3.5mm,\n      payment.map(((name, value)) => [#text(fill: muted, name + \":\") *#value*]).join(h(8mm)))\n    v(3mm)\n  }\n\n  let head(title) = text(size: 7pt, fill: white, weight: \"bold\", title)\n  set table.cell(breakable: false)\n  table(\n    columns: (10mm, 1fr, 17mm, 14mm, 24mm, 16mm, 27mm),\n    align: (left, left, right, left, right, right, right),\n    inset: (x: 1.8mm, y: 2.2mm), stroke: none,\n    fill: (x, y) => if y == 0 { ink } else if calc.even(y) { pale } else { none },\n    table.header(..(\"Č.\", \"Názov tovaru alebo služby\", \"Množstvo\", \"MJ\", \"Cena za MJ bez DPH\", \"DPH\", \"Spolu bez DPH\")\n      .map(head)),\n    ..lines.enumerate(start: 1).map(((position, row)) => (\n      if field(row, \"number\") != \"\" { field(row, \"number\") } else { str(position) },\n      field(row, \"item\"),\n      short_number_sk(field(row, \"quantity\")),\n      field(row, \"unit\"),\n      number_sk(field(row, \"unit_price\")),\n      rate_sk(field(row, \"vat_rate\")),\n      number_sk(field(row, \"amount\")),\n    )).flatten(),\n  )\n  v(4mm)\n\n  let reasons = filled(recap.map(row => field(row, \"reason\"))).dedup()\n  block(width: 100%, breakable: false,\n    grid(columns: (1fr, 74mm), gutter: 8mm,\n      [\n        #label[REKAPITULÁCIA DPH V #currency]\n        #v(1mm)\n        #table(columns: (auto, 1fr, 1fr, 1fr), align: right,\n          inset: (x: 1.8mm, y: 1.8mm), stroke: (x, y) => (bottom: 0.4pt + rule),\n          ..(\"Sadzba\", \"Základ dane\", \"DPH\", \"Spolu\").map(label),\n          ..recap.map(row => (\n            rate_sk(field(row, \"rate\")),\n            number_sk(field(row, \"base\")),\n            number_sk(field(row, \"tax\")),\n            if field(row, \"base\") != \"\" and field(row, \"tax\") != \"\" {\n              number_sk(str(decimal(field(row, \"base\")) + decimal(field(row, \"tax\"))))\n            } else { \"\" },\n          )).flatten())\n        #if reasons.len() > 0 [\n          #v(2mm)\n          #text(size: 8pt, weight: \"bold\", reasons.join(linebreak()))\n        ]\n      ],\n      block(width: 100%, inset: 4mm, radius: 3pt, stroke: 0.8pt + rule)[\n        #grid(columns: (1fr, auto), row-gutter: 2.4mm,\n          [Základ dane spolu], [#number_sk(field(data, \"net\")) #currency],\n          [DPH spolu], [#number_sk(field(data, \"tax\")) #currency],\n          [Spolu s DPH], [#number_sk(field(data, \"gross\")) #currency])\n        #v(1.5mm)\n        #line(length: 100%, stroke: 1pt + accent)\n        #v(1mm)\n        #grid(columns: (1fr, auto), align: (left + horizon, right + horizon),\n          text(weight: \"bold\", field(data, \"balance_label\")),\n          text(size: 13pt, weight: \"bold\", fill: accent)[#number_sk(field(data, \"payable\")) #currency])\n      ]))\n  if field(data, \"note\") != \"\" {\n    v(4mm)\n    label[POZNÁMKA]\n    linebreak()\n    field(data, \"note\")\n  }\n}\n",
+          "source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         }
       ]
     },
     "einvoicing": {
       "channels": [
         {
+          "credit_note_format": "Peppol BIS Billing 3.0 (SK eFaktúra, 381)",
+          "credit_note_mapping": "Peppol credit note",
           "endpoint": "",
           "format": "Peppol BIS Billing 3.0 (SK eFaktúra)",
           "headers": [],
           "mapping": "Peppol invoice",
-          "credit_note_format": "Peppol BIS Billing 3.0 (SK eFaktúra, 381)",
-          "credit_note_mapping": "Peppol credit note",
           "name": "eFaktúra",
           "participant_id": "",
           "protocol": "sapi_sk"
