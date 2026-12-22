@@ -2769,9 +2769,26 @@ server-input-requires-copied = Vstup „{ $input }“ vyžaduje odkaz „{ $link
 server-copied-link-lookup-value = Prepojená hodnota „{ $value }“ musí byť COPIED, pretože odkaz „{ $link }“ je COPIED
 server-overridable-linked-value-requires-copied = Prepojená hodnota „{ $v0 }“ môže byť prepísateľná, len ak je COPIED
 server-overridable-linked-value-source = Prepojená hodnota „{ $v0 }“ nemôže byť prepísateľná, pretože jej zdrojový stĺpec „{ $v1 }“ je odkaz, má generované sprievodné stĺpce alebo uchováva menu v každom riadku
-server-linked-value-existing-mode = Stĺpec „{ $column }“ už existuje. Pre hodnotu z „{ $source }“ zvoľte COPIED s možnosťou ručnej zmeny alebo LOOKUP pre vhodný stĺpec v prázdnej tabuľke.
-server-linked-value-existing-type = Stĺpec „{ $column }“ nemôže preberať hodnotu z „{ $source }“, pretože oba stĺpce musia mať rovnaký typ a menu
-server-linked-value-existing-settings = Stĺpec „{ $column }“ nemôže preberať hodnotu z inej tabuľky, pretože je počítaný, jedinečný, indexovaný alebo zapisuje do evidencie
+server-linked-value-existing-mode = Stĺpec { $table }.{ $column } už existuje. { $reason ->
+        [link] Režim LOOKUP vyžaduje v stĺpci { $link } priame prepojenie typu LOOKUP.
+        [storage] Režim LOOKUP vyžaduje prázdnu tabuľku s vlastným úložiskom.
+        [type] Režim LOOKUP vyžaduje text, dátum, číslo alebo sumu s pevnou menou.
+       *[override] V režime COPIED povoľte ručné zmeny.
+    }
+server-linked-value-existing-type = Stĺpec { $table }.{ $column } má typ { $actual }. Zdrojový stĺpec { $source } má typ { $expected }.
+server-linked-value-existing-currency = Stĺpec { $table }.{ $column } používa menu { $actual }. Zdrojový stĺpec { $source } používa menu { $expected }.
+server-linked-value-existing-rounding = Stĺpec { $table }.{ $column } používa zaokrúhľovanie { $actual }. Zdrojový stĺpec { $source } používa { $expected }.
+server-linked-value-existing-role = Stĺpec { $table }.{ $column } má rolu modulu { $actual }. Prepojená hodnota nemôže mať túto rolu.
+server-linked-value-existing-settings = Stĺpec { $table }.{ $column } nemôže preberať hodnotu z { $source }, pretože { $actual ->
+        [script] ho vypočítava skript
+        [index] je indexovaný
+        [unique] jeho hodnoty musia byť jedinečné
+        [vat] ho vypočítava modul DPH
+        [accounting] ho chráni účtovníctvo
+        [document] ho dokument používa ako zdroj
+        [dependency] skript alebo prepojenie závisí od aktuálnej definície
+       *[definition] jeho nastavenia vyžadujú samostatné uloženie
+    }.
 server-row-has-lookup-references = Na tento riadok ešte odkazujú iné riadky; pred vymazaním tieto odkazy odstráňte
 server-extra-3c5e0a91b7d2 = Tabuľka predlohy „{ $v0 }“ uvádza „{ $v1 }“ v { $v2 } viackrát alebo uvádza stĺpec, ktorý nemá
 server-extra-9f41c6d2e8a7 = Tabuľku „{ $v0 }“ nie je možné exportovať do predlohy: { $detail1 }

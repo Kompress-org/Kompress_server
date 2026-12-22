@@ -183,7 +183,7 @@ async fn a_column_takes_a_linked_value_only_when_both_fit() {
         ),
         (
             overridable("Price", "Product", "Price"),
-            "server-linked-value-existing-type",
+            "server-linked-value-existing-currency",
         ),
         (
             overridable("Note", "Product", "Price"),
@@ -198,4 +198,49 @@ async fn a_column_takes_a_linked_value_only_when_both_fit() {
     }
     assert_eq!(f.read("orders", id, "Price").await, "5.00");
     add(&f, vec![overridable("Note", "Product", "Name")]).await.unwrap();
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn adoption_reports_the_actual_column_and_both_rounding_policies() {
+    let f = Fixture::new().await;
+    let price = ColumnDefinition { currency: "EUR".into(), ..column("Price", "money") };
+    f.define("products", vec![ColumnDefinition {
+        rounding: common::money::MoneyRounding::HalfUp.into(),
+        ..price.clone()
+    }]).await;
+    f.define("orders", vec![price, copied("Product", "products")]).await;
+    let error = add(&f, vec![overridable("PRICE", "product", "price")]).await.unwrap_err();
+    for detail in ["orders", "Price", "none", "half_up"] {
+        assert!(error.message().contains(detail), "{error:?}");
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn adoption_preserves_a_document_module_role() {
+    use server::documents::{DocumentFormat, DocumentTemplateVersionInput, register_document_template_version};
+
+    let f = Fixture::new().await;
+    crate::common::enable_profile_modules(&f.pool, &f.profile, &["documents_text"]).await;
+    f.define("customers", vec![column("Name", "text")]).await;
+    f.define("orders", vec![column("Buyer", "text"), copied("Customer", "customers")]).await;
+    let version = register_document_template_version(&f.pool, DocumentTemplateVersionInput {
+        template_name: "order".into(), input_table_name: "orders".into(),
+        format: DocumentFormat::PlainText, source_code: "{{buyer}}".into(),
+        renderer_version: common::text_template::VERSION.into(), pdf_layout: None, created_by: None,
+    }).await.unwrap();
+    let (id, _) = identity(&f, "Buyer").await;
+    sqlx::query(
+        "INSERT INTO doc_bindings (schema_id, template_version_id, field_path, ordinal,
+             table_definition_id, column_definition_id, module_role)
+         SELECT t.schema_id, $1, 'buyer', 0, t.id, c.id, 'accounting:name'
+         FROM table_definition_columns c JOIN table_definitions t ON t.id = c.table_definition_id
+         WHERE c.id = $2",
+    )
+    .bind(version.id).bind(id).execute(&*f.pool).await.unwrap();
+    let error = add(&f, vec![overridable("buyer", "Customer", "Name")]).await.unwrap_err();
+    for detail in ["orders", "Buyer", "accounting:name"] {
+        assert!(error.message().contains(detail), "{error:?}");
+    }
 }

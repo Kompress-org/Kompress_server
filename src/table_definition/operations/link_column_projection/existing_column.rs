@@ -7,6 +7,7 @@ use crate::catalog::shared::table_resolution::ResolvedTable;
 use common::alias::canonical_alias;
 use common::blueprint::ColumnDeclaration;
 use common::field_type::FieldType;
+use common::money::MoneyRounding;
 use common::proto::kompress::table_definition::{CatalogFeature, LinkMode};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
@@ -16,6 +17,7 @@ pub(super) struct ExistingColumn {
     physical_name: String,
     field_type: FieldType,
     currency: Option<String>,
+    rounding: MoneyRounding,
     declaration: ColumnDeclaration,
 }
 
@@ -46,25 +48,28 @@ pub(super) async fn find(
     let Some(recipe) = crate::table_definition::recipe::load(tx, table_id).await? else {
         return Ok(None);
     };
-    let Some(declaration) = recipe.columns.into_iter().find(|column| {
+    let Some(mut declaration) = recipe.columns.into_iter().find(|column| {
         column.linked_value.is_none() && canonical_alias(&column.name) == canonical_alias(name)
     }) else {
         return Ok(None);
     };
-    let (id, physical_name, field_type, currency): (i64, String, String, Option<String>) = sqlx::query_as(
-        "SELECT id, physical_name, field_type, currency FROM table_definition_columns
-         WHERE table_definition_id = $1 AND display_name = $2 AND child_link_column_id IS NULL",
+    let (id, physical_name, display_name, field_type, currency, rounding):
+        (i64, String, String, String, Option<String>, String) = sqlx::query_as(
+        "SELECT id, physical_name, display_name, field_type, currency, rounding FROM table_definition_columns
+         WHERE table_definition_id = $1 AND canonical_display_name = $2 AND child_link_column_id IS NULL",
     )
     .bind(table_id)
-    .bind(&declaration.name)
+    .bind(canonical_alias(name))
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
+    declaration.name = display_name;
     Ok(Some(ExistingColumn {
         id,
         physical_name,
         field_type: FieldType::parse(&field_type).map_err(crate::error::internal)?,
         currency,
+        rounding: rounding.parse().map_err(crate::error::internal)?,
         declaration,
     }))
 }
@@ -97,7 +102,7 @@ pub(super) async fn adopt(
     .await
     .map_err(crate::error::internal)?;
     for (column, mut projection) in columns {
-        require_adoptable(tx, id, &column, &projection, &indexes).await?;
+        require_adoptable(tx, table, &column, &projection, &indexes).await?;
         projection.definition.name = column.name().to_owned();
         projection.column.name = column.name().to_owned();
         let physical = crate::catalog::shared::table_source::quote(&column.physical_name);
@@ -123,7 +128,7 @@ pub(super) async fn adopt(
             .fetch_one(&mut **tx)
             .await
             .map_err(crate::error::internal)? {
-                return Err(mode_error(&column, &projection));
+                return Err(mode_error(table, &column, &projection, "storage"));
             }
             sqlx::query(sqlx::AssertSqlSafe(format!("ALTER TABLE {relation} DROP COLUMN {physical}")))
                 .execute(&mut **tx)
@@ -162,27 +167,41 @@ pub(super) async fn adopt(
         .await
 }
 
-fn mode_error(column: &ExistingColumn, projection: &ResolvedProjection) -> Status {
+fn mode_error(
+    table: &ResolvedTable,
+    column: &ExistingColumn,
+    projection: &ResolvedProjection,
+    reason: &str,
+) -> Status {
     crate::i18n::status_args(
         tonic::Code::FailedPrecondition,
         "server-linked-value-existing-mode",
-        &[("column", column.name().to_owned()), ("source", projection.definition.source_column.clone())],
+        &[
+            ("table", table.table_name.clone()),
+            ("column", column.name().to_owned()),
+            ("link", projection.definition.link_column.clone()),
+            ("reason", reason.into()),
+        ],
     )
 }
 
 async fn require_adoptable(
     tx: &mut Transaction<'_, Postgres>,
-    table_id: i64,
+    table: &ResolvedTable,
     column: &ExistingColumn,
     projection: &ResolvedProjection,
     indexes: &[String],
 ) -> Result<(), Status> {
-    let refused = |key| {
+    let table_id = table.table_definition_id;
+    let refused = |key, actual: String, expected: String| {
         Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
             key,
             &[
+                ("table", table.table_name.clone()),
                 ("column", column.name().to_owned()),
+                ("actual", actual),
+                ("expected", expected),
                 ("source", projection.definition.source_column.clone()),
             ],
         ))
@@ -192,14 +211,32 @@ async fn require_adoptable(
             || !matches!(column.field_type, FieldType::Text | FieldType::Date | FieldType::Numeric | FieldType::Money)
             || projection.column.row_currency.is_some())
     {
-        return Err(mode_error(column, projection));
+        let reason = if projection.definition.mode == LinkMode::Lookup { "type" } else { "override" };
+        return Err(mode_error(table, column, projection, reason));
     }
-    let currency = projection.column.currency.as_str();
-    if projection.column.field_type != column.field_type
-        || column.currency.as_deref().unwrap_or_default() != currency
-    {
-        return refused("server-linked-value-existing-type");
+    if projection.column.field_type != column.field_type {
+        return refused("server-linked-value-existing-type", column.field_type.to_string(), projection.column.field_type.to_string());
     }
+    let currency = column.currency.as_deref().unwrap_or_default();
+    if currency != projection.column.currency {
+        return refused("server-linked-value-existing-currency", currency.into(), projection.column.currency.clone());
+    }
+    let rounding = MoneyRounding::try_from(projection.column.rounding).map_err(crate::error::internal)?;
+    if column.rounding != rounding {
+        return refused("server-linked-value-existing-rounding",
+            column.rounding.as_storage_str().into(), rounding.as_storage_str().into());
+    }
+    // A linked value has no module role. Ordinary document bindings stay
+    // valid, but a role supplied by a module cannot become a projection.
+    let documents: bool = sqlx::query_scalar("SELECT to_regclass('public.doc_bindings') IS NOT NULL")
+        .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    if documents && let Some(role) = sqlx::query_scalar::<_, crate::capabilities::contracts::ModuleColumnRole>(
+        "SELECT module_role FROM doc_bindings WHERE column_definition_id = $1 AND module_role IS NOT NULL LIMIT 1",
+    )
+    .bind(column.id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)? {
+        return refused("server-linked-value-existing-role", role.into(), String::new());
+    }
+    let setting = |reason: &str| refused("server-linked-value-existing-settings", reason.into(), String::new());
     let scripted: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = $1 AND target_column = $2)",
     )
@@ -209,10 +246,20 @@ async fn require_adoptable(
     .await
     .map_err(crate::error::internal)?;
     let indexed = indexes.iter().any(|name| canonical_alias(name) == canonical_alias(column.name()));
-    if scripted || indexed || !column.is_plain()
-        || crate::modules::vat::calculated_columns(&mut **tx, table_id).await?.contains(&column.physical_name)
-    {
-        return refused("server-linked-value-existing-settings");
+    if scripted {
+        return setting("script");
+    }
+    if indexed {
+        return setting("index");
+    }
+    if column.declaration.unique {
+        return setting("unique");
+    }
+    if !column.is_plain() {
+        return setting("definition");
+    }
+    if crate::modules::vat::calculated_columns(&mut **tx, table_id).await?.contains(&column.physical_name) {
+        return setting("vat");
     }
     if projection.definition.mode == LinkMode::Lookup {
         let ids = [column.id];
@@ -225,10 +272,8 @@ async fn require_adoptable(
             && crate::modules::accounting::column_restrictions::load(&mut **tx, table_id).await?
                 .iter().any(|(id, policy)| *id == column.id && policy.remove_error.is_some())
         {
-            return refused("server-linked-value-existing-settings");
+            return setting("accounting");
         }
-        let documents: bool = sqlx::query_scalar("SELECT to_regclass('public.doc_bindings') IS NOT NULL")
-            .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if documents && sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM doc_bindings WHERE source_column_definition_id = $1)",
         )
@@ -236,24 +281,27 @@ async fn require_adoptable(
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)? {
-            return refused("server-linked-value-existing-settings");
+            return setting("document");
         }
-        let dependent: bool = sqlx::query_scalar(
+        let (dependent, lookup): (bool, bool) = sqlx::query_as(
             "SELECT EXISTS (SELECT 1 FROM script_dependencies WHERE target_table_id = $1 AND context_info->>'column' = $2)
-                 OR EXISTS (SELECT 1 FROM table_definition_link_projections WHERE source_column_id = $3 OR output_column_id = $4)
-                 OR NOT EXISTS (
+                 OR EXISTS (SELECT 1 FROM table_definition_link_projections WHERE source_column_id = $3 OR output_column_id = $4),
+                    EXISTS (
                      SELECT 1 FROM table_definition_columns c JOIN table_definition_links l ON l.column_id = c.id
-                     WHERE c.table_definition_id = $1 AND c.display_name = $5 AND l.mode = $6
+                     WHERE c.table_definition_id = $1 AND c.canonical_display_name = $5 AND l.mode = $6
                        AND NOT EXISTS (SELECT 1 FROM table_definition_link_projections WHERE output_column_id = c.id)
                  )",
         )
         .bind(table_id).bind(&column.physical_name).bind(column.id).bind(projection.source_column_id)
-        .bind(&projection.definition.link_column).bind(LinkMode::Lookup as i16)
+        .bind(canonical_alias(&projection.definition.link_column)).bind(LinkMode::Lookup as i16)
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
+        if !lookup {
+            return Err(mode_error(table, column, projection, "link"));
+        }
         if dependent {
-            return refused("server-linked-value-existing-settings");
+            return setting("dependency");
         }
     }
     Ok(())
