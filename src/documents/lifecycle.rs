@@ -1,9 +1,9 @@
-use sqlx::{Postgres, Transaction};
+use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 
 use super::DocumentFormat;
 use crate::capabilities::contracts::{
-    DefinitionContext, DefinitionPhase, ModuleContext, ProfileCopyContext, ProfileCopyPhase,
+    ColumnRestrictions, DefinitionContext, DefinitionPhase, ModuleContext, ProfileCopyContext, ProfileCopyPhase,
 };
 
 pub(crate) const PROFILE_TABLES: &[&str] = &[
@@ -54,11 +54,15 @@ pub(crate) async fn before_table_delete(
     if phase != DefinitionPhase::BeforeDelete {
         return Ok(());
     }
-    let used: bool = sqlx::query_scalar!(
-        r#"SELECT (EXISTS (SELECT 1 FROM active_templates WHERE root_table_definition_id = $1)
-             OR EXISTS (SELECT 1 FROM doc_bindings WHERE source_table_definition_id = $1)) AS "used!""#,
-        table_id,
+    let used: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM active_templates WHERE root_table_definition_id = $1)
+             OR EXISTS (SELECT 1 FROM doc_bindings WHERE source_table_definition_id = $1)
+             OR EXISTS (SELECT 1 FROM doc_bindings binding
+                        JOIN active_templates template ON template.schema_id = binding.schema_id
+                            AND template.applied_template_version_id = binding.template_version_id
+                        WHERE binding.table_definition_id = $1)",
     )
+    .bind(table_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -69,6 +73,51 @@ pub(crate) async fn before_table_delete(
         ));
     }
     Ok(())
+}
+
+/// A template names the table it reads, in whichever profile it is used.
+pub(crate) async fn guard_table_rename(
+    connection: &mut PgConnection,
+    table_id: i64,
+) -> Result<(), Status> {
+    let used: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM active_templates WHERE root_table_definition_id = $1)",
+    )
+    .bind(table_id)
+    .fetch_one(connection)
+    .await
+    .map_err(crate::error::internal)?;
+    if used {
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-document-table-rename",
+        ));
+    }
+    Ok(())
+}
+
+/// Removing a column would silently take its field out of the active template.
+pub(crate) async fn column_restrictions(
+    connection: &mut PgConnection,
+    table_id: i64,
+) -> Result<Vec<(i64, ColumnRestrictions)>, Status> {
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT col.id FROM table_definition_columns col
+         WHERE col.table_definition_id = $1 AND EXISTS (
+             SELECT 1 FROM doc_bindings binding
+             JOIN active_templates template ON template.schema_id = binding.schema_id
+                 AND template.applied_template_version_id = binding.template_version_id
+             WHERE col.id IN (binding.column_definition_id, binding.source_column_definition_id))
+         ORDER BY col.id",
+    )
+    .bind(table_id)
+    .fetch_all(connection)
+    .await
+    .map_err(crate::error::internal)?;
+    Ok(ids
+        .into_iter()
+        .map(|id| (id, ColumnRestrictions { remove_error: Some("server-document-column-used"), ..Default::default() }))
+        .collect())
 }
 
 pub(crate) async fn validate_deactivation(

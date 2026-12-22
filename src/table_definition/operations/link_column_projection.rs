@@ -15,6 +15,8 @@ use super::add_table_columns::{
 };
 use super::post_table_definition::{execute_table_definition, prepare_table_definition};
 
+mod existing_column;
+
 #[derive(Clone)]
 struct ResolvedProjection {
     definition: ProjectionDefinition,
@@ -236,7 +238,7 @@ pub(crate) async fn execute_add_table_columns_with_projections(
     child_reference_creation: ChildReferenceCreation,
 ) -> Result<TableDefinitionResponse, Status> {
     let nonnegative_ledger_columns = request.nonnegative_ledger_columns;
-    let recipe_columns = request.columns.clone();
+    let mut recipe_columns = request.columns.clone();
     let projection_columns = request
         .columns
         .extract_if(.., |column| has_linked_value(column))
@@ -257,8 +259,10 @@ pub(crate) async fn execute_add_table_columns_with_projections(
     )
     .await?;
     let mut resolved = Vec::with_capacity(projection_columns.len());
+    let mut adopted = Vec::new();
     for column in order_projections(projection_columns)? {
         let projection = projection_from_column(column)?;
+        let existing = existing_column::find(tx, source.table_definition_id, &projection.name).await?;
         if request.indexes.iter().any(|name| canonical_alias(name) == canonical_alias(&projection.name)) {
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e1e3319036f6"));
         }
@@ -276,17 +280,27 @@ pub(crate) async fn execute_add_table_columns_with_projections(
             } else {
                 resolve_for_existing_table(tx, source.table_definition_id, projection).await?
             };
+        if let Some(existing) = existing {
+            recipe_columns.retain(|column| canonical_alias(&column.name) != canonical_alias(existing.name()));
+            adopted.push((existing, item));
+            continue;
+        }
         request.columns.push(item.column.clone());
         resolved.push(item);
     }
-    let mut prepared = prepare_typed_add_columns(request)?;
-    prepared.recipe_columns = recipe_columns;
-    prepared.child_reference_creation = child_reference_creation;
-    prepared.nonnegative_ledger_columns = nonnegative_ledger_columns;
-    let response = execute_add_columns(tx, prepared).await?;
+    let response = if request.columns.is_empty() && request.indexes.is_empty() && !adopted.is_empty() {
+        TableDefinitionResponse { success: true, sql: String::new() }
+    } else {
+        let mut prepared = prepare_typed_add_columns(request)?;
+        prepared.recipe_columns = recipe_columns;
+        prepared.child_reference_creation = child_reference_creation;
+        prepared.nonnegative_ledger_columns = nonnegative_ledger_columns;
+        execute_add_columns(tx, prepared).await?
+    };
     for projection in &resolved {
         register_projection(tx, source.table_definition_id, projection).await?;
     }
+    existing_column::adopt(tx, &source, adopted).await?;
     crate::table_definition::recipe::record_reordered(tx, source.table_definition_id).await?;
     crate::catalog::shared::link_paths::validate_definition(tx, source.table_definition_id).await?;
     Ok(response)

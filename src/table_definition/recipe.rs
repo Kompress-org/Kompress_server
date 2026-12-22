@@ -188,6 +188,34 @@ pub(crate) async fn record_added(
     save(tx, table_id, &recipe).await
 }
 
+/// An existing column takes its value through a link; its own settings stay.
+fn adopt(recipe: &mut TableRecipe, name: &str, linked: &LinkedValueDefinition) -> Result<(), Status> {
+    let column = recipe.columns.iter_mut()
+        .find(|column| canonical_alias(&column.name) == canonical_alias(name))
+        .ok_or_else(|| crate::error::internal("Column taking a linked value has no declaration"))?;
+    *column = declarations(&[ColumnDefinition {
+        name: column.name.clone(),
+        required: column.required,
+        linked_value: Some(linked.clone()),
+        ..Default::default()
+    }])?
+    .remove(0);
+    Ok(())
+}
+
+pub(crate) async fn record_adopted(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    name: &str,
+    linked: &LinkedValueDefinition,
+) -> Result<(), Status> {
+    let Some(mut recipe) = load_for_update(tx, table_id).await? else {
+        return Ok(());
+    };
+    adopt(&mut recipe, name, linked)?;
+    save(tx, table_id, &recipe).await
+}
+
 fn remove(recipe: &mut TableRecipe, names: &[String], remaining: &[String]) {
     let removed = names.iter().map(|name| canonical_alias(name)).collect::<HashSet<_>>();
     recipe.columns.retain(|column| !removed.contains(&canonical_alias(&column.name)));

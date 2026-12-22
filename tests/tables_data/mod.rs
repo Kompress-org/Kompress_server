@@ -1,5 +1,6 @@
 // tests/tables_data/mod.rs
 
+mod adopted_column_test;
 mod conversion_test;
 mod pricing_conversion_link_test;
 pub mod delete;

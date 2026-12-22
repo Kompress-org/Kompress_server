@@ -47,14 +47,6 @@ pub(crate) struct PreparedTableDefinition {
     recipe_aliases: Vec<common::proto::kompress::table_definition::GeneratedColumnAlias>,
 }
 
-impl PreparedTableDefinition {
-    /// Creates the table as a system table whose rows stay editable.
-    pub(crate) fn system_editable(mut self) -> Self {
-        self.table_kind = ManagedTableKind::SystemEditable;
-        self
-    }
-}
-
 type SqlColumnDefinition = ManagedColumnDefinition;
 
 pub(crate) fn validate_identifier_format(s: &str, identifier_type: &str) -> Result<(), Status> {

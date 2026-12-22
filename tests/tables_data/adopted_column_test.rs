@@ -1,0 +1,179 @@
+//! An existing column may start taking its value from a linked table without
+//! becoming another column.
+
+use common::proto::kompress::common::CellWrite;
+use common::proto::kompress::table_definition::{AddTableColumnsRequest, ColumnDefinition, LinkMode};
+use common::proto::kompress::tables_data::GetTableDataVersionRequest;
+use server::table_definition::add_table_columns;
+use server::tables_data::get_table_data_version_for_timezone;
+use tonic::Status;
+
+use super::lifecycle_policy_test::{Fixture, column, copied, projected, text};
+use crate::common::{automatic_cell, link_cell, manual_cell, money_cell};
+
+fn overridable(name: &str, link: &str, source: &str) -> ColumnDefinition {
+    let mut column = projected(name, link, source, LinkMode::Copied);
+    column.linked_value.as_mut().unwrap().overridable = true;
+    column
+}
+
+async fn add(f: &Fixture, columns: Vec<ColumnDefinition>) -> Result<(), Status> {
+    add_table_columns(
+        &f.pool,
+        AddTableColumnsRequest {
+            profile_name: f.profile.clone(),
+            table_name: "orders".into(),
+            columns,
+            ..Default::default()
+        },
+    )
+    .await
+    .map(|_| ())
+}
+
+async fn identity(f: &Fixture, name: &str) -> (i64, String) {
+    sqlx::query_as(
+        "SELECT col.id, col.physical_name FROM table_definition_columns col
+         JOIN table_definitions t ON t.id = col.table_definition_id
+         JOIN schemas s ON s.id = t.schema_id
+         WHERE s.name = $1 AND t.table_name = 'orders' AND col.display_name = $2",
+    )
+    .bind(&f.profile)
+    .bind(name)
+    .fetch_one(&*f.pool)
+    .await
+    .unwrap()
+}
+
+fn refused(result: Result<(), Status>, key: &str) {
+    let error = result.expect_err("the column must not take the value over");
+    assert_eq!(
+        error.metadata().get("kompress-message-key").unwrap(),
+        key,
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn an_existing_column_takes_its_value_from_a_link_and_stays_the_same_column() {
+    let f = Fixture::new().await;
+    f.define("customers", vec![column("Name", "text"), column("City", "text")])
+        .await;
+    f.define(
+        "orders",
+        vec![column("Number", "text"), column("Buyer name", "text")],
+    )
+    .await;
+    let typed = f
+        .post("orders", vec![("Number", text("1")), ("Buyer name", text("Typed"))])
+        .await
+        .unwrap();
+    f.snapshot("orders", typed).await.unwrap();
+    let before = identity(&f, "Buyer name").await;
+
+    add(
+        &f,
+        vec![
+            copied("Customer", "customers"),
+            overridable("buyer name", "Customer", "Name"),
+        ],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(identity(&f, "Buyer name").await, before);
+    assert_eq!(f.read("orders", typed, "Buyer name").await, "Typed");
+    let customer = f
+        .post("customers", vec![("Name", text("Alfa")), ("City", text("Trnava"))])
+        .await
+        .unwrap();
+    // What was typed before stays until someone asks for the linked value.
+    f.put("orders", typed, vec![("Number", text("1a"))]).await.unwrap();
+    assert_eq!(f.read("orders", typed, "Buyer name").await, "Typed");
+
+    let linked = vec![
+        ("Number", CellWrite::from(text("3"))),
+        ("Customer", link_cell(customer).into()),
+    ];
+    let new = f.post("orders", linked).await.unwrap();
+    assert_eq!(f.read("orders", new, "Buyer name").await, "Alfa");
+    let manual = manual_cell(text("Beta"));
+    f.put("orders", new, vec![("Buyer name", manual)]).await.unwrap();
+    assert_eq!(f.read("orders", new, "Buyer name").await, "Beta");
+    f.put("orders", new, vec![("Buyer name", automatic_cell())]).await.unwrap();
+    assert_eq!(f.read("orders", new, "Buyer name").await, "Alfa");
+
+    // The version saved while the column was typed by hand still shows it.
+    let saved = get_table_data_version_for_timezone(
+        &f.pool,
+        GetTableDataVersionRequest {
+            profile_name: f.profile.clone(),
+            table_name: "orders".into(),
+            id: typed,
+            version: 1,
+        },
+        "UTC",
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved.data["Buyer name"], "Typed");
+
+    // A second linked value never replaces the first.
+    let again = add(&f, vec![overridable("Buyer name", "Customer", "City")])
+        .await
+        .unwrap_err();
+    assert_eq!(again.code(), tonic::Code::AlreadyExists);
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn a_column_takes_a_linked_value_only_when_both_fit() {
+    let f = Fixture::new().await;
+    let money = |currency: &str| ColumnDefinition {
+        currency: currency.into(),
+        ..column("Price", "money")
+    };
+    f.define("products", vec![column("Name", "text"), money("USD")]).await;
+    let number = ColumnDefinition {
+        unique: true,
+        ..column("Number", "text")
+    };
+    f.define("orders", vec![number, column("Note", "text"), money("EUR")])
+        .await;
+    let id = f
+        .post(
+            "orders",
+            vec![("Number", text("1")), ("Price", money_cell("5.00", "EUR"))],
+        )
+        .await
+        .unwrap();
+    add(&f, vec![copied("Product", "products")]).await.unwrap();
+
+    for (column, key) in [
+        (
+            projected("Note", "Product", "Name", LinkMode::Lookup),
+            "server-linked-value-existing-mode",
+        ),
+        (
+            projected("Note", "Product", "Name", LinkMode::Copied),
+            "server-linked-value-existing-mode",
+        ),
+        (
+            overridable("Price", "Product", "Price"),
+            "server-linked-value-existing-type",
+        ),
+        (
+            overridable("Note", "Product", "Price"),
+            "server-linked-value-existing-type",
+        ),
+        (
+            overridable("Number", "Product", "Name"),
+            "server-linked-value-existing-settings",
+        ),
+    ] {
+        refused(add(&f, vec![column]).await, key);
+    }
+    assert_eq!(f.read("orders", id, "Price").await, "5.00");
+    add(&f, vec![overridable("Note", "Product", "Name")]).await.unwrap();
+}

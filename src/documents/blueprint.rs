@@ -606,8 +606,7 @@ fn validate_contract(
     if blueprint.enabled_templates.is_empty() && binding_paths.is_empty() {
         return Ok(());
     }
-    // Policies are restored before document families become system_editable.
-    // Check declared links against the actual columns before that promotion.
+    // Check declared links against the actual columns.
     let mut owners = HashMap::new();
     for table in tables.iter().filter(|table| !table.global && table.create) {
         let Some(alias) = &table.lifecycle_policy.owner_link_column else { continue };
@@ -1122,15 +1121,6 @@ async fn apply_enabled_templates(
                 ))
             })?;
         let root_id = table_id(table_ids, false, &enabled.root_table)?;
-        sqlx::query!(
-            "UPDATE table_definitions SET table_kind = 'system_editable'
-             WHERE schema_id = $1 AND (id = $2 OR root_table_definition_id = $2) AND table_kind = 'dynamic'",
-            schema_id,
-            root_id,
-        )
-        .execute(&mut **tx)
-        .await
-        .map_err(internal("Failed to mark enabled template table as system editable"))?;
         repo::ensure_enabled_template(
             tx,
             schema_id,

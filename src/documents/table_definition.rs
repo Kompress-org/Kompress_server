@@ -97,7 +97,7 @@ pub async fn apply_invoice_template_table(
         .tables
         .into_iter()
         .map(|table| {
-            let definition = prepare_table_definition(table.definition, &modules)?.system_editable();
+            let definition = prepare_table_definition(table.definition, &modules)?;
             Ok((
                 table.collection_path,
                 table.parent_collection_path,

@@ -2,11 +2,11 @@ pub(crate) mod tables;
 pub mod template;
 
 use crate::capabilities::contracts::{
-    Capability, DefinitionContext, DefinitionPhase, ModuleContext, ProfileCopyContext,
+    Capability, ColumnRestrictions, DefinitionContext, DefinitionPhase, ModuleContext, ProfileCopyContext,
     ProfileCopyPhase, RowContext, RowPhase,
 };
 use crate::documents::{DocumentFormat, lifecycle};
-use sqlx::{Postgres, Transaction};
+use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 
 #[derive(Clone, Copy)]
@@ -65,6 +65,13 @@ impl Capability for TextCapability {
         _state: Option<&()>,
     ) -> Result<(), Status> {
         lifecycle::before_table_delete(tx, phase, table).await
+    }
+    async fn column_restrictions(
+        &self,
+        connection: &mut PgConnection,
+        table_definition_id: i64,
+    ) -> Result<Vec<(i64, ColumnRestrictions)>, Status> {
+        lifecycle::column_restrictions(connection, table_definition_id).await
     }
     async fn validate_deactivation(
         &self,

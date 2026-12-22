@@ -1,0 +1,185 @@
+//! An ordinary column that starts taking its value through a link. It stays
+//! the same column, so designs, mappings and modules bound to it keep working,
+//! and the values its rows already have stay as manual ones.
+
+use super::{ResolvedProjection, register_projection};
+use crate::catalog::shared::table_resolution::ResolvedTable;
+use common::alias::canonical_alias;
+use common::blueprint::ColumnDeclaration;
+use common::field_type::FieldType;
+use common::proto::kompress::table_definition::CatalogFeature;
+use sqlx::{Postgres, Transaction};
+use tonic::Status;
+
+pub(super) struct ExistingColumn {
+    physical_name: String,
+    field_type: FieldType,
+    currency: Option<String>,
+    declaration: ColumnDeclaration,
+}
+
+impl ExistingColumn {
+    pub(super) fn name(&self) -> &str {
+        &self.declaration.name
+    }
+
+    /// Whether only the choices a linked value can also have are set.
+    fn is_plain(&self) -> bool {
+        self.declaration
+            == ColumnDeclaration {
+                required: self.declaration.required,
+                rounding: self.declaration.rounding,
+                currency: self.declaration.currency.clone(),
+                ..ColumnDeclaration::new(self.name(), self.field_type.clone())
+            }
+    }
+}
+
+/// The table's own column of this name. A linked value, a generated column or
+/// a child reference is none, so adding it again fails as any taken name does.
+pub(super) async fn find(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    name: &str,
+) -> Result<Option<ExistingColumn>, Status> {
+    let Some(recipe) = crate::table_definition::recipe::load(tx, table_id).await? else {
+        return Ok(None);
+    };
+    let Some(declaration) = recipe.columns.into_iter().find(|column| {
+        column.linked_value.is_none() && canonical_alias(&column.name) == canonical_alias(name)
+    }) else {
+        return Ok(None);
+    };
+    let (physical_name, field_type, currency): (String, String, Option<String>) = sqlx::query_as(
+        "SELECT physical_name, field_type, currency FROM table_definition_columns
+         WHERE table_definition_id = $1 AND display_name = $2 AND child_link_column_id IS NULL",
+    )
+    .bind(table_id)
+    .bind(&declaration.name)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    Ok(Some(ExistingColumn {
+        physical_name,
+        field_type: FieldType::parse(&field_type).map_err(crate::error::internal)?,
+        currency,
+        declaration,
+    }))
+}
+
+pub(super) async fn adopt(
+    tx: &mut Transaction<'_, Postgres>,
+    table: &ResolvedTable,
+    columns: Vec<(ExistingColumn, ResolvedProjection)>,
+) -> Result<(), Status> {
+    if columns.is_empty() {
+        return Ok(());
+    }
+    let id = table.table_definition_id;
+    crate::catalog::shared::features::require(&mut **tx, id, CatalogFeature::AddColumns).await?;
+    let indexes: serde_json::Value =
+        sqlx::query_scalar("SELECT indexes FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR UPDATE")
+            .bind(id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?;
+    let indexes: Vec<String> = serde_json::from_value(indexes).map_err(crate::error::internal)?;
+    let source = crate::catalog::shared::table_source::load(&mut **tx, id).await?;
+    // No row may be written between marking the values typed so far and the
+    // column starting to follow its link.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "LOCK TABLE {} IN SHARE ROW EXCLUSIVE MODE",
+        source.physical_relation()
+    )))
+    .execute(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    for (column, mut projection) in columns {
+        require_adoptable(tx, id, &column, &projection, &indexes).await?;
+        projection.definition.name = column.name().to_owned();
+        projection.column.name = column.name().to_owned();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO table_row_value_overrides (table_definition_id, row_id, target_column)
+             SELECT $1, id, $2 FROM {} WHERE {} AND {} IS NOT NULL",
+            source.physical_relation(),
+            source.scope_predicate(),
+            crate::catalog::shared::table_source::quote(&column.physical_name),
+        )))
+        .bind(id)
+        .bind(&column.physical_name)
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+        register_projection(tx, id, &projection).await?;
+        let linked = projection.column.linked_value.as_ref()
+            .ok_or_else(|| crate::error::internal("A linked value has no source"))?;
+        crate::table_definition::recipe::record_adopted(tx, id, column.name(), linked).await?;
+    }
+    // Assigning any column moves the revision an editor of the table compares.
+    sqlx::query("UPDATE table_definitions SET columns = columns WHERE id = $1")
+        .bind(id)
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+    crate::search::enqueue_table_search_reindex(tx, &table.schema_name, &table.table_name)
+        .await
+        .map_err(crate::error::internal)?;
+    crate::capabilities::registry()
+        .definition(
+            tx,
+            crate::capabilities::DefinitionPhase::AfterChange,
+            crate::capabilities::DefinitionContext {
+                schema_id: table.schema_id,
+                profile_name: &table.schema_name,
+                table_definition_id: Some(id),
+                table_name: &table.table_name,
+                global: table.is_global,
+                profile_is_new: false,
+            },
+            &[],
+            None,
+        )
+        .await
+}
+
+async fn require_adoptable(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    column: &ExistingColumn,
+    projection: &ResolvedProjection,
+    indexes: &[String],
+) -> Result<(), Status> {
+    let refused = |key| {
+        Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            key,
+            &[
+                ("column", column.name().to_owned()),
+                ("source", projection.definition.source_column.clone()),
+            ],
+        ))
+    };
+    // Only this kind of linked value is stored in a column of the row.
+    if !projection.definition.overridable {
+        return refused("server-linked-value-existing-mode");
+    }
+    let currency = projection.column.currency.as_str();
+    if projection.column.field_type != column.field_type
+        || column.currency.as_deref().unwrap_or_default() != currency
+    {
+        return refused("server-linked-value-existing-type");
+    }
+    let scripted: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = $1 AND target_column = $2)",
+    )
+    .bind(table_id)
+    .bind(&column.physical_name)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    let indexed = indexes.iter().any(|name| canonical_alias(name) == canonical_alias(column.name()));
+    if scripted || indexed || !column.is_plain() {
+        return refused("server-linked-value-existing-settings");
+    }
+    Ok(())
+}

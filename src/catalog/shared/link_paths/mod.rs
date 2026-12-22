@@ -395,8 +395,11 @@ fn compile_table(
                            WHERE entry.table_definition_id = {table_id} AND entry.row_id = {owner_alias}.id
                              AND entry.target_column = '{key}') AS {marker}"
             ));
+            // A row saved before its column took over a linked value has no mode
+            // for it. What it stored then was typed, so it reads as manual.
             frozen_columns.push_str(&format!(
-                ", (link_snapshot.value -> '$manual' -> '{key}' = 'true'::jsonb) AS {marker}"
+                ", COALESCE(link_snapshot.value -> '$manual' -> '{key}' = 'true'::jsonb,
+                            link_snapshot.value ->> '{key}' IS NOT NULL) AS {marker}"
             ));
         }
         if let Some(output_version) = output_version {

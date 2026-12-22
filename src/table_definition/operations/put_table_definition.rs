@@ -354,6 +354,7 @@ async fn rename_table(
         ));
     }
     crate::table_interaction::repo::guard_table_rename(&mut **tx, table.id, old_name).await?;
+    crate::documents::lifecycle::guard_table_rename(&mut **tx, table.id).await?;
 
     // Indexes are schema-scoped, so leaving their old table prefix behind
     // would prevent creating another table with the released name. Reading

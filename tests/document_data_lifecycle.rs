@@ -4768,11 +4768,12 @@ fn template_input(source_code: &str, compiler: &str) -> DocumentTemplateVersionI
 async fn generated_collection_ownership_survives_copy_import_and_rejected_line_moves() {
     use common::proto::kompress::table_definition::{
         CopyProfileRequest, ExportProfileBlueprintRequest, ImportProfileBlueprintRequest,
-        PlanProfileBlueprintImportRequest,
+        PlanProfileBlueprintImportRequest, PutTableDefinitionRequest,
     };
     use common::proto::kompress::tables_data::{GetTableDataRequest, PutTableDataRequest};
     use server::table_definition::{
         copy_profile, export_profile_blueprint, import_profile_blueprint, plan_profile_blueprint_import,
+        put_table_definition,
     };
 
     let db = setup_isolated_db().await;
@@ -4842,7 +4843,7 @@ async fn generated_collection_ownership_survives_copy_import_and_rejected_line_m
              JOIN table_definition_columns col ON col.table_definition_id = child.id
                 AND col.physical_name = child.lifecycle_policy->>'owner_link_column'
              WHERE profile.name = $1 AND child.table_name = 'items' AND root.table_name = 'invoices'
-               AND child.table_kind = 'system_editable' AND root.table_kind = 'system_editable'",
+               AND child.table_kind = 'dynamic' AND root.table_kind = 'dynamic'",
         ).bind(target).fetch_one(&db).await.unwrap();
         assert_eq!(owner, "Owner");
         let rewired = common::lifecycle_policy::TableLifecyclePolicy {
@@ -4852,6 +4853,31 @@ async fn generated_collection_ownership_survives_copy_import_and_rejected_line_m
         assert!(server::table_definition::set_table_lifecycle_policy(
             &db, target, "items", rewired, revision,
         ).await.is_err());
+
+        // The family is ordinary, but what the template reads stays in place.
+        let used = async |table: &str| -> (i64, i64) {
+            sqlx::query_as(
+                "SELECT col.id, t.row_revision FROM table_definition_columns col
+                 JOIN table_definitions t ON t.id = col.table_definition_id
+                 JOIN schemas profile ON profile.id = t.schema_id
+                 WHERE profile.name = $1 AND t.table_name = $2 AND col.display_name IN ('Number', 'Item')",
+            ).bind(target).bind(table).fetch_one(&db).await.unwrap()
+        };
+        let (item, items_revision) = used("items").await;
+        let (_, invoices_revision) = used("invoices").await;
+        for (request, key) in [
+            (PutTableDefinitionRequest {
+                profile_name: target.clone(), table_name: "items".into(), new_table_name: "items".into(),
+                remove_column_ids: vec![item], expected_row_version: items_revision, ..Default::default()
+            }, "server-document-column-used"),
+            (PutTableDefinitionRequest {
+                profile_name: target.clone(), table_name: "invoices".into(), new_table_name: "bills".into(),
+                expected_row_version: invoices_revision, ..Default::default()
+            }, "server-document-table-rename"),
+        ] {
+            let refused = put_table_definition(&db, request).await.unwrap_err();
+            assert_eq!(refused.metadata().get("kompress-message-key").unwrap(), key, "{refused:?}");
+        }
     }
 
     let first = insert_source_row(&db, &imported, "invoices", &[("Number", Kind::Text("A".into()))]).await;
