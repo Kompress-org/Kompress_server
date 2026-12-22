@@ -870,3 +870,61 @@ async fn review_explains_each_changed_line_and_the_live_amount_due() {
     f.apply(request, preview).await.unwrap();
     assert_eq!(read(&f, "quotes", parent).await.data["Due"], "10.00");
 }
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn copied_choice_refresh_reviews_the_lines_quote_and_rejects_a_stale_approval() {
+    use crate::common::decimal_cell;
+    use common::proto::kompress::table_definition::{LinkMode, LinkedValueDefinition};
+    use common::proto::kompress::tables_data::{CopiedFieldAction, CopiedFieldSelection, CopiedFieldsRequest};
+
+    let f = Fixture::new().await;
+    f.grant_rates().await;
+    let original = f.custom("2026-11-02", "USD", "1.10").await;
+    let replacement = f.custom("2026-10-30", "USD", "2.20").await;
+    f.create("offers", vec![column("Choice", "numeric")]).await.unwrap();
+    let offer = ColumnDefinition {
+        link_mode: LinkMode::Copied.into(), ..column("Offer", "link(offers)")
+    };
+    let choice = ColumnDefinition {
+        name: "Choice".into(),
+        linked_value: Some(LinkedValueDefinition {
+            link_column: "Offer".into(), source_column: "Choice".into(),
+            mode: LinkMode::Copied.into(), overridable: false,
+        }),
+        ..Default::default()
+    };
+    f.create("quotes", vec![offer, choice]).await.unwrap();
+    owned(&f, "items", rate("Sale", "USD", "EUR")).await.unwrap();
+    super::scripts::formula(&f, "items", "Sale rate", r#"(steel_get_column "Invoice" "Choice")"#).await;
+    let (source, revision) = f.post("offers", vec![("Choice", decimal_cell(original))]).await.unwrap();
+    let (parent, _) = f.post("quotes", vec![("Offer", link(source))]).await.unwrap();
+    let mut row = line(parent, "110.00");
+    row.push(("Sale rate mode", text("rate")));
+    let (item, _) = f.post("items", row).await.unwrap();
+    let previous = f.stored("items", item).await;
+    assert_eq!(previous.0.as_deref(), Some("100"));
+    f.put("offers", source, revision, vec![("Choice", decimal_cell(replacement))]).await.unwrap();
+    let mut request = CopiedFieldsRequest {
+        profile_name: f.profile.clone(), table_name: "quotes".into(), id: parent,
+        expected_revision: read(&f, "quotes", parent).await.data["row_revision"].parse().unwrap(),
+        selections: vec![CopiedFieldSelection { column: "Choice".into(), action: CopiedFieldAction::Refresh.into() }],
+        preview_token: String::new(),
+    };
+    let preview = f.service.preview_copied_fields(authorized(f.actor, request.clone())).await.unwrap().into_inner();
+    let review = preview.review.unwrap();
+    let conversion = review.conversions.iter().find(|row| row.table_name == "items" && row.id == item).unwrap();
+    assert_eq!(conversion.after.as_ref().unwrap().custom_rate_record_id, Some(replacement));
+    assert!(review.affected_records.iter().any(|row| row.table_name == "items" && row.id == item));
+    assert_eq!(f.stored("items", item).await, previous);
+    f.put("custom_rates", replacement, 1, vec![("foreign_units", decimal_cell("4.40"))]).await.unwrap();
+    request.preview_token = preview.preview_token;
+    let stale = f.service.apply_copied_fields(authorized(f.actor, request.clone())).await.unwrap_err();
+    assert_eq!(stale.code(), Code::Aborted);
+    assert_eq!(f.stored("items", item).await, previous);
+    request.preview_token.clear();
+    let fresh = f.service.preview_copied_fields(authorized(f.actor, request.clone())).await.unwrap().into_inner();
+    request.preview_token = fresh.preview_token;
+    f.service.apply_copied_fields(authorized(f.actor, request)).await.unwrap();
+    assert_eq!(f.stored("items", item).await.0.as_deref(), Some("25"));
+}

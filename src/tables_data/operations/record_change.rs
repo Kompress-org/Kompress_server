@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 use tonic::{Code, Status};
 use uuid::Uuid;
 
-use super::ledger_correction::Table;
+use super::ledger_correction::{Snapshot, Table};
 use super::ledger_review::Effects;
 use super::put_table_data::{UpdatePurpose, put_table_data_attempt_with_transaction};
 use crate::auth::rbac::{self, action};
@@ -227,7 +227,7 @@ pub(crate) async fn run_locked(
         if old == destination.id || destination.id < 1 || destination.revision < 1 { return Err(stale()) }
         Some((parent, old, destination.id, destination.revision))
     } else { None };
-    let mut proof = serde_json::to_vec(&(
+    let proof = serde_json::to_vec(&(
         "record-change",
         actor, &profile, table.id, table.revision, id, request.expected_revision,
         owner, &review.refresh_rate_columns,
@@ -265,6 +265,29 @@ pub(crate) async fn run_locked(
             if actual != Cell::from_request(value, alias)? { return Err(stale()) }
         }
     }
+    let preview = finish_review(
+        tx, indexer, profile, table, id, before, after, original_positions,
+        effects, response.affected_records.clone(), proof, confirmation,
+    ).await?;
+    Ok((response, preview))
+}
+
+/// A selective copy refresh can change a rate on an owned row. Bind and
+/// display the same effects as a direct edit before allowing either to commit.
+pub(super) async fn finish_review(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    indexer: &mpsc::Sender<IndexCommand>,
+    profile: String,
+    table: Table,
+    id: i64,
+    before: Snapshot,
+    after: Snapshot,
+    original_positions: super::link_positions::Positions,
+    mut effects: Effects,
+    affected_records: Vec<common::proto::kompress::tables_data::AffectedRecord>,
+    mut proof: Vec<u8>,
+    confirmation: String,
+) -> Result<RecordChangePreview, Status> {
     let positions = super::link_positions::stored(&mut tx, table.id, id).await?;
     let mut changes = table.changes(id, &before, &after, false).changes;
     effects.capture_conversions(&mut tx, &table, id, &before, &after).await?;
@@ -275,7 +298,7 @@ pub(crate) async fn run_locked(
         changes.retain(|change| change.column != column.display_name);
     }
     let mut changed = effects.changed_rates;
-    for row in &response.affected_records {
+    for row in &affected_records {
         for change in &row.changes {
             changed.entry((row.table_name.clone(), change.column.clone())).or_default().insert(row.id);
         }
@@ -293,7 +316,7 @@ pub(crate) async fn run_locked(
         ledgers: effects.changes,
         conversions: effects.conversions,
         preview_token: String::new(),
-        affected_records: response.affected_records.clone(),
+        affected_records,
         unlisted_records: effects.unlisted_records,
     };
     let blocked = preview.ledgers.iter().any(|entry| !entry.blocked_columns.is_empty());
@@ -313,13 +336,14 @@ pub(crate) async fn run_locked(
         canonical.encode_length_delimited(&mut proof).map_err(internal)?;
         preview.preview_token = crate::digest::sha256_hex(&proof);
     }
-    if !apply {
+    if confirmation.is_empty() {
         tx.rollback().await.map_err(internal)?;
     } else {
         if blocked || preview.preview_token != confirmation { return Err(stale()) }
         tx.commit().await.map_err(crate::error::database)?;
         let mut updated = BTreeSet::from([(table.name, id)]);
         updated.extend(preview.affected_records.iter().map(|record| (record.table_name.clone(), record.id)));
+        updated.extend(preview.ledgers.iter().map(|record| (record.table_name.clone(), record.id)));
         updated.extend(preview.conversions.iter().map(|change| (change.table_name.clone(), change.id)));
         for (table_name, row_id) in updated {
             notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
@@ -327,5 +351,5 @@ pub(crate) async fn run_locked(
             }));
         }
     }
-    Ok((response, preview))
+    Ok(preview)
 }

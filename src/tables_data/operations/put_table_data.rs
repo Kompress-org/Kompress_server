@@ -592,6 +592,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             inherited: review.as_ref().is_some_and(|approval| approval.owner.is_some()),
             ..Default::default()
         }),
+        (UpdatePurpose::Refresh(_), _, Some(_)) => Some(RateReview::default()),
         (UpdatePurpose::Edit, Some(approval), Some(effects)) => {
             Some(super::record_change::rate_review(
                 tx, table_def.id, &table_def.names, conversions, &current_row_data, data,

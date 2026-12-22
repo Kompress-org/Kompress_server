@@ -27,7 +27,7 @@ use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow, read_stored_row
 use crate::catalog::shared::table_resolution::{require_data_scope, resolve_visible_table};
 use crate::catalog::shared::table_source::TableSource;
 use crate::error::internal;
-use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
+use crate::search::IndexCommand;
 use crate::tables_data::grpc::UserTablePreferences;
 
 fn stale() -> Status {
@@ -163,7 +163,7 @@ pub(super) struct Plan {
     retained: BTreeMap<String, Option<StoredCopy>>,
     // Physical link versions only change on restore, never on a field refresh.
     roots: BTreeMap<String, (String, Option<i64>, Option<i64>)>,
-    positions: BTreeMap<String, Option<LinkPosition>>,
+    pub(super) positions: BTreeMap<String, Option<LinkPosition>>,
     remapped_outputs: BTreeSet<String>,
     remapped_owner: Option<(String, i64)>,
 }
@@ -790,7 +790,7 @@ pub(crate) async fn run(
         id, expected_revision: revision, data: HashMap::new(),
     };
     let mut effects = ledger_review::Effects::new(role, &request.profile_name);
-    Box::pin(put_table_data::put_table_data_attempt_with_transaction(
+    let saved = Box::pin(put_table_data::put_table_data_attempt_with_transaction(
         pool, update, indexer, &preferences.timezone, Some(&preferences.phone_country),
         false, &[], None, Some(actor), Some(&mut tx),
         put_table_data::UpdatePurpose::Refresh(&plan), None, Some(&mut effects), None,
@@ -808,36 +808,19 @@ pub(crate) async fn run(
             return Err(unsupported());
         }
     }
-    result.changes = table.changes(id, &before, &after, false).changes;
-    result.ledgers = effects.changes;
-    let blocked = result.ledgers.iter().any(|target| !target.blocked_columns.is_empty());
-    if !blocked {
-        crate::ledgers::numeric::require_final_balances(&mut tx).await?;
-    }
-    // Hash both sides of the calculation, including invisible pin changes,
-    // manual values, recalculated fields and the actual final balances.
-    let mut proof = actor.as_bytes().to_vec();
+    let mut proof = b"copied-fields".to_vec();
+    proof.extend_from_slice(actor.as_bytes());
     proof.extend_from_slice(&table.id.to_be_bytes());
     proof.extend_from_slice(&table.revision.to_be_bytes());
     request.encode_length_delimited(&mut proof).map_err(internal)?;
     result.encode_length_delimited(&mut proof).map_err(internal)?;
     serde_json::to_writer(&mut proof, &plan.positions).map_err(internal)?;
-    let token = crate::digest::sha256_hex(&proof);
-    if !apply {
-        tx.rollback().await.map_err(internal)?;
-        if !blocked { result.preview_token = token }
-        return Ok(result);
-    }
-    if blocked || token != confirmation { return Err(stale()) }
-    tx.commit().await.map_err(crate::error::database)?;
-    notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
-        profile_name: request.profile_name.clone(), table_name: table.name, row_id: id,
-    }));
-    for target in &result.ledgers {
-        notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
-            profile_name: request.profile_name.clone(), table_name: target.table_name.clone(), row_id: target.id,
-        }));
-    }
+    let mut review = super::record_change::finish_review(
+        tx, indexer, request.profile_name, table, id, before, after, current,
+        effects, saved.affected_records, proof, confirmation,
+    ).await?;
+    if !apply { result.preview_token = std::mem::take(&mut review.preview_token); }
+    result.review = Some(review);
     Ok(result)
 }
 

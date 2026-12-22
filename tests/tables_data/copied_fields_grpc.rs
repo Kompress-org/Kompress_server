@@ -527,10 +527,11 @@ async fn refresh_one_copy_protects_its_generation_and_keeps_the_manual_price() {
     assert_eq!(term.after, Some(integer(130)));
     assert_eq!(f.revision("lines", line).await, request.expected_revision);
     assert!(!first.preview_token.is_empty());
+    assert!(first.review.is_some());
     // Changing the source without editing the line invalidates the preview.
     f.put("products", product, prices(250, 450)).await.unwrap();
     request.preview_token = first.preview_token;
-    assert_code(service.apply_copied_fields(authenticated(writer, request.clone())).await, Code::FailedPrecondition);
+    assert_code(service.apply_copied_fields(authenticated(writer, request.clone())).await, Code::Aborted);
     request.preview_token.clear();
     let fresh = service.preview_copied_fields(authenticated(writer, request.clone())).await.unwrap().into_inner();
     request.preview_token = fresh.preview_token;
