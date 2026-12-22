@@ -125,3 +125,68 @@ async fn a_copied_missing_rate_keeps_november_open_after_its_source_moves_to_dec
     }, f.actor).await.unwrap_err();
     assert_eq!(message_key(&refused), "server-calculation-rate-waiting");
 }
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn refreshing_one_copied_price_moves_its_blocker_to_the_selected_period() {
+    use common::proto::kompress::accounting::{
+        AccountingPeriodType, ConfigureAccountingPeriodRequest, ListPeriodBalancesRequest,
+    };
+    use common::proto::kompress::table_definition::{LinkMode, LinkedValueDefinition};
+    use common::proto::kompress::tables_data::{CopiedFieldAction, CopiedFieldSelection, CopiedFieldsRequest};
+    use server::modules::accounting::{configure_accounting_period, list_period_balances};
+
+    let f = Fixture::new().await;
+    crate::common::provision_accounting(&f.pool, &f.profile).await;
+    f.grant_rates().await;
+    let period = configure_accounting_period(&f.pool, ConfigureAccountingPeriodRequest {
+        profile_name: f.profile.clone(), period_start: "2026-11-01".into(),
+        period_type: AccountingPeriodType::Month.into(), ..Default::default()
+    }).await.unwrap();
+    f.quotes().await;
+    f.create("copies", vec![
+        ColumnDefinition { link_mode: LinkMode::Copied.into(), ..column("Ticket", "link(quotes)") },
+        ColumnDefinition {
+            name: "Cost".into(),
+            linked_value: Some(LinkedValueDefinition {
+                link_column: "Ticket".into(), source_column: "Price in EUR".into(),
+                mode: LinkMode::Copied.into(), overridable: false,
+            }),
+            ..Default::default()
+        },
+        scripts::total(),
+    ]).await.unwrap();
+    scripts::script(&f, "copies", r#"(steel_get_column "Cost")"#).await;
+    let (source, revision) = f.post("quotes", vec![
+        ("Quote date", temporal_cell("2026-12-01")), ("Price", money_cell("110.00", "USD")),
+    ]).await.unwrap();
+    let (copy, copy_revision) = f.post("copies", vec![("Ticket", link(source))]).await.unwrap();
+    let refresh = async |expected_revision| {
+        let mut request = CopiedFieldsRequest {
+            profile_name: f.profile.clone(), table_name: "copies".into(), id: copy, expected_revision,
+            selections: vec![CopiedFieldSelection { column: "Cost".into(), action: CopiedFieldAction::Refresh.into() }],
+            preview_token: String::new(),
+        };
+        let preview = f.service.preview_copied_fields(authorized(f.actor, request.clone())).await.unwrap().into_inner();
+        request.preview_token = preview.preview_token;
+        f.service.apply_copied_fields(authorized(f.actor, request)).await.unwrap();
+    };
+    let revision = f.put("quotes", source, revision, vec![("Quote date", temporal_cell("2026-11-02"))]).await.unwrap();
+    refresh(copy_revision).await;
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+    f.put("quotes", source, revision, vec![("Note", text("Settled"))]).await.unwrap();
+    let row = scripts::read(&f, "copies", copy).await;
+    for column in ["Cost", "Total"] {
+        assert_eq!(row.field_states[column].basis_date.as_deref(), Some("2026-11-02"));
+    }
+    let request = ListPeriodBalancesRequest { period_id: period.id, preview_revaluation: false };
+    let balances = list_period_balances(&f.pool, request.clone()).await.unwrap();
+    assert_eq!(balances.waiting_records.len(), 1);
+    assert_eq!(balances.waiting_records[0].table_name, "copies");
+
+    refresh(row.data["row_revision"].parse().unwrap()).await;
+    let row = scripts::read(&f, "copies", copy).await;
+    assert_eq!(row.data["Total"], "100.00");
+    assert!(row.field_states.is_empty());
+    assert!(list_period_balances(&f.pool, request).await.unwrap().waiting_records.is_empty());
+}

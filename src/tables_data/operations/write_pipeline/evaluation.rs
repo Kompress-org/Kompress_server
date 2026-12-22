@@ -102,7 +102,7 @@ impl<'a> ResolvedRow<'a> {
         if !row.schema.derived.projection_outputs().is_empty() {
             waiting::project(
                 tx, row.schema.id, row.existing.map(|stored| stored.id),
-                &row.effective, &row.links.projections, &mut row.waiting,
+                &row.effective, &row.links.projections, self.terms.map(|plan| &plan.positions), &mut row.waiting,
             ).await?;
             for name in &self.manual_copies {
                 row.waiting.remove(name);

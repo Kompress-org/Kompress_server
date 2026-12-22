@@ -1,5 +1,5 @@
 //! Persist only unresolved inputs. NULL by itself still means Empty.
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use common::proto::kompress::tables_data::{FieldState, ValueState};
 use jiff::civil::Date;
@@ -11,6 +11,7 @@ use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::error::internal;
 use crate::steel::snapshot::saved_link_version;
+use crate::tables_data::operations::link_positions::{self, LinkPosition};
 
 pub(crate) type States = HashMap<String, FieldState>;
 pub(crate) const SNAPSHOT: &str = "$waiting";
@@ -140,6 +141,7 @@ pub(crate) async fn project(
     row_id: Option<i64>,
     row: &PhysicalRow<Cell>,
     changed: &[crate::tables_data::operations::link_projections::ProjectionWrite],
+    planned: Option<&BTreeMap<String, Option<LinkPosition>>>,
     states: &mut States,
 ) -> Result<(), Status> {
     use common::proto::kompress::table_definition::LinkMode;
@@ -154,8 +156,14 @@ pub(crate) async fn project(
          WHERE output.table_definition_id = $1 ORDER BY output.ordinal",
     ).bind(table).fetch_all(&mut **tx).await.map_err(internal)?;
     let positions = match row_id {
-        Some(id) => crate::tables_data::operations::link_positions::stored(tx, table, id).await?,
+        Some(id) => link_positions::stored(tx, table, id).await?,
         None => Default::default(),
+    };
+    // A selective refresh changes the field's pin before it is saved. An
+    // explicit removal returns the field to the link's default position.
+    let position = |key: &str| match planned.and_then(|changes| changes.get(key)) {
+        Some(next) => next.as_ref(),
+        None => positions.get(key),
     };
     for (output, link_id, link, target, column, mode, version_key) in projections {
         let copied = crate::table_definition::models::parse_link_mode(mode)? == LinkMode::Copied;
@@ -164,23 +172,24 @@ pub(crate) async fn project(
             states.insert(output, state);
         } else if let Some(id) = row.get(&link).and_then(Cell::link_id) {
             let pin = crate::catalog::shared::link_paths::field_position_key(&version_key, &output);
-            let captured = positions.get(&pin).or_else(|| positions.get(&version_key))
-                .filter(|position| position.id == id && position.table == target);
-            if copied && !changed.iter().any(|change| change.output_physical_name == output)
-                && let Some(cell) = captured.and_then(|position| position.cells.get(&column))
-            {
+            let writing = changed.iter().any(|change| change.output_physical_name == output);
+            let captured = position(&pin).or_else(|| position(&version_key))
+                .filter(|p| copied && (!writing || planned.is_some()) && p.id == id && p.table == target);
+            if let Some(cell) = captured.and_then(|p| p.cells.get(&column)) {
                 if let Some(state) = &cell.state {
                     states.insert(output, state.clone());
                 }
                 continue;
             }
-            let version = if copied && let Some(Cell::Integer(version)) = row.get(&version_key) {
+            let version = if let Some(position) = captured {
+                Some(position.version)
+            } else if copied && let Some(Cell::Integer(version)) = row.get(&version_key) {
                 Some(*version)
             } else {
                 saved_link_version(tx, link_id, row, row_id).await?
             };
             let state = if super::live::is_live(tx, target, Some(&column)).await?
-                && (version.is_none() || changed.iter().any(|change| change.output_physical_name == output))
+                && (version.is_none() || (writing && captured.is_none()))
             {
                 super::live::read(tx, target, id, Some(&column)).await?.take(&column)?.1
             } else {

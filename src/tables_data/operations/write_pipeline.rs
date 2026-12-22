@@ -340,7 +340,7 @@ impl<'a> ParsedWrite<'a> {
         tx: &mut Transaction<'_, Postgres>,
         target: WriteTarget<'a>,
         accepted: &'a HashMap<String, i64>,
-        terms: Option<&copied_fields::Plan>,
+        terms: Option<&'a copied_fields::Plan>,
     ) -> Result<ResolvedRow<'a>, Status> {
         let schema = self.schema;
         let existing = match target {
@@ -437,6 +437,7 @@ impl<'a> ParsedWrite<'a> {
             row,
             modes: self.modes,
             accepted,
+            terms,
             duplicate_inputs,
             manual_copies,
         })
@@ -485,6 +486,7 @@ pub(super) struct ResolvedRow<'a> {
     row: RowWrite<'a>,
     modes: HashMap<String, OverrideWrite>,
     accepted: &'a HashMap<String, i64>,
+    terms: Option<&'a copied_fields::Plan>,
     duplicate_inputs: Option<PhysicalRow<Cell>>,
     manual_copies: HashSet<String>,
 }
