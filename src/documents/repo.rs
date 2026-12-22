@@ -7,6 +7,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::{DocumentFormat, DocumentTemplateVersionRow, templates};
+use crate::catalog::repo::profiles::GLOBAL_SCHEMA_NAME;
 use crate::modules::einvoicing::{FrozenInvoiceXml, InvoiceIssue};
 use common::proto::kompress::document_data::{DocumentRevisionRequest, IssuedInvoiceXml};
 use common::proto::kompress::document_data::{DocumentEdition, DocumentOutput, PrepareDocumentRequest, RenderedDocumentPdf, SourceRecord};
@@ -611,7 +612,7 @@ pub async fn list_documents(
     source_record: Option<i64>,
     limit: i64,
 ) -> Result<Vec<DocumentDataSnapshotRow>> {
-    let filter = DocumentFilter { template_name, source_profile, source_table, source_record, runs: None };
+    let filter = DocumentFilter { template_name, source_profile, source_table, source_record, ..Default::default() };
     Ok(list_documents_page(db, profile, filter, limit).await?.0)
 }
 
@@ -622,6 +623,18 @@ pub(super) struct DocumentFilter<'a> {
     pub source_table: Option<&'a str>,
     pub source_record: Option<i64>,
     pub runs: Option<&'a [i64]>,
+    pub schema_id: Option<i64>,
+    /// Only documents whose every source table is among these.
+    pub readable: Option<&'a [i64]>,
+}
+
+/// Tables a document of the profile can take its data from.
+pub(super) async fn source_tables(db: &PgPool, profile: &str) -> Result<Vec<i64>> {
+    Ok(sqlx::query_scalar(
+        "SELECT definition.id FROM table_definitions definition JOIN schemas schema ON schema.id = definition.schema_id
+         WHERE schema.name IN ($1, $2) AND NOT definition.deleted",
+    )
+    .bind(profile).bind(GLOBAL_SCHEMA_NAME).fetch_all(db).await?)
 }
 
 /// The newest documents, and whether the limit left out older ones.
@@ -657,6 +670,11 @@ pub(super) async fn list_documents_page(
          JOIN doc_versions version ON version.id = snapshot.template_version_id
          JOIN doc_templates template ON template.id = version.template_id
          WHERE run.schema_id = $6 AND ($7::bigint[] IS NULL OR run.id = ANY($7))
+           AND ($8::bigint IS NULL OR run.schema_id = $8)
+           AND ($9::bigint[] IS NULL OR (
+               jsonb_array_length(COALESCE(cycle.issued_sources, snapshot.source_records)) > 0
+               AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(cycle.issued_sources, snapshot.source_records)) source
+                               WHERE ((source->>'table_def_id')::bigint = ANY($9)) IS NOT TRUE)))
            AND ($1::text IS NULL OR template.template_name = $1)
            AND ($2::text IS NULL AND $3::text IS NULL AND $4::bigint IS NULL OR EXISTS (
                SELECT 1 FROM jsonb_array_elements(snapshot.source_records) source
@@ -667,6 +685,7 @@ pub(super) async fn list_documents_page(
     )
     .bind(filter.template_name).bind(filter.source_profile).bind(filter.source_table).bind(filter.source_record)
     .bind(limit as i64 + 1).bind(context.schema_id).bind(filter.runs)
+    .bind(filter.schema_id).bind(filter.readable)
     .fetch_all(&mut *tx).await?;
     let has_more = rows.len() > limit;
     rows.truncate(limit);

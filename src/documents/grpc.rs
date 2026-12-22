@@ -262,15 +262,16 @@ impl DocumentDataService for DocumentDataServiceImpl {
     ) -> Result<Response<GetDocumentsResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let request = request.into_inner();
-        let (snapshots, has_more) = repo::list_documents_page(
-            &self.db_pool,
+        let (documents, has_more) = self.list_visible(
+            &role,
             &request.profile_name,
             repo::DocumentFilter {
                 template_name: request.template_name.as_deref(),
                 source_profile: request.source_profile_name.as_deref(),
                 source_table: request.source_table_name.as_deref(),
                 source_record: request.source_record_id,
-                runs: None,
+                schema_id: request.schema_id,
+                ..Default::default()
             },
             if request.limit == 0 {
                 200
@@ -278,12 +279,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
                 request.limit.into()
             },
         )
-        .await
-        .map_err(repo::status)?;
-        let snapshots = snapshots.into_iter()
-            .filter(|snapshot| request.schema_id.is_none_or(|id| id == snapshot.schema_id))
-            .collect();
-        let documents = self.visible_documents(&role, &request.profile_name, snapshots).await?;
+        .await?;
         Ok(Response::new(GetDocumentsResponse { documents, has_more }))
     }
 
@@ -417,26 +413,31 @@ impl DocumentDataServiceImpl {
         }
     }
 
-    async fn visible_documents(
+    /// Grants are decided before the limit. Neither the documents nor the
+    /// "more" marker reveal what the role may not read.
+    async fn list_visible(
         &self,
         role: &str,
         profile: &str,
-        snapshots: Vec<repo::DocumentDataSnapshotRow>,
-    ) -> Result<Vec<Document>, Status> {
-        let mut visible = Vec::new();
-        for snapshot in snapshots {
-            if may_read_sources(&self.db_pool, role, &snapshot.source_records).await? {
-                visible.push(snapshot);
-            }
-        }
-        let archived = self.archive_status(role, profile, &visible).await?;
-        Ok(visible
+        filter: repo::DocumentFilter<'_>,
+        limit: i64,
+    ) -> Result<(Vec<Document>, bool), Status> {
+        let tables = repo::source_tables(&self.db_pool, profile).await.map_err(repo::status)?;
+        let readable: Vec<_> = rbac::guard::readable_table_definitions(&self.db_pool, role, &tables)
+            .await?.into_iter().collect();
+        let filter = repo::DocumentFilter { readable: Some(&readable), ..filter };
+        let (snapshots, has_more) = repo::list_documents_page(&self.db_pool, profile, filter, limit)
+            .await
+            .map_err(repo::status)?;
+        let archived = self.archive_status(role, profile, &snapshots).await?;
+        let documents = snapshots
             .into_iter()
             .map(|snapshot| {
                 let archived = archived.get(&snapshot.id).copied();
                 snapshot_to_document(snapshot, archived)
             })
-            .collect())
+            .collect();
+        Ok((documents, has_more))
     }
 
     /// The listed form of up to 1000 chosen documents that the role may read.
@@ -447,10 +448,7 @@ impl DocumentDataServiceImpl {
         ids: &[i64],
     ) -> Result<Vec<Document>, Status> {
         let filter = repo::DocumentFilter { runs: Some(ids), ..Default::default() };
-        let (snapshots, _) = repo::list_documents_page(&self.db_pool, profile, filter, 1000)
-            .await
-            .map_err(repo::status)?;
-        self.visible_documents(role, profile, snapshots).await
+        Ok(self.list_visible(role, profile, filter, 1000).await?.0)
     }
 
     /// The legal archive entries of the given revisions, as

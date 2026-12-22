@@ -134,10 +134,9 @@ async fn draft(db: &DatabaseContext) -> DocumentDataSnapshotRow {
         api::Format {
             name: "BIS".into(),
             root_element: "Invoice".into(),
-            namespaces: vec![api::Namespace {
-                prefix: String::new(),
-                uri: INVOICE.into(),
-            }],
+            namespaces: [("", INVOICE), ("cbc", CBC)]
+                .map(|(prefix, uri)| api::Namespace { prefix: prefix.into(), uri: uri.into() })
+                .into(),
             ..Default::default()
         },
     )
@@ -393,7 +392,7 @@ async fn issued_invoices_need_action_until_they_are_sent(pool: PgPool) {
     use common::proto::kompress::document_data::{
         FinalizeDocumentRequest, GetDocumentsRequest, document_data_service_server::DocumentDataService,
     };
-    use crate::auth::{jwt::Claims, rbac};
+    use crate::auth::{jwt::Claims, middleware::AuthenticatedUser, rbac};
     use api::InvoiceSendingState as State;
 
     let (db, writer) = setup(&pool, &["documents_text", "xml", "einvoicing"]).await;
@@ -462,14 +461,35 @@ async fn issued_invoices_need_action_until_they_are_sent(pool: PgPool) {
     assert!(rest.next.is_none());
     assert_eq!(rest.invoices[0].document.as_ref().unwrap().document_id, second.document_run_id);
 
-    // The document list says when its limit left documents out.
-    for (limit, count, has_more) in [(1, 1, true), (2, 2, false)] {
+    // The newest document comes from a table the role cannot read.
+    let hidden: i64 = sqlx::query_scalar("INSERT INTO doc_runs (schema_id) VALUES ($1) RETURNING id")
+        .bind(first.schema_id).fetch_one(&pool).await.unwrap();
+    sqlx::query("INSERT INTO doc_draft_cycles (schema_id, document_run_id, document_version, first_revision, last_revision)
+                 VALUES ($1, $2, 1, 1, 1)")
+        .bind(first.schema_id).bind(hidden).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO doc_snapshots (schema_id, document_run_id, template_version_id, source_records, data, data_sha256,
+             change_kind, version_number, created_at)
+         SELECT schema_id, $2, template_version_id, jsonb_set(source_records, '{0,table_def_id}', '0'), data, data_sha256,
+                change_kind, 1, clock_timestamp()
+         FROM doc_snapshots WHERE schema_id = $1 AND id = $3",
+    )
+    .bind(first.schema_id).bind(hidden).bind(first.id).execute(&pool).await.unwrap();
+    // The document list says when its limit left documents out, and counts
+    // only what the role may read in the requested profile.
+    let (own, other) = (Some(first.schema_id), Some(first.schema_id + 1));
+    for (role, schema_id, limit, count, has_more) in [
+        ("accountant", None, 1, 1, true), ("accountant", own, 2, 2, false),
+        ("accountant", other, 1, 0, false), (rbac::GUEST, None, 1, 0, false),
+    ] {
         let mut message = tonic::Request::new(GetDocumentsRequest {
-            profile_name: PROFILE.into(), limit, ..Default::default()
+            profile_name: PROFILE.into(), schema_id, limit, ..Default::default()
         });
         message.extensions_mut().insert(claims.clone());
+        message.extensions_mut().insert(AuthenticatedUser { id: writer.actor, role: role.into() });
         let answer = documents.get_documents(message).await.unwrap().into_inner();
-        assert_eq!((answer.documents.len(), answer.has_more), (count, has_more));
+        assert_eq!((answer.documents.len(), answer.has_more), (count, has_more), "{role} {schema_id:?} {limit}");
+        assert!(answer.documents.iter().all(|document| document.document_id != hidden));
     }
 
     // A role that cannot read the source learns nothing.
