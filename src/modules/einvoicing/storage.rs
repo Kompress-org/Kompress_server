@@ -683,6 +683,7 @@ pub(super) async fn number_conflicts(
 
 /// A send about to happen, with the exact document that goes out.
 pub(crate) struct BeginDelivery<'a> {
+    pub sent_by: Option<uuid::Uuid>,
     pub channel: &'a Channel,
     pub schema_id: i64,
     pub table_id: i64,
@@ -742,10 +743,10 @@ pub(crate) async fn begin_delivery(
              (channel_id, record_id, status, xml, document_sha256, archive_requested,
               schema_id, source_table_id, document_run_id, document_revision, idempotency_key, route,
               request_sha256, source_table_ids, retry_until, created_at,
-              invoice_number_key, invoice_issue_date, corrects_xml_sha256)
+              invoice_number_key, invoice_issue_date, corrects_xml_sha256, sent_by)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
                  COALESCE($16::TIMESTAMPTZ, clock_timestamp() + $15::BIGINT * INTERVAL '1 second'),
-                 clock_timestamp(), $17, $18, $19)
+                 clock_timestamp(), $17, $18, $19, $20)
          ON CONFLICT DO NOTHING RETURNING id",
     )
     .bind(delivery.channel.id)
@@ -775,6 +776,7 @@ pub(crate) async fn begin_delivery(
     .bind(delivery.evidence.number_key.as_deref())
     .bind(delivery.evidence.issue_date.map(|date| date.to_sqlx()))
     .bind(delivery.evidence.original_sha256())
+    .bind(delivery.sent_by)
     .fetch_optional(&mut *tx)
     .await
     .map_err(crate::error::internal)?;

@@ -255,6 +255,7 @@ async fn credit_account_preset_recalculates_owned_lines_after_transfer(pool: sql
     rbac::reload(&pool).await.unwrap();
     let digest = sha256_hex(check.xml.as_bytes());
     let id = storage::begin_delivery(&mut connection, storage::BeginDelivery {
+        sent_by: Some(actor),
         channel: &channel, schema_id: schema, table_id: channel.table_id, record_id: record,
         source_table_ids: &[channel.table_id], revision: &revision, xml: &check.xml,
         document_sha256: &digest, request_sha256: &digest, evidence: Default::default(),

@@ -314,6 +314,7 @@ async fn unconfirmed_requires_a_provider_id_and_matching_xml_and_a_bad_delivery_
         let id = storage::begin_delivery(
             &mut tx,
             storage::BeginDelivery {
+                sent_by: None,
                 channel: &channel,
                 schema_id,
                 table_id: channel.table_id,

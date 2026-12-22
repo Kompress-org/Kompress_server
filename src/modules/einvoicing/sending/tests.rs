@@ -78,6 +78,7 @@ impl Fixture {
         let mut connection = self.db.acquire().await.unwrap();
         let digest = sha256_hex(xml.as_bytes());
         let id = storage::begin_delivery(&mut connection, BeginDelivery {
+            sent_by: Some(self.actor),
             channel, schema_id: self.schema, table_id: channel.table_id, source_table_ids: &[channel.table_id],
             record_id: record, revision: revision, xml, document_sha256: &digest, request_sha256: &digest,
             evidence: Default::default(),

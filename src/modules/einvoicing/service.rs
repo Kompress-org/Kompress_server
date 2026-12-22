@@ -470,6 +470,7 @@ pub(crate) async fn send_document(
     let reservation = storage::begin_delivery(
         &mut tx,
         BeginDelivery {
+            sent_by: actor,
             channel,
             record_id,
             schema_id: prepared.schema_id,

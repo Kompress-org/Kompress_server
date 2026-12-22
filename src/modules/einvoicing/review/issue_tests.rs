@@ -657,6 +657,7 @@ async fn issued_invoices_need_action_until_they_are_sent(pool: PgPool) {
     let digest = sha256_hex(xml.as_bytes());
     let source = &first.source_records[0];
     let id = storage::begin_delivery(&mut connection, storage::BeginDelivery {
+        sent_by: None,
         channel: &channel, schema_id: first.schema_id, table_id: source.table_def_id, record_id: source.record_id,
         source_table_ids: &[source.table_def_id], revision: &revisions[0], xml: &xml, document_sha256: &digest,
         request_sha256: &digest, evidence: Default::default(),
@@ -806,6 +807,7 @@ async fn invoice_lock_allows_another_document_and_protects_the_manual_send(pool:
         storage::lock_for_send(&mut tx, schema, "out", &new).await.unwrap();
         let channel = storage::load_channel(&mut tx, schema, "out").await.unwrap();
         let reservation = storage::begin_delivery(&mut tx, storage::BeginDelivery {
+            sent_by: Some(writer.actor),
             channel: &channel, schema_id: schema, table_id: table, record_id: id,
             source_table_ids: &[table], revision: &new, xml: &xml, document_sha256: &digest,
             request_sha256: &digest, evidence: Default::default(),
@@ -882,6 +884,7 @@ async fn duplicate_review_counts_only_the_latest_live_credit_with_confirmed_deli
         let mut connection = pool.acquire().await.unwrap();
         let hash = sha256_hex(body.as_bytes());
         let id = storage::begin_delivery(&mut connection, BeginDelivery {
+            sent_by: None,
             channel: &channel, schema_id: schema, table_id: table, source_table_ids: &[table],
             record_id: record, revision: &revision, xml: body, document_sha256: &hash,
             request_sha256: &hash, evidence: Default::default(),

@@ -98,14 +98,6 @@ pub(in crate::modules::einvoicing) async fn reserve(
         result => { result.map_err(crate::error::internal)?
             .ok_or_else(|| crate::i18n::status(Code::FailedPrecondition, "server-row-lock-row-missing"))?; }
     }
-    // Keep the dispatcher even if a later decision releases this lock.
-    sqlx::query(
-        "UPDATE einvoicing_deliveries SET sent_by = $1
-         WHERE schema_id = $2 AND source_table_id = $3 AND record_id = $4
-           AND idempotency_key = $5 AND status = 'pending' AND NOT retried",
-    )
-    .bind(actor).bind(source.schema_id).bind(table).bind(record).bind(key)
-    .execute(&mut **tx).await.map_err(crate::error::internal)?;
     acquire(tx, &source, table, record, RowLockSpec {
         owner_module: ID.into(),
         owner_ref: key.to_string(),

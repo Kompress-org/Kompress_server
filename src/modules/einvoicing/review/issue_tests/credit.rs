@@ -369,6 +369,7 @@ async fn scenario(pool: PgPool, linked: bool) {
         let id = storage::begin_delivery(
             &mut connection,
             storage::BeginDelivery {
+                sent_by: Some(actor),
                 channel: &channel,
                 schema_id: doc.schema_id,
                 table_id: root.table_def_id,
