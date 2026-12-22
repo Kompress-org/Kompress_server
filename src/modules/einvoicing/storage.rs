@@ -515,6 +515,10 @@ impl DeliveryStatus {
 pub(super) const CONTRADICTED: &str = "delivery.status = 'rejected' AND delivery.previous_status IS NOT DISTINCT FROM 'accepted'
      AND delivery.progress IS DISTINCT FROM 'undelivered'";
 
+pub(super) static BLOCKING_DELIVERY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!(
+    "NOT delivery.retried AND (delivery.status IN ('pending', 'accepted', 'failed', 'unconfirmed') OR ({CONTRADICTED}))"
+));
+
 /// A provider report is stored under the same row locks. It either comes first
 /// and blocks this send, or waits until the send is reserved.
 pub(super) async fn lock_deliveries(
@@ -585,11 +589,11 @@ pub(super) async fn original_invoice(
                     document_run_id, last_revision, NULL::BIGINT AS delivery_id
              FROM doc_draft_cycles original
              WHERE schema_id = $1 AND invoice_number_key = $2 AND ($3::DATE IS NULL OR invoice_issue_date = $3)
-               AND corrects_xml_sha256 IS NULL AND finalized_at IS NOT NULL AND discarded_at IS NULL
+               AND invoice_xml IS NOT NULL AND corrects_xml_sha256 IS NULL AND finalized_at IS NOT NULL AND discarded_at IS NULL
                AND NOT EXISTS (
                    SELECT 1 FROM doc_draft_cycles newer
                    WHERE newer.schema_id = original.schema_id AND newer.document_run_id = original.document_run_id
-                     AND newer.last_revision > original.last_revision
+                     AND newer.last_revision > original.last_revision AND newer.invoice_xml IS NOT NULL
                      AND newer.finalized_at IS NOT NULL AND newer.discarded_at IS NULL
                )
              UNION ALL
@@ -655,8 +659,9 @@ pub(super) async fn number_conflicts(
                           AND ($3 OR (corrects_xml_sha256 IS NULL) = $4))
              OR EXISTS (SELECT 1 FROM einvoicing_deliveries delivery
                         WHERE schema_id = $1 AND invoice_number_key = $2
-                          AND NOT retried AND (status IN ('pending', 'accepted', 'failed', 'unconfirmed') OR ({CONTRADICTED}))
+                          AND {blocking}
                           AND ($3 OR (corrects_xml_sha256 IS NULL) = $4))",
+        blocking = *BLOCKING_DELIVERY,
     )))
     .bind(schema_id).bind(number_key)
     .bind(matches!(kind, NewCorrection)).bind(!matches!(kind, Invoice))

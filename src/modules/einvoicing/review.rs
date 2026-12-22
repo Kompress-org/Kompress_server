@@ -9,7 +9,6 @@ use tonic::Status;
 
 pub(super) use super::correction::posting::Records;
 use super::format::{Checked, Format, Issue, Severity};
-#[cfg(test)]
 use super::protocol::Protocol;
 use super::storage::{self, Channel};
 use super::{LocalValidators, correction, incoming_invoice, postman::routing, service};
@@ -343,6 +342,41 @@ fn fully_credited(original: &xml::XmlElement, credits: &[String]) -> Result<bool
     Ok(open.is_zero())
 }
 
+async fn deleted(tx: &mut Transaction<'_, Postgres>, table: i64, record: i64) -> Result<bool, Status> {
+    let relation = crate::catalog::shared::table_source::load(&mut **tx, table).await?.read_sql();
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT deleted FROM {relation} WHERE id = $1")))
+        .bind(record).fetch_one(&mut **tx).await.map_err(crate::error::internal)
+}
+
+async fn sent_credits(
+    tx: &mut Transaction<'_, Postgres>,
+    schema: i64,
+    original: &str,
+) -> Result<Vec<String>, Status> {
+    let rows = sqlx::query_as::<_, (i64, i64, String)>(sqlx::AssertSqlSafe(format!(
+        "SELECT (c.issued_sources->0->>'table_def_id')::bigint, (c.issued_sources->0->>'record_id')::bigint, c.invoice_xml
+         FROM doc_draft_cycles c
+         WHERE c.schema_id = $1 AND c.corrects_xml_sha256 = $2 AND c.invoice_xml IS NOT NULL
+           AND c.finalized_at IS NOT NULL AND c.discarded_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM doc_draft_cycles newer
+                           WHERE newer.schema_id = c.schema_id AND newer.document_run_id = c.document_run_id
+                             AND newer.last_revision > c.last_revision AND newer.invoice_xml IS NOT NULL
+                             AND newer.finalized_at IS NOT NULL AND newer.discarded_at IS NULL)
+           AND EXISTS (SELECT 1 FROM einvoicing_deliveries d
+                       WHERE d.schema_id = c.schema_id AND d.document_run_id = c.document_run_id
+                         AND d.document_revision = c.last_revision AND d.status = 'accepted' AND NOT d.retried
+                         AND (d.progress IN ('sent', 'stored') OR (d.progress IS NULL AND d.route->>'protocol' <> '{}')))",
+        Protocol::Ipostar.as_str(),
+    ))).bind(schema).bind(original).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    let mut credits = Vec::new();
+    for (table, record, xml) in rows {
+        if !deleted(tx, table, record).await? {
+            credits.push(xml);
+        }
+    }
+    Ok(credits)
+}
+
 // Issue repeats this check with the shared source row locked.
 async fn already_invoiced(
     tx: &mut Transaction<'_, Postgres>,
@@ -350,13 +384,12 @@ async fn already_invoiced(
 ) -> Result<bool, Status> {
     let root = &draft.source_records[0];
     for source in draft.source_records.iter().filter(|row| row.collection_link_column_id.is_some()) {
-        let previous = sqlx::query_as::<_, (i64, i64, String, bool, Vec<String>)>(
+        let previous = sqlx::query_as::<_, (i64, i64, String, String, bool)>(sqlx::AssertSqlSafe(format!(
             "SELECT (c.issued_sources->0->>'table_def_id')::bigint, (c.issued_sources->0->>'record_id')::bigint,
-                    c.invoice_xml,
-                    EXISTS (SELECT 1 FROM einvoicing_deliveries d WHERE d.schema_id = c.schema_id AND d.document_run_id = c.document_run_id),
-                    ARRAY(SELECT credit.invoice_xml FROM doc_draft_cycles credit
-                          WHERE credit.schema_id = c.schema_id AND credit.corrects_xml_sha256 = c.invoice_xml_sha256
-                            AND credit.finalized_at IS NOT NULL AND credit.discarded_at IS NULL)
+                    c.invoice_xml, c.invoice_xml_sha256,
+                    EXISTS (SELECT 1 FROM einvoicing_deliveries delivery
+                            WHERE delivery.schema_id = c.schema_id AND delivery.document_run_id = c.document_run_id
+                              AND {blocking})
              FROM doc_draft_cycles c
              WHERE c.schema_id = $1 AND c.finalized_at IS NOT NULL AND c.discarded_at IS NULL
                AND c.invoice_xml IS NOT NULL AND c.corrects_xml_sha256 IS NULL
@@ -367,26 +400,19 @@ async fn already_invoiced(
                AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.issued_sources) s
                            WHERE (s->>'table_def_id')::bigint = $2 AND (s->>'record_id')::bigint = $3
                              AND s->>'collection_link_column_id' IS NOT NULL)",
-        ).bind(draft.schema_id).bind(source.table_def_id).bind(source.record_id)
+            blocking = *storage::BLOCKING_DELIVERY,
+        ))).bind(draft.schema_id).bind(source.table_def_id).bind(source.record_id)
             .fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-        for (table, record, xml, sent, credits) in previous {
+        for (table, record, xml, digest, sent) in previous {
             if (table, record) == (root.table_def_id, root.record_id) {
                 continue;
             }
             let original = xml::parse(&xml)?;
             if correction::is_correction(&original) || correction::is_credit_note(&original)
-                || fully_credited(&original, &credits)?
+                || (!sent && deleted(tx, table, record).await?)
+                || fully_credited(&original, &sent_credits(tx, draft.schema_id, &digest).await?)?
             {
                 continue;
-            }
-            if !sent {
-                let relation = crate::catalog::shared::table_source::load(&mut **tx, table).await?.read_sql();
-                let deleted: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                    "SELECT deleted FROM {relation} WHERE id = $1"
-                ))).bind(record).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-                if deleted {
-                    continue;
-                }
             }
             return Ok(true);
         }

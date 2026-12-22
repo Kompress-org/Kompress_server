@@ -751,3 +751,85 @@ async fn invoice_lock_allows_another_document_and_protects_the_manual_send(pool:
     let locks = tables_data::row_locks::list_row_locks(&mut tx, schema, table, id).await.unwrap();
     assert!(locks.iter().any(|lock| lock.lock_level == tables_data::row_locks::RowLockLevel::Sealed));
 }
+
+#[sqlx::test(migrations = false)]
+async fn duplicate_review_counts_only_the_latest_live_credit_with_confirmed_delivery(pool: PgPool) {
+    use storage::{BeginDelivery, DeliveryStatus, FinishDelivery};
+    let (db, _) = setup(&pool, &["documents_text", "xml", "einvoicing"]).await;
+    let mut candidate = draft(&db).await;
+    let schema = candidate.schema_id;
+    let table = candidate.source_records[0].table_def_id;
+    let mut shared = candidate.source_records[0].clone();
+    shared.collection_link_column_id = Some(1);
+    candidate.source_records.push(shared.clone());
+    let original = invoice_record(&db, "FA-18").await;
+    let credit = invoice_record(&db, "CN-1").await;
+    let xml = include_str!("../local_validation/validator_sample.xml");
+    let digest = sha256_hex(xml.as_bytes());
+    let note = xml.replace("Invoice", "CreditNote").replace("380", "381");
+    let mut connection = pool.acquire().await.unwrap();
+    let channel = storage::load_channel(&mut connection, schema, "out").await.unwrap();
+    let issue = async |record: i64, data: &str, corrects: Option<&str>| {
+        let sources = serde_json::json!([{"table_def_id": table, "record_id": record}, shared]);
+        sqlx::query_scalar::<_, i64>(
+            "UPDATE doc_draft_cycles cycle SET issued_sources = $3, invoice_xml = $4, invoice_xml_sha256 = $5,
+                    corrects_xml_sha256 = $6, finalized_at = clock_timestamp(), invoice_number_key = $7
+             FROM doc_snapshots snapshot
+             WHERE cycle.schema_id = $1 AND snapshot.schema_id = cycle.schema_id AND snapshot.document_run_id = cycle.document_run_id
+               AND (snapshot.source_records->0->>'record_id')::bigint = $2 RETURNING cycle.document_run_id",
+        ).bind(schema).bind(record).bind(sources).bind(data).bind(sha256_hex(data.as_bytes())).bind(corrects)
+            .bind(record.to_string()).fetch_one(&pool).await.unwrap()
+    };
+    let original_run = issue(original, xml, None).await;
+    let credit_run = issue(credit, &note, Some(&digest)).await;
+    let blocked = async || {
+        let mut tx = pool.begin().await.unwrap();
+        already_invoiced(&mut tx, &candidate).await.unwrap()
+    };
+    let deliver = async |record, run, body: &str, status| {
+        let revision = DocumentRevisionRequest {
+            profile_name: PROFILE.into(), document_id: run, expected_version_number: 1,
+        };
+        let mut connection = pool.acquire().await.unwrap();
+        let hash = sha256_hex(body.as_bytes());
+        let id = storage::begin_delivery(&mut connection, BeginDelivery {
+            channel: &channel, schema_id: schema, table_id: table, source_table_ids: &[table],
+            record_id: record, revision: Some(&revision), xml: body, document_sha256: &hash,
+            request_sha256: &hash, evidence: Default::default(), archive_requested: false,
+        }).await.unwrap().unwrap().id;
+        storage::finish_delivery(&mut connection, FinishDelivery {
+            id, status, http_status: 0, response: "", provider_document_id: "",
+        }).await.unwrap();
+    };
+    assert!(blocked().await, "issued but unsent credit");
+    deliver(credit, credit_run, &note, DeliveryStatus::Accepted).await;
+    assert!(!blocked().await, "sent in full");
+    let source = crate::catalog::shared::table_source::load(&mut *connection, table).await.unwrap();
+    let set_deleted = async |id: i64, deleted: bool| {
+        sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {} SET deleted = $2 WHERE id = $1 AND {}",
+            source.physical_relation(), source.scope_predicate())))
+            .bind(id).bind(deleted).execute(&pool).await.unwrap();
+    };
+    set_deleted(credit, true).await;
+    assert!(blocked().await, "deleted credit");
+    set_deleted(credit, false).await;
+    let supersede = async |run, body: Option<&str>, corrects: Option<&str>| {
+        sqlx::query(
+            "INSERT INTO doc_draft_cycles (schema_id, document_run_id, document_version, first_revision, last_revision,
+                 issued_sources, invoice_xml, invoice_xml_sha256, corrects_xml_sha256, finalized_at)
+             SELECT schema_id, document_run_id, 2, 2, 2, issued_sources, $3, $4, $5, clock_timestamp()
+             FROM doc_draft_cycles WHERE schema_id = $1 AND document_run_id = $2",
+        ).bind(schema).bind(run).bind(body).bind(body.map(|xml| sha256_hex(xml.as_bytes()))).bind(corrects)
+            .execute(&pool).await.unwrap();
+    };
+    supersede(credit_run, Some(&note), Some(&digest)).await;
+    assert!(blocked().await, "delivery belongs to the superseded edition");
+    supersede(original_run, None, None).await;
+    let sources = Sources { schema_id: schema, table_id: table, record_id: credit, tables: &[table] };
+    assert_eq!(storage::original_invoice(&mut connection, &sources, &original.to_string(), None)
+        .await.unwrap().as_deref(), Some(xml));
+    deliver(original, original_run, xml, DeliveryStatus::Rejected).await;
+    assert!(blocked().await);
+    set_deleted(original, true).await;
+    assert!(!blocked().await, "deleted after rejection");
+}

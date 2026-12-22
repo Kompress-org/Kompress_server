@@ -8,7 +8,7 @@ use tonic::Status;
 
 use super::postman::{Progress, Summary};
 use super::protocol::Protocol;
-use super::storage::{CONTRADICTED, DeliveryStatus};
+use super::storage::{BLOCKING_DELIVERY, CONTRADICTED, DeliveryStatus};
 
 pub(super) mod locks;
 
@@ -48,11 +48,10 @@ fn states(editions: &str) -> String {
                      SELECT CASE WHEN {CONTRADICTED} THEN 'accepted' ELSE delivery.status END AS status
                  ) effective
                  CROSS JOIN LATERAL (
-                     SELECT effective.status IN ('pending', 'accepted', 'unconfirmed')
-                            OR (effective.status = 'failed' AND (
-                                (delivery.document_run_id, delivery.document_revision) IS DISTINCT FROM (edition.run_id, edition.revision)
+                     SELECT {blocking} AND (delivery.status <> 'failed'
+                                OR (delivery.document_run_id, delivery.document_revision) IS DISTINCT FROM (edition.run_id, edition.revision)
                                 OR delivery.retry_until IS NULL
-                                OR delivery.retry_until <= clock_timestamp() + INTERVAL '10 minutes')) AS blocks,
+                                OR delivery.retry_until <= clock_timestamp() + INTERVAL '10 minutes') AS blocks,
                             (delivery.document_run_id, delivery.document_revision) IS NOT DISTINCT FROM (edition.run_id, edition.revision)
                             OR delivery.document_sha256 = edition.xml_sha256 AS own,
                             COALESCE(delivery.document_run_id = edition.run_id
@@ -73,6 +72,7 @@ fn states(editions: &str) -> String {
                 (SELECT summary FROM einvoicing_tracking tracking
                  WHERE tracking.delivery_id = state.delivery_id ORDER BY tracking.id DESC LIMIT 1) AS tracking
          FROM state",
+        blocking = *BLOCKING_DELIVERY,
         ipostar = Protocol::Ipostar.as_str(),
     )
 }
