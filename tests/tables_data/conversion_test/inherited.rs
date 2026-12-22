@@ -787,3 +787,45 @@ async fn an_amount_free_header_settles_lines_without_local_dates_using_one_accep
     assert_eq!(message_key(&f.post("items", injected).await.unwrap_err()), "server-conversion-generated");
     assert_eq!(f.conversion_count().await, 2);
 }
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn a_parent_edit_cannot_silently_replace_a_lines_own_calculated_rate() {
+    use crate::common::decimal_cell;
+    use common::grpc_error::{ERROR_REASON_METADATA_KEY, RATE_REVIEW_REQUIRED_REASON};
+
+    let f = Fixture::new().await;
+    f.grant_rates().await;
+    let original = f.custom("2026-11-02", "USD", "1.10").await;
+    let replacement = f.custom("2026-10-30", "USD", "2.20").await;
+    f.create("quotes", vec![column("Choice", "numeric")]).await.unwrap();
+    owned(&f, "items", rate("Sale", "USD", "EUR")).await.unwrap();
+    super::scripts::formula(&f, "items", "Sale rate", r#"(steel_get_column "Invoice" "Choice")"#).await;
+    let (parent, revision) = f.post("quotes", vec![("Choice", decimal_cell(original))]).await.unwrap();
+    let mut row = quote_row("110.00");
+    row.extend([("Invoice", link(parent)), ("Sale rate mode", text("rate"))]);
+    let (item, _) = f.post("items", row).await.unwrap();
+    let previous = f.stored("items", item).await;
+    assert_eq!(previous.0.as_deref(), Some("100"));
+
+    let request = f.review(parent, revision, vec![("Choice", decimal_cell(replacement))], &[]);
+    let denied = f.service.put_table_data(authorized(f.actor, request.update.clone().unwrap())).await.unwrap_err();
+    assert_eq!(denied.metadata().get(ERROR_REASON_METADATA_KEY).unwrap(), RATE_REVIEW_REQUIRED_REASON);
+    assert_eq!(f.stored("items", item).await, previous);
+
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('quote_writer', $1, 'deny_update')")
+        .bind(format!("data:{}/items", f.profile)).execute(&f.pool).await.unwrap();
+    server::auth::rbac::reload(&f.pool).await.unwrap();
+    assert_eq!(f.preview(&request).await.unwrap_err().code(), Code::PermissionDenied);
+    sqlx::query("DELETE FROM role_permissions WHERE role = 'quote_writer' AND action = 'deny_update'")
+        .execute(&f.pool).await.unwrap();
+    server::auth::rbac::reload(&f.pool).await.unwrap();
+
+    let preview = f.preview(&request).await.unwrap();
+    let change = preview.conversions.iter().find(|row| row.table_name == "items" && row.id == item).unwrap();
+    assert_eq!(change.before.as_ref().unwrap().custom_rate_record_id, Some(original));
+    assert_eq!(change.after.as_ref().unwrap().custom_rate_record_id, Some(replacement));
+    assert_eq!(f.stored("items", item).await, previous);
+    f.apply(request, preview).await.unwrap();
+    assert_eq!(f.stored("items", item).await.0.as_deref(), Some("50"));
+}

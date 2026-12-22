@@ -570,6 +570,11 @@ async fn ordinary_conversion_columns_on_accounting_sources_get_new_proofs() {
         });
         request
     };
+    let mut direct = request(String::new()).map(|mut body| body.update.take().unwrap());
+    direct.get_mut().data = value_writes([("Quote date".into(), temporal("2026-08-14"))]);
+    let error = service.put_table_data(direct).await.unwrap_err();
+    assert_eq!(error.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(),
+        common::grpc_error::RATE_REVIEW_REQUIRED_REASON);
     let preview = service.preview_record_change(request(String::new())).await.unwrap().into_inner();
     assert_eq!(preview.conversions[0].before.as_ref().unwrap().evidence_id, first_proof);
     assert_eq!(preview.conversions[0].after.as_ref().unwrap().custom_rate_record_id, Some(second_rate));

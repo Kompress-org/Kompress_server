@@ -61,6 +61,19 @@ pub(crate) enum RateBasis {
     Owner(String),
 }
 
+pub(crate) fn review_required(column: Option<&str>) -> Status {
+    let mut status = match column {
+        Some(name) => crate::i18n::status_args(Code::FailedPrecondition, "server-conversion-final",
+            &[("v0", name.to_owned())]),
+        None => crate::i18n::status(Code::FailedPrecondition, "server-link-review-required"),
+    };
+    status.metadata_mut().insert(
+        common::grpc_error::ERROR_REASON_METADATA_KEY,
+        tonic::metadata::MetadataValue::from_static(common::grpc_error::RATE_REVIEW_REQUIRED_REASON),
+    );
+    status
+}
+
 fn rate_error(name: &str) -> Status {
     status("server-conversion-group", [name.to_owned()])
 }
@@ -836,9 +849,9 @@ impl<'a> SettlementPlan<'a> {
             {
                 return Err(status("server-conversion-generated", [context.names.alias(&local.date)?.to_owned()]));
             }
-            if !self.accounting_source && review.is_none() && old.selection_differs(&saved) {
-                return Err(crate::i18n::status_args(Code::FailedPrecondition, "server-conversion-final",
-                    &[("v0", context.names.alias(key)?.to_owned())]));
+            if review.is_none() && old.selection_differs(&saved) {
+                let link_changed = old.rate != saved.rate || old.rate_version != saved.rate_version;
+                return Err(review_required((!link_changed).then_some(context.names.alias(key)?)));
             }
         }
         let mut unresolved = column.selector_inputs().chain(column.date.as_deref())
@@ -930,6 +943,9 @@ impl<'a> SettlementPlan<'a> {
             .or_else(|| if explicit_date { saved.rate_date } else { None });
         let changed = accepted != saved.accepted || (accepted.is_none() && quote.is_some());
         if changed {
+            if previous_id.is_some() && review.is_none() {
+                return Err(review_required(Some(context.names.alias(key)?)));
+            }
             self.changed_columns.insert(column.accepted.clone());
         }
         if let Some(local) = &column.selectors && date != saved.rate_date {
@@ -984,8 +1000,7 @@ impl<'a> SettlementPlan<'a> {
         }
         let amount_changed = previous.and_then(|old| old.amount) != input.map(|value| *value.amount());
         if !self.accounting_source && review.is_none() && amount_changed && previous.is_some_and(|old| old.link.is_some()) {
-            return Err(crate::i18n::status_args(Code::FailedPrecondition, "server-conversion-final",
-                &[("v0", context.names.alias(&member.amount)?.to_owned())]));
+            return Err(review_required(Some(context.names.alias(&member.amount)?)));
         }
         let waiting = if input.is_some_and(|value| value.currency() == column.target) {
             states.get(&member.amount)

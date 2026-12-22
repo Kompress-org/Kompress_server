@@ -111,12 +111,7 @@ pub(super) async fn authorize(
     };
     rbac::authorize_catalogue_on(tx, &role, table, action::UPDATE).await?;
     if replaces && review.is_none() {
-        let mut status = crate::i18n::status(Code::FailedPrecondition, "server-link-review-required");
-        status.metadata_mut().insert(
-            common::grpc_error::ERROR_REASON_METADATA_KEY,
-            tonic::metadata::MetadataValue::from_static(common::grpc_error::RATE_REVIEW_REQUIRED_REASON),
-        );
-        return Err(status);
+        return Err(conversion::review_required(None));
     }
     Ok(())
 }
