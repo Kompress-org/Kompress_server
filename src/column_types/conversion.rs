@@ -30,6 +30,7 @@ use crate::currency_conversion::{
     CurrencyConversionOptions, RateRequest, RecordReference,
 };
 use crate::table_definition::managed_table::link_version_column_name;
+use crate::table_script::waiting;
 use crate::table_definition::models::{
     ColumnDeclaration, ExpandedColumn, GeneratedAliases, companion_role,
 };
@@ -854,13 +855,16 @@ impl<'a> SettlementPlan<'a> {
                 return Err(review_required((!link_changed).then_some(context.names.alias(key)?)));
             }
         }
-        let mut unresolved = column.selector_inputs().chain(column.date.as_deref())
+        let mut unresolved = None;
+        for name in column.selector_inputs().chain(column.date.as_deref())
             .chain(column.row_currency.stored_currency_column())
             .chain(column.row_currency.source().map(|source| source.link_column.as_str()))
-            .find_map(|name| states.get(name).cloned());
+        {
+            waiting::merge(&mut unresolved, states.get(name).cloned());
+        }
         let owner = if column.owner_rate.is_some() {
             let (quote, waiting) = super::inherited_rate::resolve(tx, context, row, column, &saved).await?;
-            unresolved = unresolved.or(waiting);
+            waiting::merge(&mut unresolved, waiting);
             quote
         } else { None };
         let explicit_date = matches!(saved.rate_mode, RateMode::Date | RateMode::DateAndRate);
@@ -1002,11 +1006,10 @@ impl<'a> SettlementPlan<'a> {
         if !self.accounting_source && review.is_none() && amount_changed && previous.is_some_and(|old| old.link.is_some()) {
             return Err(review_required(Some(context.names.alias(&member.amount)?)));
         }
-        let waiting = if input.is_some_and(|value| value.currency() == column.target) {
-            states.get(&member.amount)
-        } else {
-            states.get(&member.amount).or_else(|| states.get(&column.accepted))
-        }.cloned();
+        let mut waiting = states.get(&member.amount).cloned();
+        if !input.is_some_and(|value| value.currency() == column.target) {
+            waiting::merge(&mut waiting, states.get(&column.accepted).cloned());
+        }
         states.remove(&member.converted);
         let (result, proof) = match (input, &rate.quote, waiting) {
             (_, _, Some(state)) => {
