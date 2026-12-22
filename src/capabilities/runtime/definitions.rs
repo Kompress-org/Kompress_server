@@ -12,7 +12,44 @@ use crate::table_definition::models::{
     ColumnSemantics, ColumnDeclaration, ExpandedColumn, TableDefinitionRequest,
 };
 
+/// Module-calculated columns and child rows are regenerated from editable inputs.
+#[derive(Default)]
+pub(crate) struct Outputs {
+    pub whole_table: bool,
+    pub columns: Vec<String>,
+}
+
 impl CapabilityRegistry {
+    pub(crate) async fn outputs(&self, conn: &mut PgConnection, table: i64) -> Result<Outputs, Status> {
+        for entry in for_table_on(conn, table).await?.entries {
+            if let Module::Vat(module) = entry {
+                return module.outputs(conn, table).await;
+            }
+        }
+        Ok(Outputs::default())
+    }
+
+    pub(crate) async fn has_only_prefilled_rows(&self, conn: &mut PgConnection, table: i64) -> Result<bool, Status> {
+        for entry in &self.entries {
+            if let Module::Vat(module) = entry && module.has_only_prefilled_rows(conn, table).await? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub(crate) async fn copy_warnings(
+        &self, tx: &mut Transaction<'_, Postgres>, schema: i64, ids: &[i64],
+    ) -> Result<Vec<String>, Status> {
+        let mut warnings = Vec::new();
+        for entry in &self.entries {
+            if let Module::Vat(module) = entry {
+                warnings.extend(module.copy_warnings(tx, schema, ids).await?);
+            }
+        }
+        Ok(warnings)
+    }
+
     pub(crate) fn column_types(&self) -> impl Iterator<Item = &'static ColumnTypeSpec> + '_ {
         self.entries.iter().flat_map(|entry| entry.column_types())
     }

@@ -57,6 +57,7 @@ pub(crate) struct RowInput<'a, O> {
     pub mutation: RowMutation,
     pub columns: &'a [ColumnDeclaration],
     pub names: &'a ColumnNames,
+    pub previous: Option<&'a PhysicalRow<Cell>>,
     pub data: &'a mut PhysicalRow<Cell>,
     pub options: Option<&'a O>,
 }
@@ -90,6 +91,7 @@ impl<T> RowInput<'_, T> {
             mutation: self.mutation,
             columns: self.columns,
             names: self.names,
+            previous: self.previous,
             data: &mut *self.data,
             options,
         }

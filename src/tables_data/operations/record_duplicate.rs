@@ -234,7 +234,7 @@ struct ComparedTable {
     scripts: HashMap<String, ScriptEnforcement>,
     copied: HashMap<String, String>,
     pin_columns: BTreeMap<String, String>,
-    vat_outputs: Vec<String>,
+    outputs: Vec<String>,
     overrides: Vec<link_projections::OverridableValue>,
     rows: Vec<Comparison>,
 }
@@ -276,7 +276,7 @@ impl ComparedTable {
         }
         for column in &self.columns {
             let name = &column.physical_name;
-            if !self.copied.contains_key(name) && !self.scripts.contains_key(name) && !self.vat_outputs.contains(name) {
+            if !self.copied.contains_key(name) && !self.scripts.contains_key(name) && !self.outputs.contains(name) {
                 continue;
             }
             let (old, new) = (&row.original[name], &saved[name]);
@@ -454,8 +454,8 @@ async fn plan(
             .column_visibility(&source.relation, &columns)?;
         // An explicitly empty cell is inherited just like any other manual cell.
         let ids = membership.iter().map(|(id, _, _)| *id).collect::<Vec<_>>();
-        let vat_outputs = crate::modules::vat::calculated_columns(tx, table_id).await?;
-        if parent.is_some() && !vat_outputs.is_empty() && columns.iter().all(|c| vat_outputs.contains(&c.physical_name)) {
+        let outputs = crate::capabilities::registry().outputs(tx, table_id).await?;
+        if parent.is_some() && outputs.whole_table {
             continue;
         }
         let scripts = sqlx::query_as::<_, (String, String)>(
@@ -491,7 +491,7 @@ async fn plan(
             let column = ColumnDeclaration::from_request(column)?;
             let name = &column.name;
             if common::system_column::is_system_column(name)
-                || vat_outputs.contains(name)
+                || outputs.columns.contains(name)
                 || scripts.get(name).is_some_and(|mode| mode.is_strict())
                 || is_ledger_backed(&column) || projections.contains_key(name)
             {
@@ -513,9 +513,9 @@ async fn plan(
         let mut pin_columns = BTreeMap::new();
         for mapping in &columns {
             let name = &mapping.physical_name;
-            // Strict outputs and VAT totals are read for the before/after comparison only.
+            // Strict scripts and module outputs are read for the before/after comparison only.
             // They never enter the editable inputs supplied to the writer.
-            if scripts.contains_key(name) || vat_outputs.contains(name) {
+            if scripts.contains_key(name) || outputs.columns.contains(name) {
                 types.insert(name.clone(), mapping.field_type.clone());
             }
             if copied.contains_key(name) {
@@ -676,15 +676,14 @@ async fn plan(
         for (child, _, owner) in owned_child_links(tx, table_id, schema_id).await? {
             queue.push_back(Selection { table_id: child, parent: Some((owner, indices.clone())) });
         }
-        if !copied.is_empty() || !scripts.is_empty() || !pin_columns.is_empty() || !vat_outputs.is_empty() {
+        if !copied.is_empty() || !scripts.is_empty() || !pin_columns.is_empty() || !outputs.columns.is_empty() {
             compared.push(ComparedTable {
                 id: table_id, source, select, required, types, columns, visible, scripts, copied,
-                pin_columns, vat_outputs, overrides, rows: comparisons,
+                pin_columns, outputs: outputs.columns, overrides, rows: comparisons,
             });
         }
     }
     // The last child can still change its parent, so every copy is read when it is final.
-    crate::modules::vat::settle(tx, Some(writer.actor)).await?;
     for table in &compared {
         for row in &table.rows {
             table.compare(tx, row, &mut preview.rows[row.preview], &mut digest).await?;
@@ -778,7 +777,7 @@ pub(crate) async fn duplicate(
          WHERE actor_id = $1 AND idempotency_key = $2",
     ).bind(actor).bind(key).bind(root.inserted_id).bind(root.row_revision)
         .execute(&mut *tx).await.map_err(internal)?;
-    crate::modules::vat::commit(tx, Some(actor)).await?;
+    tx.commit().await.map_err(crate::error::database)?;
     for command in written {
         notify_indexer(indexer, command);
     }

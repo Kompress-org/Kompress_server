@@ -860,7 +860,6 @@ pub(super) async fn apply(
 ) -> Result<AppliedOperation, Status> {
     let mut tx = pool.begin().await.map_err(crate::error::internal)?;
     let result = apply_on(&mut tx, context, operation_id, accepted_fingerprint).await?;
-    crate::modules::vat::settle(&mut tx, Some(context.actor_id)).await?;
     tx.commit().await.map_err(crate::error::internal)?;
     Ok(result)
 }

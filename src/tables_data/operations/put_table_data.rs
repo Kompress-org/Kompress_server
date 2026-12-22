@@ -533,6 +533,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         .row_input(
             &mut **tx,
             &mut crate::capabilities::RowInput {
+                previous: None,
                 reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key,
                 table: capability_table,
                 mutation: crate::capabilities::RowMutation::Update,
@@ -596,6 +597,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         .prepare_write(
             &mut tx,
             &mut crate::capabilities::RowInput {
+                previous: Some(&current_row_data),
                 reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key,
                 table: capability_table,
                 mutation: crate::capabilities::RowMutation::Update,
@@ -789,9 +791,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
                 history.before_settlement(&mut tx, &mut plan, false).await?;
                 crate::column_types::conversion::apply_settlement(&mut tx, plan, &save_context)
                     .await?;
-                if owns_transaction {
-                    crate::modules::vat::settle(tx, selected_by_user_id).await?;
-                }
+                super::write_pipeline::after_refresh(tx, source, table_def.id, record_id, selected_by_user_id).await?;
                 let revision_sql = format!(
                     "SELECT row_revision FROM {} current_source WHERE id = $1",
                     qualified_table
@@ -823,7 +823,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
                     })?;
                 }
                 if let TransactionScope::Owned(tx) = transaction {
-                    crate::modules::vat::commit(tx, selected_by_user_id).await?;
+                    tx.commit().await.map_err(crate::error::database)?;
                     if row_revision != current_revision {
                         notify_indexer(
                             indexer_tx,
@@ -987,16 +987,13 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             }
         }
     }
-    if owns_transaction {
-        crate::modules::vat::settle(tx, selected_by_user_id).await?;
-    }
     // Posting can set the row's conversion link, and VAT its totals.
     let committed = stored.finish(tx, &profile_name).await?;
     if let TransactionScope::Owned(mut tx) = transaction {
         if let Some(options) = &capability_options {
             options.values().rows_written(&mut tx).await?;
         }
-        crate::modules::vat::commit(tx, selected_by_user_id).await?;
+        tx.commit().await.map_err(crate::error::database)?;
     }
     // Queue record for search index update
     let command = IndexCommand::AddOrUpdate(IndexCommandData {

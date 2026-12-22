@@ -73,7 +73,7 @@ pub(crate) async fn build(
         &table.table_name,
     )
     .await?
-        && !crate::modules::vat::has_only_prefilled_rates(tx, id).await?
+        && !crate::capabilities::registry().has_only_prefilled_rows(tx, id).await?
     {
         plan.blockers.push(blocker(BlockerKind::HasRows));
     }

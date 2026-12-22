@@ -257,7 +257,7 @@ async fn commit_attempt(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to finalize import: {error}")))?;
 
-    crate::modules::vat::commit(transaction, Some(actor_id)).await?;
+    transaction.commit().await.map_err(crate::error::database)?;
     notify_committed_rows(indexer_tx, &profile_name, &responses).await;
     Ok(CommitTableDataImportResponse {
         success: true,

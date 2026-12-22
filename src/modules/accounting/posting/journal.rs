@@ -89,7 +89,6 @@ async fn post_journal_with_actor(
     let profile_name = request.profile_name.clone();
     let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
     let journal_id = post_journal_in_transaction(&mut tx, request, actor).await?;
-    crate::modules::vat::settle(&mut tx, actor).await?;
     tx.commit().await.map_err(crate::error::internal)?;
     load_journal(db_pool, &profile_name, journal_id, false).await
 }
@@ -325,7 +324,6 @@ pub async fn close_journal(
         crate::error::internal(format!("Failed to start journal transaction: {error}"))
     })?;
     close_journal_in_transaction(&mut tx, &request, closed_by_user_id).await?;
-    crate::modules::vat::settle(&mut tx, Some(closed_by_user_id)).await?;
     tx.commit().await.map_err(|error| {
         crate::error::internal(format!("Failed to commit journal transaction: {error}"))
     })?;
@@ -417,7 +415,6 @@ pub async fn reopen_journal(
         crate::error::internal(format!("Failed to start journal transaction: {error}"))
     })?;
     reopen_journal_in_transaction(&mut tx, &request).await?;
-    crate::modules::vat::settle(&mut tx, None).await?;
     tx.commit().await.map_err(|error| {
         crate::error::internal(format!("Failed to commit journal transaction: {error}"))
     })?;
@@ -853,7 +850,6 @@ pub async fn soft_delete_journal_line(
         crate::error::internal(format!("Failed to persist journal indexing job: {}", error))
     })?;
 
-    crate::modules::vat::settle(&mut tx, None).await?;
     tx.commit().await.map_err(|error| {
         crate::error::internal(format!("Failed to commit journal deletion: {}", error))
     })?;
@@ -1148,7 +1144,6 @@ pub async fn correct_journal(
     .map_err(|error| {
         crate::error::internal(format!("Failed to persist journal indexing job: {error}"))
     })?;
-    crate::modules::vat::settle(&mut tx, Some(corrected_by_user_id)).await?;
     tx.commit().await.map_err(|error| {
         crate::error::internal(format!("Failed to commit journal correction: {error}"))
     })?;

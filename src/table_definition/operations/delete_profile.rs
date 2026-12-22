@@ -292,7 +292,7 @@ async fn reject_profile_table_data(
         .fetch_one(&mut **transaction)
         .await
         .map_err(crate::error::internal)?;
-        if has_rows && !crate::modules::vat::has_only_prefilled_rates(transaction, table.id).await? {
+        if has_rows && !crate::capabilities::registry().has_only_prefilled_rows(transaction, table.id).await? {
             tables_with_data.push(table.table_name.clone());
         }
     }

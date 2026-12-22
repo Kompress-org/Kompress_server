@@ -466,7 +466,6 @@ impl Companies for CompaniesService {
         let (id, version) = store_company(
             &mut tx, &input.profile_name, schema_id, key, &company, previous.as_ref().map(|saved| saved.revision),
         ).await?;
-        crate::modules::vat::settle(&mut tx, None).await?;
         tx.commit().await.map_err(db)?;
         if previous.is_some_and(|saved| saved.missing || saved.details != company) {
             self.review_wake.notify_one();
@@ -624,10 +623,6 @@ impl CompaniesService {
                 if let Err(error) = store_company(
                     &mut tx, profile, schema, &record.key, &company, Some(record.revision),
                 ).await {
-                    tracing::warn!(company_id = record.id, %error, "Company synchronization deferred");
-                    continue;
-                }
-                if let Err(error) = crate::modules::vat::settle(&mut tx, None).await {
                     tracing::warn!(company_id = record.id, %error, "Company synchronization deferred");
                     continue;
                 }

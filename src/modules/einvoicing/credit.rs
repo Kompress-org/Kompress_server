@@ -392,7 +392,7 @@ impl CopyPlan {
         let mut columns = load_table_column_mappings(&mut *connection, target, &[])
             .await
             .map_err(internal)?;
-        let mut skip = crate::modules::vat::calculated_columns(connection, target).await?;
+        let mut skip = crate::capabilities::registry().outputs(connection, target).await?.columns;
         skip.extend(
             sqlx::query_scalar::<_, String>(
                 "SELECT target_column FROM table_scripts WHERE table_definitions_id = $1",
@@ -738,7 +738,7 @@ pub(super) async fn create(
     if ids.is_empty() {
         return Err(invalid());
     }
-    crate::modules::vat::commit(tx, Some(writer.actor)).await?;
+    tx.commit().await.map_err(crate::error::database)?;
     for (table, row_ids) in [(&*mapping.table.name, vec![record_id]), (line_name, ids)] {
         notify_indexer(
             indexer,

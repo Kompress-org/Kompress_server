@@ -320,6 +320,7 @@ pub(super) async fn preserve_reviewed_sources(
     let mut records = if let Some(invoice) = invoice {
         let root = sources.records.first().ok_or_else(stale)?;
         let (_, source) = &tables[&root.table_def_id];
+        if let Some(problem) = crate::modules::vat::review_problem(tx, root).await? { return Err(problem.into()); }
         invoice.lock_source(tx, root, source, actor).await?;
         // A projected LOOKUP may read a row outside the template's direct
         // sources. Verify the values captured by Lock before saving versions.
@@ -561,6 +562,7 @@ async fn prepare_data(
     plan: &DocumentPlan,
     record: i64,
 ) -> Result<(Value, DocumentSources)> {
+    crate::modules::vat::prepare(tx, plan.scopes[""].table, record).await?;
     let mut sources = DocumentSources::default();
     let data = hydrate(tx, "", record, plan, &mut sources).await?;
     repo::validate_source_limits(&sources.records)?;

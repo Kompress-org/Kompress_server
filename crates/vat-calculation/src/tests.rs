@@ -23,6 +23,7 @@ fn rounds_after_grouping_equivalent_rates() {
     )
     .unwrap();
     assert_eq!(result.groups.len(), 3);
+    assert_eq!(result.groups[2].exact_tax.to_plain_string(), "0.0092");
     assert_eq!(*result.groups[2].base.amount(), dec!(0.04));
     assert_eq!(*result.net.amount(), dec!(1.14));
     assert_eq!(*result.vat.amount(), dec!(0.21));

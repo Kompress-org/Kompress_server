@@ -7,7 +7,8 @@ license = "AGPL-3.0-or-later"
 [dependencies]
 rusty-money.workspace = true
 rust_decimal.workspace = true
-num-bigint = "0.4.6"
+bigdecimal = "0.4"
+common.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

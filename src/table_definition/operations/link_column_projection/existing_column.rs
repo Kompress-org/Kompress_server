@@ -258,7 +258,7 @@ async fn require_adoptable(
     if !column.is_plain() {
         return setting("definition");
     }
-    if crate::modules::vat::calculated_columns(&mut **tx, table_id).await?.contains(&column.physical_name) {
+    if crate::capabilities::registry().outputs(tx, table_id).await?.columns.contains(&column.physical_name) {
         return setting("vat");
     }
     if projection.definition.mode == LinkMode::Lookup {

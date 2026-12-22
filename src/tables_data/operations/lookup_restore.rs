@@ -180,7 +180,11 @@ async fn run(
     for batch in &batches {
         batch.reconnect(&mut probe).await?;
     }
-    crate::modules::vat::settle(&mut probe, Some(actor)).await?;
+    for batch in &batches {
+        for &id in &batch.ids {
+            super::write_pipeline::after_refresh(&mut probe, &batch.source, batch.table_id, id, Some(actor)).await?;
+        }
+    }
     for batch in &mut batches {
         let after = batch.values(&mut probe).await?;
         // A projected link can become non-null for the first time on
@@ -216,7 +220,7 @@ async fn run(
         batch.reconnect(&mut tx).await?;
         batch.record(&mut tx, actor).await?;
     }
-    crate::modules::vat::commit(tx, Some(actor)).await?;
+    tx.commit().await.map_err(crate::error::database)?;
     for batch in batches {
         for row_id in batch.ids {
             notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
@@ -339,6 +343,7 @@ impl Batch {
             return Err(stale());
         }
         for (id, revision) in updated {
+            super::write_pipeline::after_refresh(tx, &self.source, self.table_id, id, Some(actor)).await?;
             record_row_audit_event(tx, RowAuditEventSpec {
                 schema_id: self.source.schema_id,
                 table_definition_id: Some(self.table_id),

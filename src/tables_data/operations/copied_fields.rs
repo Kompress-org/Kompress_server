@@ -805,7 +805,6 @@ async fn attempt(
         false, &[], None, Some(actor), ComputedValues::Server, Some(&mut tx),
         put_table_data::UpdatePurpose::Refresh(&plan), None, Some(&mut effects),
     )).await?;
-    crate::modules::vat::settle(&mut tx, Some(actor)).await?;
     let after = table.read(&mut tx, id).await?;
     for field in &result.fields {
         let name = names.physical(&field.column)?;
@@ -840,7 +839,7 @@ async fn attempt(
         return Ok(result);
     }
     if blocked || token != confirmation { return Err(stale()) }
-    crate::modules::vat::commit(tx, Some(actor)).await?;
+    tx.commit().await.map_err(crate::error::database)?;
     notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
         profile_name: request.profile_name.clone(), table_name: table.name, row_id: id,
     }));

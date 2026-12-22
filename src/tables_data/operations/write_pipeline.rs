@@ -44,6 +44,38 @@ use super::link_projections::{self, LinkWrites, OverridableValue};
 use super::value_overrides::{self, ManualOverride, OverrideWrite};
 use super::{copied_fields, link_positions, record_duplicate};
 
+/// A stored conversion or restored lookup can change a row without an ordinary UPDATE.
+pub(super) async fn after_refresh(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &TableSource,
+    table: i64,
+    id: i64,
+    actor_id: Option<Uuid>,
+) -> Result<(), Status> {
+    let revision = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT row_revision FROM {} WHERE id = $1 AND {}",
+        source.physical_relation(), source.scope_predicate()
+    )))
+    .bind(id).fetch_one(&mut **tx).await.map_err(internal)?;
+    capabilities::registry().refresh(tx, &RowContext {
+        table: TableContext {
+            schema_id: source.schema_id,
+            profile_name: &source.schema,
+            table_definition_id: table,
+            table_name: &source.relation,
+            qualified_table: &source.read_sql(),
+        },
+        mutation: RowMutation::Update,
+        record_id: Some(id),
+        revision,
+        actor_id,
+        previous: None,
+        changes: None,
+        options: None,
+    }).await?;
+    Ok(())
+}
+
 struct Script {
     id: i64,
     target_column: String,

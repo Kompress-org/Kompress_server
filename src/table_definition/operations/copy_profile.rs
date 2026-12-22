@@ -260,7 +260,7 @@ async fn execute_copy_profile(
         &mut warnings,
     )?;
     warnings.extend(
-        crate::modules::vat::copy_warnings(tx, source_profile_name, source_schema_id, &source_table_ids).await?,
+        crate::capabilities::for_profile_on(tx, source_profile_name).await?.copy_warnings(tx, source_schema_id, &source_table_ids).await?,
     );
 
     for table in &source_tables {

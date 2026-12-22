@@ -187,5 +187,5 @@ pub(in crate::modules::einvoicing) async fn resolve(tx: Tx<'_, '_>, delivery: i6
     } else {
         row_locks::release_row_lock(tx, &source, source.schema_id, table, record, ID, &key).await?;
     }
-    crate::modules::vat::settle(tx, actor).await
+    Ok(())
 }

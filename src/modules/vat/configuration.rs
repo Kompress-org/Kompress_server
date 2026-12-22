@@ -12,7 +12,7 @@ use crate::table_definition::{
     },
 };
 use Role::*;
-use calculate::{Adopted, Calculator, Problem};
+use calculate::{Calculator, Mode, Outcome, Problem};
 use common::{
     alias::{canonical_alias, canonical_table_name}, iso_money::require_iso_currency_code, row_currency::RowCurrency,
 };
@@ -87,7 +87,7 @@ pub(super) fn table_error(key: &'static str, table: &str) -> Status {
 }
 
 /// The bindings nothing can be calculated without. Others are optional or created.
-const CHOSEN: [Role; 3] = [Date, Owner, Amount];
+const CHOSEN: [Role; 2] = [Date, Amount];
 
 impl Spec {
     /// What can be said about the choice before any table is read.
@@ -251,17 +251,6 @@ pub(super) async fn find(tx: Tx<'_, '_>, header: i64) -> Result<Option<Family>, 
         .bind(header).fetch_optional(&mut **tx).await.map_err(internal)
 }
 
-pub(super) async fn everywhere(tx: Tx<'_, '_>) -> Result<Vec<Family>, Status> {
-    // Without the module there is nothing to read, not even its tables.
-    let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM profile_modules WHERE module_id = $1)")
-        .bind(ID).fetch_one(&mut **tx).await.map_err(internal)?;
-    if !used {
-        return Ok(vec![]);
-    }
-    sqlx::query_as(sqlx::AssertSqlSafe(format!("{FAMILY} ORDER BY header")))
-        .fetch_all(&mut **tx).await.map_err(internal)
-}
-
 /// Outputs that are sometimes empty, such as a total before the document has a date.
 pub(super) const CAN_BE_EMPTY: [Role; 8] = [Net, Tax, Gross, LineTotal, Payable, SummaryRate, Reason, ReasonCode];
 
@@ -305,14 +294,14 @@ fn compatible_amount(
     if c.field_type != FieldType::Money {
         return false;
     }
+    if role == Amount { return true; }
     match (&f.fixed_currency, &c.row_currency) {
         (Some(code), RowCurrency::None) => c.currency.as_ref() == Some(code),
         (None, RowCurrency::Amount { currency_column }) if f.table(role) == f.header => {
             currency_column == &columns[&Currency].physical_name
         }
         (None, RowCurrency::SourceAmount { source, .. }) if f.table(role) != f.header => {
-            let link = if role == Amount { Owner } else { SummaryOwner };
-            source.link_column == columns[&link].physical_name
+            source.link_column == columns[&SummaryOwner].physical_name
                 && source.source_column == columns[&Currency].physical_name
         }
         _ => false,
@@ -360,7 +349,6 @@ async fn resolve(tx: Tx<'_, '_>, f: &Family, s: &Spec) -> Result<Vec<(Role, i64)
     }
     for role in [
         Date,
-        Owner,
         Amount,
         Rate,
         Category,
@@ -395,18 +383,16 @@ async fn resolve(tx: Tx<'_, '_>, f: &Family, s: &Spec) -> Result<Vec<(Role, i64)
     .fetch_all(&mut **tx)
     .await
     .map_err(internal)?;
-    for role in [Owner, SummaryOwner] {
-        let table = f.table(role);
-        if let Some((parent, link)) = crate::tables_data::row_locks::owner_link(tx, table).await?
-            && (parent != f.header || fields[&role].physical_name != link)
-        {
-            return Err(mismatch(
-                "server-vat-owner-column",
-                names[&table],
-                &fields[&role].display_name,
-                &s.header,
-            ));
-        }
+    let route = crate::catalog::shared::collection_route::collection_route(tx, f.lines, f.header).await?;
+    if let Some((parent, link)) = crate::tables_data::row_locks::owner_link(tx, f.summary).await?
+        && (parent != f.header || fields[&SummaryOwner].physical_name != link)
+    {
+        return Err(mismatch(
+            "server-vat-owner-column",
+            &s.summary,
+            &fields[&SummaryOwner].display_name,
+            &s.header,
+        ));
     }
     let computed: Vec<i64> = sqlx::query_scalar(
         "SELECT c.id FROM table_definition_columns c WHERE c.table_definition_id = ANY($1)
@@ -429,7 +415,8 @@ async fn resolve(tx: Tx<'_, '_>, f: &Family, s: &Spec) -> Result<Vec<(Role, i64)
     }
     for (&role, &c) in &fields {
         let valid = match role {
-            Owner | SummaryOwner => links.contains(&c.id),
+            Owner => c.physical_name == route.link,
+            SummaryOwner => links.contains(&c.id),
             Amount | Net | Tax | Gross | LineTotal | Payable | Base | Vat => {
                 compatible_amount(c, role, f, &fields)
             }
@@ -658,15 +645,16 @@ async fn adopt(tx: Tx<'_, '_>, family: &Family, actor: Option<uuid::Uuid>) -> Re
     .map_err(internal)?;
     let mut result = Adoption::default();
     for id in ids {
-        match document.adopt(tx, id, actor).await? {
-            Adopted::Unchanged => {}
-            Adopted::Locked => result.locked += 1,
-            Adopted::Replaced => result.replaced.add(tx, &document, id, None).await?,
-            Adopted::Uncalculable { problem, clears } => {
-                if clears {
+        match document.invoice(tx, id, Mode::Adopt(actor)).await? {
+            Outcome::Missing => {}
+            Outcome::Locked => result.locked += 1,
+            Outcome::Calculated { result: calculation, replaces } => {
+                if replaces {
                     result.replaced.add(tx, &document, id, None).await?;
                 }
-                result.uncalculable.add(tx, &document, id, Some(problem)).await?;
+                if let Err(problem) = calculation {
+                    result.uncalculable.add(tx, &document, id, Some(problem)).await?;
+                }
             }
         }
     }
@@ -820,7 +808,5 @@ pub(super) async fn enable(
     if new_rates || (seed_created_rates && existing.is_empty()) {
         rates::seed(tx, &family).await?
     }
-    graph::watch(tx, &family).await?;
-    graph::sync_triggers(tx).await?;
     adopt(tx, &family, actor).await
 }

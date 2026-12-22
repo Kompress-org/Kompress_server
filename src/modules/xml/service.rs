@@ -227,7 +227,7 @@ pub(crate) async fn import(
     let schema_id = require_enabled(&mut tx, profile).await?;
     let kept = import_kept_on(db, &mut tx, indexer, writer, profile, template, xml).await?;
     let import = imports::get(&mut tx, schema_id, kept.import_id).await?;
-    crate::modules::vat::commit(tx, Some(writer.actor)).await?;
+    tx.commit().await.map_err(crate::error::database)?;
     let record = kept.pending.map(|pending| {
         pending.notify(indexer, profile);
         imported(template, &pending.inserted)

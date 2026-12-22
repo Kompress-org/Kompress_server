@@ -489,7 +489,7 @@ pub(crate) async fn send_document(
         return Ok(unsent(check));
     };
     sending::locks::reserve(&mut tx, revision, key, actor).await?;
-    crate::modules::vat::commit(tx, actor).await?;
+    tx.commit().await.map_err(crate::error::database)?;
     let call = async {
         match outgoing {
             Outgoing::HttpPost => {

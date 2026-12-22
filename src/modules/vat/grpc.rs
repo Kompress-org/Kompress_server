@@ -104,9 +104,48 @@ impl Vat for VatService {
 
     async fn get_vat_breakdown(
         &self,
-        _request: Request<api::BreakdownRequest>,
+        request: Request<api::BreakdownRequest>,
     ) -> Result<Response<api::Breakdown>, Status> {
-        Err(Status::unimplemented("GetVatBreakdown"))
+        use common::iso_money::money_to_proto;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let input = request.into_inner();
+        let header = rbac::guard::authorize_table_read_for_role(
+            &self.db_pool, &role, &input.profile_name, &input.header,
+        ).await?;
+        let mut tx = self.db_pool.begin().await.map_err(internal)?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *tx).await.map_err(internal)?;
+        require_data_scope(&mut *tx, &input.profile_name).await?;
+        let Some(document) = definition(&mut tx, header.table_definition_id).await? else {
+            return Ok(Response::new(api::Breakdown::default()));
+        };
+        let Outcome::Calculated { result, .. } = document.invoice(&mut tx, input.record_id, Mode::Read).await? else {
+            return Err(crate::i18n::status(Code::NotFound, "server-60de363f3674"));
+        };
+        let mut response = api::Breakdown::default();
+        match result {
+            Err(problem) => response.problem = Some(api::Problem {
+                message_key: problem.key.to_owned(),
+                message_args: problem.args.into_iter().map(|(key, value)| (key.to_owned(), value)).collect(),
+            }),
+            Ok(totals) => {
+                let summary = &totals.summary;
+                response.net = Some(money_to_proto(&summary.net));
+                response.tax = Some(money_to_proto(&summary.vat));
+                response.gross = Some(money_to_proto(&summary.gross));
+                for group in &summary.groups {
+                    response.rates.push(api::RateBreakdown {
+                        category: group.category.code().into(),
+                        rate: group.rate.map(|r| r.normalize().to_string()).unwrap_or_default(),
+                        base: Some(money_to_proto(&group.base)),
+                        exact_tax: group.exact_tax.to_plain_string(),
+                        tax: Some(money_to_proto(&group.vat)),
+                        reason: totals.reason(group).and_then(|r| r.text.as_ref().or(r.code.as_ref())).cloned().unwrap_or_default(),
+                    });
+                }
+            }
+        }
+        Ok(Response::new(response))
     }
 
     async fn enable_vat(
@@ -151,7 +190,6 @@ impl Vat for VatService {
             .execute(&mut *tx)
             .await
             .map_err(internal)?;
-        graph::sync_triggers(&mut tx).await?;
         change.commit(tx).await?;
         Ok(Response::new(api::Disabled {}))
     }
@@ -162,7 +200,7 @@ impl From<configuration::Affected> for api::Affected {
         let documents = value.documents.into_iter().map(|(name, problem)| {
             let (message_key, message_args) = problem
                 .map(|problem| {
-                    let args = problem.args.into_iter().chain([("document", name.clone())]);
+                    let args = problem.args.into_iter();
                     (problem.key.to_owned(), args.map(|(key, arg)| (key.to_owned(), arg)).collect())
                 })
                 .unwrap_or_default();

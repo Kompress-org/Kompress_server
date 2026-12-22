@@ -423,6 +423,13 @@ pub(super) async fn preview(
         .map_err(documents::status)?;
     let (mut checked, document) = validate(channel, format, &xml, today, sending_at)?;
     let root = draft.source_records.first().ok_or_else(|| crate::error::internal("missing invoice source"))?;
+    if let Some(problem) = crate::modules::vat::review_problem(tx, root).await? {
+        checked.issues.push(Issue {
+            severity: Severity::Error,
+            path: String::new(),
+            message: problem.message().to_owned(),
+        });
+    }
     let tables = draft.source_records.iter().map(|source| source.table_def_id).collect::<Vec<_>>();
     let evidence = evidence(tx, Sources {
         schema_id: draft.schema_id, table_id: root.table_def_id, record_id: root.record_id, tables: &tables,

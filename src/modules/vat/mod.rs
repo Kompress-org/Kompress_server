@@ -2,16 +2,16 @@
 mod blueprint;
 mod calculate;
 mod configuration;
-mod graph;
 pub mod grpc;
 mod projection;
 mod rates;
-mod settle;
 
-pub(crate) use settle::{commit, settle, settle_definitions};
 
 use crate::capabilities::contracts::*;
 use crate::error::internal;
+use crate::catalog::shared::{collection_route::collection_route, table_source::{self, quote}};
+use crate::tables_data::row_locks::linked_row_id;
+use calculate::{Calculator, Mode, Outcome};
 use crate::table_definition::models::{ColumnSemantics, column_semantics};
 use common::field_type::FieldType;
 use common::proto::kompress::vat::{self as api, Role};
@@ -110,36 +110,21 @@ impl Capability for VatCapability {
         tx: Tx<'_, '_>,
         input: &mut RowInput<'_, ()>,
     ) -> Result<Option<()>, Status> {
-        // Lock before the writer starts taking shared locks to pin linked versions.
-        if input.mutation == RowMutation::Insert {
-            let owners: Vec<(i64, String)> = sqlx::query_as(
-                "SELECT d.header, c.physical_name FROM vat_documents d JOIN vat_columns v ON v.header = d.header
-                 JOIN table_definition_columns c ON c.id = v.column_id
-                 WHERE d.lines = $1 AND v.role = $2 ORDER BY d.header",
-            )
-            .bind(input.table.table_definition_id)
-            .bind(Role::Owner as i32)
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(internal)?;
-            for (header, link) in owners {
-                if let Some(id) = input
-                    .data
-                    .get(&link)
-                    .and_then(crate::tables_data::row_locks::linked_row_id)
-                {
-                    let source =
-                        crate::catalog::shared::table_source::load(&mut **tx, header).await?;
-                    sqlx::query(sqlx::AssertSqlSafe(format!(
-                        "SELECT id FROM {} WHERE id = $1 FOR UPDATE",
-                        source.physical_relation()
-                    )))
-                    .bind(id)
-                    .execute(&mut **tx)
-                    .await
-                    .map_err(internal)?;
-                }
-            }
+        // A direct link can pin the invoice version FOR SHARE. Lock both
+        // parents first so two line writers never upgrade competing shares.
+        let table = input.table.table_definition_id;
+        for family in configuration::all(tx, input.table.schema_id).await? {
+            if family.lines != table { continue; }
+            let route = collection_route(tx, table, family.header).await?;
+            if route.via.is_some() { continue; }
+            let old = input.previous.and_then(|row| row.get(&route.link)).and_then(linked_row_id);
+            let new = input.data.get(&route.link).and_then(linked_row_id);
+            let source = table_source::load(&mut **tx, family.header).await?;
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT id FROM {} WHERE id IN ($1, $2) ORDER BY id FOR UPDATE",
+                source.physical_relation()
+            )))
+            .bind(old).bind(new).execute(&mut **tx).await.map_err(internal)?;
         }
         Ok(None)
     }
@@ -151,6 +136,36 @@ impl Capability for VatCapability {
     ) -> Result<Option<()>, Status> {
         if phase == RowPhase::BeforeWrite && context.mutation == RowMutation::Delete {
             guard(tx, context.table.table_definition_id, vec![]).await?;
+        }
+        if phase == RowPhase::AfterWrite && let Some(id) = context.record_id {
+            let table = context.table.table_definition_id;
+            // Families and invoice ids are both visited in ascending order.
+            for family in configuration::all(tx, context.table.schema_id).await? {
+                if family.header != table && family.lines != table { continue; }
+                let document = Calculator::load(tx, family).await?;
+                let ids = if table == document.family.header {
+                    vec![id]
+                } else {
+                    let route = &document.route;
+                    let old = context.previous.and_then(|row| row.get(&route.link)).and_then(linked_row_id);
+                    let parent = route.via.as_ref().map_or_else(|| "id".into(), |via| quote(&via.link));
+                    // A soft-deleted line still carries the link it just left.
+                    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                        "SELECT id FROM {} WHERE NOT deleted
+                           AND {parent} IN ($1, (SELECT {} FROM {} WHERE id = $2)) ORDER BY id",
+                        document.header.read_sql(), quote(&route.link), document.lines.read_sql()
+                    )))
+                    .bind(old).bind(id).fetch_all(&mut **tx).await.map_err(internal)?
+                };
+                for invoice in ids {
+                    let mode = if table == document.family.lines {
+                        Mode::Line(context.actor_id)
+                    } else {
+                        Mode::Save(context.actor_id)
+                    };
+                    Box::pin(document.invoice(tx, invoice, mode)).await?;
+                }
+            }
         }
         Ok(None)
     }
@@ -257,91 +272,57 @@ async fn guard(conn: &mut PgConnection, table: i64, names: Vec<&str>) -> Result<
     Ok(())
 }
 
-pub(crate) async fn guard_script(tx: Tx<'_, '_>, table: i64, column: &str) -> Result<(), Status> {
-    if crate::capabilities::for_table_on(tx, table)
-        .await?
-        .contains(ID)
-    {
-        guard(tx, table, vec![column]).await?;
+async fn definition(tx: Tx<'_, '_>, table: i64) -> Result<Option<Calculator>, Status> {
+    if !crate::capabilities::for_table_on(tx, table).await?.contains(ID) {
+        return Ok(None);
+    }
+    match configuration::find(tx, table).await? {
+        Some(family) => Calculator::load(tx, family).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+pub(crate) async fn prepare(tx: Tx<'_, '_>, table: i64, id: i64) -> Result<(), Status> {
+    if let Some(document) = definition(tx, table).await? {
+        Box::pin(document.invoice(tx, id, Mode::Save(None))).await?;
     }
     Ok(())
 }
 
-/// The caller has locked the reviewed rows. What is issued must equal a fresh calculation.
-pub(crate) async fn before_issue(
+pub(crate) async fn review_problem(
     tx: Tx<'_, '_>,
     source: &common::proto::kompress::document_data::SourceRecord,
-) -> Result<(), Status> {
-    let table = source.table_def_id;
-    if !crate::capabilities::for_table_on(tx, table).await?.contains(ID) {
-        return Ok(());
-    }
-    if let Some(family) = configuration::find(tx, table).await? {
-        calculate::Calculator::load(tx, family).await?.check_issue(tx, source.record_id).await?;
-    }
-    Ok(())
-}
-
-pub(crate) async fn copy_warnings(tx: Tx<'_, '_>, profile: &str, schema: i64, ids: &[i64]) -> Result<Vec<String>, Status> {
-    if !crate::capabilities::for_profile_on(tx, profile).await?.contains(ID) {
-        return Ok(vec![]);
-    }
-    blueprint::copy_warnings(tx, schema, ids).await
-}
-
-/// Whether VAT is calculated from these tables. An inserted line must notice a value
-/// behind its links that another transaction changes at the same time, and an inserted
-/// rate a document that just failed without it.
-pub(crate) async fn reads(conn: &mut PgConnection, tables: &[i64]) -> Result<bool, Status> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM vat_watches WHERE table_id = ANY($1))
-             OR EXISTS (SELECT 1 FROM vat_documents WHERE rates = ANY($1))",
-    )
-        .bind(tables)
-        .fetch_one(conn)
-        .await
-        .map_err(internal)
-}
-
-/// Summary rows are calculated, so nothing restores them from a saved version.
-pub(crate) async fn is_summary(tx: Tx<'_, '_>, table: i64) -> Result<bool, Status> {
-    if !crate::capabilities::for_table_on(tx, table).await?.contains(ID) {
-        return Ok(false);
-    }
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM vat_documents WHERE summary = $1)")
-        .bind(table)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(internal)
-}
-
-/// Prefilled rates nobody changed are not user data. Asked of any table, so it also
-/// answers in a database without this module.
-pub(crate) async fn has_only_prefilled_rates(conn: &mut PgConnection, table: i64) -> Result<bool, Status> {
-    let installed: bool = sqlx::query_scalar("SELECT to_regclass('public.vat_seeds') IS NOT NULL")
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(internal)?;
-    Ok(installed && rates::unmodified(conn, table).await?)
-}
-
-pub(crate) async fn calculated_columns(
-    conn: &mut PgConnection,
-    table: i64,
-) -> Result<Vec<String>, Status> {
-    if !crate::capabilities::for_table_on(conn, table)
-        .await?
-        .contains(ID)
+) -> Result<Option<Status>, Status> {
+    if let Some(document) = definition(tx, source.table_def_id).await?
+        && let Outcome::Calculated { result: Err(problem), .. } = document.invoice(tx, source.record_id, Mode::Read).await?
     {
-        return Ok(vec![]);
+        return Ok(Some(problem.status()));
     }
-    sqlx::query_scalar(
-        "SELECT c.physical_name FROM table_definition_columns c
-         WHERE c.table_definition_id = $1 AND (EXISTS (SELECT 1 FROM vat_documents WHERE summary = $1)
-             OR EXISTS (SELECT 1 FROM vat_columns WHERE column_id = c.id AND role = ANY($2)))")
-        .bind(table)
-        .bind(TOTALS.map(|r| r as i32).as_slice())
-        .fetch_all(conn)
-        .await
-        .map_err(internal)
+    Ok(None)
+}
+
+impl VatCapability {
+    pub(crate) async fn copy_warnings(&self, tx: Tx<'_, '_>, schema: i64, ids: &[i64]) -> Result<Vec<String>, Status> {
+        blueprint::copy_warnings(tx, schema, ids).await
+    }
+
+    /// The table may remain after the module has been switched off.
+    pub(crate) async fn has_only_prefilled_rows(&self, conn: &mut PgConnection, table: i64) -> Result<bool, Status> {
+        let installed: bool = sqlx::query_scalar("SELECT to_regclass('public.vat_seeds') IS NOT NULL")
+            .fetch_one(&mut *conn).await.map_err(internal)?;
+        Ok(installed && rates::unmodified(conn, table).await?)
+    }
+
+    pub(crate) async fn outputs(&self, conn: &mut PgConnection, table: i64) -> Result<crate::capabilities::runtime::Outputs, Status> {
+        let whole_table = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM vat_documents WHERE summary = $1)")
+            .bind(table).fetch_one(&mut *conn).await.map_err(internal)?;
+        let columns = sqlx::query_scalar(
+            "SELECT c.physical_name FROM table_definition_columns c
+             WHERE c.table_definition_id = $1 AND ($2 OR EXISTS (
+                 SELECT 1 FROM vat_columns WHERE column_id = c.id AND role = ANY($3)))")
+            .bind(table).bind(whole_table)
+            .bind(TOTALS.map(|r| r as i32).as_slice())
+            .fetch_all(conn).await.map_err(internal)?;
+        Ok(crate::capabilities::runtime::Outputs { whole_table, columns })
+    }
 }
