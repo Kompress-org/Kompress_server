@@ -435,7 +435,7 @@ async fn set_manual_revaluation(pool: &DatabaseContext, profile_name: &str, acco
                 .map(|(name, value)| {
                     (
                         name.to_string(),
-                        value,
+                        value.into(),
                     )
                 })
                 .collect(),
