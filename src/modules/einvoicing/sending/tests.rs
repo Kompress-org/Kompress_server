@@ -434,7 +434,7 @@ async fn a_release_needs_a_fresh_final_failure(pool: sqlx::PgPool) {
 
     // An answer that cannot follow the stored one is not evidence.
     let error = fixture.settle(&delivery, NotAccepted, "QUEUED", None).await.unwrap_err();
-    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(error.code(), tonic::Code::Aborted);
     assert_eq!(fixture.uploads(1).await, [delivery.clone()]);
 
     // A failure read before another report was stored may be out of date.
@@ -453,7 +453,7 @@ async fn a_release_needs_a_fresh_final_failure(pool: sqlx::PgPool) {
     let error = service::settle_tracked(
         &fixture.db, &decision(&delivery, NotAccepted), fixture.actor, &outdated, summary("FAILED", None).into(),
     ).await.unwrap_err();
-    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(error.code(), tonic::Code::Aborted);
     assert_eq!(fixture.of(&revision).await.state, State::Unconfirmed);
 }
 
