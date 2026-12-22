@@ -357,6 +357,49 @@ fn same_protected_data(original: &XmlElement, corrected: &XmlElement) -> bool {
         .all(|(a, b)| same_protected_data(a, b))
 }
 
+fn is(element: &XmlElement, namespace: &str, name: &str) -> bool {
+    element.name.namespace.as_deref() == Some(namespace) && element.name.local == name
+}
+
+// A Slovak correction must state BT-7 whenever its issue date differs from
+// the delivery date, even if the original left BT-7 out. Set the added date
+// aside when it only repeats the original's delivery date. BR-CO-03 forbids
+// BT-8 next to it, so BT-7 may replace code 35, which names that same date.
+// Codes 3 (issue date) and 432 (payment date) name another tax point and
+// stay protected.
+fn set_aside_restated_tax_point(
+    original: &mut XmlElement,
+    corrected: &mut XmlElement,
+) -> Result<(), Status> {
+    const ACTUAL_DELIVERY: &str = "35";
+    let root = Node(original);
+    if root.optional_value("TaxPointDate")?.is_some() {
+        return Ok(());
+    }
+    let Ok(point) = Node(corrected).one(CBC, "TaxPointDate") else {
+        return Ok(());
+    };
+    let delivered = root.one(CAC, "Delivery").and_then(|delivery| delivery.value("ActualDeliveryDate"));
+    if !point.0.attributes.is_empty()
+        || !delivered.is_ok_and(|day| date(day).is_ok() && point.text().is_ok_and(|text| text == day))
+    {
+        return Ok(());
+    }
+    if root.has_tax_point_code() {
+        let code = root.one(CAC, "InvoicePeriod").and_then(|period| period.one(CBC, "DescriptionCode"));
+        if !code.is_ok_and(|code| code.0.attributes.is_empty()
+            && code.text().is_ok_and(|text| text == ACTUAL_DELIVERY)) {
+            return Ok(());
+        }
+        for period in original.children.iter_mut().filter(|child| is(child, CAC, "InvoicePeriod")) {
+            period.children.retain(|child| !is(child, CBC, "DescriptionCode"));
+        }
+        original.children.retain(|child| !is(child, CAC, "InvoicePeriod") || !child.children.is_empty());
+    }
+    corrected.children.retain(|child| !is(child, CBC, "TaxPointDate"));
+    Ok(())
+}
+
 pub(super) fn compare(original_xml: &str, correction_xml: &str) -> Result<Correction, Status> {
     let mut original = xml::parse(original_xml)?;
     let mut corrected = xml::parse(correction_xml)?;
@@ -375,20 +418,7 @@ pub(super) fn compare(original_xml: &str, correction_xml: &str) -> Result<Correc
     {
         return Err(invalid_document(i18n::text("server-correction-mismatch")));
     }
-    // A later correction must spell out BT-7 even when the original's
-    // delivery and issue dates coincided. Keep the delivery itself protected.
-    let root = Node(&original);
-    if source.issue_date < reference.issue_date
-        && root.optional_value("TaxPointDate")?.is_none()
-        && !root.has_tax_point_code()
-        && let Ok(delivery) = root.one(CAC, "Delivery")
-        && let Some(day) = delivery.optional_value("ActualDeliveryDate")?
-        && date(day)? == source.issue_date
-        && let Ok(point) = Node(&corrected).one(CBC, "TaxPointDate")
-        && point.0.attributes.is_empty() && point.text()? == day
-    {
-        corrected.children.retain(|child| child.name.namespace.as_deref() != Some(CBC) || child.name.local != "TaxPointDate");
-    }
+    set_aside_restated_tax_point(&mut original, &mut corrected)?;
     let mut before = Values::new();
     let mut after = Values::new();
     extract(
@@ -520,6 +550,70 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    // Delivered on 4 January, a day before the original was issued.
+    fn delivered_earlier(xml: &str) -> String {
+        xml.replace("2027-01-05</cbc:ActualDeliveryDate>", "2027-01-04</cbc:ActualDeliveryDate>")
+    }
+
+    fn with_tax_point(xml: &str, day: &str) -> String {
+        xml.replace("</cbc:InvoiceTypeCode>",
+            &format!("</cbc:InvoiceTypeCode><cbc:TaxPointDate>{day}</cbc:TaxPointDate>"))
+    }
+
+    fn with_period(xml: &str, content: &str) -> String {
+        xml.replace("<cac:AccountingSupplierParty>",
+            &format!("<cac:InvoicePeriod>{content}</cac:InvoicePeriod><cac:AccountingSupplierParty>"))
+    }
+
+    fn sendable(xml: &str) -> bool {
+        incoming_invoice::validate_outgoing(&xml::parse(xml).unwrap(), Protocol::SapiSk, None)
+            .unwrap()
+            .is_empty()
+    }
+
+    #[test]
+    fn a_correction_may_add_only_the_originals_delivery_date_as_the_tax_point() {
+        let original = delivered_earlier(EXPECTED);
+        let undated = delivered_earlier(&corrected());
+        assert!(!sendable(&undated));
+        let next = with_tax_point(&undated, "2027-01-04");
+        assert!(sendable(&next));
+        assert_eq!(compare(&original, &next).unwrap().changes, compare(&original, &undated).unwrap().changes);
+        for day in ["2027-01-03", "2027-01-05", "2027-01-07"] {
+            assert!(compare(&original, &with_tax_point(&undated, day)).is_err(), "{day}");
+        }
+        let dated = with_tax_point(&original, "2027-01-04");
+        assert!(compare(&dated, &next).is_ok());
+        assert!(compare(&dated, &undated).is_err());
+        assert!(compare(&dated, &with_tax_point(&undated, "2027-01-03")).is_err());
+    }
+
+    #[test]
+    fn a_tax_point_date_may_replace_only_the_code_for_the_same_delivery_date() {
+        let original = delivered_earlier(EXPECTED);
+        let undated = delivered_earlier(&corrected());
+        let next = with_tax_point(&undated, "2027-01-04");
+        let code = |code: &str| format!("<cbc:DescriptionCode>{code}</cbc:DescriptionCode>");
+        let start = "<cbc:StartDate>2027-01-01</cbc:StartDate>";
+
+        let coded = with_period(&original, &code("35"));
+        assert!(compare(&coded, &next).is_ok());
+        assert!(compare(&coded, &with_period(&undated, &code("35"))).is_ok());
+        assert!(compare(&coded, &with_tax_point(&undated, "2027-01-05")).is_err());
+        let both = with_period(&next, &code("35"));
+        assert!(!sendable(&both));
+        assert!(compare(&coded, &both).is_err());
+
+        let period = with_period(&original, &format!("{start}{}", code("35")));
+        let kept = with_period(&next, start);
+        assert!(sendable(&kept));
+        assert!(compare(&period, &kept).is_ok());
+        assert!(compare(&period, &next).is_err());
+        for other in ["3", "432"] {
+            assert!(compare(&with_period(&original, &code(other)), &next).is_err(), "{other}");
+        }
     }
 
     fn with_branch(xml: &str, branch: &str) -> String {
