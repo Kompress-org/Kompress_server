@@ -579,6 +579,13 @@ impl SavedConversion {
         self.accepted.is_none() && self.currency.as_deref().is_some_and(|currency| currency != column.target.iso_alpha_code)
     }
 
+    /// The row's own choice made again now, so a saved rate is taken as it
+    /// is today and not in the version the row accepted.
+    pub(crate) fn current_choice(&self) -> Result<Option<CurrencyConversionOptions>, Status> {
+        row_selection(self.rate_mode, self.rate_date, self.rate, None)
+            .map(crate::modules::exchange_rates::conversion_options).transpose()
+    }
+
     #[cfg(test)]
     fn inputs_differ(&self, other: &Self) -> bool {
         self.amount != other.amount || self.rate_date != other.rate_date || self.selection_differs(other)

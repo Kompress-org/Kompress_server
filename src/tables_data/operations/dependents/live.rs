@@ -164,6 +164,8 @@ impl Readers {
             }
             records.push(AffectedRecord {
                 table_name: name, id, row_revision: revision, field_states, changes,
+                // A record that only reads the change has no new amounts of its own.
+                waiting_amounts: 0,
             });
         }
         Ok(u32::try_from(unlisted).unwrap_or(u32::MAX))

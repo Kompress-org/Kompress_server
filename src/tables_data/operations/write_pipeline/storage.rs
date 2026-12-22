@@ -636,9 +636,15 @@ impl StoredRow<'_> {
                 changes.push(change);
             }
         }
+        let waiting_amounts = row.schema.conversions.iter().filter(|column| {
+            column.member.as_ref().is_some_and(|member| {
+                row.waiting.contains_key(&column.accepted)
+                    && row.effective.get(&member.amount).is_some_and(|amount| !matches!(amount, Cell::Empty))
+            }) && visibility.is_visible(&column.rate_column)
+        }).count();
         Ok(Some(AffectedRecord {
             table_name: row.schema.table.table_name.clone(), id: self.id, row_revision: revision,
-            field_states, changes,
+            field_states, changes, waiting_amounts: u32::try_from(waiting_amounts).unwrap_or(u32::MAX),
         }))
     }
 

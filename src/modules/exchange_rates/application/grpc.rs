@@ -1,7 +1,8 @@
 use common::proto::kompress::common::Empty;
 use common::proto::kompress::exchange_rates::exchange_rate_service_server::ExchangeRateService;
 use common::proto::kompress::exchange_rates::{
-    ExchangeRateSource, GetProfileExchangeRateSettingsRequest, ListConversionEvidenceRequest,
+    ExchangeRateSource, GetProfileExchangeRateSettingsRequest, ListChangedRatesRequest,
+    ListChangedRatesResponse, ListConversionEvidenceRequest,
     ListConversionEvidenceResponse, ListCustomRateUsageRequest, ListCustomRateUsageResponse,
     ListRateSourcesResponse, PreviewDirectConversionRequest,
     PreviewDirectConversionResponse, ProfileExchangeRateSettings, RateSourceProvider,
@@ -31,6 +32,14 @@ impl ExchangeRateService for ExchangeRateServiceImpl {
     ) -> Result<Response<ListCustomRateUsageResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         Ok(Response::new(super::usage::list(&self.db_pool, &role, request.into_inner()).await?))
+    }
+
+    async fn list_changed_rates(
+        &self,
+        request: Request<ListChangedRatesRequest>,
+    ) -> Result<Response<ListChangedRatesResponse>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        Ok(Response::new(super::changed::list(&self.db_pool, &role, request.into_inner()).await?))
     }
 
     async fn list_rate_sources(

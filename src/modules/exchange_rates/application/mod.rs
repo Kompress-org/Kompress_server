@@ -1,6 +1,7 @@
 pub(crate) mod availability;
 mod blueprint;
 pub(crate) mod capability;
+mod changed;
 mod conversion;
 pub(crate) mod create_table;
 mod currency_sources;

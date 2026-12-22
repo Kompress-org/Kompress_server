@@ -360,6 +360,8 @@ pub(crate) fn merged(rows: impl IntoIterator<Item = AffectedRecord>) -> Vec<Affe
         };
         old.row_revision = row.row_revision;
         old.field_states = row.field_states;
+        // A record listed as a reader does not count its own amounts again.
+        old.waiting_amounts = old.waiting_amounts.max(row.waiting_amounts);
         for value in row.changes {
             if let Some(first) = old.changes.iter_mut().find(|c| c.column == value.column) {
                 first.after = value.after;
