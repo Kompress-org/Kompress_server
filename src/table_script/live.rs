@@ -154,7 +154,9 @@ pub(crate) fn read<'a>(
         let needed = only.map(|name| model.needed_for(name));
         let mut linked = LinkedInputs::default();
         for name in model.ordered_outputs()? {
-            if !model.is_live(&name) || needed.as_ref().is_some_and(|inputs| !inputs.contains(&name)) {
+            if !model.is_live(&name) || !model.applies_to(&name, id)
+                || needed.as_ref().is_some_and(|inputs| !inputs.contains(&name))
+            {
                 continue;
             }
             states.remove(&name);

@@ -194,11 +194,26 @@ pub(super) async fn conversion_inputs(
     ).bind(tables).fetch_all(&mut **tx).await.map_err(internal)
 }
 
+/// Inserts hold the definition for share. Take this boundary while holding it
+/// for update, including deleted rows so a restore never opts into a new rule.
+pub(super) async fn last_row_id(tx: &mut Transaction<'_, Postgres>, table: i64) -> Result<i64, Status> {
+    let source = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT COALESCE(MAX(id), 0) FROM {} WHERE {}",
+        source.physical_relation(), source.scope_predicate(),
+    ))).fetch_one(&mut **tx).await.map_err(internal)
+}
+
+pub(crate) fn in_use(table: &str) -> Status {
+    crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-calculation-in-use",
+        &[("table", table.to_owned())])
+}
+
 pub(crate) async fn validate(tx: &mut Transaction<'_, Postgres>, table: i64) -> Result<(), Status> {
     // Serialize declarations across tables, including two concurrent halves of
     // a cycle. Readers use the previous complete classification until commit.
-    let (schema, profile) = sqlx::query_as::<_, (i64, String)>(
-        "SELECT s.id, s.name FROM schemas s JOIN table_definitions t ON t.schema_id = s.id
+    let schema = sqlx::query_scalar::<_, i64>(
+        "SELECT s.id FROM schemas s JOIN table_definitions t ON t.schema_id = s.id
          WHERE t.id = $1 FOR NO KEY UPDATE OF s",
     ).bind(table).fetch_one(&mut **tx).await.map_err(internal)?;
     let (tables, graph, flow) = load(tx, schema).await?;
@@ -209,17 +224,25 @@ pub(crate) async fn validate(tx: &mut Transaction<'_, Postgres>, table: i64) -> 
         format!("{}.{}", table, c.display_name)
     })?;
     let live = live.into_iter().collect::<Vec<_>>();
-    let stored = sqlx::query_scalar::<_, i64>(
-        "WITH stored AS (
-             DELETE FROM table_live_columns l USING table_definition_columns c
-             WHERE c.id = l.column_id AND c.table_definition_id = ANY($1) AND NOT (c.id = ANY($2))
-             RETURNING c.table_definition_id, c.physical_name
-         )
-         SELECT DISTINCT stored.table_definition_id FROM stored
-         JOIN table_scripts s ON s.table_definitions_id = stored.table_definition_id
-             AND s.target_column = stored.physical_name
-         ORDER BY 1",
+    // Changing ownership can turn an existing live total into a stored one
+    // or vice versa. Neither dropping its value nor rewriting old rows is safe.
+    let changed = sqlx::query_as::<_, (i64, String, i64)>(
+        "SELECT t.id, t.table_name, s.applies_after_id FROM table_scripts s
+         JOIN table_definitions t ON t.id = s.table_definitions_id
+         JOIN table_definition_columns c ON c.table_definition_id = t.id AND c.physical_name = s.target_column
+         LEFT JOIN table_live_columns l ON l.column_id = c.id
+         WHERE t.id = ANY($1) AND (l.column_id IS NOT NULL) <> (c.id = ANY($2))
+         ORDER BY t.id FOR UPDATE OF t",
     ).bind(&tables).bind(&live).fetch_all(&mut **tx).await.map_err(internal)?;
+    for (table, name, after) in changed {
+        if last_row_id(tx, table).await? > after {
+            return Err(in_use(&name));
+        }
+    }
+    sqlx::query(
+        "DELETE FROM table_live_columns l USING table_definition_columns c
+         WHERE c.id = l.column_id AND c.table_definition_id = ANY($1) AND NOT (c.id = ANY($2))",
+    ).bind(&tables).bind(&live).execute(&mut **tx).await.map_err(internal)?;
     sqlx::query("INSERT INTO table_live_columns SELECT unnest($1::BIGINT[]) ON CONFLICT DO NOTHING")
         .bind(&live).execute(&mut **tx).await.map_err(internal)?;
     let (columns, stages): (Vec<i64>, Vec<i32>) = stages.into_iter().filter(|(_, stage)| *stage > 0).unzip();
@@ -229,10 +252,6 @@ pub(crate) async fn validate(tx: &mut Transaction<'_, Postgres>, table: i64) -> 
     ).bind(&tables).execute(&mut **tx).await.map_err(internal)?;
     sqlx::query("INSERT INTO table_posting_stages SELECT * FROM unnest($1::BIGINT[], $2::INTEGER[])")
         .bind(&columns).bind(&stages).execute(&mut **tx).await.map_err(internal)?;
-    // These formulas were read live, so no row holds their value yet.
-    if !stored.is_empty() {
-        crate::tables_data::operations::dependents::fill(tx, &profile, &stored).await?;
-    }
     Ok(())
 }
 

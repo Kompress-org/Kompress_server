@@ -40,6 +40,7 @@ struct Link {
 pub struct DerivedModel {
     pub columns: Vec<DerivedColumn>,
     live: BTreeSet<String>,
+    applies_after: HashMap<String, i64>,
     aggregates: HashMap<String, (i64, String, String)>,
     // Optional selectors and aggregate links order calculations, but do
     // not become mandatory inputs when a formula is required.
@@ -123,12 +124,17 @@ impl DerivedModel {
                     (script.id, table.profile.clone(), table.table_name.clone()));
             }
         }
-        model.live = sqlx::query_scalar::<_, String>(
-            "SELECT c.physical_name FROM table_live_columns l
-             JOIN table_definition_columns c ON c.id = l.column_id
-             WHERE c.table_definition_id = $1",
-        ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?
-            .into_iter().collect();
+        let boundaries = sqlx::query_as::<_, (String, bool, Option<i64>)>(
+            "SELECT c.physical_name, l.column_id IS NOT NULL, s.applies_after_id
+             FROM table_definition_columns c
+             LEFT JOIN table_live_columns l ON l.column_id = c.id
+             LEFT JOIN table_scripts s ON s.table_definitions_id = c.table_definition_id AND s.target_column = c.physical_name
+             WHERE c.table_definition_id = $1 AND (l.column_id IS NOT NULL OR s.applies_after_id > 0)",
+        ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        for (name, live, after) in boundaries {
+            if live { model.live.insert(name.clone()); }
+            if let Some(after) = after { model.applies_after.insert(name, after); }
+        }
         let names = model.metadata.iter().filter(|c| c.table_definition_id == table_id)
             .map(|c| (c.id, c.physical_name.clone())).collect::<HashMap<_, _>>();
         let mut conversions = BTreeSet::new();
@@ -145,6 +151,10 @@ impl DerivedModel {
 
     pub(crate) fn is_live(&self, output: &str) -> bool {
         self.live.contains(output)
+    }
+
+    pub(crate) fn applies_to(&self, output: &str, id: i64) -> bool {
+        self.applies_after.get(output).is_none_or(|after| id > *after)
     }
 }
 
@@ -351,6 +361,7 @@ impl DependencyGraph {
             columns,
             order_only,
             live: BTreeSet::new(),
+            applies_after: HashMap::new(),
             aggregates: HashMap::new(),
             metadata,
             links,
@@ -682,6 +693,7 @@ mod tests {
             columns: vec![],
             order_only: BTreeMap::new(),
             live: BTreeSet::new(),
+            applies_after: HashMap::new(),
             aggregates: HashMap::new(),
             metadata: vec![
                 Column { id: 1, table_definition_id: 10, physical_name: "customer".into(), display_name: "Customer".into() },
@@ -790,6 +802,7 @@ mod tests {
             ],
             order_only: BTreeMap::new(),
             live: BTreeSet::new(),
+            applies_after: HashMap::new(),
             aggregates: HashMap::new(),
             metadata: vec![],
             links: vec![],

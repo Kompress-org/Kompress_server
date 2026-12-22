@@ -325,12 +325,14 @@ pub(crate) async fn store_table_script(
         }
     }
 
-    // Insert or update the script
-    let script_id = sqlx::query_scalar!(
+    // A live or waiting formula may already be in use with no stored values.
+    // Keep that formula on its existing rows, including its ledger effects.
+    let after = crate::table_script::flow::last_row_id(tx, table_def.id).await?;
+    let script_id = sqlx::query_scalar::<_, i64>(
         r#"INSERT INTO table_scripts
         (table_definitions_id, target_table, target_column,
-         target_column_type, script, description, schema_id, enforcement, display_equation)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         target_column_type, script, description, schema_id, enforcement, display_equation, applies_after_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
         ON CONFLICT (table_definitions_id, target_column)
         DO UPDATE SET
             script = EXCLUDED.script,
@@ -338,18 +340,20 @@ pub(crate) async fn store_table_script(
             display_equation = EXCLUDED.display_equation,
             target_column_type = EXCLUDED.target_column_type,
             enforcement = EXCLUDED.enforcement
+        WHERE table_scripts.applies_after_id = EXCLUDED.applies_after_id
         RETURNING id"#,
-        request.table_definition_id,
-        &table_def.table_name,
-        &stored_target_column,
-        column_type.to_string(),
-        &stored_script,
-        request.description.as_deref(),
-        table_def.schema_id,
-        request.enforcement.as_db(),
-        display_equation.as_deref(),
     )
-    .fetch_one(&mut **tx)
+    .bind(request.table_definition_id)
+    .bind(&table_def.table_name)
+    .bind(&stored_target_column)
+    .bind(column_type.to_string())
+    .bind(&stored_script)
+    .bind(request.description.as_deref())
+    .bind(table_def.schema_id)
+    .bind(request.enforcement.as_db())
+    .bind(display_equation.as_deref())
+    .bind(after)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|e| match e {
         SqlxError::Database(db_err)
@@ -359,7 +363,8 @@ pub(crate) async fn store_table_script(
             crate::i18n::status(tonic::Code::AlreadyExists, "server-38102dbef8da")
         }
         _ => crate::error::internal(format!("Failed to insert script: {}", e)),
-    })?;
+    })?
+    .ok_or_else(|| crate::table_script::flow::in_use(&table_def.table_name))?;
 
     // A strict script admits no overrides; the stored ones no longer apply.
     if request.enforcement.is_strict() {

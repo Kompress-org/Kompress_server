@@ -46,6 +46,12 @@ impl<'a> ResolvedRow<'a> {
         };
         for name in &schema.steps {
             if let Some(script) = schema.scripts.iter().find(|script| &script.target_column == name) {
+                if let Some(old) = self.row.existing && !schema.derived.applies_to(name, old.id) {
+                    if self.row.changes.get(name).is_some_and(|new| !old.data.get(name).is_some_and(|v| v.same_value(new))) {
+                        return Err(crate::table_script::flow::in_use(&schema.table.table_name));
+                    }
+                    continue;
+                }
                 if schema.derived.is_live(name) {
                     self.live_override(script)?;
                 } else {
