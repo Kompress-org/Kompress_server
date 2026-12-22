@@ -58,9 +58,18 @@ pub(super) fn peppol_reference_issue(document: &XmlElement) -> Option<Issue> {
 /// Both renderers use exactly the same document bindings, including fields
 /// that only the XML mapping reads. Only the template revision changes.
 pub(super) fn recipe(format: DocumentFormat) -> serde_json::Value {
+    recipe_with(format, true)
+}
+
+/// A design must bind every field it declares. Without a line number column
+/// the PDF counts the rows itself and the text leaves the place empty.
+fn recipe_with(format: DocumentFormat, numbered: bool) -> serde_json::Value {
     let (source, renderer) = match format {
         DocumentFormat::Typst => (include_str!("presets/sk_faktura.typ"), "typst 0.14.2"),
         DocumentFormat::PlainText => (include_str!("presets/sk_faktura.txt"), common::text_template::VERSION),
+    };
+    let source = if numbered { source.to_owned() } else {
+        source.replace("\"lines[].number\", ", "").replace("{{number:5}}{{item}}", "     {{item}}")
     };
     let hash = crate::digest::sha256_hex(source.as_bytes());
     let mut setup: serde_json::Value = serde_json::from_str(SK_EFAKTURA).expect("bundled Slovak profile");
@@ -214,7 +223,7 @@ pub(super) async fn prepare(db: &mut PgConnection, request: PreparePresetRequest
             buyer.insert(output, source);
         }
     }
-    let mut setup = recipe(format);
+    let mut setup = recipe_with(format, lines.contains_key("Line ID"));
     existing_rows(&mut setup, format, &rows, &link, &lines, &parent, &buyer);
     Ok(PreparePresetResponse {
         blueprint_json: setup.to_string(),

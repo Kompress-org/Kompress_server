@@ -11,7 +11,7 @@
 ## Prepojenie s ERP
 
 1. V poli **Riadky faktúry** vyberte **Moja tabuľka**. Zvoľte tabuľku s položkami, napríklad `Tovar`, a jej prepojenie na zákazku, napríklad `Zákazka` na tabuľku `Zakazky`.
-2. Skontrolujte číslo riadka, položku, množstvo, jednotku, jednotkovú cenu bez DPH, sumu riadka bez DPH, sadzbu v percentách a kategóriu DPH. Obe sumy musia byť v EUR. V zdrojovej tabuľke nastavte zaokrúhľovanie sumy riadka na centy. Bez stĺpca s kódom jednotky sa v XML použije `C62`.
+2. Skontrolujte položku, množstvo, jednotku, jednotkovú cenu bez DPH, sumu riadka bez DPH, sadzbu v percentách a kategóriu DPH. Obe sumy musia byť v EUR. V zdrojovej tabuľke nastavte zaokrúhľovanie sumy riadka na centy. Bez stĺpca s číslom sa riadky očíslujú samy, bez stĺpca s kódom jednotky sa v XML použije `C62`. Kategóriu DPH vypĺňajte iba pri nulovej sadzbe, prázdna znamená bežnú sadzbu `S`. Ak stĺpec na kategóriu nemáte, nechajte ho pri použití nastavenia vytvoriť.
 3. Vyberte, ktoré údaje odberateľa a číslo objednávky sa majú načítať zo zákazky. Môžete použiť aj hodnoty LOOKUP z prepojeného odberateľa. Ak prepojíte DIČ, vyberte aj elektronickú adresu alebo ju zadajte na faktúre. Kliknite na **Použiť**.
 
 Ak položky zadávate priamo k faktúre, ponechajte **Vlastná tabuľka faktúr**. Riadky potom pridávajte do `einvoice_lines` cez prepojenie `Invoice`.
