@@ -940,3 +940,33 @@ async fn duplicate_review_counts_only_the_latest_live_credit_with_confirmed_deli
     set_deleted(original, true).await;
     assert!(!blocked().await, "deleted after rejection");
 }
+
+#[sqlx::test(migrations = false)]
+async fn foreign_header_errors_are_review_findings(pool: PgPool) {
+    let (db, _) = setup(&pool, &["documents_text", "xml", "einvoicing"]).await;
+    let draft = draft(&db).await;
+    let mut mapping = xml::service::get_mapping(&db, PROFILE, "UBL").await.unwrap();
+    for node in &mut mapping.nodes {
+        if node.path.ends_with("/cbc:IdentificationCode") {
+            node.value = "CZ".into();
+        } else if node.path == "cbc:IssueDate" {
+            node.value = "2027-02-31".into();
+        }
+    }
+    let request = api::CheckDocumentRequest {
+        profile_name: PROFILE.into(), channel: "out".into(),
+        document_revision: Some(DocumentRevisionRequest {
+            profile_name: PROFILE.into(), document_id: draft.document_run_id,
+            expected_version_number: draft.version_number,
+        }),
+    };
+    for (path, key) in [("cbc:IssueDate", "server-invoice-issue-date"), ("cbc:ID", "server-invoice-number")] {
+        xml::service::put_mapping(&db, mapping.clone()).await.unwrap();
+        let response = service::check_document(&db, &request, jiff::civil::date(2027, 3, 1)).await.unwrap();
+        assert!(response.review_sha256.is_empty());
+        assert!(response.issues.iter().any(|issue| issue.path == path && issue.severity() == api::Severity::Error
+            && issue.message == crate::i18n::text(key)), "{:?}", response.issues);
+        mapping.nodes.retain(|node| node.path != "cbc:ID");
+        mapping.nodes.iter_mut().find(|node| node.path == "cbc:IssueDate").unwrap().value = "2027-03-01".into();
+    }
+}
