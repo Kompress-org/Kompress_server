@@ -22,6 +22,18 @@ async fn only_the_worker_learns_sent_and_a_restart_retries_only_the_archive(pool
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn immediate_sent_archives_as_the_dispatcher(pool: sqlx::PgPool) {
+    send_and_archive(pool, Scenario::Immediate).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn immediate_sent_with_an_mls_rejection_is_not_confirmed(pool: sqlx::PgPool) {
+    send_and_archive(pool, Scenario::Rejected).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn late_confirmation_seals_an_unchanged_unlocked_row_and_archives_even_if_disabled(pool: sqlx::PgPool) {
     send_and_archive(pool, Scenario::Released).await;
 }
@@ -47,6 +59,8 @@ async fn late_confirmation_cannot_seal_a_newer_issue(pool: sqlx::PgPool) {
 #[derive(Clone, Copy, PartialEq)]
 enum Scenario {
     Poll,
+    Immediate,
+    Rejected,
     Released,
     Edited,
     Deleted,
@@ -54,6 +68,7 @@ enum Scenario {
 }
 
 async fn send_and_archive(pool: sqlx::PgPool, scenario: Scenario) {
+    let immediate = scenario == Scenario::Immediate;
     let (db, writer) = setup(
         &pool,
         &["documents_text", "xml", "einvoicing", "legal_archive"],
@@ -69,6 +84,9 @@ async fn send_and_archive(pool: sqlx::PgPool, scenario: Scenario) {
         let body = match (request.method.as_str(), request.path.as_str()) {
             ("GET", "/sapi/account") => r#"{"peppol_id":"0245:2020123456","sandbox":true}"#,
             ("POST", "/sapi/validate") => r#"{"valid":true,"errors":0,"issues":[]}"#,
+            ("POST", "/sapi/invoices") if scenario == Scenario::Rejected => return (202,
+                r#"{"id":812,"invoiceRef":"FA-17","status":"SENT","mlsStatus":"REJECTED","sandbox":true}"#.into()),
+            ("POST", "/sapi/invoices") if immediate => return (202, r#"{"id":812,"invoiceRef":"FA-17","status":"SENT","sandbox":true}"#.into()),
             ("POST", "/sapi/invoices") => return (202, r#"{"id":812,"invoiceRef":"FA-17","status":"QUEUED","sandbox":true}"#.into()),
             ("GET", "/sapi/invoices/812/xml") => &earlier.iter().find(|r| r.path == "/sapi/invoices").unwrap().body,
             ("GET", "/sapi/invoices/812") => r#"{"id":812,"invoice_ref":"FA-17","status":"SENT","sandbox":true}"#,
@@ -168,6 +186,18 @@ async fn send_and_archive(pool: sqlx::PgPool, scenario: Scenario) {
     .await
     .unwrap();
     let delivery = response.delivery.expect("issued invoice was sent");
+    if scenario == Scenario::Rejected {
+        assert!(delivery.confirmed_at.is_empty() && delivery.can_reconcile && response.archive_id.is_none());
+        assert_eq!(delivery.tracking.unwrap().mls(), api::MlsStatus::Rejected);
+        return;
+    }
+    if immediate {
+        assert!(!delivery.confirmed_at.is_empty());
+        let entry = legal_archive::service::get_entry(&db, PROFILE, response.archive_id.unwrap()).await.unwrap();
+        assert_eq!(entry.archived_by, writer.actor.to_string());
+        assert_eq!(entry.content, checked.xml.as_bytes());
+        return;
+    }
     assert_eq!(
         delivery.tracking.unwrap().transfer(),
         api::TransferStatus::Queued

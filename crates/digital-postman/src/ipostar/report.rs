@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashSet};
 use super::{Response, object};
 use crate::http::JsonObject;
 use crate::validation::{Findings, display_text, safe_context, validation_metadata};
-use crate::{DeliveryStatus, Failure, Outcome, Severity, TransferStatus, ValidationResult};
+use crate::{DeliveryStatus, Failure, MlsStatus, Outcome, Severity, TransferStatus, ValidationResult};
 
 #[derive(Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -179,6 +179,8 @@ impl Response {
             id: std::num::NonZeroU64,
             #[serde(deserialize_with = "crate::http::enum_string")]
             status: TransferStatus,
+            #[serde(default, alias = "mls_status", deserialize_with = "crate::http::optional_enum_string")]
+            mls_status: Option<MlsStatus>,
             invoice_ref: String,
             sandbox: bool,
             warnings: Option<Vec<JsonObject<Finding>>>,
@@ -224,9 +226,11 @@ impl Response {
         outcome.sandbox = Some(answer.sandbox);
         outcome.provider_document_id = answer.id.to_string();
         outcome.transfer = Some(answer.status);
+        outcome.mls_status = answer.mls_status;
         let warnings = answer.warnings.as_deref().unwrap_or_default();
         if matches!(self.status, StatusCode::ACCEPTED | StatusCode::OK)
-            && answer.status == TransferStatus::Queued
+            && matches!(answer.status, TransferStatus::Queued | TransferStatus::Sent)
+            && (answer.sandbox || answer.mls_status != Some(MlsStatus::Simulated))
             && answer
                 .extra
                 .iter()
@@ -235,11 +239,9 @@ impl Response {
             && let Some(details) = details(warnings)
         {
             outcome.status = DeliveryStatus::Accepted;
-            outcome.response = if self.replayed {
-                format!("QUEUED (Idempotent-Replayed){details}")
-            } else {
-                format!("QUEUED{details}")
-            };
+            let transfer = if answer.status == TransferStatus::Sent { "SENT" } else { "QUEUED" };
+            let replay = if self.replayed { " (Idempotent-Replayed)" } else { "" };
+            outcome.response = format!("{transfer}{replay}{details}");
         }
         outcome
     }
