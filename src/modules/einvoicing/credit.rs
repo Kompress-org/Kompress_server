@@ -81,7 +81,7 @@ impl Channel {
         connection: &mut PgConnection,
         document: &DocumentDataSnapshotRow,
     ) -> Result<Self, Status> {
-        let Some(credit) = self.credit.take() else {
+        let Some(credit) = &self.credit else {
             return Ok(self);
         };
         let root = document
@@ -131,9 +131,7 @@ impl Channel {
             }
         };
         if kind == Kind::CreditNote {
-            self.mapping = credit.mapping;
-            self.format = credit.format;
-            self.table_id = credit.table_id;
+            self.select_credit();
         }
         Ok(self)
     }

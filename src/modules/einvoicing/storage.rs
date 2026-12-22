@@ -138,6 +138,7 @@ pub(crate) async fn delete_format(connection: &mut PgConnection, name: &str) -> 
 
 #[derive(Clone, PartialEq)]
 pub(super) struct CreditMapping {
+    selected: bool,
     pub format: String,
     pub mapping: String,
     pub table_id: i64,
@@ -161,6 +162,17 @@ pub(crate) struct Channel {
 }
 
 impl Channel {
+    // Preserve both mappings when choosing the one for this document. The
+    // postman compares the whole channel again after authenticating.
+    pub(super) fn select_credit(&mut self) {
+        if let Some(other) = &mut self.credit && !other.selected {
+            std::mem::swap(&mut self.mapping, &mut other.mapping);
+            std::mem::swap(&mut self.format, &mut other.format);
+            std::mem::swap(&mut self.table_id, &mut other.table_id);
+            other.selected = true;
+        }
+    }
+
     /// Keep header placeholders, but only report credentials that have values.
     pub(crate) fn to_proto(&self, profile: &str) -> api::Channel {
         api::Channel {
@@ -391,6 +403,7 @@ fn channel(row: sqlx::postgres::PgRow) -> Result<Channel, Status> {
         format: row.get("format"),
         mapping: row.get("mapping"),
         credit: row.get::<Option<String>, _>("credit_mapping").map(|mapping| CreditMapping {
+            selected: false,
             mapping,
             format: row.get("credit_format"),
             table_id: row.get("credit_table"),
@@ -992,13 +1005,18 @@ pub(super) async fn lock_receiver(
     schema_id: i64,
     expected: &Channel,
 ) -> Result<(), Status> {
-    sqlx::query(sqlx::AssertSqlSafe(format!(
+    let mut current = sqlx::query(sqlx::AssertSqlSafe(format!(
         "{CHANNEL_SELECT} WHERE channel.schema_id = $1 AND channel.id = $2 AND NOT channel.disabled FOR SHARE OF channel"
     )))
     .bind(schema_id).bind(expected.id)
     .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?
-    .map(channel).transpose()?.filter(|current| current == expected)
-    .ok_or_else(super::postman::changed)?;
+    .map(channel).transpose()?.ok_or_else(super::postman::changed)?;
+    if expected.credit.as_ref().is_some_and(|credit| credit.selected) {
+        current.select_credit();
+    }
+    if &current != expected {
+        return Err(super::postman::changed());
+    }
     Ok(())
 }
 
