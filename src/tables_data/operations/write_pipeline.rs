@@ -780,21 +780,21 @@ pub(super) async fn recalculate(
     if validated.moves_owner() {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-owner-refresh"));
     }
+    // A selector formula can replace a local rate just as an owner can
+    // replace an inherited rate. Only a first acceptance may skip review.
+    let settlement = validated.row.settlement.changed_columns();
+    let mut selections = schema.conversions.iter().zip(&saved)
+        .filter(|(column, _)| settlement.contains(&column.accepted));
+    if selections.clone().next().is_some() {
+        let replaces = selections.any(|(_, rate)| rate.accepted.is_some());
+        super::rate_cascade::authorize(tx, table_id, actor, review.as_deref(), replaces).await?;
+    }
     let bound = validated.bind("UTC", None)?;
     let changed = bound.differences(tx).await?;
     let rate_change = schema.conversions.iter().any(|column| {
         changed.contains(&column.accepted)
             || column.member.as_ref().is_some_and(|member| changed.contains(&member.link))
     });
-    // A plain save may settle an owned amount for the first time. Replacing
-    // a rate it already accepted needs the owner's review.
-    let inherited = schema.conversions.iter().zip(&saved)
-        .filter(|(column, _)| column.owner_rate.is_some() && changed.contains(&column.accepted))
-        .map(|(_, rate)| rate.accepted.is_some()).collect::<Vec<_>>();
-    if !inherited.is_empty() {
-        let replaces = inherited.contains(&true);
-        super::rate_cascade::authorize(tx, table_id, actor, review.as_deref(), replaces).await?;
-    }
     let before_rates = if rate_change && let Some(review) = review.as_deref() {
         let reader = super::ledger_correction::Table::for_review(tx, &review.role, profile, &table_name).await?;
         let before = reader.read(tx, id).await?;
