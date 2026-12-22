@@ -76,6 +76,35 @@ impl CapabilityRegistry {
         phase: RowPhase,
         context: &RowContext<'_>,
     ) -> Result<Vec<ModuleWriteOutput>, Status> {
+        self.row_except(tx, phase, context, None).await
+    }
+
+    /// Reconnecting a lookup or releasing a lock changes calculated inputs.
+    /// Only opted-in modules should run here. In particular this is not a
+    /// request to create a document revision or post a ledger entry.
+    pub(crate) async fn refresh(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        context: &RowContext<'_>,
+    ) -> Result<(), Status> {
+        let selected = for_profile_on(tx, context.table.profile_name).await?;
+        for entry in selected.entries {
+            if matches!(entry, Module::Vat(_)) {
+                entry.row(tx, RowPhase::AfterWrite, context).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A module writing calculated values can notify the other row hooks
+    /// without running its own calculation recursively.
+    pub(crate) async fn row_except(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        phase: RowPhase,
+        context: &RowContext<'_>,
+        writer: Option<&str>,
+    ) -> Result<Vec<ModuleWriteOutput>, Status> {
         let selected =
             super::selection::for_profile_on(&mut **tx, context.table.profile_name).await?;
         selected.validate()?;
@@ -83,7 +112,7 @@ impl CapabilityRegistry {
         self.validate_table_module_write(context.table.table_name, &selected)?;
         let mut output = Vec::new();
         for entry in &selected.entries {
-            if let Some(result) = entry.row(tx, phase, context).await? {
+            if Some(entry.id()) != writer && let Some(result) = entry.row(tx, phase, context).await? {
                 output.push(result);
             }
         }

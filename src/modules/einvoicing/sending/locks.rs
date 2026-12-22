@@ -141,5 +141,5 @@ pub(in crate::modules::einvoicing) async fn resolve(tx: Tx<'_, '_>, delivery: i6
         }
         _ => return Ok(()),
     }
-    crate::modules::vat::settle(tx, actor).await
+    Ok(())
 }

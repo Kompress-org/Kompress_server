@@ -13,7 +13,7 @@ use crate::tables_data::{
     row_locks::{self, RowMutationKind},
 };
 use Role::*;
-use calculate::Calculator;
+use calculate::{Calculator, Mode};
 use common::iso_money::IsoMoney;
 use rust_decimal::Decimal;
 use sqlx::AssertSqlSafe;
@@ -23,7 +23,6 @@ use vat_calculation::{Group, Summary, VatCategory};
 
 pub(super) struct Totals {
     pub summary: Summary,
-    /// Absent when the rates table was not consulted.
     pub reasons: BTreeMap<(VatCategory, Option<Decimal>), rates::ReasonFields>,
 }
 impl Totals {
@@ -34,7 +33,7 @@ impl Totals {
             _ => &self.summary.gross,
         }
     }
-    fn reason(&self, group: &Group) -> Option<&rates::ReasonFields> {
+    pub fn reason(&self, group: &Group) -> Option<&rates::ReasonFields> {
         self.reasons.get(&(group.category, group.rate))
     }
 }
@@ -72,13 +71,31 @@ struct Difference<'a> {
 }
 
 impl Stored {
+    /// A frozen review uses only the saved rows, including their exemption wording.
+    pub fn saved(self, currency: &'static common::money::iso::Currency) -> Option<Totals> {
+        let amount = |value| IsoMoney::from_decimal(value, currency);
+        let total = |role| self.totals.iter().find(|(r, _)| *r == role)?.1.map(amount);
+        let mut summary = Summary { net: total(Net)?, vat: total(Tax)?, gross: total(Gross)?, groups: Vec::new() };
+        let mut reasons = BTreeMap::new();
+        for row in self.rows {
+            let category = VatCategory::parse(row.category.as_deref()?)?;
+            let rate = row.rate;
+            let base = amount(row.base?);
+            let exact_tax = vat_calculation::exact_tax(&base, rate);
+            summary.groups.push(Group { category, rate, base, exact_tax, vat: amount(row.tax?) });
+            reasons.insert((category, rate), rates::ReasonFields { text: row.reason, code: row.reason_code });
+        }
+        summary.groups.sort_by_key(|group| (group.category, group.rate));
+        Some(Totals { summary, reasons })
+    }
+
     fn difference<'a>(&self, totals: Option<&'a Totals>) -> Difference<'a> {
         let mut difference = Difference {
             totals: self.totals.iter().any(|(role, old)| *old != totals.map(|t| *t.amount(*role).amount())),
             ..Default::default()
         };
         let mut left = self.rows.iter().collect::<Vec<_>>();
-        for totals in totals {
+        if let Some(totals) = totals {
             for group in &totals.summary.groups {
                 let Some(index) = left.iter().position(|row| row.is(group)) else {
                     difference.added.push(group);
@@ -99,6 +116,7 @@ impl Stored {
         difference
     }
 
+    #[cfg(test)]
     pub fn matches(&self, totals: Option<&Totals>) -> bool {
         self.difference(totals).is_empty()
     }
@@ -133,7 +151,7 @@ pub(super) async fn stored(tx: Tx<'_, '_>, document: &Calculator, id: i64) -> Re
     let optional = |role| if fields.physical.contains_key(&role) { fields.sql(role) } else { "NULL::text".into() };
     let rows = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT id, {} AS category, {} AS rate, {} AS base, {} AS tax, {} AS reason, {} AS reason_code
-         FROM {} WHERE {} = $1 AND NOT deleted ORDER BY id FOR UPDATE",
+         FROM {} WHERE {} = $1 AND NOT deleted ORDER BY id",
         fields.sql(SummaryCategory),
         fields.sql(SummaryRate),
         fields.sql(Base),
@@ -196,9 +214,10 @@ pub(super) async fn save(
     document: &Calculator,
     id: i64,
     totals: Option<&Totals>,
-    actor: Option<Uuid>,
+    stored: &Stored,
+    mode: Mode,
 ) -> Result<(), Status> {
-    let stored = stored(tx, document, id).await?;
+    let actor = match mode { Mode::Save(actor) | Mode::Line(actor) | Mode::Adopt(actor) => actor, Mode::Read => None };
     let difference = stored.difference(totals);
     if difference.is_empty() {
         return Ok(());
@@ -216,7 +235,9 @@ pub(super) async fn save(
         });
     }
     let hook = Hook { source: header, qualified: header.read_sql(), table, id, actor };
-    hook.run(tx, RowPhase::BeforeWrite, revision, &previous, &planned).await?;
+    if matches!(mode, Mode::Line(_)) {
+        hook.run(tx, RowPhase::BeforeWrite, revision, &previous, &planned).await?;
+    }
     // The saved version holds the summary rows too, so they change only after it.
     prepare(tx, header, table, id, planned.keys().cloned().collect(), RowMutationKind::Update, actor).await?;
 
@@ -250,37 +271,11 @@ pub(super) async fn save(
     changes.retain(|name, value| {
         reader.types.contains_key(name) && !value.same_value(previous.get(name).unwrap_or(&Cell::Empty))
     });
-    hook.run(tx, RowPhase::AfterWrite, revision, &previous, &changes).await?;
+    if matches!(mode, Mode::Line(_)) {
+        hook.run(tx, RowPhase::AfterWrite, revision, &previous, &changes).await?;
+    }
     crate::modules::accounting::posting::sync_after_parent_update(tx, table, id, &previous, &changes, actor).await?;
     index(tx, header, id, SearchIndexOperation::Upsert).await
-}
-
-/// Runs the scripts of rows again whose linked values changed. Ledgers, journals and the
-/// search follow the new results like an edit of those rows.
-pub(super) async fn rerun(
-    tx: Tx<'_, '_>,
-    source: &TableSource,
-    table: i64,
-    rows: &BTreeSet<(i64, i64)>,
-    actor: Option<Uuid>,
-) -> Result<(), Status> {
-    let reader = RowReader::new(tx, source, table).await?;
-    let mut before = BTreeMap::new();
-    for &(_, id) in rows {
-        before.insert(id, reader.read(tx, id).await?.0);
-    }
-    for (_, id) in crate::ledgers::refresh::recompute_scripts(tx, &source.schema, rows).await? {
-        let (mut changes, revision) = reader.read(tx, id).await?;
-        let previous = &before[&id];
-        changes.retain(|name, value| {
-            reader.types.contains_key(name) && !value.same_value(previous.get(name).unwrap_or(&Cell::Empty))
-        });
-        let hook = Hook { source, qualified: source.read_sql(), table, id, actor };
-        hook.run(tx, RowPhase::AfterWrite, revision, previous, &changes).await?;
-        crate::modules::accounting::posting::sync_after_parent_update(tx, table, id, previous, &changes, actor).await?;
-        index(tx, source, id, SearchIndexOperation::Upsert).await?;
-    }
-    Ok(())
 }
 
 /// The modules that follow a row see its new values like any other edit.
@@ -316,7 +311,7 @@ impl Hook<'_> {
             changes: Some(changes),
             options: None,
         };
-        crate::capabilities::registry().row(tx, phase, &context).await.map(|_| ())
+        crate::capabilities::registry().row_except(tx, phase, &context, Some(ID)).await.map(|_| ())
     }
 }
 

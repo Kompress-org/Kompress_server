@@ -89,7 +89,7 @@ pub async fn save_row_version(
         .await
         .map_err(internal("enqueue saved row version for search indexing"))?;
     }
-    crate::modules::vat::commit(tx, Some(actor_id)).await?;
+    tx.commit().await.map_err(crate::error::database)?;
     Ok(saved)
 }
 

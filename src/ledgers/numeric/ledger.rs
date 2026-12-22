@@ -248,7 +248,7 @@ async fn post<A: LedgerValue>(
         crate::error::internal(format!("Failed to start quantity transaction: {error}"))
     })?;
     let posted = post_in_transaction(&mut tx, entry).await?;
-    crate::modules::vat::commit(tx, None).await?;
+    tx.commit().await.map_err(crate::error::database)?;
     Ok(posted)
 }
 

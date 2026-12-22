@@ -197,7 +197,6 @@ pub(crate) async fn run_locked(
     if let Some(options) = options {
         options.values().rows_written(&mut tx).await?;
     }
-    crate::modules::vat::settle(&mut tx, Some(actor)).await?;
     let after = table.read(&mut tx, id).await?;
     response.row_revision = after.revision;
     let positions = super::link_positions::stored(&mut tx, table.id, id).await?;
@@ -235,7 +234,7 @@ pub(crate) async fn run_locked(
         tx.rollback().await.map_err(internal)?;
     } else {
         if blocked || preview.preview_token != confirmation { return Err(stale()) }
-        crate::modules::vat::commit(tx, Some(actor)).await?;
+        tx.commit().await.map_err(crate::error::database)?;
         notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
             profile_name: profile, table_name: table.name, row_id: id,
         }));

@@ -372,7 +372,6 @@ pub(crate) async fn correct(
             put_table_data::UpdatePurpose::CorrectLedgers([(target.id, ids[0]), (target.id, ids[1])]), None, None,
         )).await?;
     }
-    crate::modules::vat::settle(&mut tx, Some(actor)).await?;
 
     // Read the final state after all scripts, copied terms and ledger postings
     // have settled. Intermediate balances are never used to reject the batch.
@@ -412,7 +411,7 @@ pub(crate) async fn correct(
         return Ok(result);
     }
     if blocked || digest != confirmation { return Err(stale()) }
-    crate::modules::vat::commit(tx, Some(actor)).await?;
+    tx.commit().await.map_err(crate::error::database)?;
     for selection in request.selections {
         notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
             profile_name: request.profile_name.clone(), table_name: selection.table_name, row_id: selection.id,

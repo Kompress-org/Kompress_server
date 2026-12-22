@@ -173,8 +173,7 @@ pub(crate) async fn begin_schema_change(database: &DatabaseContext) -> SchemaCha
 }
 
 impl SchemaChange {
-    pub(crate) async fn commit(self, mut tx: Transaction<'static, Postgres>) -> Result<(), Status> {
-        crate::modules::vat::settle_definitions(&mut tx).await?;
+    pub(crate) async fn commit(self, tx: Transaction<'static, Postgres>) -> Result<(), Status> {
         self.finish_commit(tx.commit()).await
             .map_err(crate::error::database_with("Failed to commit schema change"))
     }

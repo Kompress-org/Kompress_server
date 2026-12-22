@@ -98,6 +98,7 @@ fn planned(plan: &PlanProfileBlueprintImportResponse) -> (&str, &str) {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn existing_totals_are_replaced_only_after_a_confirmation() {
     let f = Fixture::new().await;
     let header = PostTableDefinitionRequest {
@@ -229,18 +230,19 @@ async fn untouched_prefilled_rates_do_not_keep_a_table_or_a_profile() {
 #[tokio::test]
 async fn the_second_date_counts_only_while_the_first_is_empty() {
     let f = Fixture::new().await;
-    f.table("quotes", &[("Delivery date", "date"), ("Issue date", "date")]).await;
+    f.table("quotes", &[("Delivery date", "date"), ("Issue date", "date"), ("Note", "text")]).await;
     f.table("quotes_lines", &LINES).await;
     f.enable(quotes(&[(Date, "Delivery date"), (DateFallback, "Issue date")])).await;
     let quote = f.post("quotes", vec![("Issue date", Temporal("2025-01-02".into()))]).await.unwrap();
     let line = f.line(quote, "100", "23").await.unwrap();
     assert_eq!(f.gross(quote).await, Some(dec!(123)));
-    let error = f.edit("quotes", quote, "Delivery date", Temporal("2024-12-31".into())).await.unwrap_err();
-    assert_eq!(key(&error), "server-vat-invalid-rate");
+    f.edit("quotes", quote, "Delivery date", Temporal("2024-12-31".into())).await.unwrap();
+    assert_eq!(f.gross(quote).await, None);
+    assert_eq!(f.breakdown(quote).await.problem.unwrap().message_key, "server-vat-invalid-rate");
     f.edit("quotes_lines", line, "Rate", decimal("5")).await.unwrap();
     f.edit("quotes", quote, "Delivery date", Temporal("2024-12-31".into())).await.unwrap();
     assert_eq!(f.gross(quote).await, Some(dec!(105)));
-    let undated = f.post("quotes", vec![]).await.unwrap();
+    let undated = f.post("quotes", vec![("Note", text("Draft"))]).await.unwrap();
     f.line(undated, "100", "23").await.unwrap();
     assert_eq!(f.gross(undated).await, None);
 }
@@ -281,7 +283,6 @@ fn readme_example() -> Value {
             "Net": "Net",
             "Tax": "VAT",
             "Gross": "Total",
-            "Owner": "Quote",
             "Amount": "Amount",
             "Rate": "VAT rate",
             "Category": "VAT category"

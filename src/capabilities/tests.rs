@@ -569,6 +569,7 @@ fn narrowing_row_options_preserves_physical_data_and_mutations() {
     )
     .unwrap();
     let mut input: super::RowInput<'_> = super::RowInput {
+        previous: None,
         reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key,
         table: super::TableContext {
             schema_id: 1,

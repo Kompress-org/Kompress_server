@@ -551,7 +551,7 @@ pub(crate) async fn send_document(
     if let Some(revision) = &request.document_revision {
         sending::locks::reserve(&mut tx, revision, key, actor).await?;
     }
-    crate::modules::vat::commit(tx, actor).await?;
+    tx.commit().await.map_err(crate::error::database)?;
     let call = async {
         match outgoing {
             Outgoing::HttpPost => {

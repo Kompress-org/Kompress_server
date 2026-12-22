@@ -42,8 +42,7 @@ impl<'pool, 'borrow> TransactionScope<'pool, 'borrow> {
 /// Also checks whether rows of any of `table_definition_ids` feed a script's related
 /// aggregate: as the scripted table, the aggregated table or a table on the
 /// aggregate's path. Such writes run SERIALIZABLE, so that concurrent writes
-/// cannot each validate an aggregate that misses the other's row. Rows document
-/// VAT is calculated from do so too, for the values behind their links.
+/// cannot each validate an aggregate that misses the other's row.
 ///
 /// A path names its tables, not their ids, so a same-named table of another
 /// profile matches too; that only costs it the stricter isolation.
@@ -51,7 +50,7 @@ pub(crate) async fn requires_serializable_insert(
     connection: &mut sqlx::PgConnection,
     table_definition_ids: &[i64],
 ) -> Result<bool, Status> {
-    let (required, invoice_candidate, vat_used) = sqlx::query_as::<_, (bool, bool, bool)>(
+    let (required, invoice_candidate) = sqlx::query_as::<_, (bool, bool)>(
         r#"SELECT EXISTS (
                SELECT 1 FROM table_definitions WHERE id = ANY($1)
                  AND lifecycle_policy->>'owner_link_column' IS NOT NULL
@@ -70,7 +69,7 @@ pub(crate) async fn requires_serializable_insert(
                WHERE written.id = ANY($1) AND p.module_id = ANY($2::TEXT[])
                  AND EXISTS (SELECT 1 FROM table_definition_links WHERE source_table_id = written.id)
                GROUP BY written.id HAVING count(*) = cardinality($2)
-           ), EXISTS (SELECT 1 FROM profile_modules WHERE module_id = 'vat')"#,
+           )"#,
     )
     .bind(table_definition_ids)
     .bind(&crate::modules::einvoicing::POSTING_MODULES[..])
@@ -79,7 +78,7 @@ pub(crate) async fn requires_serializable_insert(
     .map_err(|error| {
         crate::error::internal(format!("Failed to determine insert isolation: {error}"))
     })?;
-    if required || (vat_used && crate::modules::vat::reads(connection, table_definition_ids).await?) {
+    if required {
         return Ok(true);
     }
     if !invoice_candidate {
@@ -517,6 +516,7 @@ async fn post_table_data_attempt(
         .row_input(
             &mut **tx,
             &mut crate::capabilities::RowInput {
+                previous: None,
                 reference_match,
                 table: capability_table,
                 mutation: crate::capabilities::RowMutation::Insert,
@@ -570,6 +570,7 @@ async fn post_table_data_attempt(
         .prepare_write(
             &mut *tx,
             &mut crate::capabilities::RowInput {
+                previous: None,
                 reference_match,
                 table: capability_table,
                 mutation: crate::capabilities::RowMutation::Insert,
@@ -739,9 +740,6 @@ async fn post_table_data_attempt(
             },
         )
         .await?;
-    if owns_transaction {
-        crate::modules::vat::settle(tx, selected_by_user_id).await?;
-    }
     let committed = stored.finish(tx, &profile_name).await?;
     let row_revision = committed.revision;
     if let Some(idempotency) = &idempotency {
@@ -770,7 +768,7 @@ async fn post_table_data_attempt(
         if let Some(options) = &capability_options {
             options.values().rows_written(&mut tx).await?;
         }
-        crate::modules::vat::commit(tx, selected_by_user_id).await?;
+        tx.commit().await.map_err(crate::error::database)?;
     }
     if std::env::var_os("BENCHMARK_ORDER_LINE_TIMINGS").is_some()
         && table_name == "sales_order_lines"

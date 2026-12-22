@@ -210,7 +210,7 @@ async fn require_adoptable(
     .map_err(crate::error::internal)?;
     let indexed = indexes.iter().any(|name| canonical_alias(name) == canonical_alias(column.name()));
     if scripted || indexed || !column.is_plain()
-        || crate::modules::vat::calculated_columns(&mut **tx, table_id).await?.contains(&column.physical_name)
+        || crate::capabilities::registry().outputs(tx, table_id).await?.columns.contains(&column.physical_name)
     {
         return refused("server-linked-value-existing-settings");
     }

@@ -23,7 +23,6 @@ macro_rules! serializable {
             let result: Result<_, Status> = async {
                 let (mut $tx, $schema) = $service.begin($profile).await?;
                 let value = $body;
-                crate::modules::vat::settle(&mut $tx, None).await?;
                 $tx.commit().await.map_err(crate::error::internal)?;
                 Ok(value)
             }

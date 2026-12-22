@@ -356,7 +356,11 @@ async fn finish(
     mut event: RowAuditEventSpec,
     reindex: Option<&mpsc::Sender<IndexCommand>>,
 ) -> Result<RowLifecycleOutcome, Status> {
-    crate::modules::vat::settle(&mut tx, event.actor_id).await?;
+    if matches!(event.event_kind, RowAuditEventKind::RowUnfrozen | RowAuditEventKind::RowUnretired) {
+        super::write_pipeline::after_refresh(
+            &mut tx, &row.source, row.target.table_definition_id, row_id, event.actor_id,
+        ).await?;
+    }
     let outcome = row_state(&mut tx, &row.source, row_id).await?;
     event.row_revision = Some(outcome.row_revision);
     if let Some(details) = event.details.as_object_mut() {
@@ -365,7 +369,6 @@ async fn finish(
             outcome.freeze_state.as_str().into(),
         );
     }
-    let actor = event.actor_id;
     record_row_audit_event(&mut tx, event).await?;
     // Retirement changes which rows are visible in search.
     if reindex.is_some() && row.source.storage.is_none() {
@@ -380,7 +383,7 @@ async fn finish(
         .await
         .map_err(crate::error::internal)?;
     }
-    crate::modules::vat::commit(tx, actor).await?;
+    tx.commit().await.map_err(crate::error::database)?;
     if let Some(indexer_tx) = reindex
         && row.source.storage.is_none()
     {

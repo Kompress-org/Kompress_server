@@ -51,7 +51,7 @@ async fn excluded(conn: &mut PgConnection, table_id: i64) -> Result<HashSet<Stri
                WHERE output.table_definition_id = $1",
     ).bind(table_id).fetch_all(&mut *conn).await.map_err(internal)?;
     let mut excluded = derived.into_iter().collect::<HashSet<_>>();
-    excluded.extend(crate::modules::vat::calculated_columns(conn, table_id).await?);
+    excluded.extend(crate::capabilities::registry().outputs(conn, table_id).await?.columns);
     excluded.extend(declared_ledger_projection_columns_in_tx(conn, table_id).await?);
     // Module bindings can store an internal identity while accepting a
     // public key on input. Never replay one as the other.
@@ -356,7 +356,7 @@ async fn children(
     ).await? {
         let rows = saved.remove(&(table_id, column_id)).unwrap_or_default();
         // These rows are calculated again from the restored lines.
-        if crate::modules::vat::is_summary(tx, table_id).await? { continue }
+        if crate::capabilities::registry().outputs(tx, table_id).await?.whole_table { continue }
         if rows.len() > MAX_ITEMS - response.items.len() { return Err(limit()) }
         let ids = rows.iter().map(|row| row.id).collect::<Vec<_>>();
         let table = child_table(tx, role, tables, parent.schema_id, table_id, column_id).await?;
@@ -536,7 +536,7 @@ async fn plan_recreation(
             let schema = table.target.schema_id;
             let links = row_locks::owned_child_links(tx, table_id, schema).await?;
             for group in groups.into_iter().filter(|group| !group.rows.is_empty()) {
-                if crate::modules::vat::is_summary(tx, group.table_id).await? { continue }
+                if crate::capabilities::registry().outputs(tx, group.table_id).await?.whole_table { continue }
                 if group.rows.len() > capacity - branch.len() { return Err(limit()) }
                 if !links.iter().any(|(t, c, _)| (*t, *c) == (group.table_id, group.column_id)) {
                     return Ok(BranchPlan::Blocked(RowRestoreIssue::Unavailable));
@@ -1128,7 +1128,6 @@ async fn attempt(
         }
     }
 
-    crate::modules::vat::settle(&mut tx, Some(actor)).await?;
     let mut final_revision = None;
     for edit in &edits {
         let (after, changes) = edit.actual_changes(&mut tx).await?;
@@ -1151,7 +1150,7 @@ async fn attempt(
     }
     if token != digest { return Err(stale()) }
     (response.current_version, response.row_revision) = final_revision.ok_or_else(stale)?;
-    crate::modules::vat::commit(tx, Some(actor)).await?;
+    tx.commit().await.map_err(crate::error::database)?;
     for notification in notifications { notify_indexer(indexer, notification); }
     for edit in edits {
         notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {

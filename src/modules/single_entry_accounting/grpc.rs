@@ -60,7 +60,6 @@ async fn finish(
         .await
         .map_err(crate::error::internal)?;
     }
-    crate::modules::vat::settle(&mut tx, None).await?;
     tx.commit().await.map_err(crate::error::internal)
 }
 
@@ -100,7 +99,6 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                 .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-e859f9c97f3c"))?,
         )
         .await?;
-        crate::modules::vat::settle(&mut tx, Some(actor)).await?;
         tx.commit().await.map_err(crate::error::internal)?;
         Ok(Response::new(result))
     }
@@ -131,7 +129,6 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                 .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-afadf6d17d60"))?,
         )
         .await?;
-        crate::modules::vat::settle(&mut tx, Some(actor)).await?;
         tx.commit().await.map_err(crate::error::internal)?;
         Ok(Response::new(result))
     }
@@ -206,7 +203,6 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         for value in &result.results {
             super::workflows::enqueue(&mut tx, &profile, value).await?;
         }
-        crate::modules::vat::settle(&mut tx, Some(actor)).await?;
         tx.commit().await.map_err(crate::error::internal)?;
         Ok(Response::new(result))
     }

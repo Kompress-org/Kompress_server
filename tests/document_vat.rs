@@ -78,7 +78,6 @@ impl Fixture {
             fixed_currency: "EUR".into(),
             columns: [
                 (Date, "Date"),
-                (Owner, "Owner"),
                 (Amount, "Net"),
                 (Rate, "Rate"),
                 (Category, "Category"),
@@ -198,18 +197,6 @@ async fn vat_writes_are_atomic_and_serialize_per_header() {
     assert_eq!(
         f.get("quotes", id).await.data["row_revision"],
         header.data["row_revision"]
-    );
-    assert!(
-        f.line(id, "1", "20")
-            .await
-            .unwrap_err()
-            .message()
-            .contains("2025-01-01")
-    );
-    assert!(
-        f.edit("quotes", id, "Date", Temporal("2024-12-31".into()))
-            .await
-            .is_err()
     );
     assert!(
         f.edit("quotes_vat", 1, "Category", Text("E".into()))
@@ -358,7 +345,7 @@ async fn vat_preserves_ordinary_profiles_and_existing_rates() {
     f.enable(spec).await;
     assert_eq!(f.get("quotes", owner).await.data["Gross"], "120.00");
     assert_eq!(f.get("sadzby_dph", custom).await.data["Name"], "Local");
-    assert!(f.line(owner, "100", "10").await.is_err());
+
     f.edit("sadzby_dph", custom, "Rate", Decimal("15".into()))
         .await
         .unwrap();
@@ -366,12 +353,9 @@ async fn vat_preserves_ordinary_profiles_and_existing_rates() {
         .await
         .unwrap();
     assert_eq!(f.get("quotes_lines", line).await.data["Rate"], "20");
-    assert_eq!(f.get("quotes", owner).await.data["Gross"], "120.00");
-    assert!(
-        f.edit("quotes", owner, "Date", Temporal("2025-01-01".into()))
-            .await
-            .is_err()
-    );
+    assert_eq!(f.gross(owner).await, None);
+    f.edit("quotes", owner, "Date", Temporal("2025-01-01".into())).await.unwrap();
+    assert_eq!(f.gross(owner).await, None);
     let (sender, _) = tokio::sync::mpsc::channel(10);
     server::tables_data::delete_table_data(
         &f.db,
@@ -388,7 +372,7 @@ async fn vat_preserves_ordinary_profiles_and_existing_rates() {
     )
     .await
     .unwrap();
-    assert_eq!(f.get("quotes", owner).await.data["Gross"], "0.00");
+    assert_eq!(f.gross(owner).await, None);
 }
 
 fn preset_binding(header: &str, lines: &str, summary: &str) -> vat::Document {
@@ -597,14 +581,14 @@ async fn vat_blueprint_and_copy_rebind_to_destination_columns() {
 }
 
 #[tokio::test]
-async fn vat_exemptions_keep_absent_rates_distinct_and_refuse_conflicts() {
+async fn vat_exemptions_keep_absent_rates_distinct_and_report_conflicts() {
     let f = Fixture::new().await;
     f.enable(f.family("quotes").await).await;
     let owner = f
         .post("quotes", vec![("Date", Temporal("2025-01-01".into()))])
         .await
         .unwrap();
-    let outside = f
+    f
         .post(
             "quotes_lines",
             vec![
@@ -619,11 +603,6 @@ async fn vat_exemptions_keep_absent_rates_distinct_and_refuse_conflicts() {
     let summary = f.get("quotes_vat", 1).await;
     assert_eq!(summary.data["Exemption reason code"], "VATEX-EU-O");
     assert!(summary.data.get("Rate").is_none_or(String::is_empty));
-    assert!(
-        f.edit("quotes_lines", outside, "Rate", Decimal("0".into()))
-            .await
-            .is_err()
-    );
     let reverse = f
         .post(
             "quotes_lines",
@@ -653,15 +632,9 @@ async fn vat_exemptions_keep_absent_rates_distinct_and_refuse_conflicts() {
     )
     .await
     .unwrap();
-    let error = f
-        .edit("quotes_lines", reverse, "Net", Decimal("6".into()))
-        .await
-        .unwrap_err();
-    assert_eq!(
-        error.metadata().get("kompress-message-key").unwrap(),
-        "server-vat-ambiguous-rate"
-    );
-    assert_eq!(f.get("quotes", owner).await.data["Gross"], "12.00");
+    f.edit("quotes_lines", reverse, "Net", Decimal("6".into())).await.unwrap();
+    assert_eq!(f.breakdown(owner).await.problem.unwrap().message_key, "server-vat-ambiguous-rate");
+    assert_eq!(f.gross(owner).await, None);
 }
 
 /// Creates quotes with items and VAT rows from a template, each with a document draft.
@@ -1006,6 +979,7 @@ impl Fixture {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn vat_import_batch_restore_rename_and_locked_header() {
     use tables_data_server::TablesData;
     let f = Fixture::new().await;
@@ -1033,12 +1007,6 @@ async fn vat_import_batch_restore_rename_and_locked_header() {
             .await
             .unwrap(),
         2
-    );
-    assert_eq!(f.get("quotes", id).await.data["Gross"], "33.30");
-    assert!(
-        f.import("quotes_lines", vec![row("20", "23"), row("10", "10")])
-            .await
-            .is_err()
     );
     assert_eq!(f.get("quotes", id).await.data["Gross"], "33.30");
     assert!(
@@ -1118,11 +1086,7 @@ async fn vat_import_batch_restore_rename_and_locked_header() {
     )
     .await
     .unwrap();
-    assert!(
-        f.edit(table, 1, "Amount before VAT", Decimal("13".into()))
-            .await
-            .is_err()
-    );
+    f.edit(table, 1, "Amount before VAT", Decimal("13".into())).await.unwrap();
     assert_eq!(f.get("quotes", id).await.data["Gross"], "35.76");
 }
 
@@ -1278,6 +1242,7 @@ async fn vat_uses_live_erp_rates_and_keeps_copied_values() {
     f.edit("goods", product, "Rate", Decimal("19".into()))
         .await
         .unwrap();
+    f.edit("quotes", id, "Date", Temporal("2025-01-02".into())).await.unwrap();
     assert_eq!(
         f.get("quotes", id).await.data["Reporting"]
             .parse::<rust_decimal::Decimal>()

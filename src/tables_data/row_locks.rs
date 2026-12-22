@@ -1085,7 +1085,16 @@ pub(crate) async fn owner_link(
     tx: &mut PgConnection,
     table_id: i64,
 ) -> Result<Option<(i64, String)>, Status> {
-    let (column, parent): (Option<String>, Option<i64>) = sqlx::query_as(
+    owner_link_for(tx, table_id, OwnerAccess::Change).await
+}
+
+async fn owner_link_for(
+    tx: &mut PgConnection,
+    table_id: i64,
+    access: OwnerAccess,
+) -> Result<Option<(i64, String)>, Status> {
+    let lock = if access == OwnerAccess::Inspect { "" } else { "FOR SHARE OF child" };
+    let (column, parent): (Option<String>, Option<i64>) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT child.lifecycle_policy->>'owner_link_column', parent.id
          FROM active_table_definitions child
          LEFT JOIN table_definition_columns col ON col.table_definition_id = child.id
@@ -1094,8 +1103,8 @@ pub(crate) async fn owner_link(
          LEFT JOIN table_definition_links link ON link.column_id = col.id AND link.source_table_id = child.id
          LEFT JOIN active_table_definitions parent ON parent.id = link.linked_table_id
            AND parent.schema_id = child.schema_id
-         WHERE child.id = $1 FOR SHARE OF child",
-    )
+         WHERE child.id = $1 {lock}",
+    )))
     .bind(table_id)
     .fetch_one(&mut *tx)
     .await
@@ -1111,6 +1120,7 @@ enum OwnerAccess {
     Change,
     Reference,
     CheckEditable,
+    Inspect,
 }
 
 /// Walk live owner IDs even when the link's display values are COPIED.
@@ -1131,7 +1141,7 @@ async fn lock_owners(
         if source.storage.is_some() {
             return Err(crate::table_definition::lifecycle_policy::invalid_owner());
         }
-        let parent = owner_link(tx, table_id).await?;
+        let parent = owner_link_for(tx, table_id, access).await?;
         let owner = parent.as_ref().map_or_else(
             || "NULL::bigint".to_owned(),
             |(_, column)| format!("live.{}", quote(column)),
@@ -1140,8 +1150,9 @@ async fn lock_owners(
         // Serialize changes to the same tree, but allow independent references
         // to coexist with each other and with ledger balance updates.
         let lock = match access {
-            OwnerAccess::Change | OwnerAccess::CheckEditable => "NO KEY UPDATE",
-            OwnerAccess::Reference => "KEY SHARE",
+            OwnerAccess::Change | OwnerAccess::CheckEditable => "FOR NO KEY UPDATE OF live",
+            OwnerAccess::Reference => "FOR KEY SHARE OF live",
+            OwnerAccess::Inspect => "",
         };
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT live.id, live.version, live.row_revision, live.freeze_state,
@@ -1151,7 +1162,7 @@ async fn lock_owners(
              LEFT JOIN table_row_data_changes changes
                ON changes.table_definition_id = $1 AND changes.row_id = live.id
              WHERE live.id = ANY($2) AND NOT live.deleted AND {}
-             ORDER BY live.id FOR {lock} OF live",
+             ORDER BY live.id {lock}",
             source.physical_relation(), source.scope_predicate(),
         )))
         .bind(table_id)
@@ -1171,7 +1182,7 @@ async fn lock_owners(
                 row.try_get("freeze_state").map_err(crate::error::internal)?,
             )?;
             if retired || (access != OwnerAccess::Reference && state != FreezeState::Open) {
-                if access == OwnerAccess::CheckEditable {
+                if matches!(access, OwnerAccess::CheckEditable | OwnerAccess::Inspect) {
                     return Ok(None);
                 }
                 let key = if retired {
@@ -1228,6 +1239,15 @@ pub(crate) async fn owners_editable(
 ) -> Result<bool, Status> {
     Ok(lock_owners(tx, table_id, BTreeSet::from([owner_id]), OwnerAccess::CheckEditable)
         .await?.is_some())
+}
+
+/// For a read-only snapshot, where taking row locks is neither needed nor allowed.
+pub(crate) async fn owners_editable_in_snapshot(
+    tx: &mut PgConnection,
+    table_id: i64,
+    row_id: i64,
+) -> Result<bool, Status> {
+    Ok(lock_owners(tx, table_id, BTreeSet::from([row_id]), OwnerAccess::Inspect).await?.is_some())
 }
 
 /// Whether no lock of the row itself holds one of `columns`.

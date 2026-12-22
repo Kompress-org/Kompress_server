@@ -22,6 +22,7 @@ pub(crate) use blueprints::{ModuleBlueprint, ModuleImportPlan};
 pub(crate) use builtins::registry;
 pub(crate) use configuration::ModuleScope;
 pub(crate) use conversion::ModuleConversion;
+pub(crate) use definitions::Outputs;
 pub(crate) use dispatch::Module;
 pub(crate) use inventory_accounting::InventoryDocumentPosting;
 pub(crate) use projections::{ModuleIndexProjection, ModulePublicProjection};

@@ -434,15 +434,20 @@ pub(super) async fn finalize_with_outputs(
     let run = input.document_run_id;
     let draft = lock_latest(&mut tx, &context, run, input.expected_version_number).await?;
     require_draft(&draft)?;
-    let Some(sources) = super::autogenerate::preserve_reviewed_sources(
+    let sources = super::autogenerate::preserve_reviewed_sources(
         &mut tx, &context, &draft, actor, invoice_xml.as_ref(),
-    ).await? else {
-        crate::modules::vat::commit(tx, Some(actor)).await?;
-        return Err(crate::i18n::status(tonic::Code::Aborted, "server-document-review-again").into());
-    };
+    ).await?;
     // Only now are the reviewed rows locked, in the order row writers lock them.
-    if let Some(root) = draft.source_records.first() {
-        crate::modules::vat::before_issue(&mut tx, root).await?;
+    let problem = match draft.source_records.first() {
+        Some(root) if invoice_xml.is_none() || sources.is_none() => crate::modules::vat::review_problem(&mut tx, root).await?,
+        _ => None,
+    };
+    let Some(sources) = sources else {
+        tx.commit().await.map_err(crate::error::database)?;
+        return Err(problem.unwrap_or_else(|| crate::i18n::status(tonic::Code::Aborted, "server-document-review-again")).into());
+    };
+    if let Some(problem) = problem {
+        return Err(problem.into());
     }
     let output = issue_output(&mut tx, &context, &draft, pdf).await?;
     let invoice = match invoice_xml {
@@ -450,7 +455,7 @@ pub(super) async fn finalize_with_outputs(
         None => None,
     };
     let finalized_at = mark_finalized(&mut tx, &context, &draft, sources, actor, &output, invoice.as_ref()).await?;
-    crate::modules::vat::commit(tx, Some(actor)).await?;
+    tx.commit().await.map_err(crate::error::database)?;
     Ok(finalized_at)
 }
 

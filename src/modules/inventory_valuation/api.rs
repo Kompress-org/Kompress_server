@@ -938,7 +938,7 @@ pub(super) async fn refresh(
             sqlx::query!("UPDATE stock_settings SET refresh_reason = $1, refresh_records = $3 WHERE schema_id = $2 AND deleted = FALSE", error.reason as _, schema, serde_json::to_value(&error.targets).map_err(crate::error::internal)?).execute(&mut *tx).await.map_err(crate::error::internal)?;
         }
     }
-    crate::modules::vat::commit(tx, Some(context.actor_id)).await?;
+    tx.commit().await.map_err(crate::error::database)?;
     workspace(pool, context).await
 }
 

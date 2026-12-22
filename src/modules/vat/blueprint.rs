@@ -28,9 +28,8 @@ fn decode(settings: &BlueprintSettings) -> Result<Vec<Spec>, Status> {
 
 /// The columns a preset declares itself. A column the server added to a declared table would
 /// make the table differ from its declaration, and the next import of the same preset a conflict.
-const DECLARED: [Role; 14] = [
+const DECLARED: [Role; 13] = [
     Role::Date,
-    Role::Owner,
     Role::Amount,
     Role::Rate,
     Role::Category,
@@ -77,7 +76,7 @@ fn check_columns(spec: &Spec, tables: &[TableDeclaration], created: &CreatedTabl
         };
         let owner = matches!(role, Role::Owner | Role::SummaryOwner);
         let target = column.field_type.link_target().map(canonical_table_name);
-        if !configuration::fits(role, &column.field_type) || (owner && target != Some(canonical_table_name(&spec.header))) {
+        if !configuration::fits(role, &column.field_type) || (role == Role::SummaryOwner && target != Some(canonical_table_name(&spec.header))) {
             return refuse("server-vat-column");
         }
         let same = |other: &str| canonical_alias(other) == canonical_alias(name);

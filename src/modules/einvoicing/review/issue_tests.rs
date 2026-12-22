@@ -725,7 +725,7 @@ async fn invoice_lock_allows_another_document_and_protects_the_manual_send(pool:
             request_sha256: &digest, evidence: Default::default(), archive_requested: false,
         }).await.unwrap().unwrap();
         locks::reserve(&mut tx, &new, reservation.key, Some(writer.actor)).await.unwrap();
-        crate::modules::vat::commit(tx, Some(writer.actor)).await.unwrap();
+        tx.commit().await.map_err(crate::error::database).unwrap();
         reservation.id
     };
     let finish = async |id, status| {
