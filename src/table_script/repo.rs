@@ -4,14 +4,17 @@ use sqlx::PgPool;
 
 use crate::table_script::dependencies::{DependencyKind, ScriptDependencyContext};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub struct TableScriptRecord {
     pub id: i64,
+    pub applies_after_id: i64,
     pub target_column: String,
+    #[sqlx(try_from = "String")]
     pub target_column_type: common::field_type::FieldType,
     pub script: String,
     pub description: Option<String>,
     pub display_equation: Option<String>,
+    #[sqlx(try_from = "String")]
     pub enforcement: common::blueprint::ScriptEnforcement,
 }
 
@@ -80,30 +83,18 @@ pub async fn get_scripts_for_table(
     schema_id: i64,
     table_name: &str,
 ) -> Result<Vec<TableScriptRecord>> {
-    let rows = sqlx::query!(
+    let rows = sqlx::query_as::<_, TableScriptRecord>(
         r#"
-        SELECT id, target_column, target_column_type, script, description, display_equation,
+        SELECT id, applies_after_id, target_column, target_column_type, script, description, display_equation,
                enforcement
         FROM table_scripts
         WHERE schema_id = $1 AND target_table = $2
         ORDER BY target_column
         "#,
-        schema_id,
-        table_name,
     )
+    .bind(schema_id)
+    .bind(table_name)
     .fetch_all(db)
     .await?;
-    rows.into_iter()
-        .map(|row| {
-            Ok(TableScriptRecord {
-                id: row.id,
-                target_column: row.target_column,
-                target_column_type: row.target_column_type.try_into()?,
-                script: row.script,
-                description: row.description,
-                display_equation: row.display_equation,
-                enforcement: row.enforcement.try_into()?,
-            })
-        })
-        .collect()
+    Ok(rows)
 }

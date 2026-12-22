@@ -9,7 +9,7 @@ pub(super) async fn read(f: &Fixture, table: &str, id: i64) -> GetTableDataRespo
     }).await.unwrap()
 }
 use common::proto::kompress::table_script::{
-    HydrateScriptDependenciesRequest, PostTableScriptRequest,
+    AggregateOperation, HydrateScriptDependenciesRequest, HydratedAggregateValue, PostTableScriptRequest,
 };
 
 pub(super) fn total() -> ColumnDefinition {
@@ -46,7 +46,7 @@ pub(super) async fn formula(f: &Fixture, table: &str, output: &str, expression: 
     .unwrap();
 }
 
-async fn hydrated(f: &Fixture, id: i64) -> common::proto::kompress::table_script::HydratedAggregateValue {
+async fn hydrated(f: &Fixture, id: i64, operation: AggregateOperation, column: &str) -> HydratedAggregateValue {
     let result = server::table_script::hydrate_script_dependencies(
         &f.pool,
         HydrateScriptDependenciesRequest {
@@ -57,18 +57,17 @@ async fn hydrated(f: &Fixture, id: i64) -> common::proto::kompress::table_script
         },
     )
     .await.unwrap();
-    assert_eq!(result.aggregates.len(), 1);
-    result.aggregates.into_iter().next().unwrap()
+    result.aggregates.into_iter().find(|value| value.operation() == operation && value.column == column).unwrap()
 }
 
-async fn aggregate(f: &Fixture, id: i64) -> Option<CellValue> {
-    let result = hydrated(f, id).await;
+async fn aggregate(f: &Fixture, id: i64, column: &str) -> Option<CellValue> {
+    let result = hydrated(f, id, AggregateOperation::Sum, column).await;
     assert!(result.field_state.is_none());
     result.value
 }
 
 async fn assert_waiting(f: &Fixture, id: i64) {
-    let result = hydrated(f, id).await;
+    let result = hydrated(f, id, AggregateOperation::Sum, "Cost").await;
     assert!(result.value.is_none());
     assert_eq!(result.field_state.unwrap().state, ValueState::Waiting as i32);
     let invoice = read(f, "invoices", id).await;
@@ -80,7 +79,8 @@ async fn assert_waiting(f: &Fixture, id: i64) {
 #[serial_test::serial(db)]
 async fn related_money_aggregates_require_only_reachable_foreign_amounts_to_be_converted() {
     let f = Fixture::new().await;
-    f.create("invoices", vec![column("Label", "text"), total()])
+    let amount = |name: &str| ColumnDefinition { name: name.into(), ..total() };
+    f.create("invoices", vec![column("Label", "text"), total(), amount("Lowest"), amount("Highest")])
         .await
         .unwrap();
     let mut price = converted_price("", "Sale");
@@ -94,6 +94,14 @@ async fn related_money_aggregates_require_only_reachable_foreign_amounts_to_be_c
     )
     .await
     .unwrap();
+    let aggregates = [
+        ("Lowest", "min", AggregateOperation::Min, "25.00"),
+        ("Highest", "max", AggregateOperation::Max, "200.00"),
+        ("Total", "sum", AggregateOperation::Sum, "225.00"),
+    ];
+    for (name, operation, _, _) in aggregates {
+        formula(&f, "invoices", name, &format!(r#"(steel_related_aggregate "{operation}" "items" "Price in EUR" "items")"#)).await;
+    }
     let (first, _) = f
         .post("invoices", vec![("Label", text("waiting"))])
         .await
@@ -132,25 +140,20 @@ async fn related_money_aggregates_require_only_reachable_foreign_amounts_to_be_c
     .await
     .unwrap();
 
-    for (operation, expected) in [("min", "25.00"), ("max", "200.00"), ("sum", "225.00")] {
-        script(
-            &f,
-            "invoices",
-            &format!(r#"(steel_related_aggregate "{operation}" "items" "Price in EUR" "items")"#),
-        )
-        .await;
-        assert_waiting(&f, first).await;
-        assert_eq!(
-            aggregate(&f, second).await.unwrap(),
-            money_cell(expected, "EUR")
-        );
+    let draft = read(&f, "invoices", first).await;
+    for (name, _, operation, expected) in aggregates {
+        let unresolved = hydrated(&f, first, operation, "Price in EUR").await;
+        assert!(unresolved.value.is_none());
+        assert_eq!(unresolved.field_state.unwrap().state, ValueState::Waiting as i32);
+        assert_eq!(draft.data[name], "");
+        assert_eq!(draft.field_states[name].state, ValueState::Waiting as i32);
+        let ready = hydrated(&f, second, operation, "Price in EUR").await;
+        assert!(ready.field_state.is_none());
+        assert_eq!(ready.value.unwrap(), money_cell(expected, "EUR"));
     }
-    assert_eq!(
-        aggregate(&f, third).await.unwrap(),
-        money_cell("0.00", "EUR")
-    );
+    assert_eq!(aggregate(&f, third, "Price in EUR").await.unwrap(), money_cell("0.00", "EUR"));
     let settled = f.put("items", waiting, item_revision, vec![]).await.unwrap();
-    assert_eq!(aggregate(&f, first).await.unwrap(), money_cell("150.00", "EUR"));
+    assert_eq!(aggregate(&f, first, "Price in EUR").await.unwrap(), money_cell("150.00", "EUR"));
     assert_eq!(read(&f, "invoices", first).await.data["Total"], "150.00");
     f.grant_rates().await;
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
@@ -168,11 +171,11 @@ async fn current_row_aggregate_copies_same_currency_drafts_exactly() {
     let f = Fixture::new().await;
     f.create("invoices", vec![quote_date(), rate("Sale", "EUR", "EUR"), converted_price("EUR", "Sale"), total()])
         .await.unwrap();
+    script(&f, "invoices", r#"(steel_related_aggregate "sum" "invoices" "Price in EUR" "invoices")"#).await;
     let (id, _) = f.post("invoices", vec![
         ("Quote date", temporal_cell("2026-11-02")), ("Price", money_cell("25.00", "EUR")),
     ]).await.unwrap();
-    script(&f, "invoices", r#"(steel_related_aggregate "sum" "invoices" "Price in EUR" "invoices")"#).await;
-    assert_eq!(aggregate(&f, id).await.unwrap(), money_cell("25.00", "EUR"));
+    assert_eq!(aggregate(&f, id, "Price in EUR").await.unwrap(), money_cell("25.00", "EUR"));
 
     let request = |row_id, price| HydrateScriptDependenciesRequest {
         profile_name: f.profile.clone(),
@@ -211,12 +214,16 @@ async fn projected_target_aggregates_require_values_for_present_links_only() {
         column("Quote", "link(quotes)"), projected("Price", "Quote", "Price in EUR"),
         ColumnDefinition { currency: "EUR".into(), ..column("Fee", "money") },
     ]).await.unwrap();
-    f.create("invoices", vec![column("Label", "text"), total()]).await.unwrap();
+    f.create("invoices", vec![
+        column("Label", "text"), total(), ColumnDefinition { name: "Extras".into(), ..total() },
+    ]).await.unwrap();
     f.create("items", vec![
         column("Invoice", "link(invoices)"), column("Product", "link(products)"),
         projected("Cost", "Product", "Price"), projected("Extra", "Product", "Fee"),
     ]).await.unwrap();
 
+    formula(&f, "invoices", "Extras", r#"(steel_related_aggregate "sum" "items" "Extra" "items")"#).await;
+    script(&f, "invoices", r#"(steel_related_aggregate "sum" "items" "Cost" "items")"#).await;
     let (waiting, revision) = f.post("quotes", quote_row("55.00")).await.unwrap();
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
     let (ready, _) = f.post("quotes", quote_row("110.00")).await.unwrap();
@@ -233,9 +240,7 @@ async fn projected_target_aggregates_require_values_for_present_links_only() {
     let (item, item_revision) = f.post("items", row(products[1])).await.unwrap();
 
     // An ordinary optional money column can be empty, even on a linked product.
-    script(&f, "invoices", r#"(steel_related_aggregate "sum" "items" "Extra" "items")"#).await;
-    assert_eq!(aggregate(&f, invoice).await.unwrap(), money_cell("0.00", "EUR"));
-    script(&f, "invoices", r#"(steel_related_aggregate "sum" "items" "Cost" "items")"#).await;
+    assert_eq!(aggregate(&f, invoice, "Extra").await.unwrap(), money_cell("0.00", "EUR"));
     assert_waiting(&f, invoice).await;
     assert_eq!(read(&f, "invoices", saved).await.data["Total"], "100.00");
 
@@ -247,7 +252,7 @@ async fn projected_target_aggregates_require_values_for_present_links_only() {
     f.post("items", row(products[0])).await.unwrap();
     assert_waiting(&f, saved).await;
     f.put("quotes", waiting, revision, vec![]).await.unwrap();
-    assert_eq!(aggregate(&f, invoice).await.unwrap(), money_cell("150.00", "EUR"));
+    assert_eq!(aggregate(&f, invoice, "Cost").await.unwrap(), money_cell("150.00", "EUR"));
     assert_eq!(read(&f, "invoices", saved).await.data["Total"], "150.00");
     server::tables_data::delete_table_data(
         &f.pool, DeleteTableDataRequest {
@@ -314,13 +319,13 @@ async fn a_current_row_aggregate_cannot_keep_the_pre_refresh_total() {
         .await
         .unwrap();
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
-    let (id, revision) = f.post("quotes", quote_row("110.00")).await.unwrap();
     script(
         &f,
         "quotes",
         r#"(steel_related_aggregate "sum" "quotes" "Price in EUR" "quotes")"#,
     )
     .await;
+    let (id, revision) = f.post("quotes", quote_row("110.00")).await.unwrap();
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
     let request = f.review(id, revision, vec![], &["Sale"]);
     let preview = f.preview(&request).await.unwrap();

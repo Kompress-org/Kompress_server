@@ -80,12 +80,21 @@ pub async fn hydrate_script_dependencies(
     request.profile_name = resolved.schema_name;
     request.table_name = resolved.table_name;
 
-    let dependency_rows = sqlx::query!(
+    #[derive(sqlx::FromRow)]
+    struct Dependency {
+        target_table: String,
+        dependency_type: String,
+        context_info: Option<serde_json::Value>,
+        field_type: Option<String>,
+        currency: Option<String>,
+        physical_column: Option<String>,
+        link_column: Option<String>,
+    }
+    let dependency_rows = sqlx::query_as::<_, Dependency>(
         r#"SELECT target.table_name AS target_table, dependency.dependency_type,
-                  dependency.context_info, column_meta.physical_name AS "physical_name?",
-                  column_meta.field_type AS "field_type?", column_meta.currency,
-                  column_meta.physical_name AS "physical_column?",
-                  link_column.physical_name AS "link_column?"
+                  dependency.context_info, column_meta.field_type, column_meta.currency,
+                  column_meta.physical_name AS physical_column,
+                  link_column.physical_name AS link_column
            FROM table_scripts script
            JOIN script_dependencies dependency ON dependency.script_id = script.id
            JOIN table_definitions target ON target.id = dependency.target_table_id AND target.deleted = FALSE
@@ -96,11 +105,13 @@ pub async fn hydrate_script_dependencies(
              ON link_column.id = dependency.link_column_id
            WHERE script.schema_id = $1
              AND script.target_table = $2
+             AND ($3::BIGINT <= 0 OR script.applies_after_id < $3)
              AND dependency.dependency_type IN ('column_access', 'related_aggregate')
            ORDER BY dependency.id"#,
-        schema_id,
-        &request.table_name,
     )
+    .bind(schema_id)
+    .bind(&request.table_name)
+    .bind(request.row_id)
     .fetch_all(&mut *transaction)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load dependencies: {}", error)))?;

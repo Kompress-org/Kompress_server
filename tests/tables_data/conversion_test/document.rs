@@ -219,36 +219,72 @@ async fn a_formula_reads_its_owner_but_never_a_value_that_could_go_stale() {
 
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn turning_ownership_on_fills_in_totals_or_names_the_locked_record() {
+async fn ownership_cannot_replace_live_totals_on_existing_records() {
+    use common::proto::kompress::table_script::{HydrateScriptDependenciesRequest, PostTableScriptRequest};
+
     let f = Fixture::new().await;
     f.create("invoices", vec![column("Label", "text"), money("Total")]).await.unwrap();
     f.create("items", vec![column("Invoice", "link(invoices)"), money("Net")]).await.unwrap();
+    let (old, revision) = f.post("invoices", vec![("Label", text("Old"))]).await.unwrap();
+    let line = |invoice| vec![("Invoice", link(invoice)), ("Net", eur("10.00"))];
+    f.post("items", line(old)).await.unwrap();
     formula(&f, "invoices", "Total", r#"(steel_related_aggregate "sum" "items" "Net" "items")"#).await;
-    let mut invoices = Vec::new();
-    for net in ["10.00", "20.00"] {
-        let (invoice, revision) = f.post("invoices", vec![("Label", text(net))]).await.unwrap();
-        f.post("items", vec![("Invoice", link(invoice)), ("Net", eur(net))]).await.unwrap();
-        assert_eq!(stored(&f, "invoices", invoice, "Total").await, None);
-        assert_eq!(read(&f, "invoices", invoice).await.data["Total"], net);
-        invoices.push((invoice, revision));
-    }
-    // No line refers to it, so only its own total would change.
-    let (locked, revision) = f.post("invoices", vec![("Label", text("Closed"))]).await.unwrap();
-    server::tables_data::freeze_row(&f.pool, &f.profile, "invoices", locked, revision, Some(f.actor), "Closed")
-        .await
-        .unwrap();
-    let refused = own(&f, "items", Some("Invoice")).await.unwrap_err();
-    assert_eq!(message_key(&refused), "server-calculation-fill-locked", "{refused:?}");
-    assert!(refused.message().contains(&format!("#{locked}")), "{refused:?}");
-    assert_eq!(stored(&f, "invoices", invoices[0].0, "Total").await, None);
+    f.put("invoices", old, revision, vec![("Label", text("Updated"))]).await.unwrap();
+    let old_row = read(&f, "invoices", old).await;
+    assert_eq!(old_row.data["Total"], "");
+    let inputs = server::table_script::hydrate_script_dependencies(&f.pool, HydrateScriptDependenciesRequest {
+        profile_name: f.profile.clone(), table_name: "invoices".into(), row_id: old, ..Default::default()
+    }).await.unwrap();
+    assert!(inputs.aggregates.is_empty());
 
-    let revision = read(&f, "invoices", locked).await.data["row_revision"].parse().unwrap();
-    server::tables_data::unfreeze_row(&f.pool, &f.profile, "invoices", locked, revision, Some(f.actor), "Reopen")
-        .await
-        .unwrap();
-    own(&f, "items", Some("Invoice")).await.unwrap();
-    for ((invoice, _), expected) in invoices.iter().zip(["10", "20"]) {
-        assert_eq!(stored(&f, "invoices", *invoice, "Total").await.as_deref(), Some(expected));
-    }
-    assert_eq!(stored(&f, "invoices", locked, "Total").await.as_deref(), Some("0"));
+    let (current, _) = f.post("invoices", vec![("Label", text("Current"))]).await.unwrap();
+    f.post("items", line(current)).await.unwrap();
+    assert_eq!(read(&f, "invoices", current).await.data["Total"], "10.00");
+    let refused = own(&f, "items", Some("Invoice")).await.unwrap_err();
+    assert_eq!(message_key(&refused), "server-calculation-in-use", "{refused:?}");
+    assert_eq!(stored(&f, "invoices", current, "Total").await, None);
+
+    // A live total has no stored value, but changing its script would rewrite history.
+    let table_definition_id = sqlx::query_scalar(
+        "SELECT t.id FROM active_table_definitions t JOIN schemas s ON s.id = t.schema_id
+         WHERE s.name = $1 AND t.table_name = 'invoices'",
+    ).bind(&f.profile).fetch_one(&f.pool).await.unwrap();
+    let error = server::table_script::post_table_script(&f.pool, PostTableScriptRequest {
+        table_definition_id, target_column: "Total".into(),
+        script: r#"(steel_related_aggregate "min" "items" "Net" "items")"#.into(),
+        ..Default::default()
+    }).await.unwrap_err();
+    assert_eq!(message_key(&error), "server-calculation-in-use");
+    f.post("items", line(current)).await.unwrap();
+    assert_eq!(read(&f, "invoices", current).await.data["Total"], "20.00");
+    assert_eq!(read(&f, "invoices", old).await.data, old_row.data);
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn new_formulas_skip_older_owned_totals_and_postings_even_after_more_edits() {
+    let f = Fixture::new().await;
+    f.create("accounts", vec![column("Label", "text"), ColumnDefinition {
+        quantity_ledger: true, ..money("Balance")
+    }]).await.unwrap();
+    let (account, _) = f.post("accounts", vec![("Label", text("Income"))]).await.unwrap();
+    f.create("invoices", vec![column("Account", "link(accounts)"), money("Total"), money("Posted")]).await.unwrap();
+    owned_columns(&f, "items", "invoices", vec![money("Net")]).await.unwrap();
+    let (old, _) = f.post("invoices", vec![("Account", link(account))]).await.unwrap();
+    let line = |invoice, amount| vec![("Invoice", link(invoice)), ("Net", eur(amount))];
+    f.post("items", line(old, "60.00")).await.unwrap();
+    let before = read(&f, "invoices", old).await;
+    formula(&f, "invoices", "Total", r#"(steel_related_aggregate "sum" "items" "Net" "items")"#).await;
+    formula(&f, "invoices", "Posted", r#"(quantity-add "Account" "Balance" (steel_get_column "Total"))"#).await;
+    f.post("items", line(old, "40.00")).await.unwrap();
+    assert_eq!(read(&f, "invoices", old).await.data, before.data);
+    assert_eq!(stored(&f, "invoices", old, "Total").await, None);
+
+    let (new, _) = f.post("invoices", vec![("Account", link(account))]).await.unwrap();
+    f.post("items", line(new, "25.00")).await.unwrap();
+    assert_eq!(read(&f, "invoices", new).await.data["Total"], "25.00");
+    assert_eq!(read(&f, "accounts", account).await.data["Balance"], "25.00");
+    let refused = own(&f, "items", None).await.unwrap_err();
+    assert_eq!(message_key(&refused), "server-calculation-in-use", "{refused:?}");
+    assert_eq!(read(&f, "accounts", account).await.data["Balance"], "25.00");
 }
