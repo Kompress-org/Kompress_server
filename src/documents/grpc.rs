@@ -195,7 +195,11 @@ impl DocumentDataService for DocumentDataServiceImpl {
     ) -> Result<Response<GetDocumentResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let request = request.into_inner();
-        self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number, None).await?;
+        let issued = repo::get_latest_snapshot_for_run(&self.db_pool, &request.profile_name, request.document_id)
+            .await.map_err(repo::status)?
+            .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
+        self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number,
+            Some(issued.template_version_id)).await?;
         let profile = request.profile_name.clone();
         let issued = repo::discard_document_draft(&self.db_pool, request.into())
             .await.map_err(repo::status)?;
