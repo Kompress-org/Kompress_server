@@ -14,6 +14,8 @@ CREATE TABLE table_row_locks (
     locked_columns TEXT[] NOT NULL DEFAULT '{}'::TEXT[],
     locked_by UUID REFERENCES users(id) ON DELETE RESTRICT,
     locked_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    -- Shared by overlapping full-row locks. The last release ends the interval.
+    held_since TIMESTAMPTZ,
     reason TEXT NOT NULL DEFAULT '',
     CHECK (
         (lock_level = 'columns' AND cardinality(locked_columns) > 0)

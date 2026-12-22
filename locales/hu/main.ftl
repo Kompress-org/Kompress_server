@@ -3293,6 +3293,7 @@ server-invoice-source-changed = A számla adatai megváltoztak. Küldés előtt 
 server-invoice-issued-lock = A számlát kiállították
 server-invoice-dispatch-lock = Várakozás a számla kézbesítésének visszaigazolására
 server-invoice-sent-lock = A számlát elküldték
+server-invoice-unlock-dispatch = A számla feloldása előtt várja meg a kézbesítés visszaigazolását.
 server-invoice-delivery-lock = A számlát már elküldték vagy a visszaigazolásra vár. Újabb változat kiállítása előtt ellenőrizze a kézbesítést.
 server-receipt-checksum = Az XML nem egyezik meg a számlaszolgáltatótól kapott ellenőrzőösszeggel.
 server-76a832c965bf = a bizonylatot archiválni kell, és Önnek nincs joga a jogi archívumba írni

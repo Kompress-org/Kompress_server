@@ -2958,6 +2958,12 @@ async fn source_edits_preserve_issued_documents_and_versioned_links() {
     apply_invoice_template_table(&pool, apply(alternate.id)).await.unwrap();
     let unchanged = get_latest_snapshot_for_run(&pool, &profile, draft.document_run_id).await.unwrap().unwrap();
     assert_eq!(unchanged.history.len(), 2);
+    let held = refresh_document_draft(&pool, revision(edited.version_number), Some(alternate.id), None).await.unwrap();
+    assert_eq!(held.id, edited.id);
+    assert_eq!(held.history.len(), 2);
+    server::tables_data::unfreeze_row(
+        &pool, &profile, "invoices", source.record_id, locked.row_revision, None, "change design",
+    ).await.unwrap();
     let preview = refresh_document_draft(&pool, revision(edited.version_number), Some(alternate.id), None).await.unwrap();
     assert_eq!(preview.template_version_id, alternate.id);
     assert_eq!(preview.data, edited.data);
@@ -2968,6 +2974,11 @@ async fn source_edits_preserve_issued_documents_and_versioned_links() {
     let next = refresh_document_draft(&pool, revision(edited.version_number), Some(alternate.id), None).await.unwrap();
     assert!(next.version_number > preview.version_number);
     assert!(finalize_document(&pool, revision(preview.version_number)).await.is_err());
+    let row = read_invoice().await.unwrap();
+    let locked = server::tables_data::freeze_row(
+        &pool, &profile, "invoices", source.record_id, row.data["row_revision"].parse().unwrap(), None, "reviewed",
+    ).await.unwrap();
+    let protected = read_invoice().await.unwrap().data;
     finalize_document(&pool, revision(next.version_number)).await.unwrap();
     let third = get_latest_snapshot_for_run(&pool, &profile, draft.document_run_id).await.unwrap().unwrap();
     assert_eq!(third.document_version, 3);
@@ -3951,6 +3962,12 @@ async fn issued_invoice_xml_preserves_the_reviewed_representation() {
     xml.put_xml_mapping(layout("one")).await.unwrap();
     let review = exchange.check_document(check()).await.unwrap().into_inner();
     documents.finalize_document(finalize(review.review_sha256)).await.unwrap();
+    let row = server::tables_data::get_table_data(&db, common::proto::kompress::tables_data::GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "invoices".into(), id: invoice.record_id,
+    }).await.unwrap();
+    server::tables_data::unfreeze_row(
+        &db, &profile, "invoices", invoice.record_id, row.data["row_revision"].parse().unwrap(), Some(actor), "correct number",
+    ).await.unwrap();
     edit_source(&db, &invoice, "Number", "FA-2").await;
     xml.put_xml_mapping(layout("two")).await.unwrap();
     test_support::set_single_column_alias(&db, test_support::SingleColumnAliasChange {
@@ -3972,6 +3989,28 @@ async fn issued_invoice_xml_preserves_the_reviewed_representation() {
         .unwrap().role = "no_invoice_access".into();
     assert_eq!(exchange.check_document(denied).await.unwrap_err().code(), tonic::Code::PermissionDenied);
 
+    let next = latest.history.last().unwrap().last_revision;
+    assert!(next > revision.expected_version_number);
+    let mut next_check = check();
+    next_check.get_mut().document_revision.as_mut().unwrap().expected_version_number = next;
+    let changed = exchange.check_document(next_check).await.unwrap().into_inner();
+    assert!(changed.xml.contains("<ID>FA-2</ID>"));
+    assert!(changed.xml.contains("<Buyer>A &amp; B</Buyer>"));
+    let mut next_issue = finalize(changed.review_sha256);
+    next_issue.get_mut().revision.as_mut().unwrap().expected_version_number = next;
+    documents.finalize_document(next_issue).await.unwrap();
+    let original = exchange.check_document(check()).await.unwrap().into_inner();
+    assert_eq!(original.xml, issued.xml);
+    assert!(!original.can_send);
+    assert!(exchange.send_document(send()).await.unwrap().into_inner().delivery.is_none());
+    let next_revision = DocumentRevisionRequest { expected_version_number: next, ..revision.clone() };
+    let send_latest = || {
+        let mut request = send();
+        request.get_mut().document_revision = Some(next_revision.clone());
+        request
+    };
+    let summary = automatic_document(&db, &profile, &template.template_name, invoice.record_id).await.invoice_xml.unwrap();
+    assert_eq!(summary.channel, "out");
     let received = tokio::spawn(async move {
         let (socket, _) = listener.accept().await.unwrap();
         let mut input = BufReader::new(socket);
@@ -3989,30 +4028,16 @@ async fn issued_invoice_xml_preserves_the_reviewed_representation() {
         input.get_mut().write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n").await.unwrap();
         body
     });
-    let delivery = exchange.send_document(send()).await.unwrap().into_inner().delivery.unwrap();
+    let delivery = exchange.send_document(send_latest()).await.unwrap().into_inner().delivery.unwrap();
     assert_eq!(delivery.status, api::DeliveryStatus::Accepted as i32);
     assert_eq!(delivery.document_sha256, summary.xml_sha256);
-    assert_eq!(delivery.document_revision, Some(revision.clone()));
-    assert_eq!(received.await.unwrap(), issued.xml.as_bytes());
-    assert!(exchange.send_document(send()).await.unwrap().into_inner().delivery.is_none());
-
-    let next = latest.history.last().unwrap().last_revision;
-    assert!(next > revision.expected_version_number);
-    let mut next_check = check();
-    next_check.get_mut().document_revision.as_mut().unwrap().expected_version_number = next;
-    let changed = exchange.check_document(next_check).await.unwrap().into_inner();
-    assert!(changed.xml.contains("<ID>FA-2</ID>"));
-    assert!(changed.xml.contains("<Buyer>A &amp; B</Buyer>"));
-    let mut next_issue = finalize(changed.review_sha256);
-    next_issue.get_mut().revision.as_mut().unwrap().expected_version_number = next;
-    documents.finalize_document(next_issue).await.unwrap();
-    let original = exchange.check_document(check()).await.unwrap().into_inner();
-    assert_eq!(original.xml, issued.xml);
-    assert!(!original.can_send);
-    assert!(exchange.send_document(send()).await.unwrap().into_inner().delivery.is_none());
+    assert_eq!(delivery.document_revision, Some(next_revision.clone()));
+    assert_eq!(received.await.unwrap(), changed.xml.as_bytes());
+    assert!(exchange.send_document(send_latest()).await.unwrap().into_inner().delivery.is_none());
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn template_design_changes_keep_the_bound_data_and_the_invoice_xml() {
     use common::proto::kompress::document_data::{
         DocumentRevisionRequest, FinalizeDocumentRequest, InvoiceXmlReview,
@@ -4165,8 +4190,9 @@ async fn template_design_changes_keep_the_bound_data_and_the_invoice_xml() {
         };
 
         let first = invoice("FA-1").await;
-        let second = invoice("FA-2").await;
         let issued = automatic_document(&db, &profile, &name, first).await;
+        assert_eq!(issued.data["number"], "FA-1");
+        let second = invoice("FA-2").await;
         let reviewed = check(&issued).await;
         assert!(reviewed.xml.contains("<Buyer>A &amp; B</Buyer>"));
         assert!(reviewed.xml.contains("<Item>Mouse</Item>"));
@@ -4197,6 +4223,12 @@ async fn template_design_changes_keep_the_bound_data_and_the_invoice_xml() {
             let version = register(text, fields).await;
             apply(version.id).await.unwrap();
             assert_eq!(bindings(&profile, version.id).await, mapped);
+            let held = refresh_document_draft(&db, FinalizeDocumentInput {
+                profile_name: profile.clone(), document_run_id: issued.document_run_id,
+                expected_version_number: issued.version_number,
+            }, Some(version.id), None).await.unwrap();
+            assert_eq!(held.id, issued.id);
+            assert_eq!(held.history.len(), 1);
             draft = refresh_document_draft(&db, FinalizeDocumentInput {
                 profile_name: profile.clone(), document_run_id: draft.document_run_id,
                 expected_version_number: draft.version_number,

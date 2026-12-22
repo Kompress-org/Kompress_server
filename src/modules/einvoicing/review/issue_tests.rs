@@ -636,7 +636,7 @@ async fn invoice_lock_allows_another_document_and_protects_the_manual_send(pool:
     }).await.unwrap().data;
     let unlock = async || tables_data::unfreeze_row(
         &pool, profile, "sales", id, row().await["row_revision"].parse().unwrap(), Some(writer.actor), "edit",
-    ).await.unwrap().freeze_state;
+    ).await;
     sqlx::query("UPDATE einvoicing_local_validators SET revision = 1, enabled = FALSE WHERE singleton")
         .execute(&pool).await.unwrap();
     sqlx::query("UPDATE users SET role = 'accountant' WHERE id = $1")
@@ -689,7 +689,7 @@ async fn invoice_lock_allows_another_document_and_protects_the_manual_send(pool:
     assert!(issued_note.invoice_xml.is_none());
     assert_eq!(issued_note.source_records[0].row_version, get("invoice").await.source_records[0].row_version);
 
-    assert_eq!(unlock().await, FreezeState::Open);
+    assert_eq!(unlock().await.unwrap().freeze_state, FreezeState::Open);
     let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
     tables_data::put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.into(), table_name: "sales".into(), id,
@@ -738,15 +738,18 @@ async fn invoice_lock_allows_another_document_and_protects_the_manual_send(pool:
     };
     finish(reserve().await, DeliveryStatus::Rejected).await;
     // A rejection leaves the manual lock in place until the user unlocks.
-    assert_eq!(unlock().await, FreezeState::Open);
+    assert_eq!(unlock().await.unwrap().freeze_state, FreezeState::Open);
     tables_data::freeze_row(&pool, profile, "sales", id, row().await["row_revision"].parse().unwrap(),
         Some(writer.actor), "review").await.unwrap();
     let before_send = row().await["row_revision"].parse().unwrap();
     let pending = reserve().await;
     assert!(tables_data::unfreeze_row(&pool, profile, "sales", id, before_send, Some(writer.actor), "stale")
         .await.is_err());
-    assert_eq!(unlock().await, FreezeState::Frozen);
+    let error = unlock().await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-invoice-unlock-dispatch");
     finish(pending, DeliveryStatus::Accepted).await;
+    let error = unlock().await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-row-lock-sealed-permanent");
     let mut tx = pool.begin().await.unwrap();
     let locks = tables_data::row_locks::list_row_locks(&mut tx, schema, table, id).await.unwrap();
     assert!(locks.iter().any(|lock| lock.lock_level == tables_data::row_locks::RowLockLevel::Sealed));

@@ -3293,6 +3293,7 @@ server-invoice-source-changed = Údaje faktúry sa zmenili. Pred odoslaním otvo
 server-invoice-issued-lock = Faktúra bola vystavená
 server-invoice-dispatch-lock = Čaká sa na potvrdenie doručenia faktúry
 server-invoice-sent-lock = Faktúra bola odoslaná
+server-invoice-unlock-dispatch = Pred odomknutím faktúry počkajte na potvrdenie doručenia.
 server-invoice-delivery-lock = Faktúra bola odoslaná alebo čaká na potvrdenie. Pred vystavením ďalšej verzie skontrolujte jej doručenie.
 server-receipt-checksum = Súbor XML nezodpovedá kontrolnému súčtu od poskytovateľa faktúr.
 server-76a832c965bf = doklad sa má archivovať a nemáte oprávnenie vkladať do právneho archívu

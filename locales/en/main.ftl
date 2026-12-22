@@ -3293,6 +3293,7 @@ server-invoice-source-changed = The invoice data has changed. Open the draft, re
 server-invoice-issued-lock = Invoice issued
 server-invoice-dispatch-lock = Waiting for confirmation of invoice delivery
 server-invoice-sent-lock = Invoice sent
+server-invoice-unlock-dispatch = Wait for delivery confirmation before unlocking the invoice.
 server-invoice-delivery-lock = The invoice has been sent or is awaiting confirmation. Check its delivery before issuing another version.
 server-receipt-checksum = The XML does not match the checksum from the invoice provider.
 server-76a832c965bf = the document is to be archived, and you may not insert into the legal archive

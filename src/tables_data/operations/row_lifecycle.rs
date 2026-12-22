@@ -86,6 +86,13 @@ pub async fn unfreeze_row(
 ) -> Result<RowLifecycleOutcome, Status> {
     let (mut tx, row) =
         open_row(db_pool, profile_name, table_name, row_id, expected_revision).await?;
+    let locks = row_locks::list_row_locks(&mut tx, row.target.schema_id, row.target.table_definition_id, row_id).await?;
+    if locks.iter().any(|lock| lock.lock_level == RowLockLevel::Sealed) {
+        return Err(crate::i18n::status(Code::FailedPrecondition, "server-row-lock-sealed-permanent"));
+    }
+    if locks.iter().any(|lock| lock.owner_module == crate::modules::einvoicing::ID) {
+        return Err(crate::i18n::status(Code::FailedPrecondition, "server-invoice-unlock-dispatch"));
+    }
     row_locks::release_row_lock(
         &mut tx,
         &row.source,

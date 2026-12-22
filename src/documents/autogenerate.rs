@@ -363,11 +363,12 @@ async fn held_since_issue(
     let (Some(at), Some(root)) = (head.finalized_at, head.source_records.first()) else {
         return Ok(false);
     };
-    let manual = crate::tables_data::operations::row_lifecycle::manual_lock(None, "");
-    let locks = row_locks::list_row_locks(tx, head.schema_id, root.table_def_id, root.record_id).await?;
-    Ok(locks.iter().any(|lock| lock.locked_at <= at
-        && (lock.lock_level == row_locks::RowLockLevel::Sealed
-            || (lock.owner_module == manual.owner_module && lock.owner_ref == manual.owner_ref))))
+    use jiff_sqlx::ToSqlx;
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM table_row_locks
+                        WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3 AND held_since <= $4)",
+    ).bind(head.schema_id).bind(root.table_def_id).bind(root.record_id).bind(at.to_sqlx())
+        .fetch_one(&mut **tx).await?)
 }
 
 /// Restoring live LOOKUPs can change values before a draft is opened. Verify

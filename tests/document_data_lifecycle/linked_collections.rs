@@ -484,12 +484,37 @@ async fn linked_rows_stay_live_until_issue_and_after_unlock() {
         tonic::Code::Aborted
     );
     change_price(&last, "15").await;
+    server::tables_data::freeze_row(
+        &db, &profile, "faktura", root.record_id, version(&root).await, Some(actor), "keep frozen",
+    ).await.unwrap();
     let held = open(&issued).await;
     assert_eq!(held.version_number, issued.version_number);
     assert_eq!(held.history.len(), 1);
     let saved = review(&held).await;
     assert!(saved.can_send);
     assert_eq!(saved.xml, checked.xml);
+    use server::tables_data::row_locks::{self, RowLockLevel, RowLockSpec};
+    let mut tx = db.begin().await.unwrap();
+    row_locks::acquire_row_locks_batch_in_tx(&mut tx, issued.schema_id, root.table_def_id, &[root.record_id],
+        &RowLockSpec {
+            owner_module: "einvoicing".into(), owner_ref: "dispatch".into(), lock_level: RowLockLevel::Frozen,
+            locked_columns: vec![], locked_by: Some(actor), reason: "dispatch".into(),
+        }).await.unwrap();
+    tx.commit().await.unwrap();
+    let refused = server::tables_data::unfreeze_row(
+        &db, &profile, "faktura", root.record_id, version(&root).await, Some(actor), "change",
+    ).await.unwrap_err();
+    assert_eq!(refused.metadata().get("kompress-message-key").unwrap(), "server-invoice-unlock-dispatch");
+    let mut tx = db.begin().await.unwrap();
+    row_locks::release_locks_by_owner_in_tx(&mut tx, issued.schema_id, "manual", "freeze").await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(open(&issued).await.id, issued.id);
+    server::tables_data::freeze_row(
+        &db, &profile, "faktura", root.record_id, version(&root).await, Some(actor), "keep frozen",
+    ).await.unwrap();
+    let mut tx = db.begin().await.unwrap();
+    row_locks::release_locks_by_owner_in_tx(&mut tx, issued.schema_id, "einvoicing", "dispatch").await.unwrap();
+    tx.commit().await.unwrap();
     server::tables_data::unfreeze_row(
         &db,
         &profile,
@@ -505,8 +530,22 @@ async fn linked_rows_stay_live_until_issue_and_after_unlock() {
     assert_eq!(changed.state, DocumentState::Draft);
     assert_eq!(changed.data["items"][1]["price"], "15.00");
     remove(&root).await;
-    let available = review(&open(&second).await).await;
+    let second = open(&second).await;
+    let available = review(&second).await;
     assert!(available.can_send, "{:?}", available.issues);
+    issue(&second, available.review_sha256).await.unwrap();
+    server::tables_data::seal_row(
+        &db, &profile, "faktura", other.record_id, version(&other).await, Some(actor), "sent",
+    ).await.unwrap();
+    let error = server::tables_data::unfreeze_row(
+        &db, &profile, "faktura", other.record_id, version(&other).await, Some(actor), "change",
+    ).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-row-lock-sealed-permanent");
+    let mut tx = db.begin().await.unwrap();
+    row_locks::release_locks_by_owner_in_tx(&mut tx, issued.schema_id, "manual", "freeze").await.unwrap();
+    tx.commit().await.unwrap();
+    change_price(&last, "16").await;
+    assert_eq!(open(&second).await.state, DocumentState::Finalized);
 }
 
 #[tokio::test]

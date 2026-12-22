@@ -465,7 +465,7 @@ async fn mark_finalized(
 ) -> Result<Timestamp> {
     templates::release(tx, draft.template_version_id).await?;
     let at: jiff_sqlx::Timestamp = sqlx::query_scalar(
-        "UPDATE doc_draft_cycles SET finalized_at = CURRENT_TIMESTAMP, issued_sources = $4,
+        "UPDATE doc_draft_cycles SET finalized_at = clock_timestamp(), issued_sources = $4,
              issued_output = $5, output_sha256 = $6, invoice_xml = $7, invoice_xml_sha256 = $8,
              invoice_channel_id = $9, invoice_channel = $10, invoice_routing_sha256 = $11,
              invoice_validation = $12, invoice_validation_sha256 = $13,

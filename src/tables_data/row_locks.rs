@@ -231,6 +231,27 @@ pub async fn acquire_row_lock_with_retirement(
     .await
 }
 
+// The physical row is locked before this statement. Inherit the start of
+// the continuous freeze even when another owner later releases its lock.
+const UPSERT_LOCKS: &str = "INSERT INTO table_row_locks
+             (schema_id, table_definition_id, row_id, owner_module, owner_ref, lock_level,
+              locked_columns, locked_by, reason, held_since)
+         SELECT $1, $2, target.row_id, $4, $5, $6, $7, $8, $9,
+                CASE WHEN $6 <> 'columns' THEN COALESCE((
+                    SELECT min(held_since) FROM table_row_locks
+                    WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = target.row_id
+                ), clock_timestamp()) END
+         FROM unnest($3::BIGINT[]) AS target(row_id)
+         ORDER BY target.row_id
+         ON CONFLICT (schema_id, table_definition_id, row_id, owner_module, owner_ref) DO UPDATE SET
+             lock_level = EXCLUDED.lock_level,
+             locked_columns = EXCLUDED.locked_columns,
+             locked_by = EXCLUDED.locked_by,
+             locked_at = CURRENT_TIMESTAMP,
+             held_since = EXCLUDED.held_since,
+             reason = EXCLUDED.reason
+         WHERE table_row_locks.lock_level <> 'sealed'";
+
 async fn acquire_row_lock_changing(
     tx: &mut Transaction<'_, Postgres>,
     source: &TableSource,
@@ -277,22 +298,10 @@ async fn acquire_row_lock_changing(
             "server-row-lock-sealed-permanent",
         ));
     }
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO table_row_locks
-             (schema_id, table_definition_id, row_id, owner_module, owner_ref, lock_level,
-              locked_columns, locked_by, reason)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         ON CONFLICT (schema_id, table_definition_id, row_id, owner_module, owner_ref) DO UPDATE SET
-             lock_level = EXCLUDED.lock_level,
-             locked_columns = EXCLUDED.locked_columns,
-             locked_by = EXCLUDED.locked_by,
-             locked_at = CURRENT_TIMESTAMP,
-             reason = EXCLUDED.reason
-         RETURNING {LOCK_COLUMNS}"
-    )))
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!("{UPSERT_LOCKS} RETURNING {LOCK_COLUMNS}")))
     .bind(schema_id)
     .bind(table_definition_id)
-    .bind(row_id)
+    .bind(&[row_id][..])
     .bind(&spec.owner_module)
     .bind(&spec.owner_ref)
     .bind(spec.lock_level.as_str())
@@ -519,21 +528,7 @@ pub async fn acquire_row_locks_batch_in_tx(
     if live.is_empty() {
         return Ok(live);
     }
-    sqlx::query(
-        "INSERT INTO table_row_locks
-             (schema_id, table_definition_id, row_id, owner_module, owner_ref, lock_level,
-              locked_columns, locked_by, reason)
-         SELECT $1, $2, target.row_id, $4, $5, $6, $7, $8, $9
-         FROM unnest($3::BIGINT[]) AS target(row_id)
-         ORDER BY target.row_id
-         ON CONFLICT (schema_id, table_definition_id, row_id, owner_module, owner_ref) DO UPDATE SET
-             lock_level = EXCLUDED.lock_level,
-             locked_columns = EXCLUDED.locked_columns,
-             locked_by = EXCLUDED.locked_by,
-             locked_at = CURRENT_TIMESTAMP,
-             reason = EXCLUDED.reason
-         WHERE table_row_locks.lock_level <> 'sealed'",
-    )
+    sqlx::query(UPSERT_LOCKS)
     .bind(schema_id)
     .bind(table_definition_id)
     .bind(&live)
