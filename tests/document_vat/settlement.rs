@@ -699,6 +699,42 @@ async fn breakdown_requires_read_access_to_the_document() {
 }
 
 #[tokio::test]
+async fn changing_currency_recalculates_money_outputs_but_protects_manual_amounts() {
+    use common::proto::kompress::{common::CurrencyFill, table_definition::RowCurrencyDefinition};
+    let f = Fixture::new().await;
+    let money = |name, fill, link: &str, source: &str| ColumnDefinition {
+        row_currency: Some(RowCurrencyDefinition {
+            column: "Currency".into(), fill: fill as i32, source_link_column: link.into(), source_column: source.into(),
+        }),
+        ..column(name, "money")
+    };
+    f.define("quotes", vec![
+        column("Date", "date"), money("Gross", CurrencyFill::Manual, "", ""), money("Deposit", CurrencyFill::Manual, "", ""),
+    ]).await;
+    f.table("quotes_lines", &[("Owner", "link(quotes)"), ("Net", "numeric"), ("Rate", "numeric"), ("Category", "text")]).await;
+    f.define("taxes", vec![
+        column("Quote", "link(quotes)"), money("Due", CurrencyFill::LockedToSource, "Quote", "Currency"),
+        column("Base", "numeric"), column("Category", "text"), column("Rate", "numeric"),
+    ]).await;
+    let mut document = quotes(&[
+        (Currency, "Currency"), (Gross, "Gross"), (SummaryOwner, "Quote"), (Vat, "Due"),
+        (Base, "Base"), (SummaryCategory, "Category"), (SummaryRate, "Rate"),
+    ]);
+    document.fixed_currency.clear();
+    document.summary = "taxes".into();
+    f.enable(document).await;
+    let id = f.post("quotes", vec![("Date", day("2025-01-01")), ("Currency", text("EUR"))]).await.unwrap();
+    f.line(id, "10", "23").await.unwrap();
+    assert_eq!(f.gross(id).await, Some(dec!(12.30)));
+    f.edit("quotes", id, "Currency", text("JPY")).await.unwrap();
+    assert_eq!(f.gross(id).await, Some(dec!(12)));
+    assert_eq!(number(&f.get("taxes", 1).await, "Due"), Some(dec!(2)));
+    f.edit("quotes", id, "Deposit", support::money_cell("1", "JPY").kind.unwrap()).await.unwrap();
+    let error = f.edit("quotes", id, "Currency", text("EUR")).await.unwrap_err();
+    assert_eq!(key(&error), "server-row-currency-amount-stale");
+}
+
+#[tokio::test]
 async fn shared_order_line_updates_vat_without_writing_a_draft() {
     use common::proto::kompress::table_definition::{ApplyInvoiceTemplateTableRequest, InvoiceTemplateFieldBinding, InvoiceTemplateTableDefinition};
     use server::documents::{self, DocumentFormat, DocumentTemplateVersionInput};
