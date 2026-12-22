@@ -17,6 +17,11 @@ pub struct EinvoicingService {
     pub indexer_tx: mpsc::Sender<IndexCommand>,
 }
 
+fn may_reconcile(role: &str, profile: &str, root: &str) -> Result<bool, Status> {
+    let object = rbac::table_object(profile, root);
+    Ok(!rbac::allowed_table_actions(role, &object, false, &[action::UPDATE])?.is_empty())
+}
+
 impl EinvoicingService {
     /// Formats are law shared by every profile, so only superadmins change them.
     async fn require_superadmin<T>(&self, request: &Request<T>) -> Result<(), Status> {
@@ -255,11 +260,29 @@ impl Einvoicing for EinvoicingService {
         deliveries.retain(|delivery| matches!(visible.get(&delivery.id), Some(Some(_))));
         for delivery in deliveries.iter_mut().filter(|delivery| delivery.can_reconcile) {
             if let Some(Some(root)) = visible.get(&delivery.id) {
-                let object = rbac::table_object(&input.profile_name, root);
-                delivery.can_reconcile = !rbac::allowed_table_actions(&role, &object, false, &[action::UPDATE])?.is_empty();
+                delivery.can_reconcile = may_reconcile(&role, &input.profile_name, root)?;
             }
         }
         Ok(Response::new(ListDeliveriesResponse { deliveries }))
+    }
+
+    async fn list_invoice_sendings(
+        &self,
+        request: Request<ListInvoiceSendingsRequest>,
+    ) -> Result<Response<ListInvoiceSendingsResponse>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let input = request.get_ref();
+        let sendings =
+            service::list_sendings(&self.db_pool, &role, &input.profile_name, &input.document_revisions).await?;
+        Ok(Response::new(ListInvoiceSendingsResponse { sendings }))
+    }
+
+    async fn list_invoices_needing_action(
+        &self,
+        request: Request<ListInvoicesNeedingActionRequest>,
+    ) -> Result<Response<ListInvoicesNeedingActionResponse>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        Ok(Response::new(service::list_needing_action(&self.db_pool, &role, request.get_ref()).await?))
     }
 
     async fn sync_delivery(
@@ -267,8 +290,11 @@ impl Einvoicing for EinvoicingService {
         request: Request<SyncDeliveryRequest>,
     ) -> Result<Response<Delivery>, Status> {
         let input = request.get_ref();
-        self.delivery_source(&request, &input.profile_name, input.delivery_id).await?;
-        Ok(Response::new(postman::sync(&self.db_pool, input).await?))
+        let root = self.delivery_source(&request, &input.profile_name, input.delivery_id).await?;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let mut delivery = postman::sync(&self.db_pool, input).await?;
+        delivery.can_reconcile &= may_reconcile(&role, &input.profile_name, &root)?;
+        Ok(Response::new(delivery))
     }
 
     async fn get_delivery_evidence(

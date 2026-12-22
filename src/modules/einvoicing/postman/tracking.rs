@@ -30,7 +30,35 @@ pub(in crate::modules::einvoicing) struct Summary {
     receipt_sha256: Option<String>,
 }
 
+/// Where the provider's report leaves an accepted upload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::modules::einvoicing) enum Progress {
+    Open,
+    Sent,
+    /// Kept by the provider without any transfer.
+    Stored,
+    /// The final answer. The invoice did not reach the recipient's side.
+    Undelivered,
+    /// The recipient's side confirmed an invoice whose transfer failed.
+    Contradictory,
+}
+
 impl Summary {
+    pub(in crate::modules::einvoicing) fn progress(&self) -> Progress {
+        match (self.transfer, self.mls) {
+            (TransferStatus::Queued | TransferStatus::Sending, _) => Progress::Open,
+            (_, Some(MlsStatus::Rejected)) => Progress::Undelivered,
+            (TransferStatus::Failed, Some(MlsStatus::Accepted)) => Progress::Contradictory,
+            (TransferStatus::Failed, _) => Progress::Undelivered,
+            (TransferStatus::Sent, _) => Progress::Sent,
+            (TransferStatus::Issued, _) => Progress::Stored,
+        }
+    }
+
+    pub(in crate::modules::einvoicing) fn environment(&self) -> api::ProviderEnvironment {
+        environment(Some(self.sandbox || self.mls == Some(MlsStatus::Simulated)))
+    }
+
     fn follows(&self, previous: &Self) -> bool {
         use TransferStatus::*;
         let valid_transfer = match previous.transfer {
@@ -75,7 +103,7 @@ impl Summary {
         }
     }
 
-    fn read(bytes: &[u8]) -> Result<Self, Status> {
+    pub(in crate::modules::einvoicing) fn read(bytes: &[u8]) -> Result<Self, Status> {
         serde_json::from_slice(bytes).map_err(|_| damaged())
     }
 
@@ -263,9 +291,12 @@ impl Report {
         .bind(summary)
         .bind(&self.evidence)
         .bind(&self.receipt)
-        .execute(connection)
+        .execute(&mut *connection)
         .await
         .map_err(crate::error::database)?;
+        sqlx::query("UPDATE einvoicing_deliveries SET undelivered = $2 WHERE id = $1")
+            .bind(delivery).bind(self.summary.progress() == Progress::Undelivered)
+            .execute(connection).await.map_err(crate::error::database)?;
         Ok(())
     }
 }
@@ -465,6 +496,9 @@ pub(in crate::modules::einvoicing) async fn sync(
         .into_iter()
         .find(|row| row.id == delivery)
         .ok_or_else(archive::delivery_not_found)?;
+    if result.status() != api::DeliveryStatus::Accepted {
+        return Err(changed());
+    }
     tx.commit().await.map_err(crate::error::database)?;
     Ok(result)
 }

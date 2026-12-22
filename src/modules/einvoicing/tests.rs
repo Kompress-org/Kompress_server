@@ -128,7 +128,7 @@ pub(super) mod database {
     use tokio::sync::{mpsc, oneshot};
 
     use crate::db::DatabaseContext;
-    use crate::modules::einvoicing::{archive, incoming, incoming_invoice, presets, service, storage};
+    use crate::modules::einvoicing::{archive, incoming, incoming_invoice, presets, sending, service, storage};
     use crate::modules::xml::tests::database::{PROFILE, create_table, setup};
 
     const UBL: &str = "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2";
@@ -1905,6 +1905,14 @@ pub(super) mod database {
             expected_version_number: 2, ..revision.clone()
         };
         let hash = crate::digest::sha256_hex(EXPECTED.as_bytes());
+        async fn dispatched(
+            connection: &mut sqlx::PgConnection, schema_id: i64, table_id: i64, revision: &DocumentRevisionRequest,
+        ) -> bool {
+            sending::of(connection, sending::Edition {
+                schema_id, table_id, record_id: 42, revision,
+                xml_sha256: &crate::digest::sha256_hex(EXPECTED.as_bytes()), latest: true,
+            }).await.unwrap().blocked
+        }
         let sources = [channel.table_id];
         let attempt = || storage::BeginDelivery {
             evidence: Default::default(),
@@ -1918,13 +1926,13 @@ pub(super) mod database {
         );
         let storage::Reservation { id, key, retry } = first.unwrap().xor(second.unwrap()).expect("one reservation");
         assert!(!retry);
-        assert!(storage::invoice_dispatched(&mut a, schema_id, channel.table_id, 42, &revision).await.unwrap());
+        assert!(dispatched(&mut a, schema_id, channel.table_id, &revision).await);
         let finish = |id, status| storage::FinishDelivery {
             id, status, http_status: 0, response: "", provider_document_id: "",
         };
         storage::finish_delivery(&mut a, finish(id, storage::DeliveryStatus::Failed)).await.unwrap();
-        assert!(!storage::invoice_dispatched(&mut a, schema_id, channel.table_id, 42, &revision).await.unwrap());
-        assert!(storage::invoice_dispatched(&mut a, schema_id, channel.table_id, 42, &layout).await.unwrap());
+        assert!(!dispatched(&mut a, schema_id, channel.table_id, &revision).await);
+        assert!(dispatched(&mut a, schema_id, channel.table_id, &layout).await);
         assert!(storage::begin_delivery(&mut a, storage::BeginDelivery {
             request_sha256: "changed envelope", ..attempt()
         }).await.unwrap().is_none());
@@ -1937,7 +1945,7 @@ pub(super) mod database {
         assert_ne!(id, retry.id);
         assert_eq!(key, retry.key);
         storage::finish_delivery(&mut a, finish(retry.id, storage::DeliveryStatus::Unconfirmed)).await.unwrap();
-        assert!(storage::invoice_dispatched(&mut a, schema_id, channel.table_id, 42, &revision).await.unwrap());
+        assert!(dispatched(&mut a, schema_id, channel.table_id, &revision).await);
         assert!(storage::begin_delivery(&mut a, storage::BeginDelivery {
             revision: Some(&layout), ..attempt()
         }).await.unwrap().is_none());
@@ -1952,7 +1960,7 @@ pub(super) mod database {
         let settled = service::reconcile_delivery(&db, &decision, writer.actor).await.unwrap();
         assert_eq!(settled.status(), api::DeliveryStatus::Rejected);
         assert_eq!(settled.reconciliation.unwrap().decided_by, writer.actor.to_string());
-        assert!(!storage::invoice_dispatched(&mut a, schema_id, channel.table_id, 42, &layout).await.unwrap());
+        assert!(!dispatched(&mut a, schema_id, channel.table_id, &layout).await);
         let next = storage::begin_delivery(&mut a, storage::BeginDelivery {
             revision: Some(&layout), ..attempt()
         }).await.unwrap().unwrap();
@@ -1960,7 +1968,7 @@ pub(super) mod database {
         storage::finish_delivery(&mut a, finish(next.id, storage::DeliveryStatus::Failed)).await.unwrap();
         sqlx::query("UPDATE einvoicing_deliveries SET retry_until = CURRENT_TIMESTAMP WHERE id = $1")
             .bind(next.id).execute(&mut *a).await.unwrap();
-        assert!(storage::invoice_dispatched(&mut a, schema_id, channel.table_id, 42, &layout).await.unwrap());
+        assert!(dispatched(&mut a, schema_id, channel.table_id, &layout).await);
         assert!(storage::begin_delivery(&mut a, storage::BeginDelivery {
             revision: Some(&layout), ..attempt()
         }).await.unwrap().is_none());

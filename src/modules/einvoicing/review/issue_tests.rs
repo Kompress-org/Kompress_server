@@ -386,3 +386,114 @@ async fn issue_a_reviewed_correction_without_a_local_validator(pool: PgPool) {
     assert!(frozen.validation.is_none() && frozen.validation_sha256.is_none());
     assert_eq!(frozen.saved_correction().unwrap().unwrap().to_proto(), comparison);
 }
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn issued_invoices_need_action_until_they_are_sent(pool: PgPool) {
+    use common::proto::kompress::document_data::{
+        FinalizeDocumentRequest, GetDocumentsRequest, document_data_service_server::DocumentDataService,
+    };
+    use crate::auth::{jwt::Claims, rbac};
+    use api::InvoiceSendingState as State;
+
+    let (db, writer) = setup(&pool, &["documents_text", "xml", "einvoicing"]).await;
+    let first = draft(&db).await;
+    let record = invoice_record(&db, "FA-18").await;
+    let second = documents::list_documents(&db, PROFILE, Some("invoice"), None, None, Some(record), 1)
+        .await.unwrap().pop().unwrap();
+    let mut format = service::get_format(&db, "BIS").await.unwrap();
+    format.deadline_path = "cbc:IssueDate".into();
+    format.deadline_days = 5;
+    service::put_format(&db, format.clone()).await.unwrap();
+    sqlx::query("UPDATE einvoicing_local_validators SET revision = 1, enabled = FALSE WHERE singleton")
+        .execute(&pool).await.unwrap();
+    sqlx::query("UPDATE users SET role = 'accountant' WHERE id = $1")
+        .bind(writer.actor).execute(&pool).await.unwrap();
+    let object = rbac::resolve_table_object(&pool, PROFILE, "sales").await.unwrap().unwrap();
+    for action in [rbac::action::READ, rbac::action::UPDATE] {
+        sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, $2)")
+            .bind(&object).bind(action).execute(&pool).await.unwrap();
+    }
+    let _ = rbac::init_rbac(&pool).await;
+    rbac::reload(&pool).await.unwrap();
+    let claims = Claims { sub: writer.actor, exp: i64::MAX, iat: 0, epoch: 0 };
+    let documents = documents::grpc::DocumentDataServiceImpl { db_pool: pool.clone() };
+    let revision = |draft: &DocumentDataSnapshotRow| DocumentRevisionRequest {
+        profile_name: PROFILE.into(),
+        document_id: draft.document_run_id,
+        expected_version_number: draft.version_number,
+    };
+    let revisions = [revision(&first), revision(&second)];
+    assert!(service::list_sendings(&db, "accountant", PROFILE, &revisions).await.unwrap().is_empty());
+
+    let today = jiff::civil::date(2027, 3, 1);
+    let mut xml = String::new();
+    for revision in &revisions {
+        let checked = service::check_document(&db, &api::CheckDocumentRequest {
+            profile_name: PROFILE.into(), channel: "out".into(), record_id: 0, document_revision: Some(revision.clone()),
+        }, today).await.unwrap();
+        assert_eq!((checked.sending_state(), checked.already_sent), (State::NotSent, false));
+        assert_eq!(checked.due_date, "2027-03-06");
+        let mut message = tonic::Request::new(FinalizeDocumentRequest {
+            revision: Some(revision.clone()),
+            pdf: None,
+            invoice_xml: Some(InvoiceXmlReview { channel: "out".into(), review_sha256: checked.review_sha256 }),
+        });
+        message.extensions_mut().insert(claims.clone());
+        documents.finalize_document(message).await.unwrap();
+        if xml.is_empty() {
+            xml = checked.xml;
+        }
+    }
+
+    // The issue keeps its deadline when the format changes later.
+    format.deadline_days = 30;
+    service::put_format(&db, format).await.unwrap();
+    let page = |after| api::ListInvoicesNeedingActionRequest {
+        profile_name: PROFILE.into(), source_table_name: Some("sales".into()), page_size: 1, after,
+    };
+    let listed = service::list_needing_action(&db, "accountant", &page(None)).await.unwrap();
+    assert_eq!(listed.next.as_ref(), Some(&revisions[0]));
+    let [invoice] = listed.invoices.as_slice() else { panic!("one invoice on the page") };
+    let sending = invoice.sending.as_ref().unwrap();
+    assert_eq!((sending.state(), sending.can_send, sending.due_date.as_str()), (State::NotSent, true, "2027-03-06"));
+    assert_eq!(invoice.document.as_ref().unwrap().document_id, first.document_run_id);
+    let rest = service::list_needing_action(&db, "accountant", &page(listed.next)).await.unwrap();
+    assert!(rest.next.is_none());
+    assert_eq!(rest.invoices[0].document.as_ref().unwrap().document_id, second.document_run_id);
+
+    // The document list says when its limit left documents out.
+    for (limit, count, has_more) in [(1, 1, true), (2, 2, false)] {
+        let mut message = tonic::Request::new(GetDocumentsRequest {
+            profile_name: PROFILE.into(), limit, ..Default::default()
+        });
+        message.extensions_mut().insert(claims.clone());
+        let answer = documents.get_documents(message).await.unwrap().into_inner();
+        assert_eq!((answer.documents.len(), answer.has_more), (count, has_more));
+    }
+
+    // A role that cannot read the source learns nothing.
+    assert!(service::list_sendings(&db, rbac::GUEST, PROFILE, &revisions).await.unwrap().is_empty());
+    let hidden = service::list_needing_action(&db, rbac::GUEST, &page(None)).await.unwrap();
+    assert!(hidden.invoices.is_empty() && hidden.next.is_none());
+
+    let mut connection = db.acquire().await.unwrap();
+    let channel = storage::load_channel(&mut connection, first.schema_id, "out").await.unwrap();
+    let digest = sha256_hex(xml.as_bytes());
+    let source = &first.source_records[0];
+    let id = storage::begin_delivery(&mut connection, storage::BeginDelivery {
+        channel: &channel, schema_id: first.schema_id, table_id: source.table_def_id, record_id: source.record_id,
+        source_table_ids: &[source.table_def_id], revision: Some(&revisions[0]), xml: &xml, document_sha256: &digest,
+        request_sha256: &digest, evidence: Default::default(), archive_requested: false,
+    }).await.unwrap().unwrap().id;
+    storage::finish_delivery(&mut connection, storage::FinishDelivery {
+        id, status: storage::DeliveryStatus::Accepted, http_status: 200, response: "", provider_document_id: "",
+    }).await.unwrap();
+    drop(connection);
+    let sendings = service::list_sendings(&db, "accountant", PROFILE, &revisions[..1]).await.unwrap();
+    assert_eq!((sendings[0].state(), sendings[0].delivery_id), (State::Sent, Some(id)));
+    assert!(sendings[0].due_date.is_empty() && !sendings[0].can_send);
+    let left = service::list_needing_action(&db, "accountant", &page(None)).await.unwrap();
+    assert!(left.next.is_none());
+    assert_eq!(left.invoices[0].document.as_ref().unwrap().document_id, second.document_run_id);
+}

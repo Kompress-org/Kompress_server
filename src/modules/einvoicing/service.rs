@@ -13,7 +13,8 @@ use super::postman::routing;
 use super::storage::{
     self, BeginDelivery, Channel, DeliveryStatus, FinishDelivery, StandaloneDispatch,
 };
-use super::{invalid_channel, postman, review, transport};
+use super::{invalid_channel, postman, review, sending, transport};
+use crate::auth::rbac;
 use crate::db::DatabaseContext;
 use crate::documents::{self, DocumentState};
 use crate::modules::{legal_archive, xml};
@@ -138,6 +139,7 @@ struct Prepared {
     evidence: review::Evidence,
     issued_validation: Option<super::local_validation::Report>,
     already_sent: bool,
+    sending_state: api::InvoiceSendingState,
     review_sha256: String,
     source: DocumentSource,
 }
@@ -175,6 +177,7 @@ impl Prepared {
             requires_provider_validation: self.channel.as_ref()
                 .is_some_and(|channel| channel.protocol.postman().is_some()),
             provider_findings_omitted: 0,
+            sending_state: self.sending_state.into(),
         };
         if let Some(channel) = &self.channel && channel.disabled {
             response.can_send = false;
@@ -216,7 +219,8 @@ fn provider_validation_follows_the_prepared_channel_for_drafts_and_issues() {
         }),
         xml: "<Invoice/>".into(),
         checked: Checked { issues: vec![], due_date: None, requires_provider: true, official: None },
-        evidence: Default::default(), issued_validation: None, already_sent: false, review_sha256: "draft".into(),
+        evidence: Default::default(), issued_validation: None, already_sent: false,
+        sending_state: api::InvoiceSendingState::NotSent, review_sha256: "draft".into(),
         source: DocumentSource::Draft,
     };
     assert!(prepared.response().requires_provider_validation);
@@ -266,7 +270,6 @@ async fn prepare(
             .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
         let record_id = source.record_id;
         let schema_id = snapshot.schema_id;
-        let already_sent = storage::invoice_dispatched(tx, schema_id, table_id, record_id, revision).await?;
         if snapshot.state == DocumentState::Finalized {
             let saved = saved.ok_or_else(|| xml::invalid_document("this revision has no issued XML"))?;
             if channel_name != saved.channel {
@@ -307,7 +310,12 @@ async fn prepare(
                 };
                 (checked, review::Evidence { correction: saved.saved_correction()?, ..Default::default() })
             };
-            if snapshot.history.iter().any(|edition| edition.finalized && edition.last_revision > snapshot.version_number) {
+            let superseded = snapshot.history.iter()
+                .any(|edition| edition.finalized && edition.last_revision > snapshot.version_number);
+            let sending = sending::of(tx, sending::Edition {
+                schema_id, table_id, record_id, revision, xml_sha256: &saved.xml_sha256, latest: !superseded,
+            }).await?;
+            if superseded {
                 checked.issues.push(Issue {
                     severity: Severity::Error,
                     path: channel_name.to_string(),
@@ -318,7 +326,8 @@ async fn prepare(
                 delivery_readiness(channel, &mut checked, Severity::Error);
             }
             return Ok(Prepared {
-                schema_id, channel, table_id, source_table_ids, record_id, xml: saved.xml, checked, already_sent,
+                schema_id, channel, table_id, source_table_ids, record_id, xml: saved.xml, checked,
+                already_sent: sending.blocked, sending_state: sending.state,
                 review_sha256: String::new(), source: DocumentSource::Issued(snapshot.finalized_at), issued_validation, evidence,
             });
         }
@@ -330,9 +339,13 @@ async fn prepare(
         let (_, format) = storage::load_format(tx, &channel.format).await?;
         let mut preview = review::preview(tx, &snapshot, &channel, &format, today).await?;
         delivery_readiness(&channel, &mut preview.checked, Severity::Warning);
+        let sending = sending::of(tx, sending::Edition {
+            schema_id, table_id, record_id, revision, xml_sha256: &preview.invoice.xml_sha256, latest: true,
+        }).await?;
         return Ok(Prepared {
             schema_id, channel: Some(channel), table_id, source_table_ids, record_id, xml: preview.invoice.xml,
-            checked: preview.checked, already_sent, review_sha256: preview.review_sha256, source: DocumentSource::Draft,
+            checked: preview.checked, already_sent: sending.blocked, sending_state: sending.state,
+            review_sha256: preview.review_sha256, source: DocumentSource::Draft,
             issued_validation: None, evidence: preview.evidence,
         });
     }
@@ -366,6 +379,7 @@ async fn prepare(
         evidence,
         issued_validation: None,
         already_sent: dispatch != StandaloneDispatch::Ready,
+        sending_state: api::InvoiceSendingState::Unspecified,
         review_sha256,
         source: DocumentSource::Standalone,
     })
@@ -594,7 +608,8 @@ pub(crate) async fn send_document(
     })
 }
 
-/// Only provider evidence can close a submission whose outcome is unknown.
+/// Only provider evidence can close a submission whose outcome is unknown, or
+/// release an invoice whose accepted upload finally failed.
 /// Lock the same row a retry would claim. This operation never sends XML.
 pub(crate) async fn reconcile_delivery(
     db: &DatabaseContext,
@@ -635,6 +650,14 @@ pub(crate) async fn reconcile_delivery(
     {
         return Err(stale());
     }
+    if delivery.status() == api::DeliveryStatus::Accepted && resolution == DeliveryStatus::Accepted {
+        return Err(invalid());
+    }
+    // An upload confirmed by hand can still fail finally. Keep both decisions.
+    let evidence = match &delivery.reconciliation {
+        Some(earlier) => format!("{evidence}\n\n{} {}: {}", earlier.decided_at, earlier.decided_by, earlier.evidence),
+        None => evidence.to_string(),
+    };
     if crate::digest::sha256_hex(xml.as_bytes()) != delivery.document_sha256 {
         return Err(crate::error::data_loss("Delivered invoice XML digest mismatch"));
     }
@@ -850,6 +873,95 @@ pub(crate) async fn list_received_history(
         0
     };
     Ok(api::ListReceivedHistoryResponse { events, next_before_revision })
+}
+
+/// The profile's schema and the tables behind its issued invoices, of the
+/// given documents or all, that the role may read. Deciding grants before the
+/// invoices are read keeps every filter ahead of the page limit.
+async fn readable_sources(
+    db: &DatabaseContext,
+    role: &str,
+    profile: &str,
+    documents: Option<&[i64]>,
+) -> Result<(i64, Vec<i64>), Status> {
+    let mut connection = db.acquire().await.map_err(crate::error::internal)?;
+    let schema_id = require_enabled(&mut connection, profile).await?;
+    let tables = sending::source_tables(&mut connection, schema_id, documents).await?;
+    drop(connection);
+    let readable = rbac::guard::readable_table_definitions(db, role, &tables).await?;
+    Ok((schema_id, readable.into_iter().collect()))
+}
+
+pub(super) async fn list_sendings(
+    db: &DatabaseContext,
+    role: &str,
+    profile: &str,
+    revisions: &[DocumentRevisionRequest],
+) -> Result<Vec<api::InvoiceSending>, Status> {
+    if revisions.iter().any(|revision| revision.profile_name != profile) {
+        return Err(xml::invalid_document("select document revisions in the given profile"));
+    }
+    let documents: Vec<_> = revisions.iter().map(|revision| revision.document_id).collect();
+    let (schema_id, readable) = readable_sources(db, role, profile, Some(&documents)).await?;
+    let mut connection = db.acquire().await.map_err(crate::error::internal)?;
+    let sendings = sending::list(&mut connection, schema_id, &readable, revisions).await?;
+    drop(connection);
+    describe_sendings(db, role, profile, &sendings).await
+}
+
+/// Name the delivery behind a state only to a role that may list it.
+async fn describe_sendings(
+    db: &DatabaseContext,
+    role: &str,
+    profile: &str,
+    sendings: &[sending::Sending],
+) -> Result<Vec<api::InvoiceSending>, Status> {
+    let ids: Vec<_> = sendings.iter().filter_map(|sending| Some(sending.delivery.as_ref()?.id)).collect();
+    let sources = storage::delivery_sources(db, role, profile, &ids).await?;
+    Ok(sendings.iter().map(|sending| {
+        let readable = sending.delivery.as_ref()
+            .is_some_and(|delivery| matches!(sources.get(&delivery.id), Some(Some(_))));
+        sending.to_proto(profile, readable)
+    }).collect())
+}
+
+pub(super) async fn list_needing_action(
+    db: &DatabaseContext,
+    role: &str,
+    request: &api::ListInvoicesNeedingActionRequest,
+) -> Result<api::ListInvoicesNeedingActionResponse, Status> {
+    let profile = &request.profile_name;
+    if request.after.as_ref().is_some_and(|after| after.profile_name != *profile) {
+        return Err(xml::invalid_document("select document revisions in the given profile"));
+    }
+    let limit = match request.page_size {
+        0 => 50,
+        size => size.min(200) as usize,
+    };
+    let (schema_id, readable) = readable_sources(db, role, profile, None).await?;
+    let mut connection = db.acquire().await.map_err(crate::error::internal)?;
+    let (sendings, more) = sending::needing_action(
+        &mut connection, schema_id, &readable, request.source_table_name.as_deref(), request.after.as_ref(), limit,
+    ).await?;
+    drop(connection);
+    let next = sendings.last().filter(|_| more).map(|last| DocumentRevisionRequest {
+        profile_name: profile.clone(),
+        document_id: last.document_id,
+        expected_version_number: last.revision,
+    });
+    let ids: Vec<_> = sendings.iter().map(|sending| sending.document_id).collect();
+    let mut documents = documents::grpc::DocumentDataServiceImpl { db_pool: db.pool().clone() }
+        .documents_by_id(role, profile, &ids).await?
+        .into_iter().map(|document| ((document.document_id, document.version_number), document))
+        .collect::<std::collections::HashMap<_, _>>();
+    // A version issued meanwhile replaces its row. It shows up on the next load.
+    let invoices = describe_sendings(db, role, profile, &sendings).await?.into_iter().zip(&sendings)
+        .filter_map(|(sending, row)| Some(api::InvoiceNeedingAction {
+            document: Some(documents.remove(&(row.document_id, row.revision))?),
+            sending: Some(sending),
+        }))
+        .collect();
+    Ok(api::ListInvoicesNeedingActionResponse { invoices, next })
 }
 
 pub(crate) async fn list_deliveries(

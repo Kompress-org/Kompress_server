@@ -71,6 +71,8 @@ CREATE TABLE einvoicing_deliveries (
     retried BOOLEAN NOT NULL DEFAULT FALSE,
     route JSONB NOT NULL,
     status TEXT NOT NULL,
+    -- The latest provider report is a final failure of an accepted upload.
+    undelivered BOOLEAN NOT NULL DEFAULT FALSE,
     previous_status TEXT,
     resolution_evidence TEXT,
     resolved_by UUID,
@@ -89,6 +91,7 @@ CREATE TABLE einvoicing_deliveries (
 );
 
 CREATE INDEX einvoicing_deliveries_record_idx ON einvoicing_deliveries (channel_id, record_id);
+CREATE INDEX einvoicing_deliveries_source_idx ON einvoicing_deliveries (schema_id, source_table_id, record_id);
 
 CREATE INDEX einvoicing_delivery_invoice_reference
     ON einvoicing_deliveries (schema_id, invoice_number_key, invoice_issue_date)

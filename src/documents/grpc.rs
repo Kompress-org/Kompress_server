@@ -262,13 +262,16 @@ impl DocumentDataService for DocumentDataServiceImpl {
     ) -> Result<Response<GetDocumentsResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let request = request.into_inner();
-        let snapshots = repo::list_documents(
+        let (snapshots, has_more) = repo::list_documents_page(
             &self.db_pool,
             &request.profile_name,
-            request.template_name.as_deref(),
-            request.source_profile_name.as_deref(),
-            request.source_table_name.as_deref(),
-            request.source_record_id,
+            repo::DocumentFilter {
+                template_name: request.template_name.as_deref(),
+                source_profile: request.source_profile_name.as_deref(),
+                source_table: request.source_table_name.as_deref(),
+                source_record: request.source_record_id,
+                runs: None,
+            },
             if request.limit == 0 {
                 200
             } else {
@@ -277,26 +280,11 @@ impl DocumentDataService for DocumentDataServiceImpl {
         )
         .await
         .map_err(repo::status)?;
-        let mut visible = Vec::new();
-        for snapshot in snapshots {
-            if request.schema_id.is_some_and(|id| id != snapshot.schema_id) {
-                continue;
-            }
-            if may_read_sources(&self.db_pool, &role, &snapshot.source_records).await? {
-                visible.push(snapshot);
-            }
-        }
-        let archived = self
-            .archive_status(&role, &request.profile_name, &visible)
-            .await?;
-        let documents = visible
-            .into_iter()
-            .map(|snapshot| {
-                let archived = archived.get(&snapshot.id).copied();
-                snapshot_to_document(snapshot, archived)
-            })
+        let snapshots = snapshots.into_iter()
+            .filter(|snapshot| request.schema_id.is_none_or(|id| id == snapshot.schema_id))
             .collect();
-        Ok(Response::new(GetDocumentsResponse { documents }))
+        let documents = self.visible_documents(&role, &request.profile_name, snapshots).await?;
+        Ok(Response::new(GetDocumentsResponse { documents, has_more }))
     }
 
     async fn get_document(
@@ -427,6 +415,42 @@ impl DocumentDataServiceImpl {
             }
             _ => Ok(None),
         }
+    }
+
+    async fn visible_documents(
+        &self,
+        role: &str,
+        profile: &str,
+        snapshots: Vec<repo::DocumentDataSnapshotRow>,
+    ) -> Result<Vec<Document>, Status> {
+        let mut visible = Vec::new();
+        for snapshot in snapshots {
+            if may_read_sources(&self.db_pool, role, &snapshot.source_records).await? {
+                visible.push(snapshot);
+            }
+        }
+        let archived = self.archive_status(role, profile, &visible).await?;
+        Ok(visible
+            .into_iter()
+            .map(|snapshot| {
+                let archived = archived.get(&snapshot.id).copied();
+                snapshot_to_document(snapshot, archived)
+            })
+            .collect())
+    }
+
+    /// The listed form of up to 1000 chosen documents that the role may read.
+    pub(crate) async fn documents_by_id(
+        &self,
+        role: &str,
+        profile: &str,
+        ids: &[i64],
+    ) -> Result<Vec<Document>, Status> {
+        let filter = repo::DocumentFilter { runs: Some(ids), ..Default::default() };
+        let (snapshots, _) = repo::list_documents_page(&self.db_pool, profile, filter, 1000)
+            .await
+            .map_err(repo::status)?;
+        self.visible_documents(role, profile, snapshots).await
     }
 
     /// The legal archive entries of the given revisions, as

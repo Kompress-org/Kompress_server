@@ -839,29 +839,6 @@ pub(super) async fn require_standalone(
     Ok(())
 }
 
-pub(super) async fn invoice_dispatched(
-    connection: &mut PgConnection,
-    schema_id: i64,
-    table_id: i64,
-    record_id: i64,
-    revision: &DocumentRevisionRequest,
-) -> Result<bool, Status> {
-    // A transport failure may have happened after acceptance. Only an
-    // identical retry can reuse the original key and creation timestamp.
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM einvoicing_deliveries
-                        WHERE schema_id = $1 AND source_table_id = $2 AND record_id = $3
-                          AND NOT retried
-                          AND (status IN ('pending', 'accepted', 'unconfirmed')
-                               OR (status = 'failed' AND (
-                                   (document_run_id, document_revision) IS DISTINCT FROM ($4::BIGINT, $5::INTEGER)
-                                   OR retry_until IS NULL OR retry_until <= clock_timestamp() + INTERVAL '10 minutes'))))",
-    )
-    .bind(schema_id).bind(table_id).bind(record_id)
-    .bind(revision.document_id).bind(revision.expected_version_number)
-    .fetch_one(&mut *connection).await.map_err(crate::error::internal)
-}
-
 /// A channel can be repointed to different tables. Authorize the sources
 /// that actually supplied each archived or listed invoice.
 pub(super) async fn delivery_sources(
@@ -936,7 +913,7 @@ pub(crate) async fn deliveries(
                 document_revision, idempotency_key, retried, previous_status, resolution_evidence, resolved_by, resolved_at,
                 delivery.route->>'protocol' AS protocol, delivery.route->>'endpoint' AS endpoint,
                 (SELECT summary FROM einvoicing_tracking WHERE delivery_id = delivery.id ORDER BY id DESC LIMIT 1) AS tracking,
-                NOT retried AND (status IN ('failed', 'unconfirmed')
+                NOT retried AND (status IN ('failed', 'unconfirmed') OR (status = 'accepted' AND undelivered)
                     OR (status = 'pending' AND delivery.created_at < clock_timestamp() - INTERVAL '15 minutes')) AS can_reconcile
          FROM einvoicing_deliveries delivery
          JOIN schemas profile ON profile.id = delivery.schema_id
