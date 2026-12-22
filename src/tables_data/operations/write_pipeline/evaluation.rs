@@ -72,7 +72,7 @@ impl<'a> ResolvedRow<'a> {
                     .filter(|member| &member.converted == name).map(|member| (index, column, member)))
             {
                 row.settlement.convert(
-                    &context, column, member, saved.get(index), review,
+                    &context, column, member, saved.get(index),
                     &mut row.effective, &mut row.changes, &mut row.waiting,
                 )?;
             }

@@ -714,11 +714,9 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     let data = validated.changes();
     // Combined corrections validate their own preview for the entire transaction.
     let reviewed_owner = review.as_ref().and_then(|approval| approval.owner.as_ref());
-    if validated.moves_owner() && reviewed_owner.is_none()
-        && (!matches!(purpose, UpdatePurpose::CorrectLedgers(_)) || conversions.iter().any(|column| column.owner_rate.is_some()))
-    {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-owner-move-review-required"));
-    }
+    let owner_approved = reviewed_owner.is_some() || (matches!(purpose, UpdatePurpose::CorrectLedgers(_))
+        && !conversions.iter().any(|column| column.owner_rate.is_some()));
+    validated.guard_confirmation(&saved_conversions, rate_review.is_some(), owners.as_ref().filter(|_| !owner_approved))?;
     if let Some(owner_review) = reviewed_owner {
         let destination = table_def.lifecycle.owner_link_column.as_ref()
             .and_then(|column| data.get(column))

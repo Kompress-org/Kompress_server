@@ -27,6 +27,30 @@ use crate::error::internal;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use crate::table_definition::models::companion_role;
 
+/// Ordinary saves can replace a quote or cross document boundaries. Stored
+/// totals follow ownership. Live readers and normal posting are not edits.
+pub(crate) enum Confirmation<'a> {
+    ReplaceRate(&'a str),
+    MoveDocument,
+    ReplaceReference,
+}
+
+impl Confirmation<'_> {
+    pub(crate) fn required(self) -> Status {
+        let mut status = match self {
+            Self::ReplaceRate(name) => crate::i18n::status_args(Code::FailedPrecondition, "server-conversion-final",
+                &[("v0", name.to_owned())]),
+            Self::MoveDocument => crate::i18n::status(Code::FailedPrecondition, "server-owner-move-review-required"),
+            Self::ReplaceReference => crate::i18n::status(Code::FailedPrecondition, "server-link-review-required"),
+        };
+        status.metadata_mut().insert(
+            common::grpc_error::ERROR_REASON_METADATA_KEY,
+            tonic::metadata::MetadataValue::from_static(common::grpc_error::RATE_REVIEW_REQUIRED_REASON),
+        );
+        status
+    }
+}
+
 pub(crate) fn stale() -> Status {
     let mut status = crate::i18n::status(Code::Aborted, "server-owner-move-stale");
     status.metadata_mut().insert(
@@ -128,7 +152,7 @@ pub(super) async fn guard_replacements(
             let Some(value) = data.get(&link.physical_name) else { continue };
             if !changed(&link.physical_name, value) { continue }
             let (Some(_), Some(effects)) = (review, effects.as_deref_mut()) else {
-                return Err(crate::i18n::status(Code::FailedPrecondition, "server-link-review-required"));
+                return Err(Confirmation::ReplaceReference.required());
             };
             let target = link.linked_table_id;
             rbac::authorize_catalogue_on(conn, &effects.role, target, action::READ).await?;

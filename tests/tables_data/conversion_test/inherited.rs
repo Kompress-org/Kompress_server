@@ -396,6 +396,9 @@ async fn moving_a_line_reviews_both_totals_and_only_writes_owned_invoices() {
             let mut request = f.review(id, revision, vec![("Invoice", link(destination))], &[]);
             request.update.as_mut().unwrap().table_name = "items".into();
             if owned {
+                let error = f.service.put_table_data(authorized(f.actor, request.update.clone().unwrap())).await.unwrap_err();
+                assert_eq!(error.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(),
+                    common::grpc_error::RATE_REVIEW_REQUIRED_REASON);
                 request.change_review.as_mut().unwrap().owner = Some(OwnerDestination {
                     id: destination, revision: to.data["row_revision"].parse().unwrap(),
                 });

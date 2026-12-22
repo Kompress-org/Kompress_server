@@ -72,7 +72,6 @@ pub(super) async fn authorize(
     table: i64,
     actor: Option<Uuid>,
     review: Option<&Effects>,
-    replaces: bool,
 ) -> Result<(), Status> {
     let role = match review {
         Some(review) => review.role.clone(),
@@ -83,9 +82,6 @@ pub(super) async fn authorize(
         }
     };
     rbac::authorize_catalogue_on(tx, &role, table, action::UPDATE).await?;
-    if replaces && review.is_none() {
-        return Err(conversion::review_required(None));
-    }
     Ok(())
 }
 

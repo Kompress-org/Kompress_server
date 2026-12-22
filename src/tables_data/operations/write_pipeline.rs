@@ -637,6 +637,31 @@ impl ValidatedRow<'_> {
         &self.row.changes
     }
 
+    /// Both direct writes and script recalculations check the settled selections,
+    /// never individual amount proofs. The owner locks deduplicate shared ancestors.
+    pub(super) fn guard_confirmation(
+        &self,
+        saved: &[conversion::SavedConversion],
+        rates_reviewed: bool,
+        unreviewed_owners: Option<&OwnerChain>,
+    ) -> Result<(), Status> {
+        use super::record_change::Confirmation;
+        if self.moves_owner() && unreviewed_owners.and_then(|owners| owners.levels.last())
+            .is_some_and(|root| root.rows.len() > 1)
+        {
+            return Err(Confirmation::MoveDocument.required());
+        }
+        if !rates_reviewed {
+            let changed = self.row.settlement.changed_columns();
+            for (column, old) in self.row.schema.conversions.iter().zip(saved) {
+                if old.accepted.is_some() && changed.contains(&column.accepted) {
+                    return Err(Confirmation::ReplaceRate(self.row.schema.names.alias(&column.accepted)?).required());
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn moves_owner(&self) -> bool {
         self.owner_version.is_some()
     }
@@ -782,11 +807,9 @@ pub(super) async fn recalculate(
     // A selector formula can replace a local rate just as an owner can
     // replace an inherited rate. Only a first acceptance may skip review.
     let settlement = validated.row.settlement.changed_columns();
-    let mut selections = schema.conversions.iter().zip(&saved)
-        .filter(|(column, _)| settlement.contains(&column.accepted));
-    if selections.clone().next().is_some() {
-        let replaces = selections.any(|(_, rate)| rate.accepted.is_some());
-        super::rate_cascade::authorize(tx, table_id, actor, review.as_deref(), replaces).await?;
+    if schema.conversions.iter().any(|column| settlement.contains(&column.accepted)) {
+        super::rate_cascade::authorize(tx, table_id, actor, review.as_deref()).await?;
+        validated.guard_confirmation(&saved, review.is_some(), None)?;
     }
     let bound = validated.bind("UTC", None)?;
     let changed = bound.differences(tx).await?;

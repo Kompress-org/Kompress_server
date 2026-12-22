@@ -242,3 +242,56 @@ async fn a_widely_used_product_saves_without_reading_its_users_and_its_review_is
     assert_eq!(due.after, Some(money_cell("20.00", "EUR")));
     f.apply(review, preview).await.unwrap();
 }
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn an_owned_insert_import_or_delete_cannot_replace_the_headers_scripted_rate() {
+    use common::grpc_error::{ERROR_REASON_METADATA_KEY, RATE_REVIEW_REQUIRED_REASON};
+    use common::proto::kompress::tables_data::DeleteTableDataRequest;
+    use crate::common::integer_cell;
+
+    let f = Fixture::new().await;
+    f.grant_rates().await;
+    f.quotes().await;
+    inherited::owned_columns(&f, "items", "quotes", vec![column("Units", "int")]).await.unwrap();
+    scripts::formula(&f, "quotes", "Sale rate mode",
+        r#"(if (and (steel_related_exists "items" "items") (decimal-gt (steel_related_aggregate "sum" "items" "Units" "items") 0)) "manual" "ecb_for_date")"#).await;
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+    f.custom("2026-10-30", "USD", "2.20").await;
+    let mut row = quote_row("110");
+    row.push(("Sale rate date", temporal_cell("2026-10-30")));
+    let (invoice, _) = f.post("quotes", row).await.unwrap();
+    let before = f.stored("quotes", invoice).await;
+    assert_eq!(before.0.as_deref(), Some("100"));
+    let item = |units| vec![("Invoice", link(invoice)), ("Units", integer_cell(units))];
+    let refused = |error: tonic::Status| {
+        assert_eq!(error.metadata().get(ERROR_REASON_METADATA_KEY).unwrap(), RATE_REVIEW_REQUIRED_REASON);
+    };
+    refused(f.post("items", item(1)).await.unwrap_err());
+    let descriptor = server::table_structure::get_table_import_descriptor(
+        &f.pool, GetTableImportDescriptorRequest { profile_name: f.profile.clone(), table_name: "items".into() },
+    ).await.unwrap();
+    let import_id = f.service.begin_table_data_import(authorized(f.actor, BeginTableDataImportRequest {
+        profile_name: f.profile.clone(),
+    })).await.unwrap().into_inner().import_id;
+    f.service.stage_table_data_import(authorized(f.actor, StageTableDataImportRequest {
+        import_id: import_id.clone(), table_name: "items".into(), expected_table_revision: descriptor.table_revision,
+        rows: vec![TableDataImportRow { data: f.row("items", item(1)).data, ..Default::default() }],
+    })).await.unwrap();
+    refused(f.service.commit_table_data_import(authorized(f.actor, CommitTableDataImportRequest { import_id })).await.unwrap_err());
+    assert_eq!(f.stored("quotes", invoice).await, before);
+
+    let (line, revision) = f.post("items", item(0)).await.unwrap();
+    let mut request = f.review(line, revision, vec![("Units", integer_cell(1))], &[]);
+    request.update.as_mut().unwrap().table_name = "items".into();
+    refused(f.service.put_table_data(authorized(f.actor, request.update.clone().unwrap())).await.unwrap_err());
+    let preview = f.preview(&request).await.unwrap();
+    let revision = f.apply(request, preview).await.unwrap();
+    let after = f.stored("quotes", invoice).await;
+    assert_eq!(after.0.as_deref(), Some("50"));
+    refused(server::tables_data::delete_table_data(&f.pool, DeleteTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "items".into(), record_id: line, expected_revision: revision,
+    }, &f.service.indexer_tx, Some(f.actor)).await.unwrap_err());
+    assert_eq!(read(&f, "items", line).await["Units"], "1");
+    assert_eq!(f.stored("quotes", invoice).await, after);
+}

@@ -684,7 +684,7 @@ async fn reading_a_saved_custom_quote_or_its_evidence_requires_the_custom_table(
 
 #[tokio::test]
 #[serial(db)]
-async fn every_written_conversion_input_needs_review_and_the_proposed_choice_must_be_valid() {
+async fn only_replacing_the_accepted_rate_needs_review_and_the_proposed_choice_must_be_valid() {
     let f = Fixture::new().await;
     f.quotes().await;
     f.custom("2026-11-02", "USD", "1.10").await;
@@ -694,8 +694,18 @@ async fn every_written_conversion_input_needs_review_and_the_proposed_choice_mus
         ("Sale rate date", temporal_cell("2026-11-02"))]);
     let (id, revision) = f.post("quotes", row).await.unwrap();
     let stored = f.stored("quotes", id).await;
+    let accepted = f.acceptance("quotes", id, "Sale").await;
+    let mut revision = revision;
+    for (price, expected) in [("220", "200"), ("110", "100")] {
+        revision = f.put("quotes", id, revision, vec![("Price", money_cell(price, "USD"))]).await.unwrap();
+        assert_eq!(f.acceptance("quotes", id, "Sale").await, accepted);
+        let updated = f.stored("quotes", id).await;
+        assert_eq!(updated.0.as_deref(), Some(expected));
+        assert_ne!(updated.1, stored.1);
+    }
+    let stored = f.stored("quotes", id).await;
+    publish_ecb_rate(&f.pool, "2026-11-02", "USD", "1.10").await;
     for change in [
-        ("Price", money_cell("220", "USD")),
         ("Sale rate mode", text("ecb_for_date")),
         ("Sale rate date", temporal_cell("2026-10-30")),
     ] {
@@ -1284,7 +1294,7 @@ async fn changing_written_row_currency_requires_a_review_and_a_matching_pair() {
     ]).await.unwrap();
     let before = f.stored("quotes", id).await;
     let error = f.put("quotes", id, revision, vec![("Price", money_cell("110", "CZK")), ("currency", text("CZK"))]).await.unwrap_err();
-    assert_eq!(message_key(&error), "server-conversion-final");
+    assert_eq!(message_key(&error), "server-conversion-replacement-unavailable");
     assert_eq!(f.stored("quotes", id).await, before);
     f.grant_rates().await;
     let request = f.review(id, revision, vec![

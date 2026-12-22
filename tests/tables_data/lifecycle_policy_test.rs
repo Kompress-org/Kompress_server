@@ -954,7 +954,7 @@ async fn owned_history_moves_save_both_sides_and_their_common_owner_once() {
     f.age_tree("boxes", a).await;
     f.age_tree("boxes", b).await;
     f.age_tree("orders", order).await;
-    f.move_owned("items", first, "box", "boxes", b).await;
+    f.put("items", first, vec![("box", link_cell(b))]).await.unwrap();
     assert_eq!(f.saved_versions("orders", order).await, [1]);
     assert_eq!(f.members("orders", order, 1, "boxes").await, [(a, 1), (b, 1)]);
     assert_eq!(f.members("boxes", a, 1, "items").await, [(first, 1)]);
