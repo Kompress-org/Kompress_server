@@ -236,7 +236,6 @@ fn existing_rows(
     lines: &BTreeMap<&str, String>, parent: &Dependency, buyer: &BTreeMap<&str, String>,
 ) {
     const CREDIT: &str = "credit_notes";
-    const DESIGN: &str = "Slovenský dobropis";
     let credit_table = |name: &str| match name {
         "einvoices" => CREDIT,
         "einvoice_lines" => "credit_note_lines",
@@ -245,6 +244,7 @@ fn existing_rows(
     };
     // Without a column of their own the lines are numbered in the XML.
     let numbered = lines.contains_key("Line ID");
+    let design = if numbered { "Slovenský dobropis" } else { "Slovenský dobropis bez čísel riadkov" };
     let tables = setup["tables"].as_array_mut().unwrap();
     // Clone the original family before changing the invoice. The credit note
     // owns its lines and VAT summary and never links back to a live order.
@@ -261,9 +261,11 @@ fn existing_rows(
                 copy["scripts"].as_array_mut().unwrap().retain(|s| s["column"] != "Unit code");
             }
             if !numbered {
-                copy["columns"].as_array_mut().unwrap().retain(|c| c["name"] != "Line ID");
                 copy["carry"][0]["fields"].as_object_mut().unwrap().remove("Line ID");
             }
+            copy["columns"].as_array_mut().unwrap().retain(|c| {
+                c["name"] == "Invoice" || lines.contains_key(c["name"].as_str().unwrap())
+            });
             for field in copy["columns"].as_array_mut().unwrap() {
                 if matches!(field["name"].as_str(), Some("Quantity" | "Line ID")) {
                     let alias = &lines[field["name"].as_str().unwrap()];
@@ -309,10 +311,14 @@ fn existing_rows(
     }
 
     let documents = &mut profile[format.module_id()];
+    const UNNUMBERED: &str = "Slovenská faktúra bez čísel riadkov";
     for (key, name) in [("templates", "name"), ("enabled_templates", "template_name")] {
         let list = documents[key].as_array_mut().unwrap();
         let mut copy = list[0].clone();
-        copy[name] = DESIGN.into();
+        if !numbered {
+            list[0][name] = UNNUMBERED.into();
+        }
+        copy[name] = design.into();
         copy["input_table_name"] = CREDIT.into();
         if key == "enabled_templates" {
             copy["root_table"] = CREDIT.into();
@@ -320,22 +326,23 @@ fn existing_rows(
         list.push(copy);
     }
     let bindings = documents["invoice_bindings"].as_array_mut().unwrap();
-    if !numbered {
-        bindings.retain(|binding| binding["table"] != "einvoice_lines" || binding["column"] != "Line ID");
-    }
+    bindings.retain(|binding| binding["table"] != "einvoice_lines"
+        || lines.contains_key(binding["column"].as_str().unwrap()));
     let mut copies = bindings.clone();
     for copy in &mut copies {
-        copy["template_name"] = DESIGN.into();
+        copy["template_name"] = design.into();
         copy["table"] = credit_table(copy["table"].as_str().unwrap()).into();
     }
-    bindings.retain_mut(|binding| {
+    for binding in bindings.iter_mut() {
+        if !numbered {
+            binding["template_name"] = UNNUMBERED.into();
+        }
         if binding["table"] == "einvoice_lines" {
-            let Some(name) = lines.get(binding["column"].as_str().unwrap()) else { return false };
+            let name = &lines[binding["column"].as_str().unwrap()];
             binding["table"] = rows.name.clone().into();
             binding["column"] = name.clone().into();
         }
-        true
-    });
+    }
     bindings.extend(copies);
 
     for mapping in profile["xml_mappings"].as_array_mut().unwrap() {
@@ -344,6 +351,9 @@ fn existing_rows(
             mapping["table"] = CREDIT.into();
         }
         for node in mapping["nodes"].as_array_mut().unwrap() {
+            if !lines.contains_key("Unit code") && node["column"] == "Unit code" {
+                node.as_object_mut().unwrap().remove("column");
+            }
             if !numbered && node["column"] == "Line ID" {
                 node.as_object_mut().unwrap().remove("column");
                 node["row_number"] = true.into();
@@ -357,12 +367,7 @@ fn existing_rows(
                 node["column"] = link.into();
             } else if node["path"].as_str().unwrap().starts_with("cac:InvoiceLine/") {
                 if let Some(column) = node["column"].as_str() {
-                    if let Some(alias) = lines.get(column) {
-                        node["column"] = alias.clone().into();
-                    } else {
-                        // Unit code is optional. Leave its bundled constant.
-                        node.as_object_mut().unwrap().remove("column");
-                    }
+                    node["column"] = lines[column].clone().into();
                 }
             }
         }
