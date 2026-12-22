@@ -15,11 +15,9 @@ use tonic::{Code, Status};
 
 use super::{
     correction,
-    postman::Progress,
-    protocol::Protocol,
     received::{CAC, CBC},
     service,
-    storage::{self, Channel, DeliveryStatus},
+    storage::{self, Channel},
 };
 use crate::auth::rbac::{self, action};
 use crate::catalog::shared::{
@@ -174,11 +172,9 @@ async fn sent(
                SELECT 1 FROM einvoicing_deliveries d
                WHERE d.schema_id = c.schema_id AND d.document_run_id = c.document_run_id
                  AND d.document_revision = c.last_revision AND d.document_sha256 = c.invoice_xml_sha256
-                 AND d.channel_id = c.invoice_channel_id AND d.status = $5 AND NOT d.retried
-                 AND (d.route->>'protocol' <> $6 OR d.progress = $7)
+                 AND d.channel_id = c.invoice_channel_id AND d.confirmed_at IS NOT NULL
            )",
     ).bind(schema).bind(runs).bind(versions).bind(original)
-        .bind(DeliveryStatus::Accepted.as_str()).bind(Protocol::Ipostar.as_str()).bind(Progress::Sent)
         .fetch_all(connection).await.map_err(internal)
 }
 

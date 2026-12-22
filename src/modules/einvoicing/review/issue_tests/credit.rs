@@ -359,7 +359,7 @@ async fn scenario(pool: PgPool, linked: bool) {
         create().await.unwrap_err().code(),
         tonic::Code::FailedPrecondition
     );
-    let confirm = async |doc: &DocumentDataSnapshotRow, content: &str| {
+    let reserve = async |doc: &DocumentDataSnapshotRow, content: &str| {
         let mut connection = db.acquire().await.unwrap();
         let channel = storage::load_channel(&mut connection, doc.schema_id, "out")
             .await
@@ -386,6 +386,11 @@ async fn scenario(pool: PgPool, linked: bool) {
         .unwrap()
         .unwrap()
         .id;
+        id
+    };
+    let confirm = async |doc: &DocumentDataSnapshotRow, content: &str| {
+        let id = reserve(doc, content).await;
+        let mut connection = db.begin().await.unwrap();
         storage::finish_delivery(
             &mut connection,
             storage::FinishDelivery {
@@ -398,6 +403,8 @@ async fn scenario(pool: PgPool, linked: bool) {
         )
         .await
         .unwrap();
+        crate::modules::einvoicing::sending::locks::resolve(&mut connection, id).await.unwrap();
+        connection.commit().await.unwrap();
     };
     let can_credit = async |doc: &DocumentDataSnapshotRow| {
         service::list_sendings(&db, "accountant", PROFILE, &[revision(doc)])

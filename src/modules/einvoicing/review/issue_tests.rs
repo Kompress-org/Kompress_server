@@ -665,6 +665,9 @@ async fn issued_invoices_need_action_until_they_are_sent(pool: PgPool) {
     storage::finish_delivery(&mut connection, storage::FinishDelivery {
         id, status: storage::DeliveryStatus::Accepted, http_status: 200, response: "", provider_document_id: "",
     }).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    crate::modules::einvoicing::sending::locks::resolve(&mut tx, id).await.unwrap();
+    tx.commit().await.unwrap();
     drop(connection);
     let sendings = service::list_sendings(&db, "accountant", PROFILE, &revisions[..1]).await.unwrap();
     assert_eq!((sendings[0].state(), sendings[0].delivery_id), (State::Sent, Some(id)));

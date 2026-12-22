@@ -45,10 +45,6 @@ pub(in crate::modules::einvoicing) enum Progress {
 }
 
 impl Summary {
-    pub(in crate::modules::einvoicing) fn sent(&self) -> bool {
-        self.transfer == TransferStatus::Sent
-    }
-
     pub(in crate::modules::einvoicing) fn progress(&self) -> Progress {
         match (self.transfer, self.mls) {
             (TransferStatus::Queued | TransferStatus::Sending, _) => Progress::Open,

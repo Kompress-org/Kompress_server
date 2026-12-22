@@ -274,6 +274,12 @@ async fn credit_account_preset_recalculates_owned_lines_after_transfer(pool: sql
     assert_eq!(create().await.unwrap_err().code(), tonic::Code::FailedPrecondition);
     sqlx::query("UPDATE einvoicing_deliveries SET progress = 'sent' WHERE id = $1")
         .bind(id).execute(&pool).await.unwrap();
+    assert!(!can_credit().await);
+    let mut tx = db.begin().await.unwrap();
+    crate::modules::einvoicing::sending::locks::resolve(&mut tx, id).await.unwrap();
+    tx.commit().await.unwrap();
+    sqlx::query("UPDATE einvoicing_deliveries SET progress = 'undelivered' WHERE id = $1")
+        .bind(id).execute(&pool).await.unwrap();
     assert!(can_credit().await);
     let credit = create().await.unwrap();
     let draft = documents::list_documents(&db, PROFILE, None, None, Some("einvoices"), Some(credit.record_id), 1)

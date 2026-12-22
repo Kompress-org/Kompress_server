@@ -346,6 +346,9 @@ async fn unconfirmed_requires_a_provider_id_and_matching_xml_and_a_bad_delivery_
         .await
         .unwrap();
         sending::locks::resolve(&mut tx, id).await.unwrap();
+        let scheduled: bool = sqlx::query_scalar("SELECT next_attempt_at IS NOT NULL FROM einvoicing_deliveries WHERE id = $1")
+            .bind(id).fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(scheduled, !provider_document_id.is_empty());
     }
     sqlx::query("UPDATE einvoicing_deliveries SET next_attempt_at = CURRENT_TIMESTAMP")
         .execute(&mut *tx)
