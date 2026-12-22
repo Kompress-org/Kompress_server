@@ -43,8 +43,7 @@ pub(crate) fn render_rows(blueprint: &Value, data: &Value) -> String {
         let owner = portable
             .nodes
             .iter()
-            .filter(|p| !p.repeat_table.is_empty() && n.path.starts_with(&format!("{}/", p.path)))
-            .max_by_key(|p| p.path.len())
+            .find(|p| !p.repeat_table.is_empty() && n.path.starts_with(&format!("{}/", p.path)))
             .map(|p| lookup(&p.repeat_table))
             .unwrap_or_else(|| mapping.table.clone());
         let default = (!n.value.is_empty()).then(|| n.value.clone());
@@ -84,40 +83,35 @@ pub(crate) fn render_rows(blueprint: &Value, data: &Value) -> String {
             for (name, value) in row.as_object().unwrap() {
                 let col = resolve(&owner, name);
                 if let Some(target) = col.links_to {
-                    if let Some(fields) = value.as_object() {
-                        record.linked.insert(
-                            col.physical,
-                            fields
-                                .iter()
-                                .map(|(key, value)| {
-                                    (
-                                        resolve(&target, key).physical,
-                                        value.as_str().unwrap().to_owned(),
-                                    )
-                                })
-                                .collect(),
-                        );
-                    }
+                    record.linked.insert(
+                        col.physical,
+                        value
+                            .as_object()
+                            .unwrap()
+                            .iter()
+                            .map(|(key, value)| {
+                                (
+                                    resolve(&target, key).physical,
+                                    value.as_str().unwrap().to_owned(),
+                                )
+                            })
+                            .collect(),
+                    );
                 } else {
                     record
                         .values
                         .insert(col.physical, value.as_str().unwrap().to_owned());
                 }
             }
-            for (child_index, child) in template
+            for (child_index, _) in template
                 .scopes
                 .iter()
                 .enumerate()
                 .filter(|(_, s)| s.parent == Some(index))
             {
-                let children = data[&child.table_name].as_array().unwrap();
-                let matching = records[child_index]
-                    .iter()
-                    .zip(children)
-                    .filter(|(_, child_row)| index == 0 || child_row["Line"] == row["Line ID"])
-                    .map(|(record, _)| record.clone())
-                    .collect();
-                record.children.insert(child_index, matching);
+                record
+                    .children
+                    .insert(child_index, records[child_index].clone());
             }
             records[index].push(record);
         }
