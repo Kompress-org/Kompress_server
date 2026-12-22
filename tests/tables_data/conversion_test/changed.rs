@@ -79,3 +79,49 @@ async fn a_save_counts_the_amounts_waiting_for_a_rate() {
     assert_eq!(waiting(&saved.affected_records), 0);
     assert_eq!(f.stored("quotes", saved.updated_id).await.0.as_deref(), Some("100"));
 }
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn a_copied_missing_rate_keeps_november_open_after_its_source_moves_to_december() {
+    use common::proto::kompress::accounting::{
+        AccountingPeriodType, CloseAccountingPeriodRequest, ConfigureAccountingPeriodRequest,
+        ListPeriodBalancesRequest,
+    };
+    use common::proto::kompress::table_definition::LinkMode;
+    use server::modules::accounting::{close_accounting_period, configure_accounting_period, list_period_balances};
+
+    let f = Fixture::new().await;
+    crate::common::provision_accounting(&f.pool, &f.profile).await;
+    f.grant_rates().await;
+    let period = configure_accounting_period(&f.pool, ConfigureAccountingPeriodRequest {
+        profile_name: f.profile.clone(), period_start: "2026-11-01".into(),
+        period_type: AccountingPeriodType::Month.into(), ..Default::default()
+    }).await.unwrap();
+    f.quotes().await;
+    let quote = ColumnDefinition { link_mode: LinkMode::Copied.into(), ..column("Ticket", "link(quotes)") };
+    f.create("copies", vec![quote, scripts::total()]).await.unwrap();
+    scripts::script(&f, "copies", r#"(steel_get_column "Ticket" "Price in EUR")"#).await;
+    let (source, revision) = f.post("quotes", quote_row("110.00")).await.unwrap();
+    let (copy, _) = f.post("copies", vec![("Ticket", link(source))]).await.unwrap();
+    publish_ecb_rate(&f.pool, "2026-11-30", "USD", "1.10").await;
+    let edit = f.review(source, revision, vec![("Quote date", temporal_cell("2026-12-01"))], &[]);
+    let preview = f.preview(&edit).await.unwrap();
+    f.apply(edit, preview).await.unwrap();
+    assert_eq!(f.stored("quotes", source).await.0.as_deref(), Some("100"));
+    let copied = scripts::read(&f, "copies", copy).await;
+    assert_eq!(copied.field_states["Total"].basis_date.as_deref(), Some("2026-11-02"));
+
+    let balances = list_period_balances(&f.pool, ListPeriodBalancesRequest {
+        period_id: period.id, preview_revaluation: true,
+    }).await.unwrap();
+    assert_eq!(balances.waiting_records.len(), 1);
+    let issue = &balances.waiting_records[0];
+    assert_eq!(issue.table_name, "copies");
+    assert_eq!(issue.column_name, "Total");
+    assert_eq!(issue.record_id, copy);
+    assert_eq!(issue.basis_date, "2026-11-02");
+    let refused = close_accounting_period(&f.pool, CloseAccountingPeriodRequest {
+        period_id: period.id, revaluation_preview: balances.revaluation_preview,
+    }, f.actor).await.unwrap_err();
+    assert_eq!(message_key(&refused), "server-calculation-rate-waiting");
+}

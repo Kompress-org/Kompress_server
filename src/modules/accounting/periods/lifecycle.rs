@@ -1011,10 +1011,19 @@ pub async fn list_period_balances(
     db_pool: &PgPool,
     request: ListPeriodBalancesRequest,
 ) -> Result<ListPeriodBalancesResponse, Status> {
+    balances_for_role(db_pool, request, None).await
+}
+
+pub(crate) async fn balances_for_role(
+    db_pool: &PgPool,
+    request: ListPeriodBalancesRequest,
+    role: Option<&str>,
+) -> Result<ListPeriodBalancesResponse, Status> {
     validate_period_id(request.period_id)?;
     crate::modules::accounting::require_enabled_anywhere(db_pool).await?;
     let period_snapshot_state = sqlx::query!(
-        r#"SELECT status AS "status: PeriodStatus", denomination_balances_frozen
+        r#"SELECT status AS "status: PeriodStatus", denomination_balances_frozen, schema_id,
+                  period_end AS "period_end: jiff_sqlx::Date"
            FROM periods
            WHERE id = $1"#,
         request.period_id,
@@ -1024,8 +1033,8 @@ pub async fn list_period_balances(
     .map_err(|error| {
         crate::error::internal(format!("Failed to inspect accounting period: {error}"))
     })?;
-    let Some((status, denomination_balances_frozen)) = period_snapshot_state
-        .map(|state| (state.status, state.denomination_balances_frozen))
+    let Some((status, denomination_balances_frozen, schema_id, period_end)) = period_snapshot_state
+        .map(|state| (state.status, state.denomination_balances_frozen, state.schema_id, state.period_end))
     else {
         return Err(crate::i18n::status_args(
             tonic::Code::NotFound,
@@ -1106,14 +1115,23 @@ pub async fn list_period_balances(
             closing_quantity: Some(money_to_proto(&read_money(row.closing_quantity, &currency)?)),
         });
     }
+    let waiting_records = if status == PeriodStatus::Open {
+        let mut connection = db_pool.acquire().await.map_err(crate::error::internal)?;
+        crate::table_script::waiting::period_records(&mut connection, schema_id, period_end.to_jiff(), role).await?
+    } else {
+        Vec::new()
+    };
     Ok(ListPeriodBalancesResponse {
         balances,
         denomination_balances,
-        revaluation_preview: if request.preview_revaluation || status == PeriodStatus::Closed {
+        revaluation_preview: if request.preview_revaluation && !waiting_records.is_empty() {
+            "[]".to_owned()
+        } else if request.preview_revaluation || status == PeriodStatus::Closed {
             super::revaluation::preview(db_pool, request.period_id).await?
         } else {
             String::new()
         },
+        waiting_records,
     })
 }
 

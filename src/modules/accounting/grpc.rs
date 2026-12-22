@@ -22,7 +22,7 @@ use crate::modules::accounting::{
     approve_profile, archive_profile_approval, close_accounting_period,
     configure_accounting_period, correct_journal, get_accounting_period, get_accounting_status,
     get_journal, get_profile_approval, list_accounting_periods, list_carry_forward,
-    list_period_balances, list_unbalanced_journals, post_journal_for_actor,
+    list_unbalanced_journals, post_journal_for_actor,
     reopen_accounting_period, search_journals, soft_delete_journal_line,
 };
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
@@ -475,7 +475,8 @@ impl Accounting for AccountingServiceImpl {
             rbac::action::READ,
         )
         .await?;
-        let response = list_period_balances(&self.db_pool, request.into_inner()).await?;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let response = super::periods::lifecycle::balances_for_role(&self.db_pool, request.into_inner(), Some(&role)).await?;
         Ok(Response::new(response))
     }
 

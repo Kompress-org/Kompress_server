@@ -276,3 +276,58 @@ pub(crate) async fn require_settled_until(
     }
     Ok(())
 }
+
+/// Show the affected record, even when the quote it copied has since settled.
+/// A pending rate can also hold up many formulas on the same row.
+pub(crate) async fn period_records(
+    conn: &mut PgConnection,
+    schema: i64,
+    until: Date,
+    role: Option<&str>,
+) -> Result<Vec<common::proto::kompress::common::WaitingRecord>, Status> {
+    use common::proto::kompress::common::WaitingRecord;
+
+    let rows = sqlx::query_as::<_, (i64, String, i64, Option<String>, Option<jiff_sqlx::Date>, String, Option<i64>)>(
+        "SELECT DISTINCT ON (holder.id, w.row_id, w.basis_date, w.source_table, w.source_id, w.source_column)
+                holder.id, holder.table_name, w.row_id, output.display_name, w.basis_date, w.reason, origin.id
+         FROM table_row_waiting w
+         JOIN active_table_definitions holder ON holder.id = w.table_definition_id
+         LEFT JOIN table_definition_columns output ON output.table_definition_id = holder.id
+             AND output.physical_name = w.target_column
+         LEFT JOIN active_table_definitions origin ON origin.schema_id = holder.schema_id
+             AND origin.table_name = w.source_table
+         WHERE holder.schema_id = $1 AND (w.basis_date IS NULL OR w.basis_date <= $2)
+         ORDER BY holder.id, w.row_id, w.basis_date, w.source_table, w.source_id, w.source_column,
+                  (holder.id = origin.id AND w.target_column = w.source_column) DESC, output.ordinal",
+    ).bind(schema).bind(until.to_sqlx()).fetch_all(&mut *conn).await.map_err(internal)?;
+    let mut access = HashMap::new();
+    let mut restricted = false;
+    let mut records = Vec::new();
+    for (table, table_name, record_id, column, date, reason, origin) in rows {
+        if let Some(role) = role {
+            for id in [Some(table), origin].into_iter().flatten() {
+                if let std::collections::hash_map::Entry::Vacant(slot) = access.entry(id) {
+                    slot.insert(match crate::auth::rbac::authorize_catalogue_read_on(conn, role, id).await {
+                        Ok(()) => true,
+                        Err(error) if error.code() == tonic::Code::PermissionDenied => false,
+                        Err(error) => return Err(error),
+                    });
+                }
+            }
+            if !access[&table] || !origin.is_some_and(|id| access[&id]) {
+                restricted = true;
+                continue;
+            }
+        }
+        records.push(WaitingRecord {
+            table_name, record_id, column_name: column.unwrap_or_default(), reason,
+            basis_date: date.map(|d| d.to_jiff().to_string()).unwrap_or_default(),
+        });
+    }
+    if restricted {
+        records.push(WaitingRecord {
+            reason: crate::i18n::text("server-calculation-restricted-source"), ..Default::default()
+        });
+    }
+    Ok(records)
+}

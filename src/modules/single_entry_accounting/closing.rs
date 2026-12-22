@@ -368,6 +368,7 @@ pub(super) async fn checklist(
     connection: &mut PgConnection,
     schema: i64,
     period_id: i64,
+    role: Option<&str>,
 ) -> Result<api::ClosingChecklist, Status> {
     use api::ClosingCheckKind as Check;
     let period = storage::period(connection, schema, period_id).await?;
@@ -478,6 +479,11 @@ pub(super) async fn checklist(
         }
     }
     Ok(api::ClosingChecklist {
+        waiting_records: if period.state == api::PeriodState::Open && role.is_some() {
+            crate::table_script::waiting::period_records(connection, schema, period.ends_on, role).await?
+        } else {
+            Vec::new()
+        },
         checks: vec![
             check(Check::ForeignCashRevalued, true, stale_cash),
             check(Check::ForeignObligationsRevalued, true, stale_debt),
@@ -534,7 +540,7 @@ pub(super) async fn close(
         )?;
         return statements::preview(connection, schema, period.id).await;
     }
-    require_checklist(&checklist(connection, schema, period.id).await?)?;
+    require_checklist(&checklist(connection, schema, period.id, None).await?)?;
     crate::column_types::conversion::require_converted_until(connection, schema, period.ends_on).await?;
     let mut result = statements::preview(connection, schema, period.id).await?;
     preview_matches(&request.expected_fingerprint, &result.fingerprint)?;
@@ -685,14 +691,14 @@ mod tests {
         let warning = check(Check::OverdueReceivables, false, vec!["F-1".into()]);
         assert!(
             require_checklist(&api::ClosingChecklist {
-                checks: vec![warning.clone()]
+                checks: vec![warning.clone()], ..Default::default()
             })
             .is_ok()
         );
         let missing = check(Check::InventoryCounted, true, vec!["Goods".into()]);
         assert!(
             require_checklist(&api::ClosingChecklist {
-                checks: vec![warning, missing]
+                checks: vec![warning, missing], ..Default::default()
             })
             .is_err()
         );

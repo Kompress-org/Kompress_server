@@ -616,7 +616,7 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         self.read_books(&role, &input.profile_name).await?;
         let (mut tx, schema) = self.begin(&input.profile_name).await?;
         let result =
-            closing::checklist(&mut tx, schema, model::id(&input.period_id, "period")?).await?;
+            closing::checklist(&mut tx, schema, model::id(&input.period_id, "period")?, Some(&role)).await?;
         tx.commit().await.map_err(crate::error::internal)?;
         Ok(Response::new(result))
     }
