@@ -14,6 +14,19 @@ struct Fixture {
     actor: uuid::Uuid,
     schema: i64,
     channel: Channel,
+    ipostar: Channel,
+}
+
+/// No key is stored for it, so nothing here can reach the provider.
+const IPOSTAR: &str = "iPoštár";
+
+fn summary(transfer: &str, mls: Option<&str>) -> Summary {
+    let summary = serde_json::json!({
+        "transfer": transfer, "mls": mls, "sandbox": true, "failure": null, "mls_reason": null, "mls_at": null,
+        "provider_updated_at": null, "synced_at": "2027-03-01T10:00:00Z", "receipt_received": null,
+        "evidence_sha256": null, "receipt_sha256": null,
+    });
+    Summary::read(&serde_json::to_vec(&summary).unwrap()).unwrap()
 }
 
 impl Fixture {
@@ -23,12 +36,14 @@ impl Fixture {
         let mut connection = db.acquire().await.unwrap();
         let schema = service::require_enabled(&mut connection, PROFILE).await.unwrap();
         let channel = storage::load_channel(&mut connection, schema, CHANNEL).await.unwrap();
+        service::put_channel(&db, api::Channel {
+            profile_name: PROFILE.into(), name: IPOSTAR.into(), format: channel.format.clone(),
+            mapping: channel.mapping.clone(), protocol: api::Protocol::Ipostar.into(),
+            participant_id: "0245:1234567890".into(), ..Default::default()
+        }).await.unwrap();
+        let ipostar = storage::load_channel(&mut connection, schema, IPOSTAR).await.unwrap();
         drop(connection);
-        Self { db, actor: writer.actor, schema, channel }
-    }
-
-    fn ipostar(&self) -> Channel {
-        Channel { protocol: Protocol::Ipostar, ..self.channel.clone() }
+        Self { db, actor: writer.actor, schema, channel, ipostar }
     }
 
     async fn run(&self) -> i64 {
@@ -68,25 +83,49 @@ impl Fixture {
             evidence: Default::default(), archive_requested: false,
         }).await.unwrap().expect("nothing else blocks the delivery").id;
         if status != DeliveryStatus::Pending {
+            let provider_document_id = if channel.protocol == Protocol::Ipostar { format!("provider-{id}") } else { String::new() };
             storage::finish_delivery(&mut connection, FinishDelivery {
-                id, status, http_status: 0, response: "", provider_document_id: "",
+                id, status, http_status: 0, response: "", provider_document_id: &provider_document_id,
             }).await.unwrap();
         }
         drop(connection);
         if let Some((transfer, mls)) = transfer {
-            self.track(id, transfer, mls).await;
+            postman::record(&self.db, self.schema, id, summary(transfer, mls)).await.unwrap();
         }
         id
     }
 
-    async fn track(&self, delivery: i64, transfer: &str, mls: Option<&str>) {
-        let summary = serde_json::json!({
-            "transfer": transfer, "mls": mls, "sandbox": true, "failure": null, "mls_reason": null, "mls_at": null,
-            "provider_updated_at": null, "synced_at": "2027-03-01T10:00:00Z", "receipt_received": null,
-            "evidence_sha256": null, "receipt_sha256": null,
-        });
-        let summary = Summary::read(&serde_json::to_vec(&summary).unwrap()).unwrap();
-        postman::record(&self.db, self.schema, delivery, summary).await.unwrap();
+    /// An accepted iPoštár upload whose transfer finally failed.
+    async fn failed_upload(&self, record: i64) -> (DocumentRevisionRequest, i64) {
+        let xml = format!("<Invoice>{record}</Invoice>");
+        let revision = self.issue(record, &xml).await;
+        let failed = Some(("FAILED", None));
+        let id = self.deliver(&self.ipostar, record, &revision, &xml, DeliveryStatus::Accepted, failed).await;
+        (revision, id)
+    }
+
+    async fn upload(&self, delivery: i64) -> postman::Tracked {
+        postman::tracked(&self.db, PROFILE, delivery).await.unwrap()
+    }
+
+    /// What a refresh does with the provider's answer.
+    async fn refresh(&self, upload: &postman::Tracked, transfer: &str, mls: Option<&str>) -> Result<(), tonic::Status> {
+        let (tx, _) = upload.attach(&self.db, PROFILE, summary(transfer, mls).into()).await?;
+        tx.commit().await.unwrap();
+        Ok(())
+    }
+
+    /// Decides after the provider answered with this report.
+    async fn settle(
+        &self, delivery: &api::Delivery, resolution: api::DeliveryResolution, transfer: &str, mls: Option<&str>,
+    ) -> Result<api::Delivery, tonic::Status> {
+        let upload = self.upload(delivery.id).await;
+        let report = summary(transfer, mls).into();
+        service::settle_tracked(&self.db, &decision(delivery, resolution), self.actor, &upload, report).await
+    }
+
+    async fn uploads(&self, record: i64) -> Vec<api::Delivery> {
+        service::list_deliveries(&self.db, PROFILE, IPOSTAR, record).await.unwrap()
     }
 
     async fn list(&self, revisions: &[DocumentRevisionRequest]) -> Vec<Sending> {
@@ -107,11 +146,19 @@ impl Fixture {
     }
 }
 
+fn decision(delivery: &api::Delivery, resolution: api::DeliveryResolution) -> api::ReconcileDeliveryRequest {
+    api::ReconcileDeliveryRequest {
+        profile_name: PROFILE.into(), delivery_id: delivery.id, expected_status: delivery.status,
+        document_sha256: delivery.document_sha256.clone(), resolution: resolution.into(),
+        evidence: "The recipient's side refused the transfer, ticket 12".into(),
+        provider_document_id: delivery.provider_document_id.clone(),
+    }
+}
+
 #[sqlx::test(migrations = false)]
 async fn every_delivery_result_has_one_state_and_the_same_action(pool: sqlx::PgPool) {
     let fixture = Fixture::new(&pool).await;
-    let ipostar = fixture.ipostar();
-    let own = &fixture.channel;
+    let (own, ipostar) = (&fixture.channel, &fixture.ipostar);
     let accepted = DeliveryStatus::Accepted;
     // Expected: state, may be sent, needs a person.
     let cases = [
@@ -121,15 +168,15 @@ async fn every_delivery_result_has_one_state_and_the_same_action(pool: sqlx::PgP
         (own, Some(DeliveryStatus::Rejected), None, State::Rejected, true, true),
         (own, Some(DeliveryStatus::Failed), None, State::Failed, true, true),
         (own, Some(accepted), None, State::Sent, false, false),
-        (&ipostar, Some(accepted), None, State::Unconfirmed, false, true),
-        (&ipostar, Some(accepted), Some(("QUEUED", None)), State::Sending, false, false),
-        (&ipostar, Some(accepted), Some(("SENDING", Some("REJECTED"))), State::Sending, false, false),
-        (&ipostar, Some(accepted), Some(("SENT", None)), State::Sent, false, false),
-        (&ipostar, Some(accepted), Some(("SENT", Some("ACCEPTED"))), State::Sent, false, false),
-        (&ipostar, Some(accepted), Some(("ISSUED", None)), State::IssuedWithoutTransfer, false, false),
-        (&ipostar, Some(accepted), Some(("FAILED", Some("ACCEPTED"))), State::Unconfirmed, false, true),
-        (&ipostar, Some(accepted), Some(("FAILED", None)), State::NotDelivered, false, true),
-        (&ipostar, Some(accepted), Some(("SENT", Some("REJECTED"))), State::NotDelivered, false, true),
+        (ipostar, Some(accepted), None, State::Unconfirmed, false, true),
+        (ipostar, Some(accepted), Some(("QUEUED", None)), State::Sending, false, false),
+        (ipostar, Some(accepted), Some(("SENDING", Some("REJECTED"))), State::Sending, false, false),
+        (ipostar, Some(accepted), Some(("SENT", None)), State::Sent, false, false),
+        (ipostar, Some(accepted), Some(("SENT", Some("ACCEPTED"))), State::Sent, false, false),
+        (ipostar, Some(accepted), Some(("ISSUED", None)), State::IssuedWithoutTransfer, false, false),
+        (ipostar, Some(accepted), Some(("FAILED", Some("ACCEPTED"))), State::Unconfirmed, false, true),
+        (ipostar, Some(accepted), Some(("FAILED", None)), State::NotDelivered, false, true),
+        (ipostar, Some(accepted), Some(("SENT", Some("REJECTED"))), State::NotDelivered, false, true),
     ];
     let mut expected = Vec::new();
     for (record, (channel, status, transfer, state, can_send, needs_action)) in (1..).zip(cases) {
@@ -215,7 +262,7 @@ async fn an_earlier_version_decides_unless_the_xml_is_identical(pool: sqlx::PgPo
     // The final failure of an earlier version has to be resolved first.
     let run = fixture.run().await;
     let first = edition(5, run, 1, "<J/>").await;
-    fixture.deliver(&fixture.ipostar(), 5, &first, "<J/>", DeliveryStatus::Accepted, Some(("FAILED", None))).await;
+    fixture.deliver(&fixture.ipostar, 5, &first, "<J/>", DeliveryStatus::Accepted, Some(("FAILED", None))).await;
     let second = edition(5, run, 2, "<K/>").await;
     let waiting = fixture.of(&second).await;
     assert_eq!((waiting.state, waiting.can_send, waiting.needs_action), (State::NotDelivered, false, true));
@@ -331,63 +378,159 @@ async fn pages_follow_the_deadline_and_skip_unreadable_invoices_first(pool: sqlx
 
 #[sqlx::test(migrations = false)]
 async fn a_final_failure_can_be_resolved_and_then_sent_again(pool: sqlx::PgPool) {
-    let fixture = Fixture::new(&pool).await;
-    let ipostar = fixture.ipostar();
-    let decide = |delivery: &api::Delivery, resolution: api::DeliveryResolution| api::ReconcileDeliveryRequest {
-        profile_name: PROFILE.into(), delivery_id: delivery.id, expected_status: delivery.status,
-        document_sha256: delivery.document_sha256.clone(), resolution: resolution.into(),
-        evidence: "The recipient's side refused the transfer, ticket 12".into(),
-        provider_document_id: delivery.provider_document_id.clone(),
-    };
-    let read = async |record| {
-        service::list_deliveries(&fixture.db, PROFILE, CHANNEL, record).await.unwrap().remove(0)
-    };
     use api::DeliveryResolution::{Accepted, NotAccepted};
+    let fixture = Fixture::new(&pool).await;
+    let ipostar = &fixture.ipostar;
 
     // An open, successful or missing report never releases the invoice.
     for (record, transfer) in (1..).zip([None, Some(("SENDING", None)), Some(("SENT", None)), Some(("ISSUED", None))]) {
         let xml = format!("<Invoice>{record}</Invoice>");
         let revision = fixture.issue(record, &xml).await;
-        fixture.deliver(&ipostar, record, &revision, &xml, DeliveryStatus::Accepted, transfer).await;
-        let delivery = read(record).await;
+        fixture.deliver(ipostar, record, &revision, &xml, DeliveryStatus::Accepted, transfer).await;
+        let delivery = fixture.uploads(record).await.remove(0);
         assert!(!delivery.can_reconcile, "{transfer:?}");
-        let error = service::reconcile_delivery(&fixture.db, &decide(&delivery, NotAccepted), fixture.actor)
+        let error = service::reconcile_delivery(&fixture.db, &decision(&delivery, NotAccepted), fixture.actor)
             .await.unwrap_err();
         assert_eq!(error.code(), tonic::Code::FailedPrecondition, "{transfer:?}");
     }
 
-    for (record, transfer) in (10..).zip([("FAILED", None), ("SENT", Some("REJECTED"))]) {
+    for (record, (transfer, mls)) in (10..).zip([("FAILED", None), ("SENT", Some("REJECTED"))]) {
         let xml = format!("<Invoice>{record}</Invoice>");
         let revision = fixture.issue(record, &xml).await;
-        let first = fixture.deliver(&ipostar, record, &revision, &xml, DeliveryStatus::Accepted, Some(transfer)).await;
-        let delivery = read(record).await;
+        let first = fixture.deliver(
+            ipostar, record, &revision, &xml, DeliveryStatus::Accepted, Some((transfer, mls)),
+        ).await;
+        let delivery = fixture.uploads(record).await.remove(0);
         assert!(delivery.can_reconcile);
-        let error = service::reconcile_delivery(&fixture.db, &decide(&delivery, Accepted), fixture.actor)
+        let error = service::reconcile_delivery(&fixture.db, &decision(&delivery, Accepted), fixture.actor)
             .await.unwrap_err();
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
-        let settled = service::reconcile_delivery(&fixture.db, &decide(&delivery, NotAccepted), fixture.actor)
-            .await.unwrap();
+        let settled = fixture.settle(&delivery, NotAccepted, transfer, mls).await.unwrap();
         assert_eq!(settled.status(), api::DeliveryStatus::Rejected);
-        assert_eq!(settled.reconciliation.unwrap().previous_status(), api::DeliveryStatus::Accepted);
+        let reconciliation = settled.reconciliation.unwrap();
+        assert_eq!(reconciliation.previous_status(), api::DeliveryStatus::Accepted);
+        assert!(!reconciliation.contradicted && !settled.can_reconcile);
         let sending = fixture.of(&revision).await;
         assert_eq!((sending.state, sending.can_send, sending.needs_action), (State::Rejected, true, true));
         // Only a new manual send creates another delivery.
-        assert_eq!(service::list_deliveries(&fixture.db, PROFILE, CHANNEL, record).await.unwrap().len(), 1);
-        let second = fixture.deliver(&ipostar, record, &revision, &xml, DeliveryStatus::Accepted, Some(("SENT", None))).await;
+        assert_eq!(fixture.uploads(record).await.len(), 1);
+        let second = fixture.deliver(ipostar, record, &revision, &xml, DeliveryStatus::Accepted, Some(("SENT", None))).await;
         assert_ne!(first, second);
         assert_eq!(fixture.of(&revision).await.state, State::Sent);
     }
+}
 
-    // An upload confirmed by hand and failed later keeps both decisions.
-    let revision = fixture.issue(20, "<Invoice/>").await;
-    let id = fixture.deliver(&fixture.channel, 20, &revision, "<Invoice/>", DeliveryStatus::Unconfirmed, None).await;
-    let mut confirmed = decide(&read(20).await, Accepted);
-    confirmed.provider_document_id = "provider-20".into();
-    confirmed.evidence = "Provider portal, case 20".into();
-    service::reconcile_delivery(&fixture.db, &confirmed, fixture.actor).await.unwrap();
-    fixture.track(id, "FAILED", None).await;
-    let settled = service::reconcile_delivery(&fixture.db, &decide(&read(20).await, NotAccepted), fixture.actor)
-        .await.unwrap();
-    let evidence = settled.reconciliation.unwrap().evidence;
-    assert!(evidence.starts_with("The recipient's side refused") && evidence.contains("Provider portal, case 20"));
+#[sqlx::test(migrations = false)]
+async fn a_release_needs_a_fresh_final_failure(pool: sqlx::PgPool) {
+    use api::DeliveryResolution::NotAccepted;
+    let fixture = Fixture::new(&pool).await;
+    let (revision, id) = fixture.failed_upload(1).await;
+    let delivery = fixture.uploads(1).await.remove(0);
+    assert!(delivery.can_reconcile);
+
+    // Without an answer from the provider nothing changes.
+    service::reconcile_delivery(&fixture.db, &decision(&delivery, NotAccepted), fixture.actor).await.unwrap_err();
+    assert_eq!(fixture.uploads(1).await, [delivery.clone()]);
+
+    // An answer that cannot follow the stored one is not evidence.
+    let error = fixture.settle(&delivery, NotAccepted, "QUEUED", None).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(fixture.uploads(1).await, [delivery.clone()]);
+
+    // A failure read before another report was stored may be out of date.
+    let outdated = fixture.upload(id).await;
+
+    // The recipient's side confirmed the invoice after the stored failure.
+    let error = fixture.settle(&delivery, NotAccepted, "FAILED", Some("ACCEPTED")).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    let kept = fixture.uploads(1).await.remove(0);
+    assert_eq!((kept.status(), kept.can_reconcile), (api::DeliveryStatus::Accepted, false));
+    assert_eq!(kept.tracking.unwrap().mls(), api::MlsStatus::Accepted);
+    assert!(kept.reconciliation.is_none());
+    let sending = fixture.of(&revision).await;
+    assert_eq!((sending.state, sending.can_send, sending.needs_action), (State::Unconfirmed, false, true));
+
+    let error = service::settle_tracked(
+        &fixture.db, &decision(&delivery, NotAccepted), fixture.actor, &outdated, summary("FAILED", None).into(),
+    ).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(fixture.of(&revision).await.state, State::Unconfirmed);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_late_report_against_a_release_is_kept_and_blocks_sending(pool: sqlx::PgPool) {
+    use api::DeliveryResolution::{Accepted, NotAccepted};
+    let fixture = Fixture::new(&pool).await;
+    let table = fixture.channel.table_id;
+    let (revision, id) = fixture.failed_upload(1).await;
+    // The refresh starts first. The release stores its own newer report.
+    let refresh = fixture.upload(id).await;
+    let delivery = fixture.uploads(1).await.remove(0);
+    let released = fixture.settle(&delivery, NotAccepted, "FAILED", Some("REJECTED")).await.unwrap();
+    assert!(!released.can_reconcile);
+    assert!(fixture.of(&revision).await.can_send);
+
+    // A send that has not started yet waits for the refresh and sees it.
+    let (stored, _) = refresh.attach(&fixture.db, PROFILE, summary("FAILED", Some("ACCEPTED")).into()).await.unwrap();
+    let mut sender = fixture.db.begin().await.unwrap();
+    let digest = sha256_hex(b"<Invoice>1</Invoice>");
+    {
+        let decide = async {
+            storage::lock_deliveries(&mut sender, fixture.schema, table, 1).await.unwrap();
+            of(&mut sender, Edition {
+                schema_id: fixture.schema, table_id: table, record_id: 1,
+                revision: &revision, xml_sha256: &digest, latest: true,
+            }).await.unwrap()
+        };
+        tokio::pin!(decide);
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(300), &mut decide).await.is_err());
+        stored.commit().await.unwrap();
+        let sending = decide.await;
+        assert!(sending.blocked && !sending.can_send);
+    }
+    sender.rollback().await.unwrap();
+    let sending = fixture.of(&revision).await;
+    assert_eq!((sending.state, sending.can_send, sending.needs_action), (State::Unconfirmed, false, true));
+    assert_eq!(sending.delivery.unwrap().id, id);
+    let mut connection = fixture.db.acquire().await.unwrap();
+    let standalone = storage::standalone_dispatch(
+        &mut connection, fixture.schema, &fixture.ipostar, 1, "<Invoice>1</Invoice>",
+    ).await.unwrap();
+    assert_ne!(standalone, storage::StandaloneDispatch::Ready);
+    drop(connection);
+
+    // The decision stays visible as contradicted and can only be taken back.
+    let contradicted = fixture.uploads(1).await.remove(0);
+    assert_eq!((contradicted.status(), contradicted.can_reconcile), (api::DeliveryStatus::Rejected, true));
+    assert!(contradicted.reconciliation.as_ref().unwrap().contradicted);
+    let error = service::reconcile_delivery(&fixture.db, &decision(&contradicted, NotAccepted), fixture.actor)
+        .await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    let mut input = decision(&contradicted, Accepted);
+    input.evidence = "The recipient has the invoice, ticket 13".into();
+    let restored = service::settle_tracked(
+        &fixture.db, &input, fixture.actor, &fixture.upload(id).await, summary("FAILED", Some("ACCEPTED")).into(),
+    ).await.unwrap();
+    assert_eq!(restored.status(), api::DeliveryStatus::Accepted);
+    let reconciliation = restored.reconciliation.unwrap();
+    assert!(!reconciliation.contradicted);
+    // Both decisions stay on record.
+    assert!(reconciliation.evidence.starts_with("The recipient has the invoice"));
+    assert!(reconciliation.evidence.contains("ticket 12"));
+    assert!(!fixture.of(&revision).await.can_send);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_late_report_after_a_new_send_is_shown_without_reopening_the_old_one(pool: sqlx::PgPool) {
+    let fixture = Fixture::new(&pool).await;
+    let (revision, id) = fixture.failed_upload(1).await;
+    let delivery = fixture.uploads(1).await.remove(0);
+    fixture.settle(&delivery, api::DeliveryResolution::NotAccepted, "FAILED", None).await.unwrap();
+    let xml = "<Invoice>1</Invoice>";
+    fixture.deliver(&fixture.ipostar, 1, &revision, xml, DeliveryStatus::Accepted, Some(("SENT", None))).await;
+    fixture.refresh(&fixture.upload(id).await, "FAILED", Some("ACCEPTED")).await.unwrap();
+    let old = fixture.uploads(1).await.into_iter().find(|delivery| delivery.id == id).unwrap();
+    assert!(old.reconciliation.unwrap().contradicted && !old.can_reconcile);
+    let sending = fixture.of(&revision).await;
+    assert_eq!((sending.state, sending.can_send), (State::Sent, false));
 }

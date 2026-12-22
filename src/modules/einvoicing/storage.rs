@@ -509,6 +509,28 @@ impl DeliveryStatus {
     }
 }
 
+/// Released for another send as finally failed, but the provider's latest
+/// report says otherwise. It counts as accepted wherever sending is decided.
+pub(super) const CONTRADICTED: &str = "delivery.status = 'rejected' AND delivery.previous_status IS NOT DISTINCT FROM 'accepted'
+     AND delivery.progress IS DISTINCT FROM 'undelivered'";
+
+/// A provider report is stored under the same row locks. It either comes first
+/// and blocks this send, or waits until the send is reserved.
+pub(super) async fn lock_deliveries(
+    connection: &mut PgConnection,
+    schema_id: i64,
+    table_id: i64,
+    record_id: i64,
+) -> Result<(), Status> {
+    sqlx::query(
+        "SELECT id FROM einvoicing_deliveries WHERE schema_id = $1 AND source_table_id = $2 AND record_id = $3
+         ORDER BY id FOR UPDATE",
+    )
+    .bind(schema_id).bind(table_id).bind(record_id)
+    .execute(connection).await.map_err(crate::error::internal)?;
+    Ok(())
+}
+
 /// Finalization takes the same run lock. Read the latest issue after
 /// acquiring it, and hold it only until the durable reservation commits.
 pub(super) async fn lock_for_send(
@@ -619,16 +641,16 @@ pub(super) async fn number_conflicts(
             .bind(key).bind(schema_id)
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
     }
-    sqlx::query_scalar(
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT EXISTS (SELECT 1 FROM doc_draft_cycles
                         WHERE schema_id = $1 AND invoice_number_key = $2
                           AND finalized_at IS NOT NULL AND discarded_at IS NULL
                           AND ($3 OR (corrects_xml_sha256 IS NULL) = $4))
-             OR EXISTS (SELECT 1 FROM einvoicing_deliveries
+             OR EXISTS (SELECT 1 FROM einvoicing_deliveries delivery
                         WHERE schema_id = $1 AND invoice_number_key = $2
-                          AND NOT retried AND status IN ('pending', 'accepted', 'failed', 'unconfirmed')
+                          AND NOT retried AND (status IN ('pending', 'accepted', 'failed', 'unconfirmed') OR ({CONTRADICTED}))
                           AND ($3 OR (corrects_xml_sha256 IS NULL) = $4))",
-    )
+    )))
     .bind(schema_id).bind(number_key)
     .bind(matches!(kind, NewCorrection)).bind(!matches!(kind, Invoice))
     .fetch_one(connection).await.map_err(crate::error::internal)
@@ -795,8 +817,8 @@ pub(super) async fn standalone_dispatch(
 ) -> Result<StandaloneDispatch, Status> {
     let retry_digest = (channel.protocol == Protocol::Ipostar)
         .then(|| crate::digest::sha256_hex(xml.as_bytes()));
-    let (accepted, unresolved) = sqlx::query_as::<_, (bool, bool)>(
-        "SELECT COALESCE(bool_or(status = 'accepted'), FALSE),
+    let (accepted, unresolved) = sqlx::query_as::<_, (bool, bool)>(sqlx::AssertSqlSafe(format!(
+        "SELECT COALESCE(bool_or(status = 'accepted' OR ({CONTRADICTED})), FALSE),
                 COALESCE(bool_or(status IN ('pending', 'unconfirmed') OR
                     (status = 'failed' AND (
                         document_run_id IS NULL AND document_revision IS NULL
@@ -805,10 +827,10 @@ pub(super) async fn standalone_dispatch(
                         AND lower(route->>'participant_id') = lower($8)
                         AND retry_until > clock_timestamp() + INTERVAL '10 minutes'
                     ) IS NOT TRUE)), FALSE)
-         FROM einvoicing_deliveries
+         FROM einvoicing_deliveries delivery
          WHERE schema_id = $1 AND channel_id = $2 AND source_table_id = $3 AND record_id = $4
            AND NOT retried",
-    )
+    )))
     .bind(schema_id).bind(channel.id).bind(channel.table_id).bind(record_id)
     .bind(retry_digest).bind(channel.protocol.as_str()).bind(&channel.endpoint).bind(&channel.participant_id)
     .fetch_one(connection).await.map_err(crate::error::internal)?;
@@ -893,6 +915,7 @@ struct DeliveryRow {
     idempotency_key: uuid::Uuid,
     retried: bool,
     can_reconcile: bool,
+    contradicted: bool,
     protocol: String,
     endpoint: String,
     previous_status: Option<String>,
@@ -907,19 +930,25 @@ pub(crate) async fn deliveries(
     channel: &Channel,
     record_id: Option<i64>,
 ) -> Result<Vec<api::Delivery>, Status> {
-    let rows = sqlx::query_as::<_, DeliveryRow>(
+    let rows = sqlx::query_as::<_, DeliveryRow>(sqlx::AssertSqlSafe(format!(
         "SELECT delivery.id, record_id, status, http_status, response, document_sha256, provider_document_id,
                 archive_id, archive_requested, delivery.created_at, profile.name AS profile_name, document_run_id,
                 document_revision, idempotency_key, retried, previous_status, resolution_evidence, resolved_by, resolved_at,
                 delivery.route->>'protocol' AS protocol, delivery.route->>'endpoint' AS endpoint,
                 (SELECT summary FROM einvoicing_tracking WHERE delivery_id = delivery.id ORDER BY id DESC LIMIT 1) AS tracking,
                 NOT retried AND (status IN ('failed', 'unconfirmed') OR (status = 'accepted' AND progress = 'undelivered')
-                    OR (status = 'pending' AND delivery.created_at < clock_timestamp() - INTERVAL '15 minutes')) AS can_reconcile
+                    OR (status = 'pending' AND delivery.created_at < clock_timestamp() - INTERVAL '15 minutes')
+                    OR ({CONTRADICTED} AND NOT EXISTS (
+                        SELECT 1 FROM einvoicing_deliveries other
+                        WHERE other.schema_id = delivery.schema_id AND other.source_table_id = delivery.source_table_id
+                          AND other.record_id = delivery.record_id AND other.id <> delivery.id AND NOT other.retried
+                          AND other.status IN ('pending', 'accepted', 'failed', 'unconfirmed')))) AS can_reconcile,
+                {CONTRADICTED} AS contradicted
          FROM einvoicing_deliveries delivery
          JOIN schemas profile ON profile.id = delivery.schema_id
          WHERE channel_id = $1 AND ($2::BIGINT IS NULL OR record_id = $2)
          ORDER BY delivery.id DESC",
-    )
+    )))
     .bind(channel.id)
     .bind(record_id)
     .fetch_all(&mut *connection)
@@ -956,6 +985,7 @@ pub(crate) async fn deliveries(
                         evidence,
                         decided_by: actor.to_string(),
                         decided_at: at.to_jiff().to_string(),
+                        contradicted: row.contradicted,
                     }),
                     (None, None, None, None) => None,
                     _ => return Err(crate::error::data_loss("Incomplete delivery reconciliation")),

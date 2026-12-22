@@ -3283,6 +3283,7 @@ server-76a832c965bf = the document is to be archived, and you may not insert int
 server-66739c16a360 = Delivery not found
 server-delivery-reconciliation-invalid = Choose the verified outcome and enter supporting evidence. If the provider accepted the document, include its provider ID.
 server-delivery-reconciliation-stale = This submission is active, has changed or is already resolved. Refresh the delivery history.
+server-delivery-outcome-changed = The provider now reports a different outcome. Its report was saved and your decision was not. Check the delivery again.
 server-delivery-unresolved = A previous submission is pending or uncertain. Check the delivery history before sending again.
 server-90993cf45827 = Received document not found
 server-ad09c6f4eed5 = Only accepted deliveries can be archived

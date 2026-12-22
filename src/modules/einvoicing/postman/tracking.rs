@@ -5,7 +5,7 @@ use common::proto::kompress::einvoicing as api;
 use digital_postman::{Direction, MlsStatus, TransferStatus};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::{Code, Status};
 
 use super::super::storage::{self, Channel, DeliveryStatus};
@@ -277,6 +277,12 @@ pub(in crate::modules::einvoicing) struct Report {
     receipt: Vec<u8>,
 }
 
+impl From<Summary> for Report {
+    fn from(summary: Summary) -> Self {
+        Self { summary, evidence: String::new(), receipt: vec![] }
+    }
+}
+
 impl Report {
     pub(in crate::modules::einvoicing) async fn save(
         &self,
@@ -330,13 +336,7 @@ pub(in crate::modules::einvoicing) async fn record(
 ) -> Result<(), Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     if lock_latest(&mut tx, schema, delivery).await?.is_none() {
-        Report {
-            summary,
-            evidence: String::new(),
-            receipt: vec![],
-        }
-        .save(&mut tx, delivery)
-        .await?;
+        Report::from(summary).save(&mut tx, delivery).await?;
     }
     tx.commit().await.map_err(crate::error::database)
 }
@@ -425,12 +425,23 @@ struct Target {
     previous: Option<i64>,
 }
 
-pub(in crate::modules::einvoicing) async fn sync(
+/// An upload the provider accepted, also after it was released as finally
+/// failed, with the report that was the latest when it was read.
+pub(in crate::modules::einvoicing) struct Tracked {
+    schema: i64,
+    delivery: i64,
+    channel: Channel,
+    record_id: i64,
+    xml: String,
+    provider_document_id: String,
+    previous: Option<i64>,
+}
+
+pub(in crate::modules::einvoicing) async fn tracked(
     db: &DatabaseContext,
-    input: &api::SyncDeliveryRequest,
-) -> Result<api::Delivery, Status> {
-    let profile = &input.profile_name;
-    let delivery = input.delivery_id;
+    profile: &str,
+    delivery: i64,
+) -> Result<Tracked, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema = service::require_enabled(&mut tx, profile).await?;
     let target = sqlx::query_as::<_, Target>(
@@ -438,7 +449,8 @@ pub(in crate::modules::einvoicing) async fn sync(
                 (SELECT MAX(id) FROM einvoicing_tracking WHERE delivery_id = d.id) AS previous
          FROM einvoicing_deliveries d
          JOIN einvoicing_channels c ON c.schema_id = d.schema_id AND c.id = d.channel_id
-         WHERE d.schema_id = $1 AND d.id = $2 AND d.status = 'accepted' AND d.provider_document_id <> ''
+         WHERE d.schema_id = $1 AND d.id = $2 AND d.provider_document_id <> ''
+           AND (d.status = 'accepted' OR (d.status = 'rejected' AND d.previous_status = 'accepted'))
            AND c.protocol = $3 AND d.route->>'protocol' = c.protocol AND d.route->>'endpoint' = c.endpoint
            AND lower(d.route->>'participant_id') = lower(c.participant_id)",
     )
@@ -450,56 +462,79 @@ pub(in crate::modules::einvoicing) async fn sync(
     if sha256_hex(target.xml.as_bytes()) != target.document_sha256 {
         return Err(damaged());
     }
+    Ok(Tracked {
+        schema, delivery, channel, record_id: target.record_id, xml: target.xml,
+        provider_document_id: target.provider_document_id, previous: target.previous,
+    })
+}
 
-    let report = verify_submission(
-        db,
-        profile,
-        schema,
-        &channel,
-        &target.provider_document_id,
-        &target.xml,
-    )
-    .await?;
+impl Tracked {
+    pub(in crate::modules::einvoicing) async fn ask(
+        &self,
+        db: &DatabaseContext,
+        profile: &str,
+    ) -> Result<Report, Status> {
+        verify_submission(db, profile, self.schema, &self.channel, &self.provider_document_id, &self.xml).await
+    }
 
-    let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    if service::require_enabled(&mut tx, profile).await? != schema {
-        return Err(changed());
-    }
-    storage::lock_receiver(&mut tx, schema, &channel).await?;
-    let latest = lock_latest(&mut tx, schema, delivery).await?;
-    if latest.as_ref().map(|(id, _)| *id) != target.previous {
-        return Err(changed());
-    }
-    let unchanged = match latest {
-        Some((id, bytes)) => {
-            let mut last = Summary::read(&bytes)?;
-            if !report.summary.follows(&last) {
-                return Err(changed());
-            }
-            last.synced_at = report.summary.synced_at;
-            (last == report.summary).then_some(id)
+    /// Store the provider's answer. The open transaction still locks the
+    /// delivery, so the caller can decide on exactly this report.
+    pub(in crate::modules::einvoicing) async fn attach(
+        &self,
+        db: &DatabaseContext,
+        profile: &str,
+        report: Report,
+    ) -> Result<(Transaction<'static, Postgres>, Progress), Status> {
+        let progress = report.summary.progress();
+        let mut tx = db.begin().await.map_err(crate::error::internal)?;
+        if service::require_enabled(&mut tx, profile).await? != self.schema {
+            return Err(changed());
         }
-        None => None,
-    };
-    if let Some(id) = unchanged {
-        // A poll with identical evidence does not duplicate receipt blobs.
-        sqlx::query("UPDATE einvoicing_tracking SET summary = $2 WHERE id = $1")
-            .bind(id)
-            .bind(serde_json::to_vec(&report.summary).map_err(crate::error::internal)?)
-            .execute(&mut *tx)
-            .await
-            .map_err(crate::error::database)?;
-    } else {
-        report.save(&mut tx, delivery).await?;
+        storage::lock_receiver(&mut tx, self.schema, &self.channel).await?;
+        let latest = lock_latest(&mut tx, self.schema, self.delivery).await?;
+        // Another report was stored meanwhile and this one may be older. Never
+        // let it renew a final failure, and never lose it when it denies one.
+        if latest.as_ref().map(|(id, _)| *id) != self.previous && progress == Progress::Undelivered {
+            return Err(changed());
+        }
+        let unchanged = match latest {
+            Some((id, bytes)) => {
+                let mut last = Summary::read(&bytes)?;
+                if !report.summary.follows(&last) {
+                    return Err(changed());
+                }
+                last.synced_at = report.summary.synced_at;
+                (last == report.summary).then_some(id)
+            }
+            None => None,
+        };
+        if let Some(id) = unchanged {
+            // A poll with identical evidence does not duplicate receipt blobs.
+            sqlx::query("UPDATE einvoicing_tracking SET summary = $2 WHERE id = $1")
+                .bind(id)
+                .bind(serde_json::to_vec(&report.summary).map_err(crate::error::internal)?)
+                .execute(&mut *tx)
+                .await
+                .map_err(crate::error::database)?;
+        } else {
+            report.save(&mut tx, self.delivery).await?;
+        }
+        Ok((tx, progress))
     }
-    let result = storage::deliveries(&mut tx, &channel, Some(target.record_id))
+}
+
+pub(in crate::modules::einvoicing) async fn sync(
+    db: &DatabaseContext,
+    input: &api::SyncDeliveryRequest,
+) -> Result<api::Delivery, Status> {
+    let upload = tracked(db, &input.profile_name, input.delivery_id).await?;
+    let report = upload.ask(db, &input.profile_name).await?;
+    let (mut tx, _) = upload.attach(db, &input.profile_name, report).await?;
+    let result = storage::deliveries(&mut tx, &upload.channel, Some(upload.record_id))
         .await?
         .into_iter()
-        .find(|row| row.id == delivery)
+        .find(|row| row.id == upload.delivery)
         .ok_or_else(archive::delivery_not_found)?;
-    if result.status() != api::DeliveryStatus::Accepted {
-        return Err(changed());
-    }
     tx.commit().await.map_err(crate::error::database)?;
     Ok(result)
 }

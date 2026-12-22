@@ -312,6 +312,9 @@ async fn prepare(
             };
             let superseded = snapshot.history.iter()
                 .any(|edition| edition.finalized && edition.last_revision > snapshot.version_number);
+            if operation == Operation::Send {
+                storage::lock_deliveries(tx, schema_id, table_id, record_id).await?;
+            }
             let sending = sending::of(tx, sending::Edition {
                 schema_id, table_id, record_id, revision, xml_sha256: &saved.xml_sha256, latest: !superseded,
             }).await?;
@@ -363,6 +366,9 @@ async fn prepare(
         schema_id, table_id, record_id, tables: &source_table_ids,
     }, &document, &xml, &mut checked, None, review::Records::Live(&template)).await?;
     delivery_readiness(&channel, &mut checked, Severity::Error);
+    if operation == Operation::Send {
+        storage::lock_deliveries(tx, schema_id, table_id, record_id).await?;
+    }
     let dispatch = storage::standalone_dispatch(tx, schema_id, &channel, record_id, &xml).await?;
     if dispatch == StandaloneDispatch::Unresolved {
         checked.issues.push(unresolved_delivery(&channel));
@@ -608,6 +614,114 @@ pub(crate) async fn send_document(
     })
 }
 
+/// A decision checked against the delivery it settles, whose row it locks.
+struct Decision {
+    schema: i64,
+    channel: Channel,
+    record_id: i64,
+    xml: String,
+    protocol: Protocol,
+    status: String,
+    resolution: DeliveryStatus,
+    evidence: String,
+    provider_id: String,
+    /// The provider accepted the upload before. Only its report can settle it.
+    tracked: bool,
+}
+
+fn stale_decision() -> Status {
+    crate::i18n::status(tonic::Code::FailedPrecondition, "server-delivery-reconciliation-stale")
+}
+
+impl Decision {
+    async fn read(
+        tx: &mut Transaction<'_, Postgres>,
+        input: &api::ReconcileDeliveryRequest,
+    ) -> Result<Self, Status> {
+        let invalid = || crate::i18n::status(tonic::Code::InvalidArgument, "server-delivery-reconciliation-invalid");
+        let resolution = match api::DeliveryResolution::try_from(input.resolution) {
+            Ok(api::DeliveryResolution::Accepted) => DeliveryStatus::Accepted,
+            Ok(api::DeliveryResolution::NotAccepted) => DeliveryStatus::Rejected,
+            _ => return Err(invalid()),
+        };
+        let evidence = input.evidence.trim();
+        let provider_id = input.provider_document_id.trim();
+        if evidence.is_empty() || evidence.chars().count() > 2000 || provider_id.chars().count() > 512
+            || evidence.contains('\0') || provider_id.contains('\0')
+        {
+            return Err(invalid());
+        }
+        let schema = require_enabled(tx, &input.profile_name).await?;
+        let (name, record_id, xml, protocol, status) = sqlx::query_as::<_, (String, i64, String, String, String)>(
+            "SELECT channel.name, delivery.record_id, delivery.xml, delivery.route->>'protocol', delivery.status
+             FROM einvoicing_deliveries delivery
+             JOIN einvoicing_channels channel ON channel.id = delivery.channel_id AND channel.schema_id = delivery.schema_id
+             WHERE delivery.schema_id = $1 AND delivery.id = $2 FOR UPDATE OF delivery",
+        )
+        .bind(schema).bind(input.delivery_id)
+        .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
+        .ok_or_else(super::archive::delivery_not_found)?;
+        let channel = storage::load_channel(tx, schema, &name).await?;
+        let delivery = storage::deliveries(tx, &channel, Some(record_id)).await?
+            .into_iter().find(|row| row.id == input.delivery_id).ok_or_else(stale_decision)?;
+        if !delivery.can_reconcile || delivery.status != input.expected_status
+            || delivery.document_sha256 != input.document_sha256
+        {
+            return Err(stale_decision());
+        }
+        // An accepted upload can only be released, and a contradicted release
+        // can only be taken back.
+        let accepted = delivery.status() == api::DeliveryStatus::Accepted;
+        let contradicted = delivery.reconciliation.as_ref().is_some_and(|earlier| earlier.contradicted);
+        if (accepted && resolution == DeliveryStatus::Accepted) || (contradicted && resolution != DeliveryStatus::Accepted) {
+            return Err(invalid());
+        }
+        // Keep every decision made about this delivery.
+        let evidence = match &delivery.reconciliation {
+            Some(earlier) => format!("{evidence}\n\n{} {}: {}", earlier.decided_at, earlier.decided_by, earlier.evidence),
+            None => evidence.to_string(),
+        };
+        if crate::digest::sha256_hex(xml.as_bytes()) != delivery.document_sha256 {
+            return Err(crate::error::data_loss("Delivered invoice XML digest mismatch"));
+        }
+        let protocol = Protocol::parse(&protocol)?;
+        if (!delivery.provider_document_id.is_empty() && provider_id != delivery.provider_document_id)
+            || (resolution == DeliveryStatus::Accepted && protocol.postman().is_some()
+                && provider_id.is_empty())
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            schema, channel, record_id, xml, protocol, status, resolution, evidence,
+            provider_id: provider_id.to_string(), tracked: accepted || contradicted,
+        })
+    }
+
+    async fn record(
+        self,
+        mut tx: Transaction<'_, Postgres>,
+        input: &api::ReconcileDeliveryRequest,
+        actor: Uuid,
+    ) -> Result<api::Delivery, Status> {
+        let updated = sqlx::query(
+            "UPDATE einvoicing_deliveries
+             SET previous_status = status, status = $3, resolution_evidence = $4, resolved_by = $5,
+                 resolved_at = clock_timestamp(), provider_document_id = $6
+             WHERE schema_id = $1 AND id = $2 AND NOT retried AND status = $7 AND document_sha256 = $8",
+        )
+        .bind(self.schema).bind(input.delivery_id).bind(self.resolution.as_str()).bind(self.evidence).bind(actor)
+        .bind(self.provider_id).bind(DeliveryStatus::parse(&self.status)?.as_str()).bind(&input.document_sha256)
+        .execute(&mut *tx).await.map_err(crate::error::database)?;
+        if updated.rows_affected() != 1 {
+            return Err(stale_decision());
+        }
+        let updated = storage::deliveries(&mut tx, &self.channel, Some(self.record_id)).await?
+            .into_iter().find(|row| row.id == input.delivery_id).ok_or_else(stale_decision)?;
+        tx.commit().await.map_err(crate::error::database)?;
+        Ok(updated)
+    }
+}
+
 /// Only provider evidence can close a submission whose outcome is unknown, or
 /// release an invoice whose accepted upload finally failed.
 /// Lock the same row a retry would claim. This operation never sends XML.
@@ -616,84 +730,45 @@ pub(crate) async fn reconcile_delivery(
     input: &api::ReconcileDeliveryRequest,
     actor: Uuid,
 ) -> Result<api::Delivery, Status> {
-    let invalid = || crate::i18n::status(tonic::Code::InvalidArgument, "server-delivery-reconciliation-invalid");
-    let stale = || crate::i18n::status(tonic::Code::FailedPrecondition, "server-delivery-reconciliation-stale");
-    let resolution = match api::DeliveryResolution::try_from(input.resolution) {
-        Ok(api::DeliveryResolution::Accepted) => DeliveryStatus::Accepted,
-        Ok(api::DeliveryResolution::NotAccepted) => DeliveryStatus::Rejected,
-        _ => return Err(invalid()),
-    };
-    let evidence = input.evidence.trim();
-    let provider_id = input.provider_document_id.trim();
-    if evidence.is_empty() || evidence.chars().count() > 2000 || provider_id.chars().count() > 512
-        || evidence.contains('\0') || provider_id.contains('\0')
-    {
-        return Err(invalid());
-    }
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let schema = require_enabled(&mut tx, &input.profile_name).await?;
-    let (name, record_id, xml, protocol, status) = sqlx::query_as::<_, (String, i64, String, String, String)>(
-        "SELECT channel.name, delivery.record_id, delivery.xml, delivery.route->>'protocol', delivery.status
-         FROM einvoicing_deliveries delivery
-         JOIN einvoicing_channels channel ON channel.id = delivery.channel_id AND channel.schema_id = delivery.schema_id
-         WHERE delivery.schema_id = $1 AND delivery.id = $2 FOR UPDATE OF delivery",
-    )
-    .bind(schema).bind(input.delivery_id)
-    .fetch_optional(&mut *tx).await.map_err(crate::error::internal)?
-    .ok_or_else(super::archive::delivery_not_found)?;
-    let channel = storage::load_channel(&mut tx, schema, &name).await?;
-    let find = |row: &api::Delivery| row.id == input.delivery_id;
-    let delivery = storage::deliveries(&mut tx, &channel, Some(record_id)).await?
-        .into_iter().find(find).ok_or_else(stale)?;
-    if !delivery.can_reconcile || delivery.status != input.expected_status
-        || delivery.document_sha256 != input.document_sha256
-    {
-        return Err(stale());
-    }
-    if delivery.status() == api::DeliveryStatus::Accepted && resolution == DeliveryStatus::Accepted {
-        return Err(invalid());
-    }
-    // An upload confirmed by hand can still fail finally. Keep both decisions.
-    let evidence = match &delivery.reconciliation {
-        Some(earlier) => format!("{evidence}\n\n{} {}: {}", earlier.decided_at, earlier.decided_by, earlier.evidence),
-        None => evidence.to_string(),
-    };
-    if crate::digest::sha256_hex(xml.as_bytes()) != delivery.document_sha256 {
-        return Err(crate::error::data_loss("Delivered invoice XML digest mismatch"));
-    }
-    let protocol = Protocol::parse(&protocol)?;
-    if (!delivery.provider_document_id.is_empty() && provider_id != delivery.provider_document_id)
-        || (resolution == DeliveryStatus::Accepted && protocol.postman().is_some()
-            && provider_id.is_empty())
-    {
-        return Err(invalid());
-    }
-    if protocol == Protocol::Ipostar && resolution == DeliveryStatus::Accepted {
+    let decision = Decision::read(&mut tx, input).await?;
+    if decision.tracked {
         tx.rollback().await.map_err(crate::error::internal)?;
-        let report = postman::verify_submission(db, &input.profile_name, schema, &channel, provider_id, &xml).await?;
+        let upload = postman::tracked(db, &input.profile_name, input.delivery_id).await?;
+        let report = upload.ask(db, &input.profile_name).await?;
+        return settle_tracked(db, input, actor, &upload, report).await;
+    }
+    if decision.protocol == Protocol::Ipostar && decision.resolution == DeliveryStatus::Accepted {
+        tx.rollback().await.map_err(crate::error::internal)?;
+        let report = postman::verify_submission(
+            db, &input.profile_name, decision.schema, &decision.channel, &decision.provider_id, &decision.xml,
+        ).await?;
         tx = db.begin().await.map_err(crate::error::internal)?;
-        if require_enabled(&mut tx, &input.profile_name).await? != schema {
-            return Err(stale());
+        if require_enabled(&mut tx, &input.profile_name).await? != decision.schema {
+            return Err(stale_decision());
         }
-        storage::lock_receiver(&mut tx, schema, &channel).await?;
+        storage::lock_receiver(&mut tx, decision.schema, &decision.channel).await?;
         report.save(&mut tx, input.delivery_id).await?;
     }
-    let updated = sqlx::query(
-        "UPDATE einvoicing_deliveries
-         SET previous_status = status, status = $3, resolution_evidence = $4, resolved_by = $5,
-             resolved_at = clock_timestamp(), provider_document_id = $6
-         WHERE schema_id = $1 AND id = $2 AND NOT retried AND status = $7 AND document_sha256 = $8",
-    )
-    .bind(schema).bind(input.delivery_id).bind(resolution.as_str()).bind(evidence).bind(actor).bind(provider_id)
-    .bind(DeliveryStatus::parse(&status)?.as_str()).bind(&input.document_sha256)
-    .execute(&mut *tx).await.map_err(crate::error::database)?;
-    if updated.rows_affected() != 1 {
-        return Err(stale());
+    decision.record(tx, input, actor).await
+}
+
+/// The stored report may be old. Decide only on the one just given by the
+/// provider, and keep it even when it speaks against the decision.
+pub(super) async fn settle_tracked(
+    db: &DatabaseContext,
+    input: &api::ReconcileDeliveryRequest,
+    actor: Uuid,
+    upload: &postman::Tracked,
+    report: postman::Report,
+) -> Result<api::Delivery, Status> {
+    let (mut tx, progress) = upload.attach(db, &input.profile_name, report).await?;
+    let release = input.resolution() == api::DeliveryResolution::NotAccepted;
+    if release != (progress == postman::Progress::Undelivered) {
+        tx.commit().await.map_err(crate::error::database)?;
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-delivery-outcome-changed"));
     }
-    let updated = storage::deliveries(&mut tx, &channel, Some(record_id)).await?
-        .into_iter().find(find).ok_or_else(stale)?;
-    tx.commit().await.map_err(crate::error::database)?;
-    Ok(updated)
+    Decision::read(&mut tx, input).await?.record(tx, input, actor).await
 }
 
 /// How a checked document goes out, once nothing it needs is missing.

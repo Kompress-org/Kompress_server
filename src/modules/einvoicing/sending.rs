@@ -8,7 +8,7 @@ use tonic::Status;
 
 use super::postman::{Progress, Summary};
 use super::protocol::Protocol;
-use super::storage::DeliveryStatus;
+use super::storage::{CONTRADICTED, DeliveryStatus};
 
 #[cfg(test)]
 mod tests;
@@ -36,15 +36,18 @@ fn states(editions: &str) -> String {
                     END AS needs_action
              FROM edition
              LEFT JOIN LATERAL (
-                 SELECT delivery.id AS delivery_id, delivery.status, delivery.progress,
+                 SELECT delivery.id AS delivery_id, effective.status, delivery.progress,
                         delivery.created_at < clock_timestamp() - INTERVAL '15 minutes' AS overdue,
                         channel.name AS channel, delivery.route->>'protocol' AS protocol,
                         relation.blocks, relation.own, relation.later
                  FROM einvoicing_deliveries delivery
                  JOIN einvoicing_channels channel ON channel.id = delivery.channel_id
                  CROSS JOIN LATERAL (
-                     SELECT delivery.status IN ('pending', 'accepted', 'unconfirmed')
-                            OR (delivery.status = 'failed' AND (
+                     SELECT CASE WHEN {CONTRADICTED} THEN 'accepted' ELSE delivery.status END AS status
+                 ) effective
+                 CROSS JOIN LATERAL (
+                     SELECT effective.status IN ('pending', 'accepted', 'unconfirmed')
+                            OR (effective.status = 'failed' AND (
                                 (delivery.document_run_id, delivery.document_revision) IS DISTINCT FROM (edition.run_id, edition.revision)
                                 OR delivery.retry_until IS NULL
                                 OR delivery.retry_until <= clock_timestamp() + INTERVAL '10 minutes')) AS blocks,
