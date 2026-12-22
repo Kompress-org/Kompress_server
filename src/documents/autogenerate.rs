@@ -29,13 +29,13 @@ struct Binding {
     relative: String,
     column: i64,
     // XML still maps the local scalar. Only the source trail starts at the link.
-    lookup: Option<(i64, SourceStep)>,
+    lookup: Option<(i64, Vec<SourceStep>)>,
     source: Vec<SourceStep>,
 }
 
 impl Binding {
     fn sources(&self) -> impl Iterator<Item = &SourceStep> {
-        self.source.iter().chain(self.lookup.iter().map(|(_, step)| step))
+        self.source.iter().chain(self.lookup.iter().flat_map(|(_, steps)| steps))
     }
 }
 
@@ -501,13 +501,28 @@ async fn load_plan(
             (None, None) => Vec::new(),
             _ => bail!("Incomplete linked document binding"),
         };
-        let lookup = lookups.get(&row.column_definition_id).map(|input| {
-            (input.link, SourceStep {
-                target: input.target,
-                version_column: input.version_column.clone(),
-                copied: false,
-            })
-        });
+        // Each live projection reads the next stored link. Keep the final
+        // scalar bound locally for XML, and record every row used to read it.
+        let mut lookup = None;
+        if let Some(first) = lookups.get(&row.column_definition_id) {
+            let mut steps = Vec::new();
+            let mut input = first;
+            loop {
+                ensure!(steps.len() < lookups.len(), "Circular document lookup");
+                let next = lookups.get(&input.target.column);
+                steps.push(SourceStep {
+                    target: repo::SourceColumn {
+                        table: input.target.table,
+                        column: next.map_or(input.target.column, |next| next.link),
+                    },
+                    version_column: input.version_column.clone(),
+                    copied: false,
+                });
+                let Some(next) = next else { break };
+                input = next;
+            }
+            lookup = Some((first.link, steps));
+        }
         bindings.push(Binding {
             scope,
             relative,

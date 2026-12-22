@@ -1004,17 +1004,23 @@ pub(super) async fn lookup_inputs(
         link: String,
     }
     let rows = sqlx::query_as::<_, Projection>(
-        "SELECT p.output_column_id, p.link_column_id, l.linked_table_id, p.source_column_id,
+        "WITH RECURSIVE inputs AS (
+             SELECT output_column_id, link_column_id, source_column_id
+             FROM table_definition_link_projections WHERE output_column_id = ANY($1) AND mode = $2
+             UNION
+             SELECT p.output_column_id, p.link_column_id, p.source_column_id
+             FROM inputs i JOIN table_definition_link_projections p ON p.output_column_id = i.source_column_id
+             WHERE p.mode = $2
+         )
+         SELECT p.output_column_id, p.link_column_id, l.linked_table_id, p.source_column_id,
                 l.version_column_name, output.display_name AS input, via.display_name AS link,
                 l.mode = $2 AND NOT EXISTS (SELECT 1 FROM table_definition_links WHERE column_id = p.output_column_id)
                     AND NOT EXISTS (SELECT 1 FROM table_definition_link_projections WHERE output_column_id = p.link_column_id)
-                    AND NOT EXISTS (SELECT 1 FROM table_definition_link_projections WHERE output_column_id = p.source_column_id AND mode = $2)
                     AS direct
-         FROM table_definition_link_projections p
+         FROM inputs p
          JOIN table_definition_links l ON l.column_id = p.link_column_id
          JOIN table_definition_columns output ON output.id = p.output_column_id
-         JOIN table_definition_columns via ON via.id = p.link_column_id
-         WHERE p.output_column_id = ANY($1) AND p.mode = $2",
+         JOIN table_definition_columns via ON via.id = p.link_column_id",
     )
     .bind(columns)
     .bind(LinkMode::Lookup as i16)
