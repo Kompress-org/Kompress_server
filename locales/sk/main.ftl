@@ -3607,7 +3607,6 @@ server-vat-locked-empty = { $document }: Zamknutý doklad nemá úplný rozpis D
 server-vat-needs-column = Určte stĺpec, ktorý obsahuje { $field ->
         [Date] dátum dodania alebo vystavenia
         [Currency] menu
-        [Owner] odkaz na doklad
         [Amount] sumu položky bez DPH
         [Rate] sadzbu DPH
         [Category] kategóriu DPH

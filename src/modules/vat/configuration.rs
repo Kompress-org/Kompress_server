@@ -140,7 +140,7 @@ pub(super) enum Part {
 }
 pub(super) fn part(role: Role) -> Part {
     match role {
-        Owner | Amount | Rate | Category => Part::Lines,
+        Amount | Rate | Category => Part::Lines,
         SummaryOwner | SummaryCategory | SummaryRate | Base | Vat | Reason | ReasonCode => Part::Summary,
         RateName | RateValue | RateCategory | ValidFrom | ValidTo | Exemption | ExemptionCode => Part::Rates,
         _ => Part::Header,
@@ -158,7 +158,7 @@ pub(super) fn fits(role: Role, ty: &FieldType) -> bool {
     match role {
         Date | DateFallback | ValidFrom | ValidTo => *ty == FieldType::Date,
         Currency => matches!(ty, FieldType::Currency | FieldType::Text),
-        Owner | SummaryOwner => ty.link_target().is_some(),
+        SummaryOwner => ty.link_target().is_some(),
         Rate | SummaryRate | RateValue => *ty == FieldType::Numeric,
         Category | SummaryCategory | Reason | ReasonCode | RateName | RateCategory | Exemption | ExemptionCode => {
             *ty == FieldType::Text
@@ -270,7 +270,7 @@ pub(super) fn expected_type(role: Role, spec: &Spec) -> String {
     match role {
         Date | DateFallback | ValidFrom | ValidTo => "date".into(),
         Currency => "currency / text".into(),
-        Owner | SummaryOwner => format!("link({})", spec.header),
+        SummaryOwner => format!("link({})", spec.header),
         Rate | SummaryRate | RateValue => "numeric".into(),
         Category | SummaryCategory | Reason | ReasonCode | RateName | RateCategory | Exemption
         | ExemptionCode => "text".into(),
@@ -383,7 +383,7 @@ async fn resolve(tx: Tx<'_, '_>, f: &Family, s: &Spec) -> Result<Vec<(Role, i64)
     .fetch_all(&mut **tx)
     .await
     .map_err(internal)?;
-    let route = crate::catalog::shared::collection_route::collection_route(tx, f.lines, f.header).await?;
+    crate::catalog::shared::collection_route::collection_route(tx, f.lines, f.header).await?;
     if let Some((parent, link)) = crate::tables_data::row_locks::owner_link(tx, f.summary).await?
         && (parent != f.header || fields[&SummaryOwner].physical_name != link)
     {
@@ -415,14 +415,12 @@ async fn resolve(tx: Tx<'_, '_>, f: &Family, s: &Spec) -> Result<Vec<(Role, i64)
     }
     for (&role, &c) in &fields {
         let valid = match role {
-            Owner => c.physical_name == route.link,
             SummaryOwner => links.contains(&c.id),
             Amount | Net | Tax | Gross | LineTotal | Payable | Base | Vat => {
                 compatible_amount(c, role, f, &fields)
             }
             _ => fits(role, &c.field_type),
         };
-        let output = is_output(role) || role == Owner;
         let table = names[&f.table(role)];
         if !valid {
             return Err(mismatch(
@@ -435,7 +433,7 @@ async fn resolve(tx: Tx<'_, '_>, f: &Family, s: &Spec) -> Result<Vec<(Role, i64)
         if CAN_BE_EMPTY.contains(&role) && required.contains(&(f.table(role), c.display_name.clone())) {
             return Err(mismatch("server-vat-required-column", table, &c.display_name, ""));
         }
-        if output && (!c.accepts_record_input() || computed.contains(&c.id)) {
+        if is_output(role) && (!c.accepts_record_input() || computed.contains(&c.id)) {
             return Err(mismatch(
                 "server-vat-computed-column",
                 table,

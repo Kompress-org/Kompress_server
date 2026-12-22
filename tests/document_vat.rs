@@ -388,7 +388,6 @@ fn preset_binding(header: &str, lines: &str, summary: &str) -> vat::Document {
             (Tax, "Tax total"),
             (Gross, "Tax inclusive total"),
             (Payable, "Payable amount"),
-            (Owner, "Invoice"),
             (Amount, "Line amount"),
             (Rate, "VAT rate"),
             (Category, "VAT category"),
@@ -1179,7 +1178,6 @@ async fn vat_uses_live_erp_rates_and_keeps_copied_values() {
         columns: [
             (Date, "Date"),
             (Gross, "Total"),
-            (Owner, "Owner"),
             (Amount, "Net"),
             (Rate, "Rate"),
             (Category, "Category"),

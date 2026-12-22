@@ -3607,7 +3607,6 @@ server-vat-locked-empty = { $document }: A zárolt bizonylat áfarészletezése 
 server-vat-needs-column = Válasszon oszlopot { $field ->
         [Date] a teljesítés vagy a kiállítás dátumához
         [Currency] a pénznemhez
-        [Owner] a bizonylatra mutató hivatkozáshoz
         [Amount] a tétel nettó összegéhez
         [Rate] az áfakulcshoz
         [Category] az áfakategóriához

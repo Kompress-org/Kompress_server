@@ -3607,7 +3607,6 @@ server-vat-locked-empty = { $document }: The locked document has no complete VAT
 server-vat-needs-column = Choose a column for { $field ->
         [Date] the delivery or issue date
         [Currency] the currency
-        [Owner] the link to the document
         [Amount] the line amount without VAT
         [Rate] the VAT rate
         [Category] the VAT category

@@ -1037,7 +1037,6 @@
           "Gross": "Tax inclusive total",
           "LineTotal": "Line total",
           "Net": "Tax exclusive total",
-          "Owner": "Invoice",
           "Payable": "Payable amount",
           "Rate": "VAT rate",
           "Reason": "Exemption reason",

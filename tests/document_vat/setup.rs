@@ -326,7 +326,7 @@ async fn a_plan_names_what_an_import_would_fail_on() {
     let settings = json!([{
         "header": "quotes", "lines": "quotes_lines", "fixed_currency": "EUR",
         "columns": {
-            "Date": "Date", "Owner": "Owner", "Amount": "Net", "Rate": "Rate", "Category": "Category",
+            "Date": "Date", "Amount": "Net", "Rate": "Rate", "Category": "Category",
             "Net": "Net", "Tax": "VAT", "Gross": "Gross"
         }
     }]);
@@ -397,4 +397,9 @@ async fn bundled_slovak_setup_can_be_planned_again() {
     assert!(plan.can_import, "{:?}", plan.actions);
     assert!(plan.actions.iter().any(|action| action.resource == "vat/einvoices" && action.action == "create"));
     assert!(f.other(&profile).setup().await.documents.is_empty());
+}
+
+#[test]
+fn the_collection_route_replaces_the_owner_binding() {
+    assert!(vat::Role::try_from(3).is_err());
 }
