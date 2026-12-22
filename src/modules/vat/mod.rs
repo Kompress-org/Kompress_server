@@ -272,6 +272,11 @@ async fn guard(conn: &mut PgConnection, table: i64, names: Vec<&str>) -> Result<
     Ok(())
 }
 
+pub(crate) async fn inserts_document_rows(conn: &mut PgConnection, tables: &[i64]) -> Result<bool, Status> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM vat_documents WHERE header = ANY($1) OR lines = ANY($1))")
+        .bind(tables).fetch_one(conn).await.map_err(internal)
+}
+
 async fn definition(tx: Tx<'_, '_>, table: i64) -> Result<Option<Calculator>, Status> {
     if !crate::capabilities::for_table_on(tx, table).await?.contains(ID) {
         return Ok(None);
@@ -324,5 +329,47 @@ impl VatCapability {
             .bind(TOTALS.map(|r| r as i32).as_slice())
             .fetch_all(conn).await.map_err(internal)?;
         Ok(crate::capabilities::runtime::Outputs { whole_table, columns })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modules::xml::tests::database::{PROFILE, create_table, insert, setup};
+    use crate::tables_data::operations::post_table_data::requires_serializable_insert;
+    use common::proto::kompress::document_data::SourceRecord;
+    use Role::*;
+
+    async fn shared_order(pool: &PgPool) -> (Calculator, SourceRecord, i64) {
+        let (db, _) = setup(pool, &["vat"]).await;
+        create_table(&db, "jobs", &[("Name", "text")]).await;
+        create_table(&db, "bills", &[("Job", "link(jobs)"), ("Day", "date")]).await;
+        create_table(&db, "items", &[("Job", "link(jobs)"), ("Net", "numeric"), ("Rate", "numeric")]).await;
+        let mut tx = pool.begin().await.unwrap();
+        let schema = crate::catalog::shared::table_resolution::require_data_scope(&mut *tx, PROFILE).await.unwrap();
+        let spec = configuration::Spec {
+            header: "bills".into(), lines: "items".into(), fixed_currency: "EUR".into(),
+            summary: String::new(), rates: String::new(),
+            columns: [(Date, "Day".into()), (Amount, "Net".into()), (Rate, "Rate".into())].into(),
+        };
+        configuration::enable(&mut tx, schema, PROFILE, spec, false, None).await.unwrap();
+        let family = configuration::all(&mut tx, schema).await.unwrap().remove(0);
+        let document = Calculator::load(&mut tx, family).await.unwrap();
+        tx.commit().await.unwrap();
+        let job = insert(&db, "jobs", &[("Name", "Order")]).await.to_string();
+        let line = insert(&db, "items", &[("Job", &job), ("Net", "10"), ("Rate", "23")]).await;
+        let record_id = insert(&db, "bills", &[("Job", &job), ("Day", "2025-01-01")]).await;
+        let root = SourceRecord { table_def_id: document.family.header, record_id, ..Default::default() };
+        (document, root, line)
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn both_sides_of_a_shared_order_require_serializable_inserts(pool: PgPool) {
+        let (document, _, _) = shared_order(&pool).await;
+        let mut conn = pool.acquire().await.unwrap();
+        for table in [document.family.header, document.family.lines] {
+            assert!(requires_serializable_insert(&mut conn, &[table]).await.unwrap());
+        }
+        assert!(!requires_serializable_insert(&mut conn, &[document.family.rates]).await.unwrap());
     }
 }

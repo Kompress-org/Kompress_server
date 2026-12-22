@@ -50,7 +50,7 @@ pub(crate) async fn requires_serializable_insert(
     connection: &mut sqlx::PgConnection,
     table_definition_ids: &[i64],
 ) -> Result<bool, Status> {
-    let (required, invoice_candidate) = sqlx::query_as::<_, (bool, bool)>(
+    let (required, invoice_candidate, vat_installed) = sqlx::query_as::<_, (bool, bool, bool)>(
         r#"SELECT EXISTS (
                SELECT 1 FROM table_definitions WHERE id = ANY($1)
                  AND lifecycle_policy->>'owner_link_column' IS NOT NULL
@@ -69,7 +69,7 @@ pub(crate) async fn requires_serializable_insert(
                WHERE written.id = ANY($1) AND p.module_id = ANY($2::TEXT[])
                  AND EXISTS (SELECT 1 FROM table_definition_links WHERE source_table_id = written.id)
                GROUP BY written.id HAVING count(*) = cardinality($2)
-           )"#,
+           ), to_regclass('public.vat_documents') IS NOT NULL"#,
     )
     .bind(table_definition_ids)
     .bind(&crate::modules::einvoicing::POSTING_MODULES[..])
@@ -79,6 +79,11 @@ pub(crate) async fn requires_serializable_insert(
         crate::error::internal(format!("Failed to determine insert isolation: {error}"))
     })?;
     if required {
+        return Ok(true);
+    }
+    // A header and a line inserted concurrently for the same linked record
+    // can each miss the other unless both participate in serialization.
+    if vat_installed && crate::modules::vat::inserts_document_rows(connection, table_definition_ids).await? {
         return Ok(true);
     }
     if !invoice_candidate {
