@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use common::proto::kompress::legal_archive as api;
 use serde_json::json;
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
@@ -25,9 +25,24 @@ pub async fn store_document(
 ) -> Result<api::Entry, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
-    let (retain_until, archived_at) = resolve_retention(&mut tx, &request.retain_until).await?;
+    let id = store_document_on(&mut tx, schema_id, &request, actor, None).await?;
+    let entry = stored(&mut tx, schema_id, &request.profile_name, id).await?;
+    tx.commit().await.map_err(crate::error::internal)?;
+    Ok(entry)
+}
+
+/// The run lock in issued_document_for_archive serializes manual and automatic
+/// archival. A delivery can commit both its entries in this same transaction.
+pub(crate) async fn store_document_on(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    request: &api::StoreDocumentRequest,
+    actor: Option<Uuid>,
+    invoice_sha256: Option<&str>,
+) -> Result<i64, Status> {
+    let (retain_until, archived_at) = resolve_retention(tx, &request.retain_until).await?;
     let issued = crate::documents::issued_document_for_archive(
-        &mut tx,
+        tx,
         &request.profile_name,
         request.document_id,
         request.expected_version_number,
@@ -35,9 +50,14 @@ pub async fn store_document(
     .await
     .map_err(crate::documents::status)?;
     let snapshot = &issued.snapshot;
+    if let Some(expected) = invoice_sha256
+        && snapshot.invoice_xml.as_ref().is_none_or(|invoice| invoice.xml_sha256 != expected)
+    {
+        return Err(crate::error::data_loss("Delivered XML differs from the issue"));
+    }
     let template = &issued.template_version;
     if let Some((existing_id, existing_sha256)) =
-        find_document_entry(&mut tx, schema_id, snapshot.document_run_id, snapshot.id).await?
+        find_document_entry(tx, schema_id, snapshot.document_run_id, snapshot.id).await?
     {
         if existing_sha256 != issued.output.output_sha256 {
             return Err(crate::i18n::status(
@@ -45,9 +65,7 @@ pub async fn store_document(
                 "server-1fe5dd8501d2",
             ));
         }
-        let entry = stored(&mut tx, schema_id, &request.profile_name, existing_id).await?;
-        tx.commit().await.map_err(crate::error::internal)?;
-        return Ok(entry);
+        return Ok(existing_id);
     }
     let title = match request.title.trim() {
         "" => format!(
@@ -66,7 +84,7 @@ pub async fn store_document(
         supplied => supplied.to_string(),
     };
     let id = store_with_retention_on(
-        &mut tx,
+        tx,
         schema_id,
         Store {
             kind: EntryKind::Document,
@@ -107,9 +125,7 @@ pub async fn store_document(
         archived_at,
     )
     .await?;
-    let entry = stored(&mut tx, schema_id, &request.profile_name, id).await?;
-    tx.commit().await.map_err(crate::error::internal)?;
-    Ok(entry)
+    Ok(id)
 }
 
 /// Who rendered the archived output: the server renders plain text itself,

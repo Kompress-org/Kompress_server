@@ -31,6 +31,7 @@ mod sending;
 mod service;
 mod storage;
 mod transport;
+pub(crate) mod worker;
 
 pub(crate) use capability::EinvoicingCapability;
 pub(crate) use correction::posting::{POSTING_MODULES, inserts_invoice_lines, nonfinancial as nonfinancial_correction};

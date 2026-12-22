@@ -27,7 +27,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Clone, Copy)]
 pub(super) struct Ipostar<'a> {
     api_key: &'a str,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-provider"))]
     endpoint: &'a str,
 }
 
@@ -103,6 +103,14 @@ impl Pacer {
     }
 }
 
+#[cfg(feature = "test-provider")]
+impl<'a> crate::Provider<'a> {
+    pub fn test_ipostar(endpoint: &'a str) -> Self {
+        assert_eq!(Url::parse(endpoint).unwrap().host_str(), Some("127.0.0.1"));
+        Self(crate::Connector::Ipostar(Ipostar { api_key: "ipk_mock_only", endpoint }))
+    }
+}
+
 impl<'a> Ipostar<'a> {
     pub(super) fn new(api_key: &'a str) -> Result<Self, Failure> {
         if api_key.is_empty()
@@ -114,15 +122,15 @@ impl<'a> Ipostar<'a> {
         }
         Ok(Self {
             api_key,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-provider"))]
             endpoint: IPOSTAR_ENDPOINT,
         })
     }
 
     fn url(&self, segments: &[&str]) -> Url {
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-provider")))]
         let endpoint = IPOSTAR_ENDPOINT;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-provider"))]
         let endpoint = self.endpoint;
         let mut url = Url::parse(endpoint).expect("fixed HTTPS endpoint");
         url.path_segments_mut()

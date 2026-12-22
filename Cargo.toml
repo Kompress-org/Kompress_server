@@ -100,6 +100,7 @@ name = "server"
 path = "src/lib.rs"
 
 [dev-dependencies]
+digital-postman = { path = "crates/digital-postman", features = ["test-provider"] }
 ssh-key = { version = "0.6.7", default-features = false, features = ["std", "ed25519", "rsa"] }
 tokio = { version = "1.52", features = ["full", "test-util"] }
 rstest = "0.26.1"

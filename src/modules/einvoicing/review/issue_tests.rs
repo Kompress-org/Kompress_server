@@ -66,7 +66,7 @@ async fn invoice_record_in(db: &DatabaseContext, profile: &str, number: &str) ->
     record.inserted_id
 }
 
-async fn draft(db: &DatabaseContext) -> DocumentDataSnapshotRow {
+pub(in crate::modules::einvoicing) async fn draft(db: &DatabaseContext) -> DocumentDataSnapshotRow {
     let template = documents::register_document_template_version(
         db,
         documents::DocumentTemplateVersionInput {

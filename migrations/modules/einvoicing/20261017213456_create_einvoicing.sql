@@ -66,6 +66,10 @@ CREATE TABLE einvoicing_deliveries (
     document_run_id BIGINT,
     document_revision INTEGER,
     idempotency_key UUID NOT NULL,
+    sent_by UUID,
+    confirmed_at TIMESTAMPTZ,
+    next_attempt_at TIMESTAMPTZ,
+    attempts INTEGER NOT NULL DEFAULT 0,
     request_sha256 TEXT NOT NULL,
     retry_until TIMESTAMPTZ,
     retried BOOLEAN NOT NULL DEFAULT FALSE,
@@ -89,6 +93,9 @@ CREATE TABLE einvoicing_deliveries (
     archive_id BIGINT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE INDEX einvoicing_deliveries_due_idx ON einvoicing_deliveries (next_attempt_at, id)
+    WHERE next_attempt_at IS NOT NULL AND archive_id IS NULL AND NOT retried;
 
 CREATE INDEX einvoicing_deliveries_record_idx ON einvoicing_deliveries (channel_id, record_id);
 CREATE INDEX einvoicing_deliveries_source_idx ON einvoicing_deliveries (schema_id, source_table_id, record_id);

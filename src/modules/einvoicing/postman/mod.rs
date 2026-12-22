@@ -90,6 +90,10 @@ fn connector(channel: &Channel) -> Result<Provider<'_>, Status> {
             {
                 return Err(wrong_account());
             }
+            #[cfg(test)]
+            if channel.credentials["api_key"].starts_with("http://127.0.0.1:") {
+                return Ok(Provider::test_ipostar(&channel.credentials["api_key"]));
+            }
             Provider::ipostar(&channel.credentials["api_key"]).map_err(provider_failed)
         }
         Protocol::HttpPost => Err(invalid_channel(

@@ -34,12 +34,13 @@ fn states(editions: &str) -> String {
                              (sent.status = 'accepted' AND (sent.progress IN ('sent', 'stored')
                                  OR (sent.progress IS NULL AND sent.protocol <> '{ipostar}')))
                              OR (sent.own AND ((sent.status = 'pending' AND NOT sent.overdue)
-                                 OR (sent.status = 'accepted' AND sent.progress = 'open'))), FALSE)
+                                 OR (sent.status = 'accepted' AND sent.progress = 'open' AND NOT sent.overdue))), FALSE)
                     END AS needs_action
              FROM edition
              LEFT JOIN LATERAL (
                  SELECT delivery.id AS delivery_id, effective.status, delivery.progress,
-                        delivery.created_at < clock_timestamp() - INTERVAL '15 minutes' AS overdue,
+                        delivery.created_at <= CURRENT_TIMESTAMP - CASE WHEN effective.status = 'accepted'
+                            THEN INTERVAL '30 days' ELSE INTERVAL '15 minutes' END AS overdue,
                         channel.name AS channel, delivery.route->>'protocol' AS protocol,
                         relation.blocks, relation.own, relation.later
                  FROM einvoicing_deliveries delivery
@@ -213,6 +214,7 @@ impl Evidence {
             (DeliveryStatus::Rejected, _) => State::Rejected,
             (DeliveryStatus::Failed, _) if self.blocked || !self.latest => State::Unconfirmed,
             (DeliveryStatus::Failed, _) => State::Failed,
+            (DeliveryStatus::Accepted, Some(Progress::Open)) if self.overdue => State::Unconfirmed,
             (DeliveryStatus::Accepted, Some(Progress::Open)) => State::Sending,
             (DeliveryStatus::Accepted, Some(Progress::Sent)) => State::Sent,
             (DeliveryStatus::Accepted, Some(Progress::Stored)) => State::IssuedWithoutTransfer,
