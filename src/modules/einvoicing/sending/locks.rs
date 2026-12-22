@@ -186,6 +186,7 @@ pub(in crate::modules::einvoicing) async fn resolve(tx: Tx<'_, '_>, delivery: i6
         }).await?;
     } else {
         row_locks::release_row_lock(tx, &source, source.schema_id, table, record, ID, &key).await?;
+        crate::tables_data::operations::after_refresh(tx, &source, table, record, actor).await?;
     }
     Ok(())
 }

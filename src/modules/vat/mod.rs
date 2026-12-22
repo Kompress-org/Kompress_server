@@ -399,4 +399,17 @@ mod tests {
         root.row_version = Some(1);
         assert!(review_problem(&mut tx, &root).await.unwrap().is_none());
     }
+
+    #[sqlx::test(migrations = false)]
+    async fn ledger_target_refresh_recalculates_vat_even_without_scripts(pool: PgPool) {
+        let (document, root, line) = shared_order(&pool).await;
+        let mut tx = pool.begin().await.unwrap();
+        let sql = format!("UPDATE {} SET {} = 20 WHERE id = $1", document.lines.physical_relation(), document.fields.sql(Amount));
+        sqlx::query(sqlx::AssertSqlSafe(sql)).bind(line).execute(&mut *tx).await.unwrap();
+        crate::ledgers::refresh::recompute_targets(&mut tx, PROFILE, &[(document.family.lines, line)].into()).await.unwrap();
+        let stored = projection::stored(&mut tx, &document, root.record_id).await.unwrap();
+        let Outcome::Calculated { result: Ok(live), .. } = document.invoice(&mut tx, root.record_id, Mode::Read).await.unwrap()
+            else { panic!("missing VAT") };
+        assert!(stored.matches(Some(&live)));
+    }
 }

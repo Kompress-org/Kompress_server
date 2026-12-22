@@ -45,7 +45,7 @@ use super::value_overrides::{self, ManualOverride, OverrideWrite};
 use super::{copied_fields, link_positions, record_duplicate};
 
 /// A stored conversion or restored lookup can change a row without an ordinary UPDATE.
-pub(super) async fn after_refresh(
+pub(crate) async fn after_refresh(
     tx: &mut Transaction<'_, Postgres>,
     source: &TableSource,
     table: i64,

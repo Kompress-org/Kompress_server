@@ -1269,6 +1269,47 @@ pub(super) mod database {
     }
 
     #[sqlx::test(migrations = false)]
+    async fn rejected_dispatch_refreshes_vat_when_the_last_lock_is_released(pool: sqlx::PgPool) {
+        use crate::catalog::shared::table_source;
+        use crate::tables_data::row_locks::{self, RowLockLevel, RowLockSpec};
+        use common::proto::kompress::document_data::DocumentRevisionRequest;
+        let (db, writer) = setup(&pool, &[]).await;
+        let profile = "dispatch";
+        import_blueprint(&db, profile, &presets::all()[1].blueprint_json, writer.actor).await;
+        let seller = insert(&db, profile, "einvoice_sellers", &[("Name", "Seller"), ("VAT category", "S")]).await;
+        let record_id = insert(&db, profile, "einvoices", &[
+            ("Seller", &seller.to_string()), ("Issue date", "2027-01-05"), ("Number", "FA-42"), ("Type code", "380"),
+        ]).await;
+        insert(&db, profile, "einvoice_lines", &[
+            ("Invoice", &record_id.to_string()), ("Quantity", "2"), ("Unit price", "10"), ("VAT rate", "23"),
+        ]).await;
+        let mut tx = db.begin().await.unwrap();
+        let schema_id = service::require_enabled(&mut tx, profile).await.unwrap();
+        let mut channel = storage::load_channel(&mut tx, schema_id, CHANNEL).await.unwrap();
+        channel.disabled = false;
+        let table_id = channel.table_id;
+        let source = table_source::load(&mut *tx, table_id).await.unwrap();
+        let hash = crate::digest::sha256_hex(EXPECTED.as_bytes());
+        let reservation = storage::begin_delivery(&mut tx, storage::BeginDelivery {
+            channel: &channel, schema_id, table_id, record_id, source_table_ids: &[table_id],
+            xml: EXPECTED, document_sha256: &hash, request_sha256: &hash, evidence: Default::default(),
+            revision: &DocumentRevisionRequest { profile_name: profile.into(), document_id: 1, expected_version_number: 1 },
+        }).await.unwrap().unwrap();
+        row_locks::acquire_row_lock(&mut tx, &source, schema_id, table_id, record_id, RowLockSpec {
+            owner_module: crate::modules::einvoicing::ID.into(), owner_ref: reservation.key.to_string(),
+            lock_level: RowLockLevel::Frozen, locked_columns: vec![], locked_by: Some(writer.actor), reason: "Dispatch".into(),
+        }).await.unwrap();
+        sqlx::query("UPDATE dispatch.sadzby_dph SET deleted = TRUE WHERE id = 1").execute(&mut *tx).await.unwrap();
+        let count = "SELECT COUNT(*) FROM dispatch.einvoice_vat WHERE NOT deleted";
+        assert_eq!(sqlx::query_scalar::<_, i64>(count).fetch_one(&mut *tx).await.unwrap(), 1);
+        storage::finish_delivery(&mut tx, storage::FinishDelivery {
+            id: reservation.id, status: storage::DeliveryStatus::Rejected, http_status: 422, response: "", provider_document_id: "",
+        }).await.unwrap();
+        sending::locks::resolve(&mut tx, reservation.id).await.unwrap();
+        assert_eq!(sqlx::query_scalar::<_, i64>(count).fetch_one(&mut *tx).await.unwrap(), 0);
+    }
+
+    #[sqlx::test(migrations = false)]
     async fn issued_delivery_reservation_guards_the_invoice_and_reuses_the_retry_key(pool: sqlx::PgPool) {
         use common::proto::kompress::document_data::DocumentRevisionRequest;
         let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
