@@ -672,6 +672,22 @@ async fn issued_invoices_need_action_until_they_are_sent(pool: PgPool) {
     let left = service::list_needing_action(&db, "accountant", &page(None)).await.unwrap();
     assert!(left.next.is_none());
     assert_eq!(left.invoices[0].document.as_ref().unwrap().document_id, second.document_run_id);
+
+    // A name captured before a rename must not decide access to the issue.
+    use api::einvoicing_server::Einvoicing;
+    sqlx::query("UPDATE table_definitions SET table_name = 'renamed_sales' WHERE id = $1")
+        .bind(source.table_def_id).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE role_permissions SET object = $2 WHERE role = 'accountant' AND object = $1")
+        .bind(object).bind(rbac::table_object(PROFILE, "renamed_sales")).execute(&pool).await.unwrap();
+    rbac::reload(&pool).await.unwrap();
+    let exchange = crate::modules::einvoicing::grpc::EinvoicingService {
+        db_pool: db.clone(), indexer_tx: tokio::sync::mpsc::channel(1).0,
+    };
+    let mut request = tonic::Request::new(api::CheckDocumentRequest {
+        profile_name: PROFILE.into(), channel: "out".into(), document_revision: Some(revisions[0].clone()),
+    });
+    request.extensions_mut().insert(claims.clone());
+    exchange.check_document(request).await.unwrap();
 }
 
 #[sqlx::test(migrations = false)]
