@@ -187,6 +187,10 @@ async fn linked_rows_stay_live_until_issue_and_after_unlock() {
                     repeat_table: "tovar".into(),
                     ..node("Line", "Order")
                 },
+                XmlMappingNode {
+                    row_number: true,
+                    ..node("Line/ID", "")
+                },
                 node("Line/Price", "Price"),
                 XmlMappingNode {
                     value: "EUR".into(),
@@ -409,6 +413,8 @@ async fn linked_rows_stay_live_until_issue_and_after_unlock() {
         json!([{"price":"14.00"},{"price":"13.00"}])
     );
     let checked = review(&draft).await;
+    assert!(checked.xml.contains("<ID>1</ID>"));
+    assert!(checked.xml.contains("<ID>2</ID>"));
     assert!(
         checked
             .xml

@@ -224,7 +224,7 @@ impl Projection {
                     column,
                     default,
                 } => (Some(via), column, default),
-                Source::Constant(_) | Source::Repeat { .. } => continue,
+                Source::Constant(_) | Source::RowNumber | Source::Repeat { .. } => continue,
             };
             let binding = plan.bindings.iter().find(|binding| {
                 binding.scope == path

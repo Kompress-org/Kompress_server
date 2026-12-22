@@ -164,7 +164,7 @@ fn source<'a>(export: &'a RenderedMapping, location: &Path) -> Option<(&'a str, 
         Source::Linked { via, column, .. } => Some((&via.links_to.as_ref()?.name, &column.name)),
         Source::Column { column, .. } => Some((&table.name, &column.name)),
         Source::Repeat { table, .. } => Some((&table.name, "")),
-        Source::Constant(_) => None,
+        Source::Constant(_) | Source::RowNumber => None,
     }
 }
 
@@ -252,17 +252,27 @@ fn review_understands_validator_locations() {
 #[test]
 fn review_uses_the_exported_position_and_names_the_repeated_table() {
     use crate::modules::xml::service::{Record, Template};
-    let mapping = crate::modules::xml::tests::invoice_mapping();
-    let record = Record { values: [("5".into(), "2.00".into())].into(), ..Default::default() };
+    let mut mapping = crate::modules::xml::tests::invoice_mapping();
+    let id = Path::parse("cac:Line/cbc:ID").unwrap();
+    mapping.nodes.iter_mut().find(|node| node.path == id).unwrap().source = Source::RowNumber;
+    let line = Record { values: [("3".into(), "4".into())].into(), ..Default::default() };
+    let record = Record {
+        values: [("5".into(), "2.00".into())].into(),
+        children: [(1, vec![line.clone(), line])].into(),
+        ..Default::default()
+    };
     let (xml, export) = RenderedMapping::render(&Template::compile(&mapping).unwrap(), &record, mapping).unwrap();
-    let mapping = serde_json::from_str(&serde_json::to_string(&export).unwrap()).unwrap();
+    let mapping: RenderedMapping = serde_json::from_str(&serde_json::to_string(&export).unwrap()).unwrap();
+    assert_eq!(mapping.mapping, export.mapping);
+    assert!(xml.contains("<cbc:ID>2</cbc:ID>"));
     assert_eq!(xml.matches("<cac:TaxTotal>").count(), 1);
-    let mut issues = ["cac:TaxTotal[1]/cbc:TaxAmount", "cac:Line[2]"]
+    let mut issues = ["cac:TaxTotal[1]/cbc:TaxAmount", "cac:Line[2]", "cac:Line[2]/cbc:ID"]
         .map(|path| api::Issue { path: path.into(), ..Default::default() }).to_vec();
     describe_issues(&mapping, &mut issues);
     assert_eq!(issues[0].column_name, "5");
     assert_eq!(issues[1].table_name, "invoice_lines");
     assert!(issues[1].column_name.is_empty());
+    assert!(issues[2].table_name.is_empty() && issues[2].column_name.is_empty());
     let mut import_only = crate::modules::xml::tests::invoice_mapping();
     import_only.nodes.iter_mut().find(|node| node.path.to_string() == "cac:Line").unwrap().direction =
         serde_json::from_str(r#""import""#).unwrap();

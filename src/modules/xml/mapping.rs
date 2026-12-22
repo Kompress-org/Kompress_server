@@ -90,6 +90,7 @@ pub(crate) enum Source {
     },
     /// A fixed value. Export only.
     Constant(String),
+    RowNumber,
     /// The enclosing row supplies either its id or its link to a shared record.
     Repeat {
         table: TableRef,
@@ -121,7 +122,7 @@ impl Mapping {
             .chain(self.nodes.iter().filter_map(|node| match &node.source {
                 Source::Repeat { table, .. } => Some(table.id),
                 Source::Linked { column, .. } => Some(column.table_id),
-                Source::Column { .. } | Source::Constant(_) => None,
+                Source::Column { .. } | Source::Constant(_) | Source::RowNumber => None,
             }))
             .chain(self.nodes.iter().filter_map(|node| match &node.source {
                 Source::Repeat { via: Some(via), .. } => Some(via.table),
@@ -168,6 +169,7 @@ impl Mapping {
                             proto.value = default.clone().unwrap_or_default();
                         }
                         Source::Constant(value) => proto.value = value.clone(),
+                        Source::RowNumber => proto.row_number = true,
                         Source::Repeat { table, link, .. } => {
                             proto.repeat_table = table.name.clone();
                             proto.column = link.name.clone();

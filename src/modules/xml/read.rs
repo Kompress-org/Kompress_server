@@ -390,6 +390,7 @@ fn take(slot: &Slot, value: &str, path: &str, record: &mut Record, misfits: &mut
         return;
     }
     match &slot.export {
+        Some(Value::RowNumber) => {}
         Some(Value::Constant(expected)) if expected.trim() == value => {}
         Some(Value::Constant(expected)) => misfits.push(
             path,
