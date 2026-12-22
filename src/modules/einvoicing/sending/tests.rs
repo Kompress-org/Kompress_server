@@ -193,9 +193,7 @@ async fn an_earlier_version_decides_unless_the_xml_is_identical(pool: sqlx::PgPo
     let replaced = fixture.of(&first).await;
     assert_eq!((replaced.state, replaced.can_send, replaced.needs_action), (State::Unconfirmed, false, false));
     assert_eq!(fixture.needing_action(None, 50).await, (vec![run], false));
-    sqlx::query("UPDATE einvoicing_deliveries SET status = 'rejected' WHERE record_id = 2").execute(&pool).await.unwrap();
-    assert_eq!(fixture.of(&second).await.state, State::NotSent);
-    sqlx::query("DELETE FROM doc_draft_cycles WHERE document_run_id = 0").execute(&pool).await.unwrap();
+    let unresolved = run;
 
     // A replaced version that was never sent cannot be sent any more.
     let run = fixture.run().await;
@@ -212,7 +210,7 @@ async fn an_earlier_version_decides_unless_the_xml_is_identical(pool: sqlx::PgPo
     let second = edition(4, run, 2, "<I/>").await;
     let free = fixture.of(&second).await;
     assert_eq!((free.state, free.can_send, free.needs_action), (State::NotSent, true, true));
-    assert_eq!(fixture.needing_action(None, 50).await, (vec![run], false));
+    assert_eq!(fixture.needing_action(None, 50).await, (vec![unresolved, run], false));
 
     // The final failure of an earlier version has to be resolved first.
     let run = fixture.run().await;
@@ -221,6 +219,44 @@ async fn an_earlier_version_decides_unless_the_xml_is_identical(pool: sqlx::PgPo
     let second = edition(5, run, 2, "<K/>").await;
     let waiting = fixture.of(&second).await;
     assert_eq!((waiting.state, waiting.can_send, waiting.needs_action), (State::NotDelivered, false, true));
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_unknown_outcome_stays_listed_with_its_deadline(pool: sqlx::PgPool) {
+    let fixture = Fixture::new(&pool).await;
+    let own = &fixture.channel;
+    let check = async |revision: &DocumentRevisionRequest, state: State, listed: bool| {
+        let shown = fixture.of(revision).await.to_proto(PROFILE, true);
+        assert_eq!((shown.state(), shown.can_send), (state, false));
+        assert_eq!(shown.due_date, if listed { "2027-03-06" } else { "" });
+        let expected = if listed { vec![revision.document_id] } else { vec![] };
+        assert_eq!(fixture.needing_action(None, 50).await, (expected, false));
+    };
+
+    // A send never lasts 15 minutes.
+    let revision = fixture.issue(1, "<A/>").await;
+    let id = fixture.deliver(own, 1, &revision, "<A/>", DeliveryStatus::Pending, None).await;
+    check(&revision, State::Sending, false).await;
+    sqlx::query("UPDATE einvoicing_deliveries SET created_at = clock_timestamp() - INTERVAL '16 minutes' WHERE id = $1")
+        .bind(id).execute(&pool).await.unwrap();
+    check(&revision, State::Unconfirmed, true).await;
+
+    // The same submission can no longer be repeated.
+    sqlx::query("UPDATE einvoicing_deliveries SET status = 'failed', retry_until = clock_timestamp() WHERE id = $1")
+        .bind(id).execute(&pool).await.unwrap();
+    check(&revision, State::Unconfirmed, true).await;
+
+    // A later issue without XML does not settle the outcome.
+    sqlx::query(
+        "INSERT INTO doc_draft_cycles (schema_id, document_run_id, document_version, first_revision, last_revision,
+             issued_sources, finalized_at)
+         SELECT schema_id, document_run_id, 2, 2, 2, issued_sources, clock_timestamp()
+         FROM doc_draft_cycles WHERE document_run_id = $1",
+    )
+    .bind(revision.document_id).execute(&pool).await.unwrap();
+    check(&revision, State::Unconfirmed, true).await;
+    sqlx::query("UPDATE einvoicing_deliveries SET status = 'accepted' WHERE id = $1").bind(id).execute(&pool).await.unwrap();
+    check(&revision, State::Sent, false).await;
 }
 
 #[sqlx::test(migrations = false)]
