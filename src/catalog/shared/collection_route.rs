@@ -18,6 +18,38 @@ pub(crate) struct CollectionRoute {
     pub via: Option<Via>,
 }
 
+/// Only changes to the links themselves require a valid plan. Existing
+/// unresolved designs must not prevent inspecting restrictions or repairing links.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RouteCheck {
+    Columns,
+    DeleteTable,
+    ChangeLinks,
+}
+
+impl RouteCheck {
+    pub(crate) async fn tables(self, db: &mut PgConnection, table: i64) -> Result<Vec<i64>, Status> {
+        if self != Self::DeleteTable {
+            return Ok(vec![table]);
+        }
+        // Direct uses have already been checked. A shared target is reached
+        // through a link from a collection table.
+        sqlx::query_scalar("SELECT DISTINCT source_table_id FROM table_definition_links WHERE linked_table_id = $1")
+            .bind(table).fetch_all(db).await.map_err(crate::error::internal)
+    }
+
+    pub(crate) fn resolve<T>(self, result: Result<T, Status>) -> Result<Option<T>, Status> {
+        match result {
+            Err(error) if self != Self::ChangeLinks && unresolved(&error) => Ok(None),
+            other => other.map(Some),
+        }
+    }
+}
+
+pub(crate) fn unresolved(error: &Status) -> bool {
+    matches!(error.code(), Code::InvalidArgument | Code::FailedPrecondition | Code::NotFound)
+}
+
 #[derive(sqlx::FromRow)]
 struct StoredLink {
     id: i64,

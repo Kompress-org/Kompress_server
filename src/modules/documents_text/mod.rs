@@ -64,7 +64,7 @@ impl Capability for TextCapability {
         _columns: &[crate::table_definition::managed_table::ManagedColumnDefinition],
         _state: Option<&()>,
     ) -> Result<(), Status> {
-        lifecycle::before_table_delete(tx, phase, table).await
+        lifecycle::definition(tx, phase, table).await
     }
     async fn column_restrictions(
         &self,

@@ -18,7 +18,7 @@ use super::post_table_definition::{execute_table_definition, prepare_table_defin
 mod existing_column;
 
 #[derive(Clone)]
-struct ResolvedProjection {
+pub(super) struct ResolvedProjection {
     definition: ProjectionDefinition,
     source_table_id: i64,
     source_column_id: i64,
@@ -295,11 +295,9 @@ pub(crate) async fn execute_add_table_columns_with_projections(
         prepared.recipe_columns = recipe_columns;
         prepared.child_reference_creation = child_reference_creation;
         prepared.nonnegative_ledger_columns = nonnegative_ledger_columns;
+        prepared.projections = resolved;
         execute_add_columns(tx, prepared).await?
     };
-    for projection in &resolved {
-        register_projection(tx, source.table_definition_id, projection).await?;
-    }
     existing_column::adopt(tx, &source, adopted).await?;
     crate::table_definition::recipe::record_reordered(tx, source.table_definition_id).await?;
     crate::catalog::shared::link_paths::validate_definition(tx, source.table_definition_id).await?;
@@ -610,7 +608,7 @@ fn is_projection_source_type(field_type: &FieldType) -> bool {
         })
 }
 
-async fn register_projection(
+pub(super) async fn register_projection(
     tx: &mut Transaction<'_, Postgres>,
     source_table_id: i64,
     projection: &ResolvedProjection,

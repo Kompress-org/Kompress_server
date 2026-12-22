@@ -2,6 +2,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 
 use super::DocumentFormat;
+use crate::catalog::shared::collection_route::RouteCheck;
 use crate::capabilities::contracts::{
     ColumnRestrictions, DefinitionContext, DefinitionPhase, ModuleContext, ProfileCopyContext, ProfileCopyPhase,
 };
@@ -43,7 +44,7 @@ pub(crate) async fn activate(
 
 /// A table that a document template is built on or reads from stays until the
 /// template stops using it.
-pub(crate) async fn before_table_delete(
+pub(crate) async fn definition(
     tx: &mut Transaction<'_, Postgres>,
     phase: DefinitionPhase,
     table: DefinitionContext<'_>,
@@ -51,6 +52,9 @@ pub(crate) async fn before_table_delete(
     let Some(table_id) = table.table_definition_id else {
         return Ok(());
     };
+    if phase == DefinitionPhase::AfterChange && table.links_changed {
+        super::autogenerate::active_routes(tx, table_id, RouteCheck::ChangeLinks).await?;
+    }
     if phase != DefinitionPhase::BeforeDelete {
         return Ok(());
     }
@@ -66,7 +70,7 @@ pub(crate) async fn before_table_delete(
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    if used || super::autogenerate::active_routes(tx, table_id).await.map_err(super::repo::status)?
+    if used || super::autogenerate::active_routes(tx, table_id, RouteCheck::DeleteTable).await?
         .iter().any(|route| route.via.as_ref().is_some_and(|via| via.table == table_id))
     {
         return Err(crate::i18n::status(
@@ -103,7 +107,7 @@ pub(crate) async fn column_restrictions(
     connection: &mut PgConnection,
     table_id: i64,
 ) -> Result<Vec<(i64, ColumnRestrictions)>, Status> {
-    let routes = super::autogenerate::active_routes(connection, table_id).await.map_err(super::repo::status)?;
+    let routes = super::autogenerate::active_routes(connection, table_id, RouteCheck::Columns).await?;
     let links: Vec<_> = routes.iter().flat_map(|route| {
         std::iter::once(route.column).chain(route.via.as_ref().map(|via| via.column))
     }).collect();

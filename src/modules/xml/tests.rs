@@ -805,12 +805,54 @@ pub(crate) mod database {
         }
         let target = DefinitionContext {
             schema_id: crate::catalog::repo::tables::schema_id_by_id(&mut *tx, via.table).await.unwrap().unwrap(),
-            profile_name: PROFILE, table_definition_id: Some(via.table), table_name: "jobs", global: false, profile_is_new: false,
+            profile_name: PROFILE, table_definition_id: Some(via.table), table_name: "jobs", global: false, profile_is_new: false, links_changed: false,
         };
-        let error = lifecycle::before_table_delete(&mut tx, DefinitionPhase::BeforeDelete, target).await.unwrap_err();
+        let error = lifecycle::definition(&mut tx, DefinitionPhase::BeforeDelete, target).await.unwrap_err();
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
         let error = XmlCapability.definition(&mut tx, DefinitionPhase::BeforeDelete, target, &[], None).await.unwrap_err();
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        tx.rollback().await.unwrap();
+
+        let add = |table: &str, name: &str, kind: &str| crate::table_definition::add_table_columns(
+            &db, td::AddTableColumnsRequest {
+                profile_name: PROFILE.into(), table_name: table.into(), columns: vec![column(name, kind)],
+                ..Default::default()
+            },
+        );
+        crate::table_definition::add_table_columns(&db, td::AddTableColumnsRequest {
+            profile_name: PROFILE.into(), table_name: "invoices".into(),
+            columns: vec![ColumnDefinition {
+                name: "Another projected job".into(), linked_value: Some(td::LinkedValueDefinition {
+                    link_column: "Order".into(), source_column: "Job".into(), ..Default::default()
+                }), ..Default::default()
+            }],
+            ..Default::default()
+        }).await.unwrap();
+        let error = add("invoices", "Second job", "link(jobs)").await.unwrap_err();
+        assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-collection-ambiguous");
+        assert!(error.message().contains("Job") && error.message().contains("Second job"));
+
+        // Simulate a missing parent link in an existing profile.
+        sqlx::query("DELETE FROM table_definition_links WHERE column_id = $1")
+            .bind(via.column).execute(&pool).await.unwrap();
+        let parent = template.scopes[0].table_id;
+        let mut tx = pool.begin().await.unwrap();
+        lifecycle::column_restrictions(&mut tx, parent).await.unwrap();
+        XmlCapability.column_restrictions(&mut tx, parent).await.unwrap();
+        let changed = DefinitionContext {
+            table_definition_id: Some(parent), table_name: "invoices", links_changed: true, ..target
+        };
+        let document = lifecycle::definition(&mut tx, DefinitionPhase::AfterChange, changed).await.unwrap_err();
+        let xml = XmlCapability.definition(&mut tx, DefinitionPhase::AfterChange, changed, &[], None).await.unwrap_err();
+        for error in [document, xml] {
+            assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-collection-no-route");
+        }
+        tx.rollback().await.unwrap();
+        add("orders", "Note", "text").await.unwrap();
+        add("invoices", "Note", "text").await.unwrap();
+        add("invoices", "Replacement", "link(jobs)").await.unwrap();
+        let repaired = service::template(&db, PROFILE, "Lines").await.unwrap();
+        assert_ne!(repaired.scopes[1].route.as_ref().unwrap().via.as_ref().unwrap().column, via.column);
     }
 
     fn mapping() -> api::XmlMapping {

@@ -1,7 +1,7 @@
 use common::proto::kompress::document_data::document_data_service_server::DocumentDataService;
 use common::proto::kompress::document_data::*;
 use sqlx::PgPool;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tonic::{Request, Response, Status};
 
 use super::{repo, templates};
@@ -24,15 +24,12 @@ pub(crate) async fn may_read_sources(
     role: &str,
     sources: &[SourceRecord],
 ) -> Result<bool, Status> {
-    if sources.is_empty() {
-        return Ok(false);
-    }
-    for source in sources {
-        if !rbac::may_read_table_definition(pool, role, source.table_def_id).await? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    may_read_tables(pool, role, sources.iter().map(|source| source.table_def_id).collect()).await
+}
+
+async fn may_read_tables(pool: &PgPool, role: &str, tables: HashSet<i64>) -> Result<bool, Status> {
+    let ids = tables.into_iter().collect::<Vec<_>>();
+    Ok(!ids.is_empty() && rbac::guard::readable_table_definitions(pool, role, &ids).await?.len() == ids.len())
 }
 
 #[tonic::async_trait]
@@ -198,7 +195,11 @@ impl DocumentDataService for DocumentDataServiceImpl {
     ) -> Result<Response<GetDocumentResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let request = request.into_inner();
-        self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number, None).await?;
+        let issued = repo::get_latest_snapshot_for_run(&self.db_pool, &request.profile_name, request.document_id)
+            .await.map_err(repo::status)?
+            .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
+        self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number,
+            Some(issued.template_version_id)).await?;
         let profile = request.profile_name.clone();
         let issued = repo::discard_document_draft(&self.db_pool, request.into())
             .await.map_err(repo::status)?;
@@ -375,13 +376,12 @@ impl From<DocumentRevisionRequest> for repo::FinalizeDocumentInput {
 impl DocumentDataServiceImpl {
     async fn may_read_design(&self, role: &str, snapshot: &repo::DocumentDataSnapshotRow, version: i64) -> Result<bool, Status> {
         let Some(root) = snapshot.source_records.first() else { return Ok(false) };
-        let mut tx = self.db_pool.begin().await.map_err(crate::error::internal)?;
-        let tables = super::autogenerate::source_tables(&mut tx, snapshot.schema_id, version, root.table_def_id)
-            .await.map_err(repo::status)?;
-        tx.commit().await.map_err(crate::error::internal)?;
-        let ids = tables.into_iter().collect::<Vec<_>>();
-        let readable = rbac::guard::readable_table_definitions(&self.db_pool, role, &ids).await?;
-        Ok(readable.len() == ids.len())
+        let tables = {
+            let mut connection = self.db_pool.acquire().await.map_err(crate::error::internal)?;
+            super::autogenerate::source_tables(&mut connection, snapshot.schema_id, version, root.table_def_id)
+                .await.map_err(repo::status)?
+        };
+        may_read_tables(&self.db_pool, role, tables).await
     }
 
     async fn may_read_snapshot(&self, role: &str, snapshot: &repo::DocumentDataSnapshotRow) -> Result<bool, Status> {
@@ -451,7 +451,9 @@ impl DocumentDataServiceImpl {
         let tables = repo::source_tables(&self.db_pool, profile).await.map_err(repo::status)?;
         let readable: Vec<_> = rbac::guard::readable_table_definitions(&self.db_pool, role, &tables)
             .await?.into_iter().collect();
-        let filter = repo::DocumentFilter { readable: Some(&readable), ..filter };
+        let filter = repo::DocumentFilter {
+            readable: Some(&readable), reads_all_tables: readable.len() == tables.len(), ..filter
+        };
         let (snapshots, has_more) = repo::list_documents_page(&self.db_pool, profile, filter, limit)
             .await
             .map_err(repo::status)?;
@@ -566,4 +568,31 @@ pub(crate) fn template_version_to_proto(
         field_bindings: Vec::new(),
         format: DocumentFormat::from(version.format).into(),
     })
+}
+
+#[cfg(test)]
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn source_permissions_are_checked_once_for_repeated_rows(pool: PgPool) {
+    use crate::modules::xml::tests::database::{PROFILE, create_table, setup};
+    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+
+    let (db, _) = setup(&pool, &["documents_text"]).await;
+    create_table(&db, "items", &[("Name", "text")]).await;
+    let table = crate::catalog::shared::table_resolution::resolve_visible_table(&db, PROFILE, "items")
+        .await.unwrap().table_definition_id;
+    let _ = rbac::init_rbac(&pool).await;
+    rbac::reload(&pool).await.unwrap();
+    let count = Arc::new(AtomicUsize::new(0));
+    let acquisitions = count.clone();
+    let measured = sqlx::postgres::PgPoolOptions::new().max_connections(1)
+        .before_acquire(move |_, _| {
+            acquisitions.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async { Ok(true) })
+        })
+        .connect_with((*pool.connect_options()).clone()).await.unwrap();
+    let sources = [1, 2, 3].map(|record_id| SourceRecord { table_def_id: table, record_id, ..Default::default() });
+    assert!(may_read_sources(&measured, rbac::SUPERADMIN, &sources).await.unwrap());
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+    assert!(!may_read_sources(&measured, rbac::SUPERADMIN, &[]).await.unwrap());
 }

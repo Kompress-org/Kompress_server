@@ -197,6 +197,7 @@ pub(crate) async fn build(
                 table_name: &table.table_name,
                 global: table.is_global,
                 profile_is_new: false,
+                links_changed: false,
             },
             &[],
             None,

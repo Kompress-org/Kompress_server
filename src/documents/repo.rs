@@ -483,8 +483,13 @@ async fn mark_finalized(
     invoice: Option<&FrozenInvoiceXml>,
 ) -> Result<Timestamp> {
     templates::release(tx, draft.template_version_id).await?;
+    let root = sources.first().ok_or_else(|| crate::error::data_loss("Missing document root"))?;
+    // The database clock can move back after the row was locked.
     let at: jiff_sqlx::Timestamp = sqlx::query_scalar(
-        "UPDATE doc_draft_cycles SET finalized_at = clock_timestamp(), issued_sources = $4,
+        "UPDATE doc_draft_cycles SET finalized_at = GREATEST(clock_timestamp(), (
+             SELECT min(held_since) FROM table_row_locks
+             WHERE schema_id = $1 AND table_definition_id = $22 AND row_id = $23
+         )), issued_sources = $4,
              issued_output = $5, output_sha256 = $6, invoice_xml = $7, invoice_xml_sha256 = $8,
              invoice_channel_id = $9, invoice_channel = $10, invoice_routing_sha256 = $11,
              invoice_validation = $12, invoice_validation_sha256 = $13,
@@ -494,7 +499,7 @@ async fn mark_finalized(
          WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3
            AND finalized_at IS NULL AND discarded_at IS NULL RETURNING finalized_at",
     ).bind(context.schema_id).bind(draft.document_run_id).bind(draft.version_number)
-        .bind(serde_json::to_value(sources)?).bind(output).bind(sha256_hex(output))
+        .bind(serde_json::to_value(&sources)?).bind(output).bind(sha256_hex(output))
         .bind(invoice.map(|value| &value.xml)).bind(invoice.map(|value| &value.xml_sha256))
         .bind(invoice.map(|value| value.channel_id)).bind(invoice.map(|value| &value.channel))
         .bind(invoice.map(|value| &value.routing_sha256))
@@ -508,13 +513,14 @@ async fn mark_finalized(
         .bind(invoice.and_then(|value| value.due_date))
         .bind(invoice.map(|value| &value.mapping))
         .bind(invoice.map(|value| &value.mapping_sha256))
+        .bind(root.table_def_id).bind(root.record_id)
         .fetch_one(&mut **tx).await?;
     // Links to doc_runs pin the issue number, independent of the number of draft saves.
     if draft.document_version == 1 {
         sqlx::query(
-            "UPDATE doc_runs SET finalized_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+            "UPDATE doc_runs SET finalized_at = $3, updated_at = $3
              WHERE schema_id = $1 AND id = $2",
-        ).bind(context.schema_id).bind(draft.document_run_id).execute(&mut **tx).await?;
+        ).bind(context.schema_id).bind(draft.document_run_id).bind(at).execute(&mut **tx).await?;
     } else {
         let target = crate::catalog::shared::table_resolution::resolve_visible_table(
             &mut **tx, &context.profile_name, super::tables::RUNS,
@@ -656,6 +662,7 @@ pub(super) struct DocumentFilter<'a> {
     pub schema_id: Option<i64>,
     /// Only documents whose every source table is among these.
     pub readable: Option<&'a [i64]>,
+    pub reads_all_tables: bool,
 }
 
 /// Tables a document of the profile can take its data from.
@@ -678,25 +685,52 @@ pub(super) async fn list_documents_page(
     let mut tx = db.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *tx).await?;
     let context = profile_context(&mut tx, profile).await?;
-    // Exclude unreadable draft designs before pagination, even if a collection is still empty.
+    // Check only candidates for this page (including the "more" row).
+    // If a design is hidden, refill its places from the same database snapshot.
     let mut hidden = Vec::new();
-    if let Some(readable) = filter.readable {
-        let designs = sqlx::query_as::<_, (i64, i64)>(
-            "SELECT DISTINCT snapshot.template_version_id, (snapshot.source_records->0->>'table_def_id')::bigint
-             FROM doc_draft_cycles cycle JOIN doc_snapshots snapshot
-               ON snapshot.schema_id = cycle.schema_id AND snapshot.document_run_id = cycle.document_run_id
-              AND snapshot.version_number = cycle.last_revision
-             WHERE cycle.schema_id = $1 AND cycle.finalized_at IS NULL AND cycle.discarded_at IS NULL
-               AND (snapshot.source_records->0->>'table_def_id')::bigint = ANY($2)",
-        ).bind(context.schema_id).bind(readable).fetch_all(&mut *tx).await?;
-        for (version, root) in designs {
-            let tables = super::autogenerate::source_tables(&mut tx, context.schema_id, version, root).await?;
-            if !tables.iter().all(|id| readable.contains(id)) {
-                hidden.push(version);
+    let mut checked = std::collections::HashSet::new();
+    let mut rows = loop {
+        let rows = page_candidates(&mut tx, &context, &filter, limit, &hidden).await?;
+        let Some(readable) = filter.readable.filter(|_| !filter.reads_all_tables) else { break rows };
+        let previous = hidden.len();
+        for row in &rows {
+            let version = row.template_version_id;
+            if row.finalized_at.is_some() || !checked.insert(version) {
+                continue;
             }
+            let root = row.source_records[0]["table_def_id"].as_i64()
+                .ok_or_else(|| crate::error::data_loss("Missing document root"))?;
+            match super::autogenerate::source_tables(&mut tx, context.schema_id, version, root).await.map_err(status) {
+                Ok(tables) if tables.iter().all(|id| readable.contains(id)) => continue,
+                Ok(_) => {}
+                Err(error) if crate::catalog::shared::collection_route::unresolved(&error) => {}
+                Err(error) => return Err(error.into()),
+            }
+            hidden.push(version);
         }
-    }
-    let mut rows = sqlx::query_as::<_, SnapshotRecord>(
+        if hidden.len() == previous {
+            break rows;
+        }
+    };
+    let has_more = rows.len() > limit;
+    rows.truncate(limit);
+    let mut result = rows
+        .into_iter()
+        .map(|row| decode_snapshot(row, &context))
+        .collect::<Result<Vec<_>>>()?;
+    load_history(&mut tx, &context, &mut result).await?;
+    tx.commit().await?;
+    Ok((result, has_more))
+}
+
+async fn page_candidates(
+    tx: &mut Transaction<'_, Postgres>,
+    context: &ProfileContext,
+    filter: &DocumentFilter<'_>,
+    limit: usize,
+    hidden: &[i64],
+) -> Result<Vec<SnapshotRecord>> {
+    Ok(sqlx::query_as::<_, SnapshotRecord>(
         "SELECT snapshot.id, snapshot.document_run_id,
                 CASE WHEN snapshot.version_number = cycle.last_revision
                      THEN COALESCE(cycle.issued_sources, snapshot.source_records)
@@ -735,17 +769,8 @@ pub(super) async fn list_documents_page(
     )
     .bind(filter.template_name).bind(filter.source_profile).bind(filter.source_table).bind(filter.source_record)
     .bind(limit as i64 + 1).bind(context.schema_id).bind(filter.runs)
-    .bind(filter.schema_id).bind(filter.readable).bind(&hidden)
-    .fetch_all(&mut *tx).await?;
-    let has_more = rows.len() > limit;
-    rows.truncate(limit);
-    let mut result = rows
-        .into_iter()
-        .map(|row| decode_snapshot(row, &context))
-        .collect::<Result<Vec<_>>>()?;
-    load_history(&mut tx, &context, &mut result).await?;
-    tx.commit().await?;
-    Ok((result, has_more))
+    .bind(filter.schema_id).bind(filter.readable).bind(hidden)
+    .fetch_all(&mut **tx).await?)
 }
 
 pub(super) async fn snapshot_on(

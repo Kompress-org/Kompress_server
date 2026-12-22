@@ -714,6 +714,114 @@ async fn empty_collection_still_requires_read_access_for_open_list_and_refresh()
     }
 }
 
+async fn drafts_with_different_sources() -> (server::db::DatabaseContext, String, String, FinalizeDocumentInput) {
+    use server::auth::rbac;
+
+    let db = setup_isolated_db().await;
+    let profile = unique_profile_name();
+    let config = setup(&db, &profile).await;
+    let name = config.template_name.clone();
+    apply_invoice_template_table(&db, config).await.unwrap();
+    let invoice = insert_source_row(&db, &profile, "faktura", &[("Number", Kind::Text("Issued".into()))]).await;
+    let draft = automatic_document(&db, &profile, &name, invoice.record_id).await;
+    let mut revision = FinalizeDocumentInput {
+        profile_name: profile.clone(), document_run_id: draft.document_run_id, expected_version_number: draft.version_number,
+    };
+    finalize_document(&db, revision.clone()).await.unwrap();
+    insert_source_row(&db, &profile, "faktura", &[("Number", Kind::Text("With lines".into()))]).await;
+
+    let simple = register_document_template_version(&db, DocumentTemplateVersionInput {
+        template_name: name.clone(), input_table_name: "faktura".into(),
+        format: DocumentFormat::PlainText, source_code: "{{number}}".into(),
+        renderer_version: common::text_template::VERSION.into(), pdf_layout: None, created_by: None,
+    }).await.unwrap();
+    apply_invoice_template_table(&db, ApplyInvoiceTemplateTableRequest {
+        profile_name: profile.clone(), template_name: name.clone(), template_version_id: simple.id,
+        tables: vec![], field_bindings: vec![],
+    }).await.unwrap();
+    // Model an active design that no longer reads the issued design's collection.
+    sqlx::query("DELETE FROM doc_bindings WHERE schema_id = $1 AND template_version_id = $2 AND field_path = 'items[].price'")
+        .bind(draft.schema_id).bind(simple.id).execute(&db).await.unwrap();
+    let preview = refresh_document_draft(&db, revision.clone(), Some(simple.id), None).await.unwrap();
+    revision.expected_version_number = preview.version_number;
+    insert_source_row(&db, &profile, "faktura", &[("Number", Kind::Text("Simple".into()))]).await;
+
+    let role = format!("editor_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query("INSERT INTO roles (name, kind, built_in, parent) VALUES ($1, 'data', FALSE, NULL)")
+        .bind(&role).execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ($1, $2, 'read'), ($1, $2, 'update')")
+        .bind(&role).bind(format!("data:{profile}/faktura")).execute(&db).await.unwrap();
+    rbac::reload(&db).await.unwrap();
+    (db, profile, role, revision)
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn discard_requires_access_to_the_issued_design_even_with_empty_lines() {
+    use server::auth::middleware::AuthenticatedUser;
+
+    let (db, profile, role, revision) = drafts_with_different_sources().await;
+    let service = DocumentDataServiceImpl { db_pool: db.pool().clone() };
+    let request = DocumentRevisionRequest {
+        profile_name: profile, document_id: revision.document_run_id, expected_version_number: revision.expected_version_number,
+    };
+    let discard = || {
+        let mut edit = superadmin_request(request.clone());
+        edit.extensions_mut().get_mut::<AuthenticatedUser>().unwrap().role = role.clone();
+        service.discard_document_draft(edit)
+    };
+    assert_eq!(discard().await.unwrap_err().code(), tonic::Code::PermissionDenied);
+    for table in ["zakazka", "tovar"] {
+        sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ($1, $2, 'read')")
+            .bind(&role).bind(format!("data:{}/{table}", request.profile_name)).execute(&db).await.unwrap();
+    }
+    server::auth::rbac::reload(&db).await.unwrap();
+    let restored = discard().await.unwrap().into_inner().document.unwrap();
+    assert_eq!(restored.version_number, 1);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn broken_draft_is_hidden_before_pagination_for_restricted_readers() {
+    use common::proto::kompress::document_data::GetDocumentsRequest;
+    use server::auth::middleware::AuthenticatedUser;
+
+    let (db, profile, role, revision) = drafts_with_different_sources().await;
+    sqlx::query(
+        "DELETE FROM table_definition_links WHERE source_table_id = (
+            SELECT t.id FROM table_definitions t JOIN schemas s ON s.id = t.schema_id
+            WHERE s.name = $1 AND t.table_name = 'tovar')",
+    ).bind(&profile).execute(&db).await.unwrap();
+    let service = DocumentDataServiceImpl { db_pool: db.pool().clone() };
+    let request = |limit| GetDocumentsRequest { profile_name: profile.clone(), limit, ..Default::default() };
+    for limit in [1, 2] {
+        let mut restricted = superadmin_request(request(limit));
+        restricted.extensions_mut().get_mut::<AuthenticatedUser>().unwrap().role = role.clone();
+        let page = service.get_documents(restricted).await.unwrap().into_inner();
+        assert_eq!(page.documents.len(), limit as usize);
+        assert_eq!(page.has_more, limit == 1);
+        if limit == 2 {
+            assert_eq!(page.documents[1].document_id, revision.document_run_id);
+        }
+    }
+    // Conflicting scope tables are an internal error. Only a restricted
+    // request whose candidates include that design should encounter it.
+    sqlx::query(
+        "UPDATE doc_bindings SET field_path = 'item' WHERE field_path = 'items[].price'
+         AND schema_id = (SELECT id FROM schemas WHERE name = $1)",
+    ).bind(&profile).execute(&db).await.unwrap();
+    let mut restricted = superadmin_request(request(10));
+    restricted.extensions_mut().get_mut::<AuthenticatedUser>().unwrap().role = role.clone();
+    assert_eq!(service.get_documents(restricted).await.unwrap_err().code(), tonic::Code::Internal);
+    let all = service.get_documents(superadmin_request(request(10))).await.unwrap().into_inner();
+    assert_eq!(all.documents.len(), 3);
+    let mut filtered = superadmin_request(GetDocumentsRequest {
+        source_record_id: Some(all.documents[0].source_records[0].record_id), ..request(10)
+    });
+    filtered.extensions_mut().get_mut::<AuthenticatedUser>().unwrap().role = role;
+    assert_eq!(service.get_documents(filtered).await.unwrap().into_inner().documents.len(), 1);
+}
+
 #[tokio::test]
 async fn deleted_middle_record_is_reported_when_opening_the_draft() {
     let db = setup_isolated_db().await;

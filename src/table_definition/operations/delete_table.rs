@@ -126,6 +126,7 @@ pub async fn delete_table(
                 table_name: &table_name,
                 global: resolved.is_global,
                 profile_is_new: false,
+                links_changed: false,
             },
             &[],
             None,
