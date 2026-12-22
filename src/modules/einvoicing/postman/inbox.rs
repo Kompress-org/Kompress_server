@@ -1,8 +1,8 @@
-//! Complete the original, review and optional archive before acknowledging
+//! Complete the original, its rows and optional archive before acknowledging
 //! a transient listing or checkpointing a provider's durable feed.
 
 use super::super::storage::{self, Channel, NewReceived, Progress};
-use super::super::{archive, incoming, provider_failed, received, service};
+use super::super::{archive, provider_failed, received, service};
 use super::{changed, routing};
 use crate::db::DatabaseContext;
 use crate::modules::{legal_archive, xml};
@@ -178,7 +178,7 @@ pub(in crate::modules::einvoicing) async fn receive(
     Ok(response)
 }
 
-/// Keep provider state separate from review, archive and journal references.
+/// Keep provider state separate from import and archive references.
 /// Serialize the checkpoint against other receives and channel changes. Even
 /// settled rows can recur in a later page with a changed provider decision.
 pub(in crate::modules::einvoicing) async fn checkpoint(
@@ -383,7 +383,7 @@ impl Inbox<'_> {
         }
     }
 
-    /// Claim one receipt until its rows, review preparation and optional archival commit.
+    /// Claim one receipt until its rows and optional archival commit.
     async fn finish(&self, id: i64) -> Result<Option<api::ReceivedDocument>, Status> {
         let channel = self.channel;
         let mut tx = self.db.begin().await.map_err(crate::error::internal)?;
@@ -407,8 +407,14 @@ impl Inbox<'_> {
                 ));
             }
         }
-        let imported = self.import(&mut tx, &claimed).await?;
-        let review = incoming::evaluate(&mut tx, self.schema_id, &claimed).await?;
+        storage::verify_xml(&claimed.xml, &claimed.xml_sha256)?;
+        let (import_id, import_error, pending) = match belongs(&claimed) {
+            Ok(()) => {
+                let imported = self.import(&mut tx, &claimed).await?;
+                (Some(imported.import_id), imported.error, imported.pending)
+            }
+            Err(error) => (None, error, None),
+        };
         let archive_id = if claimed.archive {
             Some(
                 archive::store_received(
@@ -417,8 +423,6 @@ impl Inbox<'_> {
                     channel,
                     id,
                     &claimed,
-                    review.evidence.invoice_number.as_deref(),
-                    &review.evidence.review_error,
                     Some(self.writer.actor),
                 )
                 .await?,
@@ -432,39 +436,49 @@ impl Inbox<'_> {
                 schema_id: self.schema_id,
                 channel_id: channel.id,
                 id,
-                xml_sha256: &claimed.xml_sha256,
-                review,
-                import_id: imported.as_ref().map(|imported| imported.import_id),
+                import_id,
+                import_error: &import_error,
                 archive_id,
             },
         )
         .await?;
         let document = storage::received_summary(&mut tx, channel, id).await?;
         tx.commit().await.map_err(crate::error::database)?;
-        if let Some(pending) = imported.and_then(|imported| imported.pending) {
+        if let Some(pending) = pending {
             pending.notify(self.indexer, self.profile);
         }
         Ok(Some(document))
     }
 
-    /// Reads the document into the received tables through their mapping. One
-    /// they refuse stays in the XML import history with the reason. None: it
-    /// is addressed to someone else.
     async fn import(
         &self,
         tx: &mut Transaction<'static, Postgres>,
         claimed: &storage::Claimed,
-    ) -> Result<Option<xml::service::KeptImport>, Status> {
-        let receiver = xml::parse(&claimed.xml)
-            .ok()
-            .and_then(|document| routing::participant(&document, "AccountingCustomerParty").ok());
-        if !receiver.is_some_and(|receiver| receiver.eq_ignore_ascii_case(&claimed.receiver)) {
-            return Ok(None);
-        }
+    ) -> Result<xml::service::KeptImport, Status> {
         let template =
             xml::service::template_for(&mut *tx, self.schema_id, received::INVOICE_MAPPING, &claimed.xml).await?;
         xml::service::import_kept_on(self.db, tx, self.indexer, self.writer, self.profile, &template, &claimed.xml)
             .await
-            .map(Some)
     }
+}
+
+fn belongs(claimed: &storage::Claimed) -> Result<(), String> {
+    let Ok(doc) = xml::parse(&claimed.xml) else {
+        // Let the XML import record the parse error.
+        return Ok(());
+    };
+    let supplier = routing::participant(&doc, "AccountingSupplierParty")?;
+    let customer = routing::participant(&doc, "AccountingCustomerParty")?;
+    let receiver = &claimed.receiver;
+    if !customer.eq_ignore_ascii_case(receiver) {
+        return Err(format!("The document is addressed to {customer}, but the channel receives for {receiver}."));
+    }
+    for (field, participant) in [("senderParticipantId", supplier), ("receiverParticipantId", customer)] {
+        if let Some(value) = claimed.metadata.get(field)
+            && !value.as_str().is_some_and(|id| id.eq_ignore_ascii_case(&participant))
+        {
+            return Err(format!("The provider's {field} does not match the invoice."));
+        }
+    }
+    Ok(())
 }

@@ -746,7 +746,7 @@ pub(crate) async fn test_channel(
 }
 
 /// Keep the provider payload before parsing. Acknowledge it only after
-/// its rows, the review data or error and any requested original archive have committed.
+/// its rows or import error and any requested archive have committed.
 pub(crate) async fn receive_documents(
     db: &DatabaseContext,
     indexer: &mpsc::Sender<IndexCommand>,
@@ -821,38 +821,7 @@ pub(crate) async fn get_received(
     let channel = storage::load_channel(&mut tx, schema_id, &request.channel).await?;
     let found = storage::received_with_xml(&mut tx, &channel, request.id).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
-    let mut detail = found.ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-5e2a9c7d1b84"))?;
-    if let Some(document) = &mut detail.document
-        && !document.snapshot_sha256.is_empty()
-    {
-        // Local advice belongs to this view. The stored review and its history
-        // remain governed by the invoice calculations and participant checks.
-        document.official_validation = super::LocalValidators::load(db).await.validate(&detail.xml).await
-            .map(|report| report.to_proto());
-    }
-    Ok(detail)
-}
-
-pub(crate) async fn list_received_history(
-    db: &DatabaseContext,
-    request: &api::ListReceivedHistoryRequest,
-) -> Result<api::ListReceivedHistoryResponse, Status> {
-    let limit = received_page_size(request.page_size);
-    let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
-    let channel = storage::load_channel(&mut tx, schema_id, &request.channel).await?;
-    let before = (request.before_revision != 0).then_some(request.before_revision);
-    let mut events = storage::received_history_page(
-        &mut tx, schema_id, channel.id, request.id, before, limit + 1,
-    ).await?;
-    tx.rollback().await.map_err(crate::error::internal)?;
-    let next_before_revision = if events.len() as i64 > limit {
-        events.truncate(limit as usize);
-        events.last().map(|event| event.revision).unwrap_or_default()
-    } else {
-        0
-    };
-    Ok(api::ListReceivedHistoryResponse { events, next_before_revision })
+    found.ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-5e2a9c7d1b84"))
 }
 
 pub(crate) async fn list_deliveries(

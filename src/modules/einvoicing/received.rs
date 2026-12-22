@@ -45,6 +45,13 @@ pub(super) const RESERVED: &[&str] = &[
 /// The unique index that keeps one row per seller, number and issue date.
 pub(super) const DOCUMENT_KEY: &str = "received_invoices_document_key";
 
+/// The supplier's number of a received document, shown in the inbox even
+/// when the document could not be imported.
+pub(super) fn number(xml: &str) -> Option<String> {
+    let document = crate::modules::xml::parse(xml).ok()?;
+    super::incoming_invoice::Node(&document).value("ID").ok().map(str::to_owned)
+}
+
 /// Words shown in capitals in the default column names.
 const CAPITALS: [&str; 4] = ["id", "vat", "mime", "uri"];
 
