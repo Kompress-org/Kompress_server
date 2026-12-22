@@ -463,7 +463,11 @@ async fn linked_rows_stay_live_until_issue_and_after_unlock() {
     }
     let summary = issued.invoice_xml.as_ref().unwrap();
     assert_eq!(summary.mapping_name, "lines");
-    assert_eq!(summary.mapping_sha256.len(), 64);
+    let mapping: String = sqlx::query_scalar(
+        "SELECT invoice_mapping FROM doc_draft_cycles WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3",
+    ).bind(issued.schema_id).bind(issued.document_run_id).bind(issued.version_number).fetch_one(&db).await.unwrap();
+    use sha2::Digest;
+    assert_eq!(summary.mapping_sha256, format!("{:x}", sha2::Sha256::digest(mapping.as_bytes())));
     let duplicate = review(&second).await;
     assert!(!duplicate.can_send);
     assert!(

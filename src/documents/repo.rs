@@ -404,8 +404,8 @@ pub(crate) async fn invoice_revision_on(
            AND finalized_at IS NOT NULL AND discarded_at IS NULL",
     ).bind(context.schema_id).bind(run).bind(version).fetch_one(&mut **tx).await?;
     if sha256_hex(frozen.xml.as_bytes()) != summary.xml_sha256 || frozen.xml_sha256 != summary.xml_sha256
-        || frozen.channel != summary.channel || frozen.mapping.name != summary.mapping_name
-        || sha256_hex(&serde_json::to_vec(&frozen.mapping.0)?) != summary.mapping_sha256
+        || frozen.channel != summary.channel
+        || sha256_hex(frozen.mapping.as_bytes()) != summary.mapping_sha256
     {
         return Err(crate::error::data_loss("Issued invoice XML digest mismatch").into());
     }
@@ -668,7 +668,7 @@ pub(super) async fn list_documents_page(
                 snapshot.data, snapshot.data_sha256, snapshot.change_kind, snapshot.version_number, snapshot.created_at,
                 cycle.document_version, cycle.first_revision, cycle.finalized_at,
                 cycle.invoice_channel, cycle.invoice_xml_sha256,
-                cycle.invoice_mapping->>'name' AS mapping_name, cycle.invoice_mapping_sha256
+                cycle.invoice_mapping::json->>'name' AS mapping_name, cycle.invoice_mapping_sha256
          FROM doc_runs run
          JOIN LATERAL (
              SELECT last_revision, first_revision, document_version, issued_sources, finalized_at,
@@ -730,7 +730,7 @@ pub(super) async fn snapshot_on(
                 cycle.document_version, cycle.first_revision,
                 CASE WHEN snapshot.version_number = cycle.last_revision THEN cycle.finalized_at END AS finalized_at,
                 cycle.invoice_channel, cycle.invoice_xml_sha256,
-                cycle.invoice_mapping->>'name' AS mapping_name, cycle.invoice_mapping_sha256
+                cycle.invoice_mapping::json->>'name' AS mapping_name, cycle.invoice_mapping_sha256
          FROM doc_draft_cycles cycle
          JOIN doc_snapshots snapshot ON snapshot.document_run_id = cycle.document_run_id
            AND snapshot.schema_id = cycle.schema_id AND snapshot.version_number = COALESCE($2, cycle.last_revision)

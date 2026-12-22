@@ -26,7 +26,7 @@ pub(crate) struct FrozenInvoiceXml {
     pub channel: String,
     pub xml: String,
     pub xml_sha256: String,
-    pub mapping: sqlx::types::Json<xml::service::Mapping>,
+    pub mapping: String,
     pub mapping_sha256: String,
     pub routing_sha256: String,
     pub validation: Option<Vec<u8>>,
@@ -425,11 +425,12 @@ pub(super) async fn preview(
     let xml_sha256 = sha256_hex(xml.as_bytes());
     let (correction, correction_sha256) = evidence.correction.as_ref()
         .map(|value| seal_correction(&xml_sha256, value)).transpose()?.unzip();
+    let mapping = serde_json::to_string(&mapping).map_err(crate::error::internal)?;
     let invoice = FrozenInvoiceXml {
         channel_id: channel.id,
         channel: channel.name.clone(),
-        mapping_sha256: sha256_hex(&serde_json::to_vec(&mapping).map_err(crate::error::internal)?),
-        mapping: sqlx::types::Json(mapping),
+        mapping_sha256: sha256_hex(mapping.as_bytes()),
+        mapping,
         xml_sha256,
         routing_sha256: routing_sha256(channel)?,
         xml,
@@ -601,7 +602,7 @@ fn issued_correction_evidence_is_bound_to_both_documents_and_the_reviewed_change
     let xml_sha256 = sha256_hex(b"correction");
     let (bytes, digest) = seal_correction(&xml_sha256, &value).unwrap();
     let invoice = FrozenInvoiceXml {
-        mapping: sqlx::types::Json(xml::tests::invoice_mapping()),
+        mapping: serde_json::to_string(&xml::tests::invoice_mapping()).unwrap(),
         mapping_sha256: String::new(),
         channel_id: 1,
         channel: "invoice".into(),
@@ -645,7 +646,7 @@ fn an_issued_route_allows_credentials_to_rotate_but_pins_the_destination() {
         disabled: false,
     };
     let invoice = FrozenInvoiceXml {
-        mapping: sqlx::types::Json(xml::tests::invoice_mapping()),
+        mapping: serde_json::to_string(&xml::tests::invoice_mapping()).unwrap(),
         mapping_sha256: String::new(),
         channel_id: channel.id,
         channel: channel.name.clone(),
