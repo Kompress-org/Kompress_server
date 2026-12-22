@@ -14,6 +14,7 @@ pub(crate) mod archive;
 mod blueprint;
 mod capability;
 mod correction;
+mod credit;
 mod format;
 pub mod grpc;
 mod incoming;
@@ -38,6 +39,12 @@ pub(crate) use format::qualifies_text;
 pub(crate) use correction::posting::{POSTING_MODULES, inserts_invoice_lines, nonfinancial as nonfinancial_correction};
 use local_validation::LocalValidators;
 pub(crate) use review::{FrozenInvoiceXml, InvoiceIssue};
+
+tokio::task_local! {
+    // A reference can reach tables outside the authorized document. The
+    // extra grants apply only while this request reviews or issues it.
+    pub(crate) static REVIEW_ROLE: String;
+}
 
 pub(crate) const ID: &str = "einvoicing";
 

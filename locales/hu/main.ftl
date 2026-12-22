@@ -3546,6 +3546,12 @@ server-row-restore-limit = A visszaállítás több mint 1000 tételt érint. Ki
 server-data-menu-invalid = A DataMenu elrendezése érvénytelen.
 server-data-menu-conflict = A DataMenu egy másik eszközön módosult. Mentés előtt töltse be újra.
 
+server-credit-pair = Állítsa be a csatornán a jóváíró számla formátumát és XML-leképezését.
+server-credit-type = Rendelje a jóváíró számla típuskódját a dokumentumsablon egyik mezőjéhez.
+server-credit-issued = Válasszon egy elküldött, 380-as típusú számlát.
+server-credit-lines = Állítson be a(z) { $table } táblához külön tételtáblát, amelynek sorai közvetlenül a jóváíró számlához tartoznak.
+server-credit-design = Válasszon egyetlen aktív dokumentumsablont a jóváíró számlák táblájához.
+server-credit-limit = Ellenőrizze a jóváírás pénznemét és összegét. A jóváírások összege a már elküldött jóváírásokkal együtt nem haladhatja meg az eredeti számla összegét.
 server-correction-original = Válasszon egy másik rekordból egy kiállított eredeti számlát ugyanazokkal a felekkel. Ellenőrizze az eredeti számlaszámot, a dátumot és a hozzáférési jogokat.
 server-correction-number = Válasszon új számot. A számla és a helyesbítő számla száma nem lehet azonos.
 server-peppol-document-type = A várt UBL dokumentum számla (380), szlovák helyesbítő számla (384) vagy jóváíró számla (381).

@@ -598,6 +598,17 @@ pub(super) mod database {
         assert_eq!(recipe, bundled);
     }
 
+    #[test]
+    fn credit_account_in_both_presets() {
+        for preset in presets::all() {
+            let json: serde_json::Value = serde_json::from_str(&preset.blueprint_json).unwrap();
+            let channels = json["profile"]["einvoicing"]["channels"].as_array().unwrap();
+            assert_eq!(channels.len(), 1);
+            assert_eq!(channels[0]["mapping"], "Peppol invoice");
+            assert_eq!(channels[0]["credit_note_mapping"], "Peppol credit note");
+        }
+    }
+
     #[sqlx::test(migrations = false)]
     async fn both_presets_import_and_bind_the_same_erp_values_to_the_design_and_xml(pool: sqlx::PgPool) {
         use crate::documents::{self, DocumentFormat};
@@ -731,7 +742,7 @@ pub(super) mod database {
         }
     }
 
-    async fn insert(
+    pub(in crate::modules::einvoicing) async fn insert(
         db: &DatabaseContext,
         profile: &str,
         table: &str,

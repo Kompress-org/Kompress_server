@@ -9,6 +9,7 @@ use sqlx::postgres::PgPoolOptions;
 use tokio::time::{sleep, timeout};
 
 use super::*;
+mod credit;
 use crate::db::DatabaseContext;
 use crate::modules::einvoicing::local_validation::Report;
 use crate::modules::einvoicing::received::{CAC, CBC, INVOICE};
@@ -882,8 +883,8 @@ async fn duplicate_review_counts_only_the_latest_live_credit_with_confirmed_deli
         let hash = sha256_hex(body.as_bytes());
         let id = storage::begin_delivery(&mut connection, BeginDelivery {
             channel: &channel, schema_id: schema, table_id: table, source_table_ids: &[table],
-            record_id: record, revision: Some(&revision), xml: body, document_sha256: &hash,
-            request_sha256: &hash, evidence: Default::default(), archive_requested: false,
+            record_id: record, revision: &revision, xml: body, document_sha256: &hash,
+            request_sha256: &hash, evidence: Default::default(),
         }).await.unwrap().unwrap().id;
         storage::finish_delivery(&mut connection, FinishDelivery {
             id, status, http_status: 0, response: "", provider_document_id: "",

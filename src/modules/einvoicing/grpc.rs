@@ -42,7 +42,7 @@ impl EinvoicingService {
         profile: &str,
         revision: Option<&DocumentRevisionRequest>,
         root_action: &str,
-    ) -> Result<(Uuid, Date), Status> {
+    ) -> Result<(Uuid, Date, String), Status> {
         let role = rbac::role_of(&self.db_pool, request).await?;
         let revision = service::revision(profile, revision)?;
         let documents = crate::documents::grpc::DocumentDataServiceImpl {
@@ -57,7 +57,7 @@ impl EinvoicingService {
             .in_tz(&preferences.timezone)
             .map_err(crate::error::internal)?
             .date();
-        Ok((actor, today))
+        Ok((actor, today, role))
     }
 
     /// Resolve the original source for an action on a historical delivery.
@@ -199,12 +199,13 @@ impl Einvoicing for EinvoicingService {
         request: Request<CheckDocumentRequest>,
     ) -> Result<Response<CheckDocumentResponse>, Status> {
         let input = request.get_ref();
-        let (_, today) = self
+        let (_, today, role) = self
             .authorize_document(&request, &input.profile_name,
                 input.document_revision.as_ref(), action::READ)
             .await?;
         Ok(Response::new(
-            crate::i18n::localized(request.metadata(), service::check_document(&self.db_pool, input, today)).await?,
+            crate::i18n::localized(request.metadata(),
+                super::REVIEW_ROLE.scope(role, service::check_document(&self.db_pool, input, today))).await?,
         ))
     }
 
@@ -213,12 +214,13 @@ impl Einvoicing for EinvoicingService {
         request: Request<SendDocumentRequest>,
     ) -> Result<Response<SendDocumentResponse>, Status> {
         let input = request.get_ref();
-        let (actor, today) = self
+        let (actor, today, role) = self
             .authorize_document(&request, &input.profile_name,
                 input.document_revision.as_ref(), action::UPDATE)
             .await?;
         Ok(Response::new(
-            crate::i18n::localized(request.metadata(), service::send_document(&self.db_pool, input, Some(actor), today)).await?,
+            crate::i18n::localized(request.metadata(),
+                super::REVIEW_ROLE.scope(role, service::send_document(&self.db_pool, input, Some(actor), today))).await?,
         ))
     }
 
@@ -441,9 +443,17 @@ impl Einvoicing for EinvoicingService {
 
     async fn create_credit_note(
         &self,
-        _request: Request<CreateCreditNoteRequest>,
+        request: Request<CreateCreditNoteRequest>,
     ) -> Result<Response<CreateCreditNoteResponse>, Status> {
-        Err(Status::unimplemented("CreateCreditNote"))
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let actor = rbac::claims(&request)?.sub;
+        let revision = request.get_ref().document_revision.as_ref()
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-22104cfc3a60"))?;
+        let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
+        let writer = crate::modules::xml::Writer { actor, timezone: preferences.timezone };
+        Ok(Response::new(super::credit::create(
+            &self.db_pool, &self.indexer_tx, writer, &role, revision,
+        ).await?))
     }
 
     /// Archiving a sent document afterwards takes `insert` on the archive and

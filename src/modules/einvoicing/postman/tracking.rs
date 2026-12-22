@@ -579,7 +579,7 @@ pub(in crate::modules::einvoicing) async fn evidence(
         let (_, frozen) = crate::documents::invoice_revision_on(&mut tx, &revision)
             .await.map_err(crate::documents::status)?;
         let frozen = frozen.filter(|issue| issue.xml_sha256 == digest).ok_or_else(damaged)?;
-        Some(frozen.mapping.to_proto(&input.profile_name))
+        Some(frozen.mapping()?.to_proto(&input.profile_name))
     } else {
         None
     };

@@ -57,6 +57,11 @@ fn routing_sha256(channel: &Channel) -> Result<String, Status> {
 }
 
 impl FrozenInvoiceXml {
+    // The mapping is saved as the exact text its digest covers.
+    pub(super) fn mapping(&self) -> Result<xml::service::Mapping, Status> {
+        serde_json::from_str(&self.mapping).map_err(crate::error::internal)
+    }
+
     pub(super) fn routed_to(&self, channel: &Channel) -> Result<bool, Status> {
         Ok(self.channel_id == channel.id && self.routing_sha256 == routing_sha256(channel)?)
     }
@@ -157,7 +162,7 @@ pub(super) async fn evidence(
     {
         block(checked, "cbc:InvoiceTypeCode", crate::i18n::text("server-correction-posted"));
     }
-    let mut evidence = current_evidence(connection, sources, document, content, checked, issued.is_some()).await?;
+    let mut evidence = current_evidence(connection, sources, document, content, checked, issued.map(|value| value.xml_sha256.as_str())).await?;
     if let Some(issue) = issued
         && (evidence.correction != saved || evidence.original_sha256() != issue.corrects_xml_sha256.as_deref())
     {
@@ -177,7 +182,7 @@ async fn current_evidence(
     document: &xml::XmlElement,
     content: &str,
     checked: &mut Checked,
-    issued: bool,
+    issued: Option<&str>,
 ) -> Result<Evidence, Status> {
     if !checked.requires_provider || !checked.can_send() {
         return Ok(Evidence::default());
@@ -212,7 +217,7 @@ async fn current_evidence(
     };
     let key = number_key(&reference.supplier_id, &reference.customer_id, &reference.original_number)?;
     let own_key = number_key(&reference.supplier_id, &reference.customer_id, &reference.number)?;
-    let kind = if issued { NumberUse::IssuedCorrection } else { NumberUse::NewCorrection };
+    let kind = if issued.is_some() { NumberUse::IssuedCorrection } else { NumberUse::NewCorrection };
     if storage::number_conflicts(connection, sources.schema_id, &own_key, Some(&key), kind).await? {
         block(checked, "cbc:ID", crate::i18n::text("server-correction-number"));
         return Ok(Evidence::default());
@@ -222,7 +227,8 @@ async fn current_evidence(
         return Ok(Evidence::default());
     };
     if is_credit {
-        let Some(original) = correction::read_original(&xml::parse(&xml)?)? else {
+        let invoice = xml::parse(&xml)?;
+        let Some(original) = correction::read_original(&invoice)? else {
             block(checked, REFERENCE, crate::i18n::text("server-correction-original"));
             return Ok(Evidence::default());
         };
@@ -232,10 +238,15 @@ async fn current_evidence(
             block(checked, REFERENCE, crate::i18n::text("server-correction-mismatch"));
             return Ok(Evidence::default());
         }
+        let digest = sha256_hex(xml.as_bytes());
+        if !super::credit::within_limit(connection, sources.schema_id, &invoice, &digest, document, issued).await? {
+            block(checked, "cac:LegalMonetaryTotal/cbc:PayableAmount", crate::i18n::text("server-credit-limit"));
+            return Ok(Evidence::default());
+        }
         return Ok(Evidence {
             number_key: Some(own_key),
             issue_date: Some(reference.issue_date),
-            credited_invoice: Some(sha256_hex(xml.as_bytes())),
+            credited_invoice: Some(digest),
             ..Default::default()
         });
     }
@@ -299,7 +310,7 @@ pub(super) struct Preview {
     pub review_sha256: String,
 }
 
-fn payable(document: &xml::XmlElement) -> Result<IsoMoney, Status> {
+pub(super) fn payable(document: &xml::XmlElement) -> Result<IsoMoney, Status> {
     let root = incoming_invoice::Node(document);
     root.one(super::received::CAC, "LegalMonetaryTotal")?
         .amount("PayableAmount", root.value("DocumentCurrencyCode")?)
@@ -572,7 +583,7 @@ async fn reviewed_preview(
     if matches!(phase, ReviewPhase::Issue) {
         storage::lock_channel(tx, schema, &review.channel).await?;
     }
-    let channel = storage::load_channel(tx, schema, &review.channel).await?;
+    let channel = storage::load_channel(tx, schema, &review.channel).await?.for_document(tx, draft).await?;
     let (_, format) = storage::load_format(tx, &channel.format).await?;
     // The local date affects deadline warnings only.
     let result = preview(tx, draft, &channel, &format, jiff::Zoned::now().date(), None).await?;
@@ -716,6 +727,7 @@ fn issued_correction_evidence_is_bound_to_both_documents_and_the_reviewed_change
 #[test]
 fn an_issued_route_allows_credentials_to_rotate_but_pins_the_destination() {
     let mut channel = Channel {
+        credit: None,
         id: 1,
         name: "invoice".into(),
         format: "BIS".into(),
@@ -769,6 +781,7 @@ fn sk_invoice_send_warning_uses_bratislava_midnight_and_stops_after_dispatch() {
     use jiff::civil::date;
 
     let channel = Channel {
+        credit: None,
         id: 1, name: "invoice".into(), format: "BIS".into(), mapping: "UBL".into(), table_id: 17,
         endpoint: String::new(), headers: Default::default(), protocol: Protocol::SapiSk,
         credentials: Default::default(), participant_id: "0245:2020123456".into(), disabled: false,
@@ -802,6 +815,7 @@ fn balanced_peppol_xml_requires_a_provider_regardless_of_local_diagnostics() {
     use super::tests::database::EXPECTED;
 
     let channel = Channel {
+        credit: None,
         id: 1,
         name: "invoice".into(),
         format: "BIS".into(),

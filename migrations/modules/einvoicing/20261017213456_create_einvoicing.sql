@@ -41,6 +41,8 @@ CREATE TABLE einvoicing_channels (
     name TEXT NOT NULL,
     format_id BIGINT NOT NULL REFERENCES einvoicing_formats(id),
     mapping_id BIGINT NOT NULL REFERENCES xml_mappings(id),
+    credit_note_format_id BIGINT REFERENCES einvoicing_formats(id),
+    credit_note_mapping_id BIGINT REFERENCES xml_mappings(id),
     endpoint TEXT NOT NULL DEFAULT '',
     headers JSONB NOT NULL DEFAULT '{}',
     protocol TEXT NOT NULL,

@@ -8,7 +8,7 @@ use common::proto::kompress::document_data::{
     document_data_service_server::DocumentDataService,
 };
 
-use super::{PROFILE, api, archive, date, sapi_stub, service, setup};
+use super::{PROFILE, api, archive, sapi_stub, service, setup};
 use crate::auth::{jwt::Claims, rbac};
 use crate::digest::sha256_hex;
 use crate::modules::einvoicing::{postman, review::issue_tests::draft, worker};
@@ -87,13 +87,12 @@ async fn only_the_worker_learns_sent_and_a_restart_retries_only_the_archive(pool
         document_id: invoice.document_run_id,
         expected_version_number: invoice.version_number,
     };
-    let today = date(2027, 3, 1);
+    let today = jiff::civil::date(2027, 3, 1);
     let checked = service::check_document(
         &db,
         &api::CheckDocumentRequest {
             profile_name: PROFILE.into(),
             channel: "out".into(),
-            record_id: 0,
             document_revision: Some(revision.clone()),
         },
         today,
@@ -320,12 +319,13 @@ async fn unconfirmed_requires_a_provider_id_and_matching_xml_and_a_bad_delivery_
                 table_id: channel.table_id,
                 source_table_ids: &[channel.table_id],
                 record_id,
-                revision: None,
+                revision: &DocumentRevisionRequest {
+                    profile_name: PROFILE.into(), document_id: record_id, expected_version_number: 1,
+                },
                 xml: XML,
                 document_sha256: &hash,
                 request_sha256: &hash,
                 evidence: Default::default(),
-                archive_requested: false,
             },
         )
         .await
