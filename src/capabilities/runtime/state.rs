@@ -23,6 +23,7 @@ use crate::modules::posting_templates::PostingTemplatesCapability;
 use crate::modules::carry_manual::CarryManualCapability;
 use crate::modules::carry_accounts::CarryAccountsCapability;
 use crate::modules::pricing::PricingCapability;
+use crate::modules::vat::VatCapability;
 use crate::modules::sales::SalesCapability;
 use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
 use crate::modules::xml::XmlCapability;
@@ -113,6 +114,10 @@ pub(crate) enum ModuleDefinition {
         SingleEntryAccountingCapability,
         Option<<SingleEntryAccountingCapability as Capability>::DefinitionState>,
     ),
+    Vat(
+        VatCapability,
+        Option<<VatCapability as Capability>::DefinitionState>,
+    ),
     Sales(
         SalesCapability,
         Option<<SalesCapability as Capability>::DefinitionState>,
@@ -152,6 +157,7 @@ impl std::fmt::Debug for ModuleDefinition {
             Self::Eshop(_, _) => formatter.write_str("Eshop"),
             Self::BankReconciliation(_, _) => formatter.write_str("BankReconciliation"),
             Self::SingleEntryAccounting(_, _) => formatter.write_str("SingleEntryAccounting"),
+            Self::Vat(_, _) => formatter.write_str("Vat"),
             Self::Sales(_, _) => formatter.write_str("Sales"),
             Self::Companies(_, _) => formatter.write_str("Companies"),
             Self::CompanyDirectory(_, _) => formatter.write_str("CompanyDirectory"),
@@ -218,6 +224,10 @@ pub(crate) enum ModuleWriteState {
         SingleEntryAccountingCapability,
         Option<<SingleEntryAccountingCapability as Capability>::WriteState>,
     ),
+    Vat(
+        VatCapability,
+        Option<<VatCapability as Capability>::WriteState>,
+    ),
     Sales(
         SalesCapability,
         Option<<SalesCapability as Capability>::WriteState>,
@@ -257,6 +267,7 @@ impl std::fmt::Debug for ModuleWriteState {
             Self::Eshop(_, _) => formatter.write_str("Eshop"),
             Self::BankReconciliation(_, _) => formatter.write_str("BankReconciliation"),
             Self::SingleEntryAccounting(_, _) => formatter.write_str("SingleEntryAccounting"),
+            Self::Vat(_, _) => formatter.write_str("Vat"),
             Self::Sales(_, _) => formatter.write_str("Sales"),
             Self::Companies(_, _) => formatter.write_str("Companies"),
             Self::CompanyDirectory(_, _) => formatter.write_str("CompanyDirectory"),
@@ -317,6 +328,10 @@ pub(crate) enum ModuleWriteOutput {
         SingleEntryAccountingCapability,
         <SingleEntryAccountingCapability as Capability>::WriteOutput,
     ),
+    Vat(
+        VatCapability,
+        <VatCapability as Capability>::WriteOutput,
+    ),
     Sales(
         SalesCapability,
         <SalesCapability as Capability>::WriteOutput,
@@ -356,6 +371,7 @@ impl std::fmt::Debug for ModuleWriteOutput {
             Self::Eshop(_, _) => formatter.write_str("Eshop"),
             Self::BankReconciliation(_, _) => formatter.write_str("BankReconciliation"),
             Self::SingleEntryAccounting(_, _) => formatter.write_str("SingleEntryAccounting"),
+            Self::Vat(_, _) => formatter.write_str("Vat"),
             Self::Sales(_, _) => formatter.write_str("Sales"),
             Self::Companies(_, _) => formatter.write_str("Companies"),
             Self::CompanyDirectory(_, _) => formatter.write_str("CompanyDirectory"),
@@ -382,6 +398,7 @@ impl ModuleDefinition {
             Self::Eshop(module, _) => module.id(),
             Self::BankReconciliation(module, _) => module.id(),
             Self::SingleEntryAccounting(module, _) => module.id(),
+            Self::Vat(module, _) => module.id(),
             Self::Sales(module, _) => module.id(),
             Self::Companies(module, _) => module.id(),
             Self::CompanyDirectory(module, _) => module.id(),
@@ -432,6 +449,9 @@ impl ModuleDefinition {
                 Capability::definition_column_names(module, state.as_ref(), names)
             }
             Self::SingleEntryAccounting(module, state) => {
+                Capability::definition_column_names(module, state.as_ref(), names)
+            }
+            Self::Vat(module, state) => {
                 Capability::definition_column_names(module, state.as_ref(), names)
             }
             Self::Sales(module, state) => {
@@ -492,6 +512,7 @@ impl ModuleDefinition {
             Self::SingleEntryAccounting(module, state) => {
                 Capability::column_policy(module, column, state.as_ref())
             }
+            Self::Vat(module, state) => Capability::column_policy(module, column, state.as_ref()),
             Self::Sales(module, state) => Capability::column_policy(module, column, state.as_ref()),
             Self::Companies(module, state) => {
                 Capability::column_policy(module, column, state.as_ref())
@@ -558,6 +579,9 @@ impl ModuleDefinition {
             Self::SingleEntryAccounting(module, state) => {
                 Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
             }
+            Self::Vat(module, state) => {
+                Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
+            }
             Self::Sales(module, state) => {
                 Capability::definition(module, tx, phase, table, columns, state.as_ref()).await
             }
@@ -618,6 +642,7 @@ impl ModuleWriteState {
             Self::SingleEntryAccounting(module, state) => {
                 Capability::storage_error(module, error, state.as_ref())
             }
+            Self::Vat(module, state) => Capability::storage_error(module, error, state.as_ref()),
             Self::Sales(module, state) => Capability::storage_error(module, error, state.as_ref()),
             Self::Companies(module, state) => {
                 Capability::storage_error(module, error, state.as_ref())
@@ -676,6 +701,7 @@ impl ModuleWriteOutput {
             Self::SingleEntryAccounting(module, state) => {
                 Capability::decorate_response(module, state, response)
             }
+            Self::Vat(module, state) => Capability::decorate_response(module, state, response),
             Self::Sales(module, state) => Capability::decorate_response(module, state, response),
             Self::Companies(module, state) => {
                 Capability::decorate_response(module, state, response)

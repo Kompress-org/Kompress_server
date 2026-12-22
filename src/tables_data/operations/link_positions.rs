@@ -265,7 +265,7 @@ pub(super) async fn include_refreshed_links(
 
 /// Run while the new/edited row is locked, before its ledger effects are
 /// posted. A full save of the same link must not silently refresh its price.
-pub(super) async fn after_write(
+pub(crate) async fn after_write(
     conn: &mut PgConnection,
     table: i64,
     source: &TableSource,

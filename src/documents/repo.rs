@@ -431,6 +431,9 @@ pub(super) async fn finalize_with_outputs(
     let run = input.document_run_id;
     let draft = lock_latest(&mut tx, &context, run, input.expected_version_number).await?;
     require_draft(&draft)?;
+    if let Some(root) = draft.source_records.first() {
+        crate::modules::vat::before_issue(&mut tx, context.schema_id, root).await?;
+    }
     let Some(sources) = super::autogenerate::preserve_reviewed_sources(&mut tx, &context, &draft, actor).await? else {
         tx.commit().await?;
         return Err(crate::i18n::status(tonic::Code::Aborted, "server-document-review-again").into());

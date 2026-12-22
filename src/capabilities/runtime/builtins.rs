@@ -6,6 +6,7 @@ static MODULES: &[Module] = &[
     #[cfg(feature = "custom_eshop")]
     Module::Eshop(crate::modules::eshop::EshopCapability),
     Module::Sales(crate::modules::sales::SalesCapability),
+    Module::Vat(crate::modules::vat::VatCapability),
     Module::BankReconciliation(crate::modules::bank_reconciliation::BankReconciliationCapability),
     Module::Companies(crate::modules::companies::CompaniesCapability(
         crate::modules::companies::RegistryProvider::Gleif,

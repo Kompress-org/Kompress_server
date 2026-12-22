@@ -375,6 +375,7 @@ async fn plan(
             .column_visibility(&source.relation, &columns)?;
         // An explicitly empty cell is inherited just like any other manual cell.
         let ids = membership.iter().map(|(id, _, _)| *id).collect::<Vec<_>>();
+        let vat_outputs = crate::modules::vat::calculated_columns(tx, table_id).await?;
         let scripts = sqlx::query_as::<_, (String, String)>(
             "SELECT target_column, enforcement FROM table_scripts WHERE table_definitions_id = $1",
         ).bind(table_id).fetch_all(&mut **tx).await.map_err(internal)?
@@ -408,6 +409,7 @@ async fn plan(
             let column = ColumnDeclaration::from_request(column)?;
             let name = &column.name;
             if common::system_column::is_system_column(name)
+                || vat_outputs.contains(name)
                 || scripts.get(name).is_some_and(|mode| mode.is_strict())
                 || is_ledger_backed(&column) || projections.contains_key(name)
             {

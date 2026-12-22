@@ -1,0 +1,424 @@
+use super::*;
+use crate::catalog::shared::{
+    column_mapping::{TableColumnMapping, load_table_column_mappings_by_table},
+    table_resolution::resolve_visible_table,
+    table_source::quote,
+};
+use crate::table_definition::{
+    models::{ColumnDeclaration as Column, TableDefinitionRequest},
+    operations::{
+        add_table_columns::{execute_add_columns, prepare_typed_add_columns},
+        post_table_definition::{execute_table_definition, prepare_table_definition},
+    },
+};
+use Role::*;
+use common::{
+    alias::canonical_alias, iso_money::require_iso_currency_code, row_currency::RowCurrency,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Spec {
+    pub header: String,
+    pub lines: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub rates: String,
+    #[serde(default)]
+    pub fixed_currency: String,
+    pub columns: BTreeMap<Role, String>,
+}
+impl TryFrom<api::Document> for Spec {
+    type Error = Status;
+    fn try_from(value: api::Document) -> Result<Self, Status> {
+        let mut columns = BTreeMap::new();
+        for field in value.columns {
+            let role = Role::try_from(field.role).map_err(|_| invalid())?;
+            if role == Unspecified
+                || field.name.is_empty()
+                || columns.insert(role, field.name).is_some()
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(Self {
+            header: value.header,
+            lines: value.lines,
+            summary: value.summary,
+            rates: value.rates,
+            fixed_currency: value.fixed_currency,
+            columns,
+        })
+    }
+}
+impl From<Spec> for api::Document {
+    fn from(value: Spec) -> Self {
+        Self {
+            header: value.header,
+            lines: value.lines,
+            summary: value.summary,
+            rates: value.rates,
+            fixed_currency: value.fixed_currency,
+            columns: value
+                .columns
+                .into_iter()
+                .map(|(role, name)| api::Binding {
+                    role: role as i32,
+                    name,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+pub(super) struct Family {
+    pub header: i64,
+    pub lines: i64,
+    pub summary: i64,
+    pub rates: i64,
+    pub fixed_currency: Option<String>,
+}
+impl Family {
+    pub fn tables(&self) -> [i64; 4] {
+        [self.header, self.lines, self.summary, self.rates]
+    }
+    fn table(&self, role: Role) -> i64 {
+        match role {
+            Owner | Amount | Rate | Category => self.lines,
+            SummaryOwner | SummaryCategory | SummaryRate | Base | Vat | Reason => self.summary,
+            RateName | RateValue | RateCategory | ValidFrom | ValidTo | Exemption => self.rates,
+            _ => self.header,
+        }
+    }
+    pub async fn fields(&self, tx: Tx<'_, '_>) -> Result<Fields, Status> {
+        let mut fields = Fields::default();
+        for (role,name,display) in sqlx::query_as::<_,(i32,String,String)>(
+            "SELECT v.role, c.physical_name, c.display_name FROM vat_columns v JOIN table_definition_columns c ON c.id = v.column_id WHERE v.header = $1")
+            .bind(self.header).fetch_all(&mut **tx).await.map_err(internal)?{
+            let role=Role::try_from(role).map_err(internal)?;
+            fields.physical.insert(role,name);
+            fields.display.insert(role,display);
+        }
+        Ok(fields)
+    }
+    pub async fn spec(&self, tx: Tx<'_, '_>) -> Result<Spec, Status> {
+        let (header,lines,summary,rates)=sqlx::query_as(
+            "SELECT h.table_name, l.table_name, s.table_name, r.table_name
+             FROM vat_documents d JOIN table_definitions h ON h.id = d.header JOIN table_definitions l ON l.id = d.lines
+             JOIN table_definitions s ON s.id = d.summary JOIN table_definitions r ON r.id = d.rates WHERE d.header = $1")
+            .bind(self.header).fetch_one(&mut **tx).await.map_err(internal)?;
+        Ok(Spec {
+            header,
+            lines,
+            summary,
+            rates,
+            fixed_currency: self.fixed_currency.clone().unwrap_or_default(),
+            columns: self.fields(tx).await?.display,
+        })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Fields {
+    pub physical: BTreeMap<Role, String>,
+    pub display: BTreeMap<Role, String>,
+}
+impl Fields {
+    pub fn sql(&self, role: Role) -> String {
+        quote(&self.physical[&role])
+    }
+}
+
+pub(super) async fn all(tx: Tx<'_, '_>, schema: i64) -> Result<Vec<Family>, Status> {
+    sqlx::query_as("SELECT header, lines, summary, rates, fixed_currency FROM vat_documents WHERE schema_id = $1 ORDER BY header")
+        .bind(schema).fetch_all(&mut **tx).await.map_err(internal)
+}
+
+fn mismatch(table: &str, column: &str, expected: &str) -> Status {
+    crate::i18n::status_args(
+        Code::InvalidArgument,
+        "server-vat-column",
+        &[
+            ("table", table.into()),
+            ("column", column.into()),
+            ("expected", expected.into()),
+        ],
+    )
+}
+
+fn compatible_amount(
+    c: &TableColumnMapping,
+    role: Role,
+    f: &Family,
+    columns: &BTreeMap<Role, &TableColumnMapping>,
+) -> bool {
+    if c.field_type == FieldType::Numeric {
+        return true;
+    }
+    if c.field_type != FieldType::Money {
+        return false;
+    }
+    match (&f.fixed_currency, &c.row_currency) {
+        (Some(code), RowCurrency::None) => c.currency.as_ref() == Some(code),
+        (None, RowCurrency::Amount { currency_column }) if f.table(role) == f.header => {
+            currency_column == &columns[&Currency].physical_name
+        }
+        (None, RowCurrency::SourceAmount { source, .. }) if f.table(role) != f.header => {
+            let link = if role == Amount { Owner } else { SummaryOwner };
+            source.link_column == columns[&link].physical_name
+                && source.source_column == columns[&Currency].physical_name
+        }
+        _ => false,
+    }
+}
+
+async fn resolve(tx: Tx<'_, '_>, f: &Family, s: &Spec) -> Result<Vec<(Role, i64)>, Status> {
+    let tables = f.tables();
+    let mappings = load_table_column_mappings_by_table(&mut **tx, &tables)
+        .await
+        .map_err(internal)?;
+    let names = BTreeMap::from([
+        (f.header, &s.header),
+        (f.lines, &s.lines),
+        (f.summary, &s.summary),
+        (f.rates, &s.rates),
+    ]);
+    let mut ids = BTreeSet::new();
+    let mut fields = BTreeMap::new();
+    for (&role, name) in &s.columns {
+        let table = f.table(role);
+        let c = mappings
+            .get(&table)
+            .and_then(|list| {
+                list.iter()
+                    .find(|c| canonical_alias(&c.display_name) == canonical_alias(name))
+            })
+            .ok_or_else(|| mismatch(names[&table], name, role.as_str_name()))?;
+        if !ids.insert(c.id) {
+            return Err(mismatch(names[&table], name, role.as_str_name()));
+        }
+        fields.insert(role, c);
+    }
+    for role in [
+        Date,
+        Owner,
+        Amount,
+        Rate,
+        Category,
+        Net,
+        Tax,
+        Gross,
+        SummaryOwner,
+        SummaryCategory,
+        SummaryRate,
+        Base,
+        Vat,
+        Reason,
+        RateName,
+        RateValue,
+        RateCategory,
+        ValidFrom,
+        ValidTo,
+        Exemption,
+    ] {
+        if !fields.contains_key(&role) {
+            return Err(invalid());
+        }
+    }
+    if fields.contains_key(&Currency) == f.fixed_currency.is_some() {
+        return Err(invalid());
+    }
+    let links:Vec<i64>=sqlx::query_scalar("SELECT column_id FROM table_definition_links WHERE linked_table_id = $1 AND source_table_id = ANY($2)")
+        .bind(f.header).bind(&tables[..]).fetch_all(&mut **tx).await.map_err(internal)?;
+    let computed:Vec<i64>=sqlx::query_scalar(
+        "SELECT c.id FROM table_definition_columns c WHERE c.table_definition_id = ANY($1)
+         AND (EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = c.table_definition_id AND target_column = c.physical_name)
+           OR EXISTS (SELECT 1 FROM table_definition_link_projections WHERE output_column_id = c.id))")
+        .bind(&tables[..]).fetch_all(&mut **tx).await.map_err(internal)?;
+    for (&role, &c) in &fields {
+        let valid = match role {
+            Date | ValidFrom | ValidTo => c.field_type == FieldType::Date,
+            Currency => matches!(c.field_type, FieldType::Currency | FieldType::Text),
+            Owner | SummaryOwner => links.contains(&c.id),
+            Rate | SummaryRate | RateValue => c.field_type == FieldType::Numeric,
+            Category | SummaryCategory | Reason | RateName | RateCategory | Exemption => {
+                c.field_type == FieldType::Text
+            }
+            Amount | Net | Tax | Gross | LineTotal | Payable | Base | Vat => {
+                compatible_amount(c, role, f, &fields)
+            }
+            Unspecified => false,
+        };
+        let output = f.table(role) == f.summary || TOTALS.contains(&role);
+        if !valid || (output && (!c.accepts_record_input() || computed.contains(&c.id))) {
+            return Err(mismatch(
+                names[&f.table(role)],
+                &c.display_name,
+                role.as_str_name(),
+            ));
+        }
+    }
+    Ok(fields.into_iter().map(|(role, c)| (role, c.id)).collect())
+}
+
+pub(super) async fn validate(tx: Tx<'_, '_>, f: &Family) -> Result<(), Status> {
+    let s = f.spec(tx).await?;
+    resolve(tx, f, &s).await.map(|_| ())
+}
+
+async fn local(tx: Tx<'_, '_>, profile: &str, name: &str) -> Result<i64, Status> {
+    let t = resolve_visible_table(&mut **tx, profile, name).await?;
+    if t.is_global {
+        return Err(invalid());
+    }
+    let id=sqlx::query_scalar(
+        "SELECT id FROM table_definitions t WHERE id = $1 AND table_kind = 'dynamic' AND NOT deleted
+           AND NOT EXISTS (SELECT 1 FROM table_storage_bindings WHERE table_definition_id = t.id) FOR UPDATE")
+        .bind(t.table_definition_id).fetch_optional(&mut **tx).await.map_err(internal)?;
+    id.ok_or_else(invalid)
+}
+
+async fn define(
+    tx: Tx<'_, '_>,
+    profile: &str,
+    name: &str,
+    columns: Vec<Column>,
+    create: bool,
+) -> Result<(), Status> {
+    if columns.is_empty() {
+        return Ok(());
+    }
+    let request = TableDefinitionRequest {
+        profile_name: profile.into(),
+        table_name: name.into(),
+        columns,
+        ..Default::default()
+    };
+    if create {
+        let modules = crate::capabilities::for_profile_on(tx, profile).await?;
+        crate::capabilities::registry().validate_public_definition(&request)?;
+        execute_table_definition(tx, prepare_table_definition(request, &modules)?).await?;
+    } else {
+        execute_add_columns(tx, prepare_typed_add_columns(request)?).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn enable(
+    tx: Tx<'_, '_>,
+    schema: i64,
+    profile: &str,
+    mut s: Spec,
+    seed_created_rates: bool,
+    actor: Option<uuid::Uuid>,
+) -> Result<(), Status> {
+    let header = local(tx, profile, &s.header).await?;
+    let lines = local(tx, profile, &s.lines).await?;
+    let existing = all(tx, schema).await?;
+    if existing.iter().any(|f| f.header == header) {
+        return Err(protected());
+    }
+    let fixed_currency = (!s.fixed_currency.is_empty()).then(|| s.fixed_currency.clone());
+    if let Some(code) = &fixed_currency {
+        require_iso_currency_code(code).map_err(|_| invalid())?;
+    }
+    let amount = |name: &str| match &fixed_currency {
+        Some(code) => Column {
+            currency: code.clone(),
+            ..Column::new(name, FieldType::Money)
+        },
+        None => Column::new(name, FieldType::Numeric),
+    };
+    let mut added = Vec::new();
+    for (role, name) in [(Net, "Net"), (Tax, "VAT"), (Gross, "Gross")] {
+        if let std::collections::btree_map::Entry::Vacant(slot) = s.columns.entry(role) {
+            slot.insert(name.into());
+            added.push(amount(name));
+        }
+    }
+    define(tx, profile, &s.header, added, false).await?;
+    let create = s.summary.is_empty();
+    if create {
+        s.summary = format!("{}_vat", s.header);
+    }
+    let mut additions = Vec::new();
+    for (role, def) in [
+        (
+            SummaryOwner,
+            Column::new("Document", FieldType::Link(s.header.clone())),
+        ),
+        (SummaryCategory, Column::new("Category", FieldType::Text)),
+        (SummaryRate, Column::new("Rate", FieldType::Numeric)),
+        (Base, amount("Base")),
+        (Vat, amount("VAT")),
+        (Reason, Column::new("Exemption reason", FieldType::Text)),
+    ] {
+        if create || (role == Reason && !s.columns.contains_key(&role)) {
+            s.columns.insert(role, def.name.clone());
+            additions.push(def);
+        }
+    }
+    define(tx, profile, &s.summary, additions, create).await?;
+    let summary = local(tx, profile, &s.summary).await?;
+    if let Some(other) = existing.first() {
+        let shared = other.spec(tx).await?;
+        s.rates = shared.rates;
+        for (role, _) in rates::declarations() {
+            s.columns.insert(role, shared.columns[&role].clone());
+        }
+    } else if s.rates.is_empty() {
+        s.rates = "sadzby_dph".into();
+    }
+    let new_rates = crate::catalog::repo::tables::find_visible(&mut **tx, profile, &s.rates)
+        .await
+        .map_err(internal)?
+        .is_none();
+    let mut defs = Vec::new();
+    for (role, mut def) in rates::declarations() {
+        def.name = s
+            .columns
+            .entry(role)
+            .or_insert_with(|| def.name.clone())
+            .clone();
+        defs.push(def);
+    }
+    if new_rates {
+        define(tx, profile, &s.rates, defs, true).await?
+    }
+    let rates = local(tx, profile, &s.rates).await?;
+    let family = Family {
+        header,
+        lines,
+        summary,
+        rates,
+        fixed_currency,
+    };
+    if BTreeSet::from(family.tables()).len() != 4
+        || existing
+            .iter()
+            .any(|f| f.tables().contains(&summary) || family.tables().contains(&f.summary))
+    {
+        return Err(invalid());
+    }
+    let fields = resolve(tx, &family, &s).await?;
+    sqlx::query("INSERT INTO vat_documents (schema_id,header,lines,summary,rates,fixed_currency) VALUES ($1,$2,$3,$4,$5,$6)")
+        .bind(schema).bind(header).bind(lines).bind(summary).bind(rates).bind(&family.fixed_currency)
+        .execute(&mut **tx).await.map_err(internal)?;
+    for (role, id) in fields {
+        sqlx::query("INSERT INTO vat_columns (header,role,column_id) VALUES ($1,$2,$3)")
+            .bind(header)
+            .bind(role as i32)
+            .bind(id)
+            .execute(&mut **tx)
+            .await
+            .map_err(internal)?;
+    }
+    if new_rates || (seed_created_rates && existing.is_empty()) {
+        rates::seed(tx, &family).await?
+    }
+    recalculate::initialize(tx, profile, &family, actor).await
+}

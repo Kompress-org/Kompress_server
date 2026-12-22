@@ -47,6 +47,15 @@ pub(crate) async fn recompute_targets(
     if touched.is_empty() {
         return Ok(());
     }
+    recompute_scripts(tx, profile_name, touched).await?;
+    crate::modules::vat::ledger_inputs(tx, profile_name, touched).await
+}
+
+pub(crate) async fn recompute_scripts(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    touched: &BTreeSet<TouchedTarget>,
+) -> Result<(), Status> {
     let mut by_table = BTreeMap::<i64, Vec<i64>>::new();
     for &(table_id, row_id) in touched {
         by_table.entry(table_id).or_default().push(row_id);

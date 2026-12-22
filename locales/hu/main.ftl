@@ -3505,3 +3505,16 @@ server-correction-mapping-conflict = A számlaleképezések eltérően jelzik, h
 server-correction-reclassified = A kiállított vagy elküldött helyesbítő számla nem könyvelhető normál számlaként. Hozzon létre külön számlarekordot.
 server-correction-unposted-lines = Ha ezt a helyesbítő számlát normál számlává alakítja, a meglévő tételek könyveletlenek maradnának. Hozzon létre külön számlát.
 server-postman-remote-evidence = A szolgáltató érvénytelen átviteli igazolást adott, vagy az AS4-nyugta nem kapcsolható ehhez az átvitelhez.
+
+server-vat-config = Válasszon külön táblákat a bizonylatokhoz, a tételekhez és az összesítéshez, adja meg a kötelező áfamezőket és a pénznem forrását.
+server-vat-protected = A táblát vagy oszlopot az áfaszámítás használja. A szerkezet módosítása előtt kapcsolja ki az áfát a bizonylatnál.
+server-vat-read-only = Az áfaösszesítés sorait és a végösszegeket a szerver számítja ki. Módosítsa a bizonylat tételeit.
+server-vat-column = A(z) { $table }.{ $column } oszlop hiányzik vagy nem alkalmas erre a szerepre ({ $expected }). Ellenőrizze a típust, a hivatkozást, a pénznemet és azt, hogy a szerver már számítja-e az értéket.
+server-vat-invalid-rate = A(z) { $category } kategória { $rate } %-os áfakulcsa nem érvényes ezen a napon ({ $date }). Ellenőrizze a dátumot és az áfakulcsokat.
+server-vat-incomplete = A(z) { $line }. tétel { $field } mezője üres. A bizonylat kiállítása előtt töltse ki.
+server-vat-category = Ismeretlen áfakategória ({ $category }). Adja meg az UNCL5305 kódot.
+server-vat-pair = A(z) { $line }. tétel áfakulcsa nem felel meg a(z) { $category } áfakategóriának.
+server-vat-amount = Az áfaösszeg meghaladja a pénznem pontosságát vagy a támogatott tartományt.
+server-vat-header = Kiállítás előtt adja meg a bizonylat dátumát és pénznemét.
+server-vat-currency = Válasszon érvényes ISO pénznemet a bizonylathoz.
+server-vat-binding = A bizonylat áfájának és végösszegeinek kiszámítása

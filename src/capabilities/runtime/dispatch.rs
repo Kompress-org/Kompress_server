@@ -50,6 +50,7 @@ pub(crate) enum Module {
     CompanyDirectory(CompanyDirectoryCapability),
     InventoryValuation(InventoryValuationCapability),
     Pricing(PricingCapability),
+    Vat(crate::modules::vat::VatCapability),
     Sales(crate::modules::sales::SalesCapability),
 }
 
@@ -103,6 +104,9 @@ impl Module {
             Self::SingleEntryAccounting(module) => {
                 Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
             }
+            Self::Vat(module) => {
+                Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
+            }
             Self::Sales(module) => {
                 Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await
             }
@@ -139,6 +143,7 @@ impl Module {
             Self::SingleEntryAccounting(module) => {
                 Capability::supports_inventory_accounting(module)
             }
+            Self::Vat(module) => Capability::supports_inventory_accounting(module),
             Self::Sales(module) => Capability::supports_inventory_accounting(module),
             Self::Companies(module) => Capability::supports_inventory_accounting(module),
             Self::CompanyDirectory(module) => Capability::supports_inventory_accounting(module),
@@ -193,6 +198,9 @@ impl Module {
                 Capability::authorize_inventory_accounting_read(module, role, profile)
             }
             Self::SingleEntryAccounting(module) => {
+                Capability::authorize_inventory_accounting_read(module, role, profile)
+            }
+            Self::Vat(module) => {
                 Capability::authorize_inventory_accounting_read(module, role, profile)
             }
             Self::Sales(module) => {
@@ -261,6 +269,9 @@ impl Module {
             Self::SingleEntryAccounting(module) => {
                 Capability::inventory_accounting_currency(module, tx, schema_id).await
             }
+            Self::Vat(module) => {
+                Capability::inventory_accounting_currency(module, tx, schema_id).await
+            }
             Self::Sales(module) => {
                 Capability::inventory_accounting_currency(module, tx, schema_id).await
             }
@@ -327,6 +338,9 @@ impl Module {
             Self::SingleEntryAccounting(module) => {
                 Capability::inventory_accounting_revisions(module, tx, schema_id).await
             }
+            Self::Vat(module) => {
+                Capability::inventory_accounting_revisions(module, tx, schema_id).await
+            }
             Self::Sales(module) => {
                 Capability::inventory_accounting_revisions(module, tx, schema_id).await
             }
@@ -363,6 +377,7 @@ impl Module {
             Self::Eshop(module) => module.exclusive_roles(),
             Self::BankReconciliation(module) => module.exclusive_roles(),
             Self::SingleEntryAccounting(module) => module.exclusive_roles(),
+            Self::Vat(module) => module.exclusive_roles(),
             Self::Sales(module) => module.exclusive_roles(),
             Self::Companies(module) => module.exclusive_roles(),
             Self::CompanyDirectory(module) => module.exclusive_roles(),
@@ -387,6 +402,7 @@ impl Module {
             Self::Eshop(module) => module.exposed_data(),
             Self::BankReconciliation(module) => module.exposed_data(),
             Self::SingleEntryAccounting(module) => module.exposed_data(),
+            Self::Vat(module) => module.exposed_data(),
             Self::Sales(module) => module.exposed_data(),
             Self::Companies(module) => module.exposed_data(),
             Self::CompanyDirectory(module) => module.exposed_data(),
@@ -411,6 +427,7 @@ impl Module {
             Self::Eshop(module) => module.requested_data(),
             Self::BankReconciliation(module) => module.requested_data(),
             Self::SingleEntryAccounting(module) => module.requested_data(),
+            Self::Vat(module) => module.requested_data(),
             Self::Sales(module) => module.requested_data(),
             Self::Companies(module) => module.requested_data(),
             Self::CompanyDirectory(module) => module.requested_data(),
@@ -435,6 +452,7 @@ impl Module {
             Self::Eshop(module) => Capability::tables(module),
             Self::BankReconciliation(module) => Capability::tables(module),
             Self::SingleEntryAccounting(module) => Capability::tables(module),
+            Self::Vat(module) => Capability::tables(module),
             Self::Sales(module) => Capability::tables(module),
             Self::Companies(module) => Capability::tables(module),
             Self::CompanyDirectory(module) => Capability::tables(module),
@@ -461,6 +479,7 @@ impl Module {
             Self::Eshop(module) => Capability::global_tables(module),
             Self::BankReconciliation(module) => Capability::global_tables(module),
             Self::SingleEntryAccounting(module) => Capability::global_tables(module),
+            Self::Vat(module) => Capability::global_tables(module),
             Self::Sales(module) => Capability::global_tables(module),
             Self::Companies(module) => Capability::global_tables(module),
             Self::CompanyDirectory(module) => Capability::global_tables(module),
@@ -530,6 +549,7 @@ impl Module {
             Self::Eshop(_) => None,
             Self::BankReconciliation(_) => None,
             Self::SingleEntryAccounting(_) => None,
+            Self::Vat(_) => None,
             Self::Sales(_) => None,
             Self::Companies(_) => None,
             Self::CompanyDirectory(_) => None,
@@ -548,6 +568,7 @@ impl Module {
             | Self::Eshop(_)
             | Self::BankReconciliation(_)
             | Self::SingleEntryAccounting(_)
+            | Self::Vat(_)
             | Self::Sales(_)
             | Self::Companies(_)
             | Self::CompanyDirectory(_)
@@ -578,6 +599,7 @@ impl Module {
             Self::Eshop(_) => None,
             Self::BankReconciliation(_) => None,
             Self::SingleEntryAccounting(_) => None,
+            Self::Vat(_) => None,
             Self::Sales(_) => None,
             Self::Companies(_) => None,
             Self::CompanyDirectory(_) => None,
@@ -602,6 +624,7 @@ impl Module {
             Self::Eshop(module) => Capability::id(module),
             Self::BankReconciliation(module) => Capability::id(module),
             Self::SingleEntryAccounting(module) => Capability::id(module),
+            Self::Vat(module) => Capability::id(module),
             Self::Sales(module) => Capability::id(module),
             Self::Companies(module) => Capability::id(module),
             Self::CompanyDirectory(module) => Capability::id(module),
@@ -626,6 +649,7 @@ impl Module {
             Self::Eshop(module) => Capability::migrations(module),
             Self::BankReconciliation(module) => Capability::migrations(module),
             Self::SingleEntryAccounting(module) => Capability::migrations(module),
+            Self::Vat(module) => Capability::migrations(module),
             Self::Sales(module) => Capability::migrations(module),
             Self::Companies(module) => Capability::migrations(module),
             Self::CompanyDirectory(module) => Capability::migrations(module),
@@ -650,6 +674,7 @@ impl Module {
             Self::Eshop(module) => Capability::profile_migrations(module),
             Self::BankReconciliation(module) => Capability::profile_migrations(module),
             Self::SingleEntryAccounting(module) => Capability::profile_migrations(module),
+            Self::Vat(module) => Capability::profile_migrations(module),
             Self::Sales(module) => Capability::profile_migrations(module),
             Self::Companies(module) => Capability::profile_migrations(module),
             Self::CompanyDirectory(module) => Capability::profile_migrations(module),
@@ -692,6 +717,7 @@ impl Module {
             Self::Eshop(module) => Capability::activate(module, tx, context).await,
             Self::BankReconciliation(module) => Capability::activate(module, tx, context).await,
             Self::SingleEntryAccounting(module) => Capability::activate(module, tx, context).await,
+            Self::Vat(module) => Capability::activate(module, tx, context).await,
             Self::Sales(module) => Capability::activate(module, tx, context).await,
             Self::Companies(module) => Capability::activate(module, tx, context).await,
             Self::CompanyDirectory(module) => Capability::activate(module, tx, context).await,
@@ -721,6 +747,7 @@ impl Module {
             Self::Eshop(module) => Capability::enabled(module, tx, context).await,
             Self::BankReconciliation(module) => Capability::enabled(module, tx, context).await,
             Self::SingleEntryAccounting(module) => Capability::enabled(module, tx, context).await,
+            Self::Vat(module) => Capability::enabled(module, tx, context).await,
             Self::Sales(module) => Capability::enabled(module, tx, context).await,
             Self::Companies(module) => Capability::enabled(module, tx, context).await,
             Self::CompanyDirectory(module) => Capability::enabled(module, tx, context).await,
@@ -773,6 +800,7 @@ impl Module {
             Self::SingleEntryAccounting(module) => {
                 Capability::validate_deactivation(module, tx, context).await
             }
+            Self::Vat(module) => Capability::validate_deactivation(module, tx, context).await,
             Self::Sales(module) => Capability::validate_deactivation(module, tx, context).await,
             Self::Companies(module) => Capability::validate_deactivation(module, tx, context).await,
             Self::CompanyDirectory(module) => Capability::validate_deactivation(module, tx, context).await,
@@ -811,6 +839,9 @@ impl Module {
             Self::SingleEntryAccounting(module) => {
                 Capability::profile_blueprint(module).map(ModuleBlueprint::SingleEntryAccounting)
             }
+            Self::Vat(module) => {
+                Capability::profile_blueprint(module).map(ModuleBlueprint::Vat)
+            }
             Self::Sales(module) => {
                 Capability::profile_blueprint(module).map(ModuleBlueprint::Sales)
             }
@@ -839,6 +870,7 @@ impl Module {
             Self::Eshop(module) => Capability::column_roles(module),
             Self::BankReconciliation(module) => Capability::column_roles(module),
             Self::SingleEntryAccounting(module) => Capability::column_roles(module),
+            Self::Vat(module) => Capability::column_roles(module),
             Self::Sales(module) => Capability::column_roles(module),
             Self::Companies(module) => Capability::column_roles(module),
             Self::CompanyDirectory(module) => Capability::column_roles(module),
@@ -887,6 +919,7 @@ impl Module {
             Self::SingleEntryAccounting(module) => {
                 Capability::allows_system_column_alias(module, canonical_alias)
             }
+            Self::Vat(module) => Capability::allows_system_column_alias(module, canonical_alias),
             Self::Sales(module) => Capability::allows_system_column_alias(module, canonical_alias),
             Self::Companies(module) => {
                 Capability::allows_system_column_alias(module, canonical_alias)
@@ -952,6 +985,9 @@ impl Module {
             Self::SingleEntryAccounting(module) => {
                 Capability::resolve_column_role(module, tx, table_definition_id, role).await
             }
+            Self::Vat(module) => {
+                Capability::resolve_column_role(module, tx, table_definition_id, role).await
+            }
             Self::Sales(module) => {
                 Capability::resolve_column_role(module, tx, table_definition_id, role).await
             }
@@ -986,6 +1022,7 @@ impl Module {
             Self::Eshop(module) => Capability::operations(module),
             Self::BankReconciliation(module) => Capability::operations(module),
             Self::SingleEntryAccounting(module) => Capability::operations(module),
+            Self::Vat(module) => Capability::operations(module),
             Self::Sales(module) => Capability::operations(module),
             Self::Companies(module) => Capability::operations(module),
             Self::CompanyDirectory(module) => Capability::operations(module),
@@ -1010,6 +1047,7 @@ impl Module {
             Self::Eshop(module) => Capability::column_types(module),
             Self::BankReconciliation(module) => Capability::column_types(module),
             Self::SingleEntryAccounting(module) => Capability::column_types(module),
+            Self::Vat(module) => Capability::column_types(module),
             Self::Sales(module) => Capability::column_types(module),
             Self::Companies(module) => Capability::column_types(module),
             Self::CompanyDirectory(module) => Capability::column_types(module),
@@ -1034,6 +1072,7 @@ impl Module {
             Self::Eshop(module) => Capability::storage_type(module, field_type),
             Self::BankReconciliation(module) => Capability::storage_type(module, field_type),
             Self::SingleEntryAccounting(module) => Capability::storage_type(module, field_type),
+            Self::Vat(module) => Capability::storage_type(module, field_type),
             Self::Sales(module) => Capability::storage_type(module, field_type),
             Self::Companies(module) => Capability::storage_type(module, field_type),
             Self::CompanyDirectory(module) => Capability::storage_type(module, field_type),
@@ -1058,6 +1097,7 @@ impl Module {
             Self::Eshop(module) => Capability::validation_type(module, field_type),
             Self::BankReconciliation(module) => Capability::validation_type(module, field_type),
             Self::SingleEntryAccounting(module) => Capability::validation_type(module, field_type),
+            Self::Vat(module) => Capability::validation_type(module, field_type),
             Self::Sales(module) => Capability::validation_type(module, field_type),
             Self::Companies(module) => Capability::validation_type(module, field_type),
             Self::CompanyDirectory(module) => Capability::validation_type(module, field_type),
@@ -1084,6 +1124,7 @@ impl Module {
             Self::SingleEntryAccounting(module) => {
                 Capability::intrinsic_options(module, field_type)
             }
+            Self::Vat(module) => Capability::intrinsic_options(module, field_type),
             Self::Sales(module) => Capability::intrinsic_options(module, field_type),
             Self::Companies(module) => Capability::intrinsic_options(module, field_type),
             Self::CompanyDirectory(module) => Capability::intrinsic_options(module, field_type),
@@ -1110,6 +1151,7 @@ impl Module {
             Self::SingleEntryAccounting(module) => {
                 Capability::validate_declarations(module, columns)
             }
+            Self::Vat(module) => Capability::validate_declarations(module, columns),
             Self::Sales(module) => Capability::validate_declarations(module, columns),
             Self::Companies(module) => Capability::validate_declarations(module, columns),
             Self::CompanyDirectory(module) => Capability::validate_declarations(module, columns),
@@ -1140,6 +1182,7 @@ impl Module {
             Self::SingleEntryAccounting(module) => {
                 Capability::expand_column(module, column, context)
             }
+            Self::Vat(module) => Capability::expand_column(module, column, context),
             Self::Sales(module) => Capability::expand_column(module, column, context),
             Self::Companies(module) => Capability::expand_column(module, column, context),
             Self::CompanyDirectory(module) => Capability::expand_column(module, column, context),
@@ -1164,6 +1207,7 @@ impl Module {
             Self::Eshop(module) => Capability::indexes(module, context),
             Self::BankReconciliation(module) => Capability::indexes(module, context),
             Self::SingleEntryAccounting(module) => Capability::indexes(module, context),
+            Self::Vat(module) => Capability::indexes(module, context),
             Self::Sales(module) => Capability::indexes(module, context),
             Self::Companies(module) => Capability::indexes(module, context),
             Self::CompanyDirectory(module) => Capability::indexes(module, context),
@@ -1188,6 +1232,7 @@ impl Module {
             Self::Eshop(module) => Capability::reserved_tables(module),
             Self::BankReconciliation(module) => Capability::reserved_tables(module),
             Self::SingleEntryAccounting(module) => Capability::reserved_tables(module),
+            Self::Vat(module) => Capability::reserved_tables(module),
             Self::Sales(module) => Capability::reserved_tables(module),
             Self::Companies(module) => Capability::reserved_tables(module),
             Self::CompanyDirectory(module) => Capability::reserved_tables(module),
@@ -1212,6 +1257,7 @@ impl Module {
             Self::Eshop(module) => Capability::row_write_tables(module),
             Self::BankReconciliation(module) => Capability::row_write_tables(module),
             Self::SingleEntryAccounting(module) => Capability::row_write_tables(module),
+            Self::Vat(module) => Capability::row_write_tables(module),
             Self::Sales(module) => Capability::row_write_tables(module),
             Self::Companies(module) => Capability::row_write_tables(module),
             Self::CompanyDirectory(module) => Capability::row_write_tables(module),
@@ -1236,6 +1282,7 @@ impl Module {
             Self::Eshop(module) => Capability::system_tables(module),
             Self::BankReconciliation(module) => Capability::system_tables(module),
             Self::SingleEntryAccounting(module) => Capability::system_tables(module),
+            Self::Vat(module) => Capability::system_tables(module),
             Self::Sales(module) => Capability::system_tables(module),
             Self::Companies(module) => Capability::system_tables(module),
             Self::CompanyDirectory(module) => Capability::system_tables(module),
@@ -1263,6 +1310,7 @@ impl Module {
             Self::Eshop(module) => Capability::column_presentation(module, context),
             Self::BankReconciliation(module) => Capability::column_presentation(module, context),
             Self::SingleEntryAccounting(module) => Capability::column_presentation(module, context),
+            Self::Vat(module) => Capability::column_presentation(module, context),
             Self::Sales(module) => Capability::column_presentation(module, context),
             Self::Companies(module) => Capability::column_presentation(module, context),
             Self::CompanyDirectory(module) => Capability::column_presentation(module, context),
@@ -1317,6 +1365,9 @@ impl Module {
                 Capability::column_metadata(module, pool, table_definition_ids).await
             }
             Self::SingleEntryAccounting(module) => {
+                Capability::column_metadata(module, pool, table_definition_ids).await
+            }
+            Self::Vat(module) => {
                 Capability::column_metadata(module, pool, table_definition_ids).await
             }
             Self::Sales(module) => {
@@ -1383,6 +1434,9 @@ impl Module {
                 Capability::column_restrictions(module, connection, table_definition_id).await
             }
             Self::SingleEntryAccounting(module) => {
+                Capability::column_restrictions(module, connection, table_definition_id).await
+            }
+            Self::Vat(module) => {
                 Capability::column_restrictions(module, connection, table_definition_id).await
             }
             Self::Sales(module) => {
@@ -1452,6 +1506,9 @@ impl Module {
             Self::SingleEntryAccounting(module) => {
                 Capability::remove_columns(module, tx, table_definition_id, physicals).await
             }
+            Self::Vat(module) => {
+                Capability::remove_columns(module, tx, table_definition_id, physicals).await
+            }
             Self::Sales(module) => {
                 Capability::remove_columns(module, tx, table_definition_id, physicals).await
             }
@@ -1488,6 +1545,7 @@ impl Module {
             Self::SingleEntryAccounting(module) => {
                 Capability::validate_table_rename(module, new_name)
             }
+            Self::Vat(module) => Capability::validate_table_rename(module, new_name),
             Self::Sales(module) => Capability::validate_table_rename(module, new_name),
             Self::Companies(module) => Capability::validate_table_rename(module, new_name),
             Self::CompanyDirectory(module) => Capability::validate_table_rename(module, new_name),
@@ -1512,6 +1570,7 @@ impl Module {
             Self::Eshop(module) => module.uses_definition(request),
             Self::BankReconciliation(module) => module.uses_definition(request),
             Self::SingleEntryAccounting(module) => module.uses_definition(request),
+            Self::Vat(module) => module.uses_definition(request),
             Self::Sales(module) => module.uses_definition(request),
             Self::Companies(module) => module.uses_definition(request),
             Self::CompanyDirectory(module) => module.uses_definition(request),
@@ -1566,6 +1625,8 @@ impl Module {
                 Capability::prepare_definition(module, request, global)
                     .map(|state| ModuleDefinition::SingleEntryAccounting(*module, state))
             }
+            Self::Vat(module) => Capability::prepare_definition(module, request, global)
+                .map(|state| ModuleDefinition::Vat(*module, state)),
             Self::Sales(module) => Capability::prepare_definition(module, request, global)
                 .map(|state| ModuleDefinition::Sales(*module, state)),
             Self::Companies(module) => Capability::prepare_definition(module, request, global)
@@ -1612,6 +1673,7 @@ impl Module {
             Self::SingleEntryAccounting(module) => {
                 Capability::validate_public_definition(module, request)
             }
+            Self::Vat(module) => Capability::validate_public_definition(module, request),
             Self::Sales(module) => Capability::validate_public_definition(module, request),
             Self::Companies(module) => Capability::validate_public_definition(module, request),
             Self::CompanyDirectory(module) => Capability::validate_public_definition(module, request),
@@ -1640,6 +1702,7 @@ impl Module {
             Self::SingleEntryAccounting(module) => {
                 ModuleDefinition::SingleEntryAccounting(*module, None)
             }
+            Self::Vat(module) => ModuleDefinition::Vat(*module, None),
             Self::Sales(module) => ModuleDefinition::Sales(*module, None),
             Self::Companies(module) => ModuleDefinition::Companies(*module, None),
             Self::CompanyDirectory(module) => ModuleDefinition::CompanyDirectory(*module, None),
@@ -1796,6 +1859,16 @@ impl Module {
                 )
                 .await
             }
+            Self::Vat(module) => {
+                Capability::authorize_structured_search(
+                    module,
+                    pool,
+                    role,
+                    profile_name,
+                    canonical_table_name,
+                )
+                .await
+            }
             Self::Sales(module) => {
                 Capability::authorize_structured_search(
                     module,
@@ -1889,6 +1962,7 @@ impl Module {
             Self::SingleEntryAccounting(module) => {
                 Capability::search_text_column(module, canonical_table_name)
             }
+            Self::Vat(module) => Capability::search_text_column(module, canonical_table_name),
             Self::Sales(module) => Capability::search_text_column(module, canonical_table_name),
             Self::Companies(module) => Capability::search_text_column(module, canonical_table_name),
             Self::CompanyDirectory(module) => Capability::search_text_column(module, canonical_table_name),
@@ -1989,6 +2063,7 @@ impl Module {
                     .map(ModulePublicProjection::SingleEntryAccounting)
                     .collect())
             }
+            Self::Vat(_) => Ok(Vec::new()),
             Self::Sales(_) => Ok(Vec::new()),
             Self::Companies(module) => Ok(Capability::public_projections(module, pool, context)
                 .await?
@@ -2153,6 +2228,7 @@ impl Module {
             .into_iter()
             .map(ModuleIndexProjection::SingleEntryAccounting)
             .collect()),
+            Self::Vat(_) => Ok(Vec::new()),
             Self::Sales(_) => Ok(Vec::new()),
             Self::Companies(module) => Ok(Capability::index_projections(
                 module,
@@ -2321,6 +2397,7 @@ impl Module {
                         .collect(),
                 )
             }
+            Self::Vat(_) => Ok(Vec::new()),
             Self::Sales(_) => Ok(Vec::new()),
             Self::Companies(module) => {
                 Ok(
@@ -2416,6 +2493,7 @@ impl Module {
             Self::SingleEntryAccounting(module) => {
                 Capability::profile_copy(module, tx, phase, context).await
             }
+            Self::Vat(module) => Capability::profile_copy(module, tx, phase, context).await,
             Self::Sales(module) => Capability::profile_copy(module, tx, phase, context).await,
             Self::Companies(module) => Capability::profile_copy(module, tx, phase, context).await,
             Self::CompanyDirectory(module) => Capability::profile_copy(module, tx, phase, context).await,
@@ -2462,6 +2540,7 @@ impl Module {
             Self::Eshop(module) => Capability::bootstrap(module, tx, context).await,
             Self::BankReconciliation(module) => Capability::bootstrap(module, tx, context).await,
             Self::SingleEntryAccounting(module) => Capability::bootstrap(module, tx, context).await,
+            Self::Vat(module) => Capability::bootstrap(module, tx, context).await,
             Self::Sales(module) => Capability::bootstrap(module, tx, context).await,
             Self::Companies(module) => Capability::bootstrap(module, tx, context).await,
             Self::CompanyDirectory(module) => Capability::bootstrap(module, tx, context).await,
@@ -2503,6 +2582,7 @@ impl Module {
             Self::SingleEntryAccounting(module) => {
                 Capability::delete_profile(module, tx, schema_id).await
             }
+            Self::Vat(module) => Capability::delete_profile(module, tx, schema_id).await,
             Self::Sales(module) => Capability::delete_profile(module, tx, schema_id).await,
             Self::Companies(module) => Capability::delete_profile(module, tx, schema_id).await,
             Self::CompanyDirectory(module) => Capability::delete_profile(module, tx, schema_id).await,
@@ -2587,6 +2667,11 @@ impl Module {
                 Capability::row_input(module, connection, &mut input).await
             }
             Self::SingleEntryAccounting(module) => {
+                let options = None;
+                let mut input = input.with_options(options);
+                Capability::row_input(module, connection, &mut input).await
+            }
+            Self::Vat(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
                 Capability::row_input(module, connection, &mut input).await
@@ -2753,6 +2838,13 @@ impl Module {
                             .map(|output| ModuleWriteOutput::SingleEntryAccounting(*module, output))
                     })
             }
+            Self::Vat(module) => {
+                let options = None;
+                let context = context.with_options(options);
+                Capability::row(module, tx, phase, &context)
+                    .await
+                    .map(|output| output.map(|output| ModuleWriteOutput::Vat(*module, output)))
+            }
             Self::Sales(module) => {
                 let options = None;
                 let context = context.with_options(options);
@@ -2905,6 +2997,13 @@ impl Module {
                     .await
                     .map(|state| ModuleWriteState::SingleEntryAccounting(*module, state))
             }
+            Self::Vat(module) => {
+                let options = None;
+                let mut input = input.with_options(options);
+                Capability::prepare_write(module, tx, &mut input)
+                    .await
+                    .map(|state| ModuleWriteState::Vat(*module, state))
+            }
             Self::Sales(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
@@ -2989,6 +3088,7 @@ impl Module {
             Self::SingleEntryAccounting(module) => {
                 Capability::execute(module, tx, context, operation, input).await
             }
+            Self::Vat(module) => Capability::execute(module, tx, context, operation, input).await,
             Self::Sales(module) => Capability::execute(module, tx, context, operation, input).await,
             Self::Companies(module) => {
                 Capability::execute(module, tx, context, operation, input).await

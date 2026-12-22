@@ -10,6 +10,7 @@ use std::process::Command;
 const MODULE_MIGRATION_ORDER: &[&str] = &[
     "eshop",
     "sales",
+    "vat",
     "bank_reconciliation",
     "companies",
     "company_directory",

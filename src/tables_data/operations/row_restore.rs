@@ -51,6 +51,7 @@ async fn excluded(conn: &mut PgConnection, table_id: i64) -> Result<HashSet<Stri
                WHERE output.table_definition_id = $1",
     ).bind(table_id).fetch_all(&mut *conn).await.map_err(internal)?;
     let mut excluded = derived.into_iter().collect::<HashSet<_>>();
+    excluded.extend(crate::modules::vat::calculated_columns(conn, table_id).await?);
     excluded.extend(declared_ledger_projection_columns_in_tx(conn, table_id).await?);
     // Module bindings can store an internal identity while accepting a
     // public key on input. Never replay one as the other.

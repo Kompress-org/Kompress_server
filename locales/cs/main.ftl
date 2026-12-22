@@ -3505,3 +3505,16 @@ server-correction-mapping-conflict = Mapování faktur se neshodují v tom, zda 
 server-correction-reclassified = Vystavenou nebo odeslanou opravnou fakturu nelze zaúčtovat jako běžnou fakturu. Vytvořte samostatný záznam faktury.
 server-correction-unposted-lines = Po změně této opravné faktury na běžnou fakturu by stávající položky zůstaly nezaúčtované. Vytvořte samostatnou fakturu.
 server-postman-remote-evidence = Poskytovatel vrátil neplatný doklad o přenosu nebo potvrzení AS4, které se nepodařilo přiřadit k tomuto přenosu.
+
+server-vat-config = Vyberte různé tabulky dokladů, položek a souhrnu, povinná pole DPH a jeden zdroj měny.
+server-vat-protected = Tabulku nebo sloupec používá výpočet DPH. Před úpravou struktury vypněte DPH pro doklad.
+server-vat-read-only = Řádky souhrnu DPH a celkové částky počítá server. Upravte položky dokladu.
+server-vat-column = Sloupec { $table }.{ $column } chybí nebo není vhodný pro { $expected }. Zkontrolujte typ, propojení, měnu a zda ho již nepočítá server.
+server-vat-invalid-rate = Sazba DPH { $rate } % pro kategorii { $category } neplatí k datu { $date }. Zkontrolujte datum dokladu a sazby DPH.
+server-vat-incomplete = V položce { $line } chybí hodnota v poli { $field }. Před vystavením dokladu ji doplňte.
+server-vat-category = Neznámá kategorie DPH { $category }. Zadejte kód UNCL5305.
+server-vat-pair = Sazba na položce { $line } neodpovídá kategorii DPH { $category }.
+server-vat-amount = Částka DPH přesahuje přesnost měny nebo podporovaný rozsah.
+server-vat-header = Před vystavením doplňte datum a měnu dokladu.
+server-vat-currency = Vyberte platnou měnu dokladu podle ISO.
+server-vat-binding = Výpočet DPH a celkových částek dokladu

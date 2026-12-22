@@ -3505,3 +3505,16 @@ server-correction-mapping-conflict = The invoice mappings disagree about whether
 server-correction-reclassified = An issued or submitted correction cannot be posted as an ordinary invoice. Create a separate invoice record.
 server-correction-unposted-lines = Changing this correction to an ordinary invoice would leave existing lines unposted. Create a separate invoice.
 server-postman-remote-evidence = The provider returned invalid transfer evidence or an AS4 receipt that could not be linked to this transmission.
+
+server-vat-config = Select distinct document, line and summary tables, the required VAT fields and one currency source.
+server-vat-protected = This table or column is in use by document VAT. Turn VAT off for the document before changing its structure.
+server-vat-read-only = The server calculates VAT rows and document totals. Edit the document lines instead.
+server-vat-column = Column { $table }.{ $column } is missing or incompatible with { $expected }. Check its type, link, currency and whether the server already calculates it.
+server-vat-invalid-rate = VAT category { $category } at { $rate } % is not valid on { $date }. Check the document date and VAT rates.
+server-vat-incomplete = Line { $line } is missing a value in { $field }. Complete the line before issuing the document.
+server-vat-category = Unknown VAT category { $category }. Enter a UNCL5305 code.
+server-vat-pair = The rate on line { $line } does not match VAT category { $category }.
+server-vat-amount = A VAT amount exceeds the currency precision or supported range.
+server-vat-header = Fill in the document date and currency before issuing.
+server-vat-currency = Select a valid ISO currency for the document.
+server-vat-binding = Calculate document VAT and totals

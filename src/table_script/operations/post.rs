@@ -106,6 +106,7 @@ pub(crate) async fn store_table_script(
         request.target_column = naming.own_column_to_stored(&request.target_column)?;
         request.script = naming.to_stored(&request.script)?;
     }
+    crate::modules::vat::guard_script(tx, table_def.id, &request.target_column).await?;
     if SYSTEM_COLUMNS.contains(&request.target_column.as_str()) {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,

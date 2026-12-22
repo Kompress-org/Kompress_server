@@ -1,0 +1,129 @@
+use super::*;
+use crate::{
+    auth::rbac,
+    catalog::shared::{
+        read_plan_cache,
+        table_resolution::{require_data_scope, resolve_visible_table},
+    },
+    db::DatabaseContext,
+};
+use api::{Kind, vat_server::Vat};
+use std::collections::BTreeSet;
+use tonic::{Request, Response};
+
+pub struct VatService {
+    pub db_pool: DatabaseContext,
+}
+
+#[tonic::async_trait]
+impl Vat for VatService {
+    async fn get_vat_setup(
+        &self,
+        request: Request<api::Profile>,
+    ) -> Result<Response<api::Setup>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let profile = &request.into_inner().profile_name;
+        let mut tx = self.db_pool.begin().await.map_err(internal)?;
+        let schema = require_data_scope(&mut *tx, profile).await?;
+        let enabled = crate::capabilities::for_profile_on(&mut tx, profile)
+            .await?
+            .contains(ID);
+        let mut result = api::Setup {
+            enabled,
+            ..Default::default()
+        };
+        if !enabled {
+            return Ok(Response::new(result));
+        }
+        let mut visible = BTreeSet::new();
+        let tables:Vec<(i64,String)>=sqlx::query_as(
+            "SELECT id, table_name FROM table_definitions t WHERE schema_id = $1 AND NOT deleted AND table_kind = 'dynamic'
+             AND NOT EXISTS (SELECT 1 FROM table_storage_bindings WHERE table_definition_id = t.id) ORDER BY table_name")
+            .bind(schema).fetch_all(&mut *tx).await.map_err(internal)?;
+        for (id, name) in tables {
+            match rbac::authorize_catalogue_read_on(&mut tx, &role, id).await {
+                Ok(()) => {
+                    visible.insert(id);
+                }
+                Err(e) if e.code() == Code::PermissionDenied => continue,
+                Err(e) => return Err(e),
+            }
+            if name == "sadzby_dph" {
+                result.rates = name.clone()
+            }
+            let mut columns = Vec::new();
+            for (name,ty,currency,computed) in sqlx::query_as::<_,(String,String,Option<String>,bool)>(
+                "SELECT display_name, field_type, currency,
+                        generated_role IS NOT NULL OR EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = $1 AND target_column = c.physical_name)
+                        OR EXISTS (SELECT 1 FROM table_definition_link_projections WHERE output_column_id = c.id)
+                 FROM table_definition_columns c WHERE table_definition_id = $1 AND child_link_column_id IS NULL ORDER BY ordinal")
+                .bind(id).fetch_all(&mut *tx).await.map_err(internal)?{
+                let ty=FieldType::parse(&ty).map_err(internal)?;
+                let kind=match &ty{
+                    FieldType::Date=>Kind::Date,FieldType::Money=>Kind::Money,FieldType::Numeric=>Kind::Number,
+                    FieldType::Text=>Kind::Text, FieldType::Currency=>Kind::Currency,FieldType::Link(_)=>Kind::Link,_=>continue
+                };
+                columns.push(api::Column{name,kind:kind as i32,currency:currency.unwrap_or_default(),computed,target:ty.link_target().unwrap_or_default().into()})
+            }
+            result.tables.push(api::Table { name, columns });
+        }
+        for f in configuration::all(&mut tx, schema).await? {
+            if f.tables().iter().all(|id| visible.contains(id)) {
+                let spec = f.spec(&mut tx).await?;
+                result.rates = spec.rates.clone();
+                result.documents.push(spec.into());
+            }
+        }
+        Ok(Response::new(result))
+    }
+
+    async fn enable_vat(
+        &self,
+        request: Request<api::EnableRequest>,
+    ) -> Result<Response<api::Result>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let actor = rbac::claims(&request)?.sub;
+        let input = request.into_inner();
+        let spec = input.document.ok_or_else(invalid)?.try_into()?;
+        let change = read_plan_cache::begin_schema_change(&self.db_pool).await;
+        let mut tx = self.db_pool.begin().await.map_err(internal)?;
+        let schema = lock(&mut tx, &input.profile_name).await?;
+        configuration::enable(
+            &mut tx,
+            schema,
+            &input.profile_name,
+            spec,
+            false,
+            Some(actor),
+        )
+        .await?;
+        change.commit(tx).await.map_err(internal)?;
+        Ok(Response::new(api::Result {}))
+    }
+    async fn disable_vat(
+        &self,
+        request: Request<api::DisableRequest>,
+    ) -> Result<Response<api::Result>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let input = request.into_inner();
+        let change = read_plan_cache::begin_schema_change(&self.db_pool).await;
+        let mut tx = self.db_pool.begin().await.map_err(internal)?;
+        let schema = lock(&mut tx, &input.profile_name).await?;
+        let header = resolve_visible_table(&mut *tx, &input.profile_name, &input.header).await?;
+        sqlx::query("DELETE FROM vat_documents WHERE schema_id = $1 AND header = $2")
+            .bind(schema)
+            .bind(header.table_definition_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+        change.commit(tx).await.map_err(internal)?;
+        Ok(Response::new(api::Result {}))
+    }
+}
+async fn lock(tx: Tx<'_, '_>, profile: &str) -> Result<i64, Status> {
+    crate::capabilities::runtime::configuration::lock_configuration(tx).await?;
+    crate::capabilities::for_profile_on(tx, profile)
+        .await?
+        .require_modules(&[ID])?;
+    require_data_scope(&mut **tx, profile).await
+}

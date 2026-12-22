@@ -398,7 +398,7 @@ impl EditHistory<'_> {
 
 /// The caller already holds the physical row lock. Read through the storage
 /// projection so current-only module tables use their declared version.
-pub(super) async fn before_module_restore(
+pub(crate) async fn before_module_restore(
     tx: &mut Transaction<'_, Postgres>,
     target: &ResolvedTable,
     source: &TableSource,
