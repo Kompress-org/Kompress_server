@@ -119,6 +119,9 @@ impl Vat for VatService {
         let Some(document) = definition(&mut tx, header.table_definition_id).await? else {
             return Ok(Response::new(api::Breakdown::default()));
         };
+        for table in [document.family.lines, document.family.summary] {
+            rbac::authorize_catalogue_read_on(&mut tx, &role, table).await?;
+        }
         let Outcome::Calculated { result, .. } = document.invoice(&mut tx, input.record_id, Mode::Read).await? else {
             return Err(crate::i18n::status(Code::NotFound, "server-60de363f3674"));
         };
@@ -134,13 +137,16 @@ impl Vat for VatService {
                 response.tax = Some(money_to_proto(&summary.vat));
                 response.gross = Some(money_to_proto(&summary.gross));
                 for group in &summary.groups {
+                    let scale = group.exact_tax.fractional_digit_count().max(i64::from(group.base.currency().exponent));
                     response.rates.push(api::RateBreakdown {
                         category: group.category.code().into(),
                         rate: group.rate.map(|r| r.normalize().to_string()).unwrap_or_default(),
                         base: Some(money_to_proto(&group.base)),
-                        exact_tax: group.exact_tax.to_plain_string(),
+                        exact_tax: group.exact_tax.with_scale(scale).to_plain_string(),
                         tax: Some(money_to_proto(&group.vat)),
-                        reason: totals.reason(group).and_then(|r| r.text.as_ref().or(r.code.as_ref())).cloned().unwrap_or_default(),
+                        reason: totals.reason(group).and_then(|r| {
+                            r.text.as_ref().filter(|text| !text.trim().is_empty()).or(r.code.as_ref())
+                        }).cloned().unwrap_or_default(),
                     });
                 }
             }

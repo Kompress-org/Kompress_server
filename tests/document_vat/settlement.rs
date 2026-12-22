@@ -511,6 +511,7 @@ async fn reference_invoice_rounds_once_per_rate_and_reviews_exact_tax() {
     let low = result.rates.iter().find(|row| row.rate == "5").unwrap();
     assert_eq!(low.base.as_ref().unwrap().amount, "13.25");
     assert_eq!(low.exact_tax, "0.6625");
+    assert_eq!(result.rates.iter().find(|row| row.rate == "0").unwrap().exact_tax, "0.00");
     assert_eq!(low.tax.as_ref().unwrap().amount, "0.66");
     let header = f.get("quotes", id).await;
     for (field, amount, expected) in [("Net", result.net, "72.25"), ("VAT", result.tax, "9.63"), ("Gross", result.gross, "81.88")] {
@@ -666,6 +667,9 @@ async fn zero_categories_keep_their_own_reasons_and_outside_scope_has_no_percent
             _ => panic!("unexpected category"),
         });
     }
+    f.edit("sadzby_dph", 10, "Exemption reason", text(" ")).await.unwrap();
+    let result = f.breakdown(id).await;
+    assert_eq!(result.rates.iter().find(|row| row.category == "O").unwrap().reason, "VATEX-EU-O");
 }
 
 #[tokio::test]
@@ -694,8 +698,20 @@ async fn breakdown_requires_read_access_to_the_document() {
     f.line(quote, "10", "23").await.unwrap();
     let actor = support::data_writer(&f.db, &support::unique_profile_name()).await;
     let input = vat::BreakdownRequest { profile_name: f.profile.clone(), header: "quotes".into(), record_id: quote };
-    let error = f.service.get_vat_breakdown(request(actor, input)).await.unwrap_err();
+    let error = f.service.get_vat_breakdown(request(actor, input.clone())).await.unwrap_err();
     assert_eq!(error.code(), Code::PermissionDenied);
+    use server::auth::rbac;
+    for table in ["quotes", "quotes_lines", "quotes_vat"] {
+        sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('row_writer', $1, 'read')")
+            .bind(rbac::table_object(&f.profile, table)).execute(&f.db).await.unwrap();
+        rbac::reload(&f.db).await.unwrap();
+        let response = f.service.get_vat_breakdown(request(actor, input.clone())).await;
+        if table == "quotes_vat" {
+            response.unwrap();
+        } else {
+            assert_eq!(response.unwrap_err().code(), Code::PermissionDenied);
+        }
+    }
 }
 
 #[tokio::test]
@@ -772,4 +788,20 @@ async fn shared_order_line_updates_vat_without_writing_a_draft() {
         profile_name: f.profile.clone(), document_run_id: before.document_run_id, expected_version_number: before.version_number,
     }, None, None).await.unwrap();
     assert_ne!(opened.data, before.data);
+}
+
+#[tokio::test]
+async fn outside_scope_rate_problem_and_exact_tax_display() {
+    let f = Fixture::new().await;
+    f.enable(f.family("quotes").await).await;
+    let quote = f.quote("2025-01-01").await;
+    f.line(quote, "30", "5").await.unwrap();
+    let exact = f.breakdown(quote).await.rates.remove(0).exact_tax;
+    f.delete("sadzby_dph", 10).await.unwrap();
+    f.post("quotes_lines", vec![("Owner", link(quote)), ("Net", decimal("1")), ("Category", text("O"))]).await.unwrap();
+    let problem = f.breakdown(quote).await.problem.unwrap();
+    let args = problem.message_args.iter().map(|(key, value)| (key.as_str(), value.clone())).collect::<Vec<_>>();
+    let message = server::i18n::text_args(&problem.message_key, &args);
+    assert!(!message.contains("  "), "{message}");
+    assert_eq!(exact, "1.50");
 }
