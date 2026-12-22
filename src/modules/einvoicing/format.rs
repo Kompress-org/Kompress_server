@@ -203,7 +203,7 @@ impl Format {
     }
 
     /// Checks a document. `today` decides whether the deadline has passed.
-    pub(crate) fn check(&self, document: &XmlElement, today: Date) -> Checked {
+    pub(crate) fn check(&self, document: &XmlElement, today: Option<Date>) -> Checked {
         let mut issues = Vec::new();
         if document.name.namespace != self.root_namespace || document.name.local != self.root.local
         {
@@ -272,7 +272,7 @@ impl Format {
                 }
             }
         });
-        if let Some(due) = due_date
+        if let (Some(due), Some(today)) = (due_date, today)
             && today > due
         {
             issues.push(Issue {

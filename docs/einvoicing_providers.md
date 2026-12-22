@@ -58,7 +58,7 @@ and invoice number in their own fields.
 | Table | Enter these values | UBL result |
 |---|---|---|
 | 1. `einvoice_parties` | Create two rows with **Name**, **Street**, **City**, **Postal code**, **Country**. A is `Kompress Sandbox A`, `Testovacia 1`, `Bratislava`, `81101`, `SK`. B is `Kompress Sandbox B`, `Testovacia 2`, `Žilina`, `01001`, `SK`. | Supplier and customer names and addresses |
-| Both party rows | From your sandbox `0245:<DIČ>`, enter the ten digits in both **Tax ID** and **Electronic address**. Set **Electronic address scheme** to `0245`, **Registration ID** (test IČO) to `12345679` and **VAT ID** to `SK<DIČ>`. | `EndpointID` uses **Electronic address** and its `schemeID`. Legal and VAT identifiers map to separate `CompanyID` elements. |
+| Both party rows | From your sandbox `0245:<DIČ>`, enter the ten digits in both **Tax ID** and **Electronic address**. Set **Electronic address scheme** to `0245`, **Registration ID** (test IČO) to `12345679` and **VAT ID** to `SK<DIČ>`. | `EndpointID` uses **Electronic address** and its `schemeID`. Legal and VAT identifiers map to separate `CompanyID` elements. The seller's **Tax ID** is a second `PartyTaxScheme` with scheme `TAX`. |
 | 2. `einvoices` | Link **Seller** to A and **Buyer** to B. Use a fresh **Number** such as `KOMPRESS-CHAIRS-1`, today for **Issue date**, **Delivery date** and **Due date**, **Type code** `380`, **Currency code** `EUR`, **Buyer reference** `SANDBOX`, **Payment means** `10`. | Invoice `ID`, parties, dates and `PaymentMeansCode` |
 | Same invoice row | **Line total** and **Tax exclusive total** `20.00`, **Tax total** `4.60`, **Tax inclusive total** and **Payable amount** `24.60`. | `TaxTotal` and `LegalMonetaryTotal` |
 | 3. `einvoice_lines` | Link **Invoice** to the saved invoice. **Line ID** `1`, **Item** `Stolička`, **Quantity** `2`, **Unit** `H87`, **Unit price** `10.00`, **Line amount** `20.00`, **VAT category** `S`, **VAT rate** `23`. | One `InvoiceLine` |
@@ -125,6 +125,79 @@ for each company and use the [integration guide](https://test.ap.mrp.sk/manual/i
 and [OpenAPI contract](https://test.ap.mrp.sk/api-docs) to configure access.
 The SAPI-SK test service fills public demo credentials. Use only sample data.
 
+## Built-in checks for outgoing eFaktúra documents
+
+The server checks the XML before issuing a document with invoice XML and
+again before sending. Errors prevent both actions. Warnings leave them
+available when the channel and provider are ready. Issuing never sends.
+
+- A Slovak seller charging standard VAT (category `S`) needs its own
+  **VAT ID** (IČ DPH, `SK` followed by ten digits). A DIČ alone does not
+  satisfy this check. A Slovak buyer without an IČO or IČ DPH gets a warning.
+- Categories `E`, `AE`, `O`, `K` and `G` need **Exemption reason code** or
+  **Exemption reason** in `einvoice_vat`. Leave both empty for `S` and `Z`.
+  See [VAT cases in the preset](#vat-cases-in-the-preset).
+- If **Delivery date** differs from **Issue date**, enter the delivery
+  date in **Tax point date** for the Slovak seller. This maps to
+  `cbc:TaxPointDate` (BT-7) on both an [invoice](https://docs.peppol.eu/poacc/billing/3.0/syntax/ubl-invoice/cbc-TaxPointDate/)
+  and a [credit note](https://docs.peppol.eu/poacc/billing/3.0/syntax/ubl-creditnote/cbc-TaxPointDate/).
+  An invoice period can still specify start and end dates.
+  Its `cbc:DescriptionCode` (BT-8) cannot replace the required date or
+  [accompany it](https://docs.peppol.eu/poacc/billing/3.0/rules/ubl-tc434/BR-CO-03/).
+- Slovak credit notes (381) and corrections (384) need the original invoice
+  number in `cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID`.
+  The preset writes invoices and corrections. A credit note needs a
+  `CreditNote` mapping and format. Renaming the invoice elements is not
+  enough. In a credit note `cbc:TaxPointDate` comes directly after
+  `cbc:IssueDate` and before `cbc:CreditNoteTypeCode`, while an invoice has
+  it after `cbc:InvoiceTypeCode` and `cbc:Note`. A credit note has no
+  `cbc:DueDate`. Map the due date to
+  `cac:PaymentMeans/cbc:PaymentDueDate`, after `cbc:PaymentMeansCode`.
+- A positive balance without a due date or payment terms produces a
+  warning on invoices and corrections. [Peppol removed BR-CO-25](https://docs.peppol.eu/poacc/billing/3.0/release-notes/).
+- An unsent Slovak document also gets a warning if its issue date differs
+  from today in Bratislava. The [Financial Administration](https://www.financnasprava.sk/_img/pfsedit/Dokumenty_PFS/Zverejnovanie_dok/Aktualne/DPH/2026/2026.11.10_009_DPH_IM_FaQ__eFakt.pdf#page=30)
+  treats handoff to the delivery service as the issue date. Kompress keeps
+  the dates entered and skips time-based warnings on dispatched documents.
+
+See [Slovak VAT Act §§ 74 and 85o](https://static.slov-lex.sk/static/SK/ZZ/2004/222/20270101.print.html).
+
+### VAT cases in the preset
+
+| Case | Seller row | Lines and `einvoice_vat` |
+|---|---|---|
+| Standard VAT, one or more rates | **VAT ID** `SK<DIČ>` | **VAT category** `S` with its **VAT rate**. One `einvoice_vat` row for each rate. |
+| Seller who is not a VAT payer | **VAT ID** empty, **Tax ID** with the DIČ | **VAT category** `O`, **VAT rate** empty (not `0`), **Tax amount** `0.00`. **Exemption reason code** `VATEX-EU-O` or a reason such as `Dodávateľ nie je platiteľom DPH`. |
+| Domestic reverse charge | **VAT ID** `SK<DIČ>` | **VAT category** `AE`, **VAT rate** `0`, **Tax amount** `0.00`. **Exemption reason** must contain `prenesenie daňovej povinnosti`. **Exemption reason code** `VATEX-EU-AE` is optional. The buyer needs a **VAT ID** or **Registration ID**. |
+
+An empty **VAT ID** or **Tax ID** leaves out its whole `PartyTaxScheme`.
+The seller's DIČ is the tax registration identifier (BT-32). Peppol has no
+such field for the buyer, so the buyer's **Tax ID** is not written.
+
+Known limits:
+
+- [BR-O-02](https://docs.peppol.eu/poacc/billing/3.0/rules/ubl-tc434/BR-O-02/)
+  forbids the VAT ID of either party on an invoice in category `O`. The
+  mapping cannot leave it out by category. For a buyer who has an IČ DPH,
+  link a buyer row with an empty **VAT ID**. The check reports an error
+  otherwise.
+- The preset writes invoices in EUR only. Another currency needs
+  `cbc:TaxCurrencyCode` and a second VAT total in EUR, which the preset
+  does not map. The check blocks such an invoice from a Slovak seller.
+
+### Export the test documents for the official validator
+
+The writer tests build invoices from the bundled preset and a credit note
+from a test mapping. Point `KOMPRESS_INVOICE_CASES` at an existing directory
+with an absolute path to keep the XML.
+
+```sh
+KOMPRESS_INVOICE_CASES=/absolute/path cargo test -p server --lib modules::einvoicing::incoming_invoice::outgoing::tests::sk_invoice_
+```
+
+This writes `invoice-standard-rates.xml`, `invoice-not-subject-to-vat.xml`,
+`invoice-reverse-charge.xml` and `credit-note.xml`.
+
 ## Provider validation before sending
 
 Review and issuance use built-in and [optional local checks](peppol_validation.md).
@@ -190,6 +263,15 @@ Create a separate invoice row with its own number and issue date. Set
 (BT-25) and optionally its `Original issue date` (BT-26). The SK preset
 maps these to the invoice document reference under `cac:BillingReference`.
 Add the same fields to custom mappings. Keep the original row intact.
+If the original has no tax point date, enter its delivery date as the tax
+point date whenever the correction has a different issue date. Kompress
+accepts only that date, because the correction cannot change the underlying
+supply date. If the original instead has the tax point code `35` (actual
+delivery, BT-8), the date replaces the code, since a document
+[cannot carry both](https://docs.peppol.eu/poacc/billing/3.0/rules/ubl-tc434/BR-CO-03/).
+Codes `3` (issue date) and `432` (payment date) name another tax point and
+cannot be replaced. Such an original can only have a correction issued on
+its delivery date.
 
 The optional `Payment provider ID` field (BT-86) accepts a BIC or clearing
 code. Leave it empty to omit the bank branch from the XML. The correction

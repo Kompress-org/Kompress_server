@@ -267,6 +267,7 @@ async fn prepare(
         let record_id = source.record_id;
         let schema_id = snapshot.schema_id;
         let already_sent = storage::invoice_dispatched(tx, schema_id, table_id, record_id, revision).await?;
+        let sending_at = (!already_sent).then(jiff::Timestamp::now);
         if snapshot.state == DocumentState::Finalized {
             let saved = saved.ok_or_else(|| xml::invalid_document("this revision has no issued XML"))?;
             if channel_name != saved.channel {
@@ -284,7 +285,7 @@ async fn prepare(
                 && saved.routed_to(channel)?
             {
                 let (_, format) = storage::load_format(tx, &channel.format).await?;
-                let (mut checked, document) = review::validate(channel, &format, &saved.xml, today)?;
+                let (mut checked, document) = review::validate(channel, &format, &saved.xml, today, sending_at)?;
                 let evidence = review::evidence(tx, review::Sources {
                     schema_id, table_id, record_id, tables: &source_table_ids,
                 }, &document, &saved.xml, &mut checked, Some(&saved),
@@ -328,7 +329,7 @@ async fn prepare(
         require_enabled(tx, profile).await?;
         let channel = storage::load_channel(tx, schema_id, channel_name).await?;
         let (_, format) = storage::load_format(tx, &channel.format).await?;
-        let mut preview = review::preview(tx, &snapshot, &channel, &format, today).await?;
+        let mut preview = review::preview(tx, &snapshot, &channel, &format, today, sending_at).await?;
         delivery_readiness(&channel, &mut preview.checked, Severity::Warning);
         return Ok(Prepared {
             schema_id, channel: Some(channel), table_id, source_table_ids, record_id, xml: preview.invoice.xml,
@@ -345,12 +346,13 @@ async fn prepare(
         std::iter::once(scope.table_id).chain(scope.linked.iter().map(|(_, table)| table.id))
     }).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     let (xml, table_id) = xml::service::export_template_on(tx, schema_id, &template, record_id).await?;
-    let (mut checked, document) = review::validate(&channel, &format, &xml, today)?;
+    let dispatch = storage::standalone_dispatch(tx, schema_id, &channel, record_id, &xml).await?;
+    let sending_at = (dispatch == StandaloneDispatch::Ready).then(jiff::Timestamp::now);
+    let (mut checked, document) = review::validate(&channel, &format, &xml, today, sending_at)?;
     let evidence = review::evidence(tx, review::Sources {
         schema_id, table_id, record_id, tables: &source_table_ids,
     }, &document, &xml, &mut checked, None, review::Records::Live(&template)).await?;
     delivery_readiness(&channel, &mut checked, Severity::Error);
-    let dispatch = storage::standalone_dispatch(tx, schema_id, &channel, record_id, &xml).await?;
     if dispatch == StandaloneDispatch::Unresolved {
         checked.issues.push(unresolved_delivery(&channel));
     }

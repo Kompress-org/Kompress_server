@@ -1173,3 +1173,62 @@ pub(crate) mod database {
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     }
 }
+
+#[test]
+fn sk_invoice_omits_empty_amounts_but_preserves_explicit_zero() {
+    let mut mapping = invoice_mapping();
+    mapping.namespaces[1].1 = super::write::UBL_BASIC.into();
+    for (name, column) in [("PrepaidAmount", "7"), ("PayableRoundingAmount", "8")] {
+        let path = format!("cac:LegalMonetaryTotal/cbc:{name}");
+        mapping.nodes.push(node(&path, value(1, column)));
+        mapping.nodes.push(node(&format!("{path}/@currencyID"), value(1, "9")));
+    }
+    mapping.nodes.push(node("cac:Metadata/@code", value(1, "9")));
+    let template = Template::compile(&mapping).unwrap();
+    let mut record = invoice_record();
+    record.values.extend(values(&[("7", ""), ("9", "EUR")]));
+    let xml = render(&template, &record).unwrap();
+    assert!(!xml.contains("LegalMonetaryTotal"));
+    assert!(xml.contains(r#"<cac:Metadata code="EUR"/>"#));
+    record.values.extend(values(&[("7", "0.00"), ("8", "-0.01")]));
+    let xml = render(&template, &record).unwrap();
+    assert!(xml.contains(r#"<cbc:PrepaidAmount currencyID="EUR">0.00</cbc:PrepaidAmount>"#));
+    assert!(xml.contains(r#"<cbc:PayableRoundingAmount currencyID="EUR">-0.01</cbc:PayableRoundingAmount>"#));
+}
+
+#[test]
+fn an_attribute_from_the_data_writes_its_element_unless_it_only_qualifies_missing_ubl_text() {
+    let render_one = |basic: &str, element: &str, attributes: &[&str]| {
+        let mut mapping = invoice_mapping();
+        mapping.namespaces[1].1 = basic.into();
+        mapping.nodes = vec![node(element, value(1, "7"))];
+        mapping.nodes.extend(attributes.iter()
+            .map(|name| node(&format!("{element}/@{name}"), value(1, "8"))));
+        let record = Record { values: values(&[("7", ""), ("8", "A1")]), ..Default::default() };
+        render(&Template::compile(&mapping).unwrap(), &record).unwrap()
+    };
+    let ubl = super::write::UBL_BASIC;
+    let own_data: [(&str, &str, &[&str]); 6] = [
+        (ubl, "Item", &["code"]),
+        (ubl, "PrepaidAmount", &["currencyID"]),
+        (ubl, "cbc:Name", &["languageID"]),
+        (ubl, "cbc:PrepaidAmount", &["unitCode"]),
+        (ubl, "cbc:PrepaidAmount", &["currencyID", "currencyCodeListVersionID"]),
+        ("urn:cbc", "cbc:PrepaidAmount", &["currencyID"]),
+    ];
+    for (basic, element, attributes) in own_data {
+        let written = attributes.iter().map(|name| format!(r#" {name}="A1""#)).collect::<String>();
+        let xml = render_one(basic, element, attributes);
+        assert!(xml.contains(&format!("<{element}{written}/>")), "{xml}");
+    }
+    for (element, attribute) in [
+        ("cbc:PrepaidAmount", "currencyID"),
+        ("cbc:BaseQuantity", "unitCode"),
+        ("cbc:EndpointID", "schemeID"),
+    ] {
+        let xml = render_one(ubl, element, &[attribute]);
+        assert!(!xml.contains(element), "{xml}");
+    }
+}
+
+pub(crate) mod invoice_fixture;

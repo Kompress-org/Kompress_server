@@ -1,6 +1,10 @@
 //! Read Peppol invoices and credit notes from the original UBL for both
 //! receipt and issuance. Validation never changes the declared amounts.
 
+mod outgoing;
+mod vat_category;
+use vat_category::VatCategory;
+
 use std::collections::{HashMap, HashSet};
 
 use common::iso_money::{
@@ -71,6 +75,11 @@ impl<'a> Node<'a> {
 
     pub(super) fn optional_value(self, name: &'static str) -> Result<Option<&'a str>, Status> {
         self.optional(CBC, name)?.map(Node::text).transpose()
+    }
+
+    pub(super) fn has_tax_point_code(self) -> bool {
+        self.children(CAC, "InvoicePeriod")
+            .any(|period| period.children(CBC, "DescriptionCode").next().is_some())
     }
 
     pub(super) fn decimal(self) -> Result<Decimal, Status> {
@@ -216,29 +225,22 @@ fn delivery_address(delivery: Node<'_>) -> Result<Option<Address>, Status> {
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
-struct Vat<'a> {
-    category: &'a str,
+struct Vat {
+    category: VatCategory,
     rate: Option<Decimal>,
 }
 
-impl<'a> Vat<'a> {
-    fn read(node: Node<'a>) -> Result<Self, Status> {
+impl Vat {
+    fn read(node: Node<'_>) -> Result<Self, Status> {
         if node.one(CAC, "TaxScheme")?.value("ID")? != "VAT" {
             return Err(invalid_document("unsupported tax scheme"));
         }
-        let category = node.value("ID")?;
+        let category = VatCategory::parse(node.value("ID")?)?;
         let rate = node
             .optional(CBC, "Percent")?
             .map(Node::decimal)
             .transpose()?;
-        let supported = match (category, rate) {
-            ("S", Some(rate)) => rate > Decimal::ZERO,
-            ("L" | "M", Some(rate)) => rate >= Decimal::ZERO,
-            ("AE" | "E" | "G" | "K" | "Z", Some(rate)) => rate.is_zero(),
-            ("O", None) => true,
-            _ => false,
-        };
-        if !supported {
+        if !category.accepts_rate(rate) {
             return Err(invalid_document("unsupported VAT category or rate"));
         }
         Ok(Self { category, rate })
@@ -286,7 +288,7 @@ impl<'a> Vat<'a> {
         }
         let difference = add(declared, -calculated)?;
         Ok(Tax::Midpoint(Difference {
-            category: self.category.into(),
+            category: self.category.code().into(),
             rate: self.rate_text(),
             taxable: Amount(taxable),
             declared: Amount(declared),
@@ -311,7 +313,7 @@ enum Tax {
     Mismatch(IsoMoney),
 }
 
-fn adjustment(node: Node<'_>, currency: &str, vat: Vat<'_>) -> Result<Adjustment, Status> {
+fn adjustment(node: Node<'_>, currency: &str, vat: Vat) -> Result<Adjustment, Status> {
     let kind = match node.value("ChargeIndicator")? {
         "true" => AdjustmentKind::Charge,
         "false" => AdjustmentKind::Allowance,
@@ -329,13 +331,13 @@ fn adjustment(node: Node<'_>, currency: &str, vat: Vat<'_>) -> Result<Adjustment
         percentage,
         reason: node.optional_value("AllowanceChargeReason")?.unwrap_or_default().into(),
         reason_code: node.optional_value("AllowanceChargeReasonCode")?.unwrap_or_default().into(),
-        vat_category: vat.category.into(),
+        vat_category: vat.category.code().into(),
         vat_rate: vat.rate_text(),
     })
 }
 
 fn pricing(
-    line: Node<'_>, currency: &str, unit: &str, vat: Vat<'_>,
+    line: Node<'_>, currency: &str, unit: &str, vat: Vat,
 ) -> Result<Pricing, Status> {
     let price = line.one(CAC, "Price")?;
     let unit_price = price.one(CBC, "PriceAmount")?.price(currency)?;
@@ -371,14 +373,14 @@ fn pricing(
         .collect::<Result<_, _>>()?;
     Ok(Pricing {
         unit_price: Amount(unit_price), base_quantity,
-        vat_category: vat.category.into(), gross_price, price_discount, adjustments,
+        vat_category: vat.category.code().into(), gross_price, price_discount, adjustments,
     })
 }
 
-fn vat_total<'a>(
-    root: Node<'a>,
+fn vat_total(
+    root: Node<'_>,
     net: IsoMoney,
-    mut taxable: HashMap<Vat<'a>, IsoMoney>,
+    mut taxable: HashMap<Vat, IsoMoney>,
     direction: Direction,
     checks: &mut Validator,
 ) -> Result<(IsoMoney, Vec<VatBreakdown>, Vec<Difference>), Status> {
@@ -436,7 +438,7 @@ fn vat_total<'a>(
         sum_net = add(sum_net, base)?;
         sum_tax = add(sum_tax, amount)?;
         breakdown.push(VatBreakdown {
-            category: vat.category.into(),
+            category: vat.category.code().into(),
             rate: vat.rate_text(),
             taxable: Amount(base),
             tax: Amount(amount),
@@ -475,19 +477,24 @@ fn claims_billing(document: &XmlElement) -> bool {
 
 /// None means this channel and document are outside Peppol Billing.
 /// A clean calculation still requires validation by the sending provider.
-pub(super) fn validate_outgoing(document: &XmlElement, protocol: Protocol) -> Option<Vec<Issue>> {
+pub(super) fn validate_outgoing(document: &XmlElement, protocol: Protocol, sending_on: Option<Date>) -> Option<Vec<Issue>> {
     if protocol.postman().is_none() && !claims_billing(document) && !super::correction::is_correction(document) {
         return None;
     }
     let mut path = document.name.local.clone();
-    Some(match read(document, Direction::Outgoing, &mut path) {
-        Ok(invoice) => invoice.discrepancies.into_iter().map(|issue| issue.outgoing_issue()).collect(),
-        Err(error) => vec![Issue {
+    let mut issues = outgoing::payments(Node(document));
+    match read(document, Direction::Outgoing, &mut path) {
+        Ok(invoice) => {
+            issues.extend(outgoing::validate(Node(document), &invoice, sending_on));
+            issues.extend(invoice.discrepancies.into_iter().map(|issue| issue.outgoing_issue()));
+        }
+        Err(error) => issues.push(Issue {
             severity: Severity::Error,
             path,
             message: error.message().to_owned(),
-        }],
-    })
+        }),
+    }
+    Some(issues)
 }
 
 fn read(document: &XmlElement, direction: Direction, path: &mut String) -> Result<Invoice, Status> {
@@ -633,8 +640,17 @@ fn read(document: &XmlElement, direction: Direction, path: &mut String) -> Resul
     *path = document.name.local.clone();
     let mut prior_invoice_numbers = Vec::new();
     for reference in root.children(CAC, "BillingReference") {
-        let previous = reference.one(CAC, "InvoiceDocumentReference")?;
-        prior_invoice_numbers.push(previous.value("ID")?.to_owned());
+        let number = reference.one(CAC, "InvoiceDocumentReference")
+            .and_then(|previous| previous.value("ID"))
+            .map_err(|error| {
+                if direction == Direction::Outgoing {
+                    *path = "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID".into();
+                    invalid_document(crate::i18n::text("server-invoice-original-number"))
+                } else {
+                    error
+                }
+            })?;
+        prior_invoice_numbers.push(number.to_owned());
     }
     Ok(Invoice {
         kind,
@@ -775,7 +791,7 @@ mod tests {
             assert_eq!(findings[0].line_id, "1");
             assert_eq!(findings[0].declared.as_ref().unwrap().amount, "120.00");
             assert_eq!(findings[0].calculated.as_ref().unwrap().amount, expected);
-            let sent = validate_outgoing(&xml::parse(&xml).unwrap(), Protocol::HttpPost).unwrap();
+            let sent = validate_outgoing(&xml::parse(&xml).unwrap(), Protocol::HttpPost, None).unwrap();
             assert_eq!(sent.len(), 1);
             assert_eq!(sent[0].severity, Severity::Error);
             assert_eq!(sent[0].path, "cac:InvoiceLine[1]/cbc:LineExtensionAmount");
@@ -788,7 +804,7 @@ mod tests {
             assert_eq!(invoice.has_warnings(), warning);
             assert_eq!(invoice.discrepancies()[0].rule(), api::InvoiceRule::Adjustment);
             assert_eq!(invoice.discrepancies()[0].line_id, "1");
-            assert_eq!(validate_outgoing(&xml::parse(&xml).unwrap(), Protocol::HttpPost).unwrap()[0].severity, Severity::Error);
+            assert_eq!(validate_outgoing(&xml::parse(&xml).unwrap(), Protocol::HttpPost, None).unwrap()[0].severity, Severity::Error);
         }
         let xml = FULL_INVOICE.replace(">10</cbc:MultiplierFactorNumeric>", ">9.99</cbc:MultiplierFactorNumeric>");
         let invoice = parse(&xml).unwrap();
@@ -810,15 +826,19 @@ mod tests {
         let invoice = review.to_proto();
         assert_eq!(invoice.lines[0].unit_price.as_ref().unwrap().amount, "1.00001");
         assert_eq!(invoice.lines[0].base_quantity, "3");
-        assert!(validate_outgoing(&xml::parse(&divided).unwrap(), Protocol::HttpPost).unwrap().is_empty());
+        assert!(validate_outgoing(&xml::parse(&divided).unwrap(), Protocol::HttpPost, None).unwrap().is_empty());
         let signed = FULL_CREDIT_NOTE
+            .replace("<cac:PostalAddress>", "<cac:PostalAddress><cbc:StreetName>Main 1</cbc:StreetName><cbc:CityName>Bratislava</cbc:CityName><cbc:PostalZone>81101</cbc:PostalZone>")
+            .replace("Buyer a.s.</cbc:RegistrationName>", "Buyer a.s.</cbc:RegistrationName><cbc:CompanyID>87654321</cbc:CompanyID>")
+            .replace("<cac:PartyLegalEntity><cbc:RegistrationName>Seller",
+                "<cac:PartyTaxScheme><cbc:CompanyID>SK2020123456</cbc:CompanyID><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:PartyTaxScheme><cac:PartyLegalEntity><cbc:RegistrationName>Seller")
             .replace(">10.00<", ">-10.00<")
             .replace(">2.30<", ">-2.30<")
             .replace(">12.30<", ">-12.30<")
             .replace(">1</cbc:CreditedQuantity>", ">-3</cbc:CreditedQuantity>")
             .replace(">-10.00</cbc:PriceAmount>", ">10</cbc:PriceAmount><cbc:BaseQuantity>3</cbc:BaseQuantity>");
         assert!(parse(&signed).unwrap().discrepancies.is_empty());
-        assert!(validate_outgoing(&xml::parse(&signed).unwrap(), Protocol::SapiSk).unwrap().is_empty());
+        assert!(validate_outgoing(&xml::parse(&signed).unwrap(), Protocol::SapiSk, None).unwrap().is_empty());
         let changed = signed.replace(">10</cbc:PriceAmount>", ">10.015</cbc:PriceAmount>");
         let finding = parse(&changed).unwrap().discrepancies().remove(0);
         assert_eq!(finding.severity(), api::Severity::Warning);
@@ -844,10 +864,10 @@ mod tests {
             let xml = FULL_INVOICE.replacen(old, new, 1);
             assert_ne!(xml, FULL_INVOICE);
             assert!(parse(&xml).is_err(), "{old}");
-            assert!(!validate_outgoing(&xml::parse(&xml).unwrap(), Protocol::SapiSk).unwrap().is_empty(), "{old}");
+            assert!(!validate_outgoing(&xml::parse(&xml).unwrap(), Protocol::SapiSk, None).unwrap().is_empty(), "{old}");
         }
         let xml = FULL_INVOICE.replace("false</cbc:ChargeIndicator>", "true</cbc:ChargeIndicator>");
-        let issues = validate_outgoing(&xml::parse(&xml).unwrap(), Protocol::SapiSk).unwrap();
+        let issues = validate_outgoing(&xml::parse(&xml).unwrap(), Protocol::SapiSk, None).unwrap();
         assert_eq!(issues[0].path, "cac:InvoiceLine[1]");
     }
 
@@ -855,13 +875,13 @@ mod tests {
     fn peppol_extensions_and_sapi_cannot_bypass_validation_by_changing_the_identifier() {
         let invalid = EXPECTED.replace(">12.00</cbc:PriceAmount>", ">15.00</cbc:PriceAmount>");
         let extension = invalid.replace("billing:3.0", "billing:3.0#conformant#example");
-        assert!(!validate_outgoing(&xml::parse(&extension).unwrap(), Protocol::HttpPost).unwrap().is_empty());
+        assert!(!validate_outgoing(&xml::parse(&extension).unwrap(), Protocol::HttpPost, None).unwrap().is_empty());
         let changed = invalid.replace("billing:3.0", "other");
-        assert!(!validate_outgoing(&xml::parse(&changed).unwrap(), Protocol::HttpPost).unwrap().is_empty());
+        assert!(!validate_outgoing(&xml::parse(&changed).unwrap(), Protocol::HttpPost, None).unwrap().is_empty());
         let other = xml::parse(&changed.replace("billing:01:1.0", "other")).unwrap();
-        assert!(validate_outgoing(&other, Protocol::HttpPost).is_none());
-        assert!(!validate_outgoing(&other, Protocol::SapiSk).unwrap().is_empty());
-        assert!(validate_outgoing(&xml::parse("<Invoice/>").unwrap(), Protocol::HttpPost).is_none());
+        assert!(validate_outgoing(&other, Protocol::HttpPost, None).is_none());
+        assert!(!validate_outgoing(&other, Protocol::SapiSk, None).unwrap().is_empty());
+        assert!(validate_outgoing(&xml::parse("<Invoice/>").unwrap(), Protocol::HttpPost, None).is_none());
     }
 
     #[test]
@@ -1077,7 +1097,7 @@ mod tests {
     fn checks_signed_vat_midpoints_and_rejects_lost_precision() {
         let eur = |amount| money_from_decimal(amount, "EUR").unwrap();
         let vat = Vat {
-            category: "S",
+            category: VatCategory::Standard,
             rate: Some(Decimal::new(23, 0)),
         };
         for sign in [1, -1] {
