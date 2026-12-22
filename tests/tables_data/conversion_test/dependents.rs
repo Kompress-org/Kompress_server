@@ -82,8 +82,8 @@ async fn live_reader_refresh_has_the_unchanged_revision_and_both_totals_in_revie
     let (invoice, revision) = f.post("invoices", vec![("Label", text("A"))]).await.unwrap();
     let payment = f.row("payments", vec![("Invoice", link(invoice)), ("Amount", money_cell("11.00", "EUR"))]);
     let posted = f.service.post_table_data(new_operation(f.actor, payment)).await.unwrap().into_inner();
-    let reader = posted.affected_records.iter().find(|row| row.table_name == "invoices").unwrap();
-    assert_eq!((reader.id, reader.row_revision), (invoice, revision));
+    // An ordinary save leaves its readers to the change notice.
+    assert!(posted.affected_records.iter().all(|row| row.table_name != "invoices"));
     let change = PutTableDataConfirmedRequest {
         update: Some(PutTableDataRequest {
             profile_name: f.profile.clone(), table_name: "payments".into(), id: posted.inserted_id,
@@ -95,6 +95,7 @@ async fn live_reader_refresh_has_the_unchanged_revision_and_both_totals_in_revie
     };
     let preview = f.service.preview_record_change(authorized(f.actor, change.clone())).await.unwrap().into_inner();
     let reader = preview.affected_records.iter().find(|row| row.table_name == "invoices").unwrap();
+    assert_eq!((reader.id, reader.row_revision), (invoice, revision));
     let total = reader.changes.iter().find(|change| change.column == "Total").unwrap();
     assert_eq!(total.before, Some(money_cell("11.00", "EUR")));
     assert_eq!(total.after, Some(money_cell("22.00", "EUR")));
@@ -107,4 +108,83 @@ async fn live_reader_refresh_has_the_unchanged_revision_and_both_totals_in_revie
     let updated = read(&f, "invoices", invoice).await;
     assert_eq!(updated["Total"], "22.00");
     assert_eq!(updated["row_revision"], revision.to_string());
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn a_payment_tells_an_open_invoice_to_read_its_total_again() {
+    use common::proto::kompress::tables_data::{RecordChangeKind, WatchRecordChangesRequest};
+    use std::time::Duration;
+    use tokio_stream::StreamExt;
+
+    let f = Fixture::new().await;
+    f.create("invoices", vec![column("Label", "text"), total()]).await.unwrap();
+    f.create("payments", vec![
+        column("Invoice", "link(invoices)"),
+        ColumnDefinition { name: "Amount".into(), ..total() },
+    ]).await.unwrap();
+    script(&f, "invoices", r#"(steel_related_aggregate "sum" "payments" "Amount" "payments")"#).await;
+    let (invoice, _) = f.post("invoices", vec![("Label", text("A"))]).await.unwrap();
+
+    if std::env::var("JWT_SECRET").is_err() {
+        // Every test that signs a session in this binary writes the same value.
+        unsafe { std::env::set_var("JWT_SECRET", "integration-test-secret") };
+    }
+    let _ = server::auth::jwt::init_jwt();
+    let session = server::connection_management::sessions::issue(&f.pool, f.actor, 0, None).await.unwrap();
+    let mut request = authorized(f.actor, WatchRecordChangesRequest { profile_name: f.profile.clone() });
+    request.metadata_mut().insert("authorization", format!("Bearer {}", session.access_token).parse().unwrap());
+    let mut notices = f.service.watch_record_changes(request).await.unwrap().into_inner();
+    let mut next = async || {
+        tokio::time::timeout(Duration::from_secs(10), notices.next()).await.unwrap().unwrap().unwrap()
+    };
+    assert_eq!(next().await.kind, RecordChangeKind::Resync as i32);
+
+    f.post("payments", vec![("Invoice", link(invoice)), ("Amount", money_cell("11.00", "EUR"))]).await.unwrap();
+    let mut changed = Vec::new();
+    while changed.len() < 2 {
+        let notice = next().await;
+        changed.push((notice.table_name, notice.kind));
+    }
+    assert!(changed.contains(&("invoices".into(), RecordChangeKind::Table as i32)), "{changed:?}");
+    assert!(changed.iter().any(|(table, _)| table == "payments"), "{changed:?}");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn a_widely_used_product_saves_without_reading_its_users_and_its_review_is_limited() {
+    use common::proto::kompress::table_definition::{LinkMode, LinkedValueDefinition};
+
+    let f = Fixture::new().await;
+    f.create("products", vec![column("Label", "text")]).await.unwrap();
+    let shown = ColumnDefinition {
+        name: "Product label".into(),
+        linked_value: Some(LinkedValueDefinition {
+            link_column: "Product".into(), source_column: "Label".into(),
+            mode: LinkMode::Lookup.into(), overridable: false,
+        }),
+        ..Default::default()
+    };
+    f.create("items", vec![column("Product", "link(products)"), shown]).await.unwrap();
+    let (product, revision) = f.post("products", vec![("Label", text("Old"))]).await.unwrap();
+    for _ in 0..53 {
+        f.post("items", vec![("Product", link(product))]).await.unwrap();
+    }
+    let change = |expected_revision, label: &str| PutTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "products".into(), id: product, expected_revision,
+        data: f.row("products", vec![("Label", text(label))]).data,
+    };
+    let saved = f.service.put_table_data(authorized(f.actor, change(revision, "New"))).await.unwrap().into_inner();
+    assert!(saved.affected_records.iter().all(|row| row.table_name != "items"));
+
+    let review = PutTableDataConfirmedRequest {
+        update: Some(change(saved.row_revision, "Newest")),
+        change_review: Some(RecordChangeReview::default()),
+        ..Default::default()
+    };
+    let preview = f.preview(&review).await.unwrap();
+    let listed = preview.affected_records.iter().filter(|row| row.table_name == "items").collect::<Vec<_>>();
+    assert_eq!((listed.len(), preview.unlisted_records), (50, 3));
+    assert_eq!(listed[0].changes[0].after, Some(text("Newest")));
+    f.apply(review, preview).await.unwrap();
 }

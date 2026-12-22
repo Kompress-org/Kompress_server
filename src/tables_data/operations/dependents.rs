@@ -218,7 +218,9 @@ impl Pending {
                 for key @ (_, id) in rows_for(&self.dirty, table) {
                     self.dirty.remove(&key);
                     if self.deleted.contains(&key) { continue }
-                    self.live.before(tx, profile, key, None, review.is_some()).await?;
+                    if review.is_some() {
+                        self.live.before(tx, profile, key, None).await?;
+                    }
                     let mut row = Box::pin(write_pipeline::recalculate(
                         tx, profile, table, id, actor, review.as_deref_mut(),
                     )).await?;
@@ -246,7 +248,7 @@ impl Pending {
                 if let Some(review) = review.as_deref_mut() {
                     let proposal = &row.proposal;
                     for target in review.capture(tx, proposal.table, proposal.id, &proposal.effective).await? {
-                        self.live.before(tx, profile, target, None, true).await?;
+                        self.live.before(tx, profile, target, None).await?;
                     }
                 }
                 let table = row.proposal.table;
@@ -255,7 +257,9 @@ impl Pending {
                 self.balances(touched);
             }
         }
-        self.live.finish(tx, profile, actor, &mut self.result.records).await?;
+        if let Some(review) = review {
+            review.unlisted_records = self.live.finish(tx, profile, actor, &mut self.result.records).await?;
+        }
         Ok((self.result, posted.into_iter().map(|(key, row)| (key, row.proposal)).collect()))
     }
 }

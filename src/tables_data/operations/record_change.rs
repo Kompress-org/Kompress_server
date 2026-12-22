@@ -284,6 +284,7 @@ pub(crate) async fn run_locked(
         conversions: effects.conversions,
         preview_token: String::new(),
         affected_records: response.affected_records.clone(),
+        unlisted_records: effects.unlisted_records,
     };
     let blocked = preview.ledgers.iter().any(|entry| !entry.blocked_columns.is_empty());
     if !blocked {

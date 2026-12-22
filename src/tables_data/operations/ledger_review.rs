@@ -46,6 +46,7 @@ pub(crate) struct Effects {
     pub(super) refresh: BTreeSet<(i64, String)>,
     pub(super) conversions: Vec<ConversionChange>,
     pub(super) conversion_proof: Vec<u8>,
+    pub(super) unlisted_records: u32,
 }
 
 impl Effects {
@@ -53,7 +54,7 @@ impl Effects {
         Self {
             role: role.to_owned(), profile: profile.to_owned(), references: Vec::new(),
             tables: BTreeMap::new(), before: BTreeMap::new(), changes: Vec::new(),
-            refresh: BTreeSet::new(), conversions: Vec::new(), conversion_proof: Vec::new(),
+            refresh: BTreeSet::new(), conversions: Vec::new(), conversion_proof: Vec::new(), unlisted_records: 0,
         }
     }
 

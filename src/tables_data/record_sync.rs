@@ -151,7 +151,8 @@ fn collect(
 }
 
 // A row can change what another record displays or whether it is editable
-// without writing that record. Only follow readable edges, once per table.
+// without writing that record. A linked total follows the rows it adds up.
+// Only follow readable edges, once per table.
 // A child count is a display dependency, not a change to the parent's values.
 fn expand(
     pending: &mut BTreeMap<i64, Pending>,
@@ -217,11 +218,27 @@ async fn batch(
              UNION
              SELECT child.id, parent.id
              FROM affected parent
-             JOIN table_definition_links link ON link.linked_table_id = parent.id
-             JOIN active_table_definitions child ON child.id = link.source_table_id
-             JOIN table_definition_columns col ON col.id = link.column_id
-             WHERE (child.schema_id = $2 OR child.is_global)
-               AND (link.mode = $4 OR col.physical_name = child.lifecycle_policy->>'owner_link_column')
+             JOIN active_table_definitions changed ON changed.id = parent.id
+             CROSS JOIN LATERAL (
+                 SELECT link.source_table_id AS id
+                 FROM table_definition_links link
+                 JOIN active_table_definitions reader ON reader.id = link.source_table_id
+                 JOIN table_definition_columns col ON col.id = link.column_id
+                 WHERE link.linked_table_id = changed.id
+                   AND (link.mode = $4 OR col.physical_name = reader.lifecycle_policy->>'owner_link_column')
+                 UNION
+                 SELECT script.table_definitions_id
+                 FROM script_dependencies total
+                 JOIN table_scripts script ON script.id = total.script_id
+                 JOIN table_definition_columns col ON col.table_definition_id = script.table_definitions_id
+                     AND col.physical_name = script.target_column
+                 JOIN table_live_columns live ON live.column_id = col.id
+                 WHERE script.schema_id = changed.schema_id AND total.dependency_type = 'related_aggregate'
+                   AND EXISTS (SELECT 1 FROM jsonb_array_elements(total.context_info->'path') hop
+                               WHERE hop->>'to_table' = changed.table_name)
+             ) reader
+             JOIN active_table_definitions child ON child.id = reader.id
+             WHERE child.schema_id = $2 OR child.is_global
          ), events(id, via, follows) AS (
              SELECT id, NULL::bigint, FALSE FROM direct
              UNION ALL

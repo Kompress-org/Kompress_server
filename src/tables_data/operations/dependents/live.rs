@@ -1,5 +1,7 @@
-//! Find read-only consumers on both sides of an edit without locking or
-//! writing the receiving records. The same joins drive related aggregates.
+//! Find read-only consumers on both sides of a reviewed edit without locking
+//! or writing the receiving records. The same joins drive related aggregates.
+//! An ordinary save skips this. Its change notice already tells every open
+//! view to read again, however many records use the saved one.
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use common::proto::kompress::table_definition::LinkMode;
@@ -19,6 +21,9 @@ use crate::error::internal;
 use crate::steel::snapshot::{relationship_from_sql, relationship_sources};
 use crate::table_script::{live, waiting};
 use crate::tables_data::operations::ledger_correction::value_change;
+
+/// How many records that only read the change a review spells out.
+const LISTED: usize = 50;
 
 struct Reader {
     table: i64,
@@ -47,18 +52,16 @@ impl Readers {
         profile: &str,
         key: Record,
         changes: Option<&PhysicalRow<Cell>>,
-        review: bool,
     ) -> Result<(), Status> {
         self.changed(key);
         let mut readers = self.walk(tx, profile, BTreeSet::from([key]), changes).await?;
-        if review {
-            if live::is_live(tx, key.0, None).await? {
-                readers.insert(key);
-            }
-            for &(table, id) in &readers {
-                if !self.before.contains_key(&(table, id)) {
-                    self.before.insert((table, id), live::current(tx, table, id).await?);
-                }
+        if live::is_live(tx, key.0, None).await? {
+            readers.insert(key);
+        }
+        for &(table, id) in &readers {
+            if self.before.len() == LISTED { break }
+            if !self.before.contains_key(&(table, id)) {
+                self.before.insert((table, id), live::current(tx, table, id).await?);
             }
         }
         self.consumers.extend(readers);
@@ -74,21 +77,25 @@ impl Readers {
     ) -> Result<BTreeSet<Record>, Status> {
         let mut readers = BTreeSet::new();
         let mut seen = BTreeSet::new();
-        while let Some(key @ (table, id)) = frontier.pop_first() {
-            if !seen.insert(key) { continue }
+        while let Some(&(table, _)) = frontier.first() {
+            let ids = super::rows_for(&frontier, table).into_iter().filter(|key| {
+                frontier.remove(key);
+                seen.insert(*key)
+            }).map(|(_, id)| id).collect::<Vec<_>>();
+            if ids.is_empty() { continue }
             if !self.paths.contains_key(&table) {
                 self.paths.insert(table, paths(tx, profile, table).await?);
             }
             for reader in &self.paths[&table] {
-                let mut ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(reader.query.as_str()))
-                    .bind(id).fetch_all(&mut **tx).await.map_err(internal)?;
+                let mut found = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(reader.query.as_str()))
+                    .bind(&ids).fetch_all(&mut **tx).await.map_err(internal)?;
                 if let Some((link, query)) = &reader.destination
                     && let Some(next) = changes.and_then(|row| row.get(link)).and_then(Cell::link_id)
                 {
-                    ids.extend(sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(query.as_str()))
-                        .bind(next).fetch_all(&mut **tx).await.map_err(internal)?);
+                    found.extend(sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(query.as_str()))
+                        .bind(vec![next]).fetch_all(&mut **tx).await.map_err(internal)?);
                 }
-                for id in ids {
+                for id in found {
                     if readers.insert((reader.table, id)) {
                         frontier.insert((reader.table, id));
                     }
@@ -105,24 +112,34 @@ impl Readers {
         profile: &str,
         actor: Option<Uuid>,
         records: &mut Vec<AffectedRecord>,
-    ) -> Result<(), Status> {
-        if self.changes.is_empty() { return Ok(()) }
+    ) -> Result<u32, Status> {
+        if self.changes.is_empty() { return Ok(0) }
         let changes = std::mem::take(&mut self.changes);
         let current = self.walk(tx, profile, changes, None).await?;
         self.consumers.extend(current);
-        if self.consumers.is_empty() { return Ok(()) }
+        if self.consumers.is_empty() { return Ok(0) }
         let role = if let Some(actor) = actor {
             let Some(role) = sqlx::query_scalar::<_, String>("SELECT role FROM users WHERE id = $1")
-                .bind(actor).fetch_optional(&mut **tx).await.map_err(internal)? else { return Ok(()) };
+                .bind(actor).fetch_optional(&mut **tx).await.map_err(internal)? else { return Ok(0) };
             Some(role)
         } else { None };
-        for (table, id) in self.consumers {
+        let mut hidden = BTreeSet::new();
+        for table in self.consumers.iter().map(|key| key.0).collect::<BTreeSet<_>>() {
             if let Some(role) = &role
                 && let Err(status) = rbac::authorize_catalogue_read_on(tx, role, table).await
             {
-                if status.code() == tonic::Code::PermissionDenied { continue }
-                return Err(status);
+                if status.code() != tonic::Code::PermissionDenied { return Err(status) }
+                hidden.insert(table);
             }
+        }
+        // Records with a known old value come first, so the review can show
+        // what changes on them.
+        let (known, new): (Vec<_>, Vec<_>) = self.consumers.into_iter()
+            .filter(|(table, _)| !hidden.contains(table))
+            .partition(|key| self.before.contains_key(key));
+        let consumers = known.into_iter().chain(new).collect::<Vec<_>>();
+        let unlisted = consumers.len().saturating_sub(LISTED);
+        for (table, id) in consumers.into_iter().take(LISTED) {
             let source = table_source::load(&mut **tx, table).await?;
             let Some(revision) = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
                 "SELECT row_revision FROM {} consumer_row WHERE id = $1 AND NOT deleted", source.read_sql(),
@@ -149,7 +166,7 @@ impl Readers {
                 table_name: name, id, row_revision: revision, field_states, changes,
             });
         }
-        Ok(())
+        Ok(u32::try_from(unlisted).unwrap_or(u32::MAX))
     }
 }
 
@@ -199,11 +216,11 @@ async fn paths(
             let prefix = &path[..=index];
             let sources = relationship_sources(tx, profile, &start, prefix).await?;
             let from = relationship_from_sql(profile, &start, &changed, prefix, &sources)?;
-            let query = format!("SELECT DISTINCT t0.id {from} WHERE NOT t0.deleted AND t{}.id = $1", index + 1);
+            let query = format!("SELECT DISTINCT t0.id {from} WHERE NOT t0.deleted AND t{}.id = ANY($1)", index + 1);
             let destination = if hop.fk_source_table == changed {
                 let from = relationship_from_sql(profile, &start, &hop.from_table, &path[..index], &sources)?;
                 Some((hop.fk_column.clone(), format!(
-                    "SELECT DISTINCT t0.id {from} WHERE NOT t0.deleted AND t{index}.id = $1",
+                    "SELECT DISTINCT t0.id {from} WHERE NOT t0.deleted AND t{index}.id = ANY($1)",
                 )))
             } else { None };
             result.push(Reader { table: consumer, query, destination });
@@ -223,7 +240,7 @@ async fn paths(
     ).bind(table).bind(profile).bind(LinkMode::Lookup as i16).fetch_all(&mut **tx).await.map_err(internal)?;
     for (consumer, link) in links {
         let source = table_source::load(&mut **tx, consumer).await?;
-        let query = format!("SELECT id FROM {} reader WHERE NOT deleted AND {} = $1", source.read_sql(), quote(&link));
+        let query = format!("SELECT id FROM {} reader WHERE NOT deleted AND {} = ANY($1)", source.read_sql(), quote(&link));
         result.push(Reader { table: consumer, query, destination: None });
     }
     Ok(result)

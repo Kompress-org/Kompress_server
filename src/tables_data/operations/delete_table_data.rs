@@ -276,9 +276,6 @@ async fn delete_table_data_attempt_with_transaction(
     let mut single = super::dependents::Pending::default();
     let deferred = batch.is_some();
     let pending = batch.unwrap_or(&mut single);
-    pending.live.before(
-        tx, &request.profile_name, (resolved.table_definition_id, request.record_id), None, false,
-    ).await?;
     if let Some(owners) = &owners {
         super::owned_history::before_change(
             &mut tx, owners, actor_id.unwrap_or_else(uuid::Uuid::nil),
