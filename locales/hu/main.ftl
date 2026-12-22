@@ -865,7 +865,6 @@ server-d00d91ff597c = A profilnév fenntartott, ezért nem használható
 server-e3852181b606 = Ehhez a dátumhoz és devizapárhoz már létezik aktív egyéni árfolyam
 server-9d0407511b22 = A rate_date értékének érvényes YYYY-MM-DD formátumú dátumnak kell lennie
 server-62deb0301e6e = A record_id értékének nullánál nagyobbnak kell lennie
-server-custom-rate-usage-cursor = A folytatáshoz adja meg az utolsó tábla nevét és a rekord pozitív azonosítóját is.
 server-f2dddd061a2a = A column_name mező kötelező
 server-e1b3a05491cc = A before_evidence_id értékének nullánál nagyobbnak kell lennie
 server-78845169dedc = Az oszlop nem található

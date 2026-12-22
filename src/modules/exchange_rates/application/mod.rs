@@ -16,7 +16,6 @@ pub mod settings;
 pub mod settings_read;
 pub(crate) mod storage;
 mod tables;
-mod usage;
 mod waiting;
 
 use super::rates::*;

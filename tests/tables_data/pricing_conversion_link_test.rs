@@ -536,17 +536,8 @@ async fn a_generated_name_clash_rolls_back_the_binding_save() {
 #[tokio::test]
 #[serial(db)]
 async fn accepted_foreign_price_links_to_proof_keep_retains_it_and_manual_clears_it() {
-    use common::proto::kompress::exchange_rates::{
-        CustomRateUsageState, ListCustomRateUsageRequest, exchange_rate_service_server::ExchangeRateService,
-    };
-    use server::modules::exchange_rates::application::grpc::ExchangeRateServiceImpl;
-
     let f = Fixture::new(true, false, "USD").await;
-    let rate_id = crate::common::saved_rate_fixture(&f.db, &f.profile, "2026-11-02", "USD", "2").await;
-    let service = ExchangeRateServiceImpl { db_pool: f.db.pool().clone() };
-    let usage = || crate::common::superadmin_request(ListCustomRateUsageRequest {
-        profile_name: f.profile.clone(), custom_rate_record_id: rate_id, ..Default::default()
-    });
+    crate::common::saved_rate_fixture(&f.db, &f.profile, "2026-11-02", "USD", "2").await;
     let binding = f.binding().await.unwrap();
     f.published(&binding, "USD").await;
     let sale = f.accepted(binding.inserted_id, "USD").await;
@@ -581,12 +572,6 @@ async fn accepted_foreign_price_links_to_proof_keep_retains_it_and_manual_clears
         f.read(sale.inserted_id).await.data["Price conversion"],
         proof.to_string()
     );
-    let page = service.list_custom_rate_usage(usage()).await.unwrap().into_inner();
-    assert_eq!(page.rows.len(), 1);
-    assert_eq!(page.rows[0].state(), CustomRateUsageState::ReadOnly);
-    assert_eq!(page.rows[0].record_id, sale.inserted_id);
-    assert_eq!(page.rows[0].amounts[0].amount_column, "Price");
-    assert!(!page.rows[0].amounts[0].refreshable);
     let manual = f
         .pricing
         .put_priced_record(f.auth(PutPricedRecordRequest {
@@ -613,7 +598,6 @@ async fn accepted_foreign_price_links_to_proof_keep_retains_it_and_manual_clears
     let read = f.read(sale.inserted_id).await;
     assert_eq!(read.data["Price conversion"], "");
     assert_eq!(read.data["row_revision"], manual.row_revision.to_string());
-    assert!(service.list_custom_rate_usage(usage()).await.unwrap().into_inner().rows.is_empty());
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM conversions WHERE id = $1)")
             .bind(proof)

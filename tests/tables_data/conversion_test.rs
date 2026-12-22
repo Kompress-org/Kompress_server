@@ -38,7 +38,6 @@ mod inherited;
 mod history;
 mod order;
 mod scripts;
-mod usage;
 
 fn column(name: &str, field_type: &str) -> ColumnDefinition {
     ColumnDefinition {

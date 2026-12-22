@@ -1809,66 +1809,6 @@ async fn two_postings_on_one_day_can_use_different_rates() {
 }
 
 #[tokio::test]
-#[serial_test::serial(db)]
-async fn custom_rate_usage_shows_manual_lines_only_with_journal_and_table_access() {
-    use common::proto::kompress::accounting::SoftDeleteJournalLineRequest;
-    use common::proto::kompress::exchange_rates::{
-        CustomRateUsageState, ListCustomRateUsageRequest, exchange_rate_service_server::ExchangeRateService,
-    };
-    use server::auth::rbac;
-    use server::modules::exchange_rates::application::grpc::ExchangeRateServiceImpl;
-
-    let (pool, profile) = setup_profile_with_custom_rates().await;
-    crate::common::configure_accounting_dates_fixture(&pool, &profile, "2026-01-01", "2026-12-31").await;
-    create_account_fixture(&pool, crate::common::AccountFixture {
-        profile_name: profile.clone(), account: "501".into(), denomination_currency: "USD".into(),
-    }).await.unwrap();
-    import_ecb_rate(&pool, date(FRIDAY), "USD", dec!(2), 'f').await;
-    let rate = enter_custom_rate(&pool, &profile, date(FRIDAY), "USD", dec!(4), "Manual").await;
-    let actor = crate::common::data_writer(&pool, &profile).await;
-    let posted = post_journal_for_actor(&pool, foreign_posting(&profile, "MANUAL", true), actor)
-        .await.unwrap();
-    let service = ExchangeRateServiceImpl { db_pool: pool.pool().clone() };
-    let request = ListCustomRateUsageRequest {
-        profile_name: profile.clone(), custom_rate_record_id: rate.inserted_id, ..Default::default()
-    };
-    let usage = || {
-        let mut message = tonic::Request::new(request.clone());
-        message.extensions_mut().insert(server::auth::jwt::Claims {
-            sub: actor, exp: i64::MAX, iat: 0, epoch: 0,
-        });
-        message
-    };
-    for (object, permission, visible) in [
-        (rbac::exchange_rate_object(&profile), "read", false),
-        (rbac::journal_object(&profile), "read", true),
-        (rbac::table_object(&profile, "journal_lines"), "deny_read", false),
-    ] {
-        sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('row_writer', $1, $2)")
-            .bind(object).bind(permission).execute(&pool).await.unwrap();
-        rbac::reload(&pool).await.unwrap();
-        let page = service.list_custom_rate_usage(usage()).await.unwrap().into_inner();
-        assert!(!page.has_more);
-        if visible {
-            let [row] = page.rows.as_slice() else { panic!("expected one manual line") };
-            assert_eq!(row.table_name, "journal_lines");
-            assert_eq!(row.record_id, posted.lines[0].id);
-            assert_eq!(row.state(), CustomRateUsageState::ReadOnly);
-            assert_eq!(row.amounts[0].amount_column, "amount");
-            assert!(!row.amounts[0].refreshable);
-        } else {
-            assert!(page.rows.is_empty());
-        }
-    }
-    server::modules::accounting::soft_delete_journal_line(&pool, SoftDeleteJournalLineRequest {
-        profile_name: profile, journal_id: posted.id, journal_line_id: posted.lines[0].id,
-    }).await.unwrap();
-    let page = service.list_custom_rate_usage(crate::common::superadmin_request(request))
-        .await.unwrap().into_inner();
-    assert!(page.rows.is_empty());
-}
-
-#[tokio::test]
 async fn posting_that_asks_for_a_missing_rate_is_refused_rather_than_repriced() {
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
     crate::common::configure_accounting_dates_fixture(

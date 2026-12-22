@@ -865,7 +865,6 @@ server-d00d91ff597c = Profile name is reserved and cannot be used
 server-e3852181b606 = An active custom quote already exists for that date and currency pair
 server-9d0407511b22 = rate_date must be a valid date in YYYY-MM-DD format
 server-62deb0301e6e = record_id must be greater than zero
-server-custom-rate-usage-cursor = To continue, supply both the last table name and a positive record ID.
 server-f2dddd061a2a = column_name is required
 server-e1b3a05491cc = before_evidence_id must be greater than zero
 server-78845169dedc = Column not found

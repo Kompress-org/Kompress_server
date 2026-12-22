@@ -356,10 +356,6 @@ async fn accounting_rows_post_with_every_rate_mode() {
 #[tokio::test]
 #[serial(db)]
 async fn source_rate_corrections_preserve_roots_proofs_and_account_balances() {
-    use common::proto::kompress::exchange_rates::{
-        CustomRateUsageState, ListCustomRateUsageRequest, exchange_rate_service_server::ExchangeRateService,
-    };
-    use server::modules::exchange_rates::application::grpc::ExchangeRateServiceImpl;
     use rust_decimal::Decimal;
     use sqlx::Row;
 
@@ -388,20 +384,6 @@ async fn source_rate_corrections_preserve_roots_proofs_and_account_balances() {
         "SELECT id, source_record_id, conversion_evidence_id FROM public.journal_lines WHERE source_record_id = ANY($1) ORDER BY id",
     ).bind(&ids).fetch_all(&f.pool).await.unwrap();
     assert_eq!(originals.len(), 2);
-    let _ = server::auth::rbac::init_rbac(&f.pool).await;
-    let service = ExchangeRateServiceImpl { db_pool: f.pool.pool().clone() };
-    let usage = || crate::common::superadmin_request(ListCustomRateUsageRequest {
-        profile_name: f.profile_name.clone(), custom_rate_record_id: first_rate, ..Default::default()
-    });
-    let page = service.list_custom_rate_usage(usage()).await.unwrap().into_inner();
-    assert_eq!(page.rows.len(), 2);
-    for (row, side) in page.rows.iter().zip(["debit", "credit"]) {
-        assert_eq!(row.table_name, TABLE);
-        assert_eq!(row.state(), CustomRateUsageState::ReadOnly);
-        assert_eq!(row.amounts.len(), 1);
-        assert_eq!(row.amounts[0].amount_column, side);
-        assert!(!row.amounts[0].refreshable);
-    }
     let mut previous_lines: Vec<(i64, i64)> = originals.iter().map(|line| (line.1, line.0)).collect();
     for (rate, expected, count) in [(second_rate, 25, 6_i64), (third_rate, 20, 10_i64)] {
         for id in &ids {
@@ -415,7 +397,6 @@ async fn source_rate_corrections_preserve_roots_proofs_and_account_balances() {
             "SELECT * FROM public.journal_lines WHERE source_record_id = ANY($1) ORDER BY id",
         ).bind(&ids).fetch_all(&f.pool).await.unwrap();
         assert_eq!(lines.len() as i64, count, "two appended lines per side");
-        assert!(service.list_custom_rate_usage(usage()).await.unwrap().into_inner().rows.is_empty());
         assert!(lines.iter().all(|line| !line.get::<bool, _>("deleted") && line.get::<i64, _>("row_revision") == 1));
         for line in &lines {
             if let Some(reverses) = line.get::<Option<i64>, _>("reverses_line_id") {
