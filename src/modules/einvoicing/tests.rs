@@ -698,7 +698,7 @@ pub(super) mod database {
                 ("Street", "Hlavná 1"), ("City", "Bratislava"), ("Postal code", "81101"),
             ]).await;
             let invoice = insert(&db, profile, "einvoices", &[
-                ("Number", "FA-42"), ("Seller", &seller.to_string()), ("Customer", &customer.to_string()),
+                ("Number", "FA-42"), ("Type code", "380"), ("Seller", &seller.to_string()), ("Customer", &customer.to_string()),
                 ("Buyer registration ID", "87654321"), ("Buyer tax ID", "2020654321"), ("Buyer country", "SK"),
                 ("Buyer street", "Dlhá 2"), ("Buyer city", "Košice"), ("Buyer postal code", "04001"),
                 ("Buyer reference", "PO-42"), ("Issue date", "2027-01-05"), ("Due date", "2027-01-19"),
@@ -711,6 +711,7 @@ pub(super) mod database {
             let draft = documents::list_documents(&db, profile, Some(&template.template_name), None, Some("einvoices"), Some(invoice), 1)
                 .await.unwrap().pop().unwrap();
             assert_eq!(draft.data["buyer"]["name"], "Odberateľ a.s.");
+            assert_eq!(draft.data["balance_label"], "K úhrade");
             assert_eq!(draft.data["lines"][0]["amount"], "20.00");
             assert_eq!(draft.data["vat"][0]["tax"], "4.60");
             assert_eq!(draft.data["payable"], "24.60");
@@ -780,7 +781,9 @@ pub(super) mod database {
         let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(db, table_id, &[])
             .await.unwrap();
         let (indexer, _receiver) = mpsc::channel(64);
-        crate::tables_data::post_table_data(
+        let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'xml-test'")
+            .fetch_one(db).await.unwrap();
+        crate::tables_data::operations::post_table_data::post_table_data_server_computed(
             db,
             PostTableDataRequest {
                 profile_name: profile.into(),
@@ -799,7 +802,7 @@ pub(super) mod database {
                     })
                     .collect(),
             },
-            &indexer,
+            actor, uuid::Uuid::new_v4(), &indexer, None,
         )
         .await
         .unwrap()
