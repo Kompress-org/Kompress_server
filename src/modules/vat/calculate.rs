@@ -53,7 +53,6 @@ pub(super) struct Calculator {
 pub(super) enum Mode {
     Read,
     Review,
-    Issued,
     Save(Option<Uuid>),
     Line(Option<Uuid>),
     Adopt(Option<Uuid>),
@@ -105,7 +104,7 @@ impl Calculator {
     /// Take the header lock before reading any lines. A waiting READ COMMITTED
     /// writer gets a new snapshot for the next statement. Serializable writers retry.
     pub async fn invoice(&self, tx: Tx<'_, '_>, id: i64, mode: Mode) -> Result<Outcome, Status> {
-        let read = matches!(mode, Mode::Read | Mode::Review | Mode::Issued);
+        let read = matches!(mode, Mode::Read | Mode::Review);
         let lock = if read { "" } else { "FOR NO KEY UPDATE" };
         let exists = sqlx::query_scalar::<_, i64>(AssertSqlSafe(format!(
             "SELECT id FROM {} WHERE id = $1 AND NOT deleted {lock}",
@@ -134,7 +133,7 @@ impl Calculator {
         let currency = self.family.fixed_currency.as_ref().or(code.as_ref()).and_then(|code| require_iso_currency_code(code).ok());
         let mut result = match currency {
             None => Err(self.problem("server-vat-currency", Currency)),
-            Some(currency) if matches!(mode, Mode::Issued) || (!open && matches!(mode, Mode::Read)) =>
+            Some(currency) if !open && matches!(mode, Mode::Read) =>
                 projection::stored(tx, self, id).await?.saved(currency)
                 .ok_or_else(|| self.problem("server-vat-locked-empty", Gross)),
             Some(currency) => self.compute(tx, source, date.map(|d| d.to_jiff()), currency).await?,

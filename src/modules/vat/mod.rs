@@ -298,10 +298,8 @@ pub(crate) async fn review_problem(
     tx: Tx<'_, '_>,
     source: &common::proto::kompress::document_data::SourceRecord,
 ) -> Result<Option<Status>, Status> {
-    // Issue pins a version on the root. A manual lock alone does not.
-    let mode = if source.row_version.is_some() { Mode::Issued } else { Mode::Review };
     if let Some(document) = definition(tx, source.table_def_id).await?
-        && let Outcome::Calculated { result: Err(problem), .. } = document.invoice(tx, source.record_id, mode).await?
+        && let Outcome::Calculated { result: Err(problem), .. } = document.invoice(tx, source.record_id, Mode::Review).await?
     {
         return Ok(Some(problem.status()));
     }
@@ -376,9 +374,9 @@ mod tests {
     }
 
     #[sqlx::test(migrations = false)]
-    async fn stale_review_distinguishes_draft_manual_lock_and_issue(pool: PgPool) {
+    async fn stale_review_distinguishes_open_and_manually_locked_drafts(pool: PgPool) {
         use crate::tables_data::{operations::row_lifecycle::manual_lock, row_locks};
-        let (document, mut root, line) = shared_order(&pool).await;
+        let (document, root, line) = shared_order(&pool).await;
         let mut tx = pool.begin().await.unwrap();
         assert!(review_problem(&mut tx, &root).await.unwrap().is_none());
         let mut summary_only = sqlx::Acquire::begin(&mut *tx).await.unwrap();
@@ -396,8 +394,6 @@ mod tests {
             root.record_id, manual_lock(None, "Review")).await.unwrap();
         let problem = review_problem(&mut tx, &root).await.unwrap().unwrap();
         assert_eq!(problem.metadata().get("kompress-message-key").unwrap(), "server-vat-unlock");
-        root.row_version = Some(1);
-        assert!(review_problem(&mut tx, &root).await.unwrap().is_none());
     }
 
     #[sqlx::test(migrations = false)]
