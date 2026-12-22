@@ -56,6 +56,28 @@ fn refused(result: Result<(), Status>, key: &str) {
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn an_empty_table_can_use_a_live_lookup_for_a_bound_column() {
+    let f = Fixture::new().await;
+    f.define("customers", vec![column("Name", "text")]).await;
+    f.define("orders", vec![column("Number", "text"), column("Buyer", "text")]).await;
+    let before = identity(&f, "Buyer").await;
+    add(&f, vec![
+        column("Customer", "link(customers)"),
+        projected("Buyer", "Customer", "Name", LinkMode::Lookup),
+    ]).await.unwrap();
+    assert_eq!(identity(&f, "Buyer").await, before);
+    let id = f.post("customers", vec![("Name", text("A"))]).await.unwrap();
+    let order = f.post("orders", vec![
+        ("Number", CellWrite::from(text("3"))),
+        ("Customer", link_cell(id).into()),
+    ]).await.unwrap();
+    assert_eq!(f.read("orders", order, "Buyer").await, "A");
+    f.put("customers", id, vec![("Name", text("B"))]).await.unwrap();
+    assert_eq!(f.read("orders", order, "Buyer").await, "B");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn an_existing_column_takes_its_value_from_a_link_and_stays_the_same_column() {
     let f = Fixture::new().await;
     f.define("customers", vec![column("Name", "text"), column("City", "text")])

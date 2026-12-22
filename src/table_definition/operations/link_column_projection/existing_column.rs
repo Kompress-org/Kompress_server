@@ -7,7 +7,7 @@ use crate::catalog::shared::table_resolution::ResolvedTable;
 use common::alias::canonical_alias;
 use common::blueprint::ColumnDeclaration;
 use common::field_type::FieldType;
-use common::proto::kompress::table_definition::CatalogFeature;
+use common::proto::kompress::table_definition::{CatalogFeature, LinkMode};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
@@ -98,18 +98,36 @@ pub(super) async fn adopt(
         require_adoptable(tx, id, &column, &projection, &indexes).await?;
         projection.definition.name = column.name().to_owned();
         projection.column.name = column.name().to_owned();
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO table_row_value_overrides (table_definition_id, row_id, target_column)
-             SELECT $1, id, $2 FROM {} WHERE {} AND {} IS NOT NULL",
-            source.physical_relation(),
-            source.scope_predicate(),
-            crate::catalog::shared::table_source::quote(&column.physical_name),
-        )))
-        .bind(id)
-        .bind(&column.physical_name)
-        .execute(&mut **tx)
-        .await
-        .map_err(crate::error::internal)?;
+        let physical = crate::catalog::shared::table_source::quote(&column.physical_name);
+        if projection.definition.overridable {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "INSERT INTO table_row_value_overrides (table_definition_id, row_id, target_column)
+                 SELECT $1, id, $2 FROM {} WHERE {} AND {physical} IS NOT NULL",
+                source.physical_relation(), source.scope_predicate(),
+            )))
+            .bind(id)
+            .bind(&column.physical_name)
+            .execute(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?;
+        } else {
+            // LOOKUP is virtual. Keep the catalogue id used by bindings, but
+            // only replace empty storage, including any soft-deleted rows.
+            crate::catalog::shared::features::require(&mut **tx, id, CatalogFeature::ReplaceDefinition).await?;
+            let relation = source.physical_relation();
+            if source.storage.is_some() || sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+                "SELECT EXISTS (SELECT 1 FROM {relation})"
+            )))
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(crate::error::internal)? {
+                return Err(mode_error(&column, &projection));
+            }
+            sqlx::query(sqlx::AssertSqlSafe(format!("ALTER TABLE {relation} DROP COLUMN {physical}")))
+                .execute(&mut **tx)
+                .await
+                .map_err(crate::error::internal)?;
+        }
         register_projection(tx, id, &projection).await?;
         let linked = projection.column.linked_value.as_ref()
             .ok_or_else(|| crate::error::internal("A linked value has no source"))?;
@@ -142,6 +160,14 @@ pub(super) async fn adopt(
         .await
 }
 
+fn mode_error(column: &ExistingColumn, projection: &ResolvedProjection) -> Status {
+    crate::i18n::status_args(
+        tonic::Code::FailedPrecondition,
+        "server-linked-value-existing-mode",
+        &[("column", column.name().to_owned()), ("source", projection.definition.source_column.clone())],
+    )
+}
+
 async fn require_adoptable(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
@@ -159,9 +185,12 @@ async fn require_adoptable(
             ],
         ))
     };
-    // Only this kind of linked value is stored in a column of the row.
-    if !projection.definition.overridable {
-        return refused("server-linked-value-existing-mode");
+    if !projection.definition.overridable
+        && (projection.definition.mode != LinkMode::Lookup
+            || !matches!(column.field_type, FieldType::Text | FieldType::Date | FieldType::Numeric | FieldType::Money)
+            || projection.column.row_currency.is_some())
+    {
+        return Err(mode_error(column, projection));
     }
     let currency = projection.column.currency.as_str();
     if projection.column.field_type != column.field_type
