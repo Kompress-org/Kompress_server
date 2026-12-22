@@ -714,3 +714,30 @@ async fn empty_collection_still_requires_read_access_for_open_list_and_refresh()
         }
     }
 }
+
+#[tokio::test]
+async fn partial_copy_binds_the_existing_collection_by_its_public_column_name() {
+    use common::proto::kompress::table_definition::CopyProfileRequest;
+    let db = setup_isolated_db().await;
+    let profile = unique_profile_name();
+    let config = setup(&db, &profile).await;
+    let version = config.template_version_id;
+    apply_invoice_template_table(&db, config).await.unwrap();
+
+    let target = unique_profile_name();
+    test_support::enable_profile_modules(&db, &target, &["documents_text", "xml", "einvoicing"]).await;
+    post_table_definition(&db, table(&target, "zakazka", vec![column("Name", "text")])).await.unwrap();
+    post_table_definition(&db, table(&target, "tovar", vec![
+        column("Other", "text"), column("Order", "link(zakazka)"),
+        ColumnDefinition { currency: "EUR".into(), ..column("Unit amount", "money") },
+    ])).await.unwrap();
+    test_support::set_single_column_alias(&db, test_support::SingleColumnAliasChange {
+        profile_name: target.clone(), table_name: "tovar".into(),
+        old_column_name: "Unit amount".into(), new_column_name: "Price".into(),
+    }).await.unwrap();
+    server::table_definition::copy_profile(&db, CopyProfileRequest {
+        source_profile_name: profile, target_profile_name: target.clone(), table_names: vec!["faktura".into()],
+    }).await.unwrap();
+    let bindings = server::documents::list_document_template_field_bindings(&db, &target, version).await.unwrap();
+    assert_eq!(bindings.iter().find(|field| field.field_path == "items[].price").unwrap().column_name, "Price");
+}

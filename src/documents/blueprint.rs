@@ -1210,20 +1210,6 @@ async fn apply_invoice_bindings(
     Ok(())
 }
 
-async fn find_column_id(
-    tx: &mut Transaction<'_, Postgres>,
-    table_id: i64,
-    physical_name: &str,
-) -> Result<i64, Status> {
-    sqlx::query_scalar!(
-        "SELECT id FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2",
-        table_id,
-        physical_name,
-    ).fetch_optional(&mut **tx).await
-        .map_err(internal("Failed to resolve imported column"))?
-        .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-d7c30389fe8b", &[("v0", format!("{}", physical_name))]))
-}
-
 async fn find_display_column_id(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
@@ -1274,9 +1260,9 @@ pub(crate) async fn copy_bindings(
 ) -> Result<(), Status> {
     let rows = sqlx::query!(
         r#"SELECT binding.field_path, binding.ordinal, binding.source_table_definition_id, binding.source_column_definition_id,
-                  binding.module_role AS "module_role: ModuleColumnRole", target_table.table_name, target_column.physical_name,
+                  binding.module_role AS "module_role: ModuleColumnRole", target_table.table_name, target_column.display_name,
                   source_table.table_name AS "source_table?", source_table.is_global AS "source_global?",
-                  source_column.physical_name AS "source_column?"
+                  source_column.display_name AS "source_column?"
            FROM doc_bindings binding
            JOIN table_definitions target_table ON target_table.id = binding.table_definition_id
            JOIN table_definition_columns target_column ON target_column.id = binding.column_definition_id
@@ -1288,16 +1274,16 @@ pub(crate) async fn copy_bindings(
     ).fetch_all(&mut **tx).await.map_err(internal("Failed to load copied document bindings"))?;
     for row in rows {
         let table = copied_table_id(tx, context.target_schema_id, &row.table_name).await?;
-        let column = find_column_id(tx, table, &row.physical_name).await?;
+        let column = find_display_column_id(tx, table, &row.display_name).await?;
         let source_id: Option<i64> = row.source_table_definition_id;
         let source_column_id: Option<i64> = row.source_column_definition_id;
         let (source_id, source_column_id) = if source_id.is_some() && row.source_global == Some(false) {
             let name = row.source_table.ok_or_else(|| crate::error::internal("Missing copied document binding source table"))?;
-            let physical = row.source_column.ok_or_else(|| crate::error::internal("Missing copied document binding source column"))?;
+            let display = row.source_column.ok_or_else(|| crate::error::internal("Missing copied document binding source column"))?;
             let source_id = copied_table_id(tx, context.target_schema_id, &name).await?;
             (
                 Some(source_id),
-                Some(find_column_id(tx, source_id, &physical).await?),
+                Some(find_display_column_id(tx, source_id, &display).await?),
             )
         } else {
             (source_id, source_column_id)

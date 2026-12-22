@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT binding.field_path, binding.ordinal, binding.source_table_definition_id, binding.source_column_definition_id,\n                  binding.module_role AS \"module_role: ModuleColumnRole\", target_table.table_name, target_column.physical_name,\n                  source_table.table_name AS \"source_table?\", source_table.is_global AS \"source_global?\",\n                  source_column.physical_name AS \"source_column?\"\n           FROM doc_bindings binding\n           JOIN table_definitions target_table ON target_table.id = binding.table_definition_id\n           JOIN table_definition_columns target_column ON target_column.id = binding.column_definition_id\n           LEFT JOIN table_definitions source_table ON source_table.id = binding.source_table_definition_id\n           LEFT JOIN table_definition_columns source_column ON source_column.id = binding.source_column_definition_id\n           WHERE binding.schema_id = $2 AND binding.template_version_id = $1 ORDER BY binding.ordinal",
+  "query": "SELECT binding.field_path, binding.ordinal, binding.source_table_definition_id, binding.source_column_definition_id,\n                  binding.module_role AS \"module_role: ModuleColumnRole\", target_table.table_name, target_column.display_name,\n                  source_table.table_name AS \"source_table?\", source_table.is_global AS \"source_global?\",\n                  source_column.display_name AS \"source_column?\"\n           FROM doc_bindings binding\n           JOIN table_definitions target_table ON target_table.id = binding.table_definition_id\n           JOIN table_definition_columns target_column ON target_column.id = binding.column_definition_id\n           LEFT JOIN table_definitions source_table ON source_table.id = binding.source_table_definition_id\n           LEFT JOIN table_definition_columns source_column ON source_column.id = binding.source_column_definition_id\n           WHERE binding.schema_id = $2 AND binding.template_version_id = $1 ORDER BY binding.ordinal",
   "describe": {
     "columns": [
       {
@@ -71,12 +71,12 @@
       },
       {
         "ordinal": 6,
-        "name": "physical_name",
+        "name": "display_name",
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "table_definition_columns",
-            "name": "physical_name"
+            "name": "display_name"
           }
         }
       },
@@ -109,7 +109,7 @@
         "origin": {
           "Table": {
             "table": "table_definition_columns",
-            "name": "physical_name"
+            "name": "display_name"
           }
         }
       }
@@ -133,5 +133,5 @@
       true
     ]
   },
-  "hash": "65a580851ff10650e86b2857200e6e35f5a9b42716c850c0750f8c4b4557109b"
+  "hash": "64d2c5a955c91c3eb011537d7c45e628d54be2c53d9c514ad735a543a33abb91"
 }
