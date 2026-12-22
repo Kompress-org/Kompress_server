@@ -495,7 +495,7 @@ async fn review_issue_and_manually_send_a_correction_and_credit_note(pool: PgPoo
     assert_eq!(seen.lock().unwrap().iter().filter(|call| call.path == "/sapi/document/send").count(), 2);
     let delivered = send(&request).await.unwrap().delivery.unwrap();
     assert_eq!(delivered.status(), api::DeliveryStatus::Accepted);
-    assert!(delivered.archive_requested);
+    assert!(!delivered.confirmed_at.is_empty());
     assert_eq!(delivered.document_sha256, sha256_hex(current.xml.as_bytes()));
     assert!(send(&request).await.unwrap().delivery.is_none());
 

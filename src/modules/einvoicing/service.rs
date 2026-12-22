@@ -16,7 +16,7 @@ use super::storage::{
 use super::{postman, review, sending, transport};
 use crate::auth::rbac;
 use crate::db::DatabaseContext;
-use crate::documents::{self, DocumentState};
+use crate::documents;
 use crate::modules::{legal_archive, xml};
 
 /// The profile's schema id, if both this module and XML are enabled for it.
@@ -118,7 +118,7 @@ pub(super) fn revision<'a>(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DocumentSource {
     Draft,
-    Issued(Option<jiff::Timestamp>),
+    Issued(jiff::Timestamp),
 }
 
 struct Prepared {
@@ -223,7 +223,7 @@ fn provider_validation_follows_the_prepared_channel_for_drafts_and_issues() {
     };
     assert!(prepared.response().requires_provider_validation);
     prepared.review_sha256.clear();
-    prepared.source = DocumentSource::Issued(Some(jiff::Timestamp::now()));
+    prepared.source = DocumentSource::Issued(jiff::Timestamp::now());
     assert!(prepared.response().requires_provider_validation);
     prepared.channel.as_mut().unwrap().protocol = Protocol::Ipostar;
     assert!(prepared.response().requires_provider_validation);
@@ -263,7 +263,7 @@ async fn prepare(
         .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     let record_id = source.record_id;
     let schema_id = snapshot.schema_id;
-    if snapshot.state == DocumentState::Finalized {
+    if let Some(issued_at) = snapshot.finalized_at {
         let saved = saved.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-invoice-missing-xml"))?;
         if channel_name != saved.channel {
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-invoice-wrong-channel"));
@@ -332,7 +332,7 @@ async fn prepare(
         return Ok(Prepared {
             schema_id, channel, table_id, source_table_ids, record_id, mapping: saved.rendered_mapping()?, xml: saved.xml, checked,
             already_sent: sending.blocked, sending_state: sending.state,
-            review_sha256: String::new(), source: DocumentSource::Issued(snapshot.finalized_at), issued_validation, evidence,
+            review_sha256: String::new(), source: DocumentSource::Issued(issued_at), issued_validation, evidence,
         });
     }
     if operation == Operation::Send {
@@ -423,10 +423,10 @@ pub(crate) async fn send_document(
             Outgoing::HttpPost
         }
         Protocol::SapiSk | Protocol::Ipostar => {
-            let created = match prepared.source {
-                DocumentSource::Issued(Some(issued_at)) => issued_at,
-                _ => jiff::Timestamp::now(),
-            }.round(jiff::Unit::Millisecond).map_err(crate::error::internal)?;
+            let DocumentSource::Issued(issued_at) = prepared.source else {
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-document-finalize-first"));
+            };
+            let created = issued_at.round(jiff::Unit::Millisecond).map_err(crate::error::internal)?;
             let metadata = routing::Metadata::for_sender(
                 &xml::parse(&prepared.xml)?, created, &channel.participant_id,
             ).map_err(xml::invalid_document)?;
