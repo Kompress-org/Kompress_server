@@ -65,7 +65,9 @@ impl Summary {
         let valid_transfer = match previous.transfer {
             Queued => true,
             Sending => self.transfer != Queued,
-            Sent | Failed | Issued => self.transfer == previous.transfer,
+            // A corrected failure must be kept. Losing it could send the invoice twice.
+            Failed => matches!(self.transfer, Failed | Sent | Issued),
+            Sent | Issued => self.transfer == previous.transfer,
         };
         valid_transfer
             && self.sandbox == previous.sandbox

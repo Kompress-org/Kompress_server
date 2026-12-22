@@ -521,6 +521,29 @@ async fn a_late_report_against_a_release_is_kept_and_blocks_sending(pool: sqlx::
 }
 
 #[sqlx::test(migrations = false)]
+async fn a_failure_the_provider_corrects_to_sent_blocks_another_send(pool: sqlx::PgPool) {
+    use api::DeliveryResolution::NotAccepted;
+    let fixture = Fixture::new(&pool).await;
+
+    // Corrected before the release.
+    let (revision, _) = fixture.failed_upload(1).await;
+    let delivery = fixture.uploads(1).await.remove(0);
+    let error = fixture.settle(&delivery, NotAccepted, "SENT", None).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    let sending = fixture.of(&revision).await;
+    assert_eq!((sending.state, sending.can_send), (State::Sent, false));
+
+    // Corrected after it.
+    let (revision, id) = fixture.failed_upload(2).await;
+    let delivery = fixture.uploads(2).await.remove(0);
+    fixture.settle(&delivery, NotAccepted, "FAILED", None).await.unwrap();
+    assert!(fixture.of(&revision).await.can_send);
+    fixture.refresh(&fixture.upload(id).await, "SENT", None).await.unwrap();
+    assert!(fixture.uploads(2).await.remove(0).reconciliation.unwrap().contradicted);
+    assert!(!fixture.of(&revision).await.can_send);
+}
+
+#[sqlx::test(migrations = false)]
 async fn a_late_report_after_a_new_send_is_shown_without_reopening_the_old_one(pool: sqlx::PgPool) {
     let fixture = Fixture::new(&pool).await;
     let (revision, id) = fixture.failed_upload(1).await;
