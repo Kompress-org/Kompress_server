@@ -376,6 +376,9 @@ async fn plan(
         // An explicitly empty cell is inherited just like any other manual cell.
         let ids = membership.iter().map(|(id, _, _)| *id).collect::<Vec<_>>();
         let vat_outputs = crate::modules::vat::calculated_columns(tx, table_id).await?;
+        if parent.is_some() && !vat_outputs.is_empty() && columns.iter().all(|c| vat_outputs.contains(&c.physical_name)) {
+            continue;
+        }
         let scripts = sqlx::query_as::<_, (String, String)>(
             "SELECT target_column, enforcement FROM table_scripts WHERE table_definitions_id = $1",
         ).bind(table_id).fetch_all(&mut **tx).await.map_err(internal)?

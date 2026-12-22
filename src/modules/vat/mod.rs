@@ -97,9 +97,47 @@ impl Capability for VatCapability {
         guard(
             conn,
             input.table.table_definition_id,
-            input.data.iter().map(|(key, _)| key.as_str()),
+            input.data.keys().map(String::as_str).collect(),
         )
         .await
+    }
+    async fn prepare_write(
+        &self,
+        tx: Tx<'_, '_>,
+        input: &mut RowInput<'_, ()>,
+    ) -> Result<Option<()>, Status> {
+        // Lock before the writer starts taking shared locks to pin linked versions.
+        if input.mutation == RowMutation::Insert {
+            let owners: Vec<(i64, String)> = sqlx::query_as(
+                "SELECT d.header, c.physical_name FROM vat_documents d JOIN vat_columns v ON v.header = d.header
+                 JOIN table_definition_columns c ON c.id = v.column_id
+                 WHERE d.lines = $1 AND v.role = $2 ORDER BY d.header",
+            )
+            .bind(input.table.table_definition_id)
+            .bind(Role::Owner as i32)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(internal)?;
+            for (header, link) in owners {
+                if let Some(id) = input
+                    .data
+                    .get(&link)
+                    .and_then(crate::tables_data::row_locks::linked_row_id)
+                {
+                    let source =
+                        crate::catalog::shared::table_source::load(&mut **tx, header).await?;
+                    sqlx::query(sqlx::AssertSqlSafe(format!(
+                        "SELECT id FROM {} WHERE id = $1 FOR UPDATE",
+                        source.physical_relation()
+                    )))
+                    .bind(id)
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(internal)?;
+                }
+            }
+        }
+        Ok(None)
     }
     async fn row(
         &self,
@@ -109,9 +147,9 @@ impl Capability for VatCapability {
     ) -> Result<Option<()>, Status> {
         if phase == RowPhase::BeforeWrite {
             if context.mutation == RowMutation::Delete {
-                guard(tx, context.table.table_definition_id, std::iter::empty()).await?;
+                guard(tx, context.table.table_definition_id, vec![]).await?;
             }
-        } else {
+        } else if !context.table.is_global {
             Box::pin(recalculate::written(tx, context)).await?;
         }
         Ok(None)
@@ -151,8 +189,14 @@ impl Capability for VatCapability {
         connection: &mut PgConnection,
         table: i64,
     ) -> Result<Vec<(i64, ColumnRestrictions)>, Status> {
-        let ids:Vec<i64>=sqlx::query_scalar("SELECT DISTINCT c.id FROM table_definition_columns c JOIN vat_columns v ON v.column_id = c.id WHERE c.table_definition_id = $1")
-            .bind(table).fetch_all(connection).await.map_err(internal)?;
+        let ids: Vec<i64> = sqlx::query_scalar(
+            "SELECT DISTINCT c.id FROM table_definition_columns c
+             JOIN vat_columns v ON v.column_id = c.id WHERE c.table_definition_id = $1",
+        )
+        .bind(table)
+        .fetch_all(connection)
+        .await
+        .map_err(internal)?;
         Ok(ids
             .into_iter()
             .map(|id| {
@@ -194,17 +238,17 @@ impl Capability for VatCapability {
     }
 }
 
-async fn guard<'a>(
-    conn: &mut PgConnection,
-    table: i64,
-    columns: impl Iterator<Item = &'a str>,
-) -> Result<(), Status> {
-    let names = columns.collect::<Vec<_>>();
-    let blocked:bool=sqlx::query_scalar(
+async fn guard(conn: &mut PgConnection, table: i64, names: Vec<&str>) -> Result<(), Status> {
+    let blocked: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM vat_documents WHERE summary = $1)
              OR EXISTS (SELECT 1 FROM vat_columns v JOIN table_definition_columns c ON c.id = v.column_id
                         WHERE v.header = $1 AND c.physical_name = ANY($2) AND v.role = ANY($3))")
-        .bind(table).bind(names).bind(TOTALS.map(|r|r as i32).as_slice()).fetch_one(conn).await.map_err(internal)?;
+        .bind(table)
+        .bind(names)
+        .bind(TOTALS.map(|r| r as i32).as_slice())
+        .fetch_one(conn)
+        .await
+        .map_err(internal)?;
     if blocked {
         return Err(readonly());
     }
@@ -216,7 +260,7 @@ pub(crate) async fn guard_script(tx: Tx<'_, '_>, table: i64, column: &str) -> Re
         .await?
         .contains(ID)
     {
-        guard(tx, table, std::iter::once(column)).await?;
+        guard(tx, table, vec![column]).await?;
     }
     Ok(())
 }
@@ -249,25 +293,67 @@ pub(crate) async fn calculated_columns(
         "SELECT c.physical_name FROM table_definition_columns c
          WHERE c.table_definition_id = $1 AND (EXISTS (SELECT 1 FROM vat_documents WHERE summary = $1)
              OR EXISTS (SELECT 1 FROM vat_columns WHERE column_id = c.id AND role = ANY($2)))")
-        .bind(table).bind(TOTALS.map(|r|r as i32).as_slice()).fetch_all(conn).await.map_err(internal)
+        .bind(table)
+        .bind(TOTALS.map(|r| r as i32).as_slice())
+        .fetch_all(conn)
+        .await
+        .map_err(internal)
 }
 
-pub(crate) async fn ledger_inputs(
+pub(crate) async fn shared_input(
+    tx: Tx<'_, '_>,
+    context: &RowContext<'_, ()>,
+) -> Result<(), Status> {
+    let profiles: Vec<(i64,String)> = sqlx::query_as(
+        "WITH RECURSIVE linked(id) AS (
+             SELECT $1::bigint
+             UNION
+             SELECT l.source_table_id FROM linked JOIN table_definition_links l ON l.linked_table_id = linked.id
+             WHERE l.mode = $2
+         )
+         SELECT DISTINCT s.id, s.name FROM linked
+         JOIN table_definitions t ON t.id = linked.id
+         JOIN schemas s ON s.id = t.schema_id
+         JOIN profile_modules p ON p.scope_name = s.name AND p.module_id = $3
+         WHERE NOT t.deleted ORDER BY s.id")
+        .bind(context.table.table_definition_id)
+        .bind(common::proto::kompress::table_definition::LinkMode::Lookup as i16)
+        .bind(ID).fetch_all(&mut **tx).await.map_err(internal)?;
+    for (schema, profile) in profiles {
+        Box::pin(recalculate::written_in(tx, context, schema, &profile)).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn computed_inputs(
     tx: Tx<'_, '_>,
     profile: &str,
     touched: &std::collections::BTreeSet<(i64, i64)>,
+    actor: Option<uuid::Uuid>,
 ) -> Result<(), Status> {
-    if !crate::capabilities::for_profile_on(tx, profile)
-        .await?
-        .contains(ID)
-    {
+    if touched.is_empty() {
         return Ok(());
     }
+    let local = crate::capabilities::for_profile_on(tx, profile)
+        .await?
+        .contains(ID);
     for &(table, id) in touched {
+        if !local
+            && !sqlx::query_scalar::<_, bool>(
+                "SELECT is_global FROM table_definitions WHERE id = $1",
+            )
+            .bind(table)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(internal)?
+        {
+            continue;
+        }
         let source = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
         let qualified = source.read_sql();
         let context = RowContext {
             table: TableContext {
+                is_global: source.schema == crate::catalog::repo::profiles::GLOBAL_SCHEMA_NAME,
                 schema_id: source.schema_id,
                 profile_name: profile,
                 table_definition_id: table,
@@ -277,12 +363,16 @@ pub(crate) async fn ledger_inputs(
             mutation: RowMutation::Update,
             record_id: Some(id),
             revision: 0,
-            actor_id: None,
+            actor_id: actor,
             previous: None,
             changes: None,
             options: None,
         };
-        Box::pin(recalculate::written(tx, &context)).await?;
+        if context.table.is_global {
+            shared_input(tx, &context).await?;
+        } else {
+            Box::pin(recalculate::written(tx, &context)).await?;
+        }
     }
     Ok(())
 }

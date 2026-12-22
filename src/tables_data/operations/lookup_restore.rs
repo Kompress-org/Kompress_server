@@ -215,6 +215,10 @@ async fn run(
         batch.reconnect(&mut tx).await?;
         batch.record(&mut tx, actor).await?;
     }
+    let touched = batches.iter()
+        .flat_map(|batch| batch.ids.iter().map(move |&id| (batch.table_id, id)))
+        .collect();
+    crate::modules::vat::computed_inputs(&mut tx, &request.profile_name, &touched, Some(actor)).await?;
     tx.commit().await.map_err(internal)?;
     for batch in batches {
         for row_id in batch.ids {

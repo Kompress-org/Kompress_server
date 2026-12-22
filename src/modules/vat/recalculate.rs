@@ -79,10 +79,18 @@ async fn calculate_document(
     let table = table_source::load(&mut **tx, family.lines)
         .await?
         .read_sql();
-    let inputs:Vec<Input>=sqlx::query_as(AssertSqlSafe(format!(
-        "SELECT id, {} AS amount, {} AS rate, {} AS category FROM {table} WHERE {} = $1 AND NOT deleted ORDER BY id",
-        fields.sql(Amount),fields.sql(Rate),fields.sql(Category),fields.sql(Owner))))
-        .bind(id).fetch_all(&mut **tx).await.map_err(internal)?;
+    let inputs: Vec<Input> = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT id, {} AS amount, {} AS rate, {} AS category
+         FROM {table} WHERE {} = $1 AND NOT deleted ORDER BY id",
+        fields.sql(Amount),
+        fields.sql(Rate),
+        fields.sql(Category),
+        fields.sql(Owner)
+    )))
+    .bind(id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(internal)?;
     let mut lines = Vec::new();
     let mut reasons = projection::Reasons::new();
     let mut incomplete = None;
@@ -211,6 +219,7 @@ async fn refresh_draft(
         tx,
         &RowContext {
             table: TableContext {
+                is_global: false,
                 schema_id: source.schema_id,
                 profile_name: profile,
                 table_definition_id: table,
@@ -243,7 +252,7 @@ async fn affected(
         if !seen.insert((table, row)) {
             continue;
         }
-        let links:Vec<(i64,String)>=sqlx::query_as(
+        let links: Vec<(i64, String)> = sqlx::query_as(
             "WITH RECURSIVE inputs(id) AS (
                  SELECT unnest($1::bigint[])
                  UNION
@@ -251,9 +260,17 @@ async fn affected(
              )
              SELECT l.source_table_id, c.physical_name FROM table_definition_links l
              JOIN inputs i ON i.id = l.source_table_id JOIN table_definition_columns c ON c.id = l.column_id
-             WHERE l.linked_table_id = $3 AND l.mode = $2 AND l.column_id NOT IN (SELECT column_id FROM vat_columns WHERE header = $4 AND role = $5)")
-            .bind(&[family.header,family.lines][..]).bind(LinkMode::Lookup as i16).bind(table).bind(family.header).bind(Owner as i32)
-            .fetch_all(&mut **tx).await.map_err(internal)?;
+             WHERE l.linked_table_id = $3 AND l.mode = $2
+               AND l.column_id NOT IN (SELECT column_id FROM vat_columns WHERE header = $4 AND role = $5)",
+        )
+        .bind(&[family.header, family.lines][..])
+        .bind(LinkMode::Lookup as i16)
+        .bind(table)
+        .bind(family.header)
+        .bind(Owner as i32)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(internal)?;
         for (next, column) in links {
             let source = table_source::load(&mut **tx, next).await?;
             let ids: Vec<i64> = sqlx::query_scalar(AssertSqlSafe(format!(
@@ -273,12 +290,26 @@ async fn affected(
 }
 
 pub(super) async fn written(tx: Tx<'_, '_>, context: &RowContext<'_, ()>) -> Result<(), Status> {
+    written_in(
+        tx,
+        context,
+        context.table.schema_id,
+        context.table.profile_name,
+    )
+    .await
+}
+
+pub(super) async fn written_in(
+    tx: Tx<'_, '_>,
+    context: &RowContext<'_, ()>,
+    schema: i64,
+    profile: &str,
+) -> Result<(), Status> {
     let Some(row) = context.record_id else {
         return Ok(());
     };
     let table = context.table.table_definition_id;
-    let profile = context.table.profile_name;
-    for family in configuration::all(tx, context.table.schema_id).await? {
+    for family in configuration::all(tx, schema).await? {
         if table == family.rates || table == family.summary {
             continue;
         }
@@ -292,6 +323,29 @@ pub(super) async fn written(tx: Tx<'_, '_>, context: &RowContext<'_, ()>) -> Res
             continue;
         }
         let fields = family.fields(tx).await?;
+        // An unrelated edit must not re-price a document after its rate list changed.
+        if direct
+            && context.mutation == RowMutation::Update
+            && let (Some(changes), Some(before)) = (context.changes, context.previous)
+        {
+            let inputs: &[Role] = if table == family.lines {
+                &[Owner, Amount, Rate, Category]
+            } else {
+                &[Date, Currency]
+            };
+            let relevant = changes.iter().any(|(key, value)| {
+                let old = before.get(key);
+                old.is_none_or(|v| !v.same_value(value))
+                    && (value.link_id().is_some()
+                        || old.and_then(|v| v.link_id()).is_some()
+                        || inputs
+                            .iter()
+                            .any(|role| fields.physical.get(role) == Some(key)))
+            });
+            if !relevant {
+                continue;
+            }
+        }
         let mut roots = BTreeSet::new();
         if table == family.lines {
             if let Some(previous) = context
@@ -302,7 +356,7 @@ pub(super) async fn written(tx: Tx<'_, '_>, context: &RowContext<'_, ()>) -> Res
                 roots.insert(previous);
             }
         }
-        if !direct {
+        if !direct || (context.mutation == RowMutation::Update && context.changes.is_none()) {
             crate::ledgers::refresh::recompute_scripts(tx, profile, &touched).await?
         }
         for (target, id) in touched {

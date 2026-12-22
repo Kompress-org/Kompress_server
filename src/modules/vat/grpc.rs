@@ -36,10 +36,16 @@ impl Vat for VatService {
             return Ok(Response::new(result));
         }
         let mut visible = BTreeSet::new();
-        let tables:Vec<(i64,String)>=sqlx::query_as(
-            "SELECT id, table_name FROM table_definitions t WHERE schema_id = $1 AND NOT deleted AND table_kind = 'dynamic'
-             AND NOT EXISTS (SELECT 1 FROM table_storage_bindings WHERE table_definition_id = t.id) ORDER BY table_name")
-            .bind(schema).fetch_all(&mut *tx).await.map_err(internal)?;
+        let tables: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT id, table_name FROM table_definitions t
+             WHERE schema_id = $1 AND NOT deleted AND table_kind = 'dynamic'
+               AND NOT EXISTS (SELECT 1 FROM table_storage_bindings WHERE table_definition_id = t.id)
+             ORDER BY table_name",
+        )
+        .bind(schema)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(internal)?;
         for (id, name) in tables {
             match rbac::authorize_catalogue_read_on(&mut tx, &role, id).await {
                 Ok(()) => {
@@ -52,18 +58,37 @@ impl Vat for VatService {
                 result.rates = name.clone()
             }
             let mut columns = Vec::new();
-            for (name,ty,currency,computed) in sqlx::query_as::<_,(String,String,Option<String>,bool)>(
+            let fields: Vec<(String, String, Option<String>, bool)> = sqlx::query_as(
                 "SELECT display_name, field_type, currency,
-                        generated_role IS NOT NULL OR EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = $1 AND target_column = c.physical_name)
+                        generated_role IS NOT NULL
+                        OR EXISTS (SELECT 1 FROM table_scripts
+                                   WHERE table_definitions_id = $1 AND target_column = c.physical_name)
                         OR EXISTS (SELECT 1 FROM table_definition_link_projections WHERE output_column_id = c.id)
-                 FROM table_definition_columns c WHERE table_definition_id = $1 AND child_link_column_id IS NULL ORDER BY ordinal")
-                .bind(id).fetch_all(&mut *tx).await.map_err(internal)?{
-                let ty=FieldType::parse(&ty).map_err(internal)?;
-                let kind=match &ty{
-                    FieldType::Date=>Kind::Date,FieldType::Money=>Kind::Money,FieldType::Numeric=>Kind::Number,
-                    FieldType::Text=>Kind::Text, FieldType::Currency=>Kind::Currency,FieldType::Link(_)=>Kind::Link,_=>continue
+                 FROM table_definition_columns c
+                 WHERE table_definition_id = $1 AND child_link_column_id IS NULL ORDER BY ordinal",
+            )
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(internal)?;
+            for (name, ty, currency, computed) in fields {
+                let ty = FieldType::parse(&ty).map_err(internal)?;
+                let kind = match &ty {
+                    FieldType::Date => Kind::Date,
+                    FieldType::Money => Kind::Money,
+                    FieldType::Numeric => Kind::Number,
+                    FieldType::Text => Kind::Text,
+                    FieldType::Currency => Kind::Currency,
+                    FieldType::Link(_) => Kind::Link,
+                    _ => continue,
                 };
-                columns.push(api::Column{name,kind:kind as i32,currency:currency.unwrap_or_default(),computed,target:ty.link_target().unwrap_or_default().into()})
+                columns.push(api::Column {
+                    name,
+                    kind: kind as i32,
+                    currency: currency.unwrap_or_default(),
+                    computed,
+                    target: ty.link_target().unwrap_or_default().into(),
+                });
             }
             result.tables.push(api::Table { name, columns });
         }

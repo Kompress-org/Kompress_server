@@ -165,13 +165,18 @@ pub(super) async fn valid(
         ExemptionCode,
     ]
     .map(|role| fields.sql(role));
-    let mut choices=sqlx::query_as::<_,ReasonFields>(sqlx::AssertSqlSafe(format!(
+    let mut choices = sqlx::query_as::<_, ReasonFields>(sqlx::AssertSqlSafe(format!(
         "SELECT DISTINCT {reason} AS text, {reason_code} AS code FROM {table}
          WHERE NOT deleted AND retired_at IS NULL AND {code} = $1 AND {percent} IS NOT DISTINCT FROM $2
            AND ({start} IS NULL OR {start} <= $3) AND ({end} IS NULL OR {end} >= $3)
-         LIMIT 2")))
-        .bind(category.code()).bind(rate).bind(day.to_sqlx())
-        .fetch_all(&mut **tx).await.map_err(internal)?;
+         LIMIT 2"
+    )))
+    .bind(category.code())
+    .bind(rate)
+    .bind(day.to_sqlx())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(internal)?;
     if choices.len() == 1 {
         return Ok(choices.remove(0));
     }

@@ -521,6 +521,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     let qualified_table = source.read_sql();
     let capability_values = capability_options.as_ref().map(|options| options.values());
     let capability_table = crate::capabilities::TableContext {
+        is_global: resolved.is_global,
         schema_id,
         profile_name: &profile_name,
         table_definition_id: table_def.id,

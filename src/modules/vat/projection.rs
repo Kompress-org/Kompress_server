@@ -29,7 +29,8 @@ async fn guard(
 ) -> Result<(), Status> {
     row_locks::guard_row_mutation(tx, source.schema_id, table, id, &columns, kind).await?;
     owned_history::guard_projection(tx, table, id).await?;
-    if let Some(actor) = actor {
+    {
+        let actor = actor.unwrap_or_else(Uuid::nil);
         let target = resolve_visible_table(&mut **tx, &source.schema, &source.relation).await?;
         put_table_data::before_module_restore(
             tx,
@@ -93,10 +94,15 @@ pub(super) async fn save(
     };
     let reason = optional(Reason);
     let reason_code = optional(ReasonCode);
-    let mut existing:Vec<Stored>=sqlx::query_as(AssertSqlSafe(format!(
-        "SELECT id, {category} AS category, {rate} AS rate, {base} AS base, {tax} AS tax, {reason} AS reason, {reason_code} AS reason_code
-         FROM {table} WHERE {owner} = $1 AND NOT deleted ORDER BY id FOR UPDATE")))
-        .bind(id).fetch_all(&mut **tx).await.map_err(internal)?;
+    let mut existing: Vec<Stored> = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT id, {category} AS category, {rate} AS rate, {base} AS base, {tax} AS tax,
+                {reason} AS reason, {reason_code} AS reason_code
+         FROM {table} WHERE {owner} = $1 AND NOT deleted ORDER BY id FOR UPDATE"
+    )))
+    .bind(id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(internal)?;
     let mut changed = BTreeSet::new();
     let mut modified = false;
     for group in summary.into_iter().flat_map(|s| &s.groups) {

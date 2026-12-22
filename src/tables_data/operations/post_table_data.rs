@@ -522,6 +522,7 @@ async fn post_table_data_attempt(
     let qualified_table = table_def.source.read_sql();
     let capability_values = capability_options.as_ref().map(|options| options.values());
     let capability_table = crate::capabilities::TableContext {
+        is_global: resolved.is_global,
         schema_id,
         profile_name: &profile_name,
         table_definition_id: table_def.id,

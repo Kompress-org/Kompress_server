@@ -689,6 +689,7 @@ async fn guard_locked_row(
             crate::capabilities::RowPhase::BeforeWrite,
             &crate::capabilities::RowContext {
                 table: crate::capabilities::TableContext {
+                    is_global: target.is_global,
                     schema_id: target.schema_id,
                     profile_name,
                     table_definition_id: target.table_definition_id,

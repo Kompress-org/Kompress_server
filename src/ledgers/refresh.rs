@@ -47,8 +47,14 @@ pub(crate) async fn recompute_targets(
     if touched.is_empty() {
         return Ok(());
     }
-    recompute_scripts(tx, profile_name, touched).await?;
-    crate::modules::vat::ledger_inputs(tx, profile_name, touched).await
+    recompute(tx, profile_name, touched, ScriptSource::Stored).await?;
+    crate::modules::vat::computed_inputs(tx, profile_name, touched, None).await
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ScriptSource {
+    Stored,
+    Projected,
 }
 
 pub(crate) async fn recompute_scripts(
@@ -56,12 +62,21 @@ pub(crate) async fn recompute_scripts(
     profile_name: &str,
     touched: &BTreeSet<TouchedTarget>,
 ) -> Result<(), Status> {
+    recompute(tx, profile_name, touched, ScriptSource::Projected).await
+}
+
+async fn recompute(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    touched: &BTreeSet<TouchedTarget>,
+    input: ScriptSource,
+) -> Result<(), Status> {
     let mut by_table = BTreeMap::<i64, Vec<i64>>::new();
     for &(table_id, row_id) in touched {
         by_table.entry(table_id).or_default().push(row_id);
     }
     for (table_id, row_ids) in by_table {
-        recompute_table_rows(tx, profile_name, table_id, &row_ids).await?;
+        recompute_table_rows(tx, profile_name, table_id, &row_ids, input).await?;
     }
     Ok(())
 }
@@ -71,6 +86,7 @@ async fn recompute_table_rows(
     profile_name: &str,
     table_id: i64,
     row_ids: &[i64],
+    input: ScriptSource,
 ) -> Result<(), Status> {
     let scripts = sqlx::query!(
         r#"SELECT script.id, target_column.physical_name AS target_column, script.script,
@@ -110,9 +126,11 @@ async fn recompute_table_rows(
     let mut column_mappings = load_table_column_mappings(&mut **tx, table_id, &[])
         .await
         .map_err(crate::error::internal)?;
-    let virtual_columns = crate::catalog::shared::link_paths::virtual_columns(tx, table_id).await?;
-    column_mappings.retain(|column| !virtual_columns.contains(&column.physical_name));
 
+    if input == ScriptSource::Stored {
+        let virtual_columns = crate::catalog::shared::link_paths::virtual_columns(tx, table_id).await?;
+        column_mappings.retain(|column| !virtual_columns.contains(&column.physical_name));
+    }
     let derived_model = DerivedModel::load(tx, table_id).await?;
     let order = derived_model.ordered_outputs()?;
     scripts.sort_by_key(|script| {
@@ -173,9 +191,17 @@ async fn recompute_table_rows(
     .await?;
     let qualified_table = source.physical_relation();
     let scope = source.scope_predicate();
+    let read_table = if input == ScriptSource::Projected && source.storage.is_none() {
+        source.read_sql()
+    } else {
+        qualified_table.clone()
+    };
+    // A projected source can contain outer joins. Only lock the writable base row.
+    let projected = read_table != qualified_table;
+    let lock = if projected { "" } else { " FOR NO KEY UPDATE" };
     let select_sql = format!(
-        "SELECT {columns_clause} FROM {qualified_table} current_source
-         WHERE id = $1 AND deleted = FALSE AND {scope} FOR NO KEY UPDATE",
+        "SELECT {columns_clause} FROM {read_table} current_source
+         WHERE id = $1 AND deleted = FALSE AND {scope}{lock}",
     );
 
     let mut linked_inputs = LinkedInputs::default();
@@ -185,6 +211,15 @@ async fn recompute_table_rows(
         .any(|script| script.enforcement == ScriptEnforcement::Overridable);
 
     for &row_id in row_ids {
+        if projected {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT id FROM {qualified_table} WHERE id = $1 AND NOT deleted FOR NO KEY UPDATE"
+            )))
+            .bind(row_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?;
+        }
         let Some(stored_row) = sqlx::query(sqlx::AssertSqlSafe(select_sql.clone()))
             .bind(row_id)
             .fetch_optional(&mut **tx)

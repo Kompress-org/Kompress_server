@@ -14,6 +14,7 @@ pub(crate) enum RowResponse<'a> {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TableContext<'a> {
+    pub is_global: bool,
     pub schema_id: i64,
     pub profile_name: &'a str,
     pub table_definition_id: i64,

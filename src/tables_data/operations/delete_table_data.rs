@@ -237,6 +237,7 @@ async fn delete_table_data_attempt_with_transaction(
     }
     let capability_context = crate::capabilities::RowContext {
         table: crate::capabilities::TableContext {
+            is_global: resolved.is_global,
             schema_id: resolved.schema_id,
             profile_name: &request.profile_name,
             table_definition_id: resolved.table_definition_id,

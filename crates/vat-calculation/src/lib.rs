@@ -63,7 +63,7 @@ pub fn calculate(
     lines: impl IntoIterator<Item = Line>,
 ) -> Result<Summary, Error> {
     let decimals = currency.exponent;
-    let amount = |units: &BigInt| {
+    let amount = |units: &BigInt| -> Result<Amount, Error> {
         let value = Decimal::try_from_i128_with_scale(
             i128::try_from(units).map_err(|_| Error::Overflow)?,
             decimals,
