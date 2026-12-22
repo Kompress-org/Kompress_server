@@ -29,6 +29,15 @@ pub(crate) async fn archive_delivery(
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema_id = require_enabled(&mut tx, profile).await?;
     legal_archive::service::require_enabled(&mut tx, profile).await?;
+    // Send also takes the run before the delivery. Keep this order when
+    // store_document_on serializes the output with manual archival.
+    sqlx::query(
+        "SELECT run.id FROM doc_runs run
+         JOIN einvoicing_deliveries d ON d.schema_id = run.schema_id AND d.document_run_id = run.id
+         WHERE d.schema_id = $1 AND d.id = $2 FOR UPDATE OF run",
+    )
+    .bind(schema_id).bind(delivery_id)
+    .execute(&mut *tx).await.map_err(crate::error::internal)?;
     let row = sqlx::query(
         "SELECT channel.name AS channel, delivery.record_id, delivery.xml, delivery.archive_id,
                 delivery.source_table_id, delivery.route, delivery.confirmed_at IS NOT NULL AS confirmed

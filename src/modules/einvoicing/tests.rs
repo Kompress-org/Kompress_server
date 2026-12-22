@@ -1158,6 +1158,7 @@ pub(super) mod database {
             profile_name: PROFILE.into(), document_id: 1, expected_version_number: 1,
         };
         let attempt = || storage::BeginDelivery {
+            sent_by: None,
             channel: &saved, schema_id: schema, table_id: saved.table_id, source_table_ids: &sources,
             record_id: 17, revision: &revision, xml: EXPECTED, document_sha256: &digest, request_sha256: &digest,
             evidence: Default::default(),
@@ -1295,6 +1296,7 @@ pub(super) mod database {
         }
         let sources = [channel.table_id];
         let attempt = || storage::BeginDelivery {
+            sent_by: None,
             evidence: Default::default(),
             channel: &channel, schema_id, table_id: channel.table_id, record_id: 42,
             source_table_ids: &sources, request_sha256: "exact SAPI body",
@@ -1363,6 +1365,7 @@ pub(super) mod database {
         let channel = storage::load_channel(&mut connection, schema_id, CHANNEL).await.unwrap();
         let hash = crate::digest::sha256_hex(EXPECTED.as_bytes());
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
+            sent_by: Some(writer.actor),
             evidence: Default::default(),
             channel: &channel, schema_id, table_id: channel.table_id, record_id: 7,
             revision: &common::proto::kompress::document_data::DocumentRevisionRequest {
@@ -1372,6 +1375,7 @@ pub(super) mod database {
         }).await.unwrap().unwrap();
         drop(connection);
         let pending = service::list_deliveries(&db, PROFILE, CHANNEL, 7).await.unwrap().remove(0);
+        assert_eq!(pending.sent_by, writer.actor.to_string());
         assert!(!pending.can_reconcile);
         let mut decision = not_accepted(PROFILE, &pending);
         assert!(service::reconcile_delivery(&db, &decision, writer.actor).await.is_err());
@@ -3368,6 +3372,7 @@ pub(super) mod database {
         let storage::Reservation { id: pending, .. } = storage::begin_delivery(
             &mut connection,
             storage::BeginDelivery {
+                sent_by: None,
                 evidence: Default::default(),
                 channel: &channel,
                 schema_id,

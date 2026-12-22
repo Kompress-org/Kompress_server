@@ -471,6 +471,7 @@ pub(crate) async fn send_document(
     let reservation = storage::begin_delivery(
         &mut tx,
         BeginDelivery {
+            sent_by: actor,
             channel,
             record_id,
             schema_id: prepared.schema_id,
@@ -547,17 +548,16 @@ pub(crate) async fn send_document(
     {
         tracing::warn!(id, code = ?error.code(), "Provider tracking awaits refresh");
     }
-    if outcome.status == DeliveryStatus::Accepted && channel.protocol != Protocol::Ipostar
-        && let Err(error) = super::archive::archive_delivery(db, &request.profile_name, id, actor).await
-    {
-        tracing::warn!(id, code = ?error.code(), "Accepted invoice awaits archival");
+    let mut delivery = {
+        let mut connection = db.acquire().await.map_err(crate::error::internal)?;
+        storage::delivery(&mut connection, channel, id).await?
+    };
+    if !delivery.confirmed_at.is_empty() {
+        match super::archive::archive_delivery(db, &request.profile_name, id, actor).await {
+            Ok(entry) => delivery.archive_id = Some(entry.archive_id),
+            Err(error) => tracing::warn!(id, code = ?error.code(), "Accepted invoice awaits archival"),
+        }
     }
-    let mut connection = db.acquire().await.map_err(crate::error::internal)?;
-    let delivery = storage::deliveries(&mut connection, channel, Some(record_id))
-        .await?
-        .into_iter()
-        .find(|delivery| delivery.id == id)
-        .ok_or_else(|| crate::error::internal("the recorded delivery is missing"))?;
     let archive_id = delivery.archive_id;
     Ok(api::SendDocumentResponse {
         check: Some(check),

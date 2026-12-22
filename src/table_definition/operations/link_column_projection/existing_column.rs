@@ -217,6 +217,13 @@ async fn require_adoptable(
     if projection.column.field_type != column.field_type {
         return refused("server-linked-value-existing-type", column.field_type.to_string(), projection.column.field_type.to_string());
     }
+    let setting = |reason: &str| refused("server-linked-value-existing-settings", reason.into(), String::new());
+    if column.declaration.unique {
+        return setting("unique");
+    }
+    if !column.is_plain() {
+        return setting("definition");
+    }
     let currency = column.currency.as_deref().unwrap_or_default();
     if currency != projection.column.currency {
         return refused("server-linked-value-existing-currency", currency.into(), projection.column.currency.clone());
@@ -231,12 +238,14 @@ async fn require_adoptable(
     let documents: bool = sqlx::query_scalar("SELECT to_regclass('public.doc_bindings') IS NOT NULL")
         .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if documents && let Some(role) = sqlx::query_scalar::<_, crate::capabilities::contracts::ModuleColumnRole>(
-        "SELECT module_role FROM doc_bindings WHERE column_definition_id = $1 AND module_role IS NOT NULL LIMIT 1",
+        "SELECT binding.module_role FROM doc_bindings binding
+         JOIN active_templates template ON template.schema_id = binding.schema_id
+             AND template.applied_template_version_id = binding.template_version_id
+         WHERE binding.column_definition_id = $1 AND binding.module_role IS NOT NULL LIMIT 1",
     )
     .bind(column.id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)? {
         return refused("server-linked-value-existing-role", role.into(), String::new());
     }
-    let setting = |reason: &str| refused("server-linked-value-existing-settings", reason.into(), String::new());
     let scripted: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = $1 AND target_column = $2)",
     )
@@ -251,12 +260,6 @@ async fn require_adoptable(
     }
     if indexed {
         return setting("index");
-    }
-    if column.declaration.unique {
-        return setting("unique");
-    }
-    if !column.is_plain() {
-        return setting("definition");
     }
     if crate::capabilities::registry().outputs(tx, table_id).await?.columns.contains(&column.physical_name) {
         return setting("vat");

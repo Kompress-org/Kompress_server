@@ -687,6 +687,7 @@ async fn issued_invoices_need_action_until_they_are_sent(pool: PgPool) {
     let digest = sha256_hex(xml.as_bytes());
     let source = &first.source_records[0];
     let id = storage::begin_delivery(&mut connection, storage::BeginDelivery {
+        sent_by: None,
         channel: &channel, schema_id: first.schema_id, table_id: source.table_def_id, record_id: source.record_id,
         source_table_ids: &[source.table_def_id], revision: &revisions[0], xml: &xml, document_sha256: &digest,
         request_sha256: &digest, evidence: Default::default(),
@@ -694,6 +695,9 @@ async fn issued_invoices_need_action_until_they_are_sent(pool: PgPool) {
     storage::finish_delivery(&mut connection, storage::FinishDelivery {
         id, status: storage::DeliveryStatus::Accepted, http_status: 200, response: "", provider_document_id: "",
     }).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    crate::modules::einvoicing::sending::locks::resolve(&mut tx, id).await.unwrap();
+    tx.commit().await.unwrap();
     drop(connection);
     let sendings = service::list_sendings(&db, "accountant", PROFILE, &revisions[..1]).await.unwrap();
     assert_eq!((sendings[0].state(), sendings[0].delivery_id), (State::Sent, Some(id)));
@@ -701,6 +705,22 @@ async fn issued_invoices_need_action_until_they_are_sent(pool: PgPool) {
     let left = service::list_needing_action(&db, "accountant", &page(None)).await.unwrap();
     assert!(left.next.is_none());
     assert_eq!(left.invoices[0].document.as_ref().unwrap().document_id, second.document_run_id);
+
+    // A name captured before a rename must not decide access to the issue.
+    use api::einvoicing_server::Einvoicing;
+    sqlx::query("UPDATE table_definitions SET table_name = 'renamed_sales' WHERE id = $1")
+        .bind(source.table_def_id).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE role_permissions SET object = $2 WHERE role = 'accountant' AND object = $1")
+        .bind(object).bind(rbac::table_object(PROFILE, "renamed_sales")).execute(&pool).await.unwrap();
+    rbac::reload(&pool).await.unwrap();
+    let exchange = crate::modules::einvoicing::grpc::EinvoicingService {
+        db_pool: db.clone(), indexer_tx: tokio::sync::mpsc::channel(1).0,
+    };
+    let mut request = tonic::Request::new(api::CheckDocumentRequest {
+        profile_name: PROFILE.into(), channel: "out".into(), document_revision: Some(revisions[0].clone()),
+    });
+    request.extensions_mut().insert(claims.clone());
+    exchange.check_document(request).await.unwrap();
 }
 
 #[sqlx::test(migrations = false)]
@@ -836,6 +856,7 @@ async fn invoice_lock_allows_another_document_and_protects_the_manual_send(pool:
         storage::lock_for_send(&mut tx, schema, "out", &new).await.unwrap();
         let channel = storage::load_channel(&mut tx, schema, "out").await.unwrap();
         let reservation = storage::begin_delivery(&mut tx, storage::BeginDelivery {
+            sent_by: Some(writer.actor),
             channel: &channel, schema_id: schema, table_id: table, record_id: id,
             source_table_ids: &[table], revision: &new, xml: &xml, document_sha256: &digest,
             request_sha256: &digest, evidence: Default::default(),
@@ -912,6 +933,7 @@ async fn duplicate_review_counts_only_the_latest_live_credit_with_confirmed_deli
         let mut connection = pool.acquire().await.unwrap();
         let hash = sha256_hex(body.as_bytes());
         let id = storage::begin_delivery(&mut connection, BeginDelivery {
+            sent_by: None,
             channel: &channel, schema_id: schema, table_id: table, source_table_ids: &[table],
             record_id: record, revision: &revision, xml: body, document_sha256: &hash,
             request_sha256: &hash, evidence: Default::default(),
@@ -919,9 +941,14 @@ async fn duplicate_review_counts_only_the_latest_live_credit_with_confirmed_deli
         storage::finish_delivery(&mut connection, FinishDelivery {
             id, status, http_status: 0, response: "", provider_document_id: "",
         }).await.unwrap();
+        id
     };
     assert!(blocked().await, "issued but unsent credit");
-    deliver(credit, credit_run, &note, DeliveryStatus::Accepted).await;
+    let id = deliver(credit, credit_run, &note, DeliveryStatus::Accepted).await;
+    assert!(blocked().await, "an accepted upload still needs confirmation");
+    let mut tx = pool.begin().await.unwrap();
+    crate::modules::einvoicing::sending::locks::resolve(&mut tx, id).await.unwrap();
+    tx.commit().await.unwrap();
     assert!(!blocked().await, "sent in full");
     let source = crate::catalog::shared::table_source::load(&mut *connection, table).await.unwrap();
     let set_deleted = async |id: i64, deleted: bool| {
@@ -951,6 +978,19 @@ async fn duplicate_review_counts_only_the_latest_live_credit_with_confirmed_deli
     assert!(blocked().await);
     set_deleted(original, true).await;
     assert!(!blocked().await, "deleted after rejection");
+    let id = deliver(original, original_run, xml, DeliveryStatus::Accepted).await;
+    assert!(!blocked().await, "deleted before confirmation");
+    let mut tx = pool.begin().await.unwrap();
+    crate::modules::einvoicing::sending::locks::resolve(&mut tx, id).await.unwrap();
+    tx.commit().await.unwrap();
+    assert!(blocked().await, "confirmation of an older issue survives deletion");
+    set_deleted(original, false).await;
+    let mut root = candidate.source_records[0].clone();
+    root.record_id = original;
+    let issue = InvoiceIssue { review: Default::default(), local: None };
+    let mut tx = pool.begin().await.unwrap();
+    let error = issue.lock_source(&mut tx, &root, &source, uuid::Uuid::new_v4()).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-invoice-delivery-lock");
 }
 
 #[tokio::test]

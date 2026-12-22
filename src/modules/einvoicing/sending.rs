@@ -31,8 +31,8 @@ fn states(editions: &str) -> String {
              SELECT edition.*, sent.*,
                     CASE WHEN sent.delivery_id IS NULL OR sent.status = 'rejected' THEN edition.latest
                          ELSE edition.last_xml AND NOT COALESCE(
-                             (sent.status = 'accepted' AND (sent.progress IN ('sent', 'stored')
-                                 OR (sent.progress IS NULL AND sent.protocol <> '{ipostar}')))
+                             (sent.confirmed AND sent.progress IS DISTINCT FROM 'undelivered')
+                             OR (sent.status = 'accepted' AND sent.progress = 'stored')
                              OR (sent.own AND ((sent.status = 'pending' AND NOT sent.overdue)
                                  OR (sent.status = 'accepted' AND sent.progress = 'open' AND NOT sent.overdue))), FALSE)
                     END AS needs_action
@@ -41,12 +41,12 @@ fn states(editions: &str) -> String {
                  SELECT delivery.id AS delivery_id, effective.status, delivery.progress,
                         delivery.created_at <= CURRENT_TIMESTAMP - CASE WHEN effective.status = 'accepted'
                             THEN INTERVAL '30 days' ELSE INTERVAL '15 minutes' END AS overdue,
-                        channel.name AS channel, delivery.route->>'protocol' AS protocol,
+                        channel.name AS channel, delivery.confirmed_at IS NOT NULL AS confirmed,
                         relation.blocks, relation.own, relation.later
                  FROM einvoicing_deliveries delivery
                  JOIN einvoicing_channels channel ON channel.id = delivery.channel_id
                  CROSS JOIN LATERAL (
-                     SELECT CASE WHEN {CONTRADICTED} THEN 'accepted' ELSE delivery.status END AS status
+                     SELECT CASE WHEN {CONTRADICTED} THEN 'unconfirmed' ELSE delivery.status END AS status
                  ) effective
                  CROSS JOIN LATERAL (
                      SELECT {blocking} AND (delivery.status <> 'failed'
@@ -69,12 +69,11 @@ fn states(editions: &str) -> String {
                         WHERE draft.schema_id = state.schema_id AND draft.document_run_id = state.run_id
                           AND draft.last_revision > state.revision
                           AND draft.finalized_at IS NULL AND draft.discarded_at IS NULL) AS newer_draft,
-                delivery_id, status, progress, overdue, channel, protocol, blocks, own, later,
+                delivery_id, status, progress, overdue, channel, confirmed, blocks, own, later,
                 (SELECT summary FROM einvoicing_tracking tracking
                  WHERE tracking.delivery_id = state.delivery_id ORDER BY tracking.id DESC LIMIT 1) AS tracking
          FROM state",
         blocking = *BLOCKING_DELIVERY,
-        ipostar = Protocol::Ipostar.as_str(),
     )
 }
 
@@ -111,7 +110,7 @@ struct Row {
     progress: Option<Progress>,
     overdue: Option<bool>,
     channel: Option<String>,
-    protocol: Option<String>,
+    confirmed: Option<bool>,
     blocks: Option<bool>,
     own: Option<bool>,
     later: Option<bool>,
@@ -143,14 +142,13 @@ impl Sending {
         let blocked = row.blocks.unwrap_or(false);
         let mut state = State::NotSent;
         let mut delivery = None;
-        if let (Some(id), Some(status), Some(channel), Some(protocol)) =
-            (row.delivery_id, &row.status, &row.channel, &row.protocol)
+        if let (Some(id), Some(status), Some(channel)) = (row.delivery_id, &row.status, &row.channel)
         {
             let summary = row.tracking.as_deref().map(Summary::read).transpose()?;
             let evidence = Evidence {
                 status: DeliveryStatus::parse(status)?,
-                // Only iPoštár reports the transfer. Its missing report is unknown.
-                progress: row.progress.or((Protocol::parse(protocol)? != Protocol::Ipostar).then_some(Progress::Sent)),
+                confirmed: row.confirmed.unwrap_or(false),
+                progress: row.progress,
                 overdue: row.overdue.unwrap_or(false),
                 blocked,
                 latest: row.latest,
@@ -200,6 +198,7 @@ impl Sending {
 }
 
 struct Evidence {
+    confirmed: bool,
     status: DeliveryStatus,
     progress: Option<Progress>,
     /// Longer pending than any send lasts, so its outcome is unknown.
@@ -210,6 +209,7 @@ struct Evidence {
 
 impl Evidence {
     fn own_state(&self) -> State {
+        if self.confirmed { return State::Sent }
         match (self.status, self.progress) {
             (DeliveryStatus::Pending, _) if self.overdue => State::Unconfirmed,
             (DeliveryStatus::Pending, _) => State::Sending,
@@ -219,16 +219,15 @@ impl Evidence {
             (DeliveryStatus::Failed, _) => State::Failed,
             (DeliveryStatus::Accepted, Some(Progress::Open)) if self.overdue => State::Unconfirmed,
             (DeliveryStatus::Accepted, Some(Progress::Open)) => State::Sending,
-            (DeliveryStatus::Accepted, Some(Progress::Sent)) => State::Sent,
             (DeliveryStatus::Accepted, Some(Progress::Stored)) => State::IssuedWithoutTransfer,
             (DeliveryStatus::Accepted, Some(Progress::Undelivered)) => State::NotDelivered,
-            (DeliveryStatus::Accepted, Some(Progress::Contradictory) | None) => State::Unconfirmed,
+            (DeliveryStatus::Accepted, Some(Progress::Contradictory | Progress::Sent) | None) => State::Unconfirmed,
         }
     }
 
     fn earlier_state(&self) -> State {
+        if self.confirmed { return State::EarlierSent }
         match (self.status, self.progress) {
-            (DeliveryStatus::Accepted, Some(Progress::Sent | Progress::Stored)) => State::EarlierSent,
             (DeliveryStatus::Accepted, Some(Progress::Undelivered)) => State::NotDelivered,
             _ => State::EarlierUnconfirmed,
         }
