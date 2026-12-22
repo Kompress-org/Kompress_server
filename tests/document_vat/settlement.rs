@@ -338,8 +338,11 @@ async fn a_converted_amount_waits_for_its_rate_and_then_counts() {
 async fn a_rate_shown_from_the_document_is_followed_over_two_links() {
     let f = Fixture::new().await;
     f.table("customers", &[("Name", "text"), ("Rate", "numeric")]).await;
-    f.table("quotes", &[("Date", "date"), ("Customer", "link(customers)"), ("Rate", "numeric")]).await;
-    f.script("quotes", "Rate", r#"(steel_get_column "Customer" "Rate")"#).await.unwrap();
+    f.define("quotes", vec![
+        column("Date", "date"),
+        column("Customer", "link(customers)"),
+        linked("Rate", "Customer", "Rate", LinkMode::Lookup),
+    ]).await;
     f.define(
         "quotes_lines",
         vec![
@@ -358,7 +361,13 @@ async fn a_rate_shown_from_the_document_is_followed_over_two_links() {
     f.edit("customers", customer, "Rate", decimal("19")).await.unwrap();
     assert_eq!(f.gross(quote).await, Some(dec!(119)));
     let other = f.post("customers", vec![("Name", text("Other")), ("Rate", decimal("5"))]).await.unwrap();
-    f.edit("quotes", quote, "Customer", link(other)).await.unwrap();
+    support::reviewed_update(&f.db, PutTableDataRequest {
+        profile_name: f.profile.clone(),
+        table_name: "quotes".into(),
+        id: quote,
+        expected_revision: f.revision("quotes", quote).await,
+        data: common::cell_input::value_writes([("Customer".into(), support::link_cell(other))]),
+    }).await.unwrap();
     assert_eq!(f.gross(quote).await, Some(dec!(105)));
     f.assert_fresh(quote, "another customer").await;
 }
@@ -644,9 +653,13 @@ mod issue {
 async fn an_input_that_depends_on_a_total_is_refused_by_name() {
     let f = Fixture::new().await;
     f.table("quotes", &[("Date", "date"), ("Total", "numeric"), ("Discount", "numeric")]).await;
-    f.table("quotes_lines", &[("Owner", "link(quotes)"), ("Net", "numeric"), ("Rate", "numeric"), ("Category", "text")]).await;
+    f.define("quotes_lines", vec![
+        column("Owner", "link(quotes)"),
+        linked("Net", "Owner", "Discount", LinkMode::Lookup),
+        column("Rate", "numeric"),
+        column("Category", "text"),
+    ]).await;
     f.script("quotes", "Discount", r#"(steel_get_column "Total")"#).await.unwrap();
-    f.script("quotes_lines", "Net", r#"(steel_get_column "Owner" "Discount")"#).await.unwrap();
     let error = f.try_enable(quotes(&[(Gross, "Total")]), false).await.unwrap_err();
     assert_eq!(key(&error), "server-vat-cycle");
     assert!(error.message().contains("Net") && error.message().contains("Total"), "{error}");
@@ -858,55 +871,61 @@ async fn a_ledger_follows_the_total_and_postings_that_cannot_are_refused() {
 }
 
 #[tokio::test]
-async fn the_ledgers_of_a_line_follow_its_product() {
+async fn recalculated_lines_update_ledgers_and_search_when_open_or_unlocked() {
     let f = Fixture::new().await;
     let ledger = |name: &str| ColumnDefinition { quantity_ledger: true, ..column(name, "numeric") };
     f.define("projects", vec![column("Name", "text"), ledger("Spent"), ledger("Planned")]).await;
-    f.table("goods", &[("Name", "text"), ("Price", "numeric")]).await;
+    f.table("goods", &[("Name", "text"), ("Price", "numeric"), ("Rate", "numeric")]).await;
     f.table("quotes", &[("Date", "date")]).await;
     let lines = vec![
         column("Owner", "link(quotes)"),
         column("Project", "link(projects)"),
         column("Product", "link(goods)"),
+        linked("Price", "Product", "Price", LinkMode::Copied),
         posted("Net", "Project", "Spent"),
         column("Plan", "numeric"),
-        column("Rate", "numeric"),
+        linked("Rate", "Product", "Rate", LinkMode::Lookup),
         column("Category", "text"),
     ];
     f.define("quotes_lines", lines).await;
-    f.script("quotes_lines", "Net", r#"(steel_get_column "Product" "Price")"#).await.unwrap();
-    let effect = r#"(quantity-add "Project" "Planned" (steel_get_column "Product" "Price"))"#;
-    f.script("quotes_lines", "Plan", effect).await.unwrap();
     f.enable(quotes(&[])).await;
     let project = f.post("projects", vec![("Name", text("House"))]).await.unwrap();
-    let product = f.post("goods", vec![("Name", text("Item")), ("Price", decimal("10"))]).await.unwrap();
-    let quote = f.quote("2025-01-01").await;
-    let row = vec![
+    let product = f.post("goods", vec![("Name", text("Item")), ("Price", decimal("10")), ("Rate", decimal("23"))]).await.unwrap();
+    let (open, locked) = (f.quote("2025-01-01").await, f.quote("2025-01-01").await);
+    let row = |quote| vec![
         ("Owner", link(quote)),
         ("Project", link(project)),
         ("Product", link(product)),
-        ("Rate", decimal("23")),
         ("Category", text("S")),
     ];
-    f.post("quotes_lines", row).await.unwrap();
+    let line = f.post("quotes_lines", row(open)).await.unwrap();
+    f.post("quotes_lines", row(locked)).await.unwrap();
+    let actor = support::data_writer(&f.db, &f.profile).await;
+    f.freeze(locked, true, actor).await;
+
+    // Both lines predate the scripts. A live VAT rate change reruns them on the open
+    // document only. The price they read stays COPIED even when the product changes.
+    f.script("quotes_lines", "Net", r#"(steel_get_column "Price")"#).await.unwrap();
+    let effect = r#"(quantity-add "Project" "Planned" (steel_get_column "Price"))"#;
+    f.script("quotes_lines", "Plan", effect).await.unwrap();
     let ledgers = async || {
         let project = f.get("projects", project).await;
         (number(&project, "Spent"), number(&project, "Planned"))
     };
+    sqlx::query("DELETE FROM search_index_outbox").execute(&f.db).await.unwrap();
+    f.change("goods", product, vec![("Price", decimal("20")), ("Rate", decimal("19"))]).await.unwrap();
+    assert_eq!(f.gross(open).await, Some(dec!(11.90)));
+    assert_eq!(f.gross(locked).await, None);
     assert_eq!(ledgers().await, (Some(dec!(10)), Some(dec!(10))));
-    f.edit("goods", product, "Price", decimal("20")).await.unwrap();
-    assert_eq!(f.gross(quote).await, Some(dec!(24.60)));
-    assert_eq!(ledgers().await, (Some(dec!(20)), Some(dec!(20))));
+    let indexed: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM search_index_outbox WHERE profile_name = $1 AND table_name = 'quotes_lines'
+                        AND row_id = $2 AND operation = 'upsert')",
+    ).bind(&f.profile).bind(line).fetch_one(&f.db).await.unwrap();
+    assert!(indexed);
 
-    // These lines refer to the document without being owned by it. Their lookup stays live.
-    let actor = support::data_writer(&f.db, &f.profile).await;
-    f.freeze(quote, true, actor).await;
-    f.edit("goods", product, "Price", decimal("30")).await.unwrap();
-    assert_eq!(f.gross(quote).await, Some(dec!(24.60)));
+    f.freeze(locked, false, actor).await;
+    assert_eq!(f.gross(locked).await, Some(dec!(11.90)));
     assert_eq!(ledgers().await, (Some(dec!(20)), Some(dec!(20))));
-    f.freeze(quote, false, actor).await;
-    assert_eq!(f.gross(quote).await, Some(dec!(36.90)));
-    assert_eq!(ledgers().await, (Some(dec!(30)), Some(dec!(30))));
 }
 
 #[tokio::test]
@@ -980,18 +999,22 @@ async fn an_import_calculates_its_document_once() {
 }
 
 #[tokio::test]
-async fn recalculated_lines_are_indexed_and_removed_summary_rows_are_recorded() {
+async fn recalculated_totals_are_indexed_and_removed_summary_rows_are_recorded() {
     let f = Fixture::new().await;
     f.table("goods", &[("Name", "text"), ("Rate", "numeric")]).await;
     f.table("quotes", &[("Date", "date")]).await;
-    let lines = [("Owner", "link(quotes)"), ("Product", "link(goods)"), ("Net", "numeric"), ("Rate", "numeric"), ("Category", "text")];
-    f.table("quotes_lines", &lines).await;
-    f.script("quotes_lines", "Rate", r#"(steel_get_column "Product" "Rate")"#).await.unwrap();
+    f.define("quotes_lines", vec![
+        column("Owner", "link(quotes)"),
+        column("Product", "link(goods)"),
+        column("Net", "numeric"),
+        linked("Rate", "Product", "Rate", LinkMode::Lookup),
+        column("Category", "text"),
+    ]).await;
     f.enable(quotes(&[])).await;
     let quote = f.quote("2025-01-01").await;
     let product = f.post("goods", vec![("Name", text("Item")), ("Rate", decimal("23"))]).await.unwrap();
     let row = vec![("Owner", link(quote)), ("Product", link(product)), ("Net", decimal("10")), ("Category", text("S"))];
-    let line = f.post("quotes_lines", row).await.unwrap();
+    f.post("quotes_lines", row).await.unwrap();
     sqlx::query("DELETE FROM search_index_outbox").execute(&f.db).await.unwrap();
     f.edit("goods", product, "Rate", decimal("5")).await.unwrap();
     f.assert_fresh(quote, "a changed product").await;
@@ -1002,7 +1025,7 @@ async fn recalculated_lines_are_indexed_and_removed_summary_rows_are_recorded() 
             .fetch_all(&f.db)
             .await
             .unwrap();
-    for (table, id, operation) in [("quotes_lines", line, "upsert"), ("quotes", quote, "upsert"), ("quotes_vat", 1, "delete")] {
+    for (table, id, operation) in [("quotes", quote, "upsert"), ("quotes_vat", 1, "delete")] {
         assert!(jobs.contains(&(table.into(), id, operation.into())), "{table} {id} in {jobs:?}");
     }
     let summary = f.table_info("quotes_vat").await.0;
