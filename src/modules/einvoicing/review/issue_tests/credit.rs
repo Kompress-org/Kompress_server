@@ -25,15 +25,34 @@ fn request<T>(actor: uuid::Uuid, value: T) -> tonic::Request<T> {
     message
 }
 
-async fn design(db: &DatabaseContext, name: &str, lines: &str, linked: bool) {
+#[derive(Clone, Copy, PartialEq)]
+enum Case {
+    Owned,
+    Linked,
+    Empty,
+    Lookup,
+    Mixed,
+    Refreshed,
+    Posting,
+    Restricted,
+    Reference,
+}
+
+async fn design(db: &DatabaseContext, name: &str, lines: &str, linked: bool, case: Case) {
+    let extra = match case {
+        Case::Lookup => "{{buyer}}",
+        Case::Linked if linked => "{{invoice_only}}",
+        Case::Linked => "{{credit_only}}{{#fees}}{{amount}}{{/fees}}",
+        _ => "",
+    };
+    let quantity = if case == Case::Posting { "{{quantity}}" } else { "" };
     let template = documents::register_document_template_version(
         db,
         documents::DocumentTemplateVersionInput {
             template_name: name.into(),
             input_table_name: name.into(),
             format: documents::DocumentFormat::PlainText,
-            source_code: "{{number}} {{kind}} {{original}} {{issued}} {{date}} {{currency}} {{memo}} {{jobs.Customer.Name}} {{#items}}{{name}} {{sku}} {{label}}{{/items}}"
-                .into(),
+            source_code: [extra, "{{number}} {{kind}} {{original}} {{issued}} {{date}} {{currency}} {{memo}} {{jobs.Customer.Name}} {{#items}}{{name}} {{sku}} {{label}}", quantity, "{{/items}}"].concat(),
             renderer_version: common::text_template::VERSION.into(),
             pdf_layout: None,
             created_by: None,
@@ -80,13 +99,56 @@ async fn design(db: &DatabaseContext, name: &str, lines: &str, linked: bool) {
             ..column("Job", "link(jobs)")
         });
     }
+    let mut additional = Vec::new();
+    match case {
+        Case::Lookup => {
+            root.push(column("Customer", "link(customers)"));
+            root.push(td::ColumnDefinition {
+                name: "Buyer name".into(),
+                linked_value: Some(td::LinkedValueDefinition {
+                    link_column: "Customer".into(), source_column: "Name".into(),
+                    mode: td::LinkMode::Lookup.into(), overridable: false,
+                }),
+                ..Default::default()
+            });
+            additional.push(("buyer", "Buyer name"));
+        }
+        Case::Linked => {
+            let pair = if linked { ("invoice_only", "Delivery note") } else { ("credit_only", "Reason") };
+            root.push(column(pair.1, "text"));
+            additional.push(pair);
+        }
+        Case::Posting => {
+            detail.push(td::ColumnDefinition {
+                ledger_postings: vec![td::LedgerPostingDefinition {
+                    link_column: "Article".into(), target_column: "Stock".into(),
+                    direction: td::LedgerPostingDirection::Add.into(), ..Default::default()
+                }],
+                ..column("Quantity", "int")
+            });
+            additional.push(("items[].quantity", "Quantity"));
+        }
+        _ => {}
+    }
     if !linked {
-        detail.extend(product_columns());
+        let mut product = product_columns();
+        if case == Case::Mixed {
+            product[0].link_mode = td::LinkMode::Lookup.into();
+        }
+        detail.extend(product);
         detail.push(column("Product", "text"));
         detail.push(td::ColumnDefinition {
             required: true,
             ..column("Owner", &format!("link({name})"))
         });
+    }
+    let mut tables = vec![table(name, "", root), table(lines, "items[]", detail)];
+    if case == Case::Linked && !linked {
+        tables.push(table("charges", "fees[]", vec![
+            column("Fee", "numeric"),
+            td::ColumnDefinition { required: true, ..column("Owner", "link(notes)") },
+        ]));
+        additional.push(("fees[].amount", "Fee"));
     }
     crate::table_definition::apply_invoice_template_table(
         db,
@@ -94,7 +156,7 @@ async fn design(db: &DatabaseContext, name: &str, lines: &str, linked: bool) {
             profile_name: PROFILE.into(),
             template_name: name.into(),
             template_version_id: template.id,
-            tables: vec![table(name, "", root), table(lines, "items[]", detail)],
+            tables,
             field_bindings: [
                 ("number", "Number"),
                 ("kind", "Kind"),
@@ -109,6 +171,7 @@ async fn design(db: &DatabaseContext, name: &str, lines: &str, linked: bool) {
                 ("items[].label", "Label"),
             ]
             .into_iter()
+            .chain(additional)
             .map(|(path, col)| td::InvoiceTemplateFieldBinding {
                 field_path: path.into(),
                 column_name: col.into(),
@@ -118,7 +181,9 @@ async fn design(db: &DatabaseContext, name: &str, lines: &str, linked: bool) {
                 source_column_name: match col {
                     "Job" => "Customer", "Article" => "Name", _ => "",
                 }.into(),
-                collection_path: if path.starts_with("items") {
+                collection_path: if path.starts_with("fees") {
+                    "fees[]".into()
+                } else if path.starts_with("items") {
                     "items[]".into()
                 } else {
                     String::new()
@@ -254,7 +319,8 @@ fn product_columns() -> [td::ColumnDefinition; 2] {
     ]
 }
 
-async fn scenario(pool: PgPool, linked: bool, two_full: bool) {
+async fn scenario(pool: PgPool, case: Case, two_full: bool) {
+    let linked = matches!(case, Case::Linked | Case::Empty | Case::Reference);
     let (db, writer) = setup(&pool, &["documents_text", "xml", "einvoicing"]).await;
     let actor = writer.actor;
     let (target, details) = if linked {
@@ -263,8 +329,25 @@ async fn scenario(pool: PgPool, linked: bool, two_full: bool) {
         ("sales", "sold")
     };
     create_table(&db, "customers", &[("Name", "text")]).await;
-    create_table(&db, "jobs", &[("Name", "text"), ("Customer", "link(customers)")]).await;
-    create_table(&db, "products", &[("Name", "text")]).await;
+    let mut job_columns = vec![("Name", "text"), ("Customer", "link(customers)")];
+    let mut private = String::new();
+    if case == Case::Restricted {
+        create_table(&db, "regions", &[("Name", "text")]).await;
+        private = insert(&db, PROFILE, "regions", &[("Name", "West")]).await.to_string();
+        job_columns.push(("Region", "link(regions)"));
+    }
+    create_table(&db, "jobs", &job_columns).await;
+    if case == Case::Posting {
+        crate::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
+            profile_name: PROFILE.into(), table_name: "products".into(),
+            columns: vec![
+                td::ColumnDefinition { name: "Name".into(), field_type: "text".into(), ..Default::default() },
+                td::ColumnDefinition { name: "Stock".into(), field_type: "int".into(), quantity_ledger: true, ..Default::default() },
+            ], ..Default::default()
+        }).await.unwrap();
+    } else {
+        create_table(&db, "products", &[("Name", "text")]).await;
+    }
     if linked {
         let mut columns = vec![
             td::ColumnDefinition { name: "Product".into(), field_type: "text".into(), ..Default::default() },
@@ -274,9 +357,9 @@ async fn scenario(pool: PgPool, linked: bool, two_full: bool) {
         crate::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
             profile_name: PROFILE.into(), table_name: "sold".into(), columns, ..Default::default()
         }).await.unwrap();
-        design(&db, target, details, false).await;
+        design(&db, target, details, false, case).await;
     }
-    design(&db, "sales", "sold", linked).await;
+    design(&db, "sales", "sold", linked, case).await;
     mapping(
         &db,
         false,
@@ -316,13 +399,15 @@ async fn scenario(pool: PgPool, linked: bool, two_full: bool) {
     }
     let product = insert(&db, PROFILE, "products", &[("Name", "Steel")]).await;
     let customer = insert(&db, PROFILE, "customers", &[("Name", "Smith")]).await;
-    let job = insert(&db, PROFILE, "jobs", &[("Name", "Order"), ("Customer", &customer.to_string())]).await;
+    let buyer = customer.to_string();
+    let job = insert(&db, PROFILE, "jobs", &[("Name", "Order"), ("Customer", if case == Case::Empty { "" } else { &buyer }), ("Region", &private)]).await;
     let insert_item = async |owner: &str, id: i64| {
         insert(
             &db,
             PROFILE,
             "sold",
-            &[("Product", "Original"), ("Article", &product.to_string()), (owner, &id.to_string())],
+            &[("Product", "Original"), ("Article", &product.to_string()), (owner, &id.to_string()),
+              ("Quantity", if case == Case::Posting { "2" } else { "" })],
         )
         .await
     };
@@ -332,12 +417,11 @@ async fn scenario(pool: PgPool, linked: bool, two_full: bool) {
         PROFILE,
         "sales",
         &[("Number", "FA-1"), ("Kind", "380"), ("Job", &job.to_string()),
-          ("Date", INVOICE_DATE), ("Currency", "EUR"), ("Memo", "Agreed")],
+          ("Date", INVOICE_DATE), ("Currency", "EUR"), ("Memo", "Agreed"),
+          ("Customer", if case == Case::Lookup { &buyer } else { "" })],
     )
     .await;
-    if !linked {
-        insert_item("Owner", sale).await;
-    }
+    let owned = if linked { None } else { Some(insert_item("Owner", sale).await) };
     sqlx::query("UPDATE users SET role='accountant', timezone='Pacific/Kiritimati' WHERE id=$1")
         .bind(actor)
         .execute(&pool)
@@ -415,6 +499,63 @@ async fn scenario(pool: PgPool, linked: bool, two_full: bool) {
         .unwrap();
         review.xml
     };
+    let edit = async |table: &str, id, column: &str, text: &str| {
+        let row = crate::tables_data::get_table_data(
+            &db,
+            GetTableDataRequest {
+                profile_name: PROFILE.into(),
+                table_name: table.into(),
+                id,
+            },
+        )
+        .await
+        .unwrap();
+        crate::tables_data::put_table_data(
+            &db,
+            PutTableDataRequest {
+                profile_name: PROFILE.into(),
+                table_name: table.into(),
+                id,
+                expected_revision: row.data["row_revision"].parse().unwrap(),
+                data: common::cell_input::value_writes([(
+                    column.into(),
+                    CellValue {
+                        kind: Some(Kind::Text(text.into())),
+                    },
+                )]),
+            },
+            &indexer_tx,
+        )
+        .await
+        .unwrap();
+    };
+    if matches!(case, Case::Mixed | Case::Refreshed) {
+        edit("products", product, "Name", "Iron").await;
+        if case == Case::Refreshed {
+            use common::proto::kompress::tables_data::{
+                CopiedFieldAction, CopiedFieldSelection, CopiedFieldsRequest, tables_data_server::TablesData,
+            };
+            let service = crate::tables_data::grpc::TablesDataService {
+                db_pool: db.clone(), indexer_tx: indexer_tx.clone(),
+            };
+            let id = owned.unwrap();
+            let row = crate::tables_data::get_table_data(&db, GetTableDataRequest {
+                profile_name: PROFILE.into(), table_name: "sold".into(), id,
+            }).await.unwrap();
+            let mut refresh = CopiedFieldsRequest {
+                profile_name: PROFILE.into(), table_name: "sold".into(), id,
+                expected_revision: row.data["row_revision"].parse().unwrap(),
+                selections: vec![CopiedFieldSelection {
+                    column: "Label".into(), action: CopiedFieldAction::Refresh.into(),
+                }],
+                ..Default::default()
+            };
+            refresh.preview_token = service.preview_copied_fields(request(actor, refresh.clone()))
+                .await.unwrap().into_inner().preview_token;
+            service.apply_copied_fields(request(actor, refresh)).await.unwrap();
+        }
+        edit("sales", sale, "Memo", "Agreed").await;
+    }
     let invoice = get("sales", sale).await;
     let xml = issue(&invoice).await;
     let create = async || {
@@ -503,39 +644,35 @@ async fn scenario(pool: PgPool, linked: bool, two_full: bool) {
     .await
     .unwrap();
     rbac::reload(&pool).await.unwrap();
-    let edit = async |table: &str, id, column: &str, text: &str| {
-        let row = crate::tables_data::get_table_data(
-            &db,
-            GetTableDataRequest {
-                profile_name: PROFILE.into(),
-                table_name: table.into(),
-                id,
-            },
-        )
-        .await
-        .unwrap();
-        crate::tables_data::put_table_data(
-            &db,
-            PutTableDataRequest {
-                profile_name: PROFILE.into(),
-                table_name: table.into(),
-                id,
-                expected_revision: row.data["row_revision"].parse().unwrap(),
-                data: common::cell_input::value_writes([(
-                    column.into(),
-                    CellValue {
-                        kind: Some(Kind::Text(text.into())),
-                    },
-                )]),
-            },
-            &indexer_tx,
-        )
-        .await
-        .unwrap();
-    };
     edit("customers", customer, "Name", "Jones").await;
     edit("jobs", job, "Name", "Other order").await;
-    edit("products", product, "Name", "Tin").await;
+    if case == Case::Restricted {
+        assert_eq!(create().await.unwrap_err().code(), tonic::Code::PermissionDenied);
+        return;
+    }
+    if case == Case::Reference {
+        crate::table_script::post_table_script(&db, common::proto::kompress::table_script::PostTableScriptRequest {
+            table_definition_id: crate::catalog::shared::table_resolution::resolve_visible_table(&db, PROFILE, target).await.unwrap().table_definition_id,
+            target_column: "Original".into(),
+            script: r#"(steel_get_column "Kind")"#.into(),
+            enforcement: common::blueprint::ScriptEnforcement::Strict.to_proto(),
+            ..Default::default()
+        }).await.unwrap();
+        let error = create().await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        assert!(error.message().contains("Original"), "{error}");
+        return;
+    }
+    if case == Case::Lookup {
+        let error = create().await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        assert!(error.message().contains("Buyer name"), "{error}");
+        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM doc_runs").fetch_one(&pool).await.unwrap(), 1);
+        edit("customers", customer, "Name", "Smith").await;
+    }
+    if case != Case::Mixed {
+        edit("products", product, "Name", "Tin").await;
+    }
     let current = crate::tables_data::get_table_data(&db, GetTableDataRequest {
         profile_name: PROFILE.into(), table_name: "products".into(), id: product,
     }).await.unwrap();
@@ -594,7 +731,7 @@ async fn scenario(pool: PgPool, linked: bool, two_full: bool) {
             enforcement: common::blueprint::ScriptEnforcement::Overridable.to_proto(),
             ..Default::default()
         }).await.unwrap();
-    } else {
+    } else if case == Case::Owned {
         crate::tables_data::delete_table_data(&db, DeleteTableDataRequest {
             profile_name: PROFILE.into(), table_name: "products".into(),
             record_id: product, expected_revision,
@@ -615,6 +752,15 @@ async fn scenario(pool: PgPool, linked: bool, two_full: bool) {
     while rx.try_recv().is_ok() {}
     let note = create().await.unwrap().into_inner();
     assert_eq!(note.table_name, target);
+    if case == Case::Linked {
+        assert_eq!(note.not_copied, ["Delivery note", "Fee", "Reason"]);
+    }
+    if case == Case::Posting {
+        let product = crate::tables_data::get_table_data(&db, GetTableDataRequest {
+            profile_name: PROFILE.into(), table_name: "products".into(), id: product,
+        }).await.unwrap();
+        assert_eq!(product.data["Stock"], "4");
+    }
     let mut indexed = Vec::new();
     while let Ok(command) = rx.try_recv() {
         if let crate::search::IndexCommand::BulkAddOrUpdate(data) = command {
@@ -632,9 +778,23 @@ async fn scenario(pool: PgPool, linked: bool, two_full: bool) {
     assert_eq!(first.data["original"], "FA-1");
     assert_eq!(first.data["issued"], INVOICE_DATE);
     assert_eq!(first.data["items"][0]["name"], "Original");
-    assert_eq!(first.data["jobs"]["Customer"]["Name"], "Smith");
-    assert_eq!(first.data["items"][0]["sku"], "Steel");
-    assert_eq!(first.data["items"][0]["label"], "Steel");
+    assert_eq!(first.data["jobs"]["Customer"]["Name"], if case == Case::Empty { "" } else { "Smith" });
+    assert_eq!(first.data["items"][0]["sku"], if case == Case::Mixed { "Iron" } else { "Steel" });
+    assert_eq!(first.data["items"][0]["label"], if case == Case::Refreshed { "Iron" } else { "Steel" });
+    if case == Case::Lookup {
+        assert_eq!(first.data["buyer"], "Smith");
+        // A normal delete refuses live references. Simulate a target already
+        // missing from the catalogue when the issued link is reused.
+        let table = crate::catalog::shared::table_resolution::resolve_visible_table(&db, PROFILE, "customers")
+            .await.unwrap();
+        let source = crate::catalog::shared::table_source::load(&db, table.table_definition_id).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {} SET deleted = TRUE WHERE id = $1 AND {}", source.physical_relation(), source.scope_predicate(),
+        ))).bind(customer).execute(&pool).await.unwrap();
+        let error = create().await.unwrap_err();
+        assert!(error.message().contains("Customer"), "{error}");
+    }
+    if !matches!(case, Case::Owned | Case::Linked) { return }
     edit(target, note.record_id, "Number", "CN-1").await;
     let draft = get(target, note.record_id).await;
     if !linked {
@@ -751,17 +911,59 @@ async fn scenario(pool: PgPool, linked: bool, two_full: bool) {
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn credit_account_owned(pool: PgPool) {
-    scenario(pool, false, false).await;
+    scenario(pool, Case::Owned, false).await;
 }
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn credit_account_separate_linked(pool: PgPool) {
-    scenario(pool, true, false).await;
+    scenario(pool, Case::Linked, false).await;
 }
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn a_full_credit_in_flight_blocks_a_second_full_credit(pool: PgPool) {
-    scenario(pool, false, true).await;
+    scenario(pool, Case::Owned, true).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn credit_lookup_rejects_renamed_buyer(pool: PgPool) {
+    scenario(pool, Case::Lookup, false).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn credit_optional_link_is_empty(pool: PgPool) {
+    scenario(pool, Case::Empty, false).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn credit_copied_projection_keeps_its_own_version(pool: PgPool) {
+    scenario(pool, Case::Mixed, false).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn credit_posts_to_ledger(pool: PgPool) {
+    scenario(pool, Case::Posting, false).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn credit_checks_nested_position_permissions(pool: PgPool) {
+    scenario(pool, Case::Restricted, false).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn credit_requires_writable_reference(pool: PgPool) {
+    scenario(pool, Case::Reference, false).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn credit_keeps_a_selectively_refreshed_projection(pool: PgPool) {
+    scenario(pool, Case::Refreshed, false).await;
 }

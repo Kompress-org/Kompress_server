@@ -1,6 +1,6 @@
 //! Route both kinds of document through one account and seed credit notes from an issue.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use common::field_type::FieldType;
 use common::proto::kompress::{
@@ -25,7 +25,7 @@ use crate::auth::rbac::{self, action};
 use crate::catalog::shared::{
     cell::{Cell, cell_kind},
     column_mapping::{TableColumnMapping, load_table_column_mappings},
-    link_paths::{LinkDisplayCache, row_links},
+    link_paths::{LinkDisplayCache, field_position_key, row_links},
     row_data::PhysicalRow,
 };
 use crate::db::DatabaseContext;
@@ -41,7 +41,7 @@ use crate::search::{BulkIndexCommandData, IndexCommand, notify_indexer};
 use crate::tables_data::operations::{
     computed_value::ComputedValues,
     post_table_data::{IncomingRow, TransactionalInsert, insert_row_in_transaction},
-    copied_fields, link_positions::LinkPosition, row_history, row_restore,
+    copied_fields, link_positions::{LinkPosition, Positions}, row_history, row_restore,
 };
 
 #[derive(PartialEq, Eq)]
@@ -244,6 +244,7 @@ struct Lines<'a> {
     table: i64,
     name: &'a str,
     owner: &'a str,
+    owner_name: &'a str,
     via: Option<i64>,
 }
 
@@ -262,6 +263,7 @@ fn lines(mapping: &Mapping, kind: Kind) -> Result<Lines<'_>, Status> {
                 table: table.id,
                 name: &table.name,
                 owner: &link.physical,
+                owner_name: &link.name,
                 via: via.as_ref().map(|value| value.column),
             });
         }
@@ -273,21 +275,247 @@ fn lines(mapping: &Mapping, kind: Kind) -> Result<Lines<'_>, Status> {
     ))
 }
 
+#[derive(Clone, Copy)]
+struct Projection {
+    link: i64,
+    source: i64,
+    editable: bool,
+    mode: LinkMode,
+}
+
+#[derive(Default)]
+struct Columns {
+    by_id: HashMap<i64, TableColumnMapping>,
+    computed: HashSet<i64>,
+    excluded: HashSet<i64>,
+    special: HashSet<i64>,
+    projections: HashMap<i64, Projection>,
+}
+
+fn leaf(binding: &BindingPath) -> i64 {
+    binding.source.last().map_or(binding.column, |step| step.target.column)
+}
+
+impl Columns {
+    async fn load(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, fields: &Fields, targets: &Fields,
+        invoice: &Mapping, credit: &Mapping,
+    ) -> Result<Self, Status> {
+        let mut result = Self::default();
+        for mapping in [invoice, credit] {
+            for node in mapping.nodes.iter().filter(|n| n.direction.exports()) {
+                let path = &node.path;
+                let special = ["ID", "InvoiceTypeCode", "CreditNoteTypeCode", "IssueDate", "DueDate"]
+                    .iter().any(|name| matches_path(mapping, path, &[(CBC, name)]))
+                    || matches_path(mapping, path, &[(CAC, "PaymentMeans"), (CBC, "PaymentDueDate")])
+                    || path.attribute.is_none() && path.elements.first().is_some_and(|step| {
+                        matches!(step.name.local.as_str(), "LegalMonetaryTotal" | "TaxTotal" | "BillingReference")
+                            && mapping.namespaces.iter().any(|(prefix, ns)| prefix == &step.name.prefix && ns == CAC)
+                    });
+                match &node.source {
+                    Source::Column { column, .. } if special => { result.special.insert(column.id); }
+                    Source::Repeat { link, .. } => { result.special.insert(link.id); }
+                    _ => {}
+                }
+            }
+        }
+        let tables = fields.values().chain(targets.values()).flat_map(|b| {
+            std::iter::once(b.table).chain(b.source.last().map(|step| step.target.table))
+        }).chain([credit.table.id]).collect::<HashSet<_>>();
+        let projections = sqlx::query_as::<_, (i64, i64, i64, bool, i16)>(
+            "SELECT p.output_column_id, p.link_column_id, p.source_column_id, p.overridable, p.mode
+             FROM table_definition_link_projections p
+             JOIN table_definition_columns c ON c.id = p.output_column_id
+             WHERE c.table_definition_id = ANY($1)",
+        ).bind(tables.iter().copied().collect::<Vec<_>>()).fetch_all(&mut **tx).await.map_err(internal)?;
+        for (output, link, source, editable, mode) in projections {
+            result.projections.insert(output, Projection {
+                link, source, editable, mode: crate::table_definition::models::parse_link_mode(mode)?,
+            });
+        }
+        for table in tables {
+            let outputs = crate::capabilities::registry().outputs(tx, table).await?;
+            let mut computed = crate::table_definition::lifecycle_policy::declared_ledger_projection_columns_in_tx(
+                tx, table,
+            ).await?;
+            computed.extend(sqlx::query_scalar::<_, String>(
+                "SELECT target_column FROM table_scripts WHERE table_definitions_id = $1 AND enforcement = $2",
+            ).bind(table).bind(common::blueprint::ScriptEnforcement::Strict.as_db())
+                .fetch_all(&mut **tx).await.map_err(internal)?);
+            let columns = load_table_column_mappings(&mut **tx, table, &[]).await.map_err(internal)?;
+            // The title, balance label and formatted original reference in a
+            // shared design are derived solely from fields that must change.
+            if [invoice.table.id, credit.table.id].contains(&table) && !computed.is_empty() {
+                let model = crate::table_script::derived::DerivedModel::load(tx, table).await?;
+                let ids = columns.iter().map(|c| (c.physical_name.as_str(), c.id)).collect::<HashMap<_, _>>();
+                for output in model.ordered_outputs()? {
+                    let inputs = model.own_row_inputs(&output);
+                    if computed.contains(&output) && !inputs.is_empty()
+                        && inputs.iter().all(|name| ids.get(name).is_some_and(|id| result.special.contains(id)))
+                        && let Some(id) = ids.get(output.as_str())
+                    {
+                        result.special.insert(*id);
+                    }
+                }
+            }
+            for column in columns {
+                if outputs.whole_table || outputs.columns.contains(&column.physical_name) {
+                    result.excluded.insert(column.id);
+                }
+                if computed.contains(&column.physical_name) {
+                    result.computed.insert(column.id);
+                }
+                result.by_id.insert(column.id, column);
+            }
+        }
+        for binding in fields.values().chain(targets.values()) {
+            if !result.by_id.contains_key(&leaf(binding)) || !result.by_id.contains_key(&binding.column) {
+                return Err(i18n::status(Code::FailedPrecondition, "server-credit-design"));
+            }
+        }
+        Ok(result)
+    }
+
+    fn writable(&self, id: i64) -> bool {
+        self.by_id.get(&id).is_some_and(|c| {
+            !self.computed.contains(&id) && !self.excluded.contains(&id)
+                && !common::system_column::is_system_column(&c.physical_name)
+                && (c.accepts_record_input() || c.field_type.is_currency())
+                && !self.projections.get(&id).is_some_and(|p| !p.editable)
+        })
+    }
+
+    fn name(&self, id: i64) -> &str {
+        &self.by_id[&id].display_name
+    }
+
+    fn select(
+        &self, fields: &mut Fields, targets: &mut Fields,
+        invoice: &Mapping, credit: &Mapping, items: i64, lines: i64,
+    ) -> Vec<String> {
+        let mut missing = BTreeSet::new();
+        let mut shared = HashSet::new();
+        for path in fields.keys().chain(targets.keys().filter(|key| !fields.contains_key(*key))) {
+            let from = fields.get(path);
+            let to = targets.get(path);
+            if from.into_iter().chain(to).any(|b| self.excluded.contains(&leaf(b)) || self.special.contains(&leaf(b)))
+                || to.is_some_and(|b| self.by_id[&leaf(b)].physical_name == "id")
+            {
+                continue;
+            }
+            if let (Some(a), Some(b)) = (from, to)
+                && ((a.table == invoice.table.id && b.table == credit.table.id)
+                    || (a.table == items && b.table == lines))
+            {
+                shared.insert(path.clone());
+                continue;
+            }
+            for b in from.into_iter().chain(to) {
+                if self.writable(leaf(b)) {
+                    missing.insert(self.name(leaf(b)).to_owned());
+                }
+            }
+        }
+        fields.retain(|key, _| shared.contains(key));
+        targets.retain(|key, _| shared.contains(key));
+        missing.into_iter().collect()
+    }
+}
+
+fn same_value(
+    from: &TableColumnMapping, to: &TableColumnMapping, before: Option<&Value>, after: Option<&Value>,
+) -> bool {
+    let (Some(a), Some(b)) = (before.and_then(Value::as_str), after.and_then(Value::as_str)) else {
+        return false;
+    };
+    if a.is_empty() || b.is_empty() {
+        return a == b;
+    }
+    let left = &from.field_type;
+    let right = &to.field_type;
+    if left.is_integer() && right == &FieldType::Text {
+        return a.parse::<i64>().is_ok_and(|n| n.to_string() == b);
+    }
+    if left.is_numeric() && right.is_numeric() {
+        if left.is_money() != right.is_money()
+            || matches!((&from.currency, &to.currency), (Some(x), Some(y)) if x != y)
+        {
+            return false;
+        }
+        if left.is_money() && let Some(currency) = from.currency.as_deref().or(to.currency.as_deref()) {
+            let money = |value| common::iso_money::money_from_strings(currency, value);
+            return matches!((money(a), money(b)), (Ok(x), Ok(y)) if x == y);
+        }
+        let decimal = common::decimal::parse_decimal_exact;
+        return matches!((decimal(a), decimal(b)), (Ok(x), Ok(y)) if x == y);
+    }
+    if matches!((left, right), (FieldType::Instant(_), FieldType::Instant(_))) {
+        return matches!((a.parse::<jiff::Timestamp>(), b.parse::<jiff::Timestamp>()), (Ok(x), Ok(y)) if x == y);
+    }
+    let parse = |text, column: &TableColumnMapping| Cell::parse(
+        text, &column.field_type, column.currency.as_deref(), &column.display_name,
+    );
+    matches!((parse(a, from), parse(b, to)), (Ok(x), Ok(y)) if x.same_value(&y))
+}
+
+impl Columns {
+    fn verify(
+        &self, fields: &Fields, targets: &Fields, issued: &Value, draft: &Value, ids: &[i64],
+    ) -> Result<(), Status> {
+        // Documents hydrate collections by record id. Keep each newly inserted
+        // id paired with the ordinal of its origin in the issued collection.
+        let mut origins = ids.iter().enumerate().collect::<Vec<_>>();
+        origins.sort_by_key(|(_, id)| **id);
+        for (path, target) in targets {
+            let from = &self.by_id[&leaf(&fields[path])];
+            let to = &self.by_id[&leaf(target)];
+            let mismatch = || copy_error(&from.display_name, &to.display_name);
+            let check = |a, b, path: &[String]| {
+                if same_value(from, to, value_at(a, path), value_at(b, path)) {
+                    Ok(())
+                } else {
+                    Err(mismatch())
+                }
+            };
+            if let Some(i) = path.iter().position(|key| key.ends_with("[]")) {
+                let key = path[i].trim_end_matches("[]");
+                let lines = |data| value_at(data, &path[..i])?.get(key)?.as_array();
+                let a = lines(issued).filter(|rows| rows.len() == ids.len()).ok_or_else(mismatch)?;
+                let b = lines(draft).filter(|rows| rows.len() == ids.len()).ok_or_else(mismatch)?;
+                for ((origin, _), row) in origins.iter().zip(b) {
+                    check(&a[*origin], row, &path[i + 1..])?;
+                }
+            } else {
+                check(issued, draft, path)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 struct LinkPin {
     source_key: String,
     target_key: String,
     table: i64,
+    output: Option<ProjectionPin>,
 }
 
-struct CopyPlan {
-    columns: Vec<TableColumnMapping>,
+struct ProjectionPin {
+    link: i64,
+    copied_key: Option<String>,
+    editable: bool,
+}
+
+struct CopyPlan<'a> {
+    columns: &'a Columns,
     pairs: HashMap<i64, BindingPath>,
     pins: HashMap<i64, LinkPin>,
 }
 
 struct SavedRow {
     fields: Vec<row_history::Field>,
-    positions: HashMap<String, LinkPosition>,
+    positions: Positions,
+    copied: Positions,
 }
 
 fn copy_error(from: &str, to: &str) -> Status {
@@ -312,6 +540,13 @@ fn copy_value(field: &row_history::Field, value: &Cell, column: &TableColumnMapp
         || (from.link_target().is_some() && to.link_target().is_some())
     {
         return row_restore::restored_value(column, value);
+    }
+    if from.is_integer() && to == &FieldType::Text {
+        return match value {
+            Cell::Integer(value) => Ok(Cell::Text(value.to_string())),
+            Cell::Empty => Ok(Cell::Empty),
+            _ => Err(mismatch()),
+        };
     }
     if from.is_integer() && to == &FieldType::Numeric {
         return match value {
@@ -361,123 +596,82 @@ async fn saved_fields(
         .column_visibility(&source.table_name, &columns)?;
     let positions = saved.get("$link_positions").cloned().map(serde_json::from_value)
         .transpose().map_err(crate::error::data_loss)?.unwrap_or_default();
-    Ok(SavedRow { fields: row_history::saved_fields(&saved, &columns, &visibility)?, positions })
+    Ok(SavedRow {
+        fields: row_history::saved_fields(&saved, &columns, &visibility)?,
+        positions, copied: copied_fields::saved_positions(&saved)?,
+    })
 }
 
-impl CopyPlan {
+fn same_trail(from: impl IntoIterator<Item = i64>, to: impl IntoIterator<Item = i64>) -> bool {
+    from.into_iter().eq(to)
+}
+
+fn trail<'a>(binding: &'a BindingPath, projection: Option<&Projection>) -> impl Iterator<Item = i64> + 'a {
+    projection.map(|p| p.source).into_iter().chain(binding.source.iter().map(|s| s.target.column))
+}
+
+impl<'a> CopyPlan<'a> {
     async fn new(
         connection: &mut PgConnection,
         source: i64,
         target: i64,
         fields: &Fields,
         targets: &Fields,
-        mapping: &Mapping,
+        columns: &'a Columns,
     ) -> Result<Self, Status> {
-        let columns = load_table_column_mappings(&mut *connection, target, &[])
-            .await
-            .map_err(internal)?;
-        let mut skip = crate::capabilities::registry().outputs(connection, target).await?.columns;
-        skip.extend(
-            sqlx::query_scalar::<_, String>(
-                "SELECT target_column FROM table_scripts WHERE table_definitions_id = $1 AND enforcement = $2",
-            )
-            .bind(target)
-            .bind(common::blueprint::ScriptEnforcement::Strict.as_db())
-            .fetch_all(&mut *connection)
-            .await
-            .map_err(internal)?,
-        );
-        let projections = sqlx::query_as::<_, (i64, i64, i64, bool)>(
-            "SELECT p.output_column_id, p.link_column_id, p.source_column_id, p.overridable
-             FROM table_definition_link_projections p
-             JOIN table_definition_columns c ON c.id = p.output_column_id
-             WHERE c.table_definition_id IN ($1, $2)",
-        ).bind(source).bind(target).fetch_all(&mut *connection).await.map_err(internal)?;
-        let projection = |id| {
-            projections.iter().find(|(output, ..)| *output == id)
-                .map(|&(_, link, source, editable)| (link, source, editable))
-        };
-        // The invoice number and calculated totals must never become inputs,
-        // even when a design binds the same column at several paths.
-        let mut ignored = HashSet::new();
-        for node in mapping.nodes.iter().filter(|n| n.direction.exports()) {
-            if let Source::Column { column, .. } = &node.source
-                && node.path.attribute.is_none()
-                && (matches_path(mapping, &node.path, &[(CBC, "ID")])
-                    || node.path.elements.iter().rev().skip(1).any(|step| {
-                        matches!(step.name.local.as_str(), "LegalMonetaryTotal" | "TaxTotal")
-                            && mapping.namespaces.iter().any(|(prefix, ns)| prefix == &step.name.prefix && ns == CAC)
-                    }))
-            {
-                ignored.insert(column.id);
-            }
-            if let Source::Repeat { table, link, .. } = &node.source
-                && table.id == target && matches_path(mapping, &node.path, &[(CAC, "CreditNoteLine")])
-            {
-                ignored.insert(link.id);
-            }
-        }
         let from_links = row_links(connection, source).await?;
         let to_links = row_links(connection, target).await?;
         let mut pairs = HashMap::new();
         let mut pins = HashMap::new();
-        let mut add = |input: BindingPath, id: i64, path: &str| -> Result<(), Status> {
-            let column = columns.iter().find(|c| c.id == id)
-                .ok_or_else(|| copy_error(path, path))?;
-            if !ignored.contains(&id) && !skip.contains(&column.physical_name) {
-                if (!column.accepts_record_input() && !column.field_type.is_currency())
-                    || common::system_column::is_system_column(&column.physical_name)
-                    || pairs.get(&id).is_some_and(|old| old != &input)
-                {
-                    return Err(copy_error(path, &column.display_name));
-                }
-                pairs.insert(id, input);
+        let mut add = |input: BindingPath, id: i64| -> Result<(), Status> {
+            if pairs.get(&id).is_some_and(|old| old != &input) {
+                return Err(copy_error(columns.name(leaf(&input)), columns.name(id)));
             }
+            pairs.insert(id, input);
             Ok(())
         };
-        // Match only paths shared by the designs. For a linked output the
-        // destination needs its root link, even when only a projection is bound.
         for (key, to) in targets.iter().filter(|(_, b)| b.table == target) {
-            if let Some(from) = fields.get(key) {
-                let path = key.join(".");
-                let from_projection = projection(from.column);
-                let to_projection = projection(to.column);
-                let a = from_projection.map_or(from.column, |p| p.0);
-                let b = to_projection.map_or(to.column, |p| p.0);
-                let label = |id| columns.iter().find(|c| c.id == id)
-                    .map_or(path.as_str(), |c| c.display_name.as_str());
-                let incompatible = || copy_error(&path, label(to.column));
-                if from.table != source { return Err(incompatible()) }
-                let required = to_projection.is_some_and(|(_, _, editable)| !editable);
-                if required && to_projection.map(|p| p.1) != from_projection.map(|p| p.1)
-                    && to_projection.map(|p| p.1) != from.source.first().map(|step| step.target.column)
-                {
+            let from = &fields[key];
+            let incompatible = || copy_error(columns.name(leaf(from)), columns.name(leaf(to)));
+            let left = columns.projections.get(&from.column);
+            let right = columns.projections.get(&to.column);
+            let a = left.map_or(from.column, |p| p.link);
+            let b = right.map_or(to.column, |p| p.link);
+            let required = right.is_some_and(|p| !p.editable);
+            if required || to_links.contains_key(&to.column)
+                || (right.is_some() && from_links.contains_key(&a))
+            {
+                let dest = to_links.get(&b).ok_or_else(incompatible)?;
+                let src = from_links.get(&a).filter(|link| link.target == dest.target)
+                    .ok_or_else(incompatible)?;
+                let matches = same_trail(trail(from, left), trail(to, right));
+                if (required || !to.source.is_empty()) && !matches {
                     return Err(incompatible());
                 }
-                if !ignored.contains(&b) && (required || to_links.contains_key(&to.column)
-                    || (to_projection.is_some() && from_links.contains_key(&a)))
-                {
-                    let right = to_links.get(&b).ok_or_else(incompatible)?;
-                    let left = from_links.get(&a).filter(|link| link.target == right.target)
-                        .ok_or_else(incompatible)?;
-                    if !to.source.is_empty() && (right.mode != LinkMode::Copied
-                        || !from.source.iter().map(|s| s.target).eq(to.source.iter().map(|s| s.target)))
-                    {
-                        return Err(incompatible());
-                    }
+                add(BindingPath { table: source, column: a, source: Vec::new() }, b)?;
+                if dest.mode == LinkMode::Copied {
                     pins.insert(b, LinkPin {
-                        source_key: left.version_column.clone(),
-                        target_key: right.version_column.clone(),
-                        table: right.target,
+                        source_key: src.version_column.clone(), target_key: dest.version_column.clone(),
+                        table: dest.target, output: None,
                     });
-                    add(BindingPath { table: source, column: a, source: Vec::new() }, b, &path)?;
                 }
-                if !to_links.contains_key(&to.column) && !required {
-                    add(from.clone(), to.column, &path)?;
+                if matches && let Some(p) = right.filter(|p| p.mode == LinkMode::Copied) {
+                    let output = &columns.by_id[&to.column].physical_name;
+                    let copied = left.filter(|p| p.mode == LinkMode::Copied)
+                        .map(|_| field_position_key(&src.version_column, &columns.by_id[&from.column].physical_name));
+                    pins.insert(to.column, LinkPin {
+                        source_key: src.version_column.clone(),
+                        target_key: field_position_key(&dest.version_column, output),
+                        table: dest.target,
+                        output: Some(ProjectionPin { link: b, copied_key: copied, editable: p.editable }),
+                    });
+                    add(from.clone(), to.column)?;
                 }
             }
+            if !to_links.contains_key(&to.column) && columns.writable(to.column) {
+                add(from.clone(), to.column)?;
+            }
         }
-        let columns = columns.into_iter().filter(|c| !skip.contains(&c.physical_name)).collect();
         Ok(Self { columns, pairs, pins })
     }
 
@@ -492,70 +686,93 @@ impl CopyPlan {
         let mut row = HashMap::new();
         let mut terms = copied_fields::Plan::default();
         let mut linked = HashMap::<_, SavedRow>::new();
-        for column in &self.columns {
-            if let Some(from) = self.pairs.get(&column.id) {
-                let name = &column.display_name;
-                let missing = || copy_error(name, name);
-                let mut field = saved.fields.iter().find(|f| f.id == from.column).ok_or_else(missing)?;
-                let mut route = Vec::new();
-                let mut position: Option<&LinkPosition> = None;
-                for step in &from.source {
-                    route.push(field.id);
-                    let pin = match position {
-                        Some(parent) => parent.links.get(&step.version_column),
-                        None => saved.positions.get(&step.version_column),
-                    };
-                    let id = match pin {
-                        Some(pin) if pin.table == step.target.table => pin.id,
-                        Some(_) => return Err(copy_error(&field.name, name)),
-                        None => field.value.link_id().ok_or_else(|| copy_error(&field.name, name))?,
-                    };
-                    let source = linked_record(sources, origin, &route, step.target.table, id, pin.map(|p| p.version))
-                        .ok_or_else(|| copy_error(&field.name, name))?;
-                    let key = (step.target.table, id, source.row_version);
-                    let link_name = field.name.clone();
-                    let next = match linked.entry(key) {
-                        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                        std::collections::hash_map::Entry::Vacant(entry) => {
-                            entry.insert(saved_fields(connection, source).await.map_err(|error| {
-                                if matches!(error.code(), Code::NotFound | Code::FailedPrecondition) {
-                                    copy_error(&link_name, name)
-                                } else {
-                                    error
-                                }
-                            })?)
-                        }
-                    };
-                    position = pin;
-                    field = next.fields.iter().find(|f| f.id == step.target.column).ok_or_else(missing)?;
-                }
-                let value = if let Some(cell) = position.and_then(|pin| pin.cells.get(&field.physical)) {
-                    if cell.id != field.id || cell.field_type != field.field_type {
-                        return Err(copy_error(&field.name, name));
-                    }
-                    let value = Cell::from_stored(cell.value.clone(), &cell.field_type, cell.currency(), &field.name)?;
-                    copy_value(field, &value, column)?
-                } else {
-                    copy_value(field, &field.value, column)?
+        'columns: for (id, from) in &self.pairs {
+            let column = &self.columns.by_id[id];
+            let name = &column.display_name;
+            let missing = || copy_error(self.columns.name(leaf(from)), name);
+            let mut field = saved.fields.iter().find(|f| f.id == from.column).ok_or_else(missing)?;
+            let mut route = Vec::new();
+            let mut position: Option<&LinkPosition> = None;
+            for step in &from.source {
+                route.push(field.id);
+                let pin = match position {
+                    Some(parent) => parent.links.get(&step.version_column),
+                    None => saved.positions.get(&step.version_column),
                 };
-                if let Some(pin) = self.pins.get(&column.id)
-                    && let Some(id) = value.link_id()
-                {
-                    let position = saved.positions.get(&pin.source_key).filter(|p| p.table == pin.table && p.id == id)
-                        .ok_or_else(|| copy_error(&field.name, name))?;
-                    rbac::authorize_catalogue_read_on(connection, role, pin.table).await?;
-                    terms.restore_link(column.physical_name.clone(), pin.target_key.clone(), position.clone());
+                let id = match pin {
+                    Some(pin) if pin.table == step.target.table => pin.id,
+                    Some(_) => return Err(copy_error(&field.name, name)),
+                    None if field.value == Cell::Empty => {
+                        row.insert(column.physical_name.clone(), Cell::Empty);
+                        continue 'columns;
+                    }
+                    None => field.value.link_id().ok_or_else(|| copy_error(&field.name, name))?,
+                };
+                let source = linked_record(sources, origin, &route, step.target.table, id, pin.map(|p| p.version))
+                    .ok_or_else(|| copy_error(&field.name, name))?;
+                let key = (step.target.table, id, source.row_version);
+                let link_name = field.name.clone();
+                let next = match linked.entry(key) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert(saved_fields(connection, source).await.map_err(|error| {
+                            if matches!(error.code(), Code::NotFound | Code::FailedPrecondition) {
+                                copy_error(&link_name, name)
+                            } else {
+                                error
+                            }
+                        })?)
+                    }
+                };
+                position = pin;
+                field = next.fields.iter().find(|f| f.id == step.target.column).ok_or_else(missing)?;
+            }
+            let value = if let Some(cell) = position.and_then(|pin| pin.cells.get(&field.physical)) {
+                if cell.id != field.id || cell.field_type != field.field_type {
+                    return Err(copy_error(&field.name, name));
                 }
-                row.insert(column.physical_name.clone(), value);
+                let value = Cell::from_stored(cell.value.clone(), &cell.field_type, cell.currency(), &field.name)?;
+                copy_value(field, &value, column)?
+            } else {
+                copy_value(field, &field.value, column)?
+            };
+            row.insert(column.physical_name.clone(), value);
+        }
+        let mut read = HashSet::new();
+        for (id, pin) in &self.pins {
+            let column = &self.columns.by_id[id];
+            let link = pin.output.as_ref().map_or(id, |p| &p.link);
+            let name = &self.columns.by_id[link].physical_name;
+            let position = if let Some(key) = pin.output.as_ref().and_then(|p| p.copied_key.as_ref()) {
+                saved.copied.get(key).or_else(|| saved.copied.get(&pin.source_key))
+            } else {
+                saved.positions.get(&pin.source_key)
+            };
+            let automatic = pin.output.as_ref().filter(|p| !p.editable)
+                .and_then(|_| row.remove(&column.physical_name));
+            let Some(target) = row.get(name).and_then(Cell::link_id) else { continue };
+            let position = position.filter(|p| p.table == pin.table && p.id == target)
+                .ok_or_else(|| copy_error(self.columns.name(leaf(&self.pairs[id])), &column.display_name))?;
+            let mut pending = vec![position];
+            while let Some(p) = pending.pop() {
+                if read.insert(p.table) {
+                    rbac::authorize_catalogue_read_on(connection, role, p.table).await?;
+                }
+                pending.extend(p.links.values());
+            }
+            if pin.output.is_some() {
+                terms.copy_projection(pin.target_key.clone(), column.physical_name.clone(), position.clone(), automatic);
+            } else {
+                terms.restore_link(name.clone(), pin.target_key.clone(), position.clone());
             }
         }
         Ok((row, terms))
     }
 
-    fn insert<'a>(
+    fn insert<'t>(
         &self, profile: &str, table: &str, actor: uuid::Uuid,
-        data: HashMap<String, Cell>, terms: &'a copied_fields::Plan,
-    ) -> TransactionalInsert<'a> {
+        data: HashMap<String, Cell>, terms: &'t copied_fields::Plan,
+    ) -> TransactionalInsert<'t> {
         TransactionalInsert {
             profile_name: profile.into(),
             table_name: table.into(),
@@ -583,14 +800,18 @@ impl CopyPlan {
             (&[billing, invoice, (CBC, "IssueDate")][..], original.issue_date.to_string()),
         ] {
             for node in mapping.nodes.iter().filter(|n| n.direction.exports() && matches_path(mapping, &n.path, path)) {
-                if let Source::Column { column, .. } = &node.source
-                    && let Some(target) = self.columns.iter().find(|c| c.id == column.id)
-                {
-                    row.insert(
-                        target.physical_name.clone(),
-                        Cell::parse(&text, &target.field_type, None, &target.display_name)?,
-                    );
-                }
+                let column = match &node.source {
+                    Source::Column { column, .. } if column.table_id == mapping.table.id
+                        && self.columns.writable(column.id) => &self.columns.by_id[&column.id],
+                    Source::Column { column, .. } | Source::Linked { column, .. } => {
+                        return Err(copy_error(&column.name, &column.name));
+                    }
+                    _ => continue,
+                };
+                let name = &column.display_name;
+                let value = Cell::parse(&text, &column.field_type, None, name)
+                    .map_err(|_| copy_error(name, name))?;
+                row.insert(column.physical_name.clone(), value);
             }
         }
         Ok(())
@@ -607,6 +828,19 @@ pub(super) async fn create(
     crate::tables_data::retry::retry_transaction("credit note", || {
         create_attempt(db, indexer, &writer, role, revision)
     }).await
+}
+
+fn collection_rows(sources: &[SourceRecord], table: i64) -> Vec<(usize, &SourceRecord)> {
+    let mut rows = sources
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.table_def_id == table && s.via.is_none())
+        .collect::<Vec<_>>();
+    // Collection reads are live at Issue. Any other generation of the same
+    // row came from an older COPIED link, even when it has no movement path.
+    rows.sort_by_key(|(_, s)| (s.record_id, std::cmp::Reverse(s.row_version)));
+    rows.dedup_by_key(|(_, s)| s.record_id);
+    rows
 }
 
 async fn create_attempt(
@@ -645,6 +879,7 @@ async fn create_attempt(
         table: line_table,
         name: line_name,
         owner,
+        owner_name,
         ..
     } = lines(&mapping, Kind::CreditNote)?;
     let items = lines(&issued_mapping, Kind::Invoice)?;
@@ -659,17 +894,21 @@ async fn create_attempt(
         _ if versions.contains(&snapshot.template_version_id) => snapshot.template_version_id,
         _ => return Err(i18n::status(Code::FailedPrecondition, "server-credit-design")),
     };
-    let fields = binding_paths(&mut tx, schema, snapshot.template_version_id, issued_mapping.table.id)
+    let mut fields = binding_paths(&mut tx, schema, snapshot.template_version_id, issued_mapping.table.id)
         .await.map_err(documents::status)?;
-    let targets = binding_paths(&mut tx, schema, version, mapping.table.id)
+    let mut targets = binding_paths(&mut tx, schema, version, mapping.table.id)
         .await.map_err(documents::status)?;
+    let columns = Columns::load(&mut tx, &fields, &targets, &issued_mapping, &mapping).await?;
+    let not_copied = columns.select(
+        &mut fields, &mut targets, &issued_mapping, &mapping, items.table, line_table,
+    );
     let header = CopyPlan::new(
         &mut tx,
         issued_mapping.table.id,
         mapping.table.id,
         &fields,
         &targets,
-        &mapping,
+        &columns,
     )
     .await?;
     let lines = CopyPlan::new(
@@ -678,7 +917,7 @@ async fn create_attempt(
         line_table,
         &fields,
         &targets,
-        &mapping,
+        &columns,
     )
     .await?;
     let root = snapshot.source_records.first().ok_or_else(invalid)?;
@@ -707,17 +946,11 @@ async fn create_attempt(
     .await?
     .inserted_id;
     let mut ids = Vec::new();
-    let mut rows = snapshot
-        .source_records
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| s.table_def_id == items.table && s.via.is_none())
-        .collect::<Vec<_>>();
-    rows.sort_by_key(|(_, s)| s.record_id);
+    let rows = collection_rows(&snapshot.source_records, items.table);
     for (origin, source) in rows {
         let saved = saved_fields(&mut tx, source).await?;
         let parent = saved.fields.iter().find(|field| field.physical == items.owner)
-            .ok_or_else(|| copy_error(items.owner, owner))?;
+            .ok_or_else(|| copy_error(items.owner_name, owner_name))?;
         if parent.value.link_id() == Some(owner_id) {
             let (mut row, terms) = lines
                 .copy(&mut tx, &snapshot.source_records, origin, &saved, role)
@@ -741,6 +974,16 @@ async fn create_attempt(
     if ids.is_empty() {
         return Err(invalid());
     }
+    let draft: Value = sqlx::query_scalar(
+        "SELECT s.data FROM doc_snapshots s
+         JOIN doc_draft_cycles c ON c.schema_id = s.schema_id AND c.document_run_id = s.document_run_id
+           AND c.last_revision = s.version_number
+         WHERE s.schema_id = $1 AND s.template_version_id = $2 AND c.finalized_at IS NULL AND c.discarded_at IS NULL
+           AND (s.source_records->0->>'table_def_id')::bigint = $3
+           AND (s.source_records->0->>'record_id')::bigint = $4",
+    ).bind(schema).bind(version).bind(mapping.table.id).bind(record_id)
+        .fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(invalid)?;
+    columns.verify(&fields, &targets, &snapshot.data, &draft, &ids)?;
     tx.commit().await.map_err(crate::error::database)?;
     for (table, row_ids) in [(&*mapping.table.name, vec![record_id]), (line_name, ids)] {
         notify_indexer(
@@ -755,6 +998,7 @@ async fn create_attempt(
     Ok(CreateCreditNoteResponse {
         table_name: mapping.table.name,
         record_id,
+        not_copied,
     })
 }
 
@@ -764,6 +1008,7 @@ fn credit_values_require_compatible_columns() {
     for (from, value, to, expected) in [
         (FieldType::Money, json!("3.50"), FieldType::Money, None),
         (FieldType::Int, json!(3), FieldType::Date, None),
+        (FieldType::Int, json!(3), FieldType::Text, Some(Cell::Text("3".into()))),
         (FieldType::Int, json!(3), FieldType::Numeric, Some(Cell::Decimal(3.into()))),
         (FieldType::EmailAddress, json!("a@b.sk"), FieldType::Text, Some(Cell::Text("a@b.sk".into()))),
     ] {
@@ -808,4 +1053,40 @@ fn credit_repeated_sources_match_origin_and_entire_path() {
     assert_eq!(linked_record(&records, 0, &[4, 5], 2, 7, None), Some(&records[0]));
     assert!(linked_record(&records, 3, &[4, 5], 2, 7, None).is_none());
     assert_eq!(linked_record(&records[1..], 3, &[4, 5], 2, 7, None).unwrap().row_version, Some(2));
+}
+
+#[test]
+fn credit_collection_uses_the_line_at_issue_once() {
+    let line = |record_id, version| SourceRecord {
+        table_def_id: 2, record_id, row_version: Some(version), ..Default::default()
+    };
+    let sources = [line(8, 1), line(7, 3), line(8, 2), line(7, 1)];
+    assert_eq!(collection_rows(&sources, 2), [(1, &sources[1]), (2, &sources[2])]);
+}
+
+#[test]
+fn credit_projection_needs_the_entire_trail() {
+    assert!(!same_trail([42, 17], [42]));
+    assert!(same_trail([42], [42]));
+}
+
+#[test]
+fn credit_compares_typed_lines_by_origin() {
+    use serde_json::json;
+    let mut columns = Columns::default();
+    let mut fields = Fields::new();
+    for (id, name, field_type) in [(1, "Quantity", FieldType::Numeric), (2, "Code", FieldType::Text)] {
+        columns.by_id.insert(id, TableColumnMapping {
+            id, ordinal: 1, physical_name: format!("col_{id}"), display_name: name.into(),
+            currency: None, field_type, rounding: common::money::MoneyRounding::None,
+            row_currency: Default::default(), generated_from_physical_column: None, generated_role: None,
+        });
+        fields.insert(vec!["items[]".into(), name.into()], BindingPath { table: 1, column: id, source: Vec::new() });
+    }
+    let issued = json!({"items": [{"Quantity":"1.0", "Code":"01"}, {"Quantity":"2", "Code":"02"}]});
+    let mut draft = json!({"items": [{"Quantity":"2.00", "Code":"02"}, {"Quantity":"1", "Code":"01"}]});
+    columns.verify(&fields, &fields, &issued, &draft, &[20, 10]).unwrap();
+    draft["items"][1]["Code"] = json!("1");
+    let error = columns.verify(&fields, &fields, &issued, &draft, &[20, 10]).unwrap_err();
+    assert!(error.message().contains("Code"));
 }
