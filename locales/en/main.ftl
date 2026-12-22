@@ -3593,7 +3593,7 @@ server-vat-missing-column = Table { $table } has no column named { $column }. Ch
 server-vat-duplicate-column = Column { $table }.{ $column } was selected twice. Choose a separate column for each VAT field.
 server-vat-owner-column = The link { $table }.{ $column } must be the owner link to { $expected }.
 server-vat-computed-column = Column { $table }.{ $column } is already calculated. Choose a writable column.
-server-vat-invalid-rate = { $document } ({ $field }): VAT category { $category } { $rate } is not valid on { $date }. Check the document date and the VAT rates table.
+server-vat-invalid-rate = { $document } ({ $field }): VAT category { $category }{ $rate } is not valid on { $date }. Check the document date and the VAT rates table.
 server-vat-incomplete = { $document }: line { $line } has nothing in { $field }. Fill it in, then the totals are calculated.
 server-vat-category = { $document }: The VAT category in { $field } on line { $line } is unknown. Use S, AE, O, E, Z, K or G.
 server-vat-pair = { $document }: The rate in { $field } on line { $line } does not match the VAT category.
@@ -3601,16 +3601,17 @@ server-vat-amount = { $document }: The amount in { $field } exceeds the supporte
 server-vat-header = { $document }: { $field } is empty. Fill it in, then the totals are calculated.
 server-vat-currency = { $document }: Enter a valid ISO currency code in { $field }.
 server-vat-binding = Calculate document VAT and totals
-server-vat-ambiguous-rate = { $document } ({ $field }): more than one exemption reason applies to { $category } { $rate } on { $date }. Resolve the overlapping entries in the VAT rates table.
+server-vat-ambiguous-rate = { $document } ({ $field }): more than one exemption reason applies to { $category }{ $rate } on { $date }. Resolve the overlapping entries in the VAT rates table.
 server-vat-global-profile = Document VAT is set up in a profile, not for the whole installation.
 server-vat-no-lines = { $document }: Add at least one line with an amount in { $field } before issuing the document.
 server-vat-rounding = { $document }: The amount in { $field } on line { $line } has too many decimal places. Set rounding for this column.
 server-vat-mixed = { $document }: The currency of { $field } on line { $line } differs from the document currency.
+server-vat-refresh = { $document }: The rows used to calculate VAT from { $field } have changed. Refresh the draft and review the totals.
+server-vat-unlock = { $document }: The rows used to calculate VAT from { $field } have changed. Unlock the invoice and review the totals.
 server-vat-locked-empty = { $document }: The locked document has no complete VAT breakdown. Unlock it and check { $field }.
 server-vat-needs-column = Choose a column for { $field ->
         [Date] the delivery or issue date
         [Currency] the currency
-        [Owner] the link to the document
         [Amount] the line amount without VAT
         [Rate] the VAT rate
         [Category] the VAT category

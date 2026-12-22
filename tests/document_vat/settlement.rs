@@ -511,6 +511,7 @@ async fn reference_invoice_rounds_once_per_rate_and_reviews_exact_tax() {
     let low = result.rates.iter().find(|row| row.rate == "5").unwrap();
     assert_eq!(low.base.as_ref().unwrap().amount, "13.25");
     assert_eq!(low.exact_tax, "0.6625");
+    assert_eq!(result.rates.iter().find(|row| row.rate == "0").unwrap().exact_tax, "0.00");
     assert_eq!(low.tax.as_ref().unwrap().amount, "0.66");
     let header = f.get("quotes", id).await;
     for (field, amount, expected) in [("Net", result.net, "72.25"), ("VAT", result.tax, "9.63"), ("Gross", result.gross, "81.88")] {
@@ -666,6 +667,9 @@ async fn zero_categories_keep_their_own_reasons_and_outside_scope_has_no_percent
             _ => panic!("unexpected category"),
         });
     }
+    f.edit("sadzby_dph", 10, "Exemption reason", text(" ")).await.unwrap();
+    let result = f.breakdown(id).await;
+    assert_eq!(result.rates.iter().find(|row| row.category == "O").unwrap().reason, "VATEX-EU-O");
 }
 
 #[tokio::test]
@@ -694,6 +698,110 @@ async fn breakdown_requires_read_access_to_the_document() {
     f.line(quote, "10", "23").await.unwrap();
     let actor = support::data_writer(&f.db, &support::unique_profile_name()).await;
     let input = vat::BreakdownRequest { profile_name: f.profile.clone(), header: "quotes".into(), record_id: quote };
-    let error = f.service.get_vat_breakdown(request(actor, input)).await.unwrap_err();
+    let error = f.service.get_vat_breakdown(request(actor, input.clone())).await.unwrap_err();
     assert_eq!(error.code(), Code::PermissionDenied);
+    use server::auth::rbac;
+    for table in ["quotes", "quotes_lines", "quotes_vat"] {
+        sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('row_writer', $1, 'read')")
+            .bind(rbac::table_object(&f.profile, table)).execute(&f.db).await.unwrap();
+        rbac::reload(&f.db).await.unwrap();
+        let response = f.service.get_vat_breakdown(request(actor, input.clone())).await;
+        if table == "quotes_vat" {
+            response.unwrap();
+        } else {
+            assert_eq!(response.unwrap_err().code(), Code::PermissionDenied);
+        }
+    }
+}
+
+#[tokio::test]
+async fn changing_currency_recalculates_money_outputs_but_protects_manual_amounts() {
+    use common::proto::kompress::{common::CurrencyFill, table_definition::RowCurrencyDefinition};
+    let f = Fixture::new().await;
+    let money = |name, fill, link: &str, source: &str| ColumnDefinition {
+        row_currency: Some(RowCurrencyDefinition {
+            column: "Currency".into(), fill: fill as i32, source_link_column: link.into(), source_column: source.into(),
+        }),
+        ..column(name, "money")
+    };
+    f.define("quotes", vec![
+        column("Date", "date"), money("Gross", CurrencyFill::Manual, "", ""), money("Deposit", CurrencyFill::Manual, "", ""),
+    ]).await;
+    f.table("quotes_lines", &[("Owner", "link(quotes)"), ("Net", "numeric"), ("Rate", "numeric"), ("Category", "text")]).await;
+    f.define("taxes", vec![
+        column("Quote", "link(quotes)"), money("Due", CurrencyFill::LockedToSource, "Quote", "Currency"),
+        column("Base", "numeric"), column("Category", "text"), column("Rate", "numeric"),
+    ]).await;
+    let mut document = quotes(&[
+        (Currency, "Currency"), (Gross, "Gross"), (SummaryOwner, "Quote"), (Vat, "Due"),
+        (Base, "Base"), (SummaryCategory, "Category"), (SummaryRate, "Rate"),
+    ]);
+    document.fixed_currency.clear();
+    document.summary = "taxes".into();
+    f.enable(document).await;
+    let id = f.post("quotes", vec![("Date", day("2025-01-01")), ("Currency", text("EUR"))]).await.unwrap();
+    f.line(id, "10", "23").await.unwrap();
+    assert_eq!(f.gross(id).await, Some(dec!(12.30)));
+    f.edit("quotes", id, "Currency", text("JPY")).await.unwrap();
+    assert_eq!(f.gross(id).await, Some(dec!(12)));
+    assert_eq!(number(&f.get("taxes", 1).await, "Due"), Some(dec!(2)));
+    f.edit("quotes", id, "Deposit", support::money_cell("1", "JPY").kind.unwrap()).await.unwrap();
+    let error = f.edit("quotes", id, "Currency", text("EUR")).await.unwrap_err();
+    assert_eq!(key(&error), "server-row-currency-amount-stale");
+}
+
+#[tokio::test]
+async fn shared_order_line_updates_vat_without_writing_a_draft() {
+    use common::proto::kompress::table_definition::{ApplyInvoiceTemplateTableRequest, InvoiceTemplateFieldBinding, InvoiceTemplateTableDefinition};
+    use server::documents::{self, DocumentFormat, DocumentTemplateVersionInput};
+    let f = Fixture::new().await;
+    enable_profile_modules(&f.db, &f.profile, &[DocumentFormat::PlainText.module_id()]).await;
+    f.table("orders", &[("Name", "text")]).await;
+    let template = documents::register_document_template_version(&f.db, DocumentTemplateVersionInput {
+        template_name: "quote".into(), input_table_name: "quotes".into(), format: DocumentFormat::PlainText,
+        source_code: "{{gross}}".into(), renderer_version: common::text_template::VERSION.into(), pdf_layout: None, created_by: None,
+    }).await.unwrap();
+    server::table_definition::apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
+        profile_name: f.profile.clone(), template_name: template.template_name.clone(), template_version_id: template.id,
+        tables: vec![InvoiceTemplateTableDefinition {
+            collection_path: String::new(),
+            definition: Some(PostTableDefinitionRequest {
+                profile_name: f.profile.clone(), table_name: "quotes".into(),
+                columns: vec![column("Date", "date"), column("Order", "link(orders)"), column("Gross", "numeric")],
+                row_display_columns: vec!["Date".into()], ..Default::default()
+            }),
+        }],
+        field_bindings: vec![InvoiceTemplateFieldBinding {
+            field_path: "gross".into(), column_name: "Gross".into(), ..Default::default()
+        }],
+    }).await.unwrap();
+    f.table("quotes_lines", &[("Job", "link(orders)"), ("Net", "numeric"), ("Rate", "numeric"), ("Category", "text")]).await;
+    f.enable(quotes(&[(Gross, "Gross")])).await;
+    let job = f.post("orders", vec![("Name", text("A"))]).await.unwrap();
+    let id = f.post("quotes", vec![("Date", day("2025-01-01")), ("Order", link(job))]).await.unwrap();
+    let draft = async || documents::list_documents(&f.db, &f.profile, Some("quote"), None, None, Some(id), 1).await.unwrap().remove(0);
+    let before = draft().await;
+    f.post("quotes_lines", vec![("Job", link(job)), ("Net", decimal("10")), ("Rate", decimal("23"))]).await.unwrap();
+    assert_eq!(f.gross(id).await, Some(dec!(12.30)));
+    assert_eq!(draft().await.version_number, before.version_number);
+    let opened = documents::refresh_document_draft(&f.db, documents::FinalizeDocumentInput {
+        profile_name: f.profile.clone(), document_run_id: before.document_run_id, expected_version_number: before.version_number,
+    }, None, None).await.unwrap();
+    assert_ne!(opened.data, before.data);
+}
+
+#[tokio::test]
+async fn outside_scope_rate_problem_and_exact_tax_display() {
+    let f = Fixture::new().await;
+    f.enable(f.family("quotes").await).await;
+    let quote = f.quote("2025-01-01").await;
+    f.line(quote, "30", "5").await.unwrap();
+    let exact = f.breakdown(quote).await.rates.remove(0).exact_tax;
+    f.delete("sadzby_dph", 10).await.unwrap();
+    f.post("quotes_lines", vec![("Owner", link(quote)), ("Net", decimal("1")), ("Category", text("O"))]).await.unwrap();
+    let problem = f.breakdown(quote).await.problem.unwrap();
+    let args = problem.message_args.iter().map(|(key, value)| (key.as_str(), value.clone())).collect::<Vec<_>>();
+    let message = server::i18n::text_args(&problem.message_key, &args);
+    assert!(!message.contains("  "), "{message}");
+    assert_eq!(exact, "1.50");
 }

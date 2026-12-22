@@ -1,6 +1,6 @@
 //! Group net line amounts by UNCL5305 category and rate, rounding tax once per group.
 mod vat_category;
-use bigdecimal::{BigDecimal, num_bigint::BigInt};
+use bigdecimal::{BigDecimal, RoundingMode, num_bigint::BigInt};
 use common::{iso_money::round_money, money::MoneyRounding};
 use rust_decimal::Decimal;
 use rusty_money::{Money, iso};
@@ -97,15 +97,15 @@ pub fn calculate(
     for ((category, rate), base) in bases {
         let money = amount(&base)?;
         let exact_tax = exact_tax(&money, rate);
-        // Keep the full scale where Decimal can represent it. For longer
-        // products HalfUp needs only the first digit after the minor unit.
-        let decimal = |input: &BigDecimal| {
-            let (mantissa, scale) = input.as_bigint_and_exponent();
-            Decimal::try_from_i128_with_scale(i128::try_from(mantissa).ok()?, u32::try_from(scale).ok()?).ok()
-        };
-        let value = decimal(&exact_tax)
-            .or_else(|| decimal(&exact_tax.with_scale(i64::from(decimals + 1))))
-            .ok_or(Error::Overflow)?;
+        // HalfUp only needs the first digit after the minor unit. Expand
+        // negative scales to whole units before converting to Decimal.
+        let scale = exact_tax.fractional_digit_count().clamp(0, i64::from(decimals + 1));
+        let (mantissa, _) = exact_tax.with_scale_round(scale, RoundingMode::Down).into_bigint_and_scale();
+        let value = Decimal::try_from_i128_with_scale(
+            i128::try_from(mantissa).map_err(|_| Error::Overflow)?,
+            scale as u32,
+        )
+        .map_err(|_| Error::Overflow)?;
         let rounded = round_money(Amount::from_decimal(value, currency), MoneyRounding::HalfUp);
         let due = BigInt::from(rounded.amount().mantissa())
             * BigInt::from(10).pow(decimals - rounded.amount().scale());

@@ -74,7 +74,6 @@ fn check_columns(spec: &Spec, tables: &[TableDeclaration], created: &CreatedTabl
         let Some(column) = created.column(declaration, name) else {
             return refuse("server-vat-missing-column");
         };
-        let owner = matches!(role, Role::Owner | Role::SummaryOwner);
         let target = column.field_type.link_target().map(canonical_table_name);
         if !configuration::fits(role, &column.field_type) || (role == Role::SummaryOwner && target != Some(canonical_table_name(&spec.header))) {
             return refuse("server-vat-column");
@@ -89,7 +88,7 @@ fn check_columns(spec: &Spec, tables: &[TableDeclaration], created: &CreatedTabl
         }
         let computed = declaration.scripts.iter().any(|script| same(&script.column))
             || declaration.columns.iter().any(|other| same(&other.name) && other.linked_value.is_some());
-        if computed && (owner || configuration::is_output(role)) {
+        if computed && configuration::is_output(role) {
             return refuse("server-vat-computed-column");
         }
     }

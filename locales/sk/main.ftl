@@ -3593,7 +3593,7 @@ server-vat-missing-column = Tabuľka { $table } nemá stĺpec s názvom { $colum
 server-vat-duplicate-column = Stĺpec { $table }.{ $column } ste vybrali dvakrát. Pre každé pole DPH vyberte samostatný stĺpec.
 server-vat-owner-column = Prepojenie { $table }.{ $column } musí odkazovať na vlastníka v tabuľke { $expected }.
 server-vat-computed-column = Hodnota stĺpca { $table }.{ $column } sa už počíta. Vyberte stĺpec, do ktorého možno zapisovať.
-server-vat-invalid-rate = { $document } ({ $field }): kategória DPH { $category } { $rate } neplatí k dátumu { $date }. Skontrolujte dátum dokladu a tabuľku sadzieb DPH.
+server-vat-invalid-rate = { $document } ({ $field }): kategória DPH { $category }{ $rate } neplatí k dátumu { $date }. Skontrolujte dátum dokladu a tabuľku sadzieb DPH.
 server-vat-incomplete = { $document }: položka { $line } má prázdne pole { $field }. Vyplňte ho a súčty sa vypočítajú.
 server-vat-category = { $document }: Kategória DPH v poli { $field } na položke { $line } je neznáma. Použite S, AE, O, E, Z, K alebo G.
 server-vat-pair = { $document }: Sadzba v poli { $field } na položke { $line } nezodpovedá kategórii DPH.
@@ -3601,16 +3601,17 @@ server-vat-amount = { $document }: Suma v poli { $field } presahuje podporovaný
 server-vat-header = { $document }: pole { $field } je prázdne. Vyplňte ho a súčty sa vypočítajú.
 server-vat-currency = { $document }: Zadajte platný kód meny podľa ISO do poľa { $field }.
 server-vat-binding = Výpočet DPH a celkových súm dokladu
-server-vat-ambiguous-rate = { $document } ({ $field }): pre { $category } { $rate } platí k dátumu { $date } viac dôvodov oslobodenia. Upravte prekrývajúce sa záznamy v tabuľke sadzieb DPH.
+server-vat-ambiguous-rate = { $document } ({ $field }): pre { $category }{ $rate } platí k dátumu { $date } viac dôvodov oslobodenia. Upravte prekrývajúce sa záznamy v tabuľke sadzieb DPH.
 server-vat-global-profile = DPH na dokladoch sa nastavuje v profile, nie pre celú inštaláciu.
 server-vat-no-lines = { $document }: Pred vystavením dokladu pridajte aspoň jednu položku so sumou v poli { $field }.
 server-vat-rounding = { $document }: Suma v poli { $field } na položke { $line } má príliš veľa desatinných miest. Nastavte zaokrúhľovanie tohto stĺpca.
 server-vat-mixed = { $document }: Mena poľa { $field } na položke { $line } sa líši od meny dokladu.
+server-vat-refresh = { $document }: Riadky použité na výpočet DPH z poľa { $field } sa zmenili. Obnovte koncept a skontrolujte súčty.
+server-vat-unlock = { $document }: Riadky použité na výpočet DPH z poľa { $field } sa zmenili. Odomknite faktúru a skontrolujte súčty.
 server-vat-locked-empty = { $document }: Zamknutý doklad nemá úplný rozpis DPH. Odomknite ho a skontrolujte pole { $field }.
 server-vat-needs-column = Určte stĺpec, ktorý obsahuje { $field ->
         [Date] dátum dodania alebo vystavenia
         [Currency] menu
-        [Owner] odkaz na doklad
         [Amount] sumu položky bez DPH
         [Rate] sadzbu DPH
         [Category] kategóriu DPH
