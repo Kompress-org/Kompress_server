@@ -112,6 +112,11 @@ impl CapabilityRegistry {
         self.validate_table_module_write(context.table.table_name, &selected)?;
         let mut output = Vec::new();
         for entry in &selected.entries {
+            // The original line write handles owned collections. Linked collections
+            // are read when opening the draft, not on each calculated totals update.
+            if writer.is_some() && matches!(entry, Module::DocumentsTypst(_) | Module::DocumentsText(_)) {
+                continue;
+            }
             if Some(entry.id()) != writer && let Some(result) = entry.row(tx, phase, context).await? {
                 output.push(result);
             }

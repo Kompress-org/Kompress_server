@@ -697,3 +697,43 @@ async fn breakdown_requires_read_access_to_the_document() {
     let error = f.service.get_vat_breakdown(request(actor, input)).await.unwrap_err();
     assert_eq!(error.code(), Code::PermissionDenied);
 }
+
+#[tokio::test]
+async fn shared_order_line_updates_vat_without_writing_a_draft() {
+    use common::proto::kompress::table_definition::{ApplyInvoiceTemplateTableRequest, InvoiceTemplateFieldBinding, InvoiceTemplateTableDefinition};
+    use server::documents::{self, DocumentFormat, DocumentTemplateVersionInput};
+    let f = Fixture::new().await;
+    enable_profile_modules(&f.db, &f.profile, &[DocumentFormat::PlainText.module_id()]).await;
+    f.table("orders", &[("Name", "text")]).await;
+    let template = documents::register_document_template_version(&f.db, DocumentTemplateVersionInput {
+        template_name: "quote".into(), input_table_name: "quotes".into(), format: DocumentFormat::PlainText,
+        source_code: "{{gross}}".into(), renderer_version: common::text_template::VERSION.into(), pdf_layout: None, created_by: None,
+    }).await.unwrap();
+    server::table_definition::apply_invoice_template_table(&f.db, ApplyInvoiceTemplateTableRequest {
+        profile_name: f.profile.clone(), template_name: template.template_name.clone(), template_version_id: template.id,
+        tables: vec![InvoiceTemplateTableDefinition {
+            collection_path: String::new(),
+            definition: Some(PostTableDefinitionRequest {
+                profile_name: f.profile.clone(), table_name: "quotes".into(),
+                columns: vec![column("Date", "date"), column("Order", "link(orders)"), column("Gross", "numeric")],
+                row_display_columns: vec!["Date".into()], ..Default::default()
+            }),
+        }],
+        field_bindings: vec![InvoiceTemplateFieldBinding {
+            field_path: "gross".into(), column_name: "Gross".into(), ..Default::default()
+        }],
+    }).await.unwrap();
+    f.table("quotes_lines", &[("Job", "link(orders)"), ("Net", "numeric"), ("Rate", "numeric"), ("Category", "text")]).await;
+    f.enable(quotes(&[(Gross, "Gross")])).await;
+    let job = f.post("orders", vec![("Name", text("A"))]).await.unwrap();
+    let id = f.post("quotes", vec![("Date", day("2025-01-01")), ("Order", link(job))]).await.unwrap();
+    let draft = async || documents::list_documents(&f.db, &f.profile, Some("quote"), None, None, Some(id), 1).await.unwrap().remove(0);
+    let before = draft().await;
+    f.post("quotes_lines", vec![("Job", link(job)), ("Net", decimal("10")), ("Rate", decimal("23"))]).await.unwrap();
+    assert_eq!(f.gross(id).await, Some(dec!(12.30)));
+    assert_eq!(draft().await.version_number, before.version_number);
+    let opened = documents::refresh_document_draft(&f.db, documents::FinalizeDocumentInput {
+        profile_name: f.profile.clone(), document_run_id: before.document_run_id, expected_version_number: before.version_number,
+    }, None, None).await.unwrap();
+    assert_ne!(opened.data, before.data);
+}
