@@ -199,6 +199,18 @@ async fn only_the_worker_learns_sent_and_a_restart_retries_only_the_archive(pool
         "SELECT EXISTS (SELECT 1 FROM table_row_locks WHERE owner_ref = $1 AND lock_level = 'sealed')",
     ).bind(delivery.submission_key).fetch_one(&pool).await.unwrap());
 
+    let mut sender = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM doc_runs WHERE id = $1 FOR UPDATE")
+        .bind(revision.document_id).execute(&mut *sender).await.unwrap();
+    {
+        let archiving = archive::archive_delivery(&db, PROFILE, id, None);
+        tokio::pin!(archiving);
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(300), &mut archiving).await.is_err());
+        sqlx::query("SELECT id FROM einvoicing_deliveries WHERE id = $1 FOR UPDATE NOWAIT")
+            .bind(id).execute(&mut *sender).await.unwrap();
+    }
+    sender.rollback().await.unwrap();
+
     // Restart at the boundary between the two commits. Fail the second entry
     // twice and check that the first entry never escapes the transaction.
     let restarted = crate::db::DatabaseContext::uncached(pool.clone());
