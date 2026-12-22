@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use common::alias::{canonical_alias, canonical_table_name};
 use common::blueprint::ColumnDeclaration;
 use common::field_type::FieldType;
 use common::proto::kompress::einvoicing::{
@@ -134,6 +135,17 @@ impl Dependency {
         })
     }
 
+    fn select_link(&mut self, alias: &str) -> Result<(String, String), Status> {
+        let physical = self.names.physical(alias)?;
+        let target = self.columns.iter().find(|c| c.physical_name == physical)
+            .and_then(|c| c.field_type.link_target()).ok_or_else(|| {
+                i18n::status_args(Code::InvalidArgument, "server-vat-column", &[
+                    ("table", self.name.clone()), ("column", alias.into()), ("expected", "link".into()),
+                ])
+            })?.to_owned();
+        Ok((self.select(alias, &[FieldType::Link(target.clone())])?, target))
+    }
+
     fn select(&mut self, alias: &str, expected: &[FieldType]) -> Result<String, Status> {
         let physical = self.names.physical(alias)?;
         let column = self.columns.iter().find(|c| c.physical_name == physical).ok_or_else(invalid)?;
@@ -164,15 +176,8 @@ pub(super) async fn prepare(db: &mut PgConnection, request: PreparePresetRequest
     let profile = &request.profile_name;
     super::service::require_enabled(db, profile).await?;
     let mut rows = Dependency::load(db, profile, &request.lines_table).await?;
-    let physical = rows.names.physical(&request.parent_link)?;
-    let target = rows.columns.iter().find(|c| c.physical_name == physical)
-        .and_then(|c| c.field_type.link_target()).ok_or_else(|| {
-            i18n::status_args(Code::InvalidArgument, "server-vat-column", &[
-                ("table", rows.name.clone()), ("column", request.parent_link.clone()), ("expected", "link".into()),
-            ])
-        })?;
-    let mut parent = Dependency::load(db, profile, target).await?;
-    let link = rows.select(&request.parent_link, &[FieldType::Link(target.to_owned())])?;
+    let (link, target) = rows.select_link(&request.parent_link)?;
+    let mut parent = Dependency::load(db, profile, &target).await?;
     let mut lines = BTreeMap::new();
     for field in request.lines {
         use FieldType::*;
@@ -197,6 +202,7 @@ pub(super) async fn prepare(db: &mut PgConnection, request: PreparePresetRequest
     {
         return Err(invalid());
     }
+    let mut linked = BTreeMap::new();
     let mut buyer = BTreeMap::new();
     for field in request.buyer {
         let key = match field.role() {
@@ -212,7 +218,24 @@ pub(super) async fn prepare(db: &mut PgConnection, request: PreparePresetRequest
             Buyer::OrderReference => "Order reference",
             Buyer::Unspecified => return Err(invalid()),
         };
-        if buyer.insert(key, parent.select(&field.column, &[FieldType::Text])?).is_some() {
+        let (via, source) = if field.link_column.is_empty() {
+            (None, &mut parent)
+        } else {
+            let (alias, target) = parent.select_link(&field.link_column)?;
+            let source = if target.eq_ignore_ascii_case(&rows.name) {
+                &mut rows
+            } else if target.eq_ignore_ascii_case(&parent.name) {
+                &mut parent
+            } else {
+                match linked.entry(canonical_table_name(&target)) {
+                    std::collections::btree_map::Entry::Vacant(entry) => entry.insert(Dependency::load(db, profile, &target).await?),
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                }
+            };
+            (Some(alias), source)
+        };
+        let column = source.select(&field.column, &[FieldType::Text])?;
+        if buyer.insert(key, (via, column)).is_some() {
             return Err(invalid());
         }
     }
@@ -225,15 +248,31 @@ pub(super) async fn prepare(db: &mut PgConnection, request: PreparePresetRequest
     }
     let mut setup = recipe_with(format, lines.contains_key("Line ID"));
     existing_rows(&mut setup, format, &rows, &link, &lines, &parent, &buyer);
+    let tables = setup["tables"].as_array_mut().unwrap();
+    tables.extend(linked.values().map(Dependency::declaration));
+    let keep_existing_tables = [rows, parent].into_iter().chain(linked.into_values())
+        .map(|table| BlueprintTableRef { name: table.name, global: false }).collect();
     Ok(PreparePresetResponse {
         blueprint_json: setup.to_string(),
-        keep_existing_tables: [rows.name, parent.name].map(|name| BlueprintTableRef { name, global: false }).into(),
+        keep_existing_tables,
     })
+}
+
+fn free_column(columns: &[Value], name: &str) -> String {
+    let numbered = (2..).map(|n| {
+        let suffix = format!(" {n}");
+        let base = &name[..name.floor_char_boundary(common::alias::MAX_ALIAS_BYTES - suffix.len())];
+        format!("{}{suffix}", base.trim_end())
+    });
+    std::iter::once(name.to_owned()).chain(numbered).find(|candidate| {
+        let key = canonical_alias(candidate);
+        !columns.iter().any(|column| canonical_alias(column["name"].as_str().unwrap()) == key)
+    }).unwrap()
 }
 
 fn existing_rows(
     setup: &mut Value, format: DocumentFormat, rows: &Dependency, link: &str,
-    lines: &BTreeMap<&str, String>, parent: &Dependency, buyer: &BTreeMap<&str, String>,
+    lines: &BTreeMap<&str, String>, parent: &Dependency, buyer: &BTreeMap<&str, (Option<String>, String)>,
 ) {
     const CREDIT: &str = "credit_notes";
     let credit_table = |name: &str| match name {
@@ -279,11 +318,21 @@ fn existing_rows(
     tables.retain(|t| t["name"] != "einvoice_lines");
     let header = tables.iter_mut().find(|t| t["name"] == "einvoices").unwrap();
     let columns = header["columns"].as_array_mut().unwrap();
-    columns.push(json!({"name": parent.name, "field_type": FieldType::Link(parent.name.clone()), "required": true}));
+    let parent_link = free_column(columns, &parent.name);
+    columns.push(json!({"name": parent_link, "field_type": FieldType::Link(parent.name.clone()), "required": true}));
+    let mut links = BTreeMap::new();
+    for (via, _) in buyer.values() {
+        if let Some(alias) = via && !links.contains_key(alias) {
+            let name = free_column(columns, alias);
+            columns.push(json!({"name": name, "linked_value": {"link_column": parent_link, "source_column": alias}}));
+            links.insert(alias, name);
+        }
+    }
     for field in columns {
-        if let Some(source) = buyer.get(field["name"].as_str().unwrap()) {
+        if let Some((via, source)) = buyer.get(field["name"].as_str().unwrap()) {
             field.as_object_mut().unwrap().remove("field_type");
-            field["linked_value"] = json!({"link_column": parent.name, "source_column": source});
+            let link = via.as_ref().map_or(&parent_link, |alias| &links[alias]);
+            field["linked_value"] = json!({"link_column": link, "source_column": source});
         }
     }
     // Import creates linked values after ordinary columns. The blueprint

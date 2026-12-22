@@ -1022,6 +1022,7 @@ pub(crate) struct SourceColumn {
 /// underlying link for source history and access checks.
 pub(super) struct LookupInput {
     pub link: i64,
+    pub via: Option<(SourceColumn, String)>,
     pub target: SourceColumn,
     pub version_column: String,
 }
@@ -1038,7 +1039,10 @@ pub(super) async fn lookup_inputs(
         linked_table_id: i64,
         source_column_id: i64,
         version_column_name: String,
-        direct: bool,
+        parent_table: Option<i64>,
+        parent_column: Option<i64>,
+        parent_version: Option<String>,
+        supported: bool,
         input: String,
         link: String,
     }
@@ -1051,13 +1055,21 @@ pub(super) async fn lookup_inputs(
              FROM inputs i JOIN table_definition_link_projections p ON p.output_column_id = i.source_column_id
              WHERE p.mode = $2
          )
-         SELECT p.output_column_id, p.link_column_id, l.linked_table_id, p.source_column_id,
-                l.version_column_name, output.display_name AS input, via.display_name AS link,
+         SELECT p.output_column_id, COALESCE(parent.column_id, l.column_id) AS link_column_id,
+                l.linked_table_id, p.source_column_id, l.version_column_name,
+                parent.linked_table_id AS parent_table, projected.source_column_id AS parent_column,
+                parent.version_column_name AS parent_version, output.display_name AS input, via.display_name AS link,
                 l.mode = $2 AND NOT EXISTS (SELECT 1 FROM table_definition_links WHERE column_id = p.output_column_id)
-                    AND NOT EXISTS (SELECT 1 FROM table_definition_link_projections WHERE output_column_id = p.link_column_id)
-                    AS direct
+                    AND (projected.output_column_id IS NULL OR (
+                        projected.mode = $2 AND parent.mode = $2 AND output_link.mode = $2
+                        AND NOT EXISTS (SELECT 1 FROM table_definition_link_projections
+                                        WHERE output_column_id IN (parent.column_id, l.column_id))
+                    )) AS supported
          FROM inputs p
-         JOIN table_definition_links l ON l.column_id = p.link_column_id
+         LEFT JOIN table_definition_link_projections projected ON projected.output_column_id = p.link_column_id
+         LEFT JOIN table_definition_links parent ON parent.column_id = projected.link_column_id
+         JOIN table_definition_links output_link ON output_link.column_id = p.link_column_id
+         JOIN table_definition_links l ON l.column_id = COALESCE(projected.source_column_id, p.link_column_id)
          JOIN table_definition_columns output ON output.id = p.output_column_id
          JOIN table_definition_columns via ON via.id = p.link_column_id",
     )
@@ -1066,7 +1078,7 @@ pub(super) async fn lookup_inputs(
     .fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
     let mut inputs = std::collections::HashMap::new();
     for row in rows {
-        if !row.direct {
+        if !row.supported {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument, "server-input-requires-copied",
                 &[("input", row.input), ("link", row.link)],
@@ -1074,6 +1086,8 @@ pub(super) async fn lookup_inputs(
         }
         inputs.insert(row.output_column_id, LookupInput {
             link: row.link_column_id,
+            via: row.parent_table.zip(row.parent_column).zip(row.parent_version)
+                .map(|((table, column), version)| (SourceColumn { table, column }, version)),
             target: SourceColumn { table: row.linked_table_id, column: row.source_column_id },
             version_column: row.version_column_name,
         });

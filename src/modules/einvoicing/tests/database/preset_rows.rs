@@ -28,7 +28,7 @@ fn request<T>(actor: Uuid, body: T) -> Request<T> {
 }
 
 async fn install(pool: &sqlx::PgPool, preset: &str) -> (EinvoicingService, Uuid) {
-    let (db, writer) = setup(pool, &["xml", "einvoicing", "legal_archive"]).await;
+    let (db, writer) = setup(pool, &["xml", "einvoicing"]).await;
     let actor = writer.actor;
     sqlx::query("UPDATE users SET role = 'superadmin' WHERE id = $1")
         .bind(actor)
@@ -48,41 +48,23 @@ async fn install(pool: &sqlx::PgPool, preset: &str) -> (EinvoicingService, Uuid)
         (Buyer::VatId, "IČ DPH"),
         (Buyer::ElectronicAddress, "Adresa"),
     ];
-    create_table(&db, "Odberatelia", &buyer.map(|(_, name)| (name, "text"))).await;
-    create_table(
-        &db,
-        "Zakazky",
-        &[("Klient", "link(Odberatelia)"), ("Objednávka", "text")],
-    )
-    .await;
-    crate::table_definition::add_table_columns(
-        &db,
-        td::AddTableColumnsRequest {
-            profile_name: PROFILE.into(),
-            table_name: "Zakazky".into(),
-            columns: buyer
-                .iter()
-                .map(|(_, name)| td::ColumnDefinition {
-                    name: name.to_string(),
-                    linked_value: Some(td::LinkedValueDefinition {
-                        link_column: "Klient".into(),
-                        source_column: name.to_string(),
-                        mode: td::LinkMode::Lookup.into(),
-                        overridable: false,
-                    }),
-                    ..Default::default()
-                })
-                .collect(),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
+    let direct = preset == "sk-efaktura-peppol-bis3";
+    if direct {
+        create_table(&db, "Note", &[("Firma", "text")]).await;
+    } else {
+        create_table(&db, "Odberatelia", &buyer.map(|(_, name)| (name, "text"))).await;
+        create_table(
+            &db,
+            "Zakazky",
+            &[("Klient", "link(Odberatelia)"), ("Objednávka", "text")],
+        )
+        .await;
+    }
     create_table(
         &db,
         "Tovar",
         &[
-            ("Zákazka", "link(Zakazky)"),
+            ("Zákazka", if direct { "link(Note)" } else { "link(Zakazky)" }),
             ("Názov", "text"),
             ("Číslo", "text"),
             ("JPC", "money"),
@@ -141,9 +123,20 @@ async fn install(pool: &sqlx::PgPool, preset: &str) -> (EinvoicingService, Uuid)
             .map(|(role, column)| api::PresetBuyerColumn {
                 role: role.into(),
                 column: column.into(),
+                link_column: if direct || role == Buyer::OrderReference { "" } else { "Klient" }.into(),
             })
             .collect(),
     };
+    if direct {
+        choice.buyer.truncate(1);
+    } else {
+        let mut bad = choice.clone();
+        bad.buyer[0].link_column = "Objednávka".into();
+        let error = service.prepare_preset(request(actor, bad)).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        assert!(error.message().contains("Objednávka"));
+        choice.buyer[0].link_column = "KLIENT".into();
+    }
     for alias in ["MJ", "USD"] {
         let mut bad = choice.clone();
         bad.lines[2].column = alias.into();
@@ -183,8 +176,7 @@ async fn install(pool: &sqlx::PgPool, preset: &str) -> (EinvoicingService, Uuid)
         );
     }
     choice.lines[0].column = "NÁZOV".into();
-    if preset == "sk-efaktura-peppol-bis3" {
-        choice.buyer.clear();
+    if direct {
         choice.lines.push(api::PresetLineColumn {
             role: Line::UnitCode.into(),
             column: "MJ".into(),
@@ -198,7 +190,26 @@ async fn install(pool: &sqlx::PgPool, preset: &str) -> (EinvoicingService, Uuid)
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(prepared.keep_existing_tables.len(), 2);
+    assert_eq!(prepared.keep_existing_tables.len(), if direct { 2 } else { 3 });
+    let setup: serde_json::Value = serde_json::from_str(&prepared.blueprint_json).unwrap();
+    let tables = setup["tables"].as_array().unwrap();
+    let invoice = tables.iter().find(|table| table["name"] == "einvoices").unwrap();
+    let columns = invoice["columns"].as_array().unwrap();
+    let column = |name: &str| columns.iter().find(|c| c["name"] == name).unwrap();
+    if direct {
+        assert_eq!(column("Note")["field_type"], "text");
+        let link = &column("Buyer name")["linked_value"]["link_column"];
+        assert_eq!(column(link.as_str().unwrap())["field_type"], "link(Note)");
+    } else {
+        assert_eq!(column("Klient")["linked_value"]["link_column"], "Zakazky");
+        assert_eq!(column("Buyer name")["linked_value"]["link_column"], "Klient");
+        assert!(!prepared.blueprint_json.contains("Unit code"));
+        let designs = &setup["profile"]["documents_text"]["templates"];
+        for template in designs.as_array().unwrap() {
+            assert_ne!(template["name"], "Slovenská faktúra");
+            assert_ne!(template["name"], "Slovenský dobropis");
+        }
+    }
     assert!(!prepared.blueprint_json.contains("einvoice_lines"));
     let tables = TableDefinitionService::new(db);
     let plan = tables
@@ -492,6 +503,9 @@ async fn lifecycle(pool: sqlx::PgPool, official: bool) {
     let change = async |qty: &str, total: &str| {
         edit(&rpc, "Tovar", ids[0], &[("PMJ", qty), ("PC", total)]).await
     };
+    edit(&rpc, "Odberatelia", customer, &[("Firma", "Zmena")]).await;
+    assert_eq!(open().await.data["buyer"]["name"], "Zmena");
+    edit(&rpc, "Odberatelia", customer, &[("Firma", "Odberateľ a.s.")]).await;
     change("2", "26.00").await;
     assert_eq!(open().await.data["payable"], "65.89");
     change("3", "39.00").await;
@@ -534,6 +548,7 @@ async fn lifecycle(pool: sqlx::PgPool, official: bool) {
         result
     };
     let checked = review(&version).await;
+    assert!(!checked.issues.iter().any(|issue| issue.message == crate::i18n::text("server-invoice-archive-disabled")));
     assert_eq!(
         checked.provider_check(),
         api::ProviderCheck::Passed,
@@ -566,6 +581,8 @@ async fn lifecycle(pool: sqlx::PgPool, official: bool) {
     edit(&rpc, "Odberatelia", customer, &[("Firma", "Nový názov")]).await;
     let issued = latest("einvoices", invoice).await;
     assert_eq!(issued.state, documents::DocumentState::Finalized);
+    assert!(issued.source_records.iter().any(|source| source.table_name == "Odberatelia"
+        && source.record_id == customer && source.row_version.is_some()));
     assert_eq!(issued.data, draft.data);
     assert_eq!(review(&version).await.xml, checked.xml);
     let sent = rpc
@@ -670,6 +687,7 @@ async fn lifecycle(pool: sqlx::PgPool, official: bool) {
         reviewed.issues
     );
     let xml = reviewed.xml;
+    assert!(xml.contains("unitCode=\"C62\""));
     assert!(xml.contains("<CreditNote ") && xml.contains("FA-17") && xml.contains("65.89"));
 }
 

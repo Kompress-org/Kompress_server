@@ -549,7 +549,12 @@ async fn load_plan(
             let mut steps = Vec::new();
             let mut input = first;
             loop {
-                ensure!(steps.len() < lookups.len(), "Circular document lookup");
+                ensure!(steps.len() < 2 * lookups.len(), "Circular document lookup");
+                // A projected link has no stored position of its own. Follow both
+                // physical links so the parent and its linked row are pinned.
+                if let Some((target, version)) = &input.via {
+                    steps.push(SourceStep { target: *target, version_column: version.clone(), copied: false });
+                }
                 let next = lookups.get(&input.target.column);
                 steps.push(SourceStep {
                     target: repo::SourceColumn {
