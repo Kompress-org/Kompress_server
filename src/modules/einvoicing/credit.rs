@@ -408,10 +408,11 @@ impl Columns {
                 shared.insert(path.clone());
                 continue;
             }
-            for (b, place) in from.map(|b| (b, None)).into_iter().chain(to.map(|b| (b, Some(path.clone())))) {
-                if self.writable(leaf(b)) {
-                    missing.push((self.name(leaf(b)).to_owned(), place));
-                }
+            if let Some(b) = from && !self.computed.contains(&leaf(b)) {
+                missing.push((self.name(leaf(b)).to_owned(), None));
+            }
+            if let Some(b) = to && self.writable(leaf(b)) {
+                missing.push((self.name(leaf(b)).to_owned(), Some(path.clone())));
             }
         }
         fields.retain(|key, _| shared.contains(key));
@@ -499,7 +500,7 @@ fn has_gap(data: &Value, path: &[String]) -> bool {
     value_at(data, &path[..i])
         .and_then(|parent| parent.get(path[i].trim_end_matches("[]")))
         .and_then(Value::as_array)
-        .is_none_or(|rows| rows.iter().any(|row| has_gap(row, &path[i + 1..])))
+        .is_none_or(|rows| rows.is_empty() || rows.iter().any(|row| has_gap(row, &path[i + 1..])))
 }
 
 struct LinkPin {
@@ -647,8 +648,10 @@ impl<'a> CopyPlan<'a> {
             let a = left.map_or(from.column, |p| p.link);
             let b = right.map_or(to.column, |p| p.link);
             let required = right.is_some_and(|p| !p.editable);
-            if required || to_links.contains_key(&to.column)
-                || (right.is_some() && from_links.contains_key(&a))
+            // Repeat links belong to the new document. Let insertion capture
+            // their positions, even for projections that accept a manual value.
+            if !columns.special.contains(&b) && (required || to_links.contains_key(&to.column)
+                || (right.is_some() && from_links.contains_key(&a)))
             {
                 let dest = to_links.get(&b).ok_or_else(incompatible)?;
                 let src = from_links.get(&a).filter(|link| link.target == dest.target)
@@ -699,16 +702,17 @@ impl<'a> CopyPlan<'a> {
             let column = &self.columns.by_id[id];
             let name = &column.display_name;
             let missing = || copy_error(self.columns.name(leaf(from)), name);
-            let mut field = saved.fields.iter().find(|f| f.id == from.column).ok_or_else(missing)?;
+            let mut current = saved;
+            let mut field = current.fields.iter().find(|f| f.id == from.column).ok_or_else(missing)?;
             let mut route = Vec::new();
-            let mut position: Option<&LinkPosition> = None;
+            let mut position: Option<LinkPosition> = None;
             for step in &from.source {
                 route.push(field.id);
                 let pin = match position {
-                    Some(parent) => parent.links.get(&step.version_column),
-                    None => saved.positions.get(&step.version_column),
+                    Some(mut parent) => parent.links.remove(&step.version_column),
+                    None => current.positions.get(&step.version_column).cloned(),
                 };
-                let id = match pin {
+                let id = match &pin {
                     Some(pin) if pin.table == step.target.table => pin.id,
                     Some(_) => return Err(copy_error(&field.name, name)),
                     None if field.value == Cell::Empty => {
@@ -717,11 +721,11 @@ impl<'a> CopyPlan<'a> {
                     }
                     None => field.value.link_id().ok_or_else(|| copy_error(&field.name, name))?,
                 };
-                let source = linked_record(sources, origin, &route, step.target.table, id, pin.map(|p| p.version))
+                let source = linked_record(sources, origin, &route, step.target.table, id, pin.as_ref().map(|p| p.version))
                     .ok_or_else(|| copy_error(&field.name, name))?;
                 let key = (step.target.table, id, source.row_version);
                 let link_name = field.name.clone();
-                let next = match linked.entry(key) {
+                current = match linked.entry(key) {
                     std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                     std::collections::hash_map::Entry::Vacant(entry) => {
                         entry.insert(saved_fields(connection, source).await.map_err(|error| {
@@ -734,9 +738,9 @@ impl<'a> CopyPlan<'a> {
                     }
                 };
                 position = pin;
-                field = next.fields.iter().find(|f| f.id == step.target.column).ok_or_else(missing)?;
+                field = current.fields.iter().find(|f| f.id == step.target.column).ok_or_else(missing)?;
             }
-            let value = if let Some(cell) = position.and_then(|pin| pin.cells.get(&field.physical)) {
+            let value = if let Some(cell) = position.as_ref().and_then(|pin| pin.cells.get(&field.physical)) {
                 if cell.id != field.id || cell.field_type != field.field_type {
                     return Err(copy_error(&field.name, name));
                 }
@@ -1013,6 +1017,32 @@ async fn create_attempt(
         record_id,
         not_copied,
     })
+}
+
+#[cfg(all(test, unix))]
+pub(super) async fn check_lookup_then_copy(db: &DatabaseContext, revision: &DocumentRevisionRequest) {
+    let mut tx = db.begin().await.unwrap();
+    let (invoice, _) = documents::invoice_revision_on(&mut tx, revision).await.unwrap();
+    let mut sources = invoice.source_records;
+    let root = &sources[0];
+    let paths = binding_paths(&mut tx, invoice.schema_id, invoice.template_version_id, root.table_def_id).await.unwrap();
+    let buyer = paths.values().find(|field| field.source.len() == 2).unwrap();
+    let mut saved = saved_fields(&mut tx, root).await.unwrap();
+    // An unpinned LOOKUP leaves the choice of customer version to the job.
+    saved.positions.remove(&buyer.source[0].version_column);
+    let mut other = sources.iter().find(|s| s.table_name == "customers").unwrap().clone();
+    other.row_version = Some(other.row_version.unwrap() + 1);
+    sources.push(other);
+    let mut columns = Columns::default();
+    let name = load_table_column_mappings(&mut *tx, buyer.source[1].target.table, &[]).await.unwrap()
+        .into_iter().find(|c| c.id == leaf(buyer)).unwrap();
+    let output = name.physical_name.clone();
+    columns.by_id.insert(name.id, name);
+    let plan = CopyPlan {
+        columns: &columns, pairs: HashMap::from([(leaf(buyer), buyer.clone())]), pins: HashMap::new(),
+    };
+    let (row, _) = plan.copy(&mut tx, &sources, 0, &saved, "accountant").await.unwrap();
+    assert_eq!(row[&output], Cell::Text("Smith".into()));
 }
 
 #[test]

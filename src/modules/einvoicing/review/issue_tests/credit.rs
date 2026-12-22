@@ -31,6 +31,7 @@ enum Case {
     Linked,
     Empty,
     Lookup,
+    TwoHops,
     Mixed,
     Refreshed,
     Posting,
@@ -41,7 +42,7 @@ enum Case {
 async fn design(db: &DatabaseContext, name: &str, lines: &str, linked: bool, case: Case) {
     let extra = match case {
         Case::Lookup => "{{buyer}}",
-        Case::Linked if linked => "{{invoice_only}}",
+        Case::Linked if linked => "{{invoice_only}}{{buyer}}",
         Case::Linked => "{{credit_only}}{{#fees}}{{amount}}{{/fees}}",
         _ => "",
     };
@@ -95,24 +96,24 @@ async fn design(db: &DatabaseContext, name: &str, lines: &str, linked: bool, cas
         root.push(column("Customer name", "text"));
     } else {
         root.push(td::ColumnDefinition {
-            link_mode: td::LinkMode::Copied.into(),
+            link_mode: if case == Case::TwoHops { td::LinkMode::Lookup } else { td::LinkMode::Copied }.into(),
             ..column("Job", "link(jobs)")
         });
     }
     let mut additional = Vec::new();
+    if case == Case::Lookup || (case == Case::Linked && linked) {
+        root.push(column("Customer", "link(customers)"));
+        root.push(td::ColumnDefinition {
+            name: "Buyer name".into(),
+            linked_value: Some(td::LinkedValueDefinition {
+                link_column: "Customer".into(), source_column: "Name".into(),
+                mode: td::LinkMode::Lookup.into(), overridable: false,
+            }),
+            ..Default::default()
+        });
+        additional.push(("buyer", "Buyer name"));
+    }
     match case {
-        Case::Lookup => {
-            root.push(column("Customer", "link(customers)"));
-            root.push(td::ColumnDefinition {
-                name: "Buyer name".into(),
-                linked_value: Some(td::LinkedValueDefinition {
-                    link_column: "Customer".into(), source_column: "Name".into(),
-                    mode: td::LinkMode::Lookup.into(), overridable: false,
-                }),
-                ..Default::default()
-            });
-            additional.push(("buyer", "Buyer name"));
-        }
         Case::Linked => {
             let pair = if linked { ("invoice_only", "Delivery note") } else { ("credit_only", "Reason") };
             root.push(column(pair.1, "text"));
@@ -336,7 +337,20 @@ async fn scenario(pool: PgPool, case: Case, two_full: bool) {
         private = insert(&db, PROFILE, "regions", &[("Name", "West")]).await.to_string();
         job_columns.push(("Region", "link(regions)"));
     }
-    create_table(&db, "jobs", &job_columns).await;
+    if case == Case::TwoHops {
+        crate::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
+            profile_name: PROFILE.into(), table_name: "jobs".into(),
+            columns: vec![
+                td::ColumnDefinition { name: "Name".into(), field_type: "text".into(), ..Default::default() },
+                td::ColumnDefinition {
+                    name: "Customer".into(), field_type: "link(customers)".into(),
+                    link_mode: td::LinkMode::Copied.into(), ..Default::default()
+                },
+            ], ..Default::default()
+        }).await.unwrap();
+    } else {
+        create_table(&db, "jobs", &job_columns).await;
+    }
     if case == Case::Posting {
         crate::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
             profile_name: PROFILE.into(), table_name: "products".into(),
@@ -418,7 +432,7 @@ async fn scenario(pool: PgPool, case: Case, two_full: bool) {
         "sales",
         &[("Number", "FA-1"), ("Kind", "380"), ("Job", &job.to_string()),
           ("Date", INVOICE_DATE), ("Currency", "EUR"), ("Memo", "Agreed"),
-          ("Customer", if case == Case::Lookup { &buyer } else { "" })],
+          ("Customer", if matches!(case, Case::Lookup | Case::Linked) { &buyer } else { "" })],
     )
     .await;
     let owned = if linked { None } else { Some(insert_item("Owner", sale).await) };
@@ -558,6 +572,10 @@ async fn scenario(pool: PgPool, case: Case, two_full: bool) {
     }
     let invoice = get("sales", sale).await;
     let xml = issue(&invoice).await;
+    if case == Case::TwoHops {
+        crate::modules::einvoicing::credit::check_lookup_then_copy(&db, &revision(&invoice)).await;
+        return;
+    }
     let create = async || {
         exchange
             .create_credit_note(request(
@@ -753,7 +771,8 @@ async fn scenario(pool: PgPool, case: Case, two_full: bool) {
     let note = create().await.unwrap().into_inner();
     assert_eq!(note.table_name, target);
     if case == Case::Linked {
-        assert_eq!(note.not_copied, ["Delivery note", "Fee", "Reason"]);
+        assert_eq!(invoice.data["buyer"], "Smith");
+        assert_eq!(note.not_copied, ["Buyer name", "Delivery note", "Fee", "Reason"]);
     }
     if case == Case::Posting {
         let product = crate::tables_data::get_table_data(&db, GetTableDataRequest {
@@ -930,6 +949,12 @@ async fn a_full_credit_in_flight_blocks_a_second_full_credit(pool: PgPool) {
 #[serial_test::serial]
 async fn credit_lookup_rejects_renamed_buyer(pool: PgPool) {
     scenario(pool, Case::Lookup, false).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn credit_lookup_uses_the_jobs_copied_customer_position(pool: PgPool) {
+    scenario(pool, Case::TwoHops, false).await;
 }
 
 #[sqlx::test(migrations = false)]

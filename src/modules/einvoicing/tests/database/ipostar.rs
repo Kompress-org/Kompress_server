@@ -37,9 +37,12 @@ fn today() -> Date {
 }
 
 async fn profile(pool: &sqlx::PgPool) -> (DatabaseContext, Uuid) {
+    profile_from(pool, presets::recipe(DocumentFormat::PlainText)).await
+}
+
+async fn profile_from(pool: &sqlx::PgPool, setup_json: serde_json::Value) -> (DatabaseContext, Uuid) {
     let (db, writer) = setup(pool, &[]).await;
-    let setup = presets::recipe(DocumentFormat::PlainText);
-    import_blueprint(&db, PROFILE, &setup.to_string(), writer.actor).await;
+    import_blueprint(&db, PROFILE, &setup_json.to_string(), writer.actor).await;
     sqlx::query("UPDATE users SET role = 'accountant' WHERE id = $1")
         .bind(writer.actor).execute(pool).await.unwrap();
     // The invoice grant includes its lines and VAT summary.
@@ -240,9 +243,26 @@ fn verify_invoice(invoice: &api::ReceivedInvoice, participant: &str, reference: 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn credit_account_preset_recalculates_owned_lines_after_transfer(pool: sqlx::PgPool) {
+    credit_owned_lines(pool, presets::recipe(DocumentFormat::PlainText)).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn credit_owned_lines_with_copied_owner(pool: sqlx::PgPool) {
+    let mut setup = presets::recipe(DocumentFormat::PlainText);
+    let lines = setup["tables"].as_array_mut().unwrap().iter_mut()
+        .find(|table| table["name"] == "einvoice_lines").unwrap();
+    let owner = lines["columns"].as_array_mut().unwrap().iter_mut()
+        .find(|column| column["name"] == "Invoice").unwrap();
+    owner["link_mode"] = "Copied".into();
+    credit_owned_lines(pool, setup).await;
+}
+
+async fn credit_owned_lines(pool: sqlx::PgPool, setup: serde_json::Value) {
     use crate::modules::einvoicing::credit;
     use crate::modules::xml::Writer;
-    let (db, actor) = profile(&pool).await;
+    use crate::tables_data::operations::link_positions::Positions;
+    let (db, actor) = profile_from(&pool, setup).await;
     let participant = "0245:1234567890";
     configure(&db, participant, "").await;
     let (record, revision, check) = mapped_invoice(&db, actor, participant, "FA-42", today()).await;
@@ -292,6 +312,14 @@ async fn credit_account_preset_recalculates_owned_lines_after_transfer(pool: sql
     assert_eq!(draft.data["lines"][0]["amount"], "20.00");
     assert_eq!(draft.data["vat"][0]["tax"], "4.60");
     assert_eq!(draft.data["payable"], "24.60");
+    let line = draft.source_records.iter().find(|r| r.table_name == "einvoice_lines").unwrap();
+    let positions = sqlx::query_scalar::<_, sqlx::types::Json<Positions>>(
+        "SELECT positions FROM table_row_link_positions WHERE table_definition_id = $1 AND row_id = $2",
+    ).bind(line.table_def_id).bind(line.record_id).fetch_one(&pool).await.unwrap();
+    assert!(!positions.is_empty());
+    for position in positions.values() {
+        assert_eq!((position.table, position.id), (channel.table_id, credit.record_id));
+    }
 }
 
 #[sqlx::test(migrations = false)]
