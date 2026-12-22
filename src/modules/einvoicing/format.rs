@@ -84,10 +84,45 @@ pub(crate) struct Format {
     pub deadline_days: i32,
 }
 
+/// Leaving out an empty element moves the following ones, so a position means
+/// something else in the mapping than in the written document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// Our check, naming a place of the mapping.
+    Mapping(String),
+    /// Our check, naming an element of the written document.
+    Written(String),
+    /// A validator, which knows only the written document.
+    Validator(String),
+}
+
+impl Place {
+    pub(crate) fn path(&self) -> &str {
+        let (Self::Mapping(path) | Self::Written(path) | Self::Validator(path)) = self;
+        path
+    }
+
+    fn is_own(&self) -> bool {
+        !matches!(self, Self::Validator(_))
+    }
+}
+
+impl From<String> for Place {
+    fn from(path: String) -> Self {
+        Self::Mapping(path)
+    }
+}
+
+impl From<&str> for Place {
+    fn from(path: &str) -> Self {
+        path.to_owned().into()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Issue {
     pub severity: Severity,
-    pub path: String,
+    pub path: Place,
     pub message: String,
 }
 
@@ -95,7 +130,7 @@ impl Issue {
     pub(crate) fn to_proto(&self) -> api::Issue {
         api::Issue {
             severity: self.severity.to_proto() as i32,
-            path: self.path.clone(),
+            path: self.path.path().to_owned(),
             message: self.message.clone(),
             ..Default::default()
         }
@@ -138,15 +173,28 @@ fn location(mapping: &Mapping, path: &str) -> Option<Path> {
     Some(path)
 }
 
-fn source<'a>(export: &'a RenderedMapping, location: &Path) -> Option<(&'a str, &'a str)> {
-    let mapping = &export.mapping;
-    let mut path = location.clone();
+/// The place of the mapping that a finding names. Repeated rows keep their
+/// number, so findings on different rows stay apart.
+fn mapped(export: &RenderedMapping, place: &Place) -> Option<Path> {
+    let path = location(&export.mapping, place.path())?;
+    if matches!(place, Place::Mapping(_)) {
+        return Some(path);
+    }
+    let mut result = path.clone();
+    for (depth, step) in result.elements.iter_mut().enumerate() {
+        if let Some((_, index)) = export.positions.iter().find(|(written, _)| written == &path.elements[..=depth]) {
+            step.index = *index;
+        }
+    }
+    Some(result)
+}
+
+fn source<'a>(mapping: &'a Mapping, place: &Path) -> Option<(&'a str, &'a str)> {
+    let mut path = place.clone();
     let mut table = &mapping.table;
     for depth in 0..path.elements.len() {
-        let index = export.positions.iter().find(|(actual, _)| actual == &location.elements[..=depth])
-            .map_or(path.elements[depth].index, |(_, index)| *index);
         // A repeat uses a single mapping step for every exported row.
-        path.elements[depth].index = 1;
+        let index = std::mem::replace(&mut path.elements[depth].index, 1);
         let repeat = mapping.nodes.iter().find_map(|node| match &node.source {
             Source::Repeat { table, .. } if node.path.elements == path.elements[..=depth] => {
                 Some((table, node.direction.exports()))
@@ -168,36 +216,50 @@ fn source<'a>(export: &'a RenderedMapping, location: &Path) -> Option<(&'a str, 
     }
 }
 
-/// Keep each distinct message once at its exact element or attribute.
-pub(super) fn describe_issues(export: &RenderedMapping, issues: &mut Vec<api::Issue>) {
-    let mut found: Vec<(Option<Path>, api::Issue, Vec<String>)> = Vec::new();
-    for mut issue in issues.drain(..) {
-        let path = location(&export.mapping, &issue.path);
-        if let Some((_, kept, messages)) = found.iter_mut().find(|(previous, kept, messages)| {
-            match (previous, &path) {
-                (Some(a), Some(b)) => a == b,
-                _ => kept.path == issue.path && messages.contains(&issue.message),
-            }
-        }) {
-            if issue.severity() == api::Severity::Error {
-                kept.severity = issue.severity;
-            }
-            if !messages.contains(&issue.message) {
-                messages.push(issue.message);
-            }
-        } else {
-            if let Some((table, column)) = path.as_ref().and_then(|path| source(export, path)) {
-                issue.table_name = table.into();
-                issue.column_name = column.into();
-            }
-            let message = std::mem::take(&mut issue.message);
-            found.push((path, issue, vec![message]));
+/// One message per mistake. At one place our first error is enough, whatever
+/// else we or a validator report there. A warning of ours gives way to our
+/// error and stands beside what a validator reports.
+pub(super) fn describe_issues(export: &RenderedMapping, issues: &[Issue]) -> Vec<api::Issue> {
+    struct Found<'a> {
+        place: Option<Path>,
+        first: &'a Issue,
+        severity: Severity,
+        messages: Vec<&'a str>,
+    }
+    let mut found: Vec<Found<'_>> = Vec::new();
+    for issue in issues {
+        let place = mapped(export, &issue.path);
+        let Some(kept) = found.iter_mut().find(|kept| match (&kept.place, &place) {
+            (Some(a), Some(b)) => a == b,
+            _ => kept.first.path == issue.path && kept.messages.contains(&issue.message.as_str()),
+        }) else {
+            found.push(Found { place, first: issue, severity: issue.severity, messages: vec![&issue.message] });
+            continue;
+        };
+        let own = kept.first.path.is_own();
+        if own && (kept.first.severity == Severity::Error || issue.path.is_own() && issue.severity == Severity::Warning) {
+            continue;
+        }
+        if own && issue.path.is_own() {
+            (kept.first, kept.messages) = (issue, Vec::new());
+        }
+        if issue.severity == Severity::Error {
+            kept.severity = Severity::Error;
+        }
+        if !kept.messages.contains(&issue.message.as_str()) {
+            kept.messages.push(&issue.message);
         }
     }
-    issues.extend(found.into_iter().map(|(_, mut issue, messages)| {
-        issue.message = messages.join("\n");
-        issue
-    }));
+    found.into_iter().map(|kept| {
+        let (table, column) = kept.place.as_ref().and_then(|place| source(&export.mapping, place)).unwrap_or_default();
+        api::Issue {
+            severity: kept.severity.to_proto().into(),
+            message: kept.messages.join("\n"),
+            table_name: table.into(),
+            column_name: column.into(),
+            ..kept.first.to_proto()
+        }
+    }).collect()
 }
 
 #[test]
@@ -206,10 +268,9 @@ fn review_maps_links_repeats_and_positions_and_keeps_distinct_lines() {
     let mut issues = [
         "cac:Buyer", "cac:Buyer/cbc:Name", "SAPI BR-01 /Invoice[1]/cac:Buyer[1]/cbc:Name[1]",
         "cac:Line[2]/cbc:ID", "cac:Line[3]/cbc:ID", "cac:TaxTotal[2]/cbc:TaxAmount", "cbc:CustomizationID",
-    ].map(|path| api::Issue { path: path.into(), message: path.into(), ..Default::default() }).to_vec();
-    issues[0].severity = api::Severity::Warning.into();
-    issues[2].severity = api::Severity::Error.into();
-    describe_issues(&RenderedMapping { mapping, positions: Vec::new() }, &mut issues);
+    ].map(|path| Issue { severity: Severity::Warning, path: Place::Validator(path.into()), message: path.into() });
+    issues[2].severity = Severity::Error;
+    let issues = describe_issues(&RenderedMapping { mapping, positions: Vec::new() }, &issues);
     assert_eq!(issues[0].severity(), api::Severity::Warning);
     assert_eq!(issues[1].severity(), api::Severity::Error);
     assert_eq!(issues[1].message, "cac:Buyer/cbc:Name\nSAPI BR-01 /Invoice[1]/cac:Buyer[1]/cbc:Name[1]");
@@ -221,14 +282,14 @@ fn review_maps_links_repeats_and_positions_and_keeps_distinct_lines() {
 #[test]
 fn review_keeps_element_and_attribute_messages_separate() {
     let mapping = crate::modules::xml::tests::invoice_mapping();
-    let mut issues = [
+    let issues = [
         ("cac:Line[2]/cbc:Quantity", "quantity"),
         ("cac:Line[2]/cbc:Quantity/@unitCode", "unit"),
         ("cac:Line[2]/cbc:Quantity/@unitCode", "invalid"),
         ("cac:Line[2]/cbc:Quantity/@unitCode", "unit"),
         ("cac:Line[2]/cbc:Quantity/@other", "other"),
-    ].map(|(path, message)| api::Issue { path: path.into(), message: message.into(), ..Default::default() }).to_vec();
-    describe_issues(&RenderedMapping { mapping, positions: Vec::new() }, &mut issues);
+    ].map(|(path, message)| Issue { severity: Severity::Error, path: Place::Validator(path.into()), message: message.into() });
+    let issues = describe_issues(&RenderedMapping { mapping, positions: Vec::new() }, &issues);
     assert_eq!(issues.iter().map(|i| i.message.as_str()).collect::<Vec<_>>(), ["quantity", "unit\ninvalid", "other"]);
     assert_eq!(issues[1].column_name, "Unit");
 }
@@ -266,9 +327,9 @@ fn review_uses_the_exported_position_and_names_the_repeated_table() {
     assert_eq!(mapping.mapping, export.mapping);
     assert!(xml.contains("<cbc:ID>2</cbc:ID>"));
     assert_eq!(xml.matches("<cac:TaxTotal>").count(), 1);
-    let mut issues = ["cac:TaxTotal[1]/cbc:TaxAmount", "cac:Line[2]", "cac:Line[2]/cbc:ID"]
-        .map(|path| api::Issue { path: path.into(), ..Default::default() }).to_vec();
-    describe_issues(&mapping, &mut issues);
+    let issues = ["cac:TaxTotal[1]/cbc:TaxAmount", "cac:Line[2]", "cac:Line[2]/cbc:ID"]
+        .map(|path| Issue { severity: Severity::Error, path: Place::Validator(path.into()), message: path.into() });
+    let issues = describe_issues(&mapping, &issues);
     assert_eq!(issues[0].column_name, "5");
     assert_eq!(issues[1].table_name, "invoice_lines");
     assert!(issues[1].column_name.is_empty());
@@ -277,7 +338,7 @@ fn review_uses_the_exported_position_and_names_the_repeated_table() {
     import_only.nodes.iter_mut().find(|node| node.path.to_string() == "cac:Line").unwrap().direction =
         serde_json::from_str(r#""import""#).unwrap();
     let line = location(&import_only, "cac:Line[2]/cbc:Quantity").unwrap();
-    assert!(source(&RenderedMapping { mapping: import_only, positions: Vec::new() }, &line).is_none());
+    assert!(source(&import_only, &line).is_none());
 }
 
 #[tokio::test]
@@ -417,7 +478,7 @@ impl Format {
         {
             issues.push(Issue {
                 severity: Severity::Error,
-                path: String::new(),
+                path: "".into(),
                 message: crate::i18n::text_args("server-invoice-root", &[
                     ("actual", document.name.local.clone()), ("expected", self.root.to_string()),
                 ]),
@@ -430,7 +491,7 @@ impl Format {
         for rule in &self.rules {
             let issue = |detail: String| Issue {
                 severity: rule.severity,
-                path: rule.path.clone(),
+                path: rule.path.as_str().into(),
                 message: if rule.message.is_empty() {
                     detail
                 } else {
@@ -465,7 +526,7 @@ impl Format {
                 Err(_) => {
                     issues.push(Issue {
                         severity: Severity::Warning,
-                        path: self.deadline_path.clone(),
+                        path: self.deadline_path.as_str().into(),
                         message: crate::i18n::text("server-invoice-deadline-date"),
                     });
                     None
@@ -477,7 +538,7 @@ impl Format {
         {
             issues.push(Issue {
                 severity: Severity::Warning,
-                path: self.deadline_path.clone(),
+                path: self.deadline_path.as_str().into(),
                 message: crate::i18n::text_args("server-invoice-late", &[("due", due.to_string())]),
             });
         }

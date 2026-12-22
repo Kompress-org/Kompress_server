@@ -53,7 +53,7 @@ fn issues(format: &Format, xml: &str, today: jiff::civil::Date) -> Vec<(Severity
         .check(&parse(xml).unwrap(), Some(today))
         .issues
         .into_iter()
-        .map(|issue| (issue.severity, issue.path))
+        .map(|issue| (issue.severity, issue.path.path().to_owned()))
         .collect()
 }
 

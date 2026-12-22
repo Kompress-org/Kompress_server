@@ -151,12 +151,6 @@ impl Prepared {
     fn response(&self) -> api::CheckDocumentResponse {
         let mut response = api::CheckDocumentResponse {
             xml: self.xml.clone(),
-            issues: self
-                .checked
-                .issues
-                .iter()
-                .map(|issue| issue.to_proto())
-                .collect(),
             due_date: self
                 .checked
                 .due_date
@@ -175,30 +169,32 @@ impl Prepared {
             provider_findings_omitted: self.checked.omitted,
             sending_state: self.sending_state.into(),
             provider_check: self.checked.provider_check.into(),
+            ..Default::default()
         };
+        let mut issues = self.checked.issues.clone();
         if let Some(channel) = &self.channel && channel.disabled {
             response.can_send = false;
-            response.issues.push(Issue {
+            issues.push(Issue {
                 severity: if self.source == DocumentSource::Draft { Severity::Warning } else { Severity::Error },
-                path: channel.name.clone(),
+                path: channel.name.as_str().into(),
                 message: crate::i18n::text("server-postman-disabled"),
-            }.to_proto());
+            });
         }
         if self.checked.requires_provider && let Some(channel) = &self.channel
             && channel.protocol == Protocol::HttpPost
         {
             response.can_send = false;
-            response.issues.push(Issue {
+            issues.push(Issue {
                 severity: if self.source == DocumentSource::Draft && !self.review_sha256.is_empty() {
                     Severity::Warning
                 } else {
                     Severity::Error
                 },
-                path: channel.name.clone(),
+                path: channel.name.as_str().into(),
                 message: crate::i18n::text("server-invoice-provider-required"),
-            }.to_proto());
+            });
         }
-        super::format::describe_issues(&self.mapping, &mut response.issues);
+        response.issues = super::format::describe_issues(&self.mapping, &issues);
         response
     }
 }
@@ -301,7 +297,7 @@ async fn prepare(
             let checked = Checked {
                 issues: vec![Issue {
                     severity: Severity::Error,
-                    path: channel_name.to_string(),
+                    path: channel_name.into(),
                     message: changed.message().into(),
                 }],
                 ..Default::default()
@@ -311,13 +307,13 @@ async fn prepare(
         if superseded {
             checked.issues.push(Issue {
                 severity: Severity::Error,
-                path: channel_name.to_string(),
+                path: channel_name.into(),
                 message: crate::i18n::text("server-invoice-newer-issue"),
             });
         } else if sending.newer_draft {
             checked.issues.push(Issue {
                 severity: Severity::Error,
-                path: channel_name.to_string(),
+                path: channel_name.into(),
                 message: crate::i18n::text("server-invoice-newer-draft"),
             });
         }
@@ -326,7 +322,7 @@ async fn prepare(
         {
             checked.issues.push(Issue {
                 severity: Severity::Error,
-                path: String::new(),
+                path: "".into(),
                 message: problem.message().into(),
             });
         }
@@ -746,7 +742,7 @@ fn delivery_readiness(channel: &Channel, checked: &mut Checked, severity: Severi
     let Err(problem) = ready(channel) else { return };
     checked.issues.push(Issue {
         severity,
-        path: channel.name.clone(),
+        path: channel.name.as_str().into(),
         message: problem.message().into(),
     });
 }

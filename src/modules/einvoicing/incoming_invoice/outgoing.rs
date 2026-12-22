@@ -1,5 +1,6 @@
 //! Cross-field rules that must run on the issued values, regardless of
 //! which application populated the tables. Incoming parsing stays separate.
+use super::super::format::Place;
 use super::{CAC, CBC, CREDIT_NOTE, INVOICE, Issue, Node, Severity, VatCategory, date};
 use crate::i18n;
 use jiff::civil::Date;
@@ -8,7 +9,7 @@ use jiff::civil::Date;
 struct Findings(Vec<Issue>);
 
 impl Findings {
-    fn warning(&mut self, path: &str, message: String) {
+    fn warning(&mut self, path: impl Into<Place>, message: String) {
         self.0.push(Issue {
             severity: Severity::Warning,
             path: path.into(),
@@ -16,7 +17,7 @@ impl Findings {
         });
     }
 
-    fn error(&mut self, path: &str, message: impl Into<String>) {
+    fn error(&mut self, path: impl Into<Place>, message: impl Into<String>) {
         self.0.push(Issue {
             severity: Severity::Error,
             path: path.into(),
@@ -41,14 +42,14 @@ fn slovak_party(party: Node<'_>, path: &str, issues: &mut Findings) -> bool {
     let address = party.one(CAC, "PostalAddress");
     for field in ["StreetName", "CityName", "PostalZone"] {
         if address.as_ref().ok().and_then(|address| address.value(field).ok()).is_none() {
-            issues.error(&format!("{path}/cac:PostalAddress/cbc:{field}"), i18n::text("server-invoice-address"));
+            issues.error(format!("{path}/cac:PostalAddress/cbc:{field}"), i18n::text("server-invoice-address"));
         }
     }
     let endpoint = party.one(CBC, "EndpointID");
     if !endpoint.is_ok_and(|node| node.attribute("schemeID").ok() == Some("0245")
         && node.text().is_ok_and(|id| digits(id, 10)))
     {
-        issues.error(&format!("{path}/cbc:EndpointID"), i18n::text("server-invoice-endpoint"));
+        issues.error(format!("{path}/cbc:EndpointID"), i18n::text("server-invoice-endpoint"));
     }
     let mut registered = false;
     for company in party.children(CAC, "PartyLegalEntity").flat_map(|entity| entity.children(CBC, "CompanyID")) {
@@ -60,9 +61,9 @@ fn slovak_party(party: Node<'_>, path: &str, issues: &mut Findings) -> bool {
         if !valid_ico(id) {
             let slot = format!("{path}/cac:PartyLegalEntity/cbc:CompanyID");
             if digits(id, 8) {
-                issues.warning(&slot, i18n::text("server-invoice-ico-check-digit"));
+                issues.warning(slot, i18n::text("server-invoice-ico-check-digit"));
             } else {
-                issues.error(&slot, i18n::text("server-invoice-ico"));
+                issues.error(slot, i18n::text("server-invoice-ico"));
             }
         }
     }
@@ -127,7 +128,7 @@ pub(super) fn validate(root: Node<'_>, sending_on: Option<Date>) -> Vec<Issue> {
         let party = root.one(CAC, role).and_then(|node| if representative { Ok(node) } else { node.one(CAC, "Party") });
         let Ok(party) = party else {
             if !representative {
-                issues.error(&format!("{path}/cbc:EndpointID"), i18n::text("server-invoice-routing"));
+                issues.error(format!("{path}/cbc:EndpointID"), i18n::text("server-invoice-routing"));
             }
             continue;
         };
@@ -138,27 +139,27 @@ pub(super) fn validate(root: Node<'_>, sending_on: Option<Date>) -> Vec<Issue> {
         for (index, scheme) in party.children(CAC, "PartyTaxScheme").enumerate() {
             let code = scheme.one(CAC, "TaxScheme").and_then(|tax| tax.value("ID"));
             let id = scheme.value("CompanyID").unwrap_or_default();
-            let slot = format!("{path}/cac:PartyTaxScheme[{}]/cbc:CompanyID", index + 1);
+            let slot = || Place::Written(format!("{path}/cac:PartyTaxScheme[{}]/cbc:CompanyID", index + 1));
             match code {
                 Ok("VAT") => {
                     vat = true;
                     if outside {
-                        issues.error(&slot, i18n::text("server-invoice-outside-vat"));
+                        issues.error(slot(), i18n::text("server-invoice-outside-vat"));
                     } else if sk && !id.strip_prefix("SK").is_some_and(|number| digits(number, 10)) {
-                        issues.error(&slot, i18n::text("server-invoice-invalid-sk-vat"));
+                        issues.error(slot(), i18n::text("server-invoice-invalid-sk-vat"));
                     }
                 }
-                Ok("TAX") if sk && !digits(id, 10) => issues.error(&slot, i18n::text("server-invoice-dic")),
+                Ok("TAX") if sk && !digits(id, 10) => issues.error(slot(), i18n::text("server-invoice-dic")),
                 _ => {}
             }
         }
         if seller {
             seller_sk = sk;
             if sk && !outside && !vat && categories.contains(&VatCategory::Standard) {
-                issues.error(&format!("{path}/cac:PartyTaxScheme/cbc:CompanyID"), i18n::text("server-invoice-seller-sk-vat"));
+                issues.error(format!("{path}/cac:PartyTaxScheme/cbc:CompanyID"), i18n::text("server-invoice-seller-sk-vat"));
             }
         } else if sk && !representative && !registered && !vat {
-            issues.warning(&format!("{path}/cac:PartyLegalEntity/cbc:CompanyID"), i18n::text(if outside {
+            issues.warning(format!("{path}/cac:PartyLegalEntity/cbc:CompanyID"), i18n::text(if outside {
                 "server-invoice-buyer-ico"
             } else {
                 "server-invoice-buyer-id"
@@ -192,7 +193,7 @@ pub(super) fn validate(root: Node<'_>, sending_on: Option<Date>) -> Vec<Issue> {
             if category(group) == Some(VatCategory::ReverseCharge)
                 && !group.value("TaxExemptionReason").is_ok_and(|text| text.to_lowercase().contains("prenesenie daňovej povinnosti"))
             {
-                issues.error(&format!("cac:TaxTotal[{total}]/cac:TaxSubtotal[{subtotal}]/cac:TaxCategory/cbc:TaxExemptionReason"),
+                issues.error(Place::Written(format!("cac:TaxTotal[{total}]/cac:TaxSubtotal[{subtotal}]/cac:TaxCategory/cbc:TaxExemptionReason")),
                     i18n::text("server-invoice-reverse-charge"));
             }
         }

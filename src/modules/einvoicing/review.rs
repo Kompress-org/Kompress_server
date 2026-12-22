@@ -432,7 +432,7 @@ pub(super) async fn preview(
     if let Some(problem) = crate::modules::vat::review_problem(tx, root).await? {
         checked.issues.push(Issue {
             severity: Severity::Error,
-            path: String::new(),
+            path: "".into(),
             message: problem.message().to_owned(),
         });
     }
@@ -445,7 +445,7 @@ pub(super) async fn preview(
     {
         checked.issues.push(Issue {
             severity: Severity::Error,
-            path: String::new(),
+            path: "".into(),
             message: crate::i18n::text("server-invoice-source-used"),
         });
     }
@@ -518,7 +518,7 @@ impl Checked {
         } else if configured {
             self.provider_check = ProviderCheck::Unavailable;
             self.issues.push(Issue {
-                severity: Severity::Warning, path: String::new(),
+                severity: Severity::Warning, path: "".into(),
                 message: crate::i18n::text("server-invoice-local-unavailable"),
             });
         }
@@ -573,7 +573,7 @@ impl Checked {
                     ValidationPhase::Review => (Severity::Warning, crate::i18n::text("server-invoice-review-unavailable")),
                     ValidationPhase::Send => (Severity::Error, error.message().to_owned()),
                 };
-                self.issues.push(Issue { severity, path: String::new(), message });
+                self.issues.push(Issue { severity, path: "".into(), message });
                 return None;
             }
         };
@@ -822,7 +822,7 @@ fn sk_invoice_send_warning_uses_bratislava_midnight_and_stops_after_dispatch() {
     ] {
         let checked = check(EXPECTED, Some(time), date(2027, 1, 5));
         assert!(checked.can_send(), "{:?}", checked.issues);
-        assert_eq!(checked.issues.iter().any(|issue| issue.path == "cbc:IssueDate"
+        assert_eq!(checked.issues.iter().any(|issue| issue.path.path() == "cbc:IssueDate"
             && issue.severity == Severity::Warning), warn, "{time}");
     }
     let summer = EXPECTED.replace("2027-01-05", "2027-07-05");
