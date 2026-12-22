@@ -3550,6 +3550,7 @@ server-credit-pair = Nastavte na kanálu formát dobropisu i jeho mapování XML
 server-credit-type = Přiřaďte kód typu dobropisu k poli v šabloně dokumentu.
 server-credit-issued = Vyberte odeslanou fakturu typu 380.
 server-credit-lines = Pro tabulku { $table } nastavte samostatnou tabulku položek, které patří přímo dobropisu.
+server-preset-selection = Vyberte nastavení, místní tabulku a její propojení na nadřazenou tabulku. Každé povinné pole faktury přiřaďte jednou.
 server-credit-design = Pro tabulku dobropisů vyberte jednu aktivní šablonu dokumentu.
 server-credit-limit = Zkontrolujte měnu a částku dobropisu. Součet včetně již odeslaných dobropisů nesmí překročit částku původní faktury.
 server-correction-original = Vyberte jednu vystavenou původní fakturu z jiného záznamu se stejnými stranami. Zkontrolujte původní číslo, datum a přístupová práva.

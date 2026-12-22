@@ -117,6 +117,7 @@ pub(super) mod database {
     #[cfg(unix)]
     mod after;
     mod ipostar;
+    mod preset_rows;
 
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};

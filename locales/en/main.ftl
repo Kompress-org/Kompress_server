@@ -3550,6 +3550,7 @@ server-credit-pair = Set both the credit note format and its XML mapping on the 
 server-credit-type = Bind the credit note type code to a field in the document design.
 server-credit-issued = Select a sent invoice of type 380.
 server-credit-lines = Set up a separate table of owned credit note lines for table { $table }.
+server-preset-selection = Choose a setup, a local table and its parent link. Assign each required invoice field once.
 server-credit-design = Select a single active document design for the credit note table.
 server-credit-limit = Check the credit currency and amount. The total including previously sent credit notes must not exceed the original invoice amount.
 server-correction-original = Select one issued original invoice from a different record with the same parties. Check the original number, date and access rights.

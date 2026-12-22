@@ -521,6 +521,16 @@ impl Einvoicing for EinvoicingService {
         }))
     }
 
+    async fn prepare_preset(
+        &self,
+        request: Request<PreparePresetRequest>,
+    ) -> Result<Response<PreparePresetResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::PROFILE).await?;
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::ANALYTICS).await?;
+        let mut connection = self.db_pool.acquire().await.map_err(crate::error::internal)?;
+        Ok(Response::new(presets::prepare(&mut connection, request.into_inner()).await?))
+    }
+
     async fn list_presets(
         &self,
         request: Request<ListPresetsRequest>,
