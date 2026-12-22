@@ -9,6 +9,28 @@ use crate::table_definition::managed_table::ManagedColumnDefinition;
 #[derive(Clone, Copy)]
 pub(crate) struct XmlCapability;
 
+// Repeat nodes store their own link. Resolve the implicit parent link the
+// same way as export, including the enclosing scope of a nested repeat.
+async fn parent_links(connection: &mut PgConnection, table: i64) -> Result<Vec<(i64, crate::catalog::shared::collection_route::Via)>, Status> {
+    let mappings = sqlx::query_as::<_, (i64, String)>(
+        "SELECT m.schema_id, m.name FROM xml_mappings m JOIN table_definitions target ON target.id = $1
+         WHERE (m.schema_id = target.schema_id OR target.is_global)
+           AND EXISTS (SELECT 1 FROM xml_mapping_nodes n WHERE n.mapping_id = m.id AND n.repeat_table_id IS NOT NULL)",
+    ).bind(table).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+    let mut links = Vec::new();
+    for (schema, name) in mappings {
+        let (_, template) = super::service::mapping_on(connection, schema, &name).await?;
+        for scope in &template.scopes {
+            if let Some(parent) = scope.parent
+                && let Some(via) = scope.route.as_ref().and_then(|route| route.via.as_ref())
+            {
+                links.push((template.scopes[parent].table_id, via.clone()));
+            }
+        }
+    }
+    Ok(links)
+}
+
 impl Capability for XmlCapability {
     type DefinitionState = ();
     type WriteState = ();
@@ -59,16 +81,20 @@ impl Capability for XmlCapability {
         connection: &mut PgConnection,
         table_definition_id: i64,
     ) -> Result<Vec<(i64, ColumnRestrictions)>, Status> {
-        let ids: Vec<i64> = sqlx::query_scalar!(
+        let mut ids: Vec<i64> = sqlx::query_scalar!(
             "SELECT column_meta.id FROM table_definition_columns column_meta
              WHERE column_meta.table_definition_id = $1
                AND EXISTS (SELECT 1 FROM xml_mapping_nodes node WHERE node.column_id = column_meta.id OR node.via_column_id = column_meta.id)
              ORDER BY column_meta.id",
             table_definition_id,
         )
-        .fetch_all(connection)
+        .fetch_all(&mut *connection)
         .await
         .map_err(crate::error::internal)?;
+        ids.extend(parent_links(connection, table_definition_id).await?.into_iter()
+            .filter_map(|(parent, via)| (parent == table_definition_id).then_some(via.column)));
+        ids.sort_unstable();
+        ids.dedup();
         Ok(ids
             .into_iter()
             .map(|id| {
@@ -105,7 +131,7 @@ impl Capability for XmlCapability {
             .fetch_one(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
-            if used {
+            if used || parent_links(tx, table_id).await?.iter().any(|(_, via)| via.table == table_id) {
                 return Err(crate::i18n::status(
                     tonic::Code::FailedPrecondition,
                     "server-6d2b8e4f0a17",

@@ -716,6 +716,30 @@ async fn empty_collection_still_requires_read_access_for_open_list_and_refresh()
 }
 
 #[tokio::test]
+async fn deleted_middle_record_is_reported_when_opening_the_draft() {
+    let db = setup_isolated_db().await;
+    let profile = unique_profile_name();
+    let config = setup(&db, &profile).await;
+    let name = config.template_name.clone();
+    apply_invoice_template_table(&db, config).await.unwrap();
+    let order = insert_source_row(&db, &profile, "zakazka", &[("Name", Kind::Text("Job".into()))]).await;
+    let invoice = insert_source_row(&db, &profile, "faktura", &[
+        ("Number", Kind::Text("A".into())),
+        ("Job", Kind::Link(LinkValue { id: order.record_id, version: None })),
+    ]).await;
+    let draft = automatic_document(&db, &profile, &name, invoice.record_id).await;
+    let source = server::catalog::shared::table_source::load(&*db, order.table_def_id).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {} SET deleted = TRUE WHERE id = $1", source.physical_relation())))
+        .bind(order.record_id).execute(&db).await.unwrap();
+    let error = refresh_document_draft(&db, FinalizeDocumentInput {
+        profile_name: profile, document_run_id: draft.document_run_id, expected_version_number: draft.version_number,
+    }, None, None).await.unwrap_err();
+    let status = error.downcast_ref::<tonic::Status>().unwrap();
+    assert_eq!(status.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(status.metadata().get("kompress-message-key").unwrap(), "server-document-record-missing");
+}
+
+#[tokio::test]
 async fn partial_copy_binds_the_existing_collection_by_its_public_column_name() {
     use common::proto::kompress::table_definition::CopyProfileRequest;
     let db = setup_isolated_db().await;

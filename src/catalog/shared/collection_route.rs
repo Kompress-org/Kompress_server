@@ -2,7 +2,6 @@ use sqlx::PgConnection;
 use std::collections::HashSet;
 use tonic::{Code, Status};
 
-use crate::catalog::repo::columns;
 use crate::table_definition::lifecycle_policy::load_table_lifecycle_policy;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -14,8 +13,27 @@ pub(crate) struct Via {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CollectionRoute {
+    pub column: i64,
     pub link: String,
     pub via: Option<Via>,
+}
+
+#[derive(sqlx::FromRow)]
+struct StoredLink {
+    id: i64,
+    physical_name: String,
+    display_name: String,
+    target: i64,
+}
+
+async fn stored_links(db: &mut PgConnection, table: i64) -> Result<Vec<StoredLink>, Status> {
+    sqlx::query_as(
+        "SELECT col.id, col.physical_name, col.display_name, link.linked_table_id AS target
+         FROM table_definition_links link JOIN table_definition_columns col ON col.id = link.column_id
+         WHERE link.source_table_id = $1 AND col.child_link_column_id IS NULL
+           AND NOT EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.output_column_id = col.id)
+         ORDER BY col.ordinal, col.id",
+    ).bind(table).fetch_all(db).await.map_err(crate::error::internal)
 }
 
 pub(crate) async fn collection_route(
@@ -23,10 +41,10 @@ pub(crate) async fn collection_route(
     table: i64,
     parent: i64,
 ) -> Result<CollectionRoute, Status> {
-    let links = columns::by_table(&mut *db, table).await?;
+    let links = stored_links(db, table).await?;
     let direct = links
         .iter()
-        .filter(|c| c.linked_table_id == Some(parent))
+        .filter(|c| c.target == parent)
         .collect::<Vec<_>>();
     let ambiguous = |names: Vec<String>| {
         crate::i18n::status_args(
@@ -41,9 +59,9 @@ pub(crate) async fn collection_route(
         } else {
             let policy = load_table_lifecycle_policy(&mut *db, table).await?;
             if let Some(link) = policy.owner_link_column
-                && direct.iter().any(|column| column.physical_name == link)
+                && let Some(owner) = direct.iter().find(|column| column.physical_name == link)
             {
-                return Ok(CollectionRoute { link, via: None });
+                return Ok(CollectionRoute { column: owner.id, link, via: None });
             }
             let required = required_columns(db, table).await?;
             let mut preferred = direct
@@ -55,19 +73,18 @@ pub(crate) async fn collection_route(
                 .ok_or_else(|| ambiguous(direct.iter().map(|c| c.display_name.clone()).collect()))?
         };
         return Ok(CollectionRoute {
+            column: link.id,
             link: link.physical_name.clone(),
             via: None,
         });
     }
-    let parent_links = columns::by_table(&mut *db, parent).await?;
+    let parent_links = stored_links(db, parent).await?;
     let mut candidates = Vec::new();
     for row in &links {
-        let Some(target) = row.linked_table_id else {
-            continue;
-        };
+        let target = row.target;
         for via in parent_links
             .iter()
-            .filter(|c| c.linked_table_id == Some(target))
+            .filter(|c| c.target == target)
         {
             candidates.push((row, via, target));
         }
@@ -78,6 +95,7 @@ pub(crate) async fn collection_route(
             "server-collection-no-route",
         )),
         [(row, via, target)] => Ok(CollectionRoute {
+            column: row.id,
             link: row.physical_name.clone(),
             via: Some(Via {
                 table: *target,

@@ -199,7 +199,7 @@ impl Template {
             scopes.push(Scope {
                 table_id: table.id,
                 table_name: table.name.clone(),
-                route: Some(CollectionRoute { link: link.physical.clone(), via: via.clone() }),
+                route: Some(CollectionRoute { column: link.id, link: link.physical.clone(), via: via.clone() }),
                 via_table: via.as_ref().and(link.links_to.as_ref()).map(|table| table.name.clone()),
                 parent: Some(parent),
                 direction,

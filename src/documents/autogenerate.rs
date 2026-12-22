@@ -114,9 +114,6 @@ async fn generate(
             }
             ensure!(matches.len() == 1, "Written table has no unique binding scope");
             let path = matches[0].0.as_str();
-            if links[path].via.is_some() {
-                continue;
-            }
             let scope = &scopes[path];
             if let Some(root_record) = root_of(tx, scopes, links, path, record).await? {
                 roots.insert(root_record);
@@ -419,8 +416,23 @@ pub(super) async fn source_tables(
     Ok(load_plan(tx, schema, version, root, MoneyOutput::Text).await?.source_tables())
 }
 
+pub(super) async fn active_routes(db: &mut sqlx::PgConnection, table: i64) -> Result<Vec<CollectionRoute>> {
+    let designs = sqlx::query_as::<_, (i64, i64, i64)>(
+        "SELECT t.schema_id, t.applied_template_version_id, t.root_table_definition_id
+         FROM active_templates t JOIN table_definitions target ON target.id = $1
+         WHERE (t.schema_id = target.schema_id OR target.is_global)
+           AND EXISTS (SELECT 1 FROM doc_bindings b WHERE b.schema_id = t.schema_id
+                       AND b.template_version_id = t.applied_template_version_id AND b.field_path LIKE '%[]%')",
+    ).bind(table).fetch_all(&mut *db).await?;
+    let mut routes = Vec::new();
+    for (schema, version, root) in designs {
+        routes.extend(load_plan(db, schema, version, root, MoneyOutput::Text).await?.links.into_values());
+    }
+    Ok(routes)
+}
+
 async fn load_plan(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut sqlx::PgConnection,
     schema_id: i64,
     template_id: i64,
     root: i64,
@@ -434,7 +446,7 @@ async fn load_plan(
         schema_id,
         template_id,
     )
-    .fetch_all(&mut **tx)
+    .fetch_all(&mut *tx)
     .await?;
     let mut scopes = BTreeMap::new();
     scopes.insert(
@@ -639,7 +651,7 @@ fn relative_path<'a>(path: &'a str, scope: &str) -> Result<&'a str> {
 }
 
 async fn inferred_scope_table(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut sqlx::PgConnection,
     child: i64,
     root: i64,
 ) -> Result<i64> {
@@ -654,7 +666,7 @@ async fn inferred_scope_table(
     )
     .bind(child)
     .bind(root)
-    .fetch_all(&mut **tx)
+    .fetch_all(&mut *tx)
     .await?;
     ensure!(parents.len() == 1, "Collection has no unique parent table");
     Ok(parents[0])
@@ -918,6 +930,7 @@ fn hydrate<'a>(
                     set_path(&mut data, &child.key, json!([]))?;
                     continue;
                 };
+                read_row(tx, via.table, id, &[], None).await?;
                 let index = source_record(tx, via.table, id, sources, None, None).await?;
                 sources.records[index as usize].collection_link_column_id = Some(via.column);
                 id

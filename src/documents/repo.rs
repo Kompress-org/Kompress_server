@@ -983,7 +983,7 @@ pub(super) struct LookupInput {
 }
 
 pub(super) async fn lookup_inputs(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut sqlx::PgConnection,
     columns: &[i64],
 ) -> Result<std::collections::HashMap<i64, LookupInput>, Status> {
     use common::proto::kompress::table_definition::LinkMode;
@@ -1013,7 +1013,7 @@ pub(super) async fn lookup_inputs(
     )
     .bind(columns)
     .bind(LinkMode::Lookup as i16)
-    .fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    .fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
     let mut inputs = std::collections::HashMap::new();
     for row in rows {
         if !row.direct {
@@ -1035,7 +1035,7 @@ pub(super) async fn lookup_inputs(
 // on that source continues through its named links. Other paths are document
 // structure chosen by the author of an explicit mapping.
 pub(super) async fn linked_path(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut sqlx::PgConnection,
     schema: i64,
     path: &str,
     first: SourceColumn,
@@ -1057,7 +1057,7 @@ pub(super) async fn linked_path(
     )
     .bind(first.table).bind(first.column)
     .bind(canonical_table_name(&relative[0])).bind(canonical_alias(&relative[1]))
-    .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    .fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
     if !qualified {
         return Ok(route);
     }
@@ -1074,7 +1074,7 @@ pub(super) async fn linked_path(
                AND (target.schema_id = $4 OR target.is_global = TRUE)",
         )
         .bind(current.table).bind(current.column).bind(canonical_alias(name)).bind(schema)
-        .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+        .fetch_optional(&mut *tx).await.map_err(crate::error::internal)?;
         let (table, target_name, column) = target.ok_or_else(|| crate::i18n::status_args(
             tonic::Code::InvalidArgument, "server-template-c84faf41eb59",
             &[("v0", pair[0].clone())],

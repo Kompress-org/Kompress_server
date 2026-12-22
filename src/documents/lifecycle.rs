@@ -66,7 +66,9 @@ pub(crate) async fn before_table_delete(
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    if used {
+    if used || super::autogenerate::active_routes(tx, table_id).await.map_err(super::repo::status)?
+        .iter().any(|route| route.via.as_ref().is_some_and(|via| via.table == table_id))
+    {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,
             "server-table-deletion-document",
@@ -101,16 +103,20 @@ pub(crate) async fn column_restrictions(
     connection: &mut PgConnection,
     table_id: i64,
 ) -> Result<Vec<(i64, ColumnRestrictions)>, Status> {
+    let routes = super::autogenerate::active_routes(connection, table_id).await.map_err(super::repo::status)?;
+    let links: Vec<_> = routes.iter().flat_map(|route| {
+        std::iter::once(route.column).chain(route.via.as_ref().map(|via| via.column))
+    }).collect();
     let ids: Vec<i64> = sqlx::query_scalar(
         "SELECT col.id FROM table_definition_columns col
-         WHERE col.table_definition_id = $1 AND EXISTS (
+         WHERE col.table_definition_id = $1 AND (col.id = ANY($2) OR EXISTS (
              SELECT 1 FROM doc_bindings binding
              JOIN active_templates template ON template.schema_id = binding.schema_id
                  AND template.applied_template_version_id = binding.template_version_id
-             WHERE col.id IN (binding.column_definition_id, binding.source_column_definition_id))
+             WHERE col.id IN (binding.column_definition_id, binding.source_column_definition_id)))
          ORDER BY col.id",
     )
-    .bind(table_id)
+    .bind(table_id).bind(&links)
     .fetch_all(connection)
     .await
     .map_err(crate::error::internal)?;

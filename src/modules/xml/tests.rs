@@ -743,6 +743,76 @@ pub(crate) mod database {
         imported.import.as_ref().unwrap().outcome()
     }
 
+    #[sqlx::test(migrations = false)]
+    async fn stored_collection_links_and_their_target_are_protected_by_each_design(pool: sqlx::PgPool) {
+        use common::proto::kompress::table_definition as td;
+        use crate::capabilities::contracts::{Capability, DefinitionContext, DefinitionPhase};
+        use crate::documents::{self, lifecycle};
+        use crate::modules::xml::XmlCapability;
+
+        let (db, _) = setup(&pool, &["xml", "documents_text"]).await;
+        create_table(&db, "jobs", &[("Name", "text")]).await;
+        create_table(&db, "orders", &[("Job", "link(jobs)")]).await;
+        create_table(&db, "items", &[("Job", "link(jobs)"), ("Item", "text")]).await;
+        let version = documents::register_document_template_version(&db, documents::DocumentTemplateVersionInput {
+            template_name: "Invoice".into(), input_table_name: "invoices".into(),
+            format: documents::DocumentFormat::PlainText, source_code: "{{number}} {{#rows}}{{item}}{{/rows}}".into(),
+            renderer_version: common::text_template::VERSION.into(), pdf_layout: None, created_by: None,
+        }).await.unwrap();
+        let column = |name: &str, kind: &str| ColumnDefinition {
+            name: name.into(), field_type: kind.into(), ..Default::default()
+        };
+        let table = |path: &str, name: &str, columns| td::InvoiceTemplateTableDefinition {
+            collection_path: path.into(), definition: Some(PostTableDefinitionRequest {
+                profile_name: PROFILE.into(), table_name: name.into(), columns, ..Default::default()
+            }),
+        };
+        crate::table_definition::apply_invoice_template_table(&db, td::ApplyInvoiceTemplateTableRequest {
+            profile_name: PROFILE.into(), template_name: version.template_name, template_version_id: version.id,
+            tables: vec![
+                table("", "invoices", vec![column("Number", "text"), column("Job", "link(jobs)"),
+                    column("Order", "link(orders)"), ColumnDefinition {
+                        name: "Projected job".into(), linked_value: Some(td::LinkedValueDefinition {
+                            link_column: "Order".into(), source_column: "Job".into(), ..Default::default()
+                        }), ..Default::default()
+                    }]),
+                table("rows[]", "items", vec![]),
+            ],
+            field_bindings: vec![
+                td::InvoiceTemplateFieldBinding { field_path: "number".into(), column_name: "Number".into(), ..Default::default() },
+                td::InvoiceTemplateFieldBinding {
+                    field_path: "rows[].item".into(), collection_path: "rows[]".into(), column_name: "Item".into(),
+                    ..Default::default()
+                },
+            ],
+        }).await.unwrap();
+        service::put_mapping(&db, api::XmlMapping {
+            profile_name: PROFILE.into(), name: "Lines".into(), table_name: "invoices".into(), root_element: "Invoice".into(),
+            nodes: vec![
+                api::XmlMappingNode { path: "Line".into(), repeat_table: "items".into(), column: "Job".into(), ..Default::default() },
+                api::XmlMappingNode { path: "Line/Name".into(), column: "Item".into(), ..Default::default() },
+            ], ..Default::default()
+        }).await.unwrap();
+        let template = service::template(&db, PROFILE, "Lines").await.unwrap();
+        let route = template.scopes[1].route.as_ref().unwrap();
+        let via = route.via.as_ref().unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        for (table, link) in [(template.scopes[0].table_id, via.column), (template.scopes[1].table_id, route.column)] {
+            let columns = lifecycle::column_restrictions(&mut tx, table).await.unwrap();
+            assert!(columns.iter().any(|(id, rule)| *id == link && rule.remove_error.is_some()));
+            let columns = XmlCapability.column_restrictions(&mut tx, table).await.unwrap();
+            assert!(columns.iter().any(|(id, rule)| *id == link && rule.remove_error.is_some()));
+        }
+        let target = DefinitionContext {
+            schema_id: crate::catalog::repo::tables::schema_id_by_id(&mut *tx, via.table).await.unwrap().unwrap(),
+            profile_name: PROFILE, table_definition_id: Some(via.table), table_name: "jobs", global: false, profile_is_new: false,
+        };
+        let error = lifecycle::before_table_delete(&mut tx, DefinitionPhase::BeforeDelete, target).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        let error = XmlCapability.definition(&mut tx, DefinitionPhase::BeforeDelete, target, &[], None).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    }
+
     fn mapping() -> api::XmlMapping {
         let field = |path: &str, column: &str| api::XmlMappingNode {
             path: path.into(),
