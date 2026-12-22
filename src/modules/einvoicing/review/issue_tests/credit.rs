@@ -772,7 +772,8 @@ async fn scenario(pool: PgPool, case: Case, two_full: bool) {
     assert_eq!(note.table_name, target);
     if case == Case::Linked {
         assert_eq!(invoice.data["buyer"], "Smith");
-        assert_eq!(note.not_copied, ["Buyer name", "Delivery note", "Fee", "Reason"]);
+        // The delivery note was empty on the invoice, so nothing is missing.
+        assert_eq!(note.not_copied, ["Buyer name", "Fee", "Reason"]);
     }
     if case == Case::Posting {
         let product = crate::tables_data::get_table_data(&db, GetTableDataRequest {

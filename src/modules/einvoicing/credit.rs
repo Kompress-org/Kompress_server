@@ -389,7 +389,7 @@ impl Columns {
 
     fn select(
         &self, fields: &mut Fields, targets: &mut Fields,
-        invoice: &Mapping, credit: &Mapping, items: i64, lines: i64,
+        invoice: &Mapping, credit: &Mapping, items: i64, lines: i64, issued: &Value,
     ) -> Vec<(String, Option<Vec<String>>)> {
         let mut missing = Vec::new();
         let mut shared = HashSet::new();
@@ -408,7 +408,7 @@ impl Columns {
                 shared.insert(path.clone());
                 continue;
             }
-            if let Some(b) = from && !self.computed.contains(&leaf(b)) {
+            if let Some(b) = from && !self.computed.contains(&leaf(b)) && has_value(issued, path) {
                 missing.push((self.name(leaf(b)).to_owned(), None));
             }
             if let Some(b) = to && self.writable(leaf(b)) {
@@ -490,6 +490,17 @@ impl Columns {
         }
         Ok(())
     }
+}
+
+/// Whether the field says anything, for a line field on any of the lines.
+fn has_value(data: &Value, path: &[String]) -> bool {
+    let Some(i) = path.iter().position(|key| key.ends_with("[]")) else {
+        return !has_gap(data, path);
+    };
+    value_at(data, &path[..i])
+        .and_then(|parent| parent.get(path[i].trim_end_matches("[]")))
+        .and_then(Value::as_array)
+        .is_some_and(|rows| rows.iter().any(|row| has_value(row, &path[i + 1..])))
 }
 
 /// Whether the value is empty, for a line field on any of the lines.
@@ -913,7 +924,7 @@ async fn create_attempt(
         .await.map_err(documents::status)?;
     let columns = Columns::load(&mut tx, &fields, &targets, &issued_mapping, &mapping).await?;
     let missing = columns.select(
-        &mut fields, &mut targets, &issued_mapping, &mapping, items.table, line_table,
+        &mut fields, &mut targets, &issued_mapping, &mapping, items.table, line_table, &snapshot.data,
     );
     let header = CopyPlan::new(
         &mut tx,
