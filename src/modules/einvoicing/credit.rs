@@ -34,7 +34,7 @@ use crate::error::internal;
 use crate::i18n;
 use crate::modules::xml::{
     self,
-    path::{Namespaces, Path},
+    path::Path,
     service::{Mapping, Source, mapping_on},
 };
 use crate::search::{BulkIndexCommandData, IndexCommand, notify_indexer};
@@ -233,12 +233,6 @@ pub(super) async fn within_limit(
             .is_ok_and(|rest| !rest.amount().is_sign_negative()))
 }
 
-#[derive(PartialEq, Eq, Hash)]
-enum Key {
-    Design(Vec<String>),
-    Xml(Path),
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Binding {
     table: i64,
@@ -246,7 +240,7 @@ struct Binding {
     linked: Option<i64>,
 }
 
-type Fields = HashMap<Key, Binding>;
+type Fields = HashMap<Vec<String>, Binding>;
 
 async fn design(
     connection: &mut PgConnection,
@@ -265,7 +259,7 @@ async fn design(
     rows.into_iter()
         .map(|(path, table, column, linked)| {
             Ok((
-                Key::Design(path_segments(&path).map_err(internal)?),
+                path_segments(&path).map_err(internal)?,
                 Binding {
                     table,
                     column,
@@ -274,46 +268,6 @@ async fn design(
             ))
         })
         .collect()
-}
-
-fn xml_fields(mapping: &Mapping) -> Result<Fields, Status> {
-    let mut fields = Fields::new();
-    let namespaces = Namespaces::new(&mapping.namespaces).map_err(internal)?;
-    for node in mapping.nodes.iter().filter(|n| n.direction.exports()) {
-        let (column, linked) = match &node.source {
-            Source::Column { column, .. } => (column, None),
-            Source::Linked { via, column, .. } => (via, Some(column.id)),
-            _ => continue,
-        };
-        let mut path = node.path.clone();
-        for step in &mut path.elements {
-            let name = &mut step.name;
-            name.prefix = namespaces
-                .element(name)
-                .map_err(internal)?
-                .unwrap_or_default();
-            match (name.prefix.as_str(), name.local.as_str()) {
-                (CAC, "CreditNoteLine") => name.local = "InvoiceLine".into(),
-                (CBC, "CreditedQuantity") => name.local = "InvoicedQuantity".into(),
-                _ => {}
-            }
-        }
-        if let Some(name) = &mut path.attribute {
-            name.prefix = namespaces
-                .attribute(name)
-                .map_err(internal)?
-                .unwrap_or_default();
-        }
-        fields.insert(
-            Key::Xml(path),
-            Binding {
-                table: column.table_id,
-                column: column.id,
-                linked,
-            },
-        );
-    }
-    Ok(fields)
 }
 
 struct Lines<'a> {
@@ -635,24 +589,13 @@ pub(super) async fn create(
     let versions: Vec<i64> = sqlx::query_scalar(
         "SELECT applied_template_version_id FROM active_templates WHERE schema_id = $1 AND root_table_definition_id = $2"
     ).bind(schema).bind(mapping.table.id).fetch_all(&mut *tx).await.map_err(internal)?;
-    let (fields, targets) = if versions.is_empty() {
-        (xml_fields(&issued_mapping)?, xml_fields(&mapping)?)
-    } else {
-        let version = match versions.as_slice() {
-            [only] => *only,
-            _ if versions.contains(&snapshot.template_version_id) => snapshot.template_version_id,
-            _ => {
-                return Err(i18n::status(
-                    Code::FailedPrecondition,
-                    "server-credit-design",
-                ));
-            }
-        };
-        (
-            design(&mut tx, schema, snapshot.template_version_id).await?,
-            design(&mut tx, schema, version).await?,
-        )
+    let version = match versions.as_slice() {
+        [only] => *only,
+        _ if versions.contains(&snapshot.template_version_id) => snapshot.template_version_id,
+        _ => return Err(i18n::status(Code::FailedPrecondition, "server-credit-design")),
     };
+    let fields = design(&mut tx, schema, snapshot.template_version_id).await?;
+    let targets = design(&mut tx, schema, version).await?;
     let header = CopyPlan::new(
         &mut tx,
         issued_mapping.table.id,

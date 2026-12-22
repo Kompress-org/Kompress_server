@@ -199,6 +199,9 @@ fn decode(settings: &BlueprintSettings) -> Result<Configuration, Status> {
     for format in &configuration.formats {
         format.to_format()?;
     }
+    for channel in &configuration.channels {
+        storage::credit_pair(&channel.credit_note_format, &channel.credit_note_mapping)?;
+    }
     Ok(configuration)
 }
 
@@ -444,4 +447,17 @@ pub(super) async fn copy(
         .await?;
     }
     Ok(())
+}
+
+#[test]
+fn credit_channel_blueprint_requires_both_names() {
+    for (format, mapping) in [("CreditNote", " "), ("", "CreditNote")] {
+        let settings = BlueprintSettings::from([(FIELD.into(), serde_json::json!({
+            "channels": [{
+                "name": "out", "format": "Invoice", "mapping": "Invoice", "protocol": "http_post",
+                "credit_note_format": format, "credit_note_mapping": mapping
+            }]
+        }))]);
+        assert_eq!(decode(&settings).unwrap_err().message(), crate::i18n::text("server-credit-pair"));
+    }
 }

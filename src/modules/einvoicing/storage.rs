@@ -237,6 +237,14 @@ fn validate_participant(participant: &str) -> Result<(), Status> {
     }
 }
 
+pub(super) fn credit_pair<'a>(format: &'a str, mapping: &'a str) -> Result<Option<(&'a str, &'a str)>, Status> {
+    match (format.trim(), mapping.trim()) {
+        ("", "") => Ok(None),
+        ("", _) | (_, "") => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-credit-pair")),
+        pair => Ok(Some(pair)),
+    }
+}
+
 /// Creates or replaces a channel. A header or credential sent with an empty
 /// value keeps its stored value, so clients never need to read secrets back.
 /// A channel always has every credential its protocol needs, set or not.
@@ -256,10 +264,9 @@ pub(crate) async fn save_channel(
     validate_participant(participant_id)?;
     let (format_id, _) = load_format(&mut *connection, &channel.format).await?;
     let mapping_id = find_mapping_id(&mut *connection, schema_id, &channel.mapping).await?;
-    let (credit_format, credit_mapping) = match (channel.credit_note_format.trim(), channel.credit_note_mapping.trim()) {
-        ("", "") => (None, None),
-        ("", _) | (_, "") => return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-credit-pair")),
-        (format, mapping) => (
+    let (credit_format, credit_mapping) = match credit_pair(&channel.credit_note_format, &channel.credit_note_mapping)? {
+        None => (None, None),
+        Some((format, mapping)) => (
             Some(load_format(connection, format).await?.0),
             Some(find_mapping_id(connection, schema_id, mapping).await?),
         ),

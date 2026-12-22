@@ -234,6 +234,9 @@ async fn scenario(pool: PgPool, linked: bool) {
     .unwrap();
     assert_eq!(channel.credit_note_mapping, "CreditNote");
     if !linked {
+        let error = sqlx::query("UPDATE einvoicing_channels SET credit_note_format_id = NULL WHERE name = 'out'")
+            .execute(&pool).await.unwrap_err();
+        assert_eq!(error.as_database_error().unwrap().code().as_deref(), Some("23514"));
         let json = export_blueprint(&db, PROFILE).await;
         import_blueprint(&db, "copy", &json, actor).await;
         let mut copied = service::list_channels(&db, "copy").await.unwrap();
@@ -493,17 +496,7 @@ async fn scenario(pool: PgPool, linked: bool) {
             .unwrap();
         }
         rbac::reload(&pool).await.unwrap();
-        let fallback = create().await.unwrap().into_inner();
-        let xml = xml::service::export_on(
-            &mut db.acquire().await.unwrap(),
-            invoice.schema_id,
-            "CreditNote",
-            fallback.record_id,
-        )
-        .await
-        .unwrap();
-        assert!(xml.contains("<cbc:Name>Original</cbc:Name>"));
-        assert!(xml.contains("<cbc:ID>FA-1</cbc:ID>"));
+        assert_eq!(create().await.unwrap_err().message(), crate::i18n::text("server-credit-design"));
         mapping(&db, true, target, details, "Owner").await;
     }
     let note = create().await.unwrap().into_inner();
