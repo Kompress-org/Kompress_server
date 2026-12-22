@@ -242,7 +242,7 @@ printf '{"version":"%s","issues":[]}' "$1"
     let (issue, rerouted) = tokio::join!(issue, timeout(Duration::from_secs(3), reroute));
     rerouted.expect("the waiting helper must not retain the database connection");
     assert!(issue.requires_reauthorization());
-    assert!(issue.local.as_ref().unwrap().checked.official.is_some());
+    assert!(issue.local.as_ref().unwrap().0.checked.official.is_some());
     let mut tx = single.begin().await.unwrap();
     let stale = issue.freeze(&mut tx, &draft).await.unwrap_err();
     assert_eq!(stale.code(), tonic::Code::Aborted);
@@ -251,6 +251,24 @@ printf '{"version":"%s","issues":[]}' "$1"
     service::put_channel(&db, channel.to_proto(PROFILE))
         .await
         .unwrap();
+    let mut second_mapping = xml::service::get_mapping(&db, PROFILE, "UBL").await.unwrap();
+    second_mapping.name = "Alternate".into();
+    xml::service::put_mapping(&db, second_mapping).await.unwrap();
+    service::put_format(&db, api::Format { name: "Alternate".into(), ..format.to_proto() }).await.unwrap();
+    for change in [
+        "mapping_id = (SELECT id FROM xml_mappings WHERE name = 'Alternate')",
+        "format_id = (SELECT id FROM einvoicing_formats WHERE name = 'Alternate')",
+        "credit_note_format_id = format_id, credit_note_mapping_id = mapping_id",
+        "disabled = TRUE", r#"headers = '{"Authorization":"changed"}'"#,
+        r#"credentials = '{"client_id":"changed"}'"#,
+    ] {
+        let issue = InvoiceIssue::prepare(&single, &revision, review.clone()).await;
+        let mut tx = single.begin().await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE einvoicing_channels SET {change} WHERE id = $1")))
+            .bind(channel.id).execute(&mut *tx).await.unwrap();
+        assert_eq!(issue.freeze(&mut tx, &draft).await.unwrap_err().code(), tonic::Code::Aborted, "{change}");
+        tx.rollback().await.unwrap();
+    }
     for (script, has_report) in [
         (
             r#"while IFS= read -r line; do :; done
@@ -289,7 +307,7 @@ printf '{"version":"%s","issues":[{"layer":"peppol","severity":"error","rule_id"
     different.invoice.xml.push(' ');
     let issue = InvoiceIssue {
         review,
-        local: Some(different),
+        local: Some((different, channel)),
     };
     let mut tx = single.begin().await.unwrap();
     let stale = issue.freeze(&mut tx, &draft).await.unwrap_err();
