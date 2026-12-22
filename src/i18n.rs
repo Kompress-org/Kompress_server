@@ -19,7 +19,7 @@ pub(crate) async fn localized<T>(
     response: impl std::future::Future<Output = T>,
 ) -> T {
     let language = metadata.get("accept-language").and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(['-', ',', ';']).next()).unwrap_or_default();
+        .and_then(|value| value.split(['-', '_', ',', ';']).next()).unwrap_or_default();
     let locale = match language.trim().to_ascii_lowercase().as_str() {
         "sk" => langid!("sk"),
         "cs" => langid!("cs"),

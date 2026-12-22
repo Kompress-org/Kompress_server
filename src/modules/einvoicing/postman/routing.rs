@@ -41,6 +41,13 @@ fn text(element: Option<&XmlElement>, path: &str) -> Result<String, Issue> {
         .ok_or_else(|| missing(path))
 }
 
+pub(in crate::modules::einvoicing) fn document_number(document: &XmlElement) -> Result<String, Issue> {
+    text(child(document, CBC, "ID"), "cbc:ID").map_err(|mut issue| {
+        issue.message = crate::i18n::text("server-invoice-number");
+        issue
+    })
+}
+
 /// `scheme:value` of a party's electronic address.
 pub(in crate::modules::einvoicing) fn participant(
     document: &XmlElement,
@@ -114,7 +121,7 @@ impl Metadata {
             .filter(|version| !version.is_empty())
             .unwrap_or("2.1");
         Ok(Self(digital_postman::Metadata {
-            document_id: text(child(document, CBC, "ID"), "cbc:ID")?,
+            document_id: document_number(document)?,
             document_type_id: format!(
                 "{namespace}::{}##{customization}::{version}",
                 document.name.local
@@ -144,6 +151,7 @@ pub(in crate::modules::einvoicing) async fn validate(
         .map_err(|failure| {
             let key = match failure.kind {
                 FailureKind::InvalidReport => "server-invoice-provider-invalid-report",
+                FailureKind::Http | FailureKind::AccountMismatch => return super::provider_failed(failure),
                 _ => "server-invoice-provider-unavailable",
             };
             crate::i18n::status(tonic::Code::FailedPrecondition, key)

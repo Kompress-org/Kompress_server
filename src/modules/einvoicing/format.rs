@@ -7,7 +7,7 @@ use tonic::Status;
 use super::invalid_format;
 use crate::modules::xml::XmlElement;
 use crate::modules::xml::path::{Name, Namespaces, Path};
-use crate::modules::xml::service::{Mapping, Source};
+use crate::modules::xml::service::{Mapping, RenderedMapping, Source};
 use crate::modules::xml::query::Query;
 
 /// A currency, unit or identification scheme has no value without its UBL text.
@@ -105,89 +105,99 @@ impl Issue {
 /// Locations can include the provider and rule, an absolute XPath or
 /// a relative mapping path. Keep the original text for the detail view.
 fn location(mapping: &Mapping, path: &str) -> Option<Path> {
-    let path = path.split_ascii_whitespace().last()?.trim_start_matches('/');
-    if !path.contains([':', '/']) && !mapping.nodes.iter().any(|node| node.path.to_string() == path) {
-        return None;
-    }
-    let mut path = Path::parse(&path.replace("*:", "")).ok()?;
+    // Strip namespace syntax before splitting steps. A URI can itself contain slashes.
+    static NAMES: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?:Q\{([^}]*)\}|\*:)([\w.-]+)(?:\[namespace-uri\(\)\s*=\s*['"]([^'"]*)['"]\])?"#).unwrap()
+    });
+    let expanded = NAMES.replace_all(path, |parts: &regex::Captures<'_>| {
+        let local = &parts[2];
+        let uri = parts.get(1).or_else(|| parts.get(3)).map(|m| m.as_str());
+        match mapping.namespaces.iter().find(|(_, value)| Some(value.as_str()) == uri) {
+            Some((prefix, _)) if !prefix.is_empty() => format!("{prefix}:{local}"),
+            _ => local.to_owned(),
+        }
+    });
+    let written = expanded.split_ascii_whitespace().last()?;
+    let qualified = written.contains([':', '/', '@']) || path.contains("*:") || path.contains("Q{");
+    let mut path = Path::parse(written.trim_start_matches('/')).ok()?;
     if path.elements.first().is_some_and(|step| step.name.local == mapping.root.local) {
         path.elements.remove(0);
-    }
-    for step in &mut path.elements {
-        step.name.prefix.clear();
-    }
-    (!path.elements.is_empty()).then_some(path)
-}
-
-fn source<'a>(mapping: &'a Mapping, location: &Path) -> Option<(&'a str, &'a str)> {
-    let mut matches = mapping.nodes.iter().filter(|node| {
-        node.direction.exports() && node.path.attribute == location.attribute
-            && node.path.elements.len() == location.elements.len()
-            && node.path.elements.iter().zip(&location.elements).enumerate().all(|(depth, (expected, actual))| {
-                expected.name.local == actual.name.local && (expected.index == actual.index
-                    || mapping.nodes.iter().any(|repeat| matches!(repeat.source, Source::Repeat { .. })
-                        && repeat.path.elements == node.path.elements[..=depth]))
-            })
-    });
-    let node = matches.next()?;
-    if matches.next().is_some() {
+    } else if !qualified && !mapping.nodes.iter().any(|node| node.path == path) {
         return None;
     }
+    for (depth, step) in path.elements.iter_mut().enumerate() {
+        if step.name.prefix.is_empty() || !mapping.namespaces.iter().any(|(prefix, _)| prefix == &step.name.prefix) {
+            let mut candidates = mapping.nodes.iter().filter(|node| node.direction.exports())
+                .filter_map(|node| node.path.elements.get(depth))
+                .filter(|candidate| candidate.name.local == step.name.local);
+            if let Some(first) = candidates.next() && candidates.all(|other| other.name == first.name) {
+                step.name.clone_from(&first.name);
+            }
+        }
+    }
+    Some(path)
+}
+
+fn source<'a>(export: &'a RenderedMapping, location: &Path) -> Option<(&'a str, &'a str)> {
+    let mapping = &export.mapping;
+    let mut path = location.clone();
+    let mut table = &mapping.table;
+    for depth in 0..path.elements.len() {
+        let index = export.positions.iter().find(|(actual, _)| actual == &location.elements[..=depth])
+            .map_or(path.elements[depth].index, |(_, index)| *index);
+        // A repeat uses a single mapping step for every exported row.
+        path.elements[depth].index = 1;
+        let repeat = mapping.nodes.iter().find_map(|node| match &node.source {
+            Source::Repeat { table, .. } if node.path.elements == path.elements[..=depth] => {
+                Some((table, node.direction.exports()))
+            }
+            _ => None,
+        });
+        match repeat {
+            Some((_, false)) => return None,
+            Some((repeated, true)) => table = repeated,
+            None => path.elements[depth].index = index,
+        }
+    }
+    let node = mapping.nodes.iter().find(|node| node.direction.exports() && node.path == path)?;
     match &node.source {
         Source::Linked { via, column, .. } => Some((&via.links_to.as_ref()?.name, &column.name)),
-        Source::Column { column, .. } => {
-            let table = if mapping.table.id == column.table_id {
-                &mapping.table
-            } else {
-                mapping.nodes.iter().find_map(|node| match &node.source {
-                    Source::Repeat { table, .. } if table.id == column.table_id => Some(table),
-                    _ => None,
-                })?
-            };
-            Some((&table.name, &column.name))
-        }
-        Source::Constant(_) | Source::Repeat { .. } => None,
+        Source::Column { column, .. } => Some((&table.name, &column.name)),
+        Source::Repeat { table, .. } => Some((&table.name, "")),
+        Source::Constant(_) => None,
     }
 }
 
-/// Keep the most specific path. Separate occurrences of a repeated line
-/// and unrelated messages without a field remain separate.
-pub(super) fn describe_issues(mapping: &Mapping, issues: &mut Vec<api::Issue>) {
-    let mut found: Vec<(Option<Path>, api::Issue)> = Vec::new();
+/// Keep each distinct message once at its exact element or attribute.
+pub(super) fn describe_issues(export: &RenderedMapping, issues: &mut Vec<api::Issue>) {
+    let mut found: Vec<(Option<Path>, api::Issue, Vec<String>)> = Vec::new();
     for mut issue in issues.drain(..) {
-        let path = location(mapping, &issue.path);
-        if let Some((table, column)) = path.as_ref().and_then(|path| source(mapping, path)) {
-            issue.table_name = table.into();
-            issue.column_name = column.into();
-        }
-        if let Some((previous, kept)) = found.iter_mut().find(|(previous, kept)| {
+        let path = location(&export.mapping, &issue.path);
+        if let Some((_, kept, messages)) = found.iter_mut().find(|(previous, kept, messages)| {
             match (previous, &path) {
-                (Some(a), Some(b)) => a == b
-                    || (a.attribute.is_none() && b.elements.starts_with(&a.elements))
-                    || (b.attribute.is_none() && a.elements.starts_with(&b.elements)),
-                _ => kept.path == issue.path && kept.message == issue.message,
+                (Some(a), Some(b)) => a == b,
+                _ => kept.path == issue.path && messages.contains(&issue.message),
             }
         }) {
-            let more_specific = path.as_ref().map(|p| p.elements.len()) > previous.as_ref().map(|p| p.elements.len())
-                || (kept.column_name.is_empty() && !issue.column_name.is_empty());
-            let severity = issue.severity();
-            if more_specific {
-                *previous = path;
-                kept.path = issue.path;
-                kept.table_name = issue.table_name;
-                kept.column_name = issue.column_name;
-            }
-            if (more_specific && issue.severity == kept.severity)
-                || (severity == api::Severity::Error && kept.severity() != api::Severity::Error)
-            {
+            if issue.severity() == api::Severity::Error {
                 kept.severity = issue.severity;
-                kept.message = issue.message;
+            }
+            if !messages.contains(&issue.message) {
+                messages.push(issue.message);
             }
         } else {
-            found.push((path, issue));
+            if let Some((table, column)) = path.as_ref().and_then(|path| source(export, path)) {
+                issue.table_name = table.into();
+                issue.column_name = column.into();
+            }
+            let message = std::mem::take(&mut issue.message);
+            found.push((path, issue, vec![message]));
         }
     }
-    issues.extend(found.into_iter().map(|(_, issue)| issue));
+    issues.extend(found.into_iter().map(|(_, mut issue, messages)| {
+        issue.message = messages.join("\n");
+        issue
+    }));
 }
 
 #[test]
@@ -199,18 +209,72 @@ fn review_maps_links_repeats_and_positions_and_keeps_distinct_lines() {
     ].map(|path| api::Issue { path: path.into(), message: path.into(), ..Default::default() }).to_vec();
     issues[0].severity = api::Severity::Warning.into();
     issues[2].severity = api::Severity::Error.into();
-    describe_issues(&mapping, &mut issues);
-    assert_eq!(issues[0].severity(), api::Severity::Error);
+    describe_issues(&RenderedMapping { mapping, positions: Vec::new() }, &mut issues);
+    assert_eq!(issues[0].severity(), api::Severity::Warning);
+    assert_eq!(issues[1].severity(), api::Severity::Error);
+    assert_eq!(issues[1].message, "cac:Buyer/cbc:Name\nSAPI BR-01 /Invoice[1]/cac:Buyer[1]/cbc:Name[1]");
     assert_eq!(issues.iter().map(|i| (i.table_name.as_str(), i.column_name.as_str())).collect::<Vec<_>>(), [
-        ("companies", "Name"), ("invoice_lines", "2"), ("invoice_lines", "2"), ("invoices", "5"), ("", ""),
+        ("", ""), ("companies", "Name"), ("invoice_lines", "2"), ("invoice_lines", "2"), ("invoices", "5"), ("", ""),
     ]);
+}
+
+#[test]
+fn review_keeps_element_and_attribute_messages_separate() {
+    let mapping = crate::modules::xml::tests::invoice_mapping();
+    let mut issues = [
+        ("cac:Line[2]/cbc:Quantity", "quantity"),
+        ("cac:Line[2]/cbc:Quantity/@unitCode", "unit"),
+        ("cac:Line[2]/cbc:Quantity/@unitCode", "invalid"),
+        ("cac:Line[2]/cbc:Quantity/@unitCode", "unit"),
+        ("cac:Line[2]/cbc:Quantity/@other", "other"),
+    ].map(|(path, message)| api::Issue { path: path.into(), message: message.into(), ..Default::default() }).to_vec();
+    describe_issues(&RenderedMapping { mapping, positions: Vec::new() }, &mut issues);
+    assert_eq!(issues.iter().map(|i| i.message.as_str()).collect::<Vec<_>>(), ["quantity", "unit\ninvalid", "other"]);
+    assert_eq!(issues[1].column_name, "Unit");
+}
+
+#[test]
+fn review_understands_validator_locations() {
+    let mapping = crate::modules::xml::tests::invoice_mapping();
+    let expected = location(&mapping, "cac:Line[2]/cbc:Quantity/@unitCode").unwrap();
+    for path in [
+        "BR-1 /*:Invoice[1]/*:Line[2]/*:Quantity[1]/@unitCode",
+        "/*:Invoice[namespace-uri()='urn:inv'][1]/*:Line[namespace-uri()='urn:cac'][2]/*:Quantity[namespace-uri()='urn:cbc'][1]/@unitCode",
+        "/Q{urn:inv}Invoice[1]/Q{urn:cac}Line[2]/Q{urn:cbc}Quantity[1]/@Q{}unitCode",
+    ] {
+        assert_eq!(location(&mapping, path), Some(expected.clone()), "{path}");
+    }
+    assert!(location(&mapping, "/*:Invoice[1]").is_some());
+    assert!(location(&mapping, "@version").is_some());
+    assert_eq!(location(&mapping, "*:ID"), location(&mapping, "cbc:ID"));
+}
+
+#[test]
+fn review_uses_the_exported_position_and_names_the_repeated_table() {
+    use crate::modules::xml::service::{Record, Template};
+    let mapping = crate::modules::xml::tests::invoice_mapping();
+    let record = Record { values: [("5".into(), "2.00".into())].into(), ..Default::default() };
+    let (xml, export) = RenderedMapping::render(&Template::compile(&mapping).unwrap(), &record, mapping).unwrap();
+    let mapping = serde_json::from_str(&serde_json::to_string(&export).unwrap()).unwrap();
+    assert_eq!(xml.matches("<cac:TaxTotal>").count(), 1);
+    let mut issues = ["cac:TaxTotal[1]/cbc:TaxAmount", "cac:Line[2]"]
+        .map(|path| api::Issue { path: path.into(), ..Default::default() }).to_vec();
+    describe_issues(&mapping, &mut issues);
+    assert_eq!(issues[0].column_name, "5");
+    assert_eq!(issues[1].table_name, "invoice_lines");
+    assert!(issues[1].column_name.is_empty());
+    let mut import_only = crate::modules::xml::tests::invoice_mapping();
+    import_only.nodes.iter_mut().find(|node| node.path.to_string() == "cac:Line").unwrap().direction =
+        serde_json::from_str(r#""import""#).unwrap();
+    let line = location(&import_only, "cac:Line[2]/cbc:Quantity").unwrap();
+    assert!(source(&RenderedMapping { mapping: import_only, positions: Vec::new() }, &line).is_none());
 }
 
 #[tokio::test]
 async fn review_messages_follow_the_request_language_and_keep_the_provider_text() {
     for (language, prefix) in [
         ("en", "Provider message"), ("sk-SK", "Správa poskytovateľa"),
-        ("cs", "Zpráva poskytovatele"), ("hu", "A szolgáltató üzenete"),
+        ("cs_CZ", "Zpráva poskytovatele"), ("hu", "A szolgáltató üzenete"),
     ] {
         let mut metadata = tonic::metadata::MetadataMap::new();
         metadata.insert("accept-language", language.parse().unwrap());

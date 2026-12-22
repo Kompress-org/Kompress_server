@@ -56,8 +56,14 @@ fn slovak_party(party: Node<'_>, path: &str, issues: &mut Findings) -> bool {
             continue;
         }
         registered = true;
-        if !company.text().is_ok_and(valid_ico) {
-            issues.error(&format!("{path}/cac:PartyLegalEntity/cbc:CompanyID"), i18n::text("server-invoice-ico"));
+        let id = company.text().unwrap_or_default();
+        if !valid_ico(id) {
+            let slot = format!("{path}/cac:PartyLegalEntity/cbc:CompanyID");
+            if digits(id, 8) {
+                issues.warning(&slot, i18n::text("server-invoice-ico-check-digit"));
+            } else {
+                issues.error(&slot, i18n::text("server-invoice-ico"));
+            }
         }
     }
     registered
@@ -103,12 +109,15 @@ pub(super) fn validate(root: Node<'_>, sending_on: Option<Date>) -> Vec<Issue> {
         issues.error(path, i18n::text("server-peppol-document-type"));
         return issues.0;
     }
-    let groups = root.children(CAC, "TaxTotal").flat_map(|total| total.children(CAC, "TaxSubtotal"))
-        .flat_map(|subtotal| subtotal.children(CAC, "TaxCategory")).collect::<Vec<_>>();
+    let groups = root.children(CAC, "TaxTotal").enumerate().flat_map(|(total, node)| {
+        node.children(CAC, "TaxSubtotal").enumerate().flat_map(move |(subtotal, node)| {
+            node.children(CAC, "TaxCategory").map(move |group| (total + 1, subtotal + 1, group))
+        })
+    }).collect::<Vec<_>>();
     let lines = root.children(CAC, if credit { "CreditNoteLine" } else { "InvoiceLine" })
         .flat_map(|line| line.children(CAC, "Item")).flat_map(|item| item.children(CAC, "ClassifiedTaxCategory"));
     let adjustments = root.children(CAC, "AllowanceCharge").flat_map(|entry| entry.children(CAC, "TaxCategory"));
-    let categories = groups.iter().copied().chain(lines).chain(adjustments).filter_map(category).collect::<Vec<_>>();
+    let categories = groups.iter().map(|&(_, _, group)| group).chain(lines).chain(adjustments).filter_map(category).collect::<Vec<_>>();
     let outside = categories.contains(&VatCategory::OutsideScope);
     let mut seller_sk = false;
     for role in ["AccountingSupplierParty", "AccountingCustomerParty", "TaxRepresentativeParty"] {
@@ -162,27 +171,28 @@ pub(super) fn validate(root: Node<'_>, sending_on: Option<Date>) -> Vec<Issue> {
     {
         issues.error("cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID", i18n::text("server-invoice-original-number"));
     }
-    if seller_sk {
-        match root.value("IssueDate").and_then(date) {
-            Ok(issue_date) => {
-                tax_point(root, issue_date, &mut issues);
-                if sending_on.is_some_and(|today| today != issue_date) {
-                    issues.warning("cbc:IssueDate", i18n::text("server-invoice-send-date"));
-                }
+    match super::super::correction::issue_date(root) {
+        Ok(issue_date) if seller_sk => {
+            tax_point(root, issue_date, &mut issues);
+            if sending_on.is_some_and(|today| today != issue_date) {
+                issues.warning("cbc:IssueDate", i18n::text("server-invoice-send-date"));
             }
-            Err(_) => issues.error("cbc:IssueDate", i18n::text("server-invoice-issue-date")),
         }
+        Ok(_) => {}
+        Err(error) => issues.error("cbc:IssueDate", error.message()),
+    }
+    if seller_sk {
         if root.value("DocumentCurrencyCode").is_ok_and(|currency| currency != "EUR")
             && (root.value("TaxCurrencyCode").ok() != Some("EUR") || !root.children(CAC, "TaxTotal")
                 .any(|total| total.one(CBC, "TaxAmount").and_then(|amount| amount.attribute("currencyID")).ok() == Some("EUR")))
         {
             issues.error("cbc:TaxCurrencyCode", i18n::text("server-invoice-eur-tax"));
         }
-        for (index, group) in groups.into_iter().enumerate() {
+        for (total, subtotal, group) in groups {
             if category(group) == Some(VatCategory::ReverseCharge)
                 && !group.value("TaxExemptionReason").is_ok_and(|text| text.to_lowercase().contains("prenesenie daňovej povinnosti"))
             {
-                issues.error(&format!("cac:TaxTotal/cac:TaxSubtotal[{}]/cac:TaxCategory/cbc:TaxExemptionReason", index + 1),
+                issues.error(&format!("cac:TaxTotal[{total}]/cac:TaxSubtotal[{subtotal}]/cac:TaxCategory/cbc:TaxExemptionReason"),
                     i18n::text("server-invoice-reverse-charge"));
             }
         }

@@ -62,6 +62,10 @@ impl FrozenInvoiceXml {
         serde_json::from_str(&self.mapping).map_err(crate::error::internal)
     }
 
+    pub(super) fn rendered_mapping(&self) -> Result<xml::service::RenderedMapping, Status> {
+        serde_json::from_str(&self.mapping).map_err(crate::error::internal)
+    }
+
     pub(super) fn routed_to(&self, channel: &Channel) -> Result<bool, Status> {
         Ok(self.channel_id == channel.id && self.routing_sha256 == routing_sha256(channel)?)
     }
@@ -495,6 +499,12 @@ fn stale_review() -> Status {
     crate::i18n::status(tonic::Code::Aborted, "server-eaf7a715ee6a")
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ValidationPhase {
+    Review,
+    Send,
+}
+
 /// Runs only after the snapshot transaction has been released. A provider
 /// connection is returned only for the payload it has just accepted.
 impl Checked {
@@ -504,6 +514,7 @@ impl Checked {
         if let Some(report) = &self.official {
             self.issues.extend(report.findings());
         } else if configured {
+            self.provider_check = ProviderCheck::Unavailable;
             self.issues.push(Issue {
                 severity: Severity::Warning, path: String::new(),
                 message: crate::i18n::text("server-invoice-local-unavailable"),
@@ -520,6 +531,7 @@ impl Checked {
         channel: &'a Channel,
         content: &str,
         validators: LocalValidators,
+        phase: ValidationPhase,
     ) -> Option<(digital_postman::Provider<'a>, Option<bool>)> {
         if !self.requires_provider {
             return None;
@@ -552,12 +564,16 @@ impl Checked {
             let report = routing::validate(&provider, &metadata.sender_participant_id, content).await?;
             Ok::<_, Status>((provider, sandbox, report))
         }.await;
-        let Ok((provider, sandbox, report)) = result else {
-            self.issues.push(Issue {
-                severity: Severity::Warning, path: String::new(),
-                message: crate::i18n::text("server-invoice-review-unavailable"),
-            });
-            return None;
+        let (provider, sandbox, report) = match result {
+            Ok(validated) => validated,
+            Err(error) => {
+                let (severity, message) = match phase {
+                    ValidationPhase::Review => (Severity::Warning, crate::i18n::text("server-invoice-review-unavailable")),
+                    ValidationPhase::Send => (Severity::Error, error.message().to_owned()),
+                };
+                self.issues.push(Issue { severity, path: String::new(), message });
+                return None;
+            }
         };
         self.omitted = report.omitted;
         self.issues.extend(report.issues);
@@ -572,38 +588,41 @@ impl Checked {
     }
 }
 
-enum ReviewPhase {
-    Prepare,
-    Issue,
-}
-
 async fn reviewed_preview(
     tx: &mut Transaction<'_, Postgres>,
     draft: &DocumentDataSnapshotRow,
     review: &InvoiceXmlReview,
-    phase: ReviewPhase,
+    expected: Option<&Channel>,
 ) -> Result<(Preview, Channel), Status> {
     let schema = service::require_enabled(tx, &draft.profile_name).await?;
     if schema != draft.schema_id {
         return Err(stale_review());
     }
-    if matches!(phase, ReviewPhase::Issue) {
-        storage::lock_channel(tx, schema, &review.channel).await?;
+    if expected.is_some() {
+        storage::lock_channel(tx, schema, &review.channel).await.map_err(|error| {
+            if error.code() == tonic::Code::NotFound { stale_review() } else { error }
+        })?;
     }
-    let channel = storage::load_channel(tx, schema, &review.channel).await?.for_document(tx, draft).await?;
+    // Compare the entire account before selecting the document's mapping.
+    // Credentials stay in memory and never enter the public review digest.
+    let account = storage::load_channel(tx, schema, &review.channel).await?;
+    if expected.is_some_and(|prepared| prepared != &account) {
+        return Err(stale_review());
+    }
+    let channel = account.clone().for_document(tx, draft).await?;
     let (_, format) = storage::load_format(tx, &channel.format).await?;
     // The local date affects deadline warnings only.
     let result = preview(tx, draft, &channel, &format, jiff::Zoned::now().date(), None).await?;
     if review.review_sha256.is_empty() || result.review_sha256 != review.review_sha256 {
         return Err(stale_review());
     }
-    Ok((result, channel))
+    Ok((result, account))
 }
 
 /// Only the server can pair a helper response with its input.
 pub(crate) struct InvoiceIssue {
     review: InvoiceXmlReview,
-    local: Option<Preview>,
+    local: Option<(Preview, Channel)>,
 }
 
 impl InvoiceIssue {
@@ -623,9 +642,9 @@ impl InvoiceIssue {
     ) -> Self {
         let local = if let Some((mut result, channel, schema)) = Self::candidate(db, revision, &review).await {
             result.checked.validate_external(
-                db, &revision.profile_name, schema, &channel, &result.invoice.xml, validators,
+                db, &revision.profile_name, schema, &channel, &result.invoice.xml, validators, ValidationPhase::Review,
             ).await;
-            Some(result)
+            Some((result, channel))
         } else {
             None
         };
@@ -646,14 +665,14 @@ impl InvoiceIssue {
         if draft.state != documents::DocumentState::Draft {
             return None;
         }
-        let (result, channel) = reviewed_preview(&mut tx, &draft, review, ReviewPhase::Prepare).await.ok()?;
+        let (result, channel) = reviewed_preview(&mut tx, &draft, review, None).await.ok()?;
         tx.rollback().await.ok()?;
-        result.checked.requires_provider.then_some((result, channel, draft.schema_id))
+        Some((result, channel, draft.schema_id))
     }
 
     pub(crate) fn requires_reauthorization(&self) -> bool {
         // Even a failed helper may have taken time while permissions changed.
-        self.local.is_some()
+        self.local.as_ref().is_some_and(|(result, _)| result.checked.requires_provider)
     }
 
     /// Called in the same transaction that verifies and freezes the document.
@@ -662,10 +681,8 @@ impl InvoiceIssue {
         tx: &mut Transaction<'_, Postgres>,
         draft: &DocumentDataSnapshotRow,
     ) -> Result<FrozenInvoiceXml, Status> {
-        let (current, _) = reviewed_preview(tx, draft, &self.review, ReviewPhase::Issue).await?;
-        let Some(local) = self.local else {
-            return if current.checked.requires_provider { Err(stale_review()) } else { Ok(current.invoice) };
-        };
+        let (local, account) = self.local.ok_or_else(stale_review)?;
+        let (current, _) = reviewed_preview(tx, draft, &self.review, Some(&account)).await?;
         // The review covers the revision and format rules. Also compare the
         // exact UTF-8 bytes, digest, channel and route before adding evidence.
         if local.review_sha256 != current.review_sha256 || local.invoice != current.invoice {

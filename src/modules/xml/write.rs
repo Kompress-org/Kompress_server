@@ -16,6 +16,8 @@ use quick_xml::Writer;
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
 use tonic::Status;
 
+use super::mapping::Mapping;
+use super::path::Step;
 use super::read::carried;
 use super::template::{Element, Slot, Template, Value};
 
@@ -30,11 +32,11 @@ pub(crate) struct Record {
     pub children: HashMap<usize, Vec<Record>>,
 }
 
-struct Rendered {
-    name: String,
+struct Rendered<'a> {
+    template: &'a Element,
     attributes: Vec<(String, String)>,
     text: Option<String>,
-    children: Vec<Rendered>,
+    children: Vec<Rendered<'a>>,
 }
 
 #[derive(Default)]
@@ -57,9 +59,47 @@ impl Weight {
 }
 
 pub(crate) fn render(template: &Template, record: &Record) -> Result<String, Status> {
-    let (mut root, _) = element(&template.root, record);
+    serialize(template, element(&template.root, record).0)
+}
+
+/// An omitted sibling can change the position a validator reports. Keep only
+/// displaced paths with the mapping, including the row index of any repeat.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct RenderedMapping {
+    #[serde(flatten)]
+    pub mapping: Mapping,
+    pub positions: Vec<(Vec<Step>, usize)>,
+}
+
+impl RenderedMapping {
+    pub(crate) fn render(template: &Template, record: &Record, mapping: Mapping) -> Result<(String, Self), Status> {
+        let (root, _) = element(&template.root, record);
+        let mut export = Self { mapping, positions: Vec::new() };
+        if let Some(root) = &root {
+            export.collect(root, &mut Vec::new());
+        }
+        Ok((serialize(template, root)?, export))
+    }
+
+    fn collect(&mut self, parent: &Rendered<'_>, path: &mut Vec<Step>) {
+        let mut counts = HashMap::new();
+        for child in &parent.children {
+            let element = child.template;
+            let index = counts.entry(&element.name).or_insert(0);
+            *index += 1;
+            path.push(Step { name: element.name.clone(), index: *index });
+            if element.repeat.is_none() && element.index != *index {
+                self.positions.push((path.clone(), element.index));
+            }
+            self.collect(child, path);
+            path.pop();
+        }
+    }
+}
+
+fn serialize<'a>(template: &'a Template, mut root: Option<Rendered<'a>>) -> Result<String, Status> {
     let root = root.get_or_insert_with(|| Rendered {
-        name: template.root.name.to_string(),
+        template: &template.root,
         attributes: Vec::new(),
         text: None,
         children: Vec::new(),
@@ -127,7 +167,7 @@ fn value(slot: &Slot, record: &Record, weight: &mut Weight, text: bool) -> Optio
     default
 }
 
-fn element(template: &Element, record: &Record) -> (Option<Rendered>, Weight) {
+fn element<'a>(template: &'a Element, record: &Record) -> (Option<Rendered<'a>>, Weight) {
     let mut weight = Weight::default();
     let text = value(&template.text, record, &mut weight, true);
     let unstated = text.is_none() && template.text.export.is_some() && template.attributes_require_text;
@@ -163,7 +203,7 @@ fn element(template: &Element, record: &Record) -> (Option<Rendered>, Weight) {
         }
     }
     let rendered = weight.emits().then(|| Rendered {
-        name: template.name.to_string(),
+        template,
         attributes,
         text,
         children,
@@ -171,10 +211,11 @@ fn element(template: &Element, record: &Record) -> (Option<Rendered>, Weight) {
     (rendered, weight)
 }
 
-fn write(writer: &mut Writer<Vec<u8>>, element: &Rendered) -> Result<(), Status> {
-    let mut start = BytesStart::new(element.name.as_str());
+fn write(writer: &mut Writer<Vec<u8>>, element: &Rendered<'_>) -> Result<(), Status> {
+    let name = element.template.name.to_string();
+    let mut start = BytesStart::new(name.as_str());
     for (name, value) in &element.attributes {
-        carried(value, &format!("'{}/@{name}'", element.name))?;
+        carried(value, &format!("'{}/@{name}'", element.template.name))?;
         start.push_attribute((name.as_str(), value.as_str()));
     }
     if element.text.is_none() && element.children.is_empty() {
@@ -186,7 +227,7 @@ fn write(writer: &mut Writer<Vec<u8>>, element: &Rendered) -> Result<(), Status>
         .write_event(Event::Start(start))
         .map_err(crate::error::internal)?;
     if let Some(text) = &element.text {
-        carried(text, &format!("'{}'", element.name))?;
+        carried(text, &format!("'{}'", element.template.name))?;
         writer
             .write_event(Event::Text(BytesText::new(text)))
             .map_err(crate::error::internal)?;
@@ -195,6 +236,6 @@ fn write(writer: &mut Writer<Vec<u8>>, element: &Rendered) -> Result<(), Status>
         write(writer, child)?;
     }
     writer
-        .write_event(Event::End(BytesEnd::new(element.name.as_str())))
+        .write_event(Event::End(BytesEnd::new(name.as_str())))
         .map_err(crate::error::internal)
 }
