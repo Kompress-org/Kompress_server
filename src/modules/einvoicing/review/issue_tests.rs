@@ -692,6 +692,12 @@ async fn invoice_lock_allows_another_document_and_protects_the_manual_send(pool:
     let xml = issue(&new).await;
     assert_ne!(xml, original);
     assert_eq!(check(&first).await.xml, original);
+    let mut tx = pool.begin().await.unwrap();
+    let old_number_key = documents::invoice_revision_on(&mut tx, &first).await.unwrap()
+        .1.unwrap().number_key.unwrap();
+    let other = Sources { schema_id: schema, table_id: table, record_id: id + 1, tables: &[table] };
+    assert!(storage::original_invoice(&mut tx, &other, &old_number_key, None).await.unwrap().is_none());
+    tx.rollback().await.unwrap();
 
     // Exercise the reservation and outcome without contacting the provider.
     let digest = sha256_hex(xml.as_bytes());

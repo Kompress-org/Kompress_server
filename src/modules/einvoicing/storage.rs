@@ -582,9 +582,15 @@ pub(super) async fn original_invoice(
                     NOT EXISTS (SELECT 1 FROM jsonb_array_elements(issued_sources) source
                                 WHERE ((source->>'table_def_id')::BIGINT = ANY($4)) IS NOT TRUE) AS readable,
                     document_run_id, last_revision, NULL::BIGINT AS delivery_id
-             FROM doc_draft_cycles
+             FROM doc_draft_cycles original
              WHERE schema_id = $1 AND invoice_number_key = $2 AND ($3::DATE IS NULL OR invoice_issue_date = $3)
                AND corrects_xml_sha256 IS NULL AND finalized_at IS NOT NULL AND discarded_at IS NULL
+               AND NOT EXISTS (
+                   SELECT 1 FROM doc_draft_cycles newer
+                   WHERE newer.schema_id = original.schema_id AND newer.document_run_id = original.document_run_id
+                     AND newer.last_revision > original.last_revision
+                     AND newer.finalized_at IS NOT NULL AND newer.discarded_at IS NULL
+               )
              UNION ALL
              SELECT source_table_id, record_id, document_sha256, cardinality(source_table_ids) > 0 AND source_table_ids <@ $4,
                     NULL, NULL, id
