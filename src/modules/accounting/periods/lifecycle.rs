@@ -1021,21 +1021,16 @@ pub(crate) async fn balances_for_role(
 ) -> Result<ListPeriodBalancesResponse, Status> {
     validate_period_id(request.period_id)?;
     crate::modules::accounting::require_enabled_anywhere(db_pool).await?;
-    let period_snapshot_state = sqlx::query!(
-        r#"SELECT status AS "status: PeriodStatus", denomination_balances_frozen, schema_id,
-                  period_end AS "period_end: jiff_sqlx::Date"
-           FROM periods
-           WHERE id = $1"#,
-        request.period_id,
+    let period_snapshot_state = sqlx::query_as::<_, (PeriodStatus, bool, i64, jiff_sqlx::Date)>(
+        "SELECT status, denomination_balances_frozen, schema_id, period_end FROM periods WHERE id = $1",
     )
+    .bind(request.period_id)
     .fetch_optional(db_pool)
     .await
     .map_err(|error| {
         crate::error::internal(format!("Failed to inspect accounting period: {error}"))
     })?;
-    let Some((status, denomination_balances_frozen, schema_id, period_end)) = period_snapshot_state
-        .map(|state| (state.status, state.denomination_balances_frozen, state.schema_id, state.period_end))
-    else {
+    let Some((status, denomination_balances_frozen, schema_id, period_end)) = period_snapshot_state else {
         return Err(crate::i18n::status_args(
             tonic::Code::NotFound,
             "server-template-c29b65925082",
