@@ -39,9 +39,10 @@ impl Binding {
     }
 }
 
-struct SourceStep {
-    target: repo::SourceColumn,
-    version_column: String,
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct SourceStep {
+    pub target: repo::SourceColumn,
+    pub version_column: String,
     copied: bool,
 }
 
@@ -406,6 +407,33 @@ impl DocumentPlan {
             .chain(self.links.values().filter_map(|route| route.via.as_ref().map(|via| via.table)))
             .collect()
     }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct BindingPath {
+    pub table: i64,
+    pub column: i64,
+    pub source: Vec<SourceStep>,
+}
+
+/// A directly bound projection already has its effective value in the saved
+/// row. Only explicit linked bindings need to traverse the issued sources.
+pub(crate) async fn binding_paths(
+    tx: &mut sqlx::PgConnection, schema: i64, version: i64, root: i64,
+) -> Result<HashMap<Vec<String>, BindingPath>> {
+    let plan = load_plan(tx, schema, version, root, MoneyOutput::Text).await?;
+    plan.bindings.into_iter().map(|binding| {
+        let path = if binding.scope.is_empty() {
+            binding.relative
+        } else {
+            format!("{}.{}", binding.scope, binding.relative)
+        };
+        Ok((common::typst_contract::path_segments(&path)?, BindingPath {
+            table: plan.scopes[&binding.scope].table,
+            column: binding.column,
+            source: binding.source,
+        }))
+    }).collect()
 }
 
 pub(super) async fn source_tables(

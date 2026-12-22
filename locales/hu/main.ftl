@@ -3552,6 +3552,7 @@ server-credit-pair = Állítsa be a csatornán a jóváíró számla formátumá
 server-credit-type = Rendelje a jóváíró számla típuskódját a dokumentumsablon egyik mezőjéhez.
 server-credit-issued = Válasszon egy elküldött, 380-as típusú számlát.
 server-credit-lines = Állítson be a(z) { $table } táblához külön tételtáblát, amelynek sorai közvetlenül a jóváíró számlához tartoznak.
+server-credit-copy = A kiállított számla { $source } oszlopának értéke nem másolható a(z) { $target } oszlopba. Ellenőrizze a hozzárendeléseket, a típusokat és a pénznemeket.
 server-credit-design = Válasszon egyetlen aktív dokumentumsablont a jóváíró számlák táblájához.
 server-credit-limit = Ellenőrizze a jóváírás pénznemét és összegét. A jóváírások összege a már elküldött jóváírásokkal együtt nem haladhatja meg az eredeti számla összegét.
 server-correction-original = Válasszon egy másik rekordból egy kiállított eredeti számlát ugyanazokkal a felekkel. Ellenőrizze az eredeti számlaszámot, a dátumot és a hozzáférési jogokat.

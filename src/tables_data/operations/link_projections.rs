@@ -164,6 +164,17 @@ pub(crate) async fn resolve_writes_with_versions(
     current_values: Option<&PhysicalRow<Cell>>,
     accepted_versions: &HashMap<String, i64>,
 ) -> Result<LinkWrites, Status> {
+    resolve_with_restore(tx, table_definition_id, data, current_values, accepted_versions, None).await
+}
+
+pub(super) async fn resolve_with_restore(
+    tx: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+    data: &PhysicalRow<Cell>,
+    current_values: Option<&PhysicalRow<Cell>>,
+    accepted_versions: &HashMap<String, i64>,
+    restore: Option<&super::copied_fields::Plan>,
+) -> Result<LinkWrites, Status> {
     let links = load_links(tx, table_definition_id).await?;
     if links.is_empty() {
         return Ok(LinkWrites {
@@ -213,7 +224,10 @@ pub(crate) async fn resolve_writes_with_versions(
                 let source =
                     crate::catalog::shared::table_source::load(&mut **tx, link.target_table_id)
                         .await?;
-                if !unchanged && source.has_retirement_columns() {
+                // Only a verified restore may select an old generation directly.
+                // A version from a public write is still a check against the live row.
+                let restored = restore.and_then(|plan| plan.restored_version(&link.physical_name, row_id));
+                if !unchanged && restored.is_none() && source.has_retirement_columns() {
                     // `retire_row` locks the target `FOR UPDATE` in `open_row`, which conflicts
                     // with `FOR KEY SHARE`, while keeping `FOR KEY SHARE` compatible with
                     // `FOR NO KEY UPDATE` used by concurrent ledger target updates.
@@ -241,10 +255,7 @@ pub(crate) async fn resolve_writes_with_versions(
                 }
                 let history = source.history()
                     == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions;
-                let inherited = inherited_versions
-                    .get(&link.physical_name)
-                    .copied()
-                    .flatten();
+                let inherited = restored.or_else(|| inherited_versions.get(&link.physical_name).copied().flatten());
                 if !history && inherited.is_some_and(|version| version != 1) {
                     return Err(crate::i18n::status(
                         tonic::Code::NotFound,
