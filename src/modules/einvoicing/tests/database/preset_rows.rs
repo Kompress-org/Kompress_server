@@ -634,6 +634,7 @@ async fn lifecycle(pool: sqlx::PgPool, official: bool) {
         .unwrap()
         .into_inner();
     assert_eq!(credit.table_name, "credit_notes");
+    assert!(credit.not_copied.is_empty(), "{:?}", credit.not_copied);
     let note = latest(&credit.table_name, credit.record_id).await;
     assert_eq!(note.data["number"], "");
     assert_eq!(note.data["original"], "FA-17");

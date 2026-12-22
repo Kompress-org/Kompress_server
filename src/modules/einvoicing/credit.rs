@@ -390,8 +390,8 @@ impl Columns {
     fn select(
         &self, fields: &mut Fields, targets: &mut Fields,
         invoice: &Mapping, credit: &Mapping, items: i64, lines: i64,
-    ) -> Vec<String> {
-        let mut missing = BTreeSet::new();
+    ) -> Vec<(String, Option<Vec<String>>)> {
+        let mut missing = Vec::new();
         let mut shared = HashSet::new();
         for path in fields.keys().chain(targets.keys().filter(|key| !fields.contains_key(*key))) {
             let from = fields.get(path);
@@ -408,15 +408,15 @@ impl Columns {
                 shared.insert(path.clone());
                 continue;
             }
-            for b in from.into_iter().chain(to) {
+            for (b, place) in from.map(|b| (b, None)).into_iter().chain(to.map(|b| (b, Some(path.clone())))) {
                 if self.writable(leaf(b)) {
-                    missing.insert(self.name(leaf(b)).to_owned());
+                    missing.push((self.name(leaf(b)).to_owned(), place));
                 }
             }
         }
         fields.retain(|key, _| shared.contains(key));
         targets.retain(|key, _| shared.contains(key));
-        missing.into_iter().collect()
+        missing
     }
 }
 
@@ -489,6 +489,17 @@ impl Columns {
         }
         Ok(())
     }
+}
+
+/// Whether the value is empty, for a line field on any of the lines.
+fn has_gap(data: &Value, path: &[String]) -> bool {
+    let Some(i) = path.iter().position(|key| key.ends_with("[]")) else {
+        return value_at(data, path).and_then(Value::as_str).is_none_or(str::is_empty);
+    };
+    value_at(data, &path[..i])
+        .and_then(|parent| parent.get(path[i].trim_end_matches("[]")))
+        .and_then(Value::as_array)
+        .is_none_or(|rows| rows.iter().any(|row| has_gap(row, &path[i + 1..])))
 }
 
 struct LinkPin {
@@ -897,7 +908,7 @@ async fn create_attempt(
     let mut targets = binding_paths(&mut tx, schema, version, mapping.table.id)
         .await.map_err(documents::status)?;
     let columns = Columns::load(&mut tx, &fields, &targets, &issued_mapping, &mapping).await?;
-    let not_copied = columns.select(
+    let missing = columns.select(
         &mut fields, &mut targets, &issued_mapping, &mapping, items.table, line_table,
     );
     let header = CopyPlan::new(
@@ -982,6 +993,10 @@ async fn create_attempt(
     ).bind(schema).bind(version).bind(mapping.table.id).bind(record_id)
         .fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(invalid)?;
     columns.verify(&fields, &targets, &snapshot.data, &draft, &ids)?;
+    // The credit note may fill a field on its own, by a script or a default.
+    let not_copied = missing.into_iter()
+        .filter(|(_, place)| place.as_ref().is_none_or(|path| has_gap(&draft, path)))
+        .map(|(name, _)| name).collect::<BTreeSet<_>>().into_iter().collect();
     tx.commit().await.map_err(crate::error::database)?;
     for (table, row_ids) in [(&*mapping.table.name, vec![record_id]), (line_name, ids)] {
         notify_indexer(
