@@ -647,8 +647,10 @@ impl<'a> CopyPlan<'a> {
             let a = left.map_or(from.column, |p| p.link);
             let b = right.map_or(to.column, |p| p.link);
             let required = right.is_some_and(|p| !p.editable);
-            if required || to_links.contains_key(&to.column)
-                || (right.is_some() && from_links.contains_key(&a))
+            // Repeat links belong to the new document. Let insertion capture
+            // their positions, even for projections that accept a manual value.
+            if !columns.special.contains(&b) && (required || to_links.contains_key(&to.column)
+                || (right.is_some() && from_links.contains_key(&a)))
             {
                 let dest = to_links.get(&b).ok_or_else(incompatible)?;
                 let src = from_links.get(&a).filter(|link| link.target == dest.target)
