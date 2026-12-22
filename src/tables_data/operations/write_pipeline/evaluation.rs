@@ -55,8 +55,7 @@ impl<'a> ResolvedRow<'a> {
                 if schema.derived.is_live(name) {
                     self.live_override(script)?;
                 } else {
-                    let refresh_pin = review.is_some_and(|rates| rates.implicit_pins.contains(name));
-                    self.evaluate_one(tx, script, refresh_pin, &mut linked, &mut timings).await?;
+                    self.evaluate_one(tx, script, &mut linked, &mut timings).await?;
                 }
                 continue;
             }
@@ -139,7 +138,6 @@ impl<'a> ResolvedRow<'a> {
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
         script: &Script,
-        refresh_pin: bool,
         linked: &mut LinkedInputs,
         timings: &mut ScriptTimings,
     ) -> Result<(), Status> {
@@ -225,9 +223,6 @@ impl<'a> ResolvedRow<'a> {
             row.waiting.insert(name.clone(), state.ok_or_else(|| internal("Waiting input has no source"))?);
         }
         let mode = self.modes.get(name).copied();
-        // A refresh pins an existing custom rate before the calculated link
-        // runs. That pin is not a request assertion or manual override.
-        let supplied = supplied.filter(|_| !refresh_pin);
         let effective = match script.enforcement {
             ScriptEnforcement::Strict => {
                 match strict_result(supplied, current, &automatic, mapping)? {
@@ -265,7 +260,7 @@ impl<'a> ResolvedRow<'a> {
                         // A manual output cannot supply a missing posting instruction.
                         return Err(waiting::blocked(&state));
                     }
-                    if mode.is_none() && !refresh_pin {
+                    if mode.is_none() {
                         return Ok(());
                     }
                     let entry = ManualOverride::script(&automatic);
@@ -291,12 +286,8 @@ impl<'a> ResolvedRow<'a> {
         if !schema.derived.is_calculated_link(schema.id, name) {
             return Ok(());
         }
-        let mut pins = HashMap::new();
-        let accepted = if refresh_pin && current.and_then(Cell::link_id) != row.effective.get(name).and_then(Cell::link_id) {
-            pins.clone_from(self.accepted);
-            pins.remove(name);
-            &pins
-        } else if row.existing.is_some() {
+        let pins = HashMap::new();
+        let accepted = if row.existing.is_some() {
             self.accepted
         } else {
             &pins

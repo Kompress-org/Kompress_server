@@ -34,6 +34,15 @@ impl ResolvedExchangeRateSelection {
     pub fn date_rule(&self) -> ExchangeRateDateRule {
         self.date_rule
     }
+    pub(crate) fn is_manual(&self) -> bool {
+        self.source == ExchangeRateSource::SavedCustom && (self.custom_rate_record_id.is_some()
+            || matches!(self.context, DirectConversionContext::SpecificPublicationDate { .. }))
+    }
+
+    pub(crate) fn requires_official_coverage(&self) -> bool {
+        self.source == ExchangeRateSource::Official
+    }
+
     pub fn source(&self) -> ExchangeRateSource {
         self.source
     }

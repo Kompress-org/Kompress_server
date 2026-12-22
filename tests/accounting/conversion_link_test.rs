@@ -113,15 +113,14 @@ impl Fixture {
     }
 
     async fn post_foreign(&self, account: &str) -> (i64, i64) {
-        let rate = crate::common::saved_rate_fixture(&self.pool, &self.profile_name, "2026-08-12", "CZK", "25").await;
-        self.post_mode(account, "rate", None, Some(rate)).await
+        crate::common::saved_rate_fixture(&self.pool, &self.profile_name, "2026-08-12", "CZK", "25").await;
+        self.post_mode(account, "manual", Some("2026-08-12")).await
     }
 
-    async fn post_mode(&self, account: &str, mode: &str, date: Option<&str>, rate: Option<i64>) -> (i64, i64) {
+    async fn post_mode(&self, account: &str, mode: &str, date: Option<&str>) -> (i64, i64) {
         let mut row = self.row(account, "2500", "CZK");
         row.data.insert("rate mode".into(), text(mode).into());
         if let Some(date) = date { row.data.insert("rate date".into(), temporal(date).into()); }
-        if let Some(rate) = rate { row.data.insert("rate".into(), crate::common::link_cell(rate).into()); }
         let inserted = post_accounting_table_data_idempotent_for_timezone(
             &self.pool, row, self.actor, Uuid::new_v4(), &self.indexer, "Europe/Bratislava", Some("SK"),
         ).await.expect("row rate choice must post");
@@ -314,19 +313,23 @@ async fn without_exchange_rates_there_is_no_link_column() {
 }
 
 #[tokio::test]
-#[serial]
+#[serial(db)]
 async fn accounting_rows_post_with_every_rate_mode() {
     let f = fixture().await;
     let account = f.account("2212", "CZK").await;
     crate::common::published_rate_fixture(&f.pool, "2026-08-12", "CZK", "25").await;
-    let saved_rate = crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-11", "CZK", "20").await;
-    for (mode, date, rate, used) in [
-        ("none", None, None, "2026-08-12"),
-        ("date", Some("2026-08-12"), None, "2026-08-12"),
-        ("rate", None, Some(saved_rate), "2026-08-11"),
-        ("date_and_rate", Some("2026-08-11"), Some(saved_rate), "2026-08-11"),
+    crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-11", "CZK", "20").await;
+    crate::common::published_rate_fixture(&f.pool, "2026-08-13", "CZK", "50").await;
+    for (mode, date, used) in [
+        ("automatic", None, "2026-08-12"),
+        ("ecb_for_date", Some("2026-08-12"), "2026-08-12"),
+        ("manual", Some("2026-08-11"), "2026-08-11"),
     ] {
-        let (id, revision) = f.post_mode(&account, mode, date, rate).await;
+        if mode == "manual" {
+            sqlx::query("DELETE FROM rate_sources WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)")
+                .bind(&f.profile_name).execute(&f.pool).await.unwrap();
+        }
+        let (id, revision) = f.post_mode(&account, mode, date).await;
         assert!(f.posted_conversion(id).await.is_some());
         let read = get_table_data(&f.pool, GetTableDataRequest {
             profile_name: f.profile_name.clone(), table_name: TABLE.into(), id,
@@ -335,7 +338,7 @@ async fn accounting_rows_post_with_every_rate_mode() {
         let amount: rust_decimal::Decimal = sqlx::query_scalar(
             "SELECT amount FROM public.journal_lines line WHERE source_record_id = $1 AND NOT deleted AND source_component = 'primary' AND reverses_line_id IS NULL AND NOT EXISTS (SELECT 1 FROM public.journal_lines reversal WHERE reversal.reverses_line_id = line.id)"
         ).bind(id).fetch_one(&f.pool).await.unwrap();
-        assert_eq!(amount, rust_decimal::Decimal::from(if mode == "none" || mode == "date" { 100 } else { 125 }));
+        assert_eq!(amount, rust_decimal::Decimal::from(if mode != "manual" { 100 } else { 125 }));
         let proof = f.posted_conversion(id).await;
         let resaved = put_table_data_for_actor_timezone(&f.pool, PutTableDataRequest {
             profile_name: f.profile_name.clone(), table_name: TABLE.into(), id, expected_revision: revision,
@@ -350,7 +353,94 @@ async fn accounting_rows_post_with_every_rate_mode() {
         }, f.actor, &f.indexer, "Europe/Bratislava", Some("SK")).await.unwrap();
         assert_ne!(f.posted_conversion(id).await, proof);
         assert_eq!(changed.row_revision, f.current_revision(id).await);
+        let update = PutTableDataRequest {
+            profile_name: f.profile_name.clone(), table_name: TABLE.into(), id,
+            expected_revision: changed.row_revision,
+            data: value_writes([("tax_point_date".into(), temporal("2026-08-14"))]),
+        };
+        if mode == "automatic" {
+            crate::common::reviewed_update(&f.pool, update).await.unwrap();
+        } else {
+            put_table_data_for_actor_timezone(&f.pool, update, f.actor, &f.indexer, "Europe/Bratislava", Some("SK")).await.unwrap();
+        }
+        let read = get_table_data(&f.pool, GetTableDataRequest {
+            profile_name: f.profile_name.clone(), table_name: TABLE.into(), id,
+        }).await.unwrap();
+        assert_eq!(read.data["rate date"], if mode == "automatic" { "2026-08-13" } else { used });
     }
+}
+
+#[tokio::test]
+#[serial(db)]
+async fn editing_a_posting_keeps_its_manual_rate_after_redating_or_deletion() {
+    use common::proto::kompress::tables_data::DeleteTableDataRequest;
+
+    for remove in [false, true] {
+        let f = fixture().await;
+        let account = f.account("2212", "CZK").await;
+        let rate = crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-12", "CZK", "25").await;
+        let (id, revision) = f.post_mode(&account, "manual", Some("2026-08-12")).await;
+        let first = f.posted_conversion(id).await.unwrap();
+        if remove {
+            server::tables_data::delete_table_data(&f.pool, DeleteTableDataRequest {
+                profile_name: f.profile_name.clone(), table_name: "custom_rates".into(),
+                record_id: rate, expected_revision: 1,
+            }, &f.indexer, Some(f.actor)).await.unwrap();
+        } else {
+            server::tables_data::put_table_data(&f.pool, PutTableDataRequest {
+                profile_name: f.profile_name.clone(), table_name: "custom_rates".into(), id: rate,
+                expected_revision: 1, data: value_writes([("rate_date".into(), temporal("2026-08-11"))]),
+            }, &f.indexer).await.unwrap();
+        }
+        crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-12", "CZK", "50").await;
+        put_table_data_for_actor_timezone(&f.pool, PutTableDataRequest {
+            profile_name: f.profile_name.clone(), table_name: TABLE.into(), id, expected_revision: revision,
+            data: value_writes([("debit".into(), money_cell("5000", "CZK"))]),
+        }, f.actor, &f.indexer, "Europe/Bratislava", Some("SK")).await.unwrap();
+        let proof = f.posted_conversion(id).await.unwrap();
+        assert_ne!(proof, first);
+        let (amount, evidence): (rust_decimal::Decimal, serde_json::Value) = sqlx::query_as(
+            "SELECT c.converted_amount, m.provider_evidence::JSONB FROM conversions c
+             JOIN rate_evidence m ON m.id = c.metadata_id AND m.schema_id = c.schema_id
+             WHERE c.id = $1 AND c.schema_id = (SELECT id FROM schemas WHERE name = $2)",
+        ).bind(proof).bind(&f.profile_name).fetch_one(&f.pool).await.unwrap();
+        assert_eq!(amount, rust_decimal::Decimal::from(200));
+        assert_eq!(evidence["custom_rate_record_id"], rate);
+        assert_eq!(evidence["custom_rate_version"], 1);
+    }
+}
+
+#[tokio::test]
+#[serial(db)]
+async fn a_domestic_posting_clears_the_manual_pin_but_keeps_the_entered_date() {
+    let f = fixture().await;
+    let foreign = f.account("2212", "CZK").await;
+    let domestic = f.account("2211", "EUR").await;
+    let (id, revision) = f.post_foreign(&foreign).await;
+    let names = load_display_to_physical_map(&f.pool, &f.profile_name, TABLE).await;
+    let pin = async || sqlx::query_as::<_, (Option<i64>, Option<i64>)>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "{rate}", "{rate}_version" FROM "{}"."{TABLE}" WHERE id = $1"#,
+        f.profile_name, rate = names["rate"],
+    ))).bind(id).fetch_one(&f.pool).await.unwrap();
+    let (rate, version) = pin().await;
+    assert_eq!(version, Some(1));
+    let change = |account: &str, currency: &str, expected_revision| PutTableDataRequest {
+        profile_name: f.profile_name.clone(), table_name: TABLE.into(), id, expected_revision,
+        data: value_writes([("account".into(), text(account)), ("debit".into(), money_cell("2500", currency))]),
+    };
+    crate::common::reviewed_update(&f.pool, change(&domestic, "EUR", revision)).await.unwrap();
+    assert_eq!(pin().await, (None, None));
+    assert_eq!(f.posted_conversion(id).await, None);
+    let read = get_table_data(&f.pool, GetTableDataRequest {
+        profile_name: f.profile_name.clone(), table_name: TABLE.into(), id,
+    }).await.unwrap();
+    assert_eq!(read.data["rate date"], "2026-08-12");
+    server::tables_data::put_table_data(&f.pool, PutTableDataRequest {
+        profile_name: f.profile_name.clone(), table_name: "custom_rates".into(), id: rate.unwrap(),
+        expected_revision: 1, data: value_writes([("foreign_units".into(), crate::common::decimal_cell("50"))]),
+    }, &f.indexer).await.unwrap();
+    crate::common::reviewed_update(&f.pool, change(&foreign, "CZK", f.current_revision(id).await)).await.unwrap();
+    assert_eq!(pin().await, (rate, Some(2)));
 }
 
 #[tokio::test]
@@ -363,9 +453,9 @@ async fn source_rate_corrections_preserve_roots_proofs_and_account_balances() {
     let debit = f.account("3111", "USD").await;
     let credit = f.account("6041", "USD").await;
     let replacement = f.account("3121", "USD").await;
-    let first_rate = crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-12", "USD", "2").await;
-    let second_rate = crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-11", "USD", "4").await;
-    let third_rate = crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-10", "USD", "5").await;
+    crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-12", "USD", "2").await;
+    crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-11", "USD", "4").await;
+    crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-10", "USD", "5").await;
     let mut ids = Vec::new();
     for (account, side) in [(&debit, "debit"), (&credit, "credit")] {
         let mut request = f.row(account, "100", "USD");
@@ -373,8 +463,8 @@ async fn source_rate_corrections_preserve_roots_proofs_and_account_balances() {
             request.data.remove("debit");
             request.data.insert("credit".into(), money_cell("100", "USD").into());
         }
-        request.data.insert("rate mode".into(), text("rate").into());
-        request.data.insert("rate".into(), crate::common::link_cell(first_rate).into());
+        request.data.insert("rate mode".into(), text("manual").into());
+        request.data.insert("rate date".into(), temporal("2026-08-12").into());
         let posted = post_accounting_table_data_idempotent_for_timezone(
             &f.pool, request, f.actor, Uuid::new_v4(), &f.indexer, "Europe/Bratislava", Some("SK"),
         ).await.unwrap();
@@ -385,12 +475,12 @@ async fn source_rate_corrections_preserve_roots_proofs_and_account_balances() {
     ).bind(&ids).fetch_all(&f.pool).await.unwrap();
     assert_eq!(originals.len(), 2);
     let mut previous_lines: Vec<(i64, i64)> = originals.iter().map(|line| (line.1, line.0)).collect();
-    for (rate, expected, count) in [(second_rate, 25, 6_i64), (third_rate, 20, 10_i64)] {
+    for (rate, expected, count) in [("2026-08-11", 25, 6_i64), ("2026-08-10", 20, 10_i64)] {
         for id in &ids {
             crate::common::reviewed_update(&f.pool, PutTableDataRequest {
                 profile_name: f.profile_name.clone(), table_name: TABLE.into(), id: *id,
                 expected_revision: f.current_revision(*id).await,
-                data: value_writes([("rate".into(), crate::common::link_cell(rate))]),
+                data: value_writes([("rate date".into(), temporal(rate))]),
             }).await.unwrap();
         }
         let lines = sqlx::query(
@@ -508,15 +598,15 @@ async fn ordinary_conversion_columns_on_accounting_sources_get_new_proofs() {
         },
     ]);
     post_table_definition(&f.pool, definition).await.unwrap();
-    let first_rate = crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-12", "USD", "2").await;
+    crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-12", "USD", "2").await;
     let second_rate = crate::common::saved_rate_fixture(&f.pool, &f.profile_name, "2026-08-11", "USD", "4").await;
     let mut request = f.row(&account, "100", "EUR");
     request.table_name = "converted_sources".into();
     request.data.extend(value_writes([
         ("Quote date".into(), temporal("2026-08-13")),
         ("Price".into(), money_cell("100", "USD")),
-        ("Sale rate mode".into(), text("rate")),
-        ("Sale rate".into(), crate::common::link_cell(first_rate)),
+        ("Sale rate mode".into(), text("manual")),
+        ("Sale rate date".into(), temporal("2026-08-12")),
     ]));
     let posted = post_accounting_table_data_idempotent_for_timezone(
         &f.pool, request, f.actor, Uuid::new_v4(), &f.indexer, "Europe/Bratislava", Some("SK"),
@@ -529,7 +619,7 @@ async fn ordinary_conversion_columns_on_accounting_sources_get_new_proofs() {
     let update = PutTableDataRequest {
         profile_name: f.profile_name.clone(), table_name: "converted_sources".into(), id: posted.inserted_id,
         expected_revision: posted.row_revision,
-        data: value_writes([("Sale rate".into(), crate::common::link_cell(second_rate))]),
+        data: value_writes([("Sale rate date".into(), temporal("2026-08-11"))]),
     };
     let writer = crate::common::data_writer(&f.pool, &f.profile_name).await;
     sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('row_writer', $1, 'read')")
@@ -551,8 +641,7 @@ async fn ordinary_conversion_columns_on_accounting_sources_get_new_proofs() {
         });
         request
     };
-    let mut direct = request(String::new()).map(|mut body| body.update.take().unwrap());
-    direct.get_mut().data = value_writes([("Quote date".into(), temporal("2026-08-14"))]);
+    let direct = request(String::new()).map(|mut body| body.update.take().unwrap());
     let error = service.put_table_data(direct).await.unwrap_err();
     assert_eq!(error.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(),
         common::grpc_error::RATE_REVIEW_REQUIRED_REASON);

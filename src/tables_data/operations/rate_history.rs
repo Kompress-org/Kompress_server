@@ -53,6 +53,7 @@ impl Rates {
 
     pub(super) fn proof(&self, name: &str) -> bool {
         self.columns.iter().any(|column| column.accepted == name
+            || column.selectors.as_ref().is_some_and(|local| local.rate == name)
             || column.member.as_ref().is_some_and(|member| member.link == name))
     }
 
@@ -62,7 +63,7 @@ impl Rates {
                 continue;
             }
             let Some(column) = &column.selectors else { continue };
-            if column.rate == name || column.mode == name {
+            if column.mode == name {
                 return Ok(true);
             }
             if column.date == name {
@@ -71,7 +72,7 @@ impl Rates {
                     .ok_or_else(super::row_restore::incomplete)?;
                 return Ok(matches!(
                     RateMode::parse(mode).map_err(internal)?,
-                    RateMode::Date | RateMode::DateAndRate
+                    RateMode::EcbForDate | RateMode::Manual
                 ));
             }
         }

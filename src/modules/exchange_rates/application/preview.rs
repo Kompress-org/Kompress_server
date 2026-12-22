@@ -19,7 +19,6 @@ pub async fn preview_direct_conversion(
         "exchange_rates",
     )
     .await?;
-    let original_money = read_money_proto(request.original.as_ref())?;
     if request.conversion_basis_date != request.conversion_basis_date.trim() {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
@@ -40,6 +39,17 @@ pub async fn preview_direct_conversion(
             "server-64a87b5c1606",
         ));
     }
+    if request.original.is_none() && request.exchange_rate_selection.is_none() && request.target_currency.is_none() {
+        let date = super::super::ecb::required_publication_date(
+            super::super::DirectConversionContext::OrdinaryTransaction { transaction_date: conversion_basis_date },
+        ).map_err(super::service::error)?;
+        return Ok(PreviewDirectConversionResponse {
+            rate_date: Some(date.to_string()),
+            conversion_basis_date: conversion_basis_date.to_string(),
+            ..Default::default()
+        });
+    }
+    let original_money = read_money_proto(request.original.as_ref())?;
     let mut tx = pool
         .begin()
         .await

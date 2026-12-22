@@ -1198,10 +1198,9 @@ async fn a_soft_deleted_rate_is_no_longer_available_to_ask_for() {
 }
 
 #[tokio::test]
-async fn a_rate_entered_for_a_non_publication_day_can_never_be_asked_for() {
+async fn ordinary_publication_rules_do_not_use_a_saturday_manual_rate() {
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
     let saturday = jiff::civil::date(2026, 7, 4);
-    // Saturday is not a TARGET publication day, so no accounting case is entitled to it.
     enter_custom_rate(&pool, &profile_name, saturday, "USD", dec!(4), "").await;
 
     let error = convert_to_eur_with_custom_rate(
@@ -1384,6 +1383,19 @@ async fn a_statement_date_uses_its_own_publication_day() {
 
     assert_eq!(conversion.rate_date(), Some(date(MONDAY)));
     assert_eq!(*conversion.converted_money().amount(), dec!(20));
+
+    let mut tx = pool.begin().await.unwrap();
+    let closing = currency_conversion::preview(&mut tx, &ConversionRequest {
+        profile_name, original: usd(dec!(100)), target_currency: rusty_money::iso::EUR,
+        basis_date: date((2026, 7, 5)),
+        rounding: common::proto::kompress::table_definition::MoneyRounding::None,
+        purpose: currency_conversion::ConversionPurpose::ClosingValuation {
+            policy: currency_conversion::ClosingRatePolicy::Saved, source_id: None, reason: String::new(),
+        },
+        options: None,
+    }).await.unwrap();
+    assert_eq!(closing.details.rate_date, Some(date(FRIDAY)));
+    assert_eq!(*closing.converted.amount(), dec!(25));
 }
 
 #[tokio::test]

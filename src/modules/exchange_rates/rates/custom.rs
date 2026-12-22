@@ -53,13 +53,15 @@ pub(crate) async fn resolve_custom_on_connection(
     foreign_currency: CurrencyCode,
     context: DirectConversionContext,
 ) -> Result<CustomRateObservation, ExchangeRateError> {
-    let provider = source(source_id).ok_or_else(|| {
-        ExchangeRateError::InvalidRateSelection(crate::i18n::text_args(
-            "server-final-e5c35f56fff1",
-            &[("v0", format!("{}", source_id))],
-        ))
-    })?;
-    let rate_date = provider.required_rate_date(context)?;
+    let rate_date = match context {
+        DirectConversionContext::SpecificPublicationDate { publication_date, .. } => publication_date,
+        _ => source(source_id).ok_or_else(|| {
+            ExchangeRateError::InvalidRateSelection(crate::i18n::text_args(
+                "server-final-e5c35f56fff1",
+                &[("v0", source_id.to_string())],
+            ))
+        })?.required_rate_date(context)?,
+    };
     let custom = custom_rate_on_connection(
         connection,
         profile_name,
@@ -75,7 +77,7 @@ pub(crate) async fn resolve_custom_on_connection(
     Ok(custom)
 }
 
-async fn custom_rate_on_connection(
+pub(crate) async fn custom_rate_on_connection(
     connection: &mut PgConnection,
     profile_name: &str,
     accounting_currency: CurrencyCode,

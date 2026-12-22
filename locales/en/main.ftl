@@ -2345,8 +2345,6 @@ server-final-8feffb31b81d = ECB CSV is missing the expected fixture for { $v0 }
 server-final-a8a3270fe3b0 = ECB fixture for { $v0 } contains only { $v1 } currencies; at least { $v2 } are required
 server-final-4e945b614645 = ECB CSV row { $v0 }: TIME_PERIOD must use YYYY-MM-DD
 server-final-4229d4807191 = ECB CSV row { $v0 }: OBS_VALUE must be an exact decimal
-server-final-e3a5892c9b61 = { $v0 } is not an ECB publication date
-server-final-26ebae37df73 = specific publication date { $v0 } is after basis date { $v1 }
 server-final-346656ed3f5e = ECB supports direct conversion from its published currencies into EUR, not { $v0 }/{ $v1 }
 server-final-62a14e9a4987 = official ECB evidence does not match its direct-rate request
 server-final-508c27dc1cdd = ECB observation does not exist
@@ -2662,7 +2660,6 @@ server-conversion-close-without-rate = { $v0 } row(s) up to the period end still
 server-conversion-rate-mode = Column { $v0 } has an invalid rate mode.
 server-conversion-choice-required = Column { $v0 } is required for the mode in { $v1 }.
 server-conversion-choice-empty = Column { $v0 } must be empty for the mode in { $v1 }.
-server-conversion-choice-future = The rate in column { $v0 } cannot be dated after the row basis date.
 server-conversion-choice-rate = Column { $v0 } must link to an existing saved exchange rate.
 server-invoice-conversion-review = Preview the current rate and amounts again before creating the journal.
 server-invoice-conversion-balance = The converted amounts do not balance. Review the rounding difference before posting.
@@ -2670,7 +2667,6 @@ server-invoice-rounding-account = Select a separate rounding account only when t
 server-invoice-rounding-line = Invoice conversion rounding
 server-conversion-choice-pair = The saved rate in column { $v0 } has a different currency pair.
 server-conversion-choice-date-mismatch = The date in { $v0 } must equal the saved rate date in { $v1 }.
-server-conversion-choice-publication = Column { $v0 } must contain a real publication day.
 
 server-quantity-ledger-invalid-correction = A correction must reference an original entry in the same profile and quantity stream.
 

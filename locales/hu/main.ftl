@@ -2345,8 +2345,6 @@ server-final-8feffb31b81d = Az EKB CSV-ből hiányoznak a(z) { $v0 } dátumhoz v
 server-final-a8a3270fe3b0 = A(z) { $v0 } dátumhoz tartozó EKB-referenciaadatok csak { $v1 } pénznemet tartalmaznak; legalább { $v2 } szükséges
 server-final-4e945b614645 = EKB CSV { $v0 } sor: a TIME_PERIOD formátuma YYYY-MM-DD kell legyen
 server-final-4229d4807191 = EKB CSV { $v0 } sor: az OBS_VALUE pontos tizedes szám kell legyen
-server-final-e3a5892c9b61 = { $v0 } nem EKB-közzétételi dátum
-server-final-26ebae37df73 = A megadott { $v0 } közzétételi dátum a(z) { $v1 } alapdátum után van
 server-final-346656ed3f5e = Az EKB a közzétett pénznemek közvetlen EUR-átváltását támogatja, nem ezt: { $v0 }/{ $v1 }
 server-final-62a14e9a4987 = A hivatalos EKB-bizonylat nem felel meg a közvetlen árfolyamkérésnek
 server-final-508c27dc1cdd = Az EKB-megfigyelés nem létezik
@@ -2662,7 +2660,6 @@ server-conversion-close-without-rate = Az időszak végéig { $v0 } sornak még 
 server-conversion-rate-mode = A(z) { $v0 } oszlop árfolyammódja érvénytelen.
 server-conversion-choice-required = A(z) { $v0 } oszlop kötelező a(z) { $v1 } oszlopban megadott módhoz.
 server-conversion-choice-empty = A(z) { $v0 } oszlopnak üresnek kell lennie a(z) { $v1 } oszlopban megadott módhoz.
-server-conversion-choice-future = A(z) { $v0 } oszlop árfolyamának dátuma nem lehet a sor alapdátuma után.
 server-conversion-choice-rate = A(z) { $v0 } oszlopnak létező mentett árfolyamra kell hivatkoznia.
 server-invoice-conversion-review = A naplóbejegyzés létrehozása előtt ellenőrizze újra az aktuális árfolyamot és az összegeket.
 server-invoice-conversion-balance = Az átszámított összegek nem egyeznek. Könyvelés előtt ellenőrizze a kerekítési különbözetet.
@@ -2670,7 +2667,6 @@ server-invoice-rounding-account = Csak akkor válasszon külön kerekítési sz�
 server-invoice-rounding-line = Kerekítés a számla átszámításakor
 server-conversion-choice-pair = A(z) { $v0 } oszlop mentett árfolyamának devizapárja eltér.
 server-conversion-choice-date-mismatch = A(z) { $v0 } oszlop dátumának meg kell egyeznie a(z) { $v1 } oszlop mentett árfolyamának dátumával.
-server-conversion-choice-publication = A(z) { $v0 } oszlopnak valós közzétételi napot kell tartalmaznia.
 
 server-quantity-ledger-invalid-correction = A helyesbítésnek ugyanazon profil és mennyiségi adatfolyam eredeti bejegyzésére kell hivatkoznia.
 

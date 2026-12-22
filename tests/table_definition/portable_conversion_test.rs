@@ -287,12 +287,12 @@ async fn portable_conversion_round_trip_and_copy() {
                 indexer_tx: tokio::sync::mpsc::channel(64).0,
             },
         };
-        let rate = crate::common::saved_rate_fixture(&target.pool, &target.profile, "2026-11-02", "USD", "1.10").await;
+        crate::common::saved_rate_fixture(&target.pool, &target.profile, "2026-11-02", "USD", "1.10").await;
         let mut row = quote_row("110.00");
-        row.extend([("Purchase rate mode", CellValue { kind: Some(Kind::Text("rate".into())) }), ("Purchase rate", crate::common::link_cell(rate))]);
+        row.extend([("Purchase rate mode", CellValue { kind: Some(Kind::Text("manual".into())) }), ("Purchase rate date", CellValue { kind: Some(Kind::Temporal("2026-11-02".into())) })]);
         row.extend([("Net", money_cell("55.00", "USD")), ("Tax", money_cell("11.00", "USD")),
-            ("Invoice rate mode", CellValue { kind: Some(Kind::Text("rate".into())) }),
-            ("Invoice rate", crate::common::link_cell(rate))]);
+            ("Invoice rate mode", CellValue { kind: Some(Kind::Text("manual".into())) }),
+            ("Invoice rate date", CellValue { kind: Some(Kind::Temporal("2026-11-02".into())) })]);
         let (id, _) = target
             .post("quotes", row)
             .await

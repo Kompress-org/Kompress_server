@@ -12,7 +12,7 @@ use super::post_table_data::TransactionScope;
 use tonic::Status;
 use uuid::Uuid;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::system_table::reject_system_table_rows_by_name;
@@ -565,27 +565,6 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     let current_row_data =
         read_stored_row(&current_row, &required_columns, &table_def.logical_types, &table_def.mappings)?;
     let conversions = &table_def.conversions;
-    let data = &mut parsed.data;
-    // A partial mode edit can omit the now-disabled custom selector. Clear
-    // its COPIED link through the same review path as an explicit removal.
-    let mut disabled_script_links = HashSet::new();
-    if matches!(purpose, UpdatePurpose::Edit) {
-        for column in conversions.iter().filter_map(|column| column.selectors.as_ref()) {
-            if !data.contains_key(&column.rate)
-                && current_row_data.get(&column.rate).and_then(Cell::link_id).is_some()
-                && let Some(Cell::Text(mode)) = data.get(&column.mode)
-                && matches!(RateMode::parse(mode), Ok(RateMode::None | RateMode::Date))
-            {
-                if table_def.overridable_script(&column.rate) {
-                    // A stored manual link needs an explicit reset. Steel
-                    // computes an automatic one before the review below.
-                    disabled_script_links.insert(column.rate.clone());
-                } else {
-                    data.insert(column.rate.clone(), Cell::Empty);
-                }
-            }
-        }
-    }
     let rate_review = match (purpose, &review, effects_review.as_deref_mut()) {
         (UpdatePurpose::Restore { snapshot, .. }, _, _) => Some(RateReview {
             restore: Some(snapshot),
@@ -595,9 +574,8 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         (UpdatePurpose::Refresh(_), _, Some(_)) => Some(RateReview::default()),
         (UpdatePurpose::Edit, Some(approval), Some(effects)) => {
             Some(super::record_change::rate_review(
-                tx, table_def.id, &table_def.names, conversions, &current_row_data, data,
-                &mut accepted_link_versions, approval, effects,
-            ).await?)
+                table_def.id, &table_def.names, conversions, approval, effects,
+            )?)
         }
         _ => None,
     };
@@ -689,7 +667,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         crate::column_types::conversion::read_saved(&mut tx, &table_def.conversions, &sources, source, record_id).await?;
 
     let data = &mut parsed.data;
-    // In automatic and saved-rate modes the actual date belongs to the proof.
+    // In automatic mode the actual date belongs to the proof.
     // A full form may echo it or submit an empty selector on a mode change.
     for (column, saved) in conversions.iter().zip(&saved_conversions) {
         let Some(column) = &column.selectors else { continue };
@@ -697,11 +675,11 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             Some(Cell::Text(value)) => RateMode::parse(value).map_err(crate::error::internal)?,
             _ => saved.rate_mode,
         };
-        if !matches!(mode, RateMode::None | RateMode::Rate) { continue }
+        if !matches!(mode, RateMode::Automatic) { continue }
         if saved.accepted.is_none() {
             // A waiting group has no proof to replace the old date. Clear
             // the disabled input even when a partial edit omitted it.
-            if matches!(saved.rate_mode, RateMode::Date | RateMode::DateAndRate)
+            if matches!(saved.rate_mode, RateMode::EcbForDate | RateMode::Manual)
                 && data.get(&column.date).is_none_or(|date| current_row_data.get(&column.date) == Some(date))
             {
                 data.insert(column.date.clone(), Cell::Empty);
@@ -721,8 +699,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
 
     // Explicit automatic choices on calculated links need the same review
     // as selected links, even though their destinations are computed later.
-    let mut explicit_links = parsed.explicit_links();
-    explicit_links.extend(disabled_script_links);
+    let explicit_links = parsed.explicit_links();
     let target = WriteTarget::Update(ExistingRow {
         id: record_id, revision: current_revision, data: &current_row_data,
     });

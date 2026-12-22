@@ -82,7 +82,7 @@ async fn reason(
     };
     let selection = super::resolve_exchange_rate_selection(selection.clone(), row.date)
         .map_err(super::service::error)?;
-    let custom = selection.custom_rate_record_id.is_some();
+    let custom = selection.source() == common::proto::kompress::exchange_rates::ExchangeRateSource::SavedCustom;
     let result = super::conversion::resolve_rate_on_connection(
         conn, profile, CurrencyCode::from_iso(row.source_currency), CurrencyCode::from_iso(row.target_currency), &selection,
     ).await;

@@ -503,7 +503,7 @@ pub async fn get_profile_details(
             for (name, role) in rate_companions_by_table.remove(&rec.id).unwrap_or_default() {
                 if let Some(semantics) = column_semantics_by_name.get_mut(&name) {
                     semantics.generated = true;
-                    semantics.read_only = matches!(role.as_str(), "converted" | "conversion");
+                    semantics.read_only = matches!(role.as_str(), "converted" | "conversion" | "rate");
                 }
             }
             for (column_name, metadata) in module_semantics_by_table

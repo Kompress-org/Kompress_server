@@ -25,7 +25,7 @@ async fn a_corrected_own_rate_is_offered_until_accepted_and_never_to_a_locked_re
     f.quotes().await;
     let rate = f.custom("2026-11-02", "USD", "1.10").await;
     let mut row = quote_row("110.00");
-    row.extend([("Sale rate mode", text("rate")), ("Sale rate", link(rate))]);
+    row.extend([("Sale rate mode", text("manual")), ("Sale rate date", temporal_cell("2026-11-02"))]);
     let (id, revision) = f.post("quotes", row.clone()).await.unwrap();
     let (locked, locked_revision) = f.post("quotes", row).await.unwrap();
     server::tables_data::freeze_row(

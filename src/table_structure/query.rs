@@ -379,7 +379,7 @@ pub async fn get_table_structure_seen_by(
             .remove(&table_definition_id)
             .unwrap_or_default();
         for mapping in &mappings {
-            if matches!(mapping.generated_role.as_deref(), Some("rate_mode" | "rate_date" | "rate")) {
+            if matches!(mapping.generated_role.as_deref(), Some("rate_mode" | "rate_date")) {
                 if let Some(behavior) = behaviors.get_mut(&mapping.display_name) {
                     behavior.generated = true;
                     behavior.read_only = false;
@@ -392,6 +392,7 @@ pub async fn get_table_structure_seen_by(
                 mapping.generated_role.as_deref(),
                 Some(crate::table_definition::models::companion_role::CONVERTED)
                     | Some(crate::table_definition::models::companion_role::CONVERSION)
+                    | Some(crate::table_definition::models::companion_role::RATE)
             );
             if generated_by_conversion
                 && let Some(behavior) = behaviors.get_mut(&mapping.display_name)

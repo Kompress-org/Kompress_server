@@ -74,24 +74,19 @@ pub(crate) async fn review_links(conn: &mut PgConnection, table: i64) -> Result<
         .bind(common::company_registry::DIRECTORY_TABLE).fetch_all(conn).await.map_err(internal)
 }
 
-pub(super) async fn rate_review(
-    conn: &mut PgConnection,
+pub(super) fn rate_review(
     table: i64,
     names: &ColumnNames,
     conversions: &[ConversionColumn],
-    before: &PhysicalRow<Cell>,
-    data: &mut PhysicalRow<Cell>,
-    accepted: &mut HashMap<String, i64>,
     review: &RecordChangeReview,
     effects: &mut Effects,
 ) -> Result<RateReview<'static>, Status> {
     let mut rates = RateReview { inherited: review.owner.is_some(), ..Default::default() };
     if review.refresh_rate_columns.is_empty() { return Ok(rates) }
     effects.authorize_rates()?;
-    let links = review_links(conn, table).await?;
     for alias in &review.refresh_rate_columns {
         let selection = names.physical(alias)?;
-        let conversion = conversions.iter()
+        conversions.iter()
             .find(|column| column.accepted == selection)
             .and_then(|column| column.selectors.as_ref())
             .ok_or_else(|| crate::i18n::status_args(
@@ -103,21 +98,6 @@ pub(super) async fn rate_review(
             ));
         }
         effects.refresh.insert((table, selection.to_owned()));
-        // A refresh of a saved rate accepts the current COPIED generation,
-        // even when a partial edit omitted the unchanged link.
-        let rate = &conversion.rate;
-        if accepted.contains_key(rate) { continue }
-        let Some(id) = data.get(rate).or_else(|| before.get(rate)).and_then(Cell::link_id) else { continue };
-        let target = links.iter().find(|link| &link.physical_name == rate).ok_or_else(stale)?.linked_table_id;
-        rbac::authorize_catalogue_read_on(conn, &effects.role, target).await?;
-        let source = table_source::load(&mut *conn, target).await?;
-        let version = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT version FROM {} linked WHERE linked.id = $1 AND NOT linked.deleted FOR SHARE",
-            source.read_sql(),
-        ))).bind(id).fetch_optional(&mut *conn).await.map_err(internal)?.ok_or_else(stale)?;
-        if !data.contains_key(rate) { rates.implicit_pins.insert(rate.clone()); }
-        data.insert(rate.clone(), Cell::Link { id, version: None });
-        accepted.insert(rate.clone(), version);
     }
     Ok(rates)
 }

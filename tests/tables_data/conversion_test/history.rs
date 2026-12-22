@@ -167,6 +167,40 @@ async fn restoring_a_rate_applies_the_historical_quote_to_a_later_amount() {
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn scripted_automatic_mode_discards_only_a_carried_waiting_date() {
+    use crate::common::{automatic_cell, manual_cell};
+    use common::blueprint::ScriptEnforcement;
+    use common::proto::kompress::table_script::PostTableScriptRequest;
+
+    let f = Fixture::new().await;
+    f.quotes().await;
+    let mode = "Sale rate mode";
+    let table_definition_id = sqlx::query_scalar(
+        "SELECT t.id FROM active_table_definitions t JOIN schemas s ON s.id = t.schema_id
+         WHERE s.name = $1 AND t.table_name = 'quotes'",
+    ).bind(&f.profile).fetch_one(&f.pool).await.unwrap();
+    server::table_script::post_table_script(&f.pool, PostTableScriptRequest {
+        table_definition_id, target_column: mode.into(), script: r#"(if #true "automatic" "manual")"#.into(),
+        enforcement: ScriptEnforcement::Overridable.to_proto(),
+        ..Default::default()
+    }).await.unwrap();
+    for (choice, echo) in [("ecb_for_date", false), ("ecb_for_date", true), ("manual", false), ("manual", true)] {
+        let mut row = f.row("quotes", quote_row("110.00"));
+        row.data.extend([(mode.into(), manual_cell(text(choice))), ("Sale rate date".into(), temporal_cell("2026-11-02").into())]);
+        let (id, revision) = f.post_row(row).await.unwrap();
+        let mut update = f.review(id, revision, vec![], &[]).update.unwrap();
+        update.data.insert(mode.into(), automatic_cell());
+        let mut invalid = update.clone();
+        invalid.data.insert("Sale rate date".into(), temporal_cell("2026-11-03").into());
+        assert!(f.service.put_table_data(authorized(f.actor, invalid)).await.is_err());
+        if echo { update.data.insert("Sale rate date".into(), temporal_cell("2026-11-02").into()); }
+        f.service.put_table_data(authorized(f.actor, update)).await.unwrap();
+        assert_eq!(f.used_date(id).await, "");
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn scripted_rate_selectors_keep_manual_pins_until_a_reviewed_reset() {
     use crate::common::{automatic_cell, manual_cell};
     use common::blueprint::ScriptEnforcement;
@@ -176,60 +210,41 @@ async fn scripted_rate_selectors_keep_manual_pins_until_a_reviewed_reset() {
     f.grant_rates().await;
     f.quotes().await;
     let original = f.custom("2026-11-02", "USD", "1.10").await;
-    let automatic = f.custom("2026-10-30", "USD", "2.20").await;
+    publish_ecb_rate(&f.pool, "2026-11-02", "USD", "2.20").await;
     let table_definition_id = sqlx::query_scalar(
         "SELECT t.id FROM active_table_definitions t JOIN schemas s ON s.id = t.schema_id
          WHERE s.name = $1 AND t.table_name = 'quotes'",
     ).bind(&f.profile).fetch_one(&f.pool).await.unwrap();
     let mode = "Sale rate mode";
-    let rate = "Sale rate";
-    for (target, script) in [
-        (mode, r#"(if #true "rate" "none")"#.to_owned()),
-        (rate, format!(r#"(decimal "{automatic}")"#)),
-    ] {
-        server::table_script::post_table_script(&f.pool, PostTableScriptRequest {
-            table_definition_id, target_column: target.into(), script,
-            enforcement: ScriptEnforcement::Overridable.to_proto(),
-            ..Default::default()
-        }).await.unwrap();
-    }
+    server::table_script::post_table_script(&f.pool, PostTableScriptRequest {
+        table_definition_id, target_column: mode.into(), script: r#"(if #true "ecb_for_date" "manual")"#.into(),
+        enforcement: ScriptEnforcement::Overridable.to_proto(),
+        ..Default::default()
+    }).await.unwrap();
     let mut row = f.row("quotes", quote_row("110.00"));
-    row.data.extend([(mode.into(), automatic_cell()), (rate.into(), manual_cell(link(original)))]);
+    row.data.extend([(mode.into(), manual_cell(text("manual"))), ("Sale rate date".into(), temporal_cell("2026-11-02").into())]);
     let (id, revision) = f.post_row(row).await.unwrap();
     assert_eq!(f.stored("quotes", id).await.0.as_deref(), Some("100"));
-    let mut copy = f.duplicate_request(id, revision);
-    copy.data.insert(mode.into(), manual_cell(text("none")));
-    let error = f.duplicate_preview(&copy).await.unwrap_err();
-    assert_eq!(message_key(&error), "server-conversion-choice-empty");
-    let mut disabled = f.review(id, revision, vec![], &[]);
-    disabled.update.as_mut().unwrap().data.insert(mode.into(), manual_cell(text("none")));
-    let error = f.preview(&disabled).await.unwrap_err();
-    assert_eq!(message_key(&error), "server-conversion-choice-empty");
-
     f.put("custom_rates", original, 1, vec![("foreign_units", crate::common::decimal_cell("4.40"))]).await.unwrap();
     let revision = f.refresh(id, revision).await;
     assert_eq!(f.stored("quotes", id).await.0.as_deref(), Some("25"));
     let reset = |revision| {
         let mut request = f.review(id, revision, vec![], &["Sale"]);
-        request.update.as_mut().unwrap().data.insert(rate.into(), automatic_cell());
+        request.update.as_mut().unwrap().data.insert(mode.into(), automatic_cell());
         request
     };
     let request = reset(revision);
     let error = f.service.put_table_data(authorized(f.actor, request.update.clone().unwrap())).await.unwrap_err();
-    assert_eq!(message_key(&error), "server-link-review-required");
+    assert_eq!(message_key(&error), "server-conversion-final");
     let preview = f.preview(&request).await.unwrap();
     let change = &preview.conversions[0];
     assert_eq!(change.before.as_ref().unwrap().custom_rate_version, Some(2));
     let after = change.after.as_ref().unwrap();
-    assert_eq!(after.custom_rate_record_id, Some(automatic));
-    assert_eq!(after.custom_rate_version, Some(1));
+    assert!(after.official_observation_id.is_some());
     let revision = f.apply(request, preview).await.unwrap();
     assert_eq!(f.stored("quotes", id).await.0.as_deref(), Some("50"));
-    f.put("custom_rates", automatic, 1, vec![("foreign_units", crate::common::decimal_cell("1.10"))]).await.unwrap();
-    let request = reset(revision);
-    let preview = f.preview(&request).await.unwrap();
-    assert_eq!(preview.conversions[0].after.as_ref().unwrap().custom_rate_version, Some(2));
-    f.apply(request, preview).await.unwrap();
+    publish_ecb_rate(&f.pool, "2026-11-02", "USD", "1.10").await;
+    f.refresh(id, revision).await;
     assert_eq!(f.stored("quotes", id).await.0.as_deref(), Some("100"));
 }
 
@@ -242,8 +257,8 @@ async fn restore_and_duplicate_keep_the_custom_generation_until_refresh() {
     let rate = f.custom("2026-11-02", "USD", "1.10").await;
     let mut row = quote_row("110.00");
     row.extend([
-        ("Sale rate mode", text("rate")),
-        ("Sale rate", link(rate)),
+        ("Sale rate mode", text("manual")),
+        ("Sale rate date", temporal_cell("2026-11-02")),
     ]);
     let (id, revision) = f.post("quotes", row).await.unwrap();
     f.put(
@@ -293,7 +308,7 @@ async fn restore_and_duplicate_keep_the_custom_generation_until_refresh() {
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "4.40").await;
     let mut copy = f.duplicate_request(id, restored.row_revision);
     copy.data
-        .insert("Sale rate mode".into(), text("none").into());
+        .insert("Sale rate mode".into(), text("automatic").into());
     let preview = f.duplicate_preview(&copy).await.unwrap();
     let after = preview.rows[0].conversions[0].after.as_ref().unwrap();
     assert!(after.custom_rate_record_id.is_none());
@@ -384,7 +399,7 @@ async fn duplicate_reprices_changed_selection_and_rejects_stale_refresh_and_gene
         (vec![("Quote date", temporal_cell("2026-11-03"))], "25"),
         (
             vec![
-                ("Sale rate mode", text("date")),
+                ("Sale rate mode", text("ecb_for_date")),
                 ("Sale rate date", temporal_cell("2026-11-02")),
             ],
             "25",
@@ -432,14 +447,14 @@ async fn restore_replays_the_selected_publication_date_through_a_renamed_selecto
     publish_ecb_rate(&f.pool, "2026-11-02", "USD", "2.20").await;
     let mut row = quote_row("110.00");
     row.extend([
-        ("Sale rate mode", text("date")),
+        ("Sale rate mode", text("ecb_for_date")),
         ("Sale rate date", temporal_cell("2026-11-02")),
     ]);
     let (id, revision) = f.post("quotes", row).await.unwrap();
     let edit = f.review(
         id,
         revision,
-        vec![("Sale rate mode", text("none"))],
+        vec![("Sale rate mode", text("automatic"))],
         &[],
     );
     let preview = f.preview(&edit).await.unwrap();
@@ -463,7 +478,7 @@ async fn restore_replays_the_selected_publication_date_through_a_renamed_selecto
         preview
             .changes
             .iter()
-            .any(|change| change.column == "Selection" && change.after == Some(text("date")))
+            .any(|change| change.column == "Selection" && change.after == Some(text("ecb_for_date")))
     );
     f.restore(request, preview).await.unwrap();
     assert_eq!(f.used_date(id).await, "2026-11-02");
@@ -661,6 +676,10 @@ async fn restoring_and_duplicating_a_header_preserves_the_quote_without_a_money_
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
     let (id, revision) = f.post("quotes", vec![("Quote date", temporal_cell("2026-11-02"))]).await.unwrap();
     let original = f.acceptance("quotes", id, "Sale").await.unwrap();
+    let evidence = f.service.get_table_data(authorized(f.actor, GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "rate_evidence".into(), id: original,
+    })).await.unwrap().into_inner();
+    assert_eq!(evidence.data["rate_date"], "2026-10-30");
 
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
     f.refresh(id, revision).await;

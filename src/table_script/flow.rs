@@ -181,7 +181,7 @@ pub(super) async fn conversion_inputs(
          LEFT JOIN table_definition_columns input ON
              input.id IN (rate.date_column_id, rate.source_currency_column_id, rate.owner_rate_column_id)
              OR (input.table_definition_id = choice.table_definition_id AND (
-                 input.generated_from_physical_column = choice.physical_name
+                 (input.generated_from_physical_column = choice.physical_name AND input.generated_role IN ('rate_mode', 'rate_date'))
                  OR (rate.owner_rate_column_id IS NOT NULL AND input.physical_name = t.lifecycle_policy->>'owner_link_column')
              ))
          WHERE choice.table_definition_id = ANY($1)

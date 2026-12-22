@@ -385,22 +385,46 @@ async fn every_mode_converts_and_keeps_the_actual_rate_date() {
     f.quotes().await;
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
     publish_ecb_rate(&f.pool, "2026-11-02", "USD", "2.20").await;
-    let rate = f.custom("2026-11-02", "USD", "1.10").await;
-    for (mode, date, rate_id, expected, used) in [
-        ("none", None, None, "100", "2026-10-30"),
-        ("date", Some("2026-11-02"), None, "50", "2026-11-02"),
-        ("rate", None, Some(rate), "100", "2026-11-02"),
-        ("date_and_rate", Some("2026-11-02"), Some(rate), "100", "2026-11-02"),
+    f.custom("2026-11-07", "USD", "1.10").await;
+    publish_ecb_rate(&f.pool, "2026-11-06", "USD", "1.10").await;
+    f.custom("2026-12-25", "USD", "1.10").await;
+    for (mode, date, expected, stored_date) in [
+        ("automatic", None, "100", "2026-10-30"),
+        ("ecb_for_date", Some("2026-11-01"), "100", "2026-11-01"),
+        ("manual", Some("2026-11-07"), "100", "2026-11-07"),
+        ("ecb_for_date", Some("2026-11-08"), "100", "2026-11-08"),
+        ("manual", Some("2026-12-25"), "100", "2026-12-25"),
     ] {
         let mut row = quote_row("110.00");
         row.push(("Sale rate mode", text(mode)));
         if let Some(date) = date { row.push(("Sale rate date", temporal_cell(date))); }
-        if let Some(rate) = rate_id { row.push(("Sale rate", link(rate))); }
         let (id, revision) = f.post("quotes", row).await.unwrap();
         let stored = f.stored("quotes", id).await;
         assert_eq!(stored.0.as_deref(), Some(expected), "{mode}");
         assert!(stored.1.is_some());
-        assert_eq!(f.used_date(id).await, used);
+        assert_eq!(f.used_date(id).await, stored_date);
+        let used: jiff_sqlx::Date = sqlx::query_scalar(
+            "SELECT metadata.rate_date FROM conversions proof
+             JOIN rate_evidence metadata ON metadata.id = proof.metadata_id AND metadata.schema_id = proof.schema_id
+             JOIN schemas profile ON profile.id = proof.schema_id WHERE profile.name = $1 AND proof.id = $2",
+        ).bind(&f.profile).bind(stored.1.unwrap()).fetch_one(&f.pool).await.unwrap();
+        assert_eq!(used.to_jiff().to_string(), match (mode, date) {
+            ("manual", _) => stored_date,
+            ("ecb_for_date", Some("2026-11-08")) => "2026-11-06",
+            _ => "2026-10-30",
+        });
+        let change = vec![("Quote date", temporal_cell("2026-11-03"))];
+        if mode == "automatic" {
+            assert_eq!(message_key(&f.put("quotes", id, revision, change.clone()).await.unwrap_err()), "server-conversion-final");
+            f.grant_rates().await;
+            let request = f.review(id, revision, change, &[]);
+            let preview = f.preview(&request).await.unwrap();
+            f.apply(request, preview).await.unwrap();
+            assert_eq!(f.stored("quotes", id).await.0.as_deref(), Some("50"));
+            continue;
+        }
+        let revision = f.put("quotes", id, revision, change).await.unwrap();
+        assert_eq!(f.used_date(id).await, stored_date);
         f.put("quotes", id, revision, Vec::new()).await.unwrap();
         assert_eq!(f.stored("quotes", id).await, stored, "plain save keeps the proof");
     }
@@ -431,18 +455,24 @@ async fn filling_an_empty_amount_keeps_the_accepted_official_observation() {
 async fn missing_publications_wait_and_retry_on_each_save() {
     let f = Fixture::new().await;
     f.quotes().await;
-    for mode in ["none", "date"] {
+    // The automatic case leaves an older Friday import for the Monday case.
+    for mode in ["automatic", "ecb_for_date"] {
         let mut row = quote_row("110");
         row.push(("Sale rate mode", text(mode)));
-        if mode == "date" { row.push(("Sale rate date", temporal_cell("2026-11-02"))); }
+        if mode == "ecb_for_date" { row.push(("Sale rate date", temporal_cell("2026-11-02"))); }
         let (id, revision) = f.post("quotes", row).await.unwrap();
         assert_eq!(f.stored("quotes", id).await, (None, None));
         let revision = f.put("quotes", id, revision, vec![("Note", text("still waiting"))]).await.unwrap();
         assert_eq!(f.stored("quotes", id).await, (None, None));
-        publish_ecb_rate(&f.pool, if mode == "date" { "2026-11-02" } else { "2026-10-30" }, "USD", "1.10").await;
+        publish_ecb_rate(&f.pool, if mode == "ecb_for_date" { "2026-11-02" } else { "2026-10-30" }, "USD", "1.10").await;
         f.put("quotes", id, revision, Vec::new()).await.unwrap();
         assert_eq!(f.stored("quotes", id).await.0.as_deref(), Some("100"));
     }
+    let mut row = quote_row("110");
+    row.extend([("Sale rate mode", text("ecb_for_date")), ("Sale rate date", temporal_cell("2099-01-05"))]);
+    let (id, _) = f.post("quotes", row).await.unwrap();
+    assert_eq!(f.stored("quotes", id).await, (None, None));
+    assert_eq!(f.used_date(id).await, "2099-01-05");
 }
 
 #[tokio::test]
@@ -524,9 +554,9 @@ async fn switching_a_waiting_rate_to_automatic_clears_the_disabled_date() {
     let tax = ColumnDefinition { name: "Tax".into(), ..price.clone() };
     f.create("quotes", vec![quote_date(), rate("Sale", "USD", "EUR"), tax, price]).await.unwrap();
     let mut row = quote_row("110.00");
-    row.extend([("Sale rate mode", text("date")), ("Sale rate date", temporal_cell("2026-11-02"))]);
+    row.extend([("Sale rate mode", text("ecb_for_date")), ("Sale rate date", temporal_cell("2026-11-02"))]);
     let (id, revision) = f.post("quotes", row).await.unwrap();
-    let revision = f.put("quotes", id, revision, vec![("Sale rate mode", text("none"))]).await.unwrap();
+    let revision = f.put("quotes", id, revision, vec![("Sale rate mode", text("automatic"))]).await.unwrap();
     let read = f.service.get_table_data(authorized(f.actor, GetTableDataRequest {
         profile_name: f.profile.clone(), table_name: "quotes".into(), id,
     })).await.unwrap().into_inner();
@@ -538,25 +568,47 @@ async fn switching_a_waiting_rate_to_automatic_clears_the_disabled_date() {
 
 #[tokio::test]
 #[serial(db)]
+async fn automatic_date_preview_does_not_need_an_import_or_an_amount() {
+    let f = Fixture::new().await;
+    let preview = server::modules::exchange_rates::preview_direct_conversion(
+        &f.pool, common::proto::kompress::exchange_rates::PreviewDirectConversionRequest {
+            profile_name: f.profile.clone(), conversion_basis_date: "2026-11-02".into(),
+            ..Default::default()
+        },
+    ).await.unwrap();
+    assert_eq!(preview.rate_date.as_deref(), Some("2026-10-30"));
+    assert!(preview.converted.is_none());
+}
+
+#[tokio::test]
+#[serial(db)]
+async fn manual_waits_for_the_exact_weekend_date_and_currency_pair() {
+    let f = Fixture::new().await;
+    f.quotes().await;
+    f.custom("2026-10-30", "USD", "2.20").await;
+    f.custom("2026-10-31", "CZK", "25").await;
+    let mut row = quote_row("110");
+    row.extend([("Sale rate mode", text("manual")), ("Sale rate date", temporal_cell("2026-10-31"))]);
+    let (id, revision) = f.post("quotes", row).await.unwrap();
+    assert_eq!(f.stored("quotes", id).await, (None, None));
+    let rate = f.custom("2026-10-31", "USD", "1.10").await;
+    f.put("quotes", id, revision, Vec::new()).await.unwrap();
+    assert_eq!(f.stored("quotes", id).await.0.as_deref(), Some("100"));
+    assert_eq!(f.used_date(id).await, "2026-10-31");
+    assert_eq!(f.acceptance("quotes", id, "Sale rate").await, Some(rate));
+}
+
+#[tokio::test]
+#[serial(db)]
 async fn mode_inputs_and_saved_rate_pair_and_dates_are_checked() {
     let f = Fixture::new().await;
     f.quotes().await;
     let rate = f.custom("2026-11-02", "USD", "1.10").await;
-    let wrong = f.custom("2026-11-02", "CZK", "25").await;
-    let future = f.custom("2026-11-03", "USD", "1.10").await;
     for (mode, date, rate_id, key) in [
-        ("none", Some("2026-11-02"), None, "server-conversion-choice-empty"),
-        ("none", None, Some(rate), "server-conversion-choice-empty"),
-        ("date", None, None, "server-conversion-choice-required"),
-        ("date", Some("2026-11-01"), None, "server-conversion-choice-publication"),
-        ("date", Some("2026-11-03"), None, "server-conversion-choice-future"),
-        ("date", Some("2026-11-02"), Some(rate), "server-conversion-choice-empty"),
-        ("rate", None, None, "server-conversion-choice-required"),
-        ("rate", Some("2026-11-02"), Some(rate), "server-conversion-choice-empty"),
-        ("rate", None, Some(wrong), "server-conversion-choice-pair"),
-        ("rate", None, Some(future), "server-conversion-choice-future"),
-        ("date_and_rate", None, Some(rate), "server-conversion-choice-required"),
-        ("date_and_rate", Some("2026-10-30"), Some(rate), "server-conversion-choice-date-mismatch"),
+        ("automatic", Some("2026-11-02"), None, "server-conversion-choice-empty"),
+        ("ecb_for_date", None, None, "server-conversion-choice-required"),
+        ("manual", None, None, "server-conversion-choice-required"),
+        ("manual", Some("2026-11-02"), Some(rate), "server-conversion-generated"),
     ] {
         let mut row = quote_row("110");
         row.push(("Sale rate mode", text(mode)));
@@ -580,8 +632,10 @@ async fn reading_a_saved_custom_quote_or_its_evidence_requires_the_custom_table(
     f.quotes().await;
     f.grant_rates().await;
     let rate = f.custom("2026-11-02", "USD", "1.10").await;
+    sqlx::query("DELETE FROM rate_sources WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)")
+        .bind(&f.profile).execute(&f.pool).await.unwrap();
     let mut row = quote_row("110.00");
-    row.extend([("Sale rate mode", text("rate")), ("Sale rate", link(rate))]);
+    row.extend([("Sale rate mode", text("manual")), ("Sale rate date", temporal_cell("2026-11-02"))]);
     let (id, _) = f.post("quotes", row).await.unwrap();
     let service = ExchangeRateServiceImpl { db_pool: f.pool.pool().clone() };
     let lookup = ListConversionEvidenceRequest {
@@ -591,6 +645,25 @@ async fn reading_a_saved_custom_quote_or_its_evidence_requires_the_custom_table(
     };
     let evidence = service.list_conversion_evidence(authorized(f.actor, lookup.clone())).await.unwrap().into_inner();
     assert_eq!(evidence.evidence[0].custom_rate_record_id, Some(rate));
+    let sources: (String, String) = sqlx::query_as(
+        "SELECT c.rate_source, accepted.usage->>'source_id' FROM conversions c
+         JOIN rate_evidence e ON e.id = c.metadata_id
+         JOIN rate_evidence accepted ON accepted.id = (e.usage->>'accepted_rate_id')::BIGINT WHERE c.id = $1",
+    ).bind(lookup.evidence_id).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(sources, (String::new(), String::new()));
+    for target_currency in [None, Some("EUR".into())] {
+        let preview = server::modules::exchange_rates::preview_direct_conversion(&f.pool, PreviewDirectConversionRequest {
+            profile_name: f.profile.clone(), conversion_basis_date: "2026-11-02".into(),
+            target_currency, original: evidence.evidence[0].original.clone(),
+            exchange_rate_selection: Some(ExchangeRateSelection {
+                source: ExchangeRateSource::SavedCustom.into(),
+                date_rule: ExchangeRateDateRule::SpecificPublicationDate.into(),
+                specific_rate_date: Some("2026-11-02".into()), ..Default::default()
+            }),
+        }).await.unwrap();
+        assert_eq!(preview.source_id, "");
+        assert_eq!(preview.custom_rate_record_id, Some(rate));
+    }
     sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('quote_writer', $1, 'deny_read')")
         .bind(format!("data:{}/custom_rates", f.profile)).execute(&f.pool).await.unwrap();
     server::auth::rbac::reload(&f.pool).await.unwrap();
@@ -614,17 +687,16 @@ async fn reading_a_saved_custom_quote_or_its_evidence_requires_the_custom_table(
 async fn every_written_conversion_input_needs_review_and_the_proposed_choice_must_be_valid() {
     let f = Fixture::new().await;
     f.quotes().await;
-    let rate = f.custom("2026-11-02", "USD", "1.10").await;
+    f.custom("2026-11-02", "USD", "1.10").await;
     let other = f.custom("2026-10-30", "USD", "1.10").await;
     let mut row = quote_row("110");
-    row.extend([("Sale rate mode", text("date_and_rate")),
-        ("Sale rate date", temporal_cell("2026-11-02")), ("Sale rate", link(rate))]);
+    row.extend([("Sale rate mode", text("manual")),
+        ("Sale rate date", temporal_cell("2026-11-02"))]);
     let (id, revision) = f.post("quotes", row).await.unwrap();
     let stored = f.stored("quotes", id).await;
     for change in [
         ("Price", money_cell("220", "USD")),
-        ("Quote date", temporal_cell("2026-11-03")),
-        ("Sale rate mode", text("rate")),
+        ("Sale rate mode", text("ecb_for_date")),
         ("Sale rate date", temporal_cell("2026-10-30")),
     ] {
         let error = f.put("quotes", id, revision, vec![change]).await.unwrap_err();
@@ -632,11 +704,8 @@ async fn every_written_conversion_input_needs_review_and_the_proposed_choice_mus
         assert_eq!(f.stored("quotes", id).await, stored);
     }
     let error = f.put("quotes", id, revision, vec![("Sale rate", link(other))]).await.unwrap_err();
-    assert_eq!(message_key(&error), "server-link-review-required");
+    assert_eq!(message_key(&error), "server-conversion-generated");
     f.grant_rates().await;
-    let request = f.review(id, revision, vec![("Sale rate", link(other))], &[]);
-    let error = f.preview(&request).await.unwrap_err();
-    assert_eq!(message_key(&error), "server-conversion-choice-date-mismatch");
     assert_eq!(f.stored("quotes", id).await, stored);
     let request = f.review(id, revision, vec![("Note", text("unchanged conversion"))], &[]);
     let preview = f.preview(&request).await.unwrap();
@@ -644,8 +713,7 @@ async fn every_written_conversion_input_needs_review_and_the_proposed_choice_mus
     let revision = f.apply(request, preview).await.unwrap();
     assert_eq!(f.stored("quotes", id).await, stored);
     let request = f.review(id, revision, vec![
-        ("Sale rate", link(other)), ("Sale rate mode", text("rate")),
-        ("Sale rate date", CellValue { kind: Some(Kind::Empty(Default::default())) }),
+        ("Sale rate date", temporal_cell("2026-10-30")),
     ], &[]);
     let preview = f.preview(&request).await.unwrap();
     assert_eq!(preview.conversions[0].after.as_ref().unwrap().custom_rate_record_id, Some(other));
@@ -654,7 +722,7 @@ async fn every_written_conversion_input_needs_review_and_the_proposed_choice_mus
     assert_ne!(f.stored("quotes", id).await.1, stored.1);
 
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2.20").await;
-    let request = f.review(id, revision, vec![("Sale rate mode", text("none"))], &[]);
+    let request = f.review(id, revision, vec![("Sale rate mode", text("automatic"))], &[]);
     let preview = f.preview(&request).await.unwrap();
     let after = preview.conversions[0].after.as_ref().unwrap();
     assert_eq!(after.custom_rate_record_id, None);
@@ -820,24 +888,22 @@ async fn clearing_the_last_amount_still_binds_the_replacement_rate_to_the_review
 
 #[tokio::test]
 #[serial(db)]
-async fn refreshing_a_copied_rate_accepts_its_current_version_but_never_a_forged_date() {
+async fn refreshing_a_manual_rate_accepts_its_current_version_and_requires_a_date() {
     let f = Fixture::new().await;
     f.quotes().await;
     f.grant_rates().await;
     let rate = f.custom("2026-11-02", "USD", "1.10").await;
     let mut row = quote_row("110.00");
-    row.extend([("Sale rate mode", text("rate")), ("Sale rate", link(rate))]);
+    row.extend([("Sale rate mode", text("manual")), ("Sale rate date", temporal_cell("2026-11-02"))]);
     let (id, revision) = f.post("quotes", row).await.unwrap();
     let tampered = f.review(id, revision, vec![
         ("Sale rate date", temporal_cell("2026-10-30")), ("Note", text("wrong date")),
     ], &[]);
-    assert_eq!(message_key(&f.preview(&tampered).await.unwrap_err()), "server-conversion-generated");
+    assert_eq!(message_key(&f.preview(&tampered).await.unwrap_err()), "server-conversion-replacement-unavailable");
     let cleared = f.review(id, revision, vec![
         ("Sale rate date", CellValue { kind: Some(Kind::Empty(Default::default())) }),
     ], &[]);
-    let preview = f.preview(&cleared).await.unwrap();
-    assert!(preview.conversions.is_empty());
-    assert_eq!(f.apply(cleared, preview).await.unwrap(), revision);
+    assert_eq!(message_key(&f.preview(&cleared).await.unwrap_err()), "server-conversion-choice-required");
     assert_eq!(f.used_date(id).await, "2026-11-02");
     f.put("custom_rates", rate, 1, vec![("foreign_units", CellValue {
         kind: Some(Kind::Decimal("2.20".into())),
@@ -1125,6 +1191,18 @@ async fn an_imported_row_converts_like_a_saved_one() {
     assert_eq!(converted.as_deref(), Some("100"));
     assert!(link.is_some());
     assert_eq!(fixture.conversion_count().await, 1);
+    let custom = fixture.custom("2026-10-31", "USD", "1.10").await;
+    let refused = import(vec![row(Some(("Sale rate", crate::common::link_cell(custom))))]).await.unwrap_err();
+    assert_eq!(message_key(&refused), "server-conversion-generated");
+    let mut rows = Vec::new();
+    for (mode, date) in [("manual", "2026-10-31"), ("manual", "2026-11-01"),
+        ("ecb_for_date", "2026-11-01"), ("ecb_for_date", "2026-11-02")] {
+        let mut item = row(Some(("Sale rate mode", text(mode))));
+        item.data.insert("Sale rate date".into(), temporal_cell(date).into());
+        rows.push(item);
+    }
+    assert_eq!(import(rows).await.unwrap().into_inner().inserted_rows, 4);
+    assert_eq!(fixture.conversion_count().await, 3);
 }
 
 #[tokio::test]
@@ -1139,9 +1217,9 @@ async fn healthcheck_lists_waiting_rows_until_a_resave_converts_them() {
     fixture.create("quotes", vec![quote_date(), rate("Sale", "USD", "EUR"), converted_price("USD", "Sale")]).await.unwrap();
     let (waiting_id, revision) = fixture.post("quotes", quote_row("110.00")).await.unwrap();
     assert_eq!(fixture.stored("quotes", waiting_id).await, (None, None));
-    let rate = fixture.custom("2026-11-02", "USD", "1.10").await;
+    fixture.custom("2026-11-02", "USD", "1.10").await;
     let mut filled = quote_row("220.00");
-    filled.extend([("Sale rate mode", text("rate")), ("Sale rate", link(rate))]);
+    filled.extend([("Sale rate mode", text("manual")), ("Sale rate date", temporal_cell("2026-11-02"))]);
     let (filled_id, _) = fixture.post("quotes", filled).await.unwrap();
     let service = ExchangeRateServiceImpl { db_pool: fixture.pool.pool().clone() };
     let request = || authorized(fixture.actor, WaitingConversionsRequest { profile_name: fixture.profile.clone() });
@@ -1199,22 +1277,21 @@ async fn changing_written_row_currency_requires_a_review_and_a_matching_pair() {
     let mut price = converted_price("", "Sale");
     price.row_currency = Some(RowCurrencyDefinition { fill: CurrencyFill::Manual as i32, ..Default::default() });
     f.create("quotes", vec![quote_date(), rate("Sale", "", "EUR"), price]).await.unwrap();
-    let rate = f.custom("2026-11-02", "USD", "1.10").await;
+    f.custom("2026-11-02", "USD", "1.10").await;
     let (id, revision) = f.post("quotes", vec![
         ("Quote date", temporal_cell("2026-11-02")), ("Price", money_cell("110", "USD")), ("currency", text("USD")),
-        ("Sale rate mode", text("rate")), ("Sale rate", link(rate)),
+        ("Sale rate mode", text("manual")), ("Sale rate date", temporal_cell("2026-11-02")),
     ]).await.unwrap();
     let before = f.stored("quotes", id).await;
     let error = f.put("quotes", id, revision, vec![("Price", money_cell("110", "CZK")), ("currency", text("CZK"))]).await.unwrap_err();
     assert_eq!(message_key(&error), "server-conversion-final");
     assert_eq!(f.stored("quotes", id).await, before);
     f.grant_rates().await;
-    let mut request = f.review(id, revision, vec![
+    let request = f.review(id, revision, vec![
         ("Price", money_cell("110", "CZK")), ("currency", text("CZK")),
     ], &[]);
-    assert_eq!(message_key(&f.preview(&request).await.unwrap_err()), "server-conversion-choice-pair");
-    let czk = f.custom("2026-11-02", "CZK", "25").await;
-    request.update.as_mut().unwrap().data.insert("Sale rate".into(), link(czk).into());
+    assert_eq!(message_key(&f.preview(&request).await.unwrap_err()), "server-conversion-replacement-unavailable");
+    f.custom("2026-11-02", "CZK", "25").await;
     let preview = f.preview(&request).await.unwrap();
     let change = &preview.conversions[0];
     assert_eq!(change.before.as_ref().unwrap().original.as_ref().unwrap().currency, "USD");
@@ -1247,13 +1324,13 @@ async fn rate_companions_keep_their_roles_under_public_aliases() {
         let column = columns.iter().find(|column| column.name == alias).unwrap();
         assert_eq!(column.generated_role, role as i32);
         assert!(column.generated);
-        assert!(!column.read_only);
+        assert_eq!(column.read_only, role == CompanionRole::Rate);
         assert_eq!(column.generated_from, "Sale");
     }
     let mut row = quote_row("110");
-    row.extend([("11", text("date")), ("Publication", temporal_cell("2026-11-03"))]);
+    row.extend([("11", text("ecb_for_date"))]);
     let error = f.post("quotes", row).await.unwrap_err();
-    assert_eq!(message_key(&error), "server-conversion-choice-future");
+    assert_eq!(message_key(&error), "server-conversion-choice-required");
     assert!(error.message().contains("Publication"));
 }
 
@@ -1262,10 +1339,10 @@ async fn rate_companions_keep_their_roles_under_public_aliases() {
 async fn saved_rates_convert_in_the_reverse_direction_too() {
     let f = Fixture::new().await;
     f.create("quotes", vec![quote_date(), rate("Sale", "EUR", "USD"), converted_price("EUR", "Sale")]).await.unwrap();
-    let rate = f.custom("2026-11-02", "USD", "1.10").await;
+    f.custom("2026-11-02", "USD", "1.10").await;
     let (id, _) = f.post("quotes", vec![
         ("Quote date", temporal_cell("2026-11-02")), ("Price", money_cell("100", "EUR")),
-        ("Sale rate mode", text("rate")), ("Sale rate", link(rate)),
+        ("Sale rate mode", text("manual")), ("Sale rate date", temporal_cell("2026-11-02")),
     ]).await.unwrap();
     let stored = f.stored_as("quotes", id, "Price in USD").await;
     assert_eq!(stored.0.as_deref(), Some("110"));

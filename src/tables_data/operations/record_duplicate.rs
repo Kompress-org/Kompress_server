@@ -438,7 +438,7 @@ async fn plan(
         let links = row_links(tx, table_id).await?;
         let rates = super::rate_history::Rates::load(tx, table_id, &columns).await?;
         let selectors = rates.columns.iter().filter_map(|column| column.selectors.as_ref())
-            .flat_map(|local| [&local.mode, &local.date, &local.rate])
+            .flat_map(|local| [&local.mode, &local.date])
             .collect::<HashSet<_>>();
         let mut editable = HashSet::new();
         let mut types = HashMap::new();
@@ -523,10 +523,10 @@ async fn plan(
                         && (!scripts.contains_key(column) || inherited.contains(column))
                 }
             });
-            // The applied date in automatic and saved-rate modes is an
+            // The applied date in automatic mode is an
             // output, even if the draft switches to a date selector.
             for (column, saved) in rates.columns.iter().zip(&original_rates) {
-                if let Some(local) = &column.selectors && matches!(saved.rate_mode, RateMode::None | RateMode::Rate) {
+                if let Some(local) = &column.selectors && matches!(saved.rate_mode, RateMode::Automatic) {
                     data.remove(&local.date);
                 }
             }
@@ -551,11 +551,8 @@ async fn plan(
                     if let Some(Cell::Text(mode)) = supplied.get(&column.mode)
                         && let Ok(mode) = RateMode::parse(mode)
                     {
-                        if matches!(mode, RateMode::None | RateMode::Rate) {
+                        if matches!(mode, RateMode::Automatic) {
                             data.remove(&column.date);
-                        }
-                        if matches!(mode, RateMode::None | RateMode::Date) && !modes.contains_key(&column.rate) {
-                            data.remove(&column.rate);
                         }
                     }
                 }
@@ -588,20 +585,6 @@ async fn plan(
                 }
                 let Some(old_id) = original.get(name).and_then(Cell::link_id) else { continue };
                 if data.get(name).and_then(Cell::link_id) != Some(old_id) {
-                    continue;
-                }
-                // A custom rate is itself a COPIED link. A new basis or
-                // selector must resolve the current version of that link.
-                if rates.columns.iter().zip(&original_rates).any(|(column, saved)| {
-                    let Some(local) = &column.selectors else { return false };
-                    if &local.rate != name { return false }
-                    let changed = |key: &str| data.get(key) != original.get(key);
-                    column.date.as_deref().is_some_and(changed) || changed(&local.mode)
-                        || (matches!(saved.rate_mode, RateMode::Date | RateMode::DateAndRate) && changed(&local.date))
-                        || column.row_currency.stored_currency_column().is_some_and(changed)
-                        || column.member.as_ref().is_some_and(|member| matches!(data.get(&member.amount), Some(Cell::Money(value))
-                            if saved.currency.as_deref() != Some(value.currency().iso_alpha_code)))
-                }) {
                     continue;
                 }
                 if let Some(Cell::Integer(version)) = original.get(version_column) {

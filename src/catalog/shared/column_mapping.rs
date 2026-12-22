@@ -34,7 +34,8 @@ impl TableColumnMapping {
         let semantics = crate::table_definition::models::column_semantics(
             &self.field_type, self.generated_from_physical_column.as_deref(),
         );
-        !semantics.read_only && (semantics.generated
+        self.generated_role.as_deref() != Some(crate::table_definition::models::companion_role::RATE)
+            && !semantics.read_only && (semantics.generated
             || (self.generated_from_physical_column.is_none() && self.generated_role.is_none()))
     }
 }

@@ -38,8 +38,10 @@ impl CurrencyConversion for ExchangeRatesCapability {
         let selection = super::resolve_exchange_rate_selection(
             super::options::row_selection(request.options.as_ref())?, request.basis_date,
         ).map_err(error)?;
-        for currency in [request.original_currency, request.target_currency] {
-            self.validate_currency(connection, &request.profile_name, currency, false).await?;
+        if !selection.is_manual() {
+            for currency in [request.original_currency, request.target_currency] {
+                self.validate_currency(connection, &request.profile_name, currency, false).await?;
+            }
         }
         let result = super::conversion::resolve_rate_on_connection(
             connection, &request.profile_name,
@@ -51,6 +53,7 @@ impl CurrencyConversion for ExchangeRatesCapability {
             Ok((rate, source_id)) => Ok(Some(details(&rate, &source_id, &selection, request.target_currency))),
             Err(super::ExchangeRateError::UnsupportedCurrencyForDate { .. }
                 | super::ExchangeRateError::CoverageIncomplete { .. }
+                | super::ExchangeRateError::CustomRateTableMissing { .. }
                 | super::ExchangeRateError::CustomRateNotEntered { .. }) => Ok(None),
             Err(cause) => Err(error(cause)),
         }
@@ -98,20 +101,13 @@ async fn quote(
         request.basis_date,
     )
     .map_err(error)?;
-    ExchangeRatesCapability.validate_currency(
-        connection,
-        &request.profile_name,
-        request.original.currency(),
-        selection.custom_rate_record_id.is_none(),
-    )
-    .await?;
-    ExchangeRatesCapability.validate_currency(
-        connection,
-        &request.profile_name,
-        request.target_currency,
-        selection.custom_rate_record_id.is_none(),
-    )
-    .await?;
+    if !selection.is_manual() {
+        for currency in [request.original.currency(), request.target_currency] {
+            ExchangeRatesCapability.validate_currency(
+                connection, &request.profile_name, currency, selection.requires_official_coverage(),
+            ).await?;
+        }
+    }
     let conversion = super::convert_with_selection_on_connection(
         connection,
         &request.profile_name,

@@ -202,27 +202,54 @@ async fn set_conversion_link(
             crate::tables_data::row_locks::immutability_status(&error)
                 .unwrap_or_else(|| crate::error::internal(error))
         })?;
-    if let Some(evidence_id) = evidence_id {
-        let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut **tx, table_definition_id, &[])
-            .await.map_err(crate::error::internal)?;
-        if let Some(date) = mappings.iter().find(|mapping| mapping.generated_role.as_deref() == Some(companion_role::RATE_DATE)
-            && mapping.generated_from_physical_column == mappings.iter().find(|mapping| mapping.physical_name == link_column)
-                .and_then(|mapping| mapping.generated_from_physical_column.clone())) {
-            let (_, conversions) = crate::modules::exchange_rates::application::storage::source(&mut **tx, relations.profile_name(), "conversions")
-                .await?.ok_or_else(|| crate::error::internal("Conversions table is missing"))?;
-            let (_, metadata) = crate::modules::exchange_rates::application::storage::source(&mut **tx, relations.profile_name(), "rate_evidence")
-                .await?.ok_or_else(|| crate::error::internal("Conversion metadata table is missing"))?;
-            let used_date = sqlx::query_scalar::<_, Option<jiff_sqlx::Date>>(sqlx::AssertSqlSafe(format!(
-                "SELECT metadata.rate_date FROM {} conversion JOIN {} metadata ON metadata.id = conversion.metadata_id WHERE conversion.id = $1", conversions.read_sql(), metadata.read_sql()
-            ))).bind(evidence_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-            sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {} SET {} = $2 WHERE id = $1 AND ({}) AND {} IS DISTINCT FROM $2",
-                source.physical_relation(), quote_identifier(&date.physical_name), source.scope_predicate(), quote_identifier(&date.physical_name))))
-                .bind(source_record_id).bind(used_date).execute(&mut **tx).await.map_err(|error| {
-                    crate::tables_data::row_locks::immutability_status(&error)
-                        .unwrap_or_else(|| crate::error::internal(error))
-                })?;
-        }
-    }
+    let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut **tx, table_definition_id, &[])
+        .await.map_err(crate::error::internal)?;
+    let Some(parent) = mappings.iter().find(|mapping| mapping.physical_name == link_column)
+        .and_then(|mapping| mapping.generated_from_physical_column.as_deref()) else { return Ok(()) };
+    let Some(date) = mappings.iter().find(|mapping| mapping.generated_role.as_deref() == Some(companion_role::RATE_DATE)
+        && mapping.generated_from_physical_column.as_deref() == Some(parent)) else { return Ok(()) };
+    let mode = crate::column_types::conversion::companion(&mappings, parent, companion_role::RATE_MODE)?;
+    let rate = crate::column_types::conversion::companion(&mappings, parent, companion_role::RATE)?;
+    let mode = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
+        "SELECT {} FROM {} current_source WHERE id = $1", quote_identifier(&mode.physical_name), source.read_sql(),
+    ))).bind(source_record_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let mode = common::field_type::RateMode::parse(&mode).map_err(crate::error::internal)?;
+    let (used_date, rate_id, rate_version) = if let Some(evidence_id) = evidence_id {
+        let (_, conversions) = crate::modules::exchange_rates::application::storage::source(&mut **tx, relations.profile_name(), "conversions")
+            .await?.ok_or_else(|| crate::error::internal("Conversions table is missing"))?;
+        let (_, metadata) = crate::modules::exchange_rates::application::storage::source(&mut **tx, relations.profile_name(), "rate_evidence")
+            .await?.ok_or_else(|| crate::error::internal("Conversion metadata table is missing"))?;
+        let evidence = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT metadata.rate_date, metadata.provider_evidence::JSONB AS evidence
+             FROM {} conversion JOIN {} metadata ON metadata.id = conversion.metadata_id WHERE conversion.id = $1",
+            conversions.read_sql(), metadata.read_sql(),
+        ))).bind(evidence_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        let used_date: Option<jiff_sqlx::Date> = evidence.try_get("rate_date").map_err(crate::error::internal)?;
+        let evidence: serde_json::Value = evidence.try_get("evidence").map_err(crate::error::internal)?;
+        (used_date, evidence["custom_rate_record_id"].as_i64(), evidence["custom_rate_version"].as_i64())
+    } else {
+        (None, None, None)
+    };
+    let version = quote_identifier(&link_version_column_name(&rate.physical_name));
+    let rate = quote_identifier(&rate.physical_name);
+    let relation = source.physical_relation();
+    let scope = source.scope_predicate();
+    let update = if mode == common::field_type::RateMode::Automatic {
+        let date = quote_identifier(&date.physical_name);
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {relation} SET {date} = $2, {rate} = NULL, {version} = NULL
+             WHERE id = $1 AND ({scope}) AND ({date} IS DISTINCT FROM $2 OR {rate} IS NOT NULL OR {version} IS NOT NULL)",
+        ))).bind(source_record_id).bind(used_date)
+    } else {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {relation} SET {rate} = $2, {version} = $3
+             WHERE id = $1 AND ({scope}) AND ({rate} IS DISTINCT FROM $2 OR {version} IS DISTINCT FROM $3)",
+        ))).bind(source_record_id).bind(rate_id).bind(rate_version)
+    };
+    update.execute(&mut **tx).await.map_err(|error| {
+        crate::tables_data::row_locks::immutability_status(&error)
+            .unwrap_or_else(|| crate::error::internal(error))
+    })?;
     Ok(())
 }
 
@@ -290,7 +317,7 @@ async fn plan_source(
     .await?;
     let accounting_currency = accounting_currency(tx, &relations).await?;
     let conversion_options = row_conversion_options(tx, table_definition_id, source_record_id,
-        resolved.debit.physical(), tax_point_date, &currency, &accounting_currency).await?;
+        resolved.debit.physical(), &currency, &accounting_currency).await?;
     let journal_id = resolve_mutable_journal(
         tx,
         &relations,
@@ -1060,7 +1087,7 @@ pub async fn reverse_source_lines(
 
 async fn row_conversion_options(
     tx: &mut Transaction<'_, Postgres>, table_id: i64, record_id: i64,
-    debit: &str, basis: Date, currency: &str, target: &str,
+    debit: &str, currency: &str, target: &str,
 ) -> Result<Option<CurrencyConversionOptions>, Status> {
     let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut **tx, table_id, &[])
         .await.map_err(crate::error::internal)?;
@@ -1078,16 +1105,21 @@ async fn row_conversion_options(
     ))).bind(record_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     let mode_value = common::field_type::RateMode::parse(row.try_get::<String, _>("mode").map_err(crate::error::internal)?.as_str())
         .map_err(crate::error::internal)?;
-    let profile = source.schema.as_str();
     let date_input = if row.try_get::<Option<i64>, _>("proof").map_err(crate::error::internal)?.is_some()
-        && matches!(mode_value, common::field_type::RateMode::None | common::field_type::RateMode::Rate) { None } else {
+        && matches!(mode_value, common::field_type::RateMode::Automatic) { None } else {
         row.try_get::<Option<jiff_sqlx::Date>, _>("date").map_err(crate::error::internal)?.map(|date| date.to_jiff())
     };
-    let options = crate::column_types::conversion::row_options(tx, profile, mode_value,
-        date_input,
-        row.try_get("rate").map_err(crate::error::internal)?, row.try_get("rate_version").map_err(crate::error::internal)?, basis, currency, target,
-        &mode.display_name, &date.display_name, &rate.display_name).await?;
+    let options = crate::column_types::conversion::row_options(
+        mode_value, date_input, &mode.display_name, &date.display_name,
+    )?;
     if currency == target { return Ok(None); }
+    if mode_value == common::field_type::RateMode::Manual && let Some(date) = date_input {
+        return crate::modules::exchange_rates::application::manual_posting_options(
+            &mut **tx, &source.schema, date, currency, target,
+            row.try_get("rate").map_err(crate::error::internal)?,
+            row.try_get("rate_version").map_err(crate::error::internal)?,
+        ).await.map(Some);
+    }
     // A row's explicit automatic mode is also a ledger rate choice.
     Ok(Some(match options {
         Some(options) => options,

@@ -108,7 +108,7 @@ impl Fixture {
         account: &str,
         side: &str,
         amount: &str,
-        rate: Option<i64>,
+        rate_date: Option<&str>,
     ) -> PostTableDataResponse {
         let mut data = HashMap::from([
             ("name".into(), text("LEDGER")),
@@ -121,9 +121,9 @@ impl Fixture {
             ("account".into(), text(account)),
             (side.into(), money_cell(amount, self.currency)),
         ]);
-        if let Some(rate) = rate {
-            data.insert("rate mode".into(), text("rate"));
-            data.insert("rate".into(), crate::common::link_cell(rate));
+        if let Some(date) = rate_date {
+            data.insert("rate mode".into(), text("manual"));
+            data.insert("rate date".into(), CellValue { kind: Some(Kind::Temporal(date.into())) });
         }
         post_accounting_table_data_idempotent_for_timezone(
             &self.pool,
@@ -312,11 +312,9 @@ async fn source_account_correction_starts_a_new_stream_root() {
 #[serial(db)]
 async fn foreign_source_rate_correction_records_both_currency_streams() {
     let f = Fixture::new("CZK").await;
-    let rate =
-        crate::common::saved_rate_fixture(&f.pool, &f.profile, "2026-08-12", "CZK", "25").await;
-    let next =
-        crate::common::saved_rate_fixture(&f.pool, &f.profile, "2026-08-11", "CZK", "20").await;
-    let row = f.post("311", "debit", "2500", Some(rate)).await;
+    crate::common::saved_rate_fixture(&f.pool, &f.profile, "2026-08-12", "CZK", "25").await;
+    crate::common::saved_rate_fixture(&f.pool, &f.profile, "2026-08-11", "CZK", "20").await;
+    let row = f.post("311", "debit", "2500", Some("2026-08-12")).await;
     assert_history(
         &f.history(f.accounts[0], None).await,
         &[dec!(100)],
@@ -333,7 +331,7 @@ async fn foreign_source_rate_correction_records_both_currency_streams() {
         table_name: "account_ledger_rows".into(),
         id: row.inserted_id,
         expected_revision: row.row_revision,
-        data: value_writes([("rate".into(), crate::common::link_cell(next))]),
+        data: value_writes([("rate date".into(), CellValue { kind: Some(Kind::Temporal("2026-08-11".into())) })]),
     }).await.unwrap();
     assert_history(
         &f.history(f.accounts[0], None).await,

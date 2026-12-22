@@ -368,7 +368,7 @@ pub(crate) fn ledger_default_clause(
     boolean_ledger: i32,
 ) -> String {
     if *field_type == FieldType::ExchangeRates(common::field_type::ExchangeRatesField::RateMode) {
-        " NOT NULL DEFAULT 'none'".to_string()
+        format!(" NOT NULL DEFAULT '{}'", common::field_type::RateMode::Automatic.as_str())
     } else if quantity_ledger {
         " NOT NULL DEFAULT 0".to_string()
     } else if boolean_ledger != 0 {

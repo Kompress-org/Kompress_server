@@ -29,6 +29,7 @@ use custom_table::{
 pub use evidence::list_conversion_evidence;
 pub(crate) use evidence::{AcceptedQuote, accepted_quote, apply_rate, review_evidence};
 pub use options::conversion_options;
+pub(crate) use options::manual_posting_options;
 pub use preview::preview_direct_conversion;
 pub use profile::provision_profile;
 

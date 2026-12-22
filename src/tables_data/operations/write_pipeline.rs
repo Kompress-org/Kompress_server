@@ -177,10 +177,6 @@ impl WriteSchema {
         })
     }
 
-    pub fn overridable_script(&self, name: &str) -> bool {
-        self.scripts.iter().any(|script| script.target_column == name && !script.enforcement.is_strict())
-    }
-
     fn target(&self, name: &str) -> Option<OverrideSource> {
         value_overrides::target(name, &self.copies, || {
             self.scripts

@@ -56,7 +56,7 @@ impl Capability for ExchangeRatesCapability {
 
     fn intrinsic_options(&self, field_type: &FieldType) -> Option<crate::capabilities::contracts::IntrinsicOptions> {
         if *field_type != FieldType::ExchangeRates(common::field_type::ExchangeRatesField::RateMode) { return None; }
-        Some(crate::capabilities::contracts::IntrinsicOptions { values: &["none", "date", "rate", "date_and_rate"], case_insensitive: false })
+        Some(crate::capabilities::contracts::IntrinsicOptions { values: &["automatic", "ecb_for_date", "manual"], case_insensitive: false })
     }
 
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {

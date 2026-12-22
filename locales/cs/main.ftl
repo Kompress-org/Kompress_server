@@ -2345,8 +2345,6 @@ server-final-8feffb31b81d = CSV ECB neobsahuje očekávaná referenční data pr
 server-final-a8a3270fe3b0 = Referenční data ECB pro { $v0 } obsahují pouze { $v1 } měn; vyžadováno je nejméně { $v2 }
 server-final-4e945b614645 = Řádek CSV ECB { $v0 }: TIME_PERIOD musí používat YYYY-MM-DD
 server-final-4229d4807191 = Řádek CSV ECB { $v0 }: OBS_VALUE musí být přesné desetinné číslo
-server-final-e3a5892c9b61 = { $v0 } není den zveřejnění ECB
-server-final-26ebae37df73 = Konkrétní datum zveřejnění { $v0 } je po základním datu { $v1 }
 server-final-346656ed3f5e = ECB podporuje přímý převod zveřejňovaných měn do EUR, nikoli { $v0 }/{ $v1 }
 server-final-62a14e9a4987 = Oficiální doklad ECB neodpovídá požadavku přímého kurzu
 server-final-508c27dc1cdd = Pozorování ECB neexistuje
@@ -2662,7 +2660,6 @@ server-conversion-close-without-rate = { $v0 } řádků do konce období stále 
 server-conversion-rate-mode = Sloupec { $v0 } obsahuje neplatný režim kurzu.
 server-conversion-choice-required = Sloupec { $v0 } je povinný pro režim ve sloupci { $v1 }.
 server-conversion-choice-empty = Sloupec { $v0 } musí být prázdný pro režim ve sloupci { $v1 }.
-server-conversion-choice-future = Datum kurzu ve sloupci { $v0 } nesmí být pozdější než rozhodné datum řádku.
 server-conversion-choice-rate = Sloupec { $v0 } musí odkazovat na existující uložený kurz.
 server-invoice-conversion-review = Před vytvořením zápisu znovu zkontrolujte aktuální kurz a částky.
 server-invoice-conversion-balance = Přepočtené částky nejsou vyrovnané. Před zaúčtováním zkontrolujte rozdíl ze zaokrouhlení.
@@ -2670,7 +2667,6 @@ server-invoice-rounding-account = Samostatný účet zaokrouhlení vyberte jen p
 server-invoice-rounding-line = Zaokrouhlení při přepočtu faktury
 server-conversion-choice-pair = Uložený kurz ve sloupci { $v0 } má jiný měnový pár.
 server-conversion-choice-date-mismatch = Datum ve sloupci { $v0 } se musí shodovat s datem uloženého kurzu ve sloupci { $v1 }.
-server-conversion-choice-publication = Sloupec { $v0 } musí obsahovat skutečný den zveřejnění kurzu.
 
 server-quantity-ledger-invalid-correction = Oprava musí odkazovat na původní záznam ve stejném profilu a množstevním toku.
 

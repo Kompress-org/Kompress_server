@@ -60,14 +60,13 @@ pub async fn convert_with_custom_rate(
         });
     }
     let mut connection = pool.acquire().await?;
-    let (source_id, _) = super::settings_read::resolve_profile_source(
-        &mut connection,
-        profile_name,
-        accounting,
-        foreign,
-        None,
-    )
-    .await?;
+    let source_id = if matches!(context, DirectConversionContext::SpecificPublicationDate { .. }) {
+        String::new()
+    } else {
+        super::settings_read::resolve_profile_source(
+            &mut connection, profile_name, accounting, foreign, None,
+        ).await?.0
+    };
     convert_with_custom_rate_on_connection(
         &mut connection,
         profile_name,
@@ -160,14 +159,17 @@ pub(super) async fn resolve_rate_on_connection(
         {
             return Err(choice_error("server-conversion-choice-pair"));
         }
-        if custom.rate_date > selection.context.conversion_basis_date() {
-            return Err(choice_error("server-conversion-choice-future"));
-        }
         if let DirectConversionContext::SpecificPublicationDate { publication_date, .. } = selection.context {
             if custom.rate_date != publication_date {
                 return Err(choice_error("server-conversion-choice-date-mismatch"));
             }
         }
+        return Ok((ConversionRate::SavedCustom(custom), String::new()));
+    }
+    if selection.is_manual() {
+        let custom = super::super::rates::custom::resolve_custom_on_connection(
+            connection, profile_name, "", accounting_currency, foreign_currency, selection.context,
+        ).await?;
         return Ok((ConversionRate::SavedCustom(custom), String::new()));
     }
     let (source_id, source_override) = super::settings_read::resolve_profile_source(

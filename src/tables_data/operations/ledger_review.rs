@@ -204,7 +204,7 @@ impl Effects {
                 // Automatic dates are outputs of the quote, not inputs to it.
                 if let Some(local) = &column.selectors
                     && let Some(Cell::Text(mode)) = after.values.get(&local.mode)
-                    && matches!(RateMode::parse(mode).map_err(internal)?, RateMode::None | RateMode::Rate)
+                    && matches!(RateMode::parse(mode).map_err(internal)?, RateMode::Automatic)
                 {
                     self.generated_dates.insert((table.name.clone(), id, column.rate_column.clone()), names.alias(&local.date)?.to_owned());
                 }

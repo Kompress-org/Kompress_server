@@ -442,7 +442,7 @@ impl ConversionColumn {
     }
 
     pub(crate) fn selector_inputs(&self) -> impl Iterator<Item = &str> {
-        self.selectors.iter().flat_map(|local| [local.mode.as_str(), local.date.as_str(), local.rate.as_str()])
+        self.selectors.iter().flat_map(|local| [local.mode.as_str(), local.date.as_str()])
     }
 
     pub(crate) fn inputs(&self) -> impl Iterator<Item = &str> {
@@ -458,7 +458,7 @@ impl ConversionColumn {
     }
 
     pub(crate) fn outputs(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(self.accepted.as_str()).chain(self.selectors.iter().map(|local| local.date.as_str()))
+        std::iter::once(self.accepted.as_str()).chain(self.selectors.iter().flat_map(|local| [local.date.as_str(), local.rate.as_str()]))
             .chain(self.member.iter().flat_map(|member| [member.converted.as_str(), member.link.as_str()]))
     }
 }
@@ -542,7 +542,7 @@ pub(crate) fn prepare_modes(
 ) -> Result<(), Status> {
     for mapping in mappings.iter().filter(|mapping| mapping.field_type == FieldType::ExchangeRates(ExchangeRatesField::RateMode)) {
         if !data.contains_key(&mapping.physical_name) && default_for(&mapping.physical_name) {
-            data.insert(mapping.physical_name.clone(), Cell::Text(RateMode::None.as_str().into()));
+            data.insert(mapping.physical_name.clone(), Cell::Text(RateMode::Automatic.as_str().into()));
         }
         if let Some(value) = data.get(&mapping.physical_name) {
             let valid = matches!(value, Cell::Text(value) if RateMode::parse(value).is_ok());
@@ -561,7 +561,7 @@ pub(crate) fn reject_user_writes(
     for mapping in mappings {
         let server_filled = matches!(
             mapping.generated_role.as_deref(),
-            Some(companion_role::CONVERTED | companion_role::CONVERSION)
+            Some(companion_role::CONVERTED | companion_role::CONVERSION | companion_role::RATE)
         );
         if (server_filled || mapping.field_type.is_exchange_rate()) && data.contains_key(&mapping.physical_name) {
             return Err(status(
@@ -596,19 +596,20 @@ impl SavedConversion {
     /// The row's own choice made again now, so a saved rate is taken as it
     /// is today and not in the version the row accepted.
     pub(crate) fn current_choice(&self) -> Result<Option<CurrencyConversionOptions>, Status> {
-        row_selection(self.rate_mode, self.rate_date, self.rate, None)
+        row_selection(self.rate_mode, self.rate_date)
             .map(crate::modules::exchange_rates::conversion_options).transpose()
     }
 
     #[cfg(test)]
     fn inputs_differ(&self, other: &Self) -> bool {
         self.amount != other.amount || self.rate_date != other.rate_date || self.selection_differs(other)
+            || self.rate != other.rate || self.rate_version != other.rate_version
     }
 
     fn selection_differs(&self, other: &Self) -> bool {
-        self.currency != other.currency || self.date != other.date
-            || self.rate_mode != other.rate_mode || self.rate != other.rate || self.rate_version != other.rate_version
-            || (matches!(self.rate_mode, RateMode::Date | RateMode::DateAndRate) && self.rate_date != other.rate_date)
+        self.currency != other.currency || (self.rate_mode == RateMode::Automatic && self.date != other.date)
+            || self.rate_mode != other.rate_mode
+            || (matches!(self.rate_mode, RateMode::EcbForDate | RateMode::Manual) && self.rate_date != other.rate_date)
     }
 }
 
@@ -632,7 +633,7 @@ fn read_saved_row(
         rate_mode: match &conversion.selectors {
             Some(_) => RateMode::parse(row.try_get::<String, _>(format!("rate_mode_{index}").as_str())?.as_str())
                 .map_err(|error| sqlx::Error::Decode(error.into()))?,
-            None => RateMode::None,
+            None => RateMode::Automatic,
         },
         rate_date: row.try_get::<Option<jiff_sqlx::Date>, _>(format!("rate_date_{index}").as_str())?.map(|date| date.to_jiff()),
         rate: row.try_get(format!("rate_{index}").as_str())?,
@@ -719,7 +720,6 @@ pub(crate) struct SaveContext<'a> {
 pub(crate) struct RateReview<'a> {
     /// Physical rate columns explicitly selected for a fresh quote.
     pub(crate) refresh: HashSet<String>,
-    pub(crate) implicit_pins: HashSet<String>,
     /// A verified row history snapshot, never user-supplied values.
     pub(crate) restore: Option<&'a serde_json::Value>,
     /// Locked source values of a duplicate retaining the original terms.
@@ -793,7 +793,7 @@ impl ConversionColumn {
             };
             (mode, date_input(row, &local.date)?, rate, version)
         } else {
-            (RateMode::None, None, None, None)
+            (RateMode::Automatic, None, None, None)
         };
         Ok(SavedConversion {
             accepted: previous.and_then(|old| old.accepted),
@@ -845,14 +845,13 @@ impl<'a> SettlementPlan<'a> {
         let saved = column.selection(tx, context, row, previous).await?;
         if let Some(old) = previous && old.accepted.is_some() {
             if let Some(local) = &column.selectors
-                && historical.is_none() && matches!(saved.rate_mode, RateMode::None | RateMode::Rate)
+                && historical.is_none() && matches!(saved.rate_mode, RateMode::Automatic)
                 && saved.rate_date != old.rate_date
             {
                 return Err(status("server-conversion-generated", [context.names.alias(&local.date)?.to_owned()]));
             }
             if review.is_none() && old.selection_differs(&saved) {
-                let link_changed = old.rate != saved.rate || old.rate_version != saved.rate_version;
-                return Err(review_required((!link_changed).then_some(context.names.alias(key)?)));
+                return Err(review_required(Some(context.names.alias(key)?)));
             }
         }
         let mut unresolved = None;
@@ -867,21 +866,17 @@ impl<'a> SettlementPlan<'a> {
             waiting::merge(&mut unresolved, waiting);
             quote
         } else { None };
-        let explicit_date = matches!(saved.rate_mode, RateMode::Date | RateMode::DateAndRate);
-        let chosen_date = if explicit_date || (previous_id.is_none() && historical.is_none()) {
+        let explicit_date = matches!(saved.rate_mode, RateMode::EcbForDate | RateMode::Manual);
+        let carried_date = previous.is_some_and(|old| {
+            old.accepted.is_none() && old.rate_mode != RateMode::Automatic && old.rate_date == saved.rate_date
+        });
+        let chosen_date = if explicit_date || (previous_id.is_none() && historical.is_none() && !carried_date) {
             saved.rate_date
         } else { None };
         let options = if let Some(local) = &column.selectors && unresolved.is_none() {
             let mode_alias = context.names.alias(&local.mode)?;
             let date_alias = context.names.alias(&local.date)?;
-            let rate_alias = context.names.alias(&local.rate)?;
-            if let (Some(date), Some(currency)) = (saved.date, saved.currency.as_deref()) {
-                row_options(tx, context.profile_name, saved.rate_mode, chosen_date, saved.rate, saved.rate_version,
-                    date, currency, column.target.iso_alpha_code, mode_alias, date_alias, rate_alias).await?
-            } else {
-                validate_choice_inputs(saved.rate_mode, chosen_date, saved.rate, mode_alias, date_alias, rate_alias)?;
-                None
-            }
+            row_options(saved.rate_mode, chosen_date, mode_alias, date_alias)?
         } else { None };
         let mut accepted = None;
         let mut quote = None;
@@ -923,7 +918,7 @@ impl<'a> SettlementPlan<'a> {
                     if let Some(id) = pin {
                         let old = crate::modules::exchange_rates::application::accepted_quote(tx, context.profile_name, id).await?;
                         old.require_pair(currency, target)?;
-                        if old.basis != basis {
+                        if !explicit_date && old.basis != basis {
                             return Err(crate::i18n::status(Code::FailedPrecondition, "server-link-review-required"));
                         }
                         accepted = Some(id);
@@ -932,7 +927,7 @@ impl<'a> SettlementPlan<'a> {
                 } else if let Some(details) = crate::currency_conversion::quote_row(tx, &request).await? {
                     if let Some(id) = previous_id && previous.is_some_and(|old| !old.selection_differs(&saved)) {
                         let old = crate::modules::exchange_rates::application::accepted_quote(tx, context.profile_name, id).await?;
-                        if old.basis == basis && old.details == details { accepted = Some(id); }
+                        if (explicit_date || old.basis == basis) && old.details == details { accepted = Some(id); }
                     }
                     quote = Some((request, details));
                 }
@@ -943,14 +938,21 @@ impl<'a> SettlementPlan<'a> {
         } else if restored.is_some() {
             return Err(crate::i18n::status(Code::FailedPrecondition, "server-link-review-required"));
         }
-        let date = quote.as_ref().and_then(|(_, details)| details.rate_date)
-            .or_else(|| if explicit_date { saved.rate_date } else { None });
+        let date = if explicit_date { saved.rate_date } else { quote.as_ref().and_then(|(_, details)| details.rate_date) };
         let changed = accepted != saved.accepted || (accepted.is_none() && quote.is_some());
         if changed {
             if previous_id.is_some() && review.is_none() {
                 return Err(review_required(Some(context.names.alias(key)?)));
             }
             self.changed_columns.insert(column.accepted.clone());
+            if let Some(local) = &column.selectors {
+                let evidence = quote.as_ref().map(|(_, details)| &details.evidence);
+                if saved.rate != evidence.and_then(|value| value["custom_rate_record_id"].as_i64())
+                    || saved.rate_version != evidence.and_then(|value| value["custom_rate_version"].as_i64())
+                {
+                    self.changed_columns.insert(local.rate.clone());
+                }
+            }
         }
         if let Some(local) = &column.selectors && date != saved.rate_date {
             let cell = date.map_or(Cell::Empty, |date| Cell::Temporal(date.to_string()));
@@ -959,7 +961,7 @@ impl<'a> SettlementPlan<'a> {
         }
         states.remove(key);
         if quote.is_none() && saved.currency.as_deref() != Some(column.target.iso_alpha_code)
-            && (unresolved.is_some() || saved.is_waiting(column))
+            && (unresolved.is_some() || saved.currency.is_some())
         {
             states.insert(column.accepted.clone(), unresolved.unwrap_or_else(|| FieldState {
                 state: ValueState::Waiting.into(),
@@ -1064,6 +1066,7 @@ pub(crate) async fn apply_settlement(
         column_physical_name: name.to_owned(),
     };
     let mut links = Vec::new();
+    let mut versions = Vec::new();
     for rate in &mut plan.rates {
         if !rate.changed { continue; }
         if let Some((request, details)) = &rate.quote && rate.accepted.is_none() {
@@ -1072,7 +1075,13 @@ pub(crate) async fn apply_settlement(
             ).await?);
         }
         links.push((&rate.column.accepted, rate.accepted));
+        if let Some(local) = &rate.column.selectors {
+            let evidence = rate.quote.as_ref().map(|(_, details)| &details.evidence);
+            links.push((&local.rate, evidence.and_then(|value| value["custom_rate_record_id"].as_i64())));
+            versions.push((link_version_column_name(&local.rate), evidence.and_then(|value| value["custom_rate_version"].as_i64())));
+        }
     }
+    links.extend(versions.iter().map(|(name, version)| (name, *version)));
     let accepted_count = links.len();
     for write in plan.amounts {
         let proof = if let Some((request, quote)) = write.proof {
@@ -1116,62 +1125,27 @@ pub(crate) async fn apply_settlement(
     Ok(written)
 }
 
-fn validate_choice_inputs(mode: RateMode, date: Option<Date>, rate: Option<i64>, mode_alias: &str, date_alias: &str, rate_alias: &str) -> Result<(), Status> {
-    let requires_date = matches!(mode, RateMode::Date | RateMode::DateAndRate);
-    let requires_rate = matches!(mode, RateMode::Rate | RateMode::DateAndRate);
-    for (present, required, alias) in [(date.is_some(), requires_date, date_alias), (rate.is_some(), requires_rate, rate_alias)] {
-        if present != required {
-            return Err(status(if required { "server-conversion-choice-required" } else { "server-conversion-choice-empty" }, [alias.to_string(), mode_alias.to_string()]));
-        }
-    }
-    Ok(())
-}
-
-/// Validates the row's inputs before constructing the provider request.
-pub(crate) async fn row_options(
-    tx: &mut Transaction<'_, Postgres>, profile: &str,
-    mode: RateMode, date: Option<Date>, rate: Option<i64>, rate_version: Option<i64>, basis: Date,
-    original_currency: &str, target_currency: &str,
-    mode_alias: &str, date_alias: &str, rate_alias: &str,
+pub(crate) fn row_options(
+    mode: RateMode, date: Option<Date>, mode_alias: &str, date_alias: &str,
 ) -> Result<Option<CurrencyConversionOptions>, Status> {
-    validate_choice_inputs(mode, date, rate, mode_alias, date_alias, rate_alias)?;
-    if let Some(date) = date {
-        if date > basis { return Err(status("server-conversion-choice-future", [date_alias.to_string()])); }
+    let required = mode != RateMode::Automatic;
+    if date.is_some() != required {
+        return Err(status(if required { "server-conversion-choice-required" } else { "server-conversion-choice-empty" },
+            [date_alias.to_string(), mode_alias.to_string()]));
     }
-    if let Some(id) = rate {
-        let custom = crate::modules::exchange_rates::rates::custom::rate_by_id(&mut **tx, profile, id, rate_version)
-            .await.map_err(|_| status("server-conversion-choice-rate", [rate_alias.to_string()]))?
-            .ok_or_else(|| status("server-conversion-choice-rate", [rate_alias.to_string()]))?;
-        let pair = (custom.quote.accounting_currency().code(), custom.quote.foreign_currency().code());
-        if !((pair.0 == original_currency && pair.1 == target_currency)
-            || (pair.1 == original_currency && pair.0 == target_currency)) {
-            return Err(status("server-conversion-choice-pair", [rate_alias.to_string()]));
-        }
-        if custom.rate_date > basis { return Err(status("server-conversion-choice-future", [rate_alias.to_string()])); }
-        if date.is_some_and(|date| date != custom.rate_date) {
-            return Err(status("server-conversion-choice-date-mismatch", [date_alias.to_string(), rate_alias.to_string()]));
-        }
-    } else if let Some(date) = date {
-        crate::modules::exchange_rates::ecb::required_publication_date(
-            crate::modules::exchange_rates::DirectConversionContext::SpecificPublicationDate { basis_date: basis, publication_date: date })
-            .map_err(|_| status("server-conversion-choice-publication", [date_alias.to_string()]))?;
-    }
-    row_selection(mode, date, rate, rate_version)
-        .map(crate::modules::exchange_rates::conversion_options).transpose()
+    row_selection(mode, date).map(crate::modules::exchange_rates::conversion_options).transpose()
 }
 
-fn row_selection(
-    mode: RateMode, date: Option<Date>, rate: Option<i64>, rate_version: Option<i64>,
-) -> Option<ExchangeRateSelection> {
-    if mode == RateMode::None { return None; }
-    let requires_date = matches!(mode, RateMode::Date | RateMode::DateAndRate);
-    let requires_rate = matches!(mode, RateMode::Rate | RateMode::DateAndRate);
+fn row_selection(mode: RateMode, date: Option<Date>) -> Option<ExchangeRateSelection> {
+    let source = match mode {
+        RateMode::Automatic => return None,
+        RateMode::EcbForDate => ExchangeRateSource::Official,
+        RateMode::Manual => ExchangeRateSource::SavedCustom,
+    };
     Some(ExchangeRateSelection {
-        date_rule: i32::from(if requires_date { ExchangeRateDateRule::SpecificPublicationDate } else { ExchangeRateDateRule::PreviousPublication }),
-        source: i32::from(if requires_rate { ExchangeRateSource::SavedCustom } else { ExchangeRateSource::Official }),
-        specific_rate_date: date.filter(|_| requires_date).map(|date| date.to_string()),
-        custom_rate_record_id: rate,
-        custom_rate_version: rate_version,
+        date_rule: ExchangeRateDateRule::SpecificPublicationDate.into(),
+        source: source.into(),
+        specific_rate_date: date.map(|date| date.to_string()),
         ..Default::default()
     })
 }
@@ -1306,7 +1280,7 @@ pub(crate) async fn waiting_rows(
                 selection: if conversion.owner_rate.is_some() {
                     WaitingSelection::Owner
                 } else {
-                    WaitingSelection::Local(row_selection(saved.rate_mode, saved.rate_date, saved.rate, saved.rate_version))
+                    WaitingSelection::Local(row_selection(saved.rate_mode, saved.rate_date))
                 },
             });
         }
@@ -1437,7 +1411,7 @@ mod tests {
             date,
             converted: None,
             link: None,
-            rate_mode: RateMode::None,
+            rate_mode: RateMode::Automatic,
             rate_date: None,
             rate: None,
             rate_version: None,
@@ -1472,7 +1446,7 @@ mod tests {
         let mut row = saved(None, "USD", Some(Date::constant(2026, 11, 2)));
         assert!(row.is_waiting(&rate));
         assert!(!saved(None, "EUR", row.date).is_waiting(&rate));
-        assert_eq!(rate.outputs().collect::<Vec<_>>(), ["8", "6"]);
+        assert_eq!(rate.outputs().collect::<Vec<_>>(), ["8", "6", "7"]);
         row.accepted = Some(42);
         assert!(!row.is_waiting(&rate));
         assert!(row.link.is_none());
@@ -1546,9 +1520,9 @@ mod tests {
         after.converted = Some(Decimal::from(9));
         after.link = Some(4);
         assert!(!before.inputs_differ(&after));
-        after.rate_mode = RateMode::Date;
+        after.rate_mode = RateMode::EcbForDate;
         assert!(before.inputs_differ(&after));
-        after.rate_mode = RateMode::None;
+        after.rate_mode = RateMode::Automatic;
         after.rate_date = Some(date);
         assert!(before.inputs_differ(&after));
         after.rate_date = None;

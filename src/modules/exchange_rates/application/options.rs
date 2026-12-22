@@ -19,6 +19,39 @@ pub fn conversion_options(
     })
 }
 
+/// A posting keeps its original generation while the date and pair still match.
+pub(crate) async fn manual_posting_options(
+    connection: &mut sqlx::PgConnection, profile: &str, date: Date, original: &str, target: &str,
+    id: Option<i64>, version: Option<i64>,
+) -> Result<CurrencyConversionOptions, Status> {
+    use super::super::rates::{CurrencyCode, custom};
+    let accounting = CurrencyCode::from_stored_code(target).map_err(super::service::error)?;
+    let foreign = CurrencyCode::from_stored_code(original).map_err(super::service::error)?;
+    let pinned = match (id, version) {
+        (Some(id), Some(version)) => custom::rate_by_id(connection, profile, id, Some(version))
+            .await.map_err(super::service::error)?
+            .filter(|rate| rate.rate_date == date && rate.quote.accounting_currency() == accounting
+                && rate.quote.foreign_currency() == foreign),
+        _ => None,
+    };
+    let rate = match pinned {
+        Some(rate) => rate,
+        None => custom::custom_rate_on_connection(connection, profile, accounting, foreign, date)
+            .await.map_err(super::service::error)?
+            .ok_or_else(|| super::service::error(super::ExchangeRateError::CustomRateNotEntered {
+                currency: original.to_owned(), date,
+            }))?,
+    };
+    conversion_options(ExchangeRateSelection {
+        date_rule: ExchangeRateDateRule::SpecificPublicationDate.into(),
+        source: ExchangeRateSource::SavedCustom.into(),
+        specific_rate_date: Some(date.to_string()),
+        custom_rate_record_id: Some(rate.record_id),
+        custom_rate_version: Some(rate.version),
+        ..Default::default()
+    })
+}
+
 pub(super) fn row_selection(
     options: Option<&CurrencyConversionOptions>,
 ) -> Result<Option<ExchangeRateSelection>, Status> {

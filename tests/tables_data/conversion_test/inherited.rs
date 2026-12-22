@@ -110,8 +110,8 @@ async fn a_child_uses_the_accepted_owner_quote_and_basis_only_by_explicit_opt_in
                 assert!(!table.column_behaviors.contains_key(selector));
                 assert!(!descriptor.fields.iter().any(|field| field.name == selector));
             } else {
-                assert!(!table.column_behaviors[selector].read_only);
-                assert!(input(selector).writable);
+                assert_eq!(table.column_behaviors[selector].read_only, selector == "Sale rate");
+                assert_eq!(input(selector).writable, selector != "Sale rate");
                 assert_eq!(input(selector).generated_from, "Sale");
             }
         }
@@ -122,7 +122,7 @@ async fn a_child_uses_the_accepted_owner_quote_and_basis_only_by_explicit_opt_in
         common::proto::kompress::table_script::PostTableScriptRequest {
             table_definition_id: items.id,
             target_column: "Sale rate mode".into(),
-            script: r#"(if #true "date" "none")"#.into(),
+            script: r#"(if #true "ecb_for_date" "automatic")"#.into(),
             ..Default::default()
         },
     )
@@ -175,7 +175,7 @@ async fn a_child_uses_the_accepted_owner_quote_and_basis_only_by_explicit_opt_in
     assert!(!read.resolved_links.contains_key("Sale"));
     let mut overridden = line();
     overridden.extend([
-        ("Sale rate mode", text("date")),
+        ("Sale rate mode", text("ecb_for_date")),
         ("Sale rate date", temporal_cell("2026-11-02")),
     ]);
     let err = f.post("items", overridden).await.unwrap_err();
@@ -298,9 +298,9 @@ async fn adding_or_filling_a_waiting_line_replaces_the_saved_total_until_every_r
     script(&f, "quotes", r#"(steel_related_aggregate "sum" "items" "Price in EUR" "items")"#).await;
     let (invoice, _) = f.post("quotes", vec![("Label", text("calculated"))]).await.unwrap();
     let (other, _) = f.post("quotes", vec![("Label", text("empty"))]).await.unwrap();
-    let custom = f.custom("2026-11-02", "USD", "1.10").await;
+    f.custom("2026-11-02", "USD", "1.10").await;
     let mut first = line(invoice, "110.00");
-    first.extend([("Sale rate mode", text("rate")), ("Sale rate", link(custom))]);
+    first.extend([("Sale rate mode", text("manual")), ("Sale rate date", temporal_cell("2026-11-02"))]);
     f.post("items", first).await.unwrap();
     let saved = read(&f, "quotes", invoice).await;
     assert_eq!(saved.data["Total"], "100.00");
@@ -373,9 +373,9 @@ async fn moving_a_line_reviews_both_totals_and_only_writes_owned_invoices() {
         let (tag, _) = f.post("itemtags", vec![("Label", text("reviewed"))]).await.unwrap();
         let (invoice, _) = f.post("quotes", vec![("Label", text("calculated"))]).await.unwrap();
         let (other, _) = f.post("quotes", vec![("Label", text("waiting"))]).await.unwrap();
-        let custom = f.custom("2026-11-02", "USD", "1.10").await;
+        f.custom("2026-11-02", "USD", "1.10").await;
         let mut first = line(invoice, "110.00");
-        first.extend([("Sale rate mode", text("rate")), ("Sale rate", link(custom))]);
+        first.extend([("Sale rate mode", text("manual")), ("Sale rate date", temporal_cell("2026-11-02"))]);
         let (settled, settled_revision) = f.post("items", first).await.unwrap();
         let (pending, pending_revision) = f.post("items", line(other, "50.00")).await.unwrap();
         assert_eq!(read(&f, "quotes", invoice).await.data["Total"], "100.00");
@@ -613,6 +613,26 @@ async fn a_locked_child_or_missing_update_grant_prevents_partial_owner_settlemen
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn explicitly_dated_owner_rates_survive_document_date_edits_on_all_lines() {
+    let f = Fixture::new().await;
+    f.quotes().await;
+    owned(&f, "items", from_owner("Sale", "USD", "Sale")).await.unwrap();
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+    f.custom("2026-11-01", "USD", "2.20").await;
+    for mode in ["ecb_for_date", "manual"] {
+        let mut row = quote_row("110");
+        row.extend([("Sale rate mode", text(mode)), ("Sale rate date", temporal_cell("2026-11-01"))]);
+        let (parent, revision) = f.post("quotes", row).await.unwrap();
+        let (child, _) = f.post("items", line(parent, "55")).await.unwrap();
+        let original = f.stored("items", child).await;
+        assert!(original.1.is_some());
+        f.put("quotes", parent, revision, vec![("Quote date", temporal_cell("2026-11-03"))]).await.unwrap();
+        assert_eq!(f.stored("items", child).await, original);
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn a_new_owner_basis_replaces_proofs_even_with_the_same_observation_and_empty_discount() {
     let f = Fixture::new().await;
     f.grant_rates().await;
@@ -791,24 +811,23 @@ async fn an_amount_free_header_settles_lines_without_local_dates_using_one_accep
 #[tokio::test]
 #[serial_test::serial(db)]
 async fn a_parent_edit_cannot_silently_replace_a_lines_own_calculated_rate() {
-    use crate::common::decimal_cell;
     use common::grpc_error::{ERROR_REASON_METADATA_KEY, RATE_REVIEW_REQUIRED_REASON};
 
     let f = Fixture::new().await;
     f.grant_rates().await;
-    let original = f.custom("2026-11-02", "USD", "1.10").await;
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
     let replacement = f.custom("2026-10-30", "USD", "2.20").await;
-    f.create("quotes", vec![column("Choice", "numeric")]).await.unwrap();
+    f.create("quotes", vec![column("Choice", "text")]).await.unwrap();
     owned(&f, "items", rate("Sale", "USD", "EUR")).await.unwrap();
-    super::scripts::formula(&f, "items", "Sale rate", r#"(steel_get_column "Invoice" "Choice")"#).await;
-    let (parent, revision) = f.post("quotes", vec![("Choice", decimal_cell(original))]).await.unwrap();
+    super::scripts::formula(&f, "items", "Sale rate mode", r#"(steel_get_column "Invoice" "Choice")"#).await;
+    let (parent, revision) = f.post("quotes", vec![("Choice", text("ecb_for_date"))]).await.unwrap();
     let mut row = quote_row("110.00");
-    row.extend([("Invoice", link(parent)), ("Sale rate mode", text("rate"))]);
+    row.extend([("Invoice", link(parent)), ("Sale rate date", temporal_cell("2026-10-30"))]);
     let (item, _) = f.post("items", row).await.unwrap();
     let previous = f.stored("items", item).await;
     assert_eq!(previous.0.as_deref(), Some("100"));
 
-    let request = f.review(parent, revision, vec![("Choice", decimal_cell(replacement))], &[]);
+    let request = f.review(parent, revision, vec![("Choice", text("manual"))], &[]);
     let denied = f.service.put_table_data(authorized(f.actor, request.update.clone().unwrap())).await.unwrap_err();
     assert_eq!(denied.metadata().get(ERROR_REASON_METADATA_KEY).unwrap(), RATE_REVIEW_REQUIRED_REASON);
     assert_eq!(f.stored("items", item).await, previous);
@@ -823,7 +842,7 @@ async fn a_parent_edit_cannot_silently_replace_a_lines_own_calculated_rate() {
 
     let preview = f.preview(&request).await.unwrap();
     let change = preview.conversions.iter().find(|row| row.table_name == "items" && row.id == item).unwrap();
-    assert_eq!(change.before.as_ref().unwrap().custom_rate_record_id, Some(original));
+    assert!(change.before.as_ref().unwrap().official_observation_id.is_some());
     assert_eq!(change.after.as_ref().unwrap().custom_rate_record_id, Some(replacement));
     assert_eq!(f.stored("items", item).await, previous);
     f.apply(request, preview).await.unwrap();
@@ -881,9 +900,9 @@ async fn copied_choice_refresh_reviews_the_lines_quote_and_rejects_a_stale_appro
 
     let f = Fixture::new().await;
     f.grant_rates().await;
-    let original = f.custom("2026-11-02", "USD", "1.10").await;
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
     let replacement = f.custom("2026-10-30", "USD", "2.20").await;
-    f.create("offers", vec![column("Choice", "numeric")]).await.unwrap();
+    f.create("offers", vec![column("Choice", "text")]).await.unwrap();
     let offer = ColumnDefinition {
         link_mode: LinkMode::Copied.into(), ..column("Offer", "link(offers)")
     };
@@ -897,15 +916,15 @@ async fn copied_choice_refresh_reviews_the_lines_quote_and_rejects_a_stale_appro
     };
     f.create("quotes", vec![offer, choice]).await.unwrap();
     owned(&f, "items", rate("Sale", "USD", "EUR")).await.unwrap();
-    super::scripts::formula(&f, "items", "Sale rate", r#"(steel_get_column "Invoice" "Choice")"#).await;
-    let (source, revision) = f.post("offers", vec![("Choice", decimal_cell(original))]).await.unwrap();
+    super::scripts::formula(&f, "items", "Sale rate mode", r#"(steel_get_column "Invoice" "Choice")"#).await;
+    let (source, revision) = f.post("offers", vec![("Choice", text("ecb_for_date"))]).await.unwrap();
     let (parent, _) = f.post("quotes", vec![("Offer", link(source))]).await.unwrap();
     let mut row = line(parent, "110.00");
-    row.push(("Sale rate mode", text("rate")));
+    row.push(("Sale rate date", temporal_cell("2026-10-30")));
     let (item, _) = f.post("items", row).await.unwrap();
     let previous = f.stored("items", item).await;
     assert_eq!(previous.0.as_deref(), Some("100"));
-    f.put("offers", source, revision, vec![("Choice", decimal_cell(replacement))]).await.unwrap();
+    f.put("offers", source, revision, vec![("Choice", text("manual"))]).await.unwrap();
     let mut request = CopiedFieldsRequest {
         profile_name: f.profile.clone(), table_name: "quotes".into(), id: parent,
         expected_revision: read(&f, "quotes", parent).await.data["row_revision"].parse().unwrap(),
