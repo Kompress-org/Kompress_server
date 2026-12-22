@@ -1,5 +1,9 @@
 #[path = "common/mod.rs"]
 mod support;
+#[path = "document_vat/settlement.rs"]
+mod settlement;
+#[path = "document_vat/setup.rs"]
+mod setup;
 use common::proto::kompress::common::cell_value::Kind;
 use common::proto::kompress::{
     common::{CellValue, LinkValue, cell_value::Kind::*},
@@ -89,13 +93,17 @@ impl Fixture {
         }
     }
     async fn enable(&self, document: vat::Document) {
+        assert!(self.try_enable(document, false).await.unwrap().applied);
+    }
+    async fn try_enable(&self, document: vat::Document, overwrite: bool) -> Result<vat::Result, Status> {
         self.service
             .enable_vat(superadmin_request(vat::EnableRequest {
                 profile_name: self.profile.clone(),
                 document: Some(document),
+                overwrite,
             }))
             .await
-            .unwrap();
+            .map(tonic::Response::into_inner)
     }
     async fn post(&self, name: &str, data: Vec<(&str, Kind)>) -> Result<i64, Status> {
         let (sender, _) = tokio::sync::mpsc::channel(10);
@@ -128,6 +136,9 @@ impl Fixture {
         .unwrap()
     }
     async fn edit(&self, table: &str, id: i64, column: &str, value: Kind) -> Result<(), Status> {
+        self.change(table, id, vec![(column, value)]).await
+    }
+    async fn change(&self, table: &str, id: i64, data: Vec<(&str, Kind)>) -> Result<(), Status> {
         let (sender, _) = tokio::sync::mpsc::channel(10);
         let revision = self.get(table, id).await.data["row_revision"]
             .parse()
@@ -139,10 +150,10 @@ impl Fixture {
                 table_name: table.into(),
                 id,
                 expected_revision: revision,
-                data: common::cell_input::value_writes([(
-                    column.into(),
-                    CellValue { kind: Some(value) },
-                )]),
+                data: common::cell_input::value_writes(
+                    data.into_iter()
+                        .map(|(k, v)| (k.to_owned(), CellValue { kind: Some(v) })),
+                ),
             },
             &sender,
         )
@@ -453,14 +464,7 @@ async fn vat_adopts_preset_fields_and_uses_the_header_currency() {
     let doc = preset_binding("einvoices", "einvoice_lines", "einvoice_vat");
     let mut bad = doc.clone();
     bad.columns[0].name = "Line total".into();
-    let error = f
-        .service
-        .enable_vat(superadmin_request(vat::EnableRequest {
-            profile_name: f.profile.clone(),
-            document: Some(bad),
-        }))
-        .await
-        .unwrap_err();
+    let error = f.try_enable(bad, false).await.unwrap_err();
     assert!(error.message().contains("Line total"));
     f.enable(doc).await;
     let id = f
@@ -660,24 +664,124 @@ async fn vat_exemptions_keep_absent_rates_distinct_and_refuse_conflicts() {
     assert_eq!(f.get("quotes", owner).await.data["Gross"], "12.00");
 }
 
-#[tokio::test]
-async fn vat_summary_is_an_ordinary_collection_for_both_renderers_and_xml() {
-    use common::proto::kompress::{
-        table_definition::{
-            ApplyInvoiceTemplateTableRequest, InvoiceTemplateFieldBinding,
-            InvoiceTemplateTableDefinition,
-        },
-        xml::{
-            ExportXmlRequest, PutXmlMappingRequest, XmlMapping, XmlMappingNode, xml_server::Xml,
-        },
+/// Creates quotes with items and VAT rows from a template, each with a document draft.
+async fn install_template(
+    f: &Fixture,
+    name: &str,
+    format: server::documents::DocumentFormat,
+    source: &str,
+    renderer: &str,
+) -> i64 {
+    use common::proto::kompress::table_definition::{
+        ApplyInvoiceTemplateTableRequest, InvoiceTemplateFieldBinding, InvoiceTemplateTableDefinition,
     };
     use server::{
-        documents::{
-            DocumentFormat, DocumentTemplateVersionInput, FinalizeDocumentInput, finalize_document,
-            list_documents, register_document_template_version,
-        },
-        modules::xml::grpc::XmlService,
+        documents::{DocumentTemplateVersionInput, register_document_template_version},
         table_definition::apply_invoice_template_table,
+    };
+    let version = register_document_template_version(
+        &f.db,
+        DocumentTemplateVersionInput {
+            template_name: name.into(),
+            input_table_name: "quotes".into(),
+            format,
+            source_code: source.into(),
+            renderer_version: renderer.into(),
+            pdf_layout: None,
+            created_by: None,
+        },
+    )
+    .await
+    .unwrap();
+    let table =
+        |scope: &str, name: &str, columns: &[(&str, &str)]| InvoiceTemplateTableDefinition {
+            collection_path: scope.into(),
+            definition: Some(PostTableDefinitionRequest {
+                profile_name: f.profile.clone(),
+                table_name: name.into(),
+                row_display_columns: vec![columns[0].0.into()],
+                columns: columns
+                    .iter()
+                    .map(|&(name, ty)| ColumnDefinition {
+                        name: name.into(),
+                        field_type: ty.into(),
+                        required: name == "Invoice",
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }),
+        };
+    let binding = |path: &str, scope: &str, column: &str| InvoiceTemplateFieldBinding {
+        field_path: path.into(),
+        collection_path: scope.into(),
+        column_name: column.into(),
+        ..Default::default()
+    };
+    apply_invoice_template_table(
+        &f.db,
+        ApplyInvoiceTemplateTableRequest {
+            profile_name: f.profile.clone(),
+            template_name: name.into(),
+            template_version_id: version.id,
+            tables: vec![
+                table(
+                    "",
+                    "quotes",
+                    &[
+                        ("Issue date", "date"),
+                        ("Note", "text"),
+                        ("Currency code", "text"),
+                        ("Line total", "numeric"),
+                        ("Tax exclusive total", "numeric"),
+                        ("Tax total", "numeric"),
+                        ("Tax inclusive total", "numeric"),
+                        ("Payable amount", "numeric"),
+                    ],
+                ),
+                table(
+                    "lines[]",
+                    "items",
+                    &[
+                        ("Line amount", "numeric"),
+                        ("Invoice", "link(quotes)"),
+                        ("VAT category", "text"),
+                        ("VAT rate", "numeric"),
+                    ],
+                ),
+                table(
+                    "taxes[]",
+                    "taxes",
+                    &[
+                        ("VAT category", "text"),
+                        ("Invoice", "link(quotes)"),
+                        ("VAT rate", "numeric"),
+                        ("Taxable amount", "numeric"),
+                        ("Tax amount", "numeric"),
+                    ],
+                ),
+            ],
+            field_bindings: vec![
+                binding("gross", "", "Tax inclusive total"),
+                binding("lines[].amount", "lines[]", "Line amount"),
+                binding("taxes[].category", "taxes[]", "VAT category"),
+                binding("taxes[].vat", "taxes[]", "Tax amount"),
+            ],
+        },
+    )
+    .await
+    .unwrap();
+    version.id
+}
+
+#[tokio::test]
+async fn vat_summary_is_an_ordinary_collection_for_both_renderers_and_xml() {
+    use common::proto::kompress::xml::{
+        ExportXmlRequest, PutXmlMappingRequest, XmlMapping, XmlMappingNode, xml_server::Xml,
+    };
+    use server::{
+        documents::{DocumentFormat, FinalizeDocumentInput, finalize_document, list_documents},
+        modules::xml::grpc::XmlService,
     };
     let db = setup_isolated_db().await;
     let admin = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
@@ -705,97 +809,7 @@ async fn vat_summary_is_an_ordinary_collection_for_both_renderers_and_xml() {
                 "typst 0.13.1",
             ),
         };
-        let version = register_document_template_version(
-            &db,
-            DocumentTemplateVersionInput {
-                template_name: name.clone(),
-                input_table_name: "quotes".into(),
-                format,
-                source_code: source.into(),
-                renderer_version: renderer.into(),
-                pdf_layout: None,
-                created_by: None,
-            },
-        )
-        .await
-        .unwrap();
-        let table =
-            |scope: &str, name: &str, columns: &[(&str, &str)]| InvoiceTemplateTableDefinition {
-                collection_path: scope.into(),
-                definition: Some(PostTableDefinitionRequest {
-                    profile_name: profile.clone(),
-                    table_name: name.into(),
-                    row_display_columns: vec![columns[0].0.into()],
-                    columns: columns
-                        .iter()
-                        .map(|&(name, ty)| ColumnDefinition {
-                            name: name.into(),
-                            field_type: ty.into(),
-                            required: name == "Invoice",
-                            ..Default::default()
-                        })
-                        .collect(),
-                    ..Default::default()
-                }),
-            };
-        let binding = |path: &str, scope: &str, column: &str| InvoiceTemplateFieldBinding {
-            field_path: path.into(),
-            collection_path: scope.into(),
-            column_name: column.into(),
-            ..Default::default()
-        };
-        apply_invoice_template_table(
-            &db,
-            ApplyInvoiceTemplateTableRequest {
-                profile_name: profile.clone(),
-                template_name: name.clone(),
-                template_version_id: version.id,
-                tables: vec![
-                    table(
-                        "",
-                        "quotes",
-                        &[
-                            ("Issue date", "date"),
-                            ("Currency code", "text"),
-                            ("Line total", "numeric"),
-                            ("Tax exclusive total", "numeric"),
-                            ("Tax total", "numeric"),
-                            ("Tax inclusive total", "numeric"),
-                            ("Payable amount", "numeric"),
-                        ],
-                    ),
-                    table(
-                        "lines[]",
-                        "items",
-                        &[
-                            ("Line amount", "numeric"),
-                            ("Invoice", "link(quotes)"),
-                            ("VAT category", "text"),
-                            ("VAT rate", "numeric"),
-                        ],
-                    ),
-                    table(
-                        "taxes[]",
-                        "taxes",
-                        &[
-                            ("VAT category", "text"),
-                            ("Invoice", "link(quotes)"),
-                            ("VAT rate", "numeric"),
-                            ("Taxable amount", "numeric"),
-                            ("Tax amount", "numeric"),
-                        ],
-                    ),
-                ],
-                field_bindings: vec![
-                    binding("gross", "", "Tax inclusive total"),
-                    binding("lines[].amount", "lines[]", "Line amount"),
-                    binding("taxes[].category", "taxes[]", "VAT category"),
-                    binding("taxes[].vat", "taxes[]", "Tax amount"),
-                ],
-            },
-        )
-        .await
-        .unwrap();
+        let version = install_template(&f, &name, format, source, renderer).await;
         f.enable(preset_binding("quotes", "items", "taxes")).await;
         let owner = f
             .post(
@@ -905,7 +919,7 @@ async fn vat_summary_is_an_ordinary_collection_for_both_renderers_and_xml() {
         let pdf = (format == DocumentFormat::Typst).then(|| {
             common::typst_contract::RenderInput {
                 snapshot_id: ready.id,
-                template_version_id: version.id,
+                template_version_id: version,
                 template_source: source,
                 data_json: &ready.data.to_string(),
             }
