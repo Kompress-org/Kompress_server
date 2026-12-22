@@ -340,24 +340,13 @@ impl EditHistory<'_> {
         }
 
         let mut revision = None;
-        // Even a recent proof belongs to the old version. A group's first
-        // quote can also settle owned rows, so preserve the entire tree first.
-        let mut preserve = self.shared || self.restore_from.is_some();
-        let mut groups = Vec::new();
-        for (column, saved) in self.conversions.iter().zip(self.saved_conversions) {
-            let proof = column.member.as_ref().is_some_and(|member| changed.contains(&member.link));
-            if !changed.contains(&column.accepted) && !proof { continue }
-            if saved.accepted.is_some() {
-                preserve = true;
-                break;
-            }
-            if !groups.contains(&column.accepted) {
-                groups.push(column.accepted.clone());
-            }
-        }
-        if !preserve && !groups.is_empty() {
-            preserve = super::rate_cascade::has_inheriting_children(tx, table_id, self.record_id, &groups).await?;
-        }
+        // A replacement preserves the accepted quote and its whole owned tree.
+        // First settlement leaves unchanged children on their current version.
+        let preserve = self.shared || self.restore_from.is_some()
+            || self.conversions.iter().zip(self.saved_conversions).any(|(column, saved)| {
+                saved.accepted.is_some() && (changed.contains(&column.accepted)
+                    || column.member.as_ref().is_some_and(|member| changed.contains(&member.link)))
+            });
         if super::row_versioning::needs_snapshot_before_change(
             tx, table_id, self.record_id, self.row_version, self.data_since, preserve, changed,
         ).await? && !self.already_preserved {

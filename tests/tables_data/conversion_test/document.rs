@@ -289,6 +289,6 @@ async fn new_formulas_skip_older_owned_totals_and_postings_even_after_more_edits
     assert_eq!(read(&f, "invoices", new).await.data["Total"], "25.00");
     assert_eq!(read(&f, "accounts", account).await.data["Balance"], "25.00");
     let refused = own(&f, "items", None).await.unwrap_err();
-    assert_eq!(message_key(&refused), "server-calculation-live-posting", "{refused:?}");
+    assert_eq!(message_key(&refused), "server-owner-in-use", "{refused:?}");
     assert_eq!(read(&f, "accounts", account).await.data["Balance"], "25.00");
 }

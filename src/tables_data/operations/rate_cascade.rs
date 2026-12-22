@@ -53,33 +53,6 @@ async fn children(
     .map_err(internal)
 }
 
-/// A first settlement can affect a whole tree even if there is no previous
-/// owner proof to pin. Let the writer capture it before any amounts change.
-pub(super) async fn has_inheriting_children(
-    tx: &mut Transaction<'_, Postgres>,
-    table_id: i64,
-    row_id: i64,
-    groups: &[String],
-) -> Result<bool, Status> {
-    for child in children(tx, table_id, groups).await? {
-        let source = table_source::load(&mut **tx, child.id).await?;
-        if sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS (SELECT 1 FROM {} WHERE {} = $1 AND NOT deleted AND ({}))",
-            source.physical_relation(),
-            quote(&child.owner_link),
-            source.scope_predicate(),
-        )))
-        .bind(row_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(internal)?
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 /// Changing an amount alone never changes an accepted quote.
 pub(super) fn changed_rates(
     columns: &[ConversionColumn],
