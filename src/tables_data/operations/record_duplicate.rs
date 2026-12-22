@@ -18,8 +18,9 @@ use uuid::Uuid;
 
 use crate::auth::rbac::{self, action};
 use super::value_overrides::OverrideWrite;
+use crate::capabilities::ColumnVisibility;
 use crate::catalog::shared::cell::Cell;
-use crate::catalog::shared::column_mapping::load_table_column_mappings;
+use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
 use crate::catalog::shared::link_paths::{LinkDisplayCache, row_links};
 use crate::catalog::shared::row_data::{
     ColumnNames, PhysicalRow, physical_column_definitions, read_stored_row, stored_row_select,
@@ -221,6 +222,83 @@ struct Plan {
     preview: RecordDuplicateResponse,
 }
 
+/// One table of the copied tree, with what a copy is compared by.
+struct ComparedTable {
+    id: i64,
+    source: table_source::TableSource,
+    select: String,
+    required: HashSet<String>,
+    types: HashMap<String, FieldType>,
+    columns: Vec<TableColumnMapping>,
+    visible: ColumnVisibility,
+    scripts: HashMap<String, ScriptEnforcement>,
+    copied: HashMap<String, String>,
+    pin_columns: BTreeMap<String, String>,
+    vat_outputs: Vec<String>,
+    overrides: Vec<link_projections::OverridableValue>,
+    rows: Vec<Comparison>,
+}
+
+/// One copied row next to its original.
+struct Comparison {
+    /// Where the preview shows it.
+    preview: usize,
+    new_id: i64,
+    original: PhysicalRow<Cell>,
+    inherited: HashSet<String>,
+    expected_modes: HashMap<String, OverrideWrite>,
+    previous: Option<HashMap<String, link_projections::StoredCopy>>,
+}
+
+impl ComparedTable {
+    /// Shows and binds to the confirmation what the copy does not share with its original.
+    async fn compare(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Comparison,
+        reviewed: &mut DuplicateSourceRow,
+        digest: &mut Sha256,
+    ) -> Result<(), Status> {
+        let saved = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {} FROM {} live WHERE id = $1", self.select, self.source.read_sql(),
+        ))).bind(row.new_id).fetch_one(&mut **tx).await.map_err(internal)?;
+        let saved = read_stored_row(&saved, &self.required, &self.types, &self.columns)?;
+        let modes = super::value_overrides::manual_modes(tx, self.id, row.new_id).await?;
+        // Verify intent separately. The preview below binds the actual normalized
+        // values to confirmation, including canonical instants and aliased options.
+        if row.expected_modes.iter().any(|(name, mode)| {
+            modes.get(name).copied() != Some(*mode == OverrideWrite::Manual)
+        }) { return Err(stale()) }
+        let mut copies = link_projections::stored_copies(tx, self.id, &self.overrides, &[row.new_id]).await?;
+        let updated = copies.remove(&row.new_id);
+        for version in self.pin_columns.values() {
+            digest.update(serde_json::to_vec(&saved[version].to_proto()).map_err(internal)?);
+        }
+        for column in &self.columns {
+            let name = &column.physical_name;
+            if !self.copied.contains_key(name) && !self.scripts.contains_key(name) && !self.vat_outputs.contains(name) {
+                continue;
+            }
+            let (old, new) = (&row.original[name], &saved[name]);
+            let manual = self.scripts.get(name).and_then(|mode| (!mode.is_strict()).then(|| row.inherited.contains(name)));
+            let before = value_mode(manual, row.previous.as_ref().and_then(|values| values.get(name)));
+            let after = value_mode(modes.get(name).copied(), updated.as_ref().and_then(|values| values.get(name)));
+            digest.update(serde_json::to_vec(&(name, old.to_proto(), new.to_proto(), before, after)).map_err(internal)?);
+            if let Some(change) = value_change(column, old, new, before, after) {
+                if !self.visible.is_visible(&column.display_name) {
+                    return Err(crate::i18n::status(Code::PermissionDenied, "server-duplicate-hidden"));
+                }
+                reviewed.changes.push(change);
+            }
+        }
+        if let Some(previous) = &row.previous {
+            let updated = updated.ok_or_else(stale)?;
+            reviewed.underlying_copies = super::copied_fields::underlying_changes(&self.columns, previous, &updated);
+        }
+        Ok(())
+    }
+}
+
 /// Sequence values consumed by a rolled-back preview cannot repeat on apply.
 /// Use negative local IDs for the rows and movements the plan itself creates,
 /// leaving every existing source ID, including nested field pins, exact.
@@ -295,6 +373,7 @@ async fn plan(
     let mut digest = Sha256::new();
     digest.update(payload);
     let mut written = Vec::new();
+    let mut compared = Vec::<ComparedTable>::new();
     let mut generated = GeneratedIds::default();
     let mut root = None;
     let mut preview = RecordDuplicateResponse::default();
@@ -434,9 +513,9 @@ async fn plan(
         let mut pin_columns = BTreeMap::new();
         for mapping in &columns {
             let name = &mapping.physical_name;
-            // Strict outputs are read for the before/after comparison only.
+            // Strict outputs and VAT totals are read for the before/after comparison only.
             // They never enter the editable inputs supplied to the writer.
-            if scripts.contains_key(name) {
+            if scripts.contains_key(name) || vat_outputs.contains(name) {
                 types.insert(name.clone(), mapping.field_type.clone());
             }
             if copied.contains_key(name) {
@@ -455,7 +534,7 @@ async fn plan(
         let required = types.keys().cloned().chain(["id".to_owned()]).collect::<HashSet<_>>();
         let (select, _) = stored_row_select(tx, table_id, &required, &types, &columns, "live.").await?;
         let overrides = link_projections::overridable_values(tx, table_id).await?;
-        let stored_copies = link_projections::stored_copies(tx, table_id, &overrides, &ids).await?;
+        let mut stored_copies = link_projections::stored_copies(tx, table_id, &overrides, &ids).await?;
         let live_rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {select} FROM {} live WHERE id = ANY($1) AND NOT deleted ORDER BY id",
             source.read_sql(),
@@ -464,6 +543,7 @@ async fn plan(
             return Err(stale());
         }
         let mut indices = BTreeMap::new();
+        let mut comparisons = Vec::new();
         for (row, (id, _, parent_id)) in live_rows.into_iter().zip(membership) {
             if row.try_get::<i64, _>("id").map_err(internal)? != id {
                 return Err(stale());
@@ -561,7 +641,7 @@ async fn plan(
                 profile_name: request.profile_name.clone(), table_name: source.relation.clone(), row_id: new_id,
             }));
             preview.can_refresh_copied |= can_refresh;
-            let mut reviewed = DuplicateSourceRow {
+            let reviewed = DuplicateSourceRow {
                 table_name: source.relation.clone(), id, movements, ..Default::default()
             };
             generated.rows.insert((table_id, new_id), -id);
@@ -581,44 +661,10 @@ async fn plan(
                 generated.normalize(&mut positions);
                 digest.update(serde_json::to_vec(&positions).map_err(internal)?);
             }
-            if !copied.is_empty() || !scripts.is_empty() || !pin_columns.is_empty() {
-                let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-                    "SELECT {select} FROM {} live WHERE id = $1", source.read_sql(),
-                ))).bind(new_id).fetch_one(&mut **tx).await.map_err(internal)?;
-                let saved = read_stored_row(&row, &required, &types, &columns)?;
-                let modes = super::value_overrides::manual_modes(tx, table_id, new_id).await?;
-                // Verify intent separately. The preview below binds the actual normalized
-                // values to confirmation, including canonical instants and aliased options.
-                if expected_modes.iter().any(|(name, mode)| {
-                    modes.get(name).copied() != Some(*mode == OverrideWrite::Manual)
-                }) { return Err(stale()) }
-                let mut copies = link_projections::stored_copies(tx, table_id, &overrides, &[new_id]).await?;
-                let updated = copies.remove(&new_id);
-                for version in pin_columns.values() {
-                    digest.update(serde_json::to_vec(&saved[version].to_proto()).map_err(internal)?);
-                }
-                for column in &columns {
-                    let name = &column.physical_name;
-                    if !copied.contains_key(name) && !scripts.contains_key(name) {
-                        continue;
-                    }
-                    let (old, new) = (&original[name], &saved[name]);
-                    let manual = scripts.get(name).and_then(|mode| (!mode.is_strict()).then(|| inherited.contains(name)));
-                    let before = value_mode(manual, previous.and_then(|values| values.get(name)));
-                    let after = value_mode(modes.get(name).copied(), updated.as_ref().and_then(|values| values.get(name)));
-                    digest.update(serde_json::to_vec(&(name, old.to_proto(), new.to_proto(), before, after)).map_err(internal)?);
-                    if let Some(change) = value_change(column, old, new, before, after) {
-                        if !visible.is_visible(&column.display_name) {
-                            return Err(crate::i18n::status(Code::PermissionDenied, "server-duplicate-hidden"));
-                        }
-                        reviewed.changes.push(change);
-                    }
-                }
-                if let Some(previous) = previous {
-                    let updated = updated.ok_or_else(stale)?;
-                    reviewed.underlying_copies = super::copied_fields::underlying_changes(&columns, previous, &updated);
-                }
-            }
+            comparisons.push(Comparison {
+                preview: preview.rows.len(), new_id, original, inherited, expected_modes,
+                previous: stored_copies.remove(&id),
+            });
             preview.rows.push(reviewed);
         }
         if omitted > 0 {
@@ -630,11 +676,29 @@ async fn plan(
         for (child, _, owner) in owned_child_links(tx, table_id, schema_id).await? {
             queue.push_back(Selection { table_id: child, parent: Some((owner, indices.clone())) });
         }
+        if !copied.is_empty() || !scripts.is_empty() || !pin_columns.is_empty() || !vat_outputs.is_empty() {
+            compared.push(ComparedTable {
+                id: table_id, source, select, required, types, columns, visible, scripts, copied,
+                pin_columns, vat_outputs, overrides, rows: comparisons,
+            });
+        }
     }
+    // The last child can still change its parent, so every copy is read when it is final.
+    crate::modules::vat::settle(tx, Some(writer.actor)).await?;
+    for table in &compared {
+        for row in &table.rows {
+            table.compare(tx, row, &mut preview.rows[row.preview], &mut digest).await?;
+        }
+    }
+    let mut root = root.ok_or_else(stale)?;
+    let source = table_source::load(&mut **tx, root_id).await?;
+    root.row_revision = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT row_revision FROM {} WHERE id = $1", source.physical_relation(),
+    ))).bind(root.inserted_id).fetch_one(&mut **tx).await.map_err(internal)?;
     crate::ledgers::numeric::require_final_balances(tx).await?;
     digest.update(preview.encode_to_vec());
     preview.preview_token = format!("{:x}", digest.finalize());
-    Ok(Plan { written, root: root.ok_or_else(stale)?, preview })
+    Ok(Plan { written, root, preview })
 }
 
 /// A retry must identify the same tree, draft and choice. Use the existing

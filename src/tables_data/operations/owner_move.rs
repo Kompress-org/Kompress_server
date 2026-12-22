@@ -136,10 +136,12 @@ pub(crate) async fn run(
     review: OwnerMoveReview,
     apply: bool,
 ) -> Result<(PutTableDataResponse, OwnerMovePreview), Status> {
-    run_locked(
-        begin_review(pool).await?, pool, indexer, request, actor, timezone, phone_country,
-        confirmed, affected, options, ComputedValues::Supplied, review, apply,
-    ).await
+    super::retry_transaction("owner move", || async {
+        Box::pin(run_locked(
+            begin_review(pool).await?, pool, indexer, request.clone(), actor, timezone, phone_country,
+            confirmed, affected, options.clone(), ComputedValues::Supplied, review.clone(), apply,
+        )).await
+    }).await
 }
 
 /// A caller with additional preconditions can lock and verify them in the same
@@ -187,7 +189,7 @@ pub(crate) async fn run_locked(
         options.as_ref().map(RowOptions::fingerprint), confirmed, affected,
     )).map_err(internal)?;
     let mut effects = Effects::new(&role, &profile);
-    let response = Box::pin(put_table_data_attempt_with_transaction(
+    let mut response = Box::pin(put_table_data_attempt_with_transaction(
         pool, request, indexer, timezone, phone_country, confirmed, affected,
         options.clone(), Some(actor), computed, Some(&mut tx),
         UpdatePurpose::Edit, Some(review), Some(&mut effects),
@@ -195,7 +197,9 @@ pub(crate) async fn run_locked(
     if let Some(options) = options {
         options.values().rows_written(&mut tx).await?;
     }
+    crate::modules::vat::settle(&mut tx, Some(actor)).await?;
     let after = table.read(&mut tx, id).await?;
+    response.row_revision = after.revision;
     let positions = super::link_positions::stored(&mut tx, table.id, id).await?;
     let mut changes = table.changes(id, &before, &after, false).changes;
     // Bind the new conversion itself. Its provisional link would point to a rolled-back row.

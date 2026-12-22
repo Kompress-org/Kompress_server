@@ -33,14 +33,17 @@ CREATE TABLE vat_watches (
 CREATE INDEX vat_watches_header ON vat_watches(header);
 
 -- One row per calculated document. Every calculation writes it, so a second
--- one that started from an older snapshot fails and is retried.
+-- one that started from an older snapshot fails and is retried. Without a digest
+-- the document was locked when it should have been calculated.
 CREATE TABLE vat_records (
     header BIGINT NOT NULL REFERENCES vat_documents ON DELETE CASCADE,
     record BIGINT NOT NULL,
-    digest TEXT NOT NULL,
+    digest TEXT,
     failed BOOLEAN NOT NULL,
     PRIMARY KEY (header, record)
 );
+
+CREATE INDEX vat_records_failed ON vat_records(header) WHERE failed;
 
 -- Prefilled rates, as they were stored. An unchanged list is not user data.
 CREATE TABLE vat_seeds (
@@ -62,24 +65,28 @@ $$;
 
 -- A temporary table takes no predicate locks, so marks of one transaction
 -- never conflict with another, and it rolls back with a savepoint.
-CREATE FUNCTION vat_mark(marked_table BIGINT, marked_row BIGINT, rerun_scripts BOOLEAN) RETURNS VOID LANGUAGE plpgsql AS $$
+CREATE FUNCTION vat_mark(marked_table BIGINT, marked_row BIGINT, rerun_scripts BOOLEAN, edited BOOLEAN DEFAULT TRUE) RETURNS VOID LANGUAGE plpgsql AS $$
 BEGIN
     IF to_regclass('pg_temp.vat_marks') IS NULL THEN
         CREATE TEMP TABLE vat_marks (
             table_id BIGINT NOT NULL,
             row_id BIGINT NOT NULL,
             scripts BOOLEAN NOT NULL,
+            direct_edit BOOLEAN NOT NULL,
             PRIMARY KEY (table_id, row_id)
         ) ON COMMIT DELETE ROWS;
         CREATE CONSTRAINT TRIGGER vat_marks_settled AFTER INSERT ON pg_temp.vat_marks
             DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.vat_require_settled();
     END IF;
-    INSERT INTO pg_temp.vat_marks AS mark (table_id, row_id, scripts) VALUES (marked_table, marked_row, rerun_scripts)
-    ON CONFLICT (table_id, row_id) DO UPDATE SET scripts = TRUE WHERE EXCLUDED.scripts AND NOT mark.scripts;
+    INSERT INTO pg_temp.vat_marks AS mark (table_id, row_id, scripts, direct_edit)
+    VALUES (marked_table, marked_row, rerun_scripts, edited)
+    ON CONFLICT (table_id, row_id) DO UPDATE
+    SET scripts = mark.scripts OR EXCLUDED.scripts, direct_edit = mark.direct_edit OR EXCLUDED.direct_edit
+    WHERE (EXCLUDED.scripts AND NOT mark.scripts) OR (EXCLUDED.direct_edit AND NOT mark.direct_edit);
 END;
 $$;
 
--- Attached only to watched tables, with the table definition as its argument.
+-- Attached only to watched tables and rates tables, with the table definition as its argument.
 CREATE FUNCTION vat_mark_row() RETURNS TRIGGER LANGUAGE plpgsql AS $$
 DECLARE
     written BIGINT := TG_ARGV[0]::BIGINT;
@@ -89,6 +96,16 @@ DECLARE
 BEGIN
     IF TG_OP <> 'INSERT' THEN old_row := to_jsonb(OLD); END IF;
     IF TG_OP <> 'DELETE' THEN new_row := to_jsonb(NEW); END IF;
+
+    -- A changed rates list can repair documents without a valid rate. It never changes the others.
+    PERFORM public.vat_mark(r.header, r.record, FALSE, FALSE) FROM public.vat_documents d
+    JOIN public.vat_records r ON r.header = d.header AND r.failed
+    WHERE d.rates = written;
+
+    -- A locked document can have independent lines whose scripts could not run.
+    IF TG_OP = 'UPDATE' AND old_row ->> 'freeze_state' = 'frozen' AND new_row ->> 'freeze_state' = 'open' THEN
+        PERFORM public.vat_mark(written, (new_row ->> 'id')::BIGINT, TRUE, FALSE);
+    END IF;
 
     IF TG_OP = 'INSERT' THEN
         -- Nothing links to a new row yet, so only documents and lines count.
@@ -102,6 +119,10 @@ BEGIN
         WHERE w.table_id = written
           AND (old_row -> c.physical_name IS DISTINCT FROM new_row -> c.physical_name
             OR old_row -> l.version_column_name IS DISTINCT FROM new_row -> l.version_column_name)
+    ) AND NOT EXISTS (
+        -- Unlocking writes the row too, so a document that was skipped while locked follows now.
+        SELECT 1 FROM public.vat_records r
+        WHERE r.header = written AND r.record = (new_row ->> 'id')::BIGINT AND r.digest IS NULL
     ) THEN
         RETURN NULL;
     END IF;

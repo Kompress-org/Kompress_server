@@ -2,8 +2,7 @@
 use super::*;
 use crate::catalog::shared::{
     cell::Cell,
-    column_mapping::{TableColumnMapping, load_table_column_mappings},
-    row_data::{PhysicalRow, read_stored_row, stored_row_select},
+    row_data::{PhysicalRow, RowReader},
     table_resolution::resolve_visible_table,
     table_source::TableSource,
 };
@@ -18,7 +17,7 @@ use calculate::Calculator;
 use common::iso_money::IsoMoney;
 use rust_decimal::Decimal;
 use sqlx::AssertSqlSafe;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use uuid::Uuid;
 use vat_calculation::{Group, Summary, VatCategory};
 
@@ -166,42 +165,6 @@ pub(super) async fn stored(tx: Tx<'_, '_>, document: &Calculator, id: i64) -> Re
     })
 }
 
-/// Reads whole rows of one table the way the row writer does.
-struct Reader<'a> {
-    source: &'a TableSource,
-    columns: Vec<TableColumnMapping>,
-    types: HashMap<String, FieldType>,
-    names: HashSet<String>,
-    select: String,
-}
-impl<'a> Reader<'a> {
-    async fn new(tx: Tx<'_, '_>, source: &'a TableSource, table: i64) -> Result<Self, Status> {
-        let columns = load_table_column_mappings(&mut **tx, table, &[]).await.map_err(internal)?;
-        let types = columns.iter().map(|c| (c.physical_name.clone(), c.field_type.clone())).collect::<HashMap<_, _>>();
-        let mut names = types.keys().cloned().collect::<HashSet<_>>();
-        names.extend(["id", "deleted", "row_revision"].map(str::to_owned));
-        let (select, _) = stored_row_select(&mut **tx, table, &names, &types, &columns, "current_source.").await?;
-        Ok(Self { source, columns, types, names, select })
-    }
-    async fn read(&self, tx: Tx<'_, '_>, id: i64) -> Result<(PhysicalRow<Cell>, i64), Status> {
-        let row = sqlx::query(AssertSqlSafe(format!(
-            "SELECT {} FROM {} current_source WHERE id = $1",
-            self.select,
-            self.source.read_sql()
-        )))
-        .bind(id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(internal)?;
-        let values = read_stored_row(&row, &self.names, &self.types, &self.columns)?;
-        let revision = match values.get("row_revision") {
-            Some(Cell::Integer(revision)) => *revision,
-            _ => return Err(internal("Row without a revision")),
-        };
-        Ok((values, revision))
-    }
-}
-
 /// Refuses a protected row and saves the version that is about to change.
 async fn prepare(
     tx: Tx<'_, '_>,
@@ -241,7 +204,7 @@ pub(super) async fn save(
         return Ok(());
     }
     let (header, table) = (&document.header, document.family.header);
-    let reader = Reader::new(tx, header, table).await?;
+    let reader = RowReader::new(tx, header, table).await?;
     let (previous, revision) = reader.read(tx, id).await?;
     let mut planned = PhysicalRow::from_storage(HashMap::new());
     for (role, _) in &stored.totals {
@@ -292,7 +255,35 @@ pub(super) async fn save(
     index(tx, header, id, SearchIndexOperation::Upsert).await
 }
 
-/// The modules that follow a document see its new totals like any other edit.
+/// Runs the scripts of rows again whose linked values changed. Ledgers, journals and the
+/// search follow the new results like an edit of those rows.
+pub(super) async fn rerun(
+    tx: Tx<'_, '_>,
+    source: &TableSource,
+    table: i64,
+    rows: &BTreeSet<(i64, i64)>,
+    actor: Option<Uuid>,
+) -> Result<(), Status> {
+    let reader = RowReader::new(tx, source, table).await?;
+    let mut before = BTreeMap::new();
+    for &(_, id) in rows {
+        before.insert(id, reader.read(tx, id).await?.0);
+    }
+    for (_, id) in crate::ledgers::refresh::recompute_scripts(tx, &source.schema, rows).await? {
+        let (mut changes, revision) = reader.read(tx, id).await?;
+        let previous = &before[&id];
+        changes.retain(|name, value| {
+            reader.types.contains_key(name) && !value.same_value(previous.get(name).unwrap_or(&Cell::Empty))
+        });
+        let hook = Hook { source, qualified: source.read_sql(), table, id, actor };
+        hook.run(tx, RowPhase::AfterWrite, revision, previous, &changes).await?;
+        crate::modules::accounting::posting::sync_after_parent_update(tx, table, id, previous, &changes, actor).await?;
+        index(tx, source, id, SearchIndexOperation::Upsert).await?;
+    }
+    Ok(())
+}
+
+/// The modules that follow a row see its new values like any other edit.
 struct Hook<'a> {
     source: &'a TableSource,
     qualified: String,

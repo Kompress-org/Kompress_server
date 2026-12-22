@@ -20,9 +20,7 @@ use tracing::warn;
 use super::computed_value::ComputedValues;
 use super::value_overrides::OverrideWrite;
 use super::write_pipeline::{WriteSchema, WriteTarget};
-use super::{
-    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
-};
+use super::retry_transaction;
 
 pub(crate) enum TransactionScope<'pool, 'borrow> {
     Owned(Transaction<'pool, Postgres>),
@@ -122,7 +120,6 @@ pub async fn post_table_data_for_timezone(
         None,
         None,
         None,
-        None,
         ComputedValues::Supplied,
     )
     .await
@@ -175,7 +172,6 @@ pub(crate) async fn post_table_data_idempotent_with_options_for_timezone(
             key: idempotency_key,
             request_hash,
         }),
-        None,
         ComputedValues::Supplied,
     )
     .await
@@ -206,7 +202,6 @@ pub(crate) async fn post_table_data_server_computed(
             key: idempotency_key,
             request_hash,
         }),
-        None,
         ComputedValues::Server,
     )
     .await
@@ -307,11 +302,10 @@ async fn post_table_data_with_script_engine(
     capability_options: Option<crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
     idempotency: Option<PostIdempotency>,
-    mut link_display_cache: Option<&mut LinkDisplayCache>,
     computed: ComputedValues,
 ) -> Result<PostTableDataResponse, Status> {
-    for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
-        let result = Box::pin(post_table_data_attempt(
+    retry_transaction("insert", || {
+        Box::pin(post_table_data_attempt(
             db_pool,
             request.profile_name.clone(),
             request.table_name.clone(),
@@ -323,25 +317,12 @@ async fn post_table_data_with_script_engine(
             capability_options.clone(),
             selected_by_user_id,
             idempotency.clone(),
-            link_display_cache.as_deref_mut(),
+            None,
             None,
             computed,
         ))
-        .await;
-        match result {
-            Err(status)
-                if attempt < TRANSACTION_MAX_ATTEMPTS
-                    && is_retryable_transaction_failure(&status) =>
-            {
-                warn!(attempt, "Retrying table-data insert transaction");
-                wait_before_transaction_retry(attempt).await;
-            }
-            result => return result,
-        }
-    }
-    Err(crate::error::internal(
-        "Insert transaction retry loop exhausted",
-    ))
+    })
+    .await
 }
 
 /// Inserts inside the caller's transaction. The caller chooses its isolation

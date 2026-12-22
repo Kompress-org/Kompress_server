@@ -17,10 +17,11 @@ use super::TouchedTarget;
 use crate::tables_data::operations::owned_history;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::load_table_column_mappings;
-use crate::catalog::shared::row_data::{read_stored_row, stored_row_select};
+use crate::catalog::shared::row_data::{RowReader, read_stored_row, stored_row_select};
 use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::catalog::shared::table_source;
 use crate::column_types::storage::Storage;
+use crate::steel::builtins::functions::ScriptLedgerEffects;
 use crate::steel::execution;
 use crate::steel::snapshot::{LinkedInputs, prepare_script_context};
 use crate::table_script::derived::DerivedModel;
@@ -56,13 +57,52 @@ enum ScriptSource {
     Projected,
 }
 
-/// Also reads linked values as they are now. Returns the rows that changed.
+#[derive(Default)]
+struct Recomputed {
+    changed: BTreeSet<TouchedTarget>,
+    /// What each script of a row asks its ledgers for, in projected mode only.
+    effects: BTreeMap<TouchedTarget, Vec<(i64, ScriptLedgerEffects)>>,
+}
+
+/// Also reads linked values as they are now, and posts to ledgers like a save of these
+/// rows would. Returns the rows that changed.
 pub(crate) async fn recompute_scripts(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     touched: &BTreeSet<TouchedTarget>,
 ) -> Result<BTreeSet<TouchedTarget>, Status> {
-    recompute(tx, profile_name, touched, ScriptSource::Projected).await
+    let Recomputed { changed, effects } =
+        recompute(tx, profile_name, touched, ScriptSource::Projected).await?;
+    let mut targets = BTreeSet::new();
+    for table_id in effects.keys().map(|(table_id, _)| *table_id).collect::<BTreeSet<_>>() {
+        let postings = super::posting::load(&mut **tx, table_id).await?;
+        let scripts_post: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM table_scripts s JOIN script_dependencies d ON d.script_id = s.id
+                            WHERE s.table_definitions_id = $1 AND d.dependency_type = 'quantity_effect')",
+        )
+        .bind(table_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+        if postings.is_empty() && !scripts_post {
+            continue;
+        }
+        let source = table_source::load(&mut **tx, table_id).await?;
+        let reader = RowReader::new(tx, &source, table_id).await?;
+        for (target, effects) in effects.range((table_id, i64::MIN)..=(table_id, i64::MAX)) {
+            // A script can post something else while its own result stays the same.
+            if !scripts_post && !changed.contains(target) {
+                continue;
+            }
+            let (row, revision) = reader.read(tx, target.1).await?;
+            super::reconcile_row(
+                tx, profile_name, table_id, target.1, revision, &row, effects, &postings, &mut targets,
+            )
+            .await?;
+        }
+    }
+    recompute_targets(tx, profile_name, &targets).await?;
+    Ok(changed)
 }
 
 async fn recompute(
@@ -70,16 +110,16 @@ async fn recompute(
     profile_name: &str,
     touched: &BTreeSet<TouchedTarget>,
     input: ScriptSource,
-) -> Result<BTreeSet<TouchedTarget>, Status> {
-    let mut changed = BTreeSet::new();
+) -> Result<Recomputed, Status> {
+    let mut result = Recomputed::default();
     let mut by_table = BTreeMap::<i64, Vec<i64>>::new();
     for &(table_id, row_id) in touched {
         by_table.entry(table_id).or_default().push(row_id);
     }
     for (table_id, row_ids) in by_table {
-        recompute_table_rows(tx, profile_name, table_id, &row_ids, input, &mut changed).await?;
+        recompute_table_rows(tx, profile_name, table_id, &row_ids, input, &mut result).await?;
     }
-    Ok(changed)
+    Ok(result)
 }
 
 async fn recompute_table_rows(
@@ -88,7 +128,7 @@ async fn recompute_table_rows(
     table_id: i64,
     row_ids: &[i64],
     input: ScriptSource,
-    changed: &mut BTreeSet<TouchedTarget>,
+    result: &mut Recomputed,
 ) -> Result<(), Status> {
     let scripts = sqlx::query!(
         r#"SELECT script.id, target_column.physical_name AS target_column, script.script,
@@ -241,6 +281,7 @@ async fn recompute_table_rows(
         )?;
         let mut updates = Vec::<(String, Cell)>::new();
         let mut changed_targets = Vec::<String>::new();
+        let mut posted = Vec::with_capacity(scripts.len());
         let overridden = if has_overridable {
             value_overrides::overridden_columns(&mut **tx, table_id, row_id).await?
         } else {
@@ -259,6 +300,7 @@ async fn recompute_table_rows(
                 .decision(tx, table_id, target_column, &row, &mut linked_inputs)
                 .await?;
             let computed = if decision == DerivationDecision::Empty {
+                posted.push((script.id, ScriptLedgerEffects::default()));
                 Cell::Empty
             } else {
                 let script_context = prepare_script_context(
@@ -286,7 +328,8 @@ async fn recompute_table_rows(
                         ],
                     )
                 })?;
-                let (mut script_output, _) = script_result.into_values_and_ledger_effects();
+                let (mut script_output, effects) = script_result.into_values_and_ledger_effects();
+                posted.push((script.id, effects));
                 request_value(
                     target_storage,
                     target_mapping,
@@ -319,6 +362,10 @@ async fn recompute_table_rows(
             }
             row.insert(target_column.clone(), computed.clone());
             updates.push((target_column.clone(), computed));
+        }
+
+        if input == ScriptSource::Projected {
+            result.effects.insert((table_id, row_id), posted);
         }
 
         // A recompute that changes nothing is not written, so a frozen row
@@ -375,7 +422,7 @@ async fn recompute_table_rows(
                     ))
                 })
             })?;
-        changed.insert((table_id, row_id));
+        result.changed.insert((table_id, row_id));
     }
 
     Ok(())

@@ -11,7 +11,7 @@ use super::*;
 use crate::capabilities::ModuleWriteState;
 use crate::catalog::shared::column_mapping::{dangling_link_status, duplicate_value_status};
 use crate::catalog::shared::table_source::quote;
-use crate::ledgers::{self, ContributionOrigin, TouchedTarget};
+use crate::ledgers::{self, TouchedTarget};
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 
 /// The SQL and the comparison before an edit use the very same parameters.
@@ -322,52 +322,14 @@ impl StoredRow<'_> {
         profile: &str,
     ) -> Result<BTreeSet<TouchedTarget>, Status> {
         let mut touched = BTreeSet::new();
-        let table = self.row.schema.id;
-        let effective = &self.row.effective;
-        for (script, effects) in &self.row.effects {
-            let origin = ContributionOrigin::Script(*script);
-            ledgers::numeric::reconcile_effects(
-                tx,
-                profile,
-                table,
-                self.id,
-                self.revision,
-                origin,
-                effective,
-                &effects.quantity,
-                &mut touched,
-            )
-            .await?;
-            ledgers::boolean::reconcile_effects(
-                tx,
-                profile,
-                table,
-                self.id,
-                origin,
-                effective,
-                &effects.boolean,
-                &mut touched,
-            )
-            .await?;
-            ledgers::enumeration::reconcile_effects(
-                tx,
-                profile,
-                table,
-                self.id,
-                origin,
-                effective,
-                &effects.enumeration,
-                &mut touched,
-            )
-            .await?;
-        }
-        posting::reconcile(
+        ledgers::reconcile_row(
             tx,
             profile,
-            table,
+            self.row.schema.id,
             self.id,
             self.revision,
-            effective,
+            &self.row.effective,
+            &self.row.effects,
             &self.row.schema.postings,
             &mut touched,
         )

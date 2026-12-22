@@ -609,6 +609,20 @@ pub(crate) async fn run(
     role: &str,
     actor: Uuid,
     preferences: &UserTablePreferences,
+    request: CopiedFieldsRequest,
+    apply: bool,
+) -> Result<CopiedFieldsResponse, Status> {
+    super::retry_transaction("copied fields", || {
+        Box::pin(attempt(pool, indexer, role, actor, preferences, request.clone(), apply))
+    }).await
+}
+
+async fn attempt(
+    pool: &PgPool,
+    indexer: &mpsc::Sender<IndexCommand>,
+    role: &str,
+    actor: Uuid,
+    preferences: &UserTablePreferences,
     mut request: CopiedFieldsRequest,
     apply: bool,
 ) -> Result<CopiedFieldsResponse, Status> {
@@ -791,6 +805,7 @@ pub(crate) async fn run(
         false, &[], None, Some(actor), ComputedValues::Server, Some(&mut tx),
         put_table_data::UpdatePurpose::Refresh(&plan), None, Some(&mut effects),
     )).await?;
+    crate::modules::vat::settle(&mut tx, Some(actor)).await?;
     let after = table.read(&mut tx, id).await?;
     for field in &result.fields {
         let name = names.physical(&field.column)?;

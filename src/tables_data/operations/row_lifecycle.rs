@@ -352,6 +352,7 @@ async fn finish(
     mut event: RowAuditEventSpec,
     reindex: Option<&mpsc::Sender<IndexCommand>>,
 ) -> Result<RowLifecycleOutcome, Status> {
+    crate::modules::vat::settle(&mut tx, event.actor_id).await?;
     let outcome = row_state(&mut tx, &row.source, row_id).await?;
     event.row_revision = Some(outcome.row_revision);
     if let Some(details) = event.details.as_object_mut() {

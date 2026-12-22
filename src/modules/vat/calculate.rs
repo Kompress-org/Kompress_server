@@ -8,7 +8,7 @@ use configuration::{Family, Fields};
 use projection::Totals;
 use rust_decimal::Decimal;
 use sqlx::AssertSqlSafe;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 use vat_calculation::{Line, VatCategory, calculate};
 
@@ -32,7 +32,8 @@ pub(super) enum Outcome {
     Complete(Totals),
     /// Something is still to be filled in. The document has no totals and cannot be issued.
     Incomplete(Problem),
-    /// The values contradict each other or the rates table. A write that causes this is refused.
+    /// The values contradict each other or the rates table. An edit of the document that causes
+    /// this is refused. A change somewhere else leaves the document without totals, as failed.
     Invalid(Problem),
 }
 
@@ -217,7 +218,15 @@ impl Calculator {
         })
     }
 
-    async fn remember(&self, tx: Tx<'_, '_>, id: i64, digest: &str, failed: bool) -> Result<(), Status> {
+    /// Whether locks let a change made somewhere else still reach the document.
+    pub async fn open(&self, tx: Tx<'_, '_>, id: i64) -> Result<bool, Status> {
+        let totals = TOTALS.iter().filter_map(|role| self.fields.physical.get(role)).cloned().collect::<Vec<_>>();
+        Ok(row_locks::owners_editable(&mut **tx, self.family.header, id).await?
+            && row_locks::columns_editable(&mut **tx, self.header.schema_id, self.family.header, id, &totals).await?)
+    }
+
+    /// Without a digest the document is calculated as soon as it is unlocked or saved.
+    async fn remember(&self, tx: Tx<'_, '_>, id: i64, digest: Option<&str>, failed: bool) -> Result<(), Status> {
         sqlx::query(
             "INSERT INTO vat_records (header, record, digest, failed) VALUES ($1, $2, $3, $4)
              ON CONFLICT (header, record) DO UPDATE SET digest = EXCLUDED.digest, failed = EXCLUDED.failed",
@@ -232,36 +241,50 @@ impl Calculator {
         Ok(())
     }
 
-    /// Recalculates a marked document if its VAT data really changed.
-    pub async fn settle(&self, tx: Tx<'_, '_>, id: i64, actor: Option<Uuid>) -> Result<(), Status> {
+    async fn known(&self, tx: Tx<'_, '_>, id: i64) -> Result<Option<(Option<String>, bool)>, Status> {
+        sqlx::query_as("SELECT digest, failed FROM vat_records WHERE header = $1 AND record = $2 FOR UPDATE")
+            .bind(self.family.header)
+            .bind(id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(internal)
+    }
+
+    /// Recalculates a marked document if its VAT data really changed. `edited` says that
+    /// the write changed the document or its lines themselves, so it may be refused.
+    pub async fn settle(&self, tx: Tx<'_, '_>, id: i64, edited: bool, actor: Option<Uuid>) -> Result<(), Status> {
         let Some(inputs) = self.inputs(tx, id).await? else { return Ok(()) };
         let digest = inputs.digest()?;
-        let known: Option<(String, bool)> =
-            sqlx::query_as("SELECT digest, failed FROM vat_records WHERE header = $1 AND record = $2 FOR UPDATE")
-                .bind(self.family.header)
-                .bind(id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(internal)?;
+        let known = self.known(tx, id).await?;
         let failed = known.as_ref().is_some_and(|(_, failed)| *failed);
-        if !failed && known.is_some_and(|(known, _)| known == digest) {
+        if !failed && matches!(&known, Some((Some(known), _)) if *known == digest) {
             return Ok(());
         }
-        // A locked document keeps the values it was locked with.
-        if !row_locks::owners_editable(&mut **tx, self.family.header, id).await? {
+        // While a calculation is due, any save of the document marks it, and a failed one is
+        // marked by the rates list too. So neither proves an edit.
+        let due = matches!(known, Some((None, _)));
+        let edited = edited && !due && !failed;
+        if edited {
+            // The lock refuses an edit by name, a lock of single columns when the totals are saved.
+            row_locks::guard_owner_chain(tx, self.family.header, BTreeSet::from([id])).await?;
+        } else if !self.open(tx, id).await? {
+            // A locked document keeps the values it was locked with until it is unlocked.
+            if !due {
+                self.remember(tx, id, None, failed).await?;
+            }
             return Ok(());
         }
         let (totals, failed) = match self.compute(tx, &inputs, Rates::Check).await? {
             Outcome::Complete(totals) => (Some(totals), false),
             Outcome::Incomplete(_) => (None, false),
-            // It had no totals before this write either, so it can be corrected line by line.
-            Outcome::Invalid(_) if failed => (None, true),
-            Outcome::Invalid(problem) => {
+            Outcome::Invalid(problem) if edited => {
                 let name = self.name(tx, id).await?;
                 return Err(problem.status(Code::InvalidArgument, name));
             }
+            // Without totals, so a document that failed before can be corrected line by line.
+            Outcome::Invalid(_) => (None, true),
         };
-        self.remember(tx, id, &digest, failed).await?;
+        self.remember(tx, id, Some(&digest), failed).await?;
         projection::save(tx, self, id, totals.as_ref(), actor).await
     }
 
@@ -269,8 +292,8 @@ impl Calculator {
     pub async fn adopt(&self, tx: Tx<'_, '_>, id: i64, actor: Option<Uuid>) -> Result<Adopted, Status> {
         let Some(inputs) = self.inputs(tx, id).await? else { return Ok(Adopted::Unchanged) };
         let digest = inputs.digest()?;
-        if !row_locks::owners_editable(&mut **tx, self.family.header, id).await? {
-            self.remember(tx, id, &digest, false).await?;
+        if !self.open(tx, id).await? {
+            self.remember(tx, id, None, false).await?;
             return Ok(Adopted::Locked);
         }
         let (totals, problem) = match self.compute(tx, &inputs, Rates::Check).await? {
@@ -279,7 +302,7 @@ impl Calculator {
             Outcome::Invalid(problem) => (None, Some((problem, true))),
         };
         let replaces = projection::stored(tx, self, id).await?.loses(totals.as_ref());
-        self.remember(tx, id, &digest, problem.as_ref().is_some_and(|(_, failed)| *failed)).await?;
+        self.remember(tx, id, Some(&digest), problem.as_ref().is_some_and(|(_, failed)| *failed)).await?;
         projection::save(tx, self, id, totals.as_ref(), actor).await?;
         Ok(match problem {
             Some((problem, _)) => Adopted::Uncalculable { problem, clears: replaces },
@@ -288,14 +311,18 @@ impl Calculator {
         })
     }
 
-    /// The caller has locked the reviewed rows. Rates are not checked again: a document
-    /// that was right when its values were entered is not refused because the list changed.
+    /// The caller has locked the reviewed rows. Only a document with a successful calculation
+    /// for the very same values keeps its rates if the rates list changed.
     pub async fn check_issue(&self, tx: Tx<'_, '_>, id: i64) -> Result<(), Status> {
         let Some(inputs) = self.inputs(tx, id).await? else { return Ok(()) };
         let outcome = if inputs.lines.is_empty() {
             Outcome::Incomplete(Problem::new("server-vat-no-lines", &[]))
         } else {
-            self.compute(tx, &inputs, Rates::Trust).await?
+            let rates = match self.known(tx, id).await? {
+                Some((Some(digest), false)) if digest == inputs.digest()? => Rates::Trust,
+                _ => Rates::Check,
+            };
+            self.compute(tx, &inputs, rates).await?
         };
         let problem = match outcome {
             Outcome::Complete(totals) if projection::stored(tx, self, id).await?.matches(Some(&totals)) => {
