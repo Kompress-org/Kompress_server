@@ -16,7 +16,7 @@ use tonic::Status;
 
 use super::format::{Issue, Severity};
 use super::invoice_validation::{
-    Address, Adjustment, AdjustmentKind, Amount, Difference, Direction, Invoice, Kind, Line,
+    Address, Adjustment, AdjustmentKind, Amount, Difference, Invoice, Kind, Line,
     PartyDetails, Payment, Pricing, Rule, Validator, VatBreakdown, add,
 };
 use super::protocol::Protocol;
@@ -263,7 +263,7 @@ impl Vat {
             .ok_or_else(|| invalid_document("VAT calculation exceeds decimal precision"))
     }
 
-    fn tax(self, taxable: IsoMoney, declared: IsoMoney, direction: Direction) -> Result<Tax, Status> {
+    fn tax(self, taxable: IsoMoney, declared: IsoMoney) -> Result<Tax, Status> {
         let exact = self.exact_tax(taxable)?;
         let currency = taxable.currency();
         let calculated = IsoMoney::from_decimal(
@@ -276,8 +276,7 @@ impl Vat {
         // These two nearest rounding modes disagree only at a midpoint.
         // Compare both to the same exact product, never to a cent tolerance.
         let even = exact.round_dp_with_strategy(2, RoundingStrategy::MidpointNearestEven);
-        if direction == Direction::Outgoing
-            || !self.rate.is_some_and(|rate| rate > Decimal::ZERO)
+        if !self.rate.is_some_and(|rate| rate > Decimal::ZERO)
             || declared.currency() != currency
             || *declared.amount() != even
             || (!even.is_zero() && even.is_sign_negative() != exact.is_sign_negative())
@@ -381,7 +380,6 @@ fn vat_total(
     root: Node<'_>,
     net: IsoMoney,
     mut taxable: HashMap<Vat, IsoMoney>,
-    direction: Direction,
     checks: &mut Validator,
 ) -> Result<(IsoMoney, Vec<VatBreakdown>, Vec<Difference>), Status> {
     let currency = net.currency().iso_alpha_code;
@@ -428,7 +426,7 @@ fn vat_total(
             base,
             taxable.remove(&vat).unwrap_or(zero),
         )?;
-        match vat.tax(base, amount, direction)? {
+        match vat.tax(base, amount)? {
             Tax::Exact => {}
             Tax::Midpoint(difference) => differences.push(difference),
             Tax::Mismatch(calculated) => {
@@ -458,7 +456,7 @@ pub(super) fn parse(xml: &str) -> Result<Invoice, Status> {
         return Err(invalid_document(issue.message));
     }
     let mut path = String::new();
-    read(&document, Direction::Incoming, &mut path).map_err(|error| {
+    read(&document, &mut path).map_err(|error| {
         if path.is_empty() {
             error
         } else {
@@ -481,25 +479,12 @@ pub(super) fn validate_outgoing(document: &XmlElement, protocol: Protocol, sendi
     if protocol.postman().is_none() && !claims_billing(document) && !super::correction::is_correction(document) {
         return None;
     }
-    let mut path = document.name.local.clone();
-    let mut issues = outgoing::payments(Node(document));
-    match read(document, Direction::Outgoing, &mut path) {
-        Ok(invoice) => {
-            issues.extend(outgoing::validate(Node(document), &invoice, sending_on));
-            issues.extend(invoice.discrepancies.into_iter().map(|issue| issue.outgoing_issue()));
-        }
-        Err(error) => issues.push(Issue {
-            severity: Severity::Error,
-            path,
-            message: error.message().to_owned(),
-        }),
-    }
-    Some(issues)
+    Some(outgoing::validate(Node(document), sending_on))
 }
 
-fn read(document: &XmlElement, direction: Direction, path: &mut String) -> Result<Invoice, Status> {
+fn read(document: &XmlElement, path: &mut String) -> Result<Invoice, Status> {
     let root = Node(document);
-    let mut checks = Validator::new(direction);
+    let mut checks = Validator::new();
     let (kind, line_name, quantity_name) = match (
         document.name.namespace.as_deref(),
         document.name.local.as_str(),
@@ -625,7 +610,7 @@ fn read(document: &XmlElement, direction: Direction, path: &mut String) -> Resul
         add(add(line_total, -allowance_sum)?, charge_sum)?,
     )?;
     *path = "cac:TaxTotal".into();
-    let (tax, vat_breakdown, vat_differences) = vat_total(root, net, taxable, direction, &mut checks)?;
+    let (tax, vat_breakdown, vat_differences) = vat_total(root, net, taxable, &mut checks)?;
     *path = "cac:LegalMonetaryTotal".into();
     checks.check(Rule::Gross, "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount", gross, add(net, tax)?)?;
     checks.check(
@@ -641,15 +626,7 @@ fn read(document: &XmlElement, direction: Direction, path: &mut String) -> Resul
     let mut prior_invoice_numbers = Vec::new();
     for reference in root.children(CAC, "BillingReference") {
         let number = reference.one(CAC, "InvoiceDocumentReference")
-            .and_then(|previous| previous.value("ID"))
-            .map_err(|error| {
-                if direction == Direction::Outgoing {
-                    *path = "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID".into();
-                    invalid_document(crate::i18n::text("server-invoice-original-number"))
-                } else {
-                    error
-                }
-            })?;
+            .and_then(|previous| previous.value("ID"))?;
         prior_invoice_numbers.push(number.to_owned());
     }
     Ok(Invoice {
@@ -791,11 +768,7 @@ mod tests {
             assert_eq!(findings[0].line_id, "1");
             assert_eq!(findings[0].declared.as_ref().unwrap().amount, "120.00");
             assert_eq!(findings[0].calculated.as_ref().unwrap().amount, expected);
-            let sent = validate_outgoing(&xml::parse(&xml).unwrap(), Protocol::HttpPost, None).unwrap();
-            assert_eq!(sent.len(), 1);
-            assert_eq!(sent[0].severity, Severity::Error);
-            assert_eq!(sent[0].path, "cac:InvoiceLine[1]/cbc:LineExtensionAmount");
-            assert!(sent[0].message.contains(expected));
+            assert!(validate_outgoing(&xml::parse(&xml).unwrap(), Protocol::HttpPost, None).unwrap().is_empty());
         }
         for (percent, warning) in [("5.02", true), ("5.02001", false)] {
             let xml = FULL_INVOICE.replace(">5</cbc:MultiplierFactorNumeric>", &format!(">{percent}</cbc:MultiplierFactorNumeric>"));
@@ -804,7 +777,6 @@ mod tests {
             assert_eq!(invoice.has_warnings(), warning);
             assert_eq!(invoice.discrepancies()[0].rule(), api::InvoiceRule::Adjustment);
             assert_eq!(invoice.discrepancies()[0].line_id, "1");
-            assert_eq!(validate_outgoing(&xml::parse(&xml).unwrap(), Protocol::HttpPost, None).unwrap()[0].severity, Severity::Error);
         }
         let xml = FULL_INVOICE.replace(">10</cbc:MultiplierFactorNumeric>", ">9.99</cbc:MultiplierFactorNumeric>");
         let invoice = parse(&xml).unwrap();
@@ -829,7 +801,7 @@ mod tests {
         assert!(validate_outgoing(&xml::parse(&divided).unwrap(), Protocol::HttpPost, None).unwrap().is_empty());
         let signed = FULL_CREDIT_NOTE
             .replace("<cac:PostalAddress>", "<cac:PostalAddress><cbc:StreetName>Main 1</cbc:StreetName><cbc:CityName>Bratislava</cbc:CityName><cbc:PostalZone>81101</cbc:PostalZone>")
-            .replace("Buyer a.s.</cbc:RegistrationName>", "Buyer a.s.</cbc:RegistrationName><cbc:CompanyID>87654321</cbc:CompanyID>")
+            .replace("Buyer a.s.</cbc:RegistrationName>", "Buyer a.s.</cbc:RegistrationName><cbc:CompanyID>87654326</cbc:CompanyID>")
             .replace("<cac:PartyLegalEntity><cbc:RegistrationName>Seller",
                 "<cac:PartyTaxScheme><cbc:CompanyID>SK2020123456</cbc:CompanyID><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:PartyTaxScheme><cac:PartyLegalEntity><cbc:RegistrationName>Seller")
             .replace(">10.00<", ">-10.00<")
@@ -864,16 +836,12 @@ mod tests {
             let xml = FULL_INVOICE.replacen(old, new, 1);
             assert_ne!(xml, FULL_INVOICE);
             assert!(parse(&xml).is_err(), "{old}");
-            assert!(!validate_outgoing(&xml::parse(&xml).unwrap(), Protocol::SapiSk, None).unwrap().is_empty(), "{old}");
         }
-        let xml = FULL_INVOICE.replace("false</cbc:ChargeIndicator>", "true</cbc:ChargeIndicator>");
-        let issues = validate_outgoing(&xml::parse(&xml).unwrap(), Protocol::SapiSk, None).unwrap();
-        assert_eq!(issues[0].path, "cac:InvoiceLine[1]");
     }
 
     #[test]
     fn peppol_extensions_and_sapi_cannot_bypass_validation_by_changing_the_identifier() {
-        let invalid = EXPECTED.replace(">12.00</cbc:PriceAmount>", ">15.00</cbc:PriceAmount>");
+        let invalid = EXPECTED.replace("SK2020123456", "CZ2020123456");
         let extension = invalid.replace("billing:3.0", "billing:3.0#conformant#example");
         assert!(!validate_outgoing(&xml::parse(&extension).unwrap(), Protocol::HttpPost, None).unwrap().is_empty());
         let changed = invalid.replace("billing:3.0", "other");
@@ -1104,17 +1072,16 @@ mod tests {
             let base = eur(Decimal::new(sign * 150, 2));
             let away = eur(Decimal::new(sign * 35, 2));
             let even = eur(Decimal::new(sign * 34, 2));
-            assert!(matches!(vat.tax(base, away, Direction::Incoming).unwrap(), Tax::Exact));
-            let Tax::Midpoint(warning) = vat.tax(base, even, Direction::Incoming).unwrap() else {
+            assert!(matches!(vat.tax(base, away).unwrap(), Tax::Exact));
+            let Tax::Midpoint(warning) = vat.tax(base, even).unwrap() else {
                 panic!("expected a signed VAT warning");
             };
             assert_eq!(warning.declared.0, even);
             assert_eq!(warning.calculated.0, away);
             assert_eq!(warning.difference.0, eur(Decimal::new(-sign, 2)));
             for wrong in [-even, eur(Decimal::new(sign * 33, 2))] {
-                assert!(matches!(vat.tax(base, wrong, Direction::Incoming).unwrap(), Tax::Mismatch(_)));
+                assert!(matches!(vat.tax(base, wrong).unwrap(), Tax::Mismatch(_)));
             }
-            assert!(matches!(vat.tax(base, even, Direction::Outgoing).unwrap(), Tax::Mismatch(_)));
         }
         let max = eur(Decimal::MAX);
         assert!(add(max, eur(Decimal::new(1, 2))).is_err());

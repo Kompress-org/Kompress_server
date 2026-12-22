@@ -19,28 +19,41 @@ impl std::ops::Deref for Metadata {
 }
 
 fn child<'a>(element: &'a XmlElement, namespace: &str, local: &str) -> Option<&'a XmlElement> {
-    element.children.iter().find(|child| {
+    let mut matched = element.children.iter().filter(|child| {
         child.name.namespace.as_deref() == Some(namespace) && child.name.local == local
-    })
+    });
+    let first = matched.next()?;
+    matched.next().is_none().then_some(first)
 }
 
-fn text(element: Option<&XmlElement>, path: &str) -> Result<String, String> {
+fn missing(path: &str) -> Issue {
+    Issue {
+        path: path.into(), severity: Severity::Error,
+        message: crate::i18n::text("server-invoice-routing"),
+    }
+}
+
+fn text(element: Option<&XmlElement>, path: &str) -> Result<String, Issue> {
     element
+        .filter(|element| !element.has_element_children())
         .map(|element| element.text.trim().to_string())
         .filter(|text| !text.is_empty())
-        .ok_or_else(|| format!("the document has no {path}"))
+        .ok_or_else(|| missing(path))
 }
 
 /// `scheme:value` of a party's electronic address.
 pub(in crate::modules::einvoicing) fn participant(
     document: &XmlElement,
     party: &str,
-) -> Result<String, String> {
+) -> Result<String, Issue> {
     let path = format!("cac:{party}/cac:Party/cbc:EndpointID");
     let endpoint = child(document, CAC, party)
         .and_then(|party| child(party, CAC, "Party"))
         .and_then(|party| child(party, CBC, "EndpointID"));
     let value = text(endpoint, &path)?;
+    if value.contains(char::is_whitespace) {
+        return Err(missing(&path));
+    }
     let scheme = endpoint
         .and_then(|endpoint| {
             endpoint
@@ -49,8 +62,8 @@ pub(in crate::modules::einvoicing) fn participant(
                 .find(|(name, _)| name.namespace.is_none() && name.local == "schemeID")
         })
         .map(|(_, scheme)| scheme.trim())
-        .filter(|scheme| !scheme.is_empty())
-        .ok_or_else(|| format!("the document has no {path}/@schemeID"))?;
+        .filter(|scheme| !scheme.is_empty() && !scheme.contains(':') && !scheme.contains(char::is_whitespace))
+        .ok_or_else(|| missing(&format!("{path}/@schemeID")))?;
     Ok(format!("{scheme}:{value}"))
 }
 
@@ -60,27 +73,38 @@ impl Metadata {
         created: jiff::Timestamp,
         participant_id: &str,
     ) -> Result<Self, String> {
+        Self::review(document, created, participant_id).map_err(|issue| issue.message)
+    }
+
+    pub(in crate::modules::einvoicing) fn review(
+        document: &XmlElement,
+        created: jiff::Timestamp,
+        participant_id: &str,
+    ) -> Result<Self, Issue> {
         let metadata = Self::of(document, created)?;
         if !participant_id.is_empty()
             && !metadata
                 .sender_participant_id
                 .eq_ignore_ascii_case(participant_id)
         {
-            return Err(format!(
-                "the document is sent by {}, but the channel sends for {}",
-                metadata.sender_participant_id, participant_id
-            ));
+            return Err(Issue {
+                severity: Severity::Error,
+                path: "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID".into(),
+                message: crate::i18n::text_args("server-invoice-sender", &[
+                    ("sender", metadata.sender_participant_id.clone()), ("participant", participant_id.into()),
+                ]),
+            });
         }
         Ok(metadata)
     }
 
     /// Reads the routing out of a Peppol UBL invoice or credit note.
-    pub(crate) fn of(document: &XmlElement, created: jiff::Timestamp) -> Result<Self, String> {
+    pub(crate) fn of(document: &XmlElement, created: jiff::Timestamp) -> Result<Self, Issue> {
         let namespace = document
             .name
             .namespace
             .as_deref()
-            .ok_or("the document's root element has no namespace")?;
+            .ok_or_else(|| missing(""))?;
         let customization = text(
             child(document, CBC, "CustomizationID"),
             "cbc:CustomizationID",
@@ -136,7 +160,7 @@ pub(in crate::modules::einvoicing) async fn validate(
             message: if issue.synthetic {
                 crate::i18n::text("server-invoice-provider-rejected")
             } else {
-                issue.message
+                crate::i18n::text_args("server-invoice-provider-message", &[("message", issue.message)])
             },
         })
         .collect();

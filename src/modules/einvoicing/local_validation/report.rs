@@ -86,6 +86,18 @@ fn read_issues<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<Diagnostic>, D
 }
 
 impl Report {
+    pub(in crate::modules::einvoicing) fn findings(&self) -> impl Iterator<Item = super::super::format::Issue> {
+        self.issues.iter().map(|issue| super::super::format::Issue {
+            severity: issue.severity,
+            path: issue.location.clone(),
+            message: crate::i18n::text_args("server-invoice-local-message", &[("message", issue.message.clone())]),
+        })
+    }
+
+    pub(in crate::modules::einvoicing) fn has_errors(&self) -> bool {
+        self.issues.iter().any(|issue| issue.severity == Severity::Error)
+    }
+
     pub(in crate::modules::einvoicing) fn is_current(&self, now: Timestamp) -> bool {
         Some(self.version) == Release::at(now)
     }
@@ -207,16 +219,17 @@ mod tests {
     }
 
     #[test]
-    fn only_mandatory_checks_control_send_eligibility() {
+    fn a_local_validation_error_blocks_delivery() {
         let mut checked = Checked {
             issues: Vec::new(),
             due_date: None,
             requires_provider: true,
             official: Some(warning()),
+            ..Default::default()
         };
         assert!(checked.can_send());
         checked.official.as_mut().unwrap().issues[0].severity = Severity::Error;
-        assert!(checked.can_send());
+        assert!(!checked.can_send());
         checked.issues.push(Issue {
             severity: Severity::Error,
             path: "Invoice".into(),

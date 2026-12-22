@@ -55,16 +55,4 @@ impl VatCategory {
             Self::OutsideScope => rate.is_none(),
         }
     }
-
-    // PEPPOL-EN16931-P0104 through P0111 compare upper-case VATEX codes.
-    pub(super) fn for_reason(code: &str) -> Option<Self> {
-        match code.to_ascii_uppercase().as_str() {
-            "VATEX-EU-G" => Some(Self::Export),
-            "VATEX-EU-O" => Some(Self::OutsideScope),
-            "VATEX-EU-IC" => Some(Self::IntraCommunity),
-            "VATEX-EU-AE" => Some(Self::ReverseCharge),
-            "VATEX-EU-D" | "VATEX-EU-F" | "VATEX-EU-I" | "VATEX-EU-J" => Some(Self::Exempt),
-            _ => None,
-        }
-    }
 }

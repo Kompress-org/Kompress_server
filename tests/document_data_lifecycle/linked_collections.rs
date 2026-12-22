@@ -341,7 +341,6 @@ async fn linked_rows_stay_live_until_issue_and_after_unlock() {
                 api::CheckDocumentRequest {
                     profile_name: profile.clone(),
                     channel: "out".into(),
-                    record_id: 0,
                     document_revision: Some(revision(head)),
                 },
             ))

@@ -2,7 +2,7 @@
 //! captures the inputs and findings so opening a review never reruns a rule.
 
 use common::iso_money::{
-    IsoMoney, can_pad_to_currency, format_decimal, money_text, money_to_proto,
+    IsoMoney, can_pad_to_currency, format_decimal, money_to_proto,
 };
 use common::proto::kompress::einvoicing as api;
 use num_bigint::BigInt;
@@ -11,15 +11,8 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use tonic::Status;
 
-use super::format::{Issue, Severity};
 use crate::digest::sha256_hex;
 use crate::modules::xml::invalid_document;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Direction {
-    Incoming,
-    Outgoing,
-}
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -287,23 +280,6 @@ impl Discrepancy {
             declared: Some(money_to_proto(&self.declared.0)),
             calculated: Some(money_to_proto(&self.calculated.0)),
             difference: Some(money_to_proto(&self.difference.0)),
-        }
-    }
-
-    pub(super) fn outgoing_issue(self) -> Issue {
-        let currency = self.declared.0.currency().iso_alpha_code;
-        let label = |value: &Amount| format!("{} {currency}", money_text(&value.0));
-        Issue {
-            severity: Severity::Error,
-            path: self.path,
-            message: crate::i18n::text_args(
-                "server-invoice-calculation",
-                &[
-                    ("declared", label(&self.declared)),
-                    ("calculated", label(&self.calculated)),
-                    ("difference", label(&self.difference)),
-                ],
-            ),
         }
     }
 }
@@ -583,15 +559,13 @@ impl Product {
 }
 
 pub(super) struct Validator {
-    direction: Direction,
     line_id_bytes: usize,
     pub discrepancies: Vec<Discrepancy>,
 }
 
 impl Validator {
-    pub(super) fn new(direction: Direction) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            direction,
             line_id_bytes: 0,
             discrepancies: Vec::new(),
         }
@@ -645,7 +619,7 @@ impl Validator {
     }
 
     fn impact(&self, product: &Product, stated: IsoMoney) -> Impact {
-        if self.direction == Direction::Incoming && product.within_tolerance(stated) {
+        if product.within_tolerance(stated) {
             Impact::Warning
         } else {
             Impact::Block

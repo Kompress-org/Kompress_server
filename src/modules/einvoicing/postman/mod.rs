@@ -134,7 +134,7 @@ pub(super) async fn test(
 /// Authenticate before handing the provider any XML or using a saved cursor.
 /// Rotation may change a key, never the participant or its environment.
 pub(super) async fn connect<'a>(
-    db: &DatabaseContext,
+    db: &sqlx::PgPool,
     profile: &str,
     schema: i64,
     channel: &'a Channel,

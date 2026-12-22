@@ -3882,7 +3882,7 @@ async fn issued_invoice_xml_preserves_the_reviewed_representation() {
     })).await.unwrap();
     let mismatched = automatic_document(&db, &profile, &template.template_name, invoice.record_id).await;
     let wrong = api::CheckDocumentRequest {
-        profile_name: profile.clone(), channel: "out".into(), record_id: 0,
+        profile_name: profile.clone(), channel: "out".into(),
         document_revision: Some(DocumentRevisionRequest {
             profile_name: profile.clone(), document_id: mismatched.document_run_id,
             expected_version_number: mismatched.version_number,
@@ -3896,7 +3896,7 @@ async fn issued_invoice_xml_preserves_the_reviewed_representation() {
         profile_name: profile.clone(), document_id: draft.document_run_id, expected_version_number: draft.version_number,
     };
     let check = || as_writer(actor, api::CheckDocumentRequest {
-        profile_name: profile.clone(), channel: "out".into(), record_id: 0, document_revision: Some(revision.clone()),
+        profile_name: profile.clone(), channel: "out".into(), document_revision: Some(revision.clone()),
     });
     let send = || as_writer(actor, api::SendDocumentRequest {
         profile_name: profile.clone(), channel: "out".into(), document_revision: Some(revision.clone()), ..Default::default()
@@ -3933,7 +3933,6 @@ async fn issued_invoice_xml_preserves_the_reviewed_representation() {
     assert!(!reviewed.review_sha256.is_empty());
     let mut unversioned = check();
     unversioned.get_mut().document_revision = None;
-    unversioned.get_mut().record_id = invoice.record_id;
     assert!(exchange.check_document(unversioned).await.is_err());
     let failed = tokio::time::timeout(std::time::Duration::from_secs(5), exchange.send_document(send())).await.unwrap();
     assert_eq!(failed.unwrap_err().code(), tonic::Code::FailedPrecondition);
@@ -4145,7 +4144,7 @@ async fn template_design_changes_keep_the_bound_data_and_the_invoice_xml() {
         };
         let check = async |document: &DocumentDataSnapshotRow| {
             exchange.check_document(as_writer(writer, api::CheckDocumentRequest {
-                profile_name: profile.clone(), channel: "out".into(), record_id: 0,
+                profile_name: profile.clone(), channel: "out".into(),
                 document_revision: Some(revision(document)),
             })).await.unwrap().into_inner()
         };

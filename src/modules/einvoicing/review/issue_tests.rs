@@ -274,6 +274,15 @@ printf '{"version":"%s","issues":[]}' "$1""#,
         assert_eq!(report.is_some(), has_report);
     }
 
+    let helper = LocalValidators::test_helper(dir.path(), r#"
+while IFS= read -r line; do :; done
+printf '{"version":"%s","issues":[{"layer":"peppol","severity":"error","rule_id":"TEST","location":"/Invoice/cbc:ID","message":"Bad number"}]}' "$1"
+"#);
+    let issue = InvoiceIssue::with_validators(&single, &revision, review.clone(), helper).await;
+    let mut tx = single.begin().await.unwrap();
+    assert_eq!(issue.freeze(&mut tx, &draft).await.unwrap_err().code(), tonic::Code::FailedPrecondition);
+    tx.rollback().await.unwrap();
+
     // Even matching metadata cannot authorize different helper input bytes.
     let mut different = result;
     different.invoice.xml.push(' ');
@@ -290,7 +299,9 @@ printf '{"version":"%s","issues":[]}' "$1""#,
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn issue_a_reviewed_correction_without_a_local_validator(pool: PgPool) {
+async fn review_issue_and_manually_send_a_correction_and_credit_note(pool: PgPool) {
+    use crate::modules::einvoicing::tests::database::{access_point, not_accepted, sapi_error, sapi_stub};
+    use std::sync::{Arc, Mutex};
     use common::proto::kompress::document_data::{
         FinalizeDocumentRequest, document_data_service_server::DocumentDataService,
     };
@@ -298,6 +309,30 @@ async fn issue_a_reviewed_correction_without_a_local_validator(pool: PgPool) {
 
     let (db, writer) = setup(&pool, &["documents_text", "xml", "einvoicing"]).await;
     let original = draft(&db).await;
+    let verdict = Arc::new(Mutex::new(ProviderCheck::Passed));
+    let remote = verdict.clone();
+    let (endpoint, seen) = sapi_stub(Box::new(move |request, earlier| {
+        match request.path.as_str() {
+            "/sapi/document/validate" => match *remote.lock().unwrap() {
+                ProviderCheck::Failed => (200, r#"{"valid":false,"errors":[{"severity":"ERROR","ruleId":"BR-01","message":"Bad number","location":"/Invoice[1]/cbc:ID[1]"}]}"#.into()),
+                ProviderCheck::Unavailable => (503, String::new()),
+                _ => access_point(request, earlier),
+            },
+            "/sapi/document/send" => match earlier.iter().filter(|old| old.path == request.path).count() {
+                0 => (202, "unknown".into()),
+                1 => sapi_error(429, "TEMPORARY", "SAPI-TMP-001", true),
+                _ => (202, serde_json::json!({"documentId": uuid::Uuid::new_v4(), "status": "ACCEPTED"}).to_string()),
+            },
+            _ => access_point(request, earlier),
+        }
+    })).await;
+    let channel = |name: &str, format: &str, mapping: &str| api::Channel {
+        profile_name: PROFILE.into(), name: name.into(), format: format.into(), mapping: mapping.into(),
+        protocol: api::Protocol::SapiSk.into(), endpoint: endpoint.clone(), participant_id: "0245:2020123456".into(),
+        credentials: [("client_id".into(), "erp".into()), ("client_secret".into(), "secret".into())].into(),
+        ..Default::default()
+    };
+    service::put_channel(&db, channel("out", "BIS", "UBL")).await.unwrap();
     sqlx::query("UPDATE einvoicing_local_validators SET revision = 1, enabled = FALSE WHERE singleton")
         .execute(&pool).await.unwrap();
     sqlx::query("UPDATE users SET role = 'accountant' WHERE id = $1")
@@ -313,7 +348,6 @@ async fn issue_a_reviewed_correction_without_a_local_validator(pool: PgPool) {
     let check = |draft: &DocumentDataSnapshotRow| api::CheckDocumentRequest {
         profile_name: PROFILE.into(),
         channel: "out".into(),
-        record_id: 0,
         document_revision: Some(DocumentRevisionRequest {
             profile_name: PROFILE.into(),
             document_id: draft.document_run_id,
@@ -330,15 +364,36 @@ async fn issue_a_reviewed_correction_without_a_local_validator(pool: PgPool) {
         message
     };
     let today = jiff::civil::date(2027, 3, 1);
+    let send = async |request: &api::CheckDocumentRequest| {
+        service::send_document(&db, &api::SendDocumentRequest {
+            profile_name: PROFILE.into(), channel: request.channel.clone(),
+            document_revision: request.document_revision.clone(),
+        }, Some(writer.actor), today).await
+    };
     let request = check(&original);
+    assert_eq!(send(&request).await.unwrap_err().code(), tonic::Code::FailedPrecondition);
+    let missing = api::CheckDocumentRequest { document_revision: None, ..request.clone() };
+    assert_eq!(send(&missing).await.unwrap_err().code(), tonic::Code::InvalidArgument);
+    assert_eq!(service::check_document(&db, &missing, today).await.unwrap_err().code(), tonic::Code::InvalidArgument);
     let mut mapping = xml::service::get_mapping(&db, PROFILE, "UBL").await.unwrap();
     mapping.nodes.retain(|node| node.path != "cbc:DueDate");
     xml::service::put_mapping(&db, mapping.clone()).await.unwrap();
     let reviewed = service::check_document(&db, &request, today).await.unwrap();
     assert!(reviewed.correction.is_none());
-    for path in ["cbc:DueDate", "cac:AccountingCustomerParty/cac:Party"] {
-        assert!(reviewed.issues.iter().any(|issue| issue.path == path && issue.severity() == api::Severity::Warning));
-    }
+    assert_eq!(reviewed.provider_check(), ProviderCheck::Passed);
+    *verdict.lock().unwrap() = ProviderCheck::Failed;
+    let error = documents.finalize_document(finalize(&request, reviewed.review_sha256.clone())).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    let failed = service::check_document(&db, &request, today).await.unwrap();
+    assert_eq!(failed.provider_check(), ProviderCheck::Failed);
+    assert!(!failed.can_send && failed.review_sha256.is_empty());
+    let problem = failed.issues.iter().find(|issue| issue.message.contains("Bad number")).unwrap();
+    assert_eq!((&*problem.table_name, &*problem.column_name), ("sales", "Number"));
+    *verdict.lock().unwrap() = ProviderCheck::Passed;
+    assert!(reviewed.issues.iter().any(|issue| {
+        issue.path == "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
+            && issue.severity() == api::Severity::Warning
+    }));
     assert!(!reviewed.review_sha256.is_empty(), "{:?}", reviewed.issues);
     let mut invalid = mapping.clone();
     invalid.nodes.iter_mut().find(|node| node.path.ends_with("/cbc:ActualDeliveryDate")).unwrap().value = "2027-02-28".into();
@@ -375,12 +430,12 @@ async fn issue_a_reviewed_correction_without_a_local_validator(pool: PgPool) {
     xml::service::put_mapping(&db, mapping).await.unwrap();
     let error = documents.finalize_document(finalize(&request, stale.review_sha256)).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::Aborted);
+    *verdict.lock().unwrap() = ProviderCheck::Unavailable;
     let current = service::check_document(&db, &request, today).await.unwrap();
     assert!(!current.review_sha256.is_empty(), "{:?}", current.issues);
     assert!(current.official_validation.is_none());
-    assert!(!current.can_send); // Direct HTTP cannot bypass provider validation.
-    let provider_required = crate::i18n::text("server-invoice-provider-required");
-    assert!(current.issues.iter().any(|issue| issue.message == provider_required
+    assert_eq!(current.provider_check(), ProviderCheck::Unavailable);
+    assert!(current.issues.iter().any(|issue| issue.message == crate::i18n::text("server-invoice-review-unavailable")
         && issue.severity() == api::Severity::Warning));
     let comparison = current.correction.unwrap();
     assert_eq!(comparison.original_number, "FA-17");
@@ -391,9 +446,27 @@ async fn issue_a_reviewed_correction_without_a_local_validator(pool: PgPool) {
     documents.finalize_document(finalize(&request, current.review_sha256)).await.unwrap();
 
     let issued = service::check_document(&db, &request, today).await.unwrap();
-    assert!(!issued.can_send && issued.review_sha256.is_empty());
-    assert!(issued.issues.iter().any(|issue| issue.message == provider_required
-        && issue.severity() == api::Severity::Error));
+    assert!(issued.can_send && issued.review_sha256.is_empty());
+    assert_eq!(issued.correction.as_ref(), Some(&comparison));
+    let refused = send(&request).await.unwrap();
+    assert!(refused.delivery.is_none());
+    assert_eq!(refused.check.unwrap().provider_check(), ProviderCheck::Unavailable);
+    assert!(seen.lock().unwrap().iter().all(|call| call.path != "/sapi/document/send"));
+    *verdict.lock().unwrap() = ProviderCheck::Passed;
+    let failed = send(&request).await.unwrap().delivery.unwrap();
+    assert_eq!(failed.status(), api::DeliveryStatus::Unconfirmed);
+    assert!(send(&request).await.unwrap().delivery.is_none());
+    service::reconcile_delivery(&db, &not_accepted(PROFILE, &failed), writer.actor).await.unwrap();
+    assert_eq!(seen.lock().unwrap().iter().filter(|call| call.path == "/sapi/document/send").count(), 1);
+    let failed = send(&request).await.unwrap().delivery.unwrap();
+    assert_eq!(failed.status(), api::DeliveryStatus::Failed);
+    service::reconcile_delivery(&db, &not_accepted(PROFILE, &failed), writer.actor).await.unwrap();
+    assert_eq!(seen.lock().unwrap().iter().filter(|call| call.path == "/sapi/document/send").count(), 2);
+    let delivered = send(&request).await.unwrap().delivery.unwrap();
+    assert_eq!(delivered.status(), api::DeliveryStatus::Accepted);
+    assert!(delivered.archive_requested);
+    assert_eq!(delivered.document_sha256, sha256_hex(current.xml.as_bytes()));
+    assert!(send(&request).await.unwrap().delivery.is_none());
 
     let mut tx = pool.begin().await.unwrap();
     let (_, frozen) = documents::invoice_revision_on(&mut tx, request.document_revision.as_ref().unwrap())
@@ -428,10 +501,7 @@ async fn issue_a_reviewed_correction_without_a_local_validator(pool: PgPool) {
             .map(|(prefix, uri)| api::Namespace { prefix: prefix.into(), uri: uri.into() }).into(),
         ..Default::default()
     }).await.unwrap();
-    service::put_channel(&db, api::Channel {
-        profile_name: PROFILE.into(), name: "credit".into(), format: "Credit".into(), mapping: "Credit".into(),
-        protocol: api::Protocol::HttpPost.into(), endpoint: "https://sender.invalid".into(), ..Default::default()
-    }).await.unwrap();
+    service::put_channel(&db, channel("credit", "Credit", "Credit")).await.unwrap();
     let record = invoice_record(&db, "CN-19").await;
     let credit = documents::list_documents(&db, PROFILE, Some("invoice"), None, None, Some(record), 1)
         .await.unwrap().pop().unwrap();
@@ -453,6 +523,15 @@ async fn issue_a_reviewed_correction_without_a_local_validator(pool: PgPool) {
     assert_eq!(credit.corrects_xml_sha256, Some(sha256_hex(reviewed.xml.as_bytes())));
     assert!(credit.saved_correction().unwrap().is_none());
     tx.rollback().await.unwrap();
+    let sent = send(&request).await.unwrap().delivery.unwrap();
+    assert_eq!(sent.status(), api::DeliveryStatus::Accepted);
+    assert_eq!(sent.document_sha256, credit.xml_sha256);
+    let calls = seen.lock().unwrap();
+    for content in [&current.xml, &credit.xml] {
+        assert!(calls.iter().filter(|call| call.path == "/sapi/document/validate" && &call.body == content).count() >= 3);
+        assert!(calls.iter().any(|call| call.path == "/sapi/document/send"
+            && serde_json::from_str::<serde_json::Value>(&call.body).unwrap()["payload"] == *content));
+    }
 }
 
 #[sqlx::test(migrations = false)]
@@ -498,7 +577,7 @@ async fn issued_invoices_need_action_until_they_are_sent(pool: PgPool) {
     let mut xml = String::new();
     for revision in &revisions {
         let checked = service::check_document(&db, &api::CheckDocumentRequest {
-            profile_name: PROFILE.into(), channel: "out".into(), record_id: 0, document_revision: Some(revision.clone()),
+            profile_name: PROFILE.into(), channel: "out".into(), document_revision: Some(revision.clone()),
         }, today).await.unwrap();
         assert_eq!((checked.sending_state(), checked.already_sent), (State::NotSent, false));
         assert_eq!(checked.due_date, "2027-03-06");
@@ -572,8 +651,8 @@ async fn issued_invoices_need_action_until_they_are_sent(pool: PgPool) {
     let source = &first.source_records[0];
     let id = storage::begin_delivery(&mut connection, storage::BeginDelivery {
         channel: &channel, schema_id: first.schema_id, table_id: source.table_def_id, record_id: source.record_id,
-        source_table_ids: &[source.table_def_id], revision: Some(&revisions[0]), xml: &xml, document_sha256: &digest,
-        request_sha256: &digest, evidence: Default::default(), archive_requested: false,
+        source_table_ids: &[source.table_def_id], revision: &revisions[0], xml: &xml, document_sha256: &digest,
+        request_sha256: &digest, evidence: Default::default(),
     }).await.unwrap().unwrap().id;
     storage::finish_delivery(&mut connection, storage::FinishDelivery {
         id, status: storage::DeliveryStatus::Accepted, http_status: 200, response: "", provider_document_id: "",
@@ -653,7 +732,7 @@ async fn invoice_lock_allows_another_document_and_protects_the_manual_send(pool:
         profile_name: profile.into(), document_id: invoice.document_run_id, expected_version_number: number,
     };
     let check = async |version: &DocumentRevisionRequest| service::check_document(&db, &api::CheckDocumentRequest {
-        profile_name: profile.into(), channel: "out".into(), record_id: 0, document_revision: Some(version.clone()),
+        profile_name: profile.into(), channel: "out".into(), document_revision: Some(version.clone()),
     }, jiff::civil::date(2027, 3, 1)).await.unwrap();
     let issue = async |version: &DocumentRevisionRequest| {
         let reviewed = check(version).await;
@@ -717,12 +796,12 @@ async fn invoice_lock_allows_another_document_and_protects_the_manual_send(pool:
     let digest = sha256_hex(xml.as_bytes());
     let reserve = async || {
         let mut tx = pool.begin().await.unwrap();
-        storage::lock_for_send(&mut tx, schema, "out", Some(&new)).await.unwrap();
+        storage::lock_for_send(&mut tx, schema, "out", &new).await.unwrap();
         let channel = storage::load_channel(&mut tx, schema, "out").await.unwrap();
         let reservation = storage::begin_delivery(&mut tx, storage::BeginDelivery {
             channel: &channel, schema_id: schema, table_id: table, record_id: id,
-            source_table_ids: &[table], revision: Some(&new), xml: &xml, document_sha256: &digest,
-            request_sha256: &digest, evidence: Default::default(), archive_requested: false,
+            source_table_ids: &[table], revision: &new, xml: &xml, document_sha256: &digest,
+            request_sha256: &digest, evidence: Default::default(),
         }).await.unwrap().unwrap();
         locks::reserve(&mut tx, &new, reservation.key, Some(writer.actor)).await.unwrap();
         crate::modules::vat::commit(tx, Some(writer.actor)).await.unwrap();
