@@ -25,9 +25,7 @@ pub mod row_versioning;
 pub(crate) mod value_overrides;
 mod write_pipeline;
 
-use super::retry::{
-    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
-};
+use super::retry::retry_transaction;
 use super::status::{
     computed_value_mismatch as computed_value_mismatch_status,
     row_id_conflict as row_id_conflict_status, row_stale as row_stale_status,

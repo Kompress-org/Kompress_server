@@ -58,7 +58,7 @@ pub(super) async fn put(
         ));
     }
     let options = options(pool, &request.profile_name, pricing).await?;
-    crate::tables_data::operations::put_table_data::put_table_data_attempt(
+    crate::tables_data::operations::put_table_data::put_table_data_retried(
         pool,
         request,
         indexer,

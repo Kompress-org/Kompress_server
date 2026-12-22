@@ -935,6 +935,23 @@ async fn prepare(
 
 pub(crate) async fn run(
     pool: &PgPool,
+    request: RowRestoreRequest,
+    authorized_table_id: i64,
+    actor: Uuid,
+    role: &str,
+    phone_country: &str,
+    indexer: &mpsc::Sender<IndexCommand>,
+    apply: bool,
+) -> Result<RowRestoreResponse, Status> {
+    super::retry_transaction("restore", || {
+        Box::pin(attempt(
+            pool, request.clone(), authorized_table_id, actor, role, phone_country, indexer, apply,
+        ))
+    }).await
+}
+
+async fn attempt(
+    pool: &PgPool,
     mut request: RowRestoreRequest,
     authorized_table_id: i64,
     actor: Uuid,

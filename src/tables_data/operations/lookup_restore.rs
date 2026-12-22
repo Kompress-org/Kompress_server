@@ -180,6 +180,7 @@ async fn run(
     for batch in &batches {
         batch.reconnect(&mut probe).await?;
     }
+    crate::modules::vat::settle(&mut probe, Some(actor)).await?;
     for batch in &mut batches {
         let after = batch.values(&mut probe).await?;
         // A projected link can become non-null for the first time on

@@ -138,9 +138,9 @@ async fn load_from(tx: Tx<'_, '_>, columns: &[i64], edges: &mut Edges) -> Result
     Ok(())
 }
 
-/// Values that are posted when a row is saved. Accounting posts a document before it has lines,
-/// and nothing posts the summary rows or the effects of a script again, so none may read a total.
-/// A ledger posting declared on the document itself is not listed: it follows the totals.
+/// Values that are posted when a document is saved, before it has lines, or from summary rows,
+/// which come and go without a save of their own. None may read a total. A ledger posting
+/// declared on the document itself is not listed: it follows the totals.
 async fn postings(tx: Tx<'_, '_>, family: &Family) -> Result<Vec<i64>, Status> {
     sqlx::query_scalar(
         "SELECT c.id FROM table_accounting_definitions a JOIN table_definition_columns c ON c.table_definition_id = a.table_definition_id
@@ -278,12 +278,13 @@ pub(super) async fn watch(tx: Tx<'_, '_>, family: &Family) -> Result<bool, Statu
     Ok(true)
 }
 
-/// Attaches the marking trigger to watched tables and removes it from the others.
+/// Attaches the marking trigger to watched tables and rates tables and removes it from the others.
 pub(super) async fn sync_triggers(tx: Tx<'_, '_>) -> Result<(), Status> {
     let unused: Vec<(String, String)> = sqlx::query_as(
         "SELECT tgrelid::regclass::text, tgname::text FROM pg_trigger
          WHERE tgfoid = 'public.vat_mark_row'::regproc
-           AND NOT EXISTS (SELECT 1 FROM vat_watches WHERE 'vat_mark_' || table_id = tgname::text)",
+           AND NOT EXISTS (SELECT 1 FROM vat_watches WHERE 'vat_mark_' || table_id = tgname::text)
+           AND NOT EXISTS (SELECT 1 FROM vat_documents WHERE 'vat_mark_' || rates = tgname::text)",
     )
     .fetch_all(&mut **tx)
     .await
@@ -295,7 +296,7 @@ pub(super) async fn sync_triggers(tx: Tx<'_, '_>) -> Result<(), Status> {
             .map_err(internal)?;
     }
     let missing: Vec<i64> = sqlx::query_scalar(
-        "SELECT DISTINCT table_id FROM vat_watches
+        "SELECT table_id FROM (SELECT table_id FROM vat_watches UNION SELECT rates FROM vat_documents) marked
          WHERE NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgfoid = 'public.vat_mark_row'::regproc AND tgname::text = 'vat_mark_' || table_id)
          ORDER BY table_id",
     )

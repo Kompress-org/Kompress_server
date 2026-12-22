@@ -8,8 +8,9 @@ use sqlx::{PgConnection, Row, postgres::PgRow};
 use tonic::Status;
 
 use super::cell::{Cell, read_cast};
-use super::column_mapping::TableColumnMapping;
+use super::column_mapping::{TableColumnMapping, load_table_column_mappings};
 use super::schema_qualifier::quote_identifier;
+use super::table_source::TableSource;
 use crate::column_types::row_currency::{CurrencySources, currency_on_row, currency_select_items};
 
 #[derive(Clone, Debug, Default)]
@@ -195,6 +196,45 @@ pub(crate) fn read_stored_row(
         current_row_data.insert(col_name.clone(), value);
     }
     Ok(current_row_data)
+}
+
+/// Reads whole rows of one table the way the row writer does.
+pub(crate) struct RowReader<'a> {
+    source: &'a TableSource,
+    columns: Vec<TableColumnMapping>,
+    pub types: HashMap<String, FieldType>,
+    names: HashSet<String>,
+    select: String,
+}
+
+impl<'a> RowReader<'a> {
+    pub async fn new(connection: &mut PgConnection, source: &'a TableSource, table: i64) -> Result<Self, Status> {
+        let columns = load_table_column_mappings(&mut *connection, table, &[]).await.map_err(crate::error::internal)?;
+        let types = columns.iter().map(|c| (c.physical_name.clone(), c.field_type.clone())).collect::<HashMap<_, _>>();
+        let mut names = types.keys().cloned().collect::<HashSet<_>>();
+        names.extend(["id", "deleted", "row_revision"].map(str::to_owned));
+        let (select, _) = stored_row_select(connection, table, &names, &types, &columns, "current_source.").await?;
+        Ok(Self { source, columns, types, names, select })
+    }
+
+    /// The row and its revision.
+    pub async fn read(&self, connection: &mut PgConnection, id: i64) -> Result<(PhysicalRow<Cell>, i64), Status> {
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {} FROM {} current_source WHERE id = $1",
+            self.select,
+            self.source.read_sql()
+        )))
+        .bind(id)
+        .fetch_one(connection)
+        .await
+        .map_err(crate::error::internal)?;
+        let values = read_stored_row(&row, &self.names, &self.types, &self.columns)?;
+        let revision = match values.get("row_revision") {
+            Some(Cell::Integer(revision)) => *revision,
+            _ => return Err(crate::error::internal("Row without a revision")),
+        };
+        Ok((values, revision))
+    }
 }
 
 pub(crate) fn physical_column_definitions(

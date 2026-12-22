@@ -290,9 +290,13 @@ pub(crate) async fn copy_warnings(tx: Tx<'_, '_>, profile: &str, schema: i64, id
 }
 
 /// Whether VAT is calculated from these tables. An inserted line must notice a value
-/// behind its links that another transaction changes at the same time.
+/// behind its links that another transaction changes at the same time, and an inserted
+/// rate a document that just failed without it.
 pub(crate) async fn reads(conn: &mut PgConnection, tables: &[i64]) -> Result<bool, Status> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM vat_watches WHERE table_id = ANY($1))")
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM vat_watches WHERE table_id = ANY($1))
+             OR EXISTS (SELECT 1 FROM vat_documents WHERE rates = ANY($1))",
+    )
         .bind(tables)
         .fetch_one(conn)
         .await

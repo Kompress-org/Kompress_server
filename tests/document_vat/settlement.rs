@@ -58,15 +58,14 @@ fn decimal(value: &str) -> Kind {
 fn text(value: &str) -> Kind {
     Text(value.into())
 }
-/// Repeats a write that another one overtook, as clients do.
-async fn retried<T>(mut write: impl AsyncFnMut() -> Result<T, Status>) -> Result<T, Status> {
-    for _ in 0..50 {
-        match write().await {
-            Err(error) if error.code() == Code::Aborted => tokio::time::sleep(std::time::Duration::from_millis(5)).await,
-            done => return done,
-        }
+/// The prefilled rates that the tests use.
+fn valid(day: jiff::civil::Date, category: &str, rate: Option<Number>) -> bool {
+    match (category, rate) {
+        ("S", Some(rate)) if rate == dec!(20) => day.year() < 2025,
+        ("S", Some(rate)) if rate == dec!(5) => day.year() >= 2023,
+        ("S", Some(rate)) => day.year() >= 2025 && [dec!(23), dec!(19)].contains(&rate),
+        _ => true,
     }
-    panic!("a write kept being overtaken")
 }
 
 impl Fixture {
@@ -151,13 +150,48 @@ impl Fixture {
         self.rows().apply_copied_fields(request(actor, input)).await.map(|_| ())
     }
     async fn own_lines(&self) {
+        self.own("quotes_lines", "Owner").await;
+    }
+    async fn own(&self, table: &str, link: &str) {
         let revision = sqlx::query_scalar("SELECT row_revision FROM table_definitions WHERE id = $1")
-            .bind(self.table_info("quotes_lines").await.0)
+            .bind(self.table_info(table).await.0)
             .fetch_one(&self.db)
             .await
             .unwrap();
-        let policy = TableLifecyclePolicy { owner_link_column: Some("Owner".into()), ..Default::default() };
-        set_table_lifecycle_policy(&self.db, &self.profile, "quotes_lines", policy, revision).await.unwrap();
+        let policy = TableLifecyclePolicy { owner_link_column: Some(link.into()), ..Default::default() };
+        set_table_lifecycle_policy(&self.db, &self.profile, table, policy, revision).await.unwrap();
+    }
+
+    async fn freeze(&self, quote: i64, frozen: bool, actor: uuid::Uuid) {
+        let (db, profile, revision) = (&self.db, &self.profile, self.revision("quotes", quote).await);
+        let result = if frozen {
+            server::tables_data::freeze_row(db, profile, "quotes", quote, revision, Some(actor), "review").await.unwrap()
+        } else {
+            server::tables_data::unfreeze_row(db, profile, "quotes", quote, revision, Some(actor), "review").await.unwrap()
+        };
+        assert_eq!(result.row_revision, self.revision("quotes", quote).await);
+    }
+    /// Whether a change made elsewhere left the quote with values that cannot be calculated.
+    async fn failed(&self, quote: i64) -> bool {
+        sqlx::query_scalar("SELECT failed FROM vat_records WHERE header = $1 AND record = $2")
+            .bind(self.table_info("quotes").await.0)
+            .bind(quote)
+            .fetch_one(&self.db)
+            .await
+            .unwrap()
+    }
+    async fn owner_move(&self, table: &str, id: i64, data: Vec<(&str, Kind)>, owner: OwnerDestination) -> PutTableDataConfirmedRequest {
+        PutTableDataConfirmedRequest {
+            update: Some(PutTableDataRequest {
+                profile_name: self.profile.clone(),
+                table_name: table.into(),
+                id,
+                expected_revision: self.revision(table, id).await,
+                data: common::cell_input::value_writes(data.into_iter().map(|(k, v)| (k.to_owned(), CellValue { kind: Some(v) }))),
+            }),
+            owner_move: Some(OwnerMoveReview { owner: Some(owner), ..Default::default() }),
+            ..Default::default()
+        }
     }
 
     /// Calculates a quote from its lines on its own and compares every stored value.
@@ -173,15 +207,19 @@ impl Fixture {
         .await
         .unwrap();
         let header = self.get("quotes", quote).await;
-        let mut complete = ids.is_empty() || header.data.get("Date").is_some_and(|date| !date.is_empty());
+        let date = header.data.get("Date").filter(|date| !date.is_empty()).map(|date| date.parse::<jiff::civil::Date>().unwrap());
+        let (mut complete, mut invalid) = (ids.is_empty() || date.is_some(), false);
         let mut bases = BTreeMap::<(String, Option<Number>), Number>::new();
         for id in ids {
             let line = self.get("quotes_lines", id).await;
             let category = line.data.get("Category").cloned().unwrap_or_default();
             let (net, rate) = (number(&line, "Net"), number(&line, "Rate").map(|rate| rate.normalize()));
             complete &= !category.is_empty() && net.is_some() && (rate.is_some() || category == "O");
+            invalid |= date.is_some_and(|date| !valid(date, &category, rate));
             *bases.entry((category, rate)).or_default() += net.unwrap_or_default();
         }
+        assert_eq!(self.failed(quote).await, invalid, "state of quote {quote} after {after}");
+        complete &= !invalid;
         if !complete {
             bases.clear();
         }
@@ -213,20 +251,23 @@ impl Fixture {
 
 /// Lines copy their price from a product and read its rate and category as they are now.
 async fn priced() -> Fixture {
+    priced_with(vec![], vec![]).await
+}
+async fn priced_with(of_goods: Vec<ColumnDefinition>, of_lines: Vec<ColumnDefinition>) -> Fixture {
     let f = Fixture::new().await;
-    f.table("goods", &[("Name", "text"), ("Price", "numeric"), ("Rate", "numeric"), ("Category", "text")]).await;
+    let mut goods = vec![column("Name", "text"), column("Price", "numeric"), column("Rate", "numeric"), column("Category", "text")];
+    goods.extend(of_goods);
+    f.define("goods", goods).await;
     f.table("quotes", &[("Date", "date"), ("Note", "text")]).await;
-    f.define(
-        "quotes_lines",
-        vec![
-            column("Owner", "link(quotes)"),
-            column("Product", "link(goods)"),
-            linked("Net", "Product", "Price", LinkMode::Copied),
-            linked("Rate", "Product", "Rate", LinkMode::Lookup),
-            linked("Category", "Product", "Category", LinkMode::Lookup),
-        ],
-    )
-    .await;
+    let mut lines = vec![
+        column("Owner", "link(quotes)"),
+        column("Product", "link(goods)"),
+        linked("Net", "Product", "Price", LinkMode::Copied),
+        linked("Rate", "Product", "Rate", LinkMode::Lookup),
+        linked("Category", "Product", "Category", LinkMode::Lookup),
+    ];
+    lines.extend(of_lines);
+    f.define("quotes_lines", lines).await;
     f.enable(quotes(&[])).await;
     f
 }
@@ -297,8 +338,11 @@ async fn a_converted_amount_waits_for_its_rate_and_then_counts() {
 async fn a_rate_shown_from_the_document_is_followed_over_two_links() {
     let f = Fixture::new().await;
     f.table("customers", &[("Name", "text"), ("Rate", "numeric")]).await;
-    f.table("quotes", &[("Date", "date"), ("Customer", "link(customers)"), ("Rate", "numeric")]).await;
-    f.script("quotes", "Rate", r#"(steel_get_column "Customer" "Rate")"#).await.unwrap();
+    f.define("quotes", vec![
+        column("Date", "date"),
+        column("Customer", "link(customers)"),
+        linked("Rate", "Customer", "Rate", LinkMode::Lookup),
+    ]).await;
     f.define(
         "quotes_lines",
         vec![
@@ -317,7 +361,13 @@ async fn a_rate_shown_from_the_document_is_followed_over_two_links() {
     f.edit("customers", customer, "Rate", decimal("19")).await.unwrap();
     assert_eq!(f.gross(quote).await, Some(dec!(119)));
     let other = f.post("customers", vec![("Name", text("Other")), ("Rate", decimal("5"))]).await.unwrap();
-    f.edit("quotes", quote, "Customer", link(other)).await.unwrap();
+    support::reviewed_update(&f.db, PutTableDataRequest {
+        profile_name: f.profile.clone(),
+        table_name: "quotes".into(),
+        id: quote,
+        expected_revision: f.revision("quotes", quote).await,
+        data: common::cell_input::value_writes([("Customer".into(), support::link_cell(other))]),
+    }).await.unwrap();
     assert_eq!(f.gross(quote).await, Some(dec!(105)));
     f.assert_fresh(quote, "another customer").await;
 }
@@ -354,6 +404,109 @@ async fn an_edit_outside_vat_neither_fails_nor_changes_an_old_document() {
     f.assert_fresh(quote, "a refused edit").await;
 }
 
+/// A product without VAT, sold in a quote of 2024 and in one of 2025.
+async fn sold_in_two_years() -> (Fixture, i64, i64, i64) {
+    let f = priced().await;
+    let row = vec![("Name", text("Item")), ("Price", decimal("10")), ("Rate", decimal("0")), ("Category", text("Z"))];
+    let product = f.post("goods", row).await.unwrap();
+    let (old, new) = (f.quote("2024-06-01").await, f.quote("2025-06-01").await);
+    for quote in [old, new] {
+        f.sold(quote, product).await.unwrap();
+        assert_eq!(f.gross(quote).await, Some(dec!(10)));
+    }
+    (f, product, old, new)
+}
+fn taxed(rate: &str) -> Vec<(&str, Kind)> {
+    vec![("Rate", decimal(rate)), ("Category", text("S"))]
+}
+
+#[tokio::test]
+async fn an_old_document_does_not_refuse_a_change_of_its_product() {
+    let (f, product, old, new) = sold_in_two_years().await;
+    f.change("goods", product, taxed("23")).await.unwrap();
+    assert_eq!((f.gross(old).await, f.failed(old).await), (None, true));
+    assert_eq!((f.gross(new).await, f.failed(new).await), (Some(dec!(12.30)), false));
+    f.assert_fresh(old, "a change of its product").await;
+
+    let error = f.edit("quotes", new, "Date", day("2024-06-01")).await.unwrap_err();
+    assert_eq!(key(&error), "server-vat-invalid-rate");
+    f.edit("quotes", old, "Note", text("Archived")).await.unwrap();
+    f.edit("quotes", old, "Date", day("2025-01-01")).await.unwrap();
+    assert_eq!((f.gross(old).await, f.failed(old).await), (Some(dec!(12.30)), false));
+}
+
+#[tokio::test]
+async fn adding_the_missing_rate_repairs_only_the_documents_that_failed() {
+    let (f, product, old, new) = sold_in_two_years().await;
+    f.change("goods", product, taxed("19")).await.unwrap();
+    assert!(f.failed(old).await);
+    let revision = f.revision("quotes", new).await;
+    let mut rate = taxed("19");
+    rate.extend([("Name", text("19 % before")), ("Valid from", day("2024-01-01")), ("Valid to", day("2024-12-31"))]);
+    f.post("sadzby_dph", rate).await.unwrap();
+    assert_eq!((f.gross(old).await, f.failed(old).await), (Some(dec!(11.90)), false));
+    assert_eq!(f.revision("quotes", new).await, revision);
+}
+
+#[tokio::test]
+async fn unlocking_a_document_brings_what_it_missed() {
+    let f = Fixture::new().await;
+    let document = f.family("quotes").await;
+    let actor = support::data_writer(&f.db, &f.profile).await;
+    let quote = f.quote("2025-01-01").await;
+    let line = f.line(quote, "100", "23").await.unwrap();
+    f.freeze(quote, true, actor).await;
+    assert_eq!(f.try_enable(document, false).await.unwrap().locked, 1);
+    assert_eq!(f.gross(quote).await, None);
+    f.freeze(quote, false, actor).await;
+    assert_eq!(f.gross(quote).await, Some(dec!(123)));
+
+    f.freeze(quote, true, actor).await;
+    let error = f.edit("quotes_lines", line, "Net", decimal("50")).await.unwrap_err();
+    assert_eq!(key(&error), "server-owner-locked");
+    f.freeze(quote, false, actor).await;
+    f.edit("quotes_lines", line, "Net", decimal("50")).await.unwrap();
+    f.assert_fresh(quote, "an edit after unlocking").await;
+}
+
+#[tokio::test]
+async fn a_locked_document_follows_its_product_once_it_is_unlocked() {
+    let f = priced().await;
+    let actor = support::data_writer(&f.db, &f.profile).await;
+    let (quote, product) = (f.quote("2025-01-01").await, f.product("10", "23").await);
+    f.sold(quote, product).await.unwrap();
+    f.freeze(quote, true, actor).await;
+    f.edit("goods", product, "Rate", decimal("19")).await.unwrap();
+    assert_eq!(f.gross(quote).await, Some(dec!(12.30)));
+    f.freeze(quote, false, actor).await;
+    assert_eq!(f.gross(quote).await, Some(dec!(11.90)));
+}
+
+#[tokio::test]
+async fn owned_lines_keep_their_rates_until_restore_lookups() {
+    let f = priced().await;
+    f.own_lines().await;
+    let actor = support::data_writer(&f.db, &f.profile).await;
+    let (quote, product) = (f.quote("2025-01-01").await, f.product("10", "23").await);
+    f.sold(quote, product).await.unwrap();
+    f.freeze(quote, true, actor).await;
+    f.edit("goods", product, "Rate", decimal("20")).await.unwrap();
+    f.freeze(quote, false, actor).await;
+    assert_eq!(f.gross(quote).await, Some(dec!(12.30)));
+    let mut restore = LookupRestoreRequest {
+        profile_name: f.profile.clone(), table_name: "quotes".into(), ids: vec![quote], preview_token: String::new(),
+    };
+    let error = server::tables_data::preview_lookup_restore(&f.db, restore.clone(), actor, None).await.unwrap_err();
+    assert_eq!(key(&error), "server-vat-invalid-rate");
+    f.edit("goods", product, "Rate", decimal("19")).await.unwrap();
+    restore.preview_token = server::tables_data::preview_lookup_restore(&f.db, restore.clone(), actor, None)
+        .await.unwrap().preview_token;
+    assert_eq!(f.gross(quote).await, Some(dec!(12.30)));
+    let (indexer, _) = tokio::sync::mpsc::channel(8);
+    server::tables_data::restore_lookups(&f.db, restore, actor, None, &indexer).await.unwrap();
+    assert_eq!(f.gross(quote).await, Some(dec!(11.90)));
+}
+
 #[tokio::test]
 async fn concurrent_writes_lose_no_line_and_no_rate() {
     let f = priced().await;
@@ -365,7 +518,7 @@ async fn concurrent_writes_lose_no_line_and_no_rate() {
     for round in 1..=8 {
         let price = (round * 7).to_string();
         let (f, price) = (&f, price.as_str());
-        let edit = |line: i64| retried(async move || f.edit("quotes_lines", line, "Net", decimal(price)).await);
+        let edit = |line: i64| f.edit("quotes_lines", line, "Net", decimal(price));
         let results = tokio::join!(edit(lines[0]), edit(lines[1]), edit(lines[2]), edit(lines[3]));
         for result in [results.0, results.1, results.2, results.3] {
             result.unwrap();
@@ -374,10 +527,7 @@ async fn concurrent_writes_lose_no_line_and_no_rate() {
 
         // The new line must not keep the rate that is replaced at the same time.
         let rate = if round % 2 == 0 { "23" } else { "19" };
-        let (inserted, changed) = tokio::join!(
-            retried(async || f.sold(quote, product).await),
-            retried(async || f.edit("goods", product, "Rate", decimal(rate)).await),
-        );
+        let (inserted, changed) = tokio::join!(f.sold(quote, product), f.edit("goods", product, "Rate", decimal(rate)));
         inserted.unwrap();
         changed.unwrap();
         f.assert_fresh(quote, "an insert during a change of its rate").await;
@@ -454,26 +604,48 @@ mod issue {
     #[tokio::test]
     async fn issuing_and_editing_the_same_document_do_not_wait_for_each_other() {
         let t = Issued::new().await;
-        for round in 0..10 {
+        let mut successes = 0;
+        for round in 0..15 {
             let quote = t.quote().await;
             let line = t.item(quote, "10").await;
             let draft = t.draft(quote).await;
-            let both = async {
-                tokio::join!(
-                    t.finalize(&draft),
-                    retried(async || t.f.edit("items", line, "Line amount", decimal("20")).await),
-                )
+            // The edit comes a little later each time, so both of them win some rounds.
+            let edit = async {
+                tokio::time::sleep(std::time::Duration::from_millis(20 * round)).await;
+                t.f.edit("items", line, "Line amount", decimal("20")).await
             };
+            let both = async { tokio::join!(t.finalize(&draft), edit) };
             let (issued, edited) =
                 tokio::time::timeout(std::time::Duration::from_secs(30), both).await.expect("issuing and editing deadlocked");
             edited.unwrap();
             if issued.is_ok() {
+                successes += 1;
                 let run = draft.document_run_id;
                 let frozen = server::documents::get_latest_snapshot_for_run(&t.f.db, &t.f.profile, run).await.unwrap().unwrap();
                 assert_eq!(frozen.data["gross"], draft.data["gross"], "round {round}");
             }
             assert_eq!(number(&t.f.get("quotes", quote).await, "Payable amount"), Some(dec!(24.60)), "round {round}");
         }
+        assert!(successes > 0, "no document was issued");
+    }
+
+    #[tokio::test]
+    async fn a_document_that_failed_is_not_issued_and_the_refusal_says_why() {
+        let t = Issued::new().await;
+        let quote = t.quote().await;
+        let line = t.item(quote, "10").await;
+        let off = vat::DisableRequest { profile_name: t.f.profile.clone(), header: "quotes".into() };
+        t.f.service.disable_vat(superadmin_request(off)).await.unwrap();
+        t.f.edit("items", line, "VAT rate", decimal("20")).await.unwrap();
+        assert!(t.f.try_enable(preset_binding("quotes", "items", "taxes"), true).await.unwrap().applied);
+        assert!(t.f.failed(quote).await);
+        assert_eq!(number(&t.f.get("quotes", quote).await, "Payable amount"), None);
+
+        t.f.edit("quotes", quote, "Note", text("Reviewed")).await.unwrap();
+        let error = t.finalize(&t.draft(quote).await).await.unwrap_err();
+        assert_eq!((error.code(), key(&error)), (Code::FailedPrecondition, "server-vat-invalid-rate"));
+        t.f.edit("items", line, "VAT rate", decimal("23")).await.unwrap();
+        t.finalize(&t.draft(quote).await).await.unwrap();
     }
 }
 
@@ -481,9 +653,13 @@ mod issue {
 async fn an_input_that_depends_on_a_total_is_refused_by_name() {
     let f = Fixture::new().await;
     f.table("quotes", &[("Date", "date"), ("Total", "numeric"), ("Discount", "numeric")]).await;
-    f.table("quotes_lines", &[("Owner", "link(quotes)"), ("Net", "numeric"), ("Rate", "numeric"), ("Category", "text")]).await;
+    f.define("quotes_lines", vec![
+        column("Owner", "link(quotes)"),
+        linked("Net", "Owner", "Discount", LinkMode::Lookup),
+        column("Rate", "numeric"),
+        column("Category", "text"),
+    ]).await;
     f.script("quotes", "Discount", r#"(steel_get_column "Total")"#).await.unwrap();
-    f.script("quotes_lines", "Net", r#"(steel_get_column "Owner" "Discount")"#).await.unwrap();
     let error = f.try_enable(quotes(&[(Gross, "Total")]), false).await.unwrap_err();
     assert_eq!(key(&error), "server-vat-cycle");
     assert!(error.message().contains("Net") && error.message().contains("Total"), "{error}");
@@ -548,12 +724,116 @@ async fn restoring_or_duplicating_a_document_with_its_lines_calculates_it_again(
     let copy = f.rows().duplicate_record(confirmed).await.unwrap().into_inner().new_id;
     assert_eq!(f.gross(copy).await, Some(dec!(33.30)));
     f.assert_fresh(copy, "a duplicate").await;
+    let returned: i64 = sqlx::query_scalar(
+        "SELECT row_revision FROM table_data_post_idempotency WHERE profile_name = $1 AND table_name = 'quotes' AND inserted_id = $2",
+    )
+    .bind(&f.profile)
+    .bind(copy)
+    .fetch_one(&f.db)
+    .await
+    .unwrap();
+    assert_eq!(returned, f.revision("quotes", copy).await);
 }
 
-fn posted(name: &str, target: &str) -> ColumnDefinition {
+#[tokio::test]
+async fn moving_a_document_returns_its_revision_after_the_calculation() {
+    let f = Fixture::new().await;
+    f.table("folders", &[("Name", "text")]).await;
+    f.table("quotes", &[("Date", "date"), ("Folder", "link(folders)")]).await;
+    f.table("quotes_lines", &[("Owner", "link(quotes)"), ("Net", "numeric"), ("Rate", "numeric"), ("Category", "text")]).await;
+    f.own("quotes", "Folder").await;
+    f.enable(quotes(&[])).await;
+    let actor = support::data_writer(&f.db, &f.profile).await;
+    let from = f.post("folders", vec![("Name", text("Drafts"))]).await.unwrap();
+    let to = f.post("folders", vec![("Name", text("Sent"))]).await.unwrap();
+    let quote = f.post("quotes", vec![("Folder", link(from))]).await.unwrap();
+    f.line(quote, "10", "23").await.unwrap();
+    assert_eq!(f.gross(quote).await, None);
+
+    let owner = OwnerDestination { id: to, revision: f.revision("folders", to).await };
+    let mut input = f.owner_move("quotes", quote, vec![("Folder", link(to)), ("Date", day("2025-01-01"))], owner).await;
+    let preview = f.rows().preview_owner_move(request(actor, input.clone())).await.unwrap().into_inner();
+    let gross = preview.changes.iter().find(|change| change.column == "Gross").expect("the preview shows the new total");
+    assert_eq!(gross.after, euros("12.30"));
+    input.owner_move.as_mut().unwrap().preview_token = preview.preview_token;
+    let moved = f.rows().put_table_data_confirmed(request(actor, input)).await.unwrap().into_inner();
+    assert_eq!(moved.row_revision, f.revision("quotes", quote).await);
+    assert_eq!(f.gross(quote).await, Some(dec!(12.30)));
+}
+
+fn euros(amount: &str) -> Option<CellValue> {
+    let money = common::iso_money::money_from_strings("EUR", amount).unwrap();
+    Some(CellValue { kind: Some(Money(common::iso_money::money_to_proto(&money))) })
+}
+
+#[tokio::test]
+async fn previews_show_the_totals_and_the_refusal_of_the_write_itself() {
+    let sold = ColumnDefinition { quantity_ledger: true, ..column("Sold", "numeric") };
+    let f = priced_with(vec![sold], vec![posted("Count", "Product", "Sold")]).await;
+    f.own_lines().await;
+    let actor = support::data_writer(&f.db, &f.profile).await;
+    let (quote, old) = (f.quote("2025-01-01").await, f.quote("2024-06-01").await);
+    let (product, expired) = (f.product("10", "23").await, f.product("10", "20").await);
+    let line = f.sold(quote, product).await.unwrap();
+
+    let owner = OwnerDestination { id: old, revision: f.revision("quotes", old).await };
+    let input = f.owner_move("quotes_lines", line, vec![("Owner", link(old))], owner).await;
+    let error = f.rows().preview_owner_move(request(actor, input)).await.unwrap_err();
+    assert_eq!(key(&error), "server-vat-invalid-rate", "{error}");
+
+    f.edit("goods", product, "Price", decimal("20")).await.unwrap();
+    let mut copy = RecordDuplicateRequest {
+        profile_name: f.profile.clone(),
+        table_name: "quotes".into(),
+        id: quote,
+        expected_revision: f.revision("quotes", quote).await,
+        refresh_copied: true,
+        ..Default::default()
+    };
+    let preview = f.rows().preview_record_duplicate(request(actor, copy.clone())).await.unwrap().into_inner();
+    let header = preview.rows.iter().find(|row| row.table_name == "quotes").unwrap();
+    let gross = header.changes.iter().find(|change| change.column == "Gross").expect("the preview shows the new total");
+    assert_eq!((gross.before.clone(), gross.after.clone()), (euros("12.30"), euros("24.60")));
+    copy.data = common::cell_input::value_writes([("Date".into(), CellValue { kind: Some(day("2024-06-01")) })]);
+    let error = f.rows().preview_record_duplicate(request(actor, copy)).await.unwrap_err();
+    assert_eq!(key(&error), "server-vat-invalid-rate", "{error}");
+
+    // A line amount must fit the precision of the currency.
+    f.edit("goods", product, "Price", decimal("0.005")).await.unwrap();
+    let input = CopiedFieldsRequest {
+        profile_name: f.profile.clone(),
+        table_name: "quotes_lines".into(),
+        id: line,
+        expected_revision: f.revision("quotes_lines", line).await,
+        selections: vec![CopiedFieldSelection { column: "Net".into(), action: CopiedFieldAction::Refresh as i32 }],
+        preview_token: String::new(),
+    };
+    let error = f.rows().preview_copied_fields(request(actor, input)).await.unwrap_err();
+    assert_eq!(key(&error), "server-vat-amount", "{error}");
+
+    f.edit("quotes_lines", line, "Count", decimal("1")).await.unwrap();
+    let input = LedgerCorrectionRequest {
+        profile_name: f.profile.clone(),
+        table_name: "goods".into(),
+        id: product,
+        destination_id: expired,
+        selections: vec![LedgerMove {
+            table_name: "quotes_lines".into(),
+            id: line,
+            link_column: "Product".into(),
+            expected_revision: f.revision("quotes_lines", line).await,
+        }],
+        preview_token: String::new(),
+    };
+    let error = f.rows().preview_ledger_correction(request(actor, input)).await.unwrap_err();
+    assert_eq!(key(&error), "server-vat-invalid-rate", "{error}");
+    f.assert_fresh(quote, "previews").await;
+}
+
+fn posted(name: &str, link: &str, target: &str) -> ColumnDefinition {
     ColumnDefinition {
         ledger_postings: vec![LedgerPostingDefinition {
-            link_column: "Project".into(),
+            link_column: link.into(),
             target_column: target.into(),
             ..Default::default()
         }],
@@ -569,7 +849,7 @@ async fn a_ledger_follows_the_total_and_postings_that_cannot_are_refused() {
     let header = vec![
         column("Date", "date"),
         column("Project", "link(projects)"),
-        posted("Total", "Spent"),
+        posted("Total", "Project", "Spent"),
         column("Processed", "numeric"),
     ];
     f.define("quotes", header).await;
@@ -588,6 +868,64 @@ async fn a_ledger_follows_the_total_and_postings_that_cannot_are_refused() {
     let effect = r#"(quantity-add "Project" "Other" (steel_get_column "Total"))"#;
     let error = f.script("quotes", "Processed", effect).await.unwrap_err();
     assert_eq!(key(&error), "server-vat-posting");
+}
+
+#[tokio::test]
+async fn recalculated_lines_update_ledgers_and_search_when_open_or_unlocked() {
+    let f = Fixture::new().await;
+    let ledger = |name: &str| ColumnDefinition { quantity_ledger: true, ..column(name, "numeric") };
+    f.define("projects", vec![column("Name", "text"), ledger("Spent"), ledger("Planned")]).await;
+    f.table("goods", &[("Name", "text"), ("Price", "numeric"), ("Rate", "numeric")]).await;
+    f.table("quotes", &[("Date", "date")]).await;
+    let lines = vec![
+        column("Owner", "link(quotes)"),
+        column("Project", "link(projects)"),
+        column("Product", "link(goods)"),
+        linked("Price", "Product", "Price", LinkMode::Copied),
+        posted("Net", "Project", "Spent"),
+        column("Plan", "numeric"),
+        linked("Rate", "Product", "Rate", LinkMode::Lookup),
+        column("Category", "text"),
+    ];
+    f.define("quotes_lines", lines).await;
+    f.enable(quotes(&[])).await;
+    let project = f.post("projects", vec![("Name", text("House"))]).await.unwrap();
+    let product = f.post("goods", vec![("Name", text("Item")), ("Price", decimal("10")), ("Rate", decimal("23"))]).await.unwrap();
+    let (open, locked) = (f.quote("2025-01-01").await, f.quote("2025-01-01").await);
+    let row = |quote| vec![
+        ("Owner", link(quote)),
+        ("Project", link(project)),
+        ("Product", link(product)),
+        ("Category", text("S")),
+    ];
+    let line = f.post("quotes_lines", row(open)).await.unwrap();
+    f.post("quotes_lines", row(locked)).await.unwrap();
+    let actor = support::data_writer(&f.db, &f.profile).await;
+    f.freeze(locked, true, actor).await;
+
+    // Both lines predate the scripts. A live VAT rate change reruns them on the open
+    // document only. The price they read stays COPIED even when the product changes.
+    f.script("quotes_lines", "Net", r#"(steel_get_column "Price")"#).await.unwrap();
+    let effect = r#"(quantity-add "Project" "Planned" (steel_get_column "Price"))"#;
+    f.script("quotes_lines", "Plan", effect).await.unwrap();
+    let ledgers = async || {
+        let project = f.get("projects", project).await;
+        (number(&project, "Spent"), number(&project, "Planned"))
+    };
+    sqlx::query("DELETE FROM search_index_outbox").execute(&f.db).await.unwrap();
+    f.change("goods", product, vec![("Price", decimal("20")), ("Rate", decimal("19"))]).await.unwrap();
+    assert_eq!(f.gross(open).await, Some(dec!(11.90)));
+    assert_eq!(f.gross(locked).await, None);
+    assert_eq!(ledgers().await, (Some(dec!(10)), Some(dec!(10))));
+    let indexed: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM search_index_outbox WHERE profile_name = $1 AND table_name = 'quotes_lines'
+                        AND row_id = $2 AND operation = 'upsert')",
+    ).bind(&f.profile).bind(line).fetch_one(&f.db).await.unwrap();
+    assert!(indexed);
+
+    f.freeze(locked, false, actor).await;
+    assert_eq!(f.gross(locked).await, Some(dec!(11.90)));
+    assert_eq!(ledgers().await, (Some(dec!(20)), Some(dec!(20))));
 }
 
 #[tokio::test]
@@ -661,18 +999,22 @@ async fn an_import_calculates_its_document_once() {
 }
 
 #[tokio::test]
-async fn recalculated_lines_are_indexed_and_removed_summary_rows_are_recorded() {
+async fn recalculated_totals_are_indexed_and_removed_summary_rows_are_recorded() {
     let f = Fixture::new().await;
     f.table("goods", &[("Name", "text"), ("Rate", "numeric")]).await;
     f.table("quotes", &[("Date", "date")]).await;
-    let lines = [("Owner", "link(quotes)"), ("Product", "link(goods)"), ("Net", "numeric"), ("Rate", "numeric"), ("Category", "text")];
-    f.table("quotes_lines", &lines).await;
-    f.script("quotes_lines", "Rate", r#"(steel_get_column "Product" "Rate")"#).await.unwrap();
+    f.define("quotes_lines", vec![
+        column("Owner", "link(quotes)"),
+        column("Product", "link(goods)"),
+        column("Net", "numeric"),
+        linked("Rate", "Product", "Rate", LinkMode::Lookup),
+        column("Category", "text"),
+    ]).await;
     f.enable(quotes(&[])).await;
     let quote = f.quote("2025-01-01").await;
     let product = f.post("goods", vec![("Name", text("Item")), ("Rate", decimal("23"))]).await.unwrap();
     let row = vec![("Owner", link(quote)), ("Product", link(product)), ("Net", decimal("10")), ("Category", text("S"))];
-    let line = f.post("quotes_lines", row).await.unwrap();
+    f.post("quotes_lines", row).await.unwrap();
     sqlx::query("DELETE FROM search_index_outbox").execute(&f.db).await.unwrap();
     f.edit("goods", product, "Rate", decimal("5")).await.unwrap();
     f.assert_fresh(quote, "a changed product").await;
@@ -683,7 +1025,7 @@ async fn recalculated_lines_are_indexed_and_removed_summary_rows_are_recorded() 
             .fetch_all(&f.db)
             .await
             .unwrap();
-    for (table, id, operation) in [("quotes_lines", line, "upsert"), ("quotes", quote, "upsert"), ("quotes_vat", 1, "delete")] {
+    for (table, id, operation) in [("quotes", quote, "upsert"), ("quotes_vat", 1, "delete")] {
         assert!(jobs.contains(&(table.into(), id, operation.into())), "{table} {id} in {jobs:?}");
     }
     let summary = f.table_info("quotes_vat").await.0;

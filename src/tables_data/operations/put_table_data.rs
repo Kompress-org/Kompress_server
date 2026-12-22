@@ -22,7 +22,7 @@ use tokio::sync::mpsc;
 
 use super::computed_value::ComputedValues;
 use super::owner_move::stale as stale_move;
-use super::row_stale_status;
+use super::{retry_transaction, row_stale_status};
 use super::write_pipeline::{ExistingRow, WriteSchema, WriteTarget};
 
 /// Updates table data with validation through associated scripts.
@@ -139,7 +139,7 @@ pub(crate) async fn put_table_data_with_confirmation_for_timezone(
     capability_options: Option<crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
 ) -> Result<PutTableDataResponse, Status> {
-    put_table_data_attempt(
+    put_table_data_retried(
         db_pool,
         request,
         indexer_tx,
@@ -166,7 +166,7 @@ pub(crate) async fn put_table_data_server_computed(
     expected_affected_profiles: Vec<String>,
     options: Option<crate::capabilities::RowOptions>,
 ) -> Result<PutTableDataResponse, Status> {
-    put_table_data_attempt(
+    put_table_data_retried(
         db_pool,
         request,
         indexer_tx,
@@ -226,9 +226,9 @@ pub(super) async fn restore_row_in_transaction(
     )).await
 }
 
-/// Runs once: a conflicting concurrent write fails closed as `Aborted`, and
-/// the caller reloads the row and retries.
-pub(crate) async fn put_table_data_attempt(
+/// A conflicting concurrent write starts the update again. If that write changed
+/// this row, `expected_revision` refuses the update instead.
+pub(crate) async fn put_table_data_retried(
     db_pool: &PgPool,
     request: PutTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
@@ -248,11 +248,13 @@ pub(crate) async fn put_table_data_attempt(
             capability_options, review, true,
         ).await.map(|(response, _)| response);
     }
-    Box::pin(put_table_data_attempt_with_transaction(
-        db_pool, request, indexer_tx, user_timezone, phone_country,
-        confirmed, expected_affected_profiles, capability_options,
-        selected_by_user_id, computed, None, UpdatePurpose::Edit, None, None,
-    ))
+    retry_transaction("update", || {
+        Box::pin(put_table_data_attempt_with_transaction(
+            db_pool, request.clone(), indexer_tx, user_timezone, phone_country,
+            confirmed, expected_affected_profiles, capability_options.clone(),
+            selected_by_user_id, computed, None, UpdatePurpose::Edit, None, None,
+        ))
+    })
     .await
 }
 

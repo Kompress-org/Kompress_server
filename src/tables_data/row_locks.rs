@@ -1230,6 +1230,27 @@ pub(crate) async fn owners_editable(
         .await?.is_some())
 }
 
+/// Whether no lock of the row itself holds one of `columns`.
+pub(crate) async fn columns_editable(
+    tx: &mut PgConnection,
+    schema_id: i64,
+    table_id: i64,
+    row_id: i64,
+    columns: &[String],
+) -> Result<bool, Status> {
+    sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT 1 FROM table_row_locks
+             WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3 AND locked_columns && $4)",
+    )
+    .bind(schema_id)
+    .bind(table_id)
+    .bind(row_id)
+    .bind(columns)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(crate::error::internal)
+}
+
 /// A new reference may point at a locked row but not a retired one.
 /// Existing references are not re-selected when an unrelated field changes.
 pub(crate) async fn guard_reference_owners(

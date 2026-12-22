@@ -298,7 +298,10 @@ async fn commit(
     mut tx: Transaction<'_, Postgres>,
     channel: &storage::Channel,
     id: i64,
+    actor: Uuid,
 ) -> Result<api::ReceivedDocument, Status> {
+    // A posted journal can feed a calculated document.
+    crate::modules::vat::settle(&mut tx, Some(actor)).await?;
     let document = storage::received_with_xml(&mut tx, channel, id)
         .await?
         .and_then(|found| found.document)
@@ -358,7 +361,7 @@ pub(super) async fn recheck(
         Some(actor), "", Some(&snapshot), validation,
     ).await?;
     drop(snapshot);
-    commit(tx, &channel, request.id).await
+    commit(tx, &channel, request.id, actor).await
 }
 
 fn required_reason(reason: &str) -> Result<&str, Status> {
@@ -427,7 +430,7 @@ pub(super) async fn decide(
         && review.decided_by == Some(actor)
         && review.rejection_reason == reason
     {
-        return commit(tx, &channel, request.id).await;
+        return commit(tx, &channel, request.id, actor).await;
     }
     review.require_revision(request.review_revision)?;
     if review.review_status != State::Pending {
@@ -498,7 +501,7 @@ pub(super) async fn decide(
     storage::append_history(
         &mut tx, schema_id, channel.id, request.id, kind, Some(actor), reason, None, review.validation,
     ).await?;
-    commit(tx, &channel, request.id).await
+    commit(tx, &channel, request.id, actor).await
 }
 
 pub(super) async fn withdraw(
@@ -533,7 +536,7 @@ pub(super) async fn withdraw(
         &mut tx, schema_id, channel.id, request.id, api::ReceivedHistoryKind::Withdrawn,
         Some(actor), reason, None, review.validation,
     ).await?;
-    commit(tx, &channel, request.id).await
+    commit(tx, &channel, request.id, actor).await
 }
 
 /// A prepayment can reduce the amount due to zero. Offsetting entries can
@@ -616,7 +619,7 @@ pub(super) async fn close_without_posting(
         &mut tx, schema_id, channel.id, request.id, api::ReceivedHistoryKind::ClosedWithoutPosting,
         Some(actor), reason, None, review.validation,
     ).await?;
-    commit(tx, &channel, request.id).await
+    commit(tx, &channel, request.id, actor).await
 }
 
 /// Gross is the invoice amount. Payment adjustments can change the amount
@@ -853,7 +856,7 @@ pub(super) async fn create_journal(
         && review.follows(request.review_revision)
         && review.journal_request_sha256.as_ref() == Some(&digest)
     {
-        return commit(tx, &channel, request.id).await;
+        return commit(tx, &channel, request.id, actor).await;
     }
     let post = approved_journal(&review, request)?;
     if request.conversion_options.is_some() == request.conversion_review_sha256.is_empty() {
@@ -921,7 +924,7 @@ pub(super) async fn create_journal(
         &mut tx, schema_id, channel.id, request.id, api::ReceivedHistoryKind::Journaled,
         Some(actor), "", None, review.validation,
     ).await?;
-    let document = commit(tx, &channel, request.id).await?;
+    let document = commit(tx, &channel, request.id, actor).await?;
     notify_indexer(
         indexer,
         IndexCommand::AddOrUpdate(IndexCommandData {

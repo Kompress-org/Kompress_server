@@ -11,7 +11,7 @@ use super::post_table_data::TransactionScope;
 use tokio::sync::mpsc;
 use tonic::Status; // Import schema qualifier
 
-use super::row_stale_status;
+use super::{retry_transaction, row_stale_status};
 
 pub async fn delete_table_data(
     db_pool: &PgPool,
@@ -19,9 +19,7 @@ pub async fn delete_table_data(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     actor_id: Option<uuid::Uuid>,
 ) -> Result<DeleteTableDataResponse, Status> {
-    // A conflicting concurrent write fails closed as `Aborted`; the caller
-    // reloads the row and retries.
-    delete_table_data_attempt(db_pool, request, indexer_tx, actor_id).await
+    retry_transaction("delete", || delete_table_data_attempt(db_pool, request.clone(), indexer_tx, actor_id)).await
 }
 
 /// Deletes inside a `RowBatch` transaction. The batch sets the isolation

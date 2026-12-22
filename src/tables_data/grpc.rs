@@ -833,7 +833,7 @@ impl TablesData for TablesDataService {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-b1aac18444bd")
         })?;
         let written_table = (update.profile_name.clone(), update.table_name.clone());
-        let response = super::operations::put_table_data::put_table_data_attempt(
+        let response = super::operations::put_table_data::put_table_data_retried(
             &self.db_pool, update, &self.indexer_tx, &preferences.timezone,
             Some(&preferences.phone_country), true, &request.expected_affected_profiles,
             None, Some(actor_id), super::operations::computed_value::ComputedValues::Supplied,

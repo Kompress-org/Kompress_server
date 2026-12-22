@@ -269,8 +269,7 @@ async fn created_columns_get_free_names_and_offer_the_known_categories() {
     assert_eq!(total.parse::<rust_decimal::Decimal>().unwrap(), dec!(12.3));
 }
 
-/// The example of the module's README, which people copy. The README is not tracked by git,
-/// so a change of either needs the other.
+/// The example of the module's README, which people copy. A change of either needs the other.
 fn readme_example() -> Value {
     json!([{
         "header": "quotes",
