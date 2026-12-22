@@ -193,7 +193,7 @@ async fn mapping(db: &DatabaseContext, credit: bool, table: &str, lines: &str, o
     .unwrap();
 }
 
-async fn scenario(pool: PgPool, linked: bool) {
+async fn scenario(pool: PgPool, linked: bool, two_full: bool) {
     let (db, writer) = setup(&pool, &["documents_text", "xml", "einvoicing"]).await;
     let actor = writer.actor;
     let (target, details) = if linked {
@@ -524,8 +524,43 @@ async fn scenario(pool: PgPool, linked: bool) {
     assert_eq!(first.data["items"][0]["name"], "Original");
     edit(target, note.record_id, "Number", "CN-1").await;
     let draft = get(target, note.record_id).await;
-    // Issue half the invoice. The second credit may still be reviewed in
-    // full until the first is confirmed sent.
+    if two_full {
+        let first = issue(&draft).await;
+        let next = create().await.unwrap().into_inner();
+        edit(target, next.record_id, "Number", "CN-2").await;
+        let second = get(target, next.record_id).await;
+        issue(&second).await;
+        let pending = reserve(&draft, &first).await;
+        let check = async || exchange.check_document(request(actor, api::CheckDocumentRequest {
+            profile_name: PROFILE.into(), channel: "out".into(), document_revision: Some(revision(&second)),
+        })).await.unwrap().into_inner();
+        let limited = |check: &api::CheckDocumentResponse| check.issues.iter().any(|issue|
+            issue.message == crate::i18n::text("server-credit-limit"));
+        assert!(limited(&check().await));
+        let send = exchange.send_document(request(actor, api::SendDocumentRequest {
+            profile_name: PROFILE.into(), channel: "out".into(), document_revision: Some(revision(&second)),
+            ..Default::default()
+        })).await.unwrap().into_inner();
+        assert!(send.delivery.is_none() && limited(send.check.as_ref().unwrap()));
+        for (status, progress, previous, counts) in [
+            ("unconfirmed", None, None, true),
+            ("accepted", Some("open"), None, true),
+            ("accepted", Some("undelivered"), None, false),
+            ("rejected", Some("undelivered"), Some("accepted"), false),
+            ("rejected", Some("sent"), Some("accepted"), true),
+            ("failed", None, None, true),
+        ] {
+            sqlx::query("UPDATE einvoicing_deliveries SET status = $2, progress = $3, previous_status = $4,
+                         retry_until = clock_timestamp() + INTERVAL '1 hour' WHERE id = $1")
+                .bind(pending).bind(status).bind(progress).bind(previous).execute(&pool).await.unwrap();
+            assert_eq!(limited(&check().await), counts, "{status} {progress:?}");
+        }
+        sqlx::query("UPDATE einvoicing_deliveries SET retried = TRUE WHERE id = $1")
+            .bind(pending).execute(&pool).await.unwrap();
+        assert!(!limited(&check().await));
+        return;
+    }
+    // Issue half the invoice before sending it.
     let full = xml::service::get_mapping(&db, PROFILE, "CreditNote")
         .await
         .unwrap();
@@ -588,11 +623,17 @@ async fn scenario(pool: PgPool, linked: bool) {
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn credit_account_owned(pool: PgPool) {
-    scenario(pool, false).await;
+    scenario(pool, false, false).await;
 }
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn credit_account_separate_linked(pool: PgPool) {
-    scenario(pool, true).await;
+    scenario(pool, true, false).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn a_full_credit_in_flight_blocks_a_second_full_credit(pool: PgPool) {
+    scenario(pool, false, true).await;
 }

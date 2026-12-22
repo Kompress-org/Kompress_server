@@ -150,8 +150,8 @@ struct Sent {
     credit_note_mapping_id: Option<i64>,
 }
 
-// Match the exact edition, not another send of the same record or an upload
-// still waiting for a transfer. Multiple receipts count the edition once.
+// Match the exact edition once. Only confirmed originals can be credited.
+// A credit reserves its amount while its own delivery is still open.
 async fn sent(
     connection: &mut PgConnection,
     schema: i64,
@@ -161,7 +161,7 @@ async fn sent(
         Selection::Editions(runs, versions) => (Some(runs), Some(versions), None),
         Selection::Credits(original) => (None, None, Some(original)),
     };
-    sqlx::query_as(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT c.document_run_id AS run, c.last_revision AS revision, c.invoice_xml AS xml, channel.credit_note_mapping_id
          FROM doc_draft_cycles c
          JOIN einvoicing_channels channel ON channel.schema_id = c.schema_id AND channel.id = c.invoice_channel_id
@@ -169,12 +169,18 @@ async fn sent(
            AND ((c.document_run_id, c.last_revision) IN (SELECT * FROM unnest($2::BIGINT[], $3::INTEGER[]))
                 OR c.corrects_xml_sha256 = $4)
            AND EXISTS (
-               SELECT 1 FROM einvoicing_deliveries d
-               WHERE d.schema_id = c.schema_id AND d.document_run_id = c.document_run_id
-                 AND d.document_revision = c.last_revision AND d.document_sha256 = c.invoice_xml_sha256
-                 AND d.channel_id = c.invoice_channel_id AND d.confirmed_at IS NOT NULL
+               SELECT 1 FROM einvoicing_deliveries delivery
+               WHERE delivery.schema_id = c.schema_id AND delivery.document_run_id = c.document_run_id
+                 AND delivery.document_revision = c.last_revision AND delivery.document_sha256 = c.invoice_xml_sha256
+                 AND delivery.channel_id = c.invoice_channel_id AND NOT delivery.retried
+                 AND (delivery.confirmed_at IS NOT NULL OR ($4 IS NOT NULL AND (
+                     delivery.status IN ('pending', 'unconfirmed')
+                     OR (delivery.status = 'accepted' AND delivery.progress IS DISTINCT FROM 'undelivered')
+                     OR (delivery.status = 'failed' AND delivery.retry_until > clock_timestamp() + INTERVAL '10 minutes')
+                     OR ({contradicted}))))
            )",
-    ).bind(schema).bind(runs).bind(versions).bind(original)
+        contradicted = storage::CONTRADICTED,
+    ))).bind(schema).bind(runs).bind(versions).bind(original)
         .fetch_all(connection).await.map_err(internal)
 }
 
