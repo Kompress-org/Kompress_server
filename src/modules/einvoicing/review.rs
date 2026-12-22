@@ -62,6 +62,8 @@ impl FrozenInvoiceXml {
         let damaged = || crate::error::data_loss("Invalid issued correction evidence");
         match (&self.corrects_xml_sha256, &self.correction, &self.correction_sha256) {
             (None, None, None) => Ok(None),
+            // A credit note links the original but has no 384 field comparison.
+            (Some(_), None, None) if correction::is_credit_note(&xml::parse(&self.xml)?) => Ok(None),
             (Some(original), Some(bytes), Some(expected))
                 if bytes.first() == Some(&1)
                     && correction_digest(&self.xml_sha256, original, bytes) == *expected =>
@@ -95,11 +97,13 @@ pub(super) struct Evidence {
     pub number_key: Option<String>,
     pub issue_date: Option<Date>,
     pub correction: Option<correction::Correction>,
+    pub credited_invoice: Option<String>,
 }
 
 impl Evidence {
     pub fn original_sha256(&self) -> Option<&str> {
         self.correction.as_ref().map(|value| value.original_xml_sha256.as_str())
+            .or(self.credited_invoice.as_deref())
     }
 
     pub fn standalone_review(
@@ -157,13 +161,16 @@ pub(super) async fn evidence(
     records: Records<'_>,
 ) -> Result<Evidence, Status> {
     let saved = issued.map(FrozenInvoiceXml::saved_correction).transpose()?.flatten();
+    let managed = matches!(&records, Records::Snapshot(..));
     if checked.can_send() && correction::is_correction(document)
         && correction::posting::was_posted(connection, sources.schema_id, sources.record_id, records).await?
     {
         block(checked, crate::i18n::text("server-correction-posted"));
     }
-    let mut evidence = current_evidence(connection, sources, document, content, checked, issued.is_some()).await?;
-    if issued.is_some() && evidence.correction != saved {
+    let mut evidence = current_evidence(connection, sources, document, content, checked, issued.is_some(), managed).await?;
+    if let Some(issue) = issued
+        && (evidence.correction != saved || evidence.original_sha256() != issue.corrects_xml_sha256.as_deref())
+    {
         if checked.can_send() {
             block(checked, crate::i18n::text("server-correction-original"));
         }
@@ -181,11 +188,23 @@ async fn current_evidence(
     content: &str,
     checked: &mut Checked,
     issued: bool,
+    managed: bool,
 ) -> Result<Evidence, Status> {
     if !checked.requires_provider || !checked.can_send() {
         return Ok(Evidence::default());
     }
-    if !correction::is_correction(document) {
+    let credit = if managed {
+        match correction::credit_reference(document) {
+            Ok(value) => value,
+            Err(error) => {
+                block(checked, error.message());
+                return Ok(Evidence::default());
+            }
+        }
+    } else {
+        None
+    };
+    if credit.is_none() && !correction::is_correction(document) {
         let Some(original) = correction::read_original(document)? else { return Ok(Evidence::default()) };
         let key = number_key(&original.supplier_id, &original.customer_id, &original.number)?;
         if storage::number_conflicts(connection, sources.schema_id, &key, None, NumberUse::Invoice).await? {
@@ -195,10 +214,11 @@ async fn current_evidence(
         return Ok(Evidence {
             number_key: Some(key),
             issue_date: Some(original.issue_date),
-            correction: None,
+            ..Default::default()
         });
     }
-    let reference = match correction::read_reference(document) {
+    let is_credit = credit.is_some();
+    let reference = match credit.map_or_else(|| correction::read_reference(document), Ok) {
         Ok(reference) => reference,
         Err(error) => {
             block(checked, error.message());
@@ -216,6 +236,24 @@ async fn current_evidence(
         block(checked, crate::i18n::text("server-correction-original"));
         return Ok(Evidence::default());
     };
+    if is_credit {
+        let Some(original) = correction::read_original(&xml::parse(&xml)?)? else {
+            block(checked, crate::i18n::text("server-correction-original"));
+            return Ok(Evidence::default());
+        };
+        if original.issue_date > reference.issue_date || original.number != reference.original_number
+            || original.customer_id != reference.customer_id || original.supplier_id != reference.supplier_id
+        {
+            block(checked, crate::i18n::text("server-correction-mismatch"));
+            return Ok(Evidence::default());
+        }
+        return Ok(Evidence {
+            number_key: Some(own_key),
+            issue_date: Some(reference.issue_date),
+            credited_invoice: Some(sha256_hex(xml.as_bytes())),
+            ..Default::default()
+        });
+    }
     let correction = match correction::compare(&xml, content) {
         Ok(value) => value,
         Err(error) => {
@@ -227,6 +265,7 @@ async fn current_evidence(
         number_key: Some(own_key),
         issue_date: Some(reference.issue_date),
         correction: Some(correction),
+        ..Default::default()
     })
 }
 
@@ -327,6 +366,7 @@ pub(super) async fn preview(
         &invoice.xml_sha256,
         &invoice.routing_sha256,
         format.to_proto(),
+        &invoice.corrects_xml_sha256,
         &invoice.correction_sha256,
     ))
     .map_err(crate::error::internal)?;

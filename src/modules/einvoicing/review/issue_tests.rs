@@ -399,6 +399,56 @@ async fn issue_a_reviewed_correction_without_a_local_validator(pool: PgPool) {
     assert_eq!(frozen.xml, current.xml);
     assert!(frozen.validation.is_none() && frozen.validation_sha256.is_none());
     assert_eq!(frozen.saved_correction().unwrap().unwrap().to_proto(), comparison);
+
+    // A credit note has a financial effect and refers to the same original,
+    // without borrowing the nonfinancial 384 comparison.
+    let mut mapping = xml::service::get_mapping(&db, PROFILE, "UBL").await.unwrap();
+    mapping.name = "Credit".into();
+    mapping.root_element = "CreditNote".into();
+    let credit_ns = crate::modules::einvoicing::received::CREDIT_NOTE;
+    mapping.namespaces.iter_mut().find(|ns| ns.prefix.is_empty()).unwrap().uri = credit_ns.into();
+    for node in &mut mapping.nodes {
+        node.path = node.path.replace("InvoiceTypeCode", "CreditNoteTypeCode")
+            .replace("InvoiceLine", "CreditNoteLine").replace("InvoicedQuantity", "CreditedQuantity");
+        if node.path == "cbc:CreditNoteTypeCode" {
+            node.value = "381".into();
+        }
+    }
+    let reference = "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID";
+    mapping.nodes.iter_mut().find(|node| node.path == reference).unwrap().value = "missing".into();
+    xml::service::put_mapping(&db, mapping.clone()).await.unwrap();
+    service::put_format(&db, api::Format {
+        name: "Credit".into(),
+        root_element: "CreditNote".into(),
+        namespaces: [("", credit_ns), ("cbc", CBC)]
+            .map(|(prefix, uri)| api::Namespace { prefix: prefix.into(), uri: uri.into() }).into(),
+        ..Default::default()
+    }).await.unwrap();
+    service::put_channel(&db, api::Channel {
+        profile_name: PROFILE.into(), name: "credit".into(), format: "Credit".into(), mapping: "Credit".into(),
+        protocol: api::Protocol::HttpPost.into(), endpoint: "https://sender.invalid".into(), ..Default::default()
+    }).await.unwrap();
+    let record = invoice_record(&db, "CN-19").await;
+    let credit = documents::list_documents(&db, PROFILE, Some("invoice"), None, None, Some(record), 1)
+        .await.unwrap().pop().unwrap();
+    let mut request = check(&credit);
+    request.channel = "credit".into();
+    let missing = service::check_document(&db, &request, today).await.unwrap();
+    assert!(missing.review_sha256.is_empty());
+    assert!(missing.issues.iter().any(|issue| issue.message == crate::i18n::text("server-correction-original")));
+    mapping.nodes.iter_mut().find(|node| node.path == reference).unwrap().value = "FA-17".into();
+    xml::service::put_mapping(&db, mapping).await.unwrap();
+    let ready = service::check_document(&db, &request, today).await.unwrap();
+    assert!(!ready.review_sha256.is_empty(), "{:?}", ready.issues);
+    assert!(ready.correction.is_none());
+    documents.finalize_document(finalize(&request, ready.review_sha256)).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let (_, credit) = documents::invoice_revision_on(&mut tx, request.document_revision.as_ref().unwrap())
+        .await.unwrap();
+    let credit = credit.unwrap();
+    assert_eq!(credit.corrects_xml_sha256, Some(sha256_hex(reviewed.xml.as_bytes())));
+    assert!(credit.saved_correction().unwrap().is_none());
+    tx.rollback().await.unwrap();
 }
 
 #[sqlx::test(migrations = false)]

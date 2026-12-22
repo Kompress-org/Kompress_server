@@ -212,13 +212,13 @@ async fn issued_correction(
 ) -> Result<bool, Status> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM doc_draft_cycles
-                        WHERE schema_id = $1 AND corrects_xml_sha256 IS NOT NULL
+                        WHERE schema_id = $1 AND invoice_correction IS NOT NULL
                           AND finalized_at IS NOT NULL AND discarded_at IS NULL
                           AND (issued_sources->0->>'table_def_id')::BIGINT = $2
                           AND (issued_sources->0->>'record_id')::BIGINT = $3)
              OR EXISTS (SELECT 1 FROM einvoicing_deliveries
                         WHERE schema_id = $1 AND source_table_id = $2 AND record_id = $3
-                          AND corrects_xml_sha256 IS NOT NULL AND NOT retried
+                          AND document_run_id IS NULL AND corrects_xml_sha256 IS NOT NULL AND NOT retried
                           AND status IN ('pending', 'accepted', 'failed', 'unconfirmed'))",
     )
     .bind(schema_id)

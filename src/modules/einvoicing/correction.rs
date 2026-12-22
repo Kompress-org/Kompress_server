@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use tonic::Status;
 
 use super::incoming_invoice::{Node, date, party};
-use super::received::{CAC, CBC, INVOICE};
+use super::received::{CAC, CBC, CREDIT_NOTE, INVOICE};
 use crate::digest::sha256_hex;
 use crate::i18n;
 use crate::modules::xml::{self, XmlElement, invalid_document};
@@ -88,6 +88,12 @@ pub(super) fn is_correction(document: &XmlElement) -> bool {
             .any(|code| code.0.text.trim() == "384")
 }
 
+pub(super) fn is_credit_note(document: &XmlElement) -> bool {
+    document.name.namespace.as_deref() == Some(CREDIT_NOTE)
+        && document.name.local == "CreditNote"
+        && Node(document).value("CreditNoteTypeCode").ok() == Some("381")
+}
+
 fn header(root: Node<'_>, domestic: bool) -> Result<Original, Status> {
     let (_, supplier_id, supplier) = party(root, "AccountingSupplierParty")?;
     let (_, customer_id, customer) = party(root, "AccountingCustomerParty")?;
@@ -129,7 +135,22 @@ pub(super) fn read_reference(document: &XmlElement) -> Result<Reference, Status>
     if !invoice(document) || root.value("InvoiceTypeCode")? != "384" {
         return Err(invalid_document(i18n::text("server-correction-type")));
     }
-    let correction = header(root, true)?;
+    preceding_invoice(root, header(root, true)?)
+}
+
+pub(super) fn credit_reference(document: &XmlElement) -> Result<Option<Reference>, Status> {
+    if !is_credit_note(document) {
+        return Ok(None);
+    }
+    let root = Node(document);
+    let (_, _, seller) = party(root, "AccountingSupplierParty")?;
+    if !seller.address.is_some_and(|address| address.country == "SK") {
+        return Ok(None);
+    }
+    preceding_invoice(root, header(root, false)?).map(Some)
+}
+
+fn preceding_invoice(root: Node<'_>, correction: Original) -> Result<Reference, Status> {
     let missing_number = |_| invalid_document(i18n::text("server-invoice-original-number"));
     let reference = root.one(CAC, "BillingReference").map_err(missing_number)?;
     let target = reference.one(CAC, "InvoiceDocumentReference").map_err(missing_number)?;
