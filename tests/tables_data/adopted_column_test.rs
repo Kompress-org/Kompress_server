@@ -239,8 +239,37 @@ async fn adoption_preserves_a_document_module_role() {
          WHERE c.id = $2",
     )
     .bind(version.id).bind(id).execute(&*f.pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO active_templates (template_id, applied_template_version_id, template_name, input_table_name,
+             root_table_definition_id, schema_id)
+         SELECT $1, $2, 'order', 'orders', table_definition_id, schema_id FROM doc_bindings WHERE column_definition_id = $3",
+    )
+    .bind(version.template_id).bind(version.id).bind(id).execute(&*f.pool).await.unwrap();
     let error = add(&f, vec![overridable("buyer", "Customer", "Name")]).await.unwrap_err();
     for detail in ["orders", "Buyer", "accounting:name"] {
         assert!(error.message().contains(detail), "{error:?}");
     }
+    let replacement = register_document_template_version(&f.pool, DocumentTemplateVersionInput {
+        template_name: "order".into(), input_table_name: "orders".into(),
+        format: DocumentFormat::PlainText, source_code: "New order {{number}}".into(),
+        renderer_version: common::text_template::VERSION.into(), pdf_layout: None, created_by: None,
+    }).await.unwrap();
+    sqlx::query("UPDATE active_templates SET applied_template_version_id = $2 WHERE applied_template_version_id = $1")
+        .bind(version.id).bind(replacement.id).execute(&*f.pool).await.unwrap();
+    add(&f, vec![overridable("buyer", "Customer", "Name")]).await.unwrap();
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn adoption_reports_row_currency_as_a_column_setting() {
+    use common::proto::kompress::{common::CurrencyFill, table_definition::RowCurrencyDefinition};
+
+    let f = Fixture::new().await;
+    f.define("products", vec![ColumnDefinition { currency: "EUR".into(), ..column("Price", "money") }]).await;
+    let price = ColumnDefinition {
+        row_currency: Some(RowCurrencyDefinition { fill: CurrencyFill::Manual.into(), ..Default::default() }),
+        ..column("Price", "money")
+    };
+    f.define("orders", vec![price, copied("Product", "products")]).await;
+    refused(add(&f, vec![overridable("Price", "Product", "Price")]).await, "server-linked-value-existing-settings");
 }
