@@ -182,7 +182,7 @@ pub(super) mod database {
 
     fn party(element: &str, via: &str) -> Vec<xml_api::XmlMappingNode> {
         let path = |rest: &str| format!("cac:{element}/cac:Party/{rest}");
-        vec![
+        let mut nodes = vec![
             linked(&path("cbc:EndpointID"), via, "Electronic address", ""),
             linked(
                 &path("cbc:EndpointID/@schemeID"),
@@ -206,6 +206,15 @@ pub(super) mod database {
             ),
             linked(&path("cac:PartyTaxScheme/cbc:CompanyID"), via, "VAT ID", ""),
             constant(&path("cac:PartyTaxScheme/cac:TaxScheme/cbc:ID"), "VAT"),
+        ];
+        // BT-32, the DIČ. Peppol has no such place for the buyer.
+        if element == "AccountingSupplierParty" {
+            nodes.extend([
+                linked(&path("cac:PartyTaxScheme[2]/cbc:CompanyID"), via, "Tax ID", ""),
+                constant(&path("cac:PartyTaxScheme[2]/cac:TaxScheme/cbc:ID"), "TAX"),
+            ]);
+        }
+        nodes.extend([
             linked(
                 &path("cac:PartyLegalEntity/cbc:RegistrationName"),
                 via,
@@ -218,7 +227,8 @@ pub(super) mod database {
                 "Registration ID",
                 "",
             ),
-        ]
+        ]);
+        nodes
     }
 
     fn amount(path: &str, column: &str) -> [xml_api::XmlMappingNode; 2] {
@@ -300,6 +310,14 @@ pub(super) mod database {
             node(
                 "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:Percent",
                 "VAT rate",
+            ),
+            node(
+                "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:TaxExemptionReasonCode",
+                "Exemption reason code",
+            ),
+            node(
+                "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:TaxExemptionReason",
+                "Exemption reason",
             ),
             constant(
                 "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cac:TaxScheme/cbc:ID",
@@ -538,6 +556,8 @@ pub(super) mod database {
                 ("Tax amount", "numeric"),
                 ("VAT category", "text"),
                 ("VAT rate", "numeric"),
+                ("Exemption reason code", "text"),
+                ("Exemption reason", "text"),
             ],
         )
         .await;
@@ -903,7 +923,7 @@ pub(super) mod database {
             [
                 "Dodávateľ s.r.o.",
                 "12345678",
-                "2020123456",
+                "",
                 "SK2020123456",
                 "Hlavná 1",
                 "Bratislava",

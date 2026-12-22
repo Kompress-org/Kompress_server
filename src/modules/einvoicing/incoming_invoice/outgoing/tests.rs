@@ -1,12 +1,14 @@
 use super::*;
 use crate::modules::einvoicing::{
+    format::Format,
     incoming_invoice::validate_outgoing,
     presets::SK_EFAKTURA,
     protocol::Protocol,
     received::CREDIT_NOTE,
-    tests::database::{EXPECTED, FULL_CREDIT_NOTE, FULL_INVOICE},
+    tests::database::{EXPECTED, FULL_CREDIT_NOTE, FULL_INVOICE, peppol_format},
 };
-use crate::modules::xml;
+use crate::modules::xml::{self, tests::invoice_fixture::render_rows};
+use serde_json::{Value, json};
 
 fn findings(content: &str) -> Vec<Issue> {
     validate_outgoing(&xml::parse(content).unwrap(), Protocol::SapiSk, None).unwrap()
@@ -103,44 +105,175 @@ fn sk_invoice_delivery_requires_an_explicit_matching_tax_date() {
     assert!(validate_outgoing(&xml::parse(&private).unwrap(), Protocol::HttpPost, Some(jiff::civil::date(2027, 1, 10))).is_none());
 }
 
-#[test]
-fn sk_invoice_writer_emits_a_domestic_invoice_and_credit_note() {
-    use crate::modules::xml::tests::invoice_fixture::render_rows;
-    use serde_json::json;
-
-    let mut preset: serde_json::Value = serde_json::from_str(SK_EFAKTURA).unwrap();
-    let mut rows = json!({
+// One line at 23 % between two Slovak companies.
+fn domestic_rows() -> Value {
+    json!({
         "einvoices": [{
-            "Number": "INV-42", "Issue date": "2027-01-05", "Delivery date": "2027-01-04",
-            "Tax point date": "2027-01-04", "Buyer reference": "PO-8", "Currency code": "EUR",
-            "Seller": {"Name": "Test A", "Electronic address": "2020123456", "VAT ID": "SK2020123456",
+            "Number": "INV-42", "Issue date": "2027-01-05", "Due date": "2027-01-19",
+            "Delivery date": "2027-01-04", "Tax point date": "2027-01-04",
+            "Buyer reference": "PO-8", "Currency code": "EUR",
+            "Seller": {"Name": "Test A", "Electronic address": "2020123456", "Registration ID": "12345678",
+                "Tax ID": "2020123456", "VAT ID": "SK2020123456",
                 "Street": "Hlavná 1", "City": "Bratislava", "Postal code": "81101", "Country": "SK"},
             "Buyer": {"Name": "Test B", "Electronic address": "2020654321", "Registration ID": "87654321",
+                "Tax ID": "2020654321", "VAT ID": "",
                 "Street": "Dlhá 2", "City": "Košice", "Postal code": "04001", "Country": "SK"},
             "IBAN": "SK3112000000198742637541", "Line total": "10.00", "Tax exclusive total": "10.00",
             "Tax total": "2.30", "Tax inclusive total": "12.30", "Payable amount": "12.30"
         }],
         "einvoice_lines": [{"Line ID": "1", "Quantity": "1", "Unit": "H87", "Unit price": "10.00",
             "Line amount": "10.00", "Item": "Cup", "VAT category": "S", "VAT rate": "23"}],
-        "einvoice_vat": [{"Taxable amount": "10.00", "Tax amount": "2.30", "VAT category": "S", "VAT rate": "23"}]
-    });
-    let invoice = render_rows(&preset, &rows);
-    let issues = findings(&invoice);
-    assert_eq!(issues.len(), 1, "{issues:?}");
-    assert!(has(&issues, Severity::Warning, "cbc:DueDate"));
+        "einvoice_vat": [{"Taxable amount": "10.00", "Tax amount": "2.30", "VAT category": "S", "VAT rate": "23",
+            "Exemption reason code": "", "Exemption reason": ""}]
+    })
+}
 
-    // The bundled mapping is for invoices. Bind the same rows to the
-    // CreditNote vocabulary before compiling the test mapping.
+// The same line without VAT, in `category`.
+fn untaxed_rows(category: &str, rate: &str, code: &str, reason: &str) -> Value {
+    let mut rows = domestic_rows();
+    for table in ["einvoice_lines", "einvoice_vat"] {
+        rows[table][0]["VAT category"] = category.into();
+        rows[table][0]["VAT rate"] = rate.into();
+    }
+    rows["einvoice_vat"][0]["Tax amount"] = "0.00".into();
+    rows["einvoice_vat"][0]["Exemption reason code"] = code.into();
+    rows["einvoice_vat"][0]["Exemption reason"] = reason.into();
+    rows["einvoices"][0]["Tax total"] = "0.00".into();
+    rows["einvoices"][0]["Tax inclusive total"] = "10.00".into();
+    rows["einvoices"][0]["Payable amount"] = "10.00".into();
+    rows
+}
+
+fn preset() -> Value {
+    serde_json::from_str(SK_EFAKTURA).unwrap()
+}
+
+/// The bundled mapping is for invoices. A UBL credit note renames elements,
+/// has no `DueDate` and puts `TaxPointDate` before its type code.
+fn credit_note_preset() -> Value {
+    let mut preset = preset();
     let mapping = &mut preset["profile"]["xml_mappings"][0];
     mapping["root"] = "CreditNote".into();
     mapping["namespaces"][0]["uri"] = CREDIT_NOTE.into();
-    for node in mapping["nodes"].as_array_mut().unwrap() {
+    let nodes = mapping["nodes"].as_array_mut().unwrap();
+    for node in nodes.iter_mut() {
         let path = node["path"].as_str().unwrap()
             .replace("InvoiceTypeCode", "CreditNoteTypeCode")
+            .replace("cbc:DueDate", "cac:PaymentMeans/cbc:PaymentDueDate")
             .replace("InvoiceLine", "CreditNoteLine")
             .replace("InvoicedQuantity", "CreditedQuantity");
         node["path"] = path.into();
     }
+    for (path, previous) in [
+        ("cbc:TaxPointDate", "cbc:IssueDate"),
+        ("cac:PaymentMeans/cbc:PaymentDueDate", "cac:PaymentMeans/cbc:PaymentMeansCode"),
+    ] {
+        let position = |nodes: &[Value], path: &str| nodes.iter().position(|node| node["path"] == path).unwrap();
+        let from = position(nodes, path);
+        let node = nodes.remove(from);
+        let to = position(nodes, previous) + 1;
+        nodes.insert(to, node);
+    }
+    preset
+}
+
+/// The preset's format and the built-in checks must both pass. With
+/// `KOMPRESS_INVOICE_CASES` set to a directory, the XML is kept there for the
+/// official validator.
+fn accept(name: &str, content: &str) {
+    let document = xml::parse(content).unwrap();
+    if document.name.local == "Invoice" {
+        let checked = Format::from_proto(&peppol_format()).unwrap().check(&document, None);
+        assert!(checked.issues.is_empty(), "{name}: {:?}", checked.issues);
+    }
+    let issues = findings(content);
+    assert!(issues.is_empty(), "{name}: {issues:?}");
+    if let Some(directory) = std::env::var_os("KOMPRESS_INVOICE_CASES") {
+        std::fs::write(std::path::Path::new(&directory).join(format!("{name}.xml")), content).unwrap();
+    }
+}
+
+fn refuse(rows: &Value, message: &str) {
+    let issues = findings(&render_rows(&preset(), rows));
+    assert!(issues.iter().any(|issue| issue.severity == Severity::Error && issue.message.contains(message)),
+        "{message}: {issues:?}");
+}
+
+fn assert_order(content: &str, tags: &[&str]) {
+    let places = tags.iter().map(|tag| content.find(tag).expect(tag)).collect::<Vec<_>>();
+    assert!(places.is_sorted(), "{tags:?}: {places:?}");
+}
+
+#[test]
+fn sk_invoice_preset_writes_several_standard_rates() {
+    let mut rows = domestic_rows();
+    rows["einvoice_lines"].as_array_mut().unwrap().extend([
+        json!({"Line ID": "2", "Quantity": "2", "Unit": "H87", "Unit price": "10.00",
+            "Line amount": "20.00", "Item": "Book", "VAT category": "S", "VAT rate": "5"}),
+        json!({"Line ID": "3", "Quantity": "1", "Unit": "H87", "Unit price": "10.00",
+            "Line amount": "10.00", "Item": "Juice", "VAT category": "S", "VAT rate": "19"}),
+    ]);
+    rows["einvoice_vat"].as_array_mut().unwrap().extend([
+        json!({"Taxable amount": "20.00", "Tax amount": "1.00", "VAT category": "S", "VAT rate": "5"}),
+        json!({"Taxable amount": "10.00", "Tax amount": "1.90", "VAT category": "S", "VAT rate": "19"}),
+    ]);
+    for (column, amount) in [("Line total", "40.00"), ("Tax exclusive total", "40.00"), ("Tax total", "5.20"),
+        ("Tax inclusive total", "45.20"), ("Payable amount", "45.20")]
+    {
+        rows["einvoices"][0][column] = amount.into();
+    }
+    let xml = render_rows(&preset(), &rows);
+    assert_eq!(xml.matches("<cac:TaxSubtotal>").count(), 3);
+    assert!(!xml.contains("TaxExemptionReason"));
+    // The seller's IČ DPH and DIČ. The buyer has no IČ DPH, so no tax scheme.
+    assert_eq!(xml.matches("<cac:PartyTaxScheme>").count(), 2);
+    accept("invoice-standard-rates", &xml);
+}
+
+#[test]
+fn sk_invoice_preset_serves_a_seller_who_is_not_a_vat_payer() {
+    let mut rows = untaxed_rows("O", "", "VATEX-EU-O", "Dodávateľ nie je platiteľom DPH");
+    rows["einvoices"][0]["Seller"]["VAT ID"] = "".into();
+    let xml = render_rows(&preset(), &rows);
+    assert!(!xml.contains("cbc:Percent"));
+    assert_eq!(xml.matches("<cac:PartyTaxScheme>").count(), 1);
+    assert_order(&xml, &["<cac:AccountingSupplierParty>", "<cac:PartyTaxScheme>",
+        "<cbc:CompanyID>2020123456</cbc:CompanyID>", "<cbc:ID>TAX</cbc:ID>", "<cac:AccountingCustomerParty>"]);
+    accept("invoice-not-subject-to-vat", &xml);
+
+    for (party, id) in [("Seller", "SK2020123456"), ("Buyer", "SK2020654321")] {
+        let mut registered = rows.clone();
+        registered["einvoices"][0][party]["VAT ID"] = id.into();
+        refuse(&registered, "BR-O-02");
+    }
+    let mut rated = rows.clone();
+    rated["einvoice_lines"][0]["VAT rate"] = "0".into();
+    refuse(&rated, "unsupported VAT category or rate");
+    let mut unexplained = rows;
+    unexplained["einvoice_vat"][0]["Exemption reason code"] = "".into();
+    unexplained["einvoice_vat"][0]["Exemption reason"] = "".into();
+    refuse(&unexplained, "BR-O-10");
+}
+
+#[test]
+fn sk_invoice_preset_writes_a_domestic_reverse_charge() {
+    let mut rows = untaxed_rows("AE", "0", "VATEX-EU-AE", "Prenesenie daňovej povinnosti");
+    rows["einvoices"][0]["Buyer"]["VAT ID"] = "SK2020654321".into();
+    let xml = render_rows(&preset(), &rows);
+    let category = xml.split_once("<cac:TaxCategory>").unwrap().1;
+    assert_order(category, &["<cbc:ID>AE</cbc:ID>", "<cbc:Percent>0</cbc:Percent>", "<cbc:TaxExemptionReasonCode>",
+        "<cbc:TaxExemptionReason>", "<cac:TaxScheme>", "</cac:TaxCategory>"]);
+    accept("invoice-reverse-charge", &xml);
+
+    let mut code_only = rows;
+    code_only["einvoice_vat"][0]["Exemption reason"] = "".into();
+    refuse(&code_only, "Missing Slovak reverse charge wording");
+}
+
+#[test]
+fn sk_invoice_writer_emits_a_domestic_credit_note() {
+    let preset = credit_note_preset();
+    let mut rows = domestic_rows();
     rows["einvoices"][0]["Number"] = "CN-42".into();
     rows["einvoices"][0]["Type code"] = "381".into();
     let missing = render_rows(&preset, &rows);
@@ -149,8 +282,9 @@ fn sk_invoice_writer_emits_a_domestic_invoice_and_credit_note() {
     assert!(findings(&missing.replacen(">SK<", ">CZ<", 1)).is_empty());
     rows["einvoices"][0]["Original invoice number"] = "INV-42".into();
     let credit = render_rows(&preset, &rows);
-    let issues = findings(&credit);
-    assert!(issues.is_empty(), "{issues:?}");
+    assert_order(&credit, &["<cbc:IssueDate>", "<cbc:TaxPointDate>", "<cbc:CreditNoteTypeCode>",
+        "<cbc:PaymentMeansCode>", "<cbc:PaymentDueDate>2027-01-19<", "<cac:PayeeFinancialAccount>"]);
+    accept("credit-note", &credit);
     assert!(has(&findings(&credit.replace("<cbc:ID>INV-42</cbc:ID>", "")), Severity::Error, path));
     let no_point = credit.replace("<cbc:TaxPointDate>2027-01-04</cbc:TaxPointDate>", "");
     assert!(has(&findings(&no_point), Severity::Error, "cbc:TaxPointDate"));
@@ -158,11 +292,6 @@ fn sk_invoice_writer_emits_a_domestic_invoice_and_credit_note() {
     assert!(has(&findings(&wrong_scheme), Severity::Error, "cac:AccountingCustomerParty/cac:Party"));
     let tax_only = credit.replacen(">VAT<", ">TAX<", 1);
     assert!(findings(&tax_only).iter().any(|issue| issue.message == i18n::text("server-invoice-seller-sk-vat")));
-    if let Some(directory) = std::env::var_os("KOMPRESS_INVOICE_CASES") {
-        let directory = std::path::PathBuf::from(directory);
-        std::fs::write(directory.join("invoice.xml"), invoice).unwrap();
-        std::fs::write(directory.join("credit-note.xml"), credit).unwrap();
-    }
 }
 
 #[test]

@@ -371,6 +371,15 @@
             "value": "VAT"
           },
           {
+            "column": "Tax ID",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme[2]/cbc:CompanyID",
+            "via_column": "Seller"
+          },
+          {
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme[2]/cac:TaxScheme/cbc:ID",
+            "value": "TAX"
+          },
+          {
             "column": "Name",
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
             "via_column": "Seller"
@@ -492,6 +501,14 @@
           {
             "column": "VAT rate",
             "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:Percent"
+          },
+          {
+            "column": "Exemption reason code",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:TaxExemptionReasonCode"
+          },
+          {
+            "column": "Exemption reason",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:TaxExemptionReason"
           },
           {
             "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cac:TaxScheme/cbc:ID",
@@ -703,6 +720,14 @@
         {
           "field_type": "numeric",
           "name": "VAT rate"
+        },
+        {
+          "field_type": "text",
+          "name": "Exemption reason code"
+        },
+        {
+          "field_type": "text",
+          "name": "Exemption reason"
         }
       ],
       "name": "einvoice_vat"
