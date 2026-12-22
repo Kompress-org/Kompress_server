@@ -157,7 +157,7 @@ fn source_details(
 }
 
 #[derive(Default)]
-pub(super) struct Plan {
+pub(crate) struct Plan {
     pub(super) sources: RestoreSources,
     pub(super) changed: BTreeSet<String>,
     replacements: BTreeMap<String, Replacement>,
@@ -170,6 +170,17 @@ pub(super) struct Plan {
 }
 
 impl Plan {
+    /// Carry a verified position across tables whose physical link keys differ.
+    pub(crate) fn restore_link(&mut self, link: String, key: String, position: LinkPosition) {
+        self.roots.insert(link, (key.clone(), Some(position.id), Some(position.version)));
+        self.positions.insert(key, Some(position));
+    }
+
+    pub(super) fn restored_version(&self, link: &str, id: i64) -> Option<i64> {
+        let (_, target, version) = self.roots.get(link)?;
+        version.filter(|_| *target == Some(id))
+    }
+
     /// A newly recreated parent has its own identity and generation. Let the
     /// insert resolve that edge, while retaining the historical manual values.
     pub(super) fn remap_owner(&mut self, owner: &str, id: i64, fields: &[Term]) {

@@ -9,8 +9,10 @@ use crate::modules::xml::tests::database::create_table;
 use common::proto::kompress::{
     document_data::{FinalizeDocumentRequest, document_data_service_server::DocumentDataService},
     einvoicing::einvoicing_server::Einvoicing,
-    tables_data::{GetTableDataRequest, PutTableDataRequest},
+    tables_data::{DeleteTableDataRequest, GetTableDataRequest, PutTableDataRequest},
 };
+
+const INVOICE_DATE: &str = "2024-03-01";
 
 fn request<T>(actor: uuid::Uuid, value: T) -> tonic::Request<T> {
     let mut message = tonic::Request::new(value);
@@ -30,7 +32,7 @@ async fn design(db: &DatabaseContext, name: &str, lines: &str, linked: bool) {
             template_name: name.into(),
             input_table_name: name.into(),
             format: documents::DocumentFormat::PlainText,
-            source_code: "{{number}} {{kind}} {{original}} {{issued}} {{date}} {{currency}} {{memo}} {{#items}}{{name}}{{/items}}"
+            source_code: "{{number}} {{kind}} {{original}} {{issued}} {{date}} {{currency}} {{memo}} {{jobs.Customer.Name}} {{#items}}{{name}} {{sku}} {{label}}{{/items}}"
                 .into(),
             renderer_version: common::text_template::VERSION.into(),
             pdf_layout: None,
@@ -70,9 +72,16 @@ async fn design(db: &DatabaseContext, name: &str, lines: &str, linked: bool) {
         column("Memo", "text"),
     ];
     let mut detail = vec![];
-    if linked {
-        root.push(column("Job", "link(jobs)"));
+    if name == "notes" {
+        root.push(column("Customer name", "text"));
     } else {
+        root.push(td::ColumnDefinition {
+            link_mode: td::LinkMode::Copied.into(),
+            ..column("Job", "link(jobs)")
+        });
+    }
+    if !linked {
+        detail.extend(product_columns());
         detail.push(column("Product", "text"));
         detail.push(td::ColumnDefinition {
             required: true,
@@ -94,12 +103,21 @@ async fn design(db: &DatabaseContext, name: &str, lines: &str, linked: bool) {
                 ("date", "Date"),
                 ("currency", "Currency"),
                 ("memo", "Memo"),
+                ("jobs.Customer.Name", if name == "notes" { "Customer name" } else { "Job" }),
                 ("items[].name", "Product"),
+                ("items[].sku", "Article"),
+                ("items[].label", "Label"),
             ]
             .into_iter()
             .map(|(path, col)| td::InvoiceTemplateFieldBinding {
                 field_path: path.into(),
                 column_name: col.into(),
+                source_table_name: match col {
+                    "Job" => "jobs", "Article" => "products", _ => "",
+                }.into(),
+                source_column_name: match col {
+                    "Job" => "Customer", "Article" => "Name", _ => "",
+                }.into(),
                 collection_path: if path.starts_with("items") {
                     "items[]".into()
                 } else {
@@ -128,6 +146,9 @@ async fn mapping(db: &DatabaseContext, credit: bool, table: &str, lines: &str, o
     };
     for node in &mut nodes {
         match node.path.as_str() {
+            "cac:Delivery/cbc:ActualDeliveryDate" => {
+                node.value = INVOICE_DATE.into();
+            }
             "cbc:IssueDate" => {
                 node.column = "Date".into();
                 node.value.clear();
@@ -156,6 +177,11 @@ async fn mapping(db: &DatabaseContext, credit: bool, table: &str, lines: &str, o
     }
     if credit {
         nodes.retain(|n| n.path != "cbc:DueDate");
+        nodes.push(XmlMappingNode {
+            path: "cbc:TaxPointDate".into(),
+            value: INVOICE_DATE.into(),
+            ..Default::default()
+        });
         for (field, column) in [("ID", "Original"), ("IssueDate", "Day")] {
             nodes.push(XmlMappingNode {
                 path: format!("cac:BillingReference/cac:InvoiceDocumentReference/cbc:{field}"),
@@ -207,6 +233,27 @@ async fn mapping(db: &DatabaseContext, credit: bool, table: &str, lines: &str, o
     .unwrap();
 }
 
+fn product_columns() -> [td::ColumnDefinition; 2] {
+    [
+        td::ColumnDefinition {
+            name: "Article".into(),
+            field_type: "link(products)".into(),
+            link_mode: td::LinkMode::Copied.into(),
+            ..Default::default()
+        },
+        td::ColumnDefinition {
+            name: "Label".into(),
+            linked_value: Some(td::LinkedValueDefinition {
+                link_column: "Article".into(),
+                source_column: "Name".into(),
+                mode: td::LinkMode::Copied.into(),
+                overridable: false,
+            }),
+            ..Default::default()
+        },
+    ]
+}
+
 async fn scenario(pool: PgPool, linked: bool) {
     let (db, writer) = setup(&pool, &["documents_text", "xml", "einvoicing"]).await;
     let actor = writer.actor;
@@ -215,9 +262,18 @@ async fn scenario(pool: PgPool, linked: bool) {
     } else {
         ("sales", "sold")
     };
+    create_table(&db, "customers", &[("Name", "text")]).await;
+    create_table(&db, "jobs", &[("Name", "text"), ("Customer", "link(customers)")]).await;
+    create_table(&db, "products", &[("Name", "text")]).await;
     if linked {
-        create_table(&db, "jobs", &[("Name", "text")]).await;
-        create_table(&db, "sold", &[("Product", "text"), ("Job", "link(jobs)")]).await;
+        let mut columns = vec![
+            td::ColumnDefinition { name: "Product".into(), field_type: "text".into(), ..Default::default() },
+            td::ColumnDefinition { name: "Job".into(), field_type: "link(jobs)".into(), ..Default::default() },
+        ];
+        columns.extend(product_columns());
+        crate::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
+            profile_name: PROFILE.into(), table_name: "sold".into(), columns, ..Default::default()
+        }).await.unwrap();
         design(&db, target, details, false).await;
     }
     design(&db, "sales", "sold", linked).await;
@@ -258,27 +314,25 @@ async fn scenario(pool: PgPool, linked: bool) {
         copied[0].profile_name = PROFILE.into();
         assert_eq!(copied[0], channel);
     }
+    let product = insert(&db, PROFILE, "products", &[("Name", "Steel")]).await;
+    let customer = insert(&db, PROFILE, "customers", &[("Name", "Smith")]).await;
+    let job = insert(&db, PROFILE, "jobs", &[("Name", "Order"), ("Customer", &customer.to_string())]).await;
     let insert_item = async |owner: &str, id: i64| {
         insert(
             &db,
             PROFILE,
             "sold",
-            &[("Product", "Original"), (owner, &id.to_string())],
+            &[("Product", "Original"), ("Article", &product.to_string()), (owner, &id.to_string())],
         )
         .await
     };
-    let (job, item) = if linked {
-        let job = insert(&db, PROFILE, "jobs", &[("Name", "Order")]).await;
-        (job.to_string(), Some(insert_item("Job", job).await))
-    } else {
-        (String::new(), None)
-    };
+    let item = if linked { Some(insert_item("Job", job).await) } else { None };
     let sale = insert(
         &db,
         PROFILE,
         "sales",
-        &[("Number", "FA-1"), ("Kind", "380"), ("Job", &job),
-          ("Date", "2027-03-01"), ("Currency", "EUR"), ("Memo", "Agreed")],
+        &[("Number", "FA-1"), ("Kind", "380"), ("Job", &job.to_string()),
+          ("Date", INVOICE_DATE), ("Currency", "EUR"), ("Memo", "Agreed")],
     )
     .await;
     if !linked {
@@ -290,9 +344,9 @@ async fn scenario(pool: PgPool, linked: bool) {
         .await
         .unwrap();
     for name in if linked {
-        vec!["sales", "jobs", "sold", "notes"]
+        vec!["sales", "jobs", "sold", "notes", "customers", "products"]
     } else {
-        vec!["sales"]
+        vec!["sales", "jobs", "customers", "products"]
     } {
         let object = rbac::resolve_table_object(&pool, PROFILE, name)
             .await
@@ -471,7 +525,16 @@ async fn scenario(pool: PgPool, linked: bool) {
         .await
         .unwrap();
     };
+    edit("customers", customer, "Name", "Jones").await;
+    edit("jobs", job, "Name", "Other order").await;
+    edit("products", product, "Name", "Tin").await;
+    let current = crate::tables_data::get_table_data(&db, GetTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "products".into(), id: product,
+    }).await.unwrap();
+    let expected_revision = current.data["row_revision"].parse().unwrap();
     if let Some(item) = item {
+        crate::tables_data::retire_row(&db, PROFILE, "products", product,
+            expected_revision, Some(actor), "Discontinued", &indexer_tx).await.unwrap();
         edit("sold", item, "Product", "Changed").await;
         mapping(&db, true, "sales", "sold", "Job").await;
         let error = create().await.unwrap_err();
@@ -515,8 +578,6 @@ async fn scenario(pool: PgPool, linked: bool) {
         rbac::reload(&pool).await.unwrap();
         assert_eq!(create().await.unwrap_err().message(), crate::i18n::text("server-credit-design"));
         mapping(&db, true, target, details, "Owner").await;
-    }
-    if linked {
         let table = crate::catalog::shared::table_resolution::resolve_visible_table(&db, PROFILE, target).await.unwrap();
         crate::table_script::post_table_script(&db, common::proto::kompress::table_script::PostTableScriptRequest {
             table_definition_id: table.table_definition_id,
@@ -526,6 +587,10 @@ async fn scenario(pool: PgPool, linked: bool) {
             ..Default::default()
         }).await.unwrap();
     } else {
+        crate::tables_data::delete_table_data(&db, DeleteTableDataRequest {
+            profile_name: PROFILE.into(), table_name: "products".into(),
+            record_id: product, expected_revision,
+        }, &indexer_tx, Some(actor)).await.unwrap();
         sqlx::raw_sql(
             "CREATE SEQUENCE credit_attempt;
              CREATE FUNCTION fail_first_credit() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -551,13 +616,17 @@ async fn scenario(pool: PgPool, linked: bool) {
     assert_eq!(indexed, [target, details]);
     let first = get(target, note.record_id).await;
     let today = jiff::Timestamp::now().in_tz("Pacific/Kiritimati").unwrap().date();
-    assert_eq!((&first.data["date"], &first.data["currency"], &first.data["memo"]),
-        (&serde_json::json!(today.to_string()), &serde_json::json!("EUR"), &serde_json::json!("Agreed")));
+    assert_eq!(first.data["date"], today.to_string());
+    assert_eq!(first.data["currency"], "EUR");
+    assert_eq!(first.data["memo"], "Agreed");
     assert_eq!(first.data["number"], "");
     assert_eq!(first.data["kind"], "381");
     assert_eq!(first.data["original"], "FA-1");
-    assert_eq!(first.data["issued"], "2027-03-01");
+    assert_eq!(first.data["issued"], INVOICE_DATE);
     assert_eq!(first.data["items"][0]["name"], "Original");
+    assert_eq!(first.data["jobs"]["Customer"]["Name"], "Smith");
+    assert_eq!(first.data["items"][0]["sku"], "Steel");
+    assert_eq!(first.data["items"][0]["label"], "Steel");
     edit(target, note.record_id, "Number", "CN-1").await;
     let draft = get(target, note.record_id).await;
     if !linked {

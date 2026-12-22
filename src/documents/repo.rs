@@ -982,8 +982,8 @@ pub(crate) struct ResolvedTemplateBinding<'a> {
     pub module_role: Option<crate::capabilities::contracts::ModuleColumnRole>,
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct SourceColumn {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SourceColumn {
     pub table: i64,
     pub column: i64,
 }

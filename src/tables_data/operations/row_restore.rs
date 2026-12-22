@@ -60,7 +60,7 @@ async fn excluded(conn: &mut PgConnection, table_id: i64) -> Result<HashSet<Stri
     Ok(excluded)
 }
 
-fn restored_value(column: &TableColumnMapping, input: &Cell) -> Result<Cell, Status> {
+pub(crate) fn restored_value(column: &TableColumnMapping, input: &Cell) -> Result<Cell, Status> {
     // The writer binds civil input in UTC for a restore. All other values
     // retain the variant and currency read from their original snapshot.
     if let (FieldType::Instant(_), Cell::Temporal(value)) = (&column.field_type, input) {

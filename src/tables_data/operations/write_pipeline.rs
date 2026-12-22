@@ -340,8 +340,8 @@ impl<'a> ParsedWrite<'a> {
             _ => None,
         };
         let previous = existing.map(|row| row.data);
-        let mut links = link_projections::resolve_writes_with_versions(
-            tx, schema.id, &self.data, previous, accepted,
+        let mut links = link_projections::resolve_with_restore(
+            tx, schema.id, &self.data, previous, accepted, terms.filter(|_| previous.is_none()),
         )
         .await?;
         if let Some(plan) = terms {
