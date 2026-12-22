@@ -5057,3 +5057,6 @@ async fn generated_collection_ownership_survives_copy_import_and_rejected_line_m
     assert_eq!(draft.id, other.id);
     assert_eq!(draft.data, other.data);
 }
+
+#[path = "document_data_lifecycle/linked_collections.rs"]
+mod linked_collections;

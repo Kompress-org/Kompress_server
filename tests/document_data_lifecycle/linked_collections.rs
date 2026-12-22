@@ -1,0 +1,621 @@
+use super::*;
+use common::proto::kompress::{
+    document_data::{
+        DocumentRevisionRequest, FinalizeDocumentRequest, InvoiceXmlReview, SourceRecord,
+        document_data_service_server::DocumentDataService,
+    },
+    einvoicing::{self as api, einvoicing_server::Einvoicing},
+    tables_data::{DeleteTableDataRequest, GetTableDataRequest},
+    xml::{
+        ExportXmlRequest, ImportXmlRequest, PutXmlMappingRequest, XmlMapping, XmlMappingNode,
+        xml_server::Xml,
+    },
+};
+use server::documents::{DocumentDataSnapshotRow, grpc::DocumentDataServiceImpl};
+use server::modules::{einvoicing::grpc::EinvoicingService, xml::grpc::XmlService};
+use test_support::superadmin_request;
+
+fn column(name: &str, kind: &str) -> ColumnDefinition {
+    ColumnDefinition {
+        name: name.into(),
+        field_type: kind.into(),
+        ..Default::default()
+    }
+}
+
+fn table(profile: &str, name: &str, columns: Vec<ColumnDefinition>) -> PostTableDefinitionRequest {
+    PostTableDefinitionRequest {
+        profile_name: profile.into(),
+        table_name: name.into(),
+        row_display_columns: columns
+            .first()
+            .map(|c| c.name.clone())
+            .into_iter()
+            .collect(),
+        columns,
+        ..Default::default()
+    }
+}
+
+async fn setup(
+    db: &server::db::DatabaseContext,
+    profile: &str,
+) -> ApplyInvoiceTemplateTableRequest {
+    test_support::enable_profile_modules(db, profile, &["documents_text", "xml", "einvoicing"])
+        .await;
+    post_table_definition(db, table(profile, "zakazka", vec![column("Name", "text")]))
+        .await
+        .unwrap();
+    post_table_definition(
+        db,
+        table(
+            profile,
+            "tovar",
+            vec![
+                ColumnDefinition {
+                    currency: "EUR".into(),
+                    ..column("Price", "money")
+                },
+                ColumnDefinition {
+                    required: true,
+                    ..column("Order", "link(zakazka)")
+                },
+            ],
+        ),
+    )
+    .await
+    .unwrap();
+    let revision = sqlx::query_scalar("SELECT t.row_revision FROM table_definitions t JOIN schemas s ON s.id = t.schema_id WHERE s.name = $1 AND t.table_name = 'tovar'")
+        .bind(profile).fetch_one(db).await.unwrap();
+    server::table_definition::set_table_lifecycle_policy(
+        db,
+        profile,
+        "tovar",
+        common::lifecycle_policy::TableLifecyclePolicy {
+            owner_link_column: Some("Order".into()),
+            ..Default::default()
+        },
+        revision,
+    )
+    .await
+    .unwrap();
+    let template = register_document_template_version(
+        db,
+        DocumentTemplateVersionInput {
+            template_name: format!("orders_{}", uuid::Uuid::new_v4().simple()),
+            input_table_name: "faktura".into(),
+            format: DocumentFormat::PlainText,
+            source_code: "{{number}} {{#items}}{{price}}{{/items}}".into(),
+            renderer_version: common::text_template::VERSION.into(),
+            pdf_layout: None,
+            created_by: None,
+        },
+    )
+    .await
+    .unwrap();
+    ApplyInvoiceTemplateTableRequest {
+        profile_name: profile.into(),
+        template_name: template.template_name,
+        template_version_id: template.id,
+        tables: vec![
+            InvoiceTemplateTableDefinition {
+                collection_path: String::new(),
+                definition: Some(table(
+                    profile,
+                    "faktura",
+                    vec![column("Number", "text"), column("Job", "link(zakazka)")],
+                )),
+            },
+            InvoiceTemplateTableDefinition {
+                collection_path: "items[]".into(),
+                definition: Some(table(profile, "tovar", vec![])),
+            },
+        ],
+        field_bindings: vec![
+            regular_binding("number", "", "Number"),
+            regular_binding("items[].price", "items[]", "Price"),
+        ],
+    }
+}
+
+#[tokio::test]
+async fn ambiguous_collection_names_both_links() {
+    let db = setup_isolated_db().await;
+    let profile = unique_profile_name();
+    let mut request = setup(&db, &profile).await;
+    request.tables[0]
+        .definition
+        .as_mut()
+        .unwrap()
+        .columns
+        .push(column("Other job", "link(zakazka)"));
+    let error = apply_invoice_template_table(&db, request)
+        .await
+        .unwrap_err();
+    for column in ["Job", "Other job", "Order"] {
+        assert!(error.message().contains(column), "{error:?}");
+    }
+}
+
+fn request<T>(actor: uuid::Uuid, value: T) -> tonic::Request<T> {
+    let mut request = tonic::Request::new(value);
+    request.extensions_mut().insert(server::auth::jwt::Claims {
+        sub: actor,
+        exp: i64::MAX,
+        iat: 0,
+        epoch: 0,
+    });
+    request
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn linked_rows_stay_live_until_issue_and_after_unlock() {
+    let db = setup_isolated_db().await;
+    let profile = unique_profile_name();
+    let config = setup(&db, &profile).await;
+    let name = config.template_name.clone();
+    let applied = apply_invoice_template_table(&db, config).await.unwrap();
+    assert_eq!(applied.tables.len(), 1);
+    let actor = test_support::data_writer(&db, &profile).await;
+    let (indexer_tx, _rx) = tokio::sync::mpsc::channel(16);
+    let documents = DocumentDataServiceImpl {
+        db_pool: db.pool().clone(),
+    };
+    let xml = XmlService {
+        db_pool: db.clone(),
+        indexer_tx: indexer_tx.clone(),
+    };
+    let exchange = EinvoicingService {
+        db_pool: db.clone(),
+        indexer_tx: indexer_tx.clone(),
+    };
+    let node = |path: &str, column: &str| XmlMappingNode {
+        path: path.into(),
+        column: column.into(),
+        ..Default::default()
+    };
+    xml.put_xml_mapping(superadmin_request(PutXmlMappingRequest {
+        mapping: Some(XmlMapping {
+            profile_name: profile.clone(),
+            name: "lines".into(),
+            table_name: "faktura".into(),
+            root_element: "Invoice".into(),
+            nodes: vec![
+                node("ID", "Number"),
+                XmlMappingNode {
+                    repeat_table: "tovar".into(),
+                    ..node("Line", "Order")
+                },
+                node("Line/Price", "Price"),
+                XmlMappingNode {
+                    value: "EUR".into(),
+                    ..node("Line/Price/@currencyID", "")
+                },
+            ],
+            ..Default::default()
+        }),
+    }))
+    .await
+    .unwrap();
+    exchange
+        .put_format(superadmin_request(api::PutFormatRequest {
+            format: Some(api::Format {
+                name: "Invoice".into(),
+                root_element: "Invoice".into(),
+                rules: vec![api::Rule {
+                    path: "ID".into(),
+                    required: true,
+                    severity: api::Severity::Error.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+        }))
+        .await
+        .unwrap();
+    exchange
+        .put_channel(superadmin_request(api::PutChannelRequest {
+            channel: Some(api::Channel {
+                profile_name: profile.clone(),
+                name: "out".into(),
+                format: "Invoice".into(),
+                mapping: "lines".into(),
+                protocol: api::Protocol::HttpPost.into(),
+                endpoint: "http://127.0.0.1:12345".into(),
+                ..Default::default()
+            }),
+        }))
+        .await
+        .unwrap();
+    let order = insert_source_row(
+        &db,
+        &profile,
+        "zakazka",
+        &[("Name", Kind::Text("One".into()))],
+    )
+    .await;
+    let link = || {
+        Kind::Link(LinkValue {
+            id: order.record_id,
+            version: None,
+        })
+    };
+    let eur = |amount: &str| {
+        Kind::Money(common::proto::kompress::common::Money {
+            amount: amount.into(),
+            currency: "EUR".into(),
+        })
+    };
+    let item = async |price: &str| {
+        insert_source_row(
+            &db,
+            &profile,
+            "tovar",
+            &[("Price", eur(price)), ("Order", link())],
+        )
+        .await
+    };
+    let invoice = async |number: &str| {
+        insert_source_row(
+            &db,
+            &profile,
+            "faktura",
+            &[("Number", Kind::Text(number.into())), ("Job", link())],
+        )
+        .await
+    };
+    let version = async |row: &SourceRecord| -> i64 {
+        server::tables_data::get_table_data(
+            &db,
+            GetTableDataRequest {
+                profile_name: profile.clone(),
+                table_name: row.table_name.clone(),
+                id: row.record_id,
+            },
+        )
+        .await
+        .unwrap()
+        .data["row_revision"]
+            .parse()
+            .unwrap()
+    };
+    let change_price = async |row: &SourceRecord, amount: &str| {
+        server::tables_data::put_table_data(
+            &db,
+            common::proto::kompress::tables_data::PutTableDataRequest {
+                profile_name: profile.clone(),
+                table_name: row.table_name.clone(),
+                id: row.record_id,
+                expected_revision: version(row).await,
+                data: common::cell_input::value_writes([(
+                    "Price".into(),
+                    CellValue {
+                        kind: Some(eur(amount)),
+                    },
+                )]),
+            },
+            &indexer_tx,
+        )
+        .await
+        .unwrap();
+    };
+    let remove = async |row: &SourceRecord| {
+        server::tables_data::delete_table_data(
+            &db,
+            DeleteTableDataRequest {
+                profile_name: profile.clone(),
+                table_name: row.table_name.clone(),
+                record_id: row.record_id,
+                expected_revision: version(row).await,
+            },
+            &indexer_tx,
+            Some(actor),
+        )
+        .await
+        .unwrap();
+    };
+    let open = async |head: &DocumentDataSnapshotRow| {
+        refresh_document_draft(
+            &db,
+            FinalizeDocumentInput {
+                profile_name: profile.clone(),
+                document_run_id: head.document_run_id,
+                expected_version_number: head.version_number,
+            },
+            None,
+            Some(actor),
+        )
+        .await
+        .unwrap()
+    };
+    let revision = |head: &DocumentDataSnapshotRow| DocumentRevisionRequest {
+        profile_name: profile.clone(),
+        document_id: head.document_run_id,
+        expected_version_number: head.version_number,
+    };
+    let review = async |head: &DocumentDataSnapshotRow| {
+        exchange
+            .check_document(request(
+                actor,
+                api::CheckDocumentRequest {
+                    profile_name: profile.clone(),
+                    channel: "out".into(),
+                    record_id: 0,
+                    document_revision: Some(revision(head)),
+                },
+            ))
+            .await
+            .unwrap()
+            .into_inner()
+    };
+    let issue = async |head: &DocumentDataSnapshotRow, review_sha256: String| {
+        documents
+            .finalize_document(request(
+                actor,
+                FinalizeDocumentRequest {
+                    revision: Some(revision(head)),
+                    pdf: None,
+                    invoice_xml: Some(InvoiceXmlReview {
+                        channel: "out".into(),
+                        review_sha256,
+                    }),
+                },
+            ))
+            .await
+    };
+
+    let empty = insert_source_row(
+        &db,
+        &profile,
+        "faktura",
+        &[("Number", Kind::Text("Empty".into()))],
+    )
+    .await;
+    assert_eq!(
+        automatic_document(&db, &profile, &name, empty.record_id)
+            .await
+            .data["items"],
+        json!([])
+    );
+    let first = item("10").await;
+    let removed = item("11").await;
+    let root = invoice("A").await;
+    let initial = automatic_document(&db, &profile, &name, root.record_id).await;
+    assert_eq!(
+        initial.data["items"],
+        json!([{"price":"10.00"},{"price":"11.00"}])
+    );
+    change_price(&first, "12").await;
+    let last = item("13").await;
+    remove(&removed).await;
+    let draft = open(&initial).await;
+    assert_eq!(
+        draft.data["items"],
+        json!([{"price":"12.00"},{"price":"13.00"}])
+    );
+    let checked = review(&draft).await;
+    assert!(checked.can_send, "{:?}", checked.issues);
+    change_price(&first, "14").await;
+    assert_eq!(
+        issue(&draft, checked.review_sha256)
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::Aborted
+    );
+    let draft = automatic_document(&db, &profile, &name, root.record_id).await;
+    assert_eq!(
+        draft.data["items"],
+        json!([{"price":"14.00"},{"price":"13.00"}])
+    );
+    let checked = review(&draft).await;
+    assert!(
+        checked
+            .xml
+            .contains(r#"<Price currencyID="EUR">14.00</Price>"#)
+    );
+    assert!(
+        checked
+            .xml
+            .contains(r#"<Price currencyID="EUR">13.00</Price>"#)
+    );
+    let live = xml
+        .export_xml(superadmin_request(ExportXmlRequest {
+            profile_name: profile.clone(),
+            mapping_name: "lines".into(),
+            record_id: root.record_id,
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(checked.xml, live.xml);
+    let refused = xml
+        .import_xml(superadmin_request(ImportXmlRequest {
+            profile_name: profile.clone(),
+            mapping_name: "lines".into(),
+            xml: live.xml,
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.metadata().get("kompress-message-key").unwrap(),
+        "server-collection-export-only"
+    );
+    let other = invoice("B").await;
+    let second = automatic_document(&db, &profile, &name, other.record_id).await;
+    let prior = review(&second).await;
+    assert!(prior.can_send);
+    issue(&draft, checked.review_sha256).await.unwrap();
+    let issued = open(&draft).await;
+    assert_eq!(issued.state, DocumentState::Finalized);
+    assert_eq!(issued.source_records.len(), 4);
+    for (saved, row) in issued
+        .source_records
+        .iter()
+        .zip([&root, &order, &first, &last])
+    {
+        assert_eq!(
+            (saved.table_def_id, saved.record_id),
+            (row.table_def_id, row.record_id)
+        );
+        assert!(saved.row_version.is_some());
+    }
+    let summary = issued.invoice_xml.as_ref().unwrap();
+    assert_eq!(summary.mapping_name, "lines");
+    assert_eq!(summary.mapping_sha256.len(), 64);
+    let duplicate = review(&second).await;
+    assert!(!duplicate.can_send);
+    assert!(
+        duplicate
+            .issues
+            .iter()
+            .any(|issue| issue.severity == api::Severity::Error as i32)
+    );
+    assert_eq!(
+        issue(&second, prior.review_sha256)
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::Aborted
+    );
+    change_price(&last, "15").await;
+    let held = open(&issued).await;
+    assert_eq!(held.version_number, issued.version_number);
+    assert_eq!(held.history.len(), 1);
+    let saved = review(&held).await;
+    assert!(saved.can_send);
+    assert_eq!(saved.xml, checked.xml);
+    server::tables_data::unfreeze_row(
+        &db,
+        &profile,
+        "faktura",
+        root.record_id,
+        version(&root).await,
+        Some(actor),
+        "change",
+    )
+    .await
+    .unwrap();
+    let changed = open(&held).await;
+    assert_eq!(changed.state, DocumentState::Draft);
+    assert_eq!(changed.data["items"][1]["price"], "15.00");
+    remove(&root).await;
+    let available = review(&open(&second).await).await;
+    assert!(available.can_send, "{:?}", available.issues);
+}
+
+#[tokio::test]
+async fn copies_and_blueprints_keep_the_collection_outside_the_invoice_family() {
+    use common::proto::kompress::table_definition::{
+        CopyProfileRequest, ExportProfileBlueprintRequest, ImportProfileBlueprintRequest,
+        PlanProfileBlueprintImportRequest,
+    };
+    use server::table_definition::{
+        copy_profile, export_profile_blueprint, import_profile_blueprint,
+        plan_profile_blueprint_import,
+    };
+    let db = setup_isolated_db().await;
+    let profile = unique_profile_name();
+    let config = setup(&db, &profile).await;
+    let name = config.template_name.clone();
+    apply_invoice_template_table(&db, config).await.unwrap();
+    let copied = unique_profile_name();
+    copy_profile(
+        &db,
+        CopyProfileRequest {
+            source_profile_name: profile.clone(),
+            target_profile_name: copied.clone(),
+            table_names: vec![],
+        },
+    )
+    .await
+    .unwrap();
+    let exported = export_profile_blueprint(
+        &db,
+        ExportProfileBlueprintRequest {
+            profile_name: profile.clone(),
+            table_names: vec![],
+        },
+    )
+    .await
+    .unwrap();
+    let imported = unique_profile_name();
+    let plan = plan_profile_blueprint_import(
+        &db,
+        PlanProfileBlueprintImportRequest {
+            target_profile_name: imported.clone(),
+            keep_existing_tables: vec![],
+            blueprint_json: exported.blueprint_json.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(plan.can_import, "{:?}", plan.actions);
+    let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    import_profile_blueprint(
+        &db,
+        ImportProfileBlueprintRequest {
+            target_profile_name: imported.clone(),
+            keep_existing_tables: vec![],
+            blueprint_json: exported.blueprint_json,
+            expected_plan_sha256: plan.plan_sha256,
+        },
+        actor,
+    )
+    .await
+    .unwrap();
+    for target in [&profile, &copied, &imported] {
+        let owner: String = sqlx::query_scalar(
+            "SELECT parent.table_name FROM table_definitions child
+             JOIN schemas s ON s.id = child.schema_id
+             JOIN table_definition_columns col ON col.table_definition_id = child.id
+               AND col.physical_name = child.lifecycle_policy->>'owner_link_column'
+             JOIN table_definition_links link ON link.column_id = col.id
+             JOIN table_definitions parent ON parent.id = link.linked_table_id
+             WHERE s.name = $1 AND child.table_name = 'tovar' AND child.root_table_definition_id IS NULL",
+        ).bind(target).fetch_one(&db).await.unwrap();
+        assert_eq!(owner, "zakazka");
+        let order = insert_source_row(
+            &db,
+            target,
+            "zakazka",
+            &[("Name", Kind::Text("One".into()))],
+        )
+        .await;
+        let link = || {
+            Kind::Link(LinkValue {
+                id: order.record_id,
+                version: None,
+            })
+        };
+        insert_source_row(
+            &db,
+            target,
+            "tovar",
+            &[
+                ("Order", link()),
+                (
+                    "Price",
+                    Kind::Money(common::proto::kompress::common::Money {
+                        amount: "1.2".into(),
+                        currency: "EUR".into(),
+                    }),
+                ),
+            ],
+        )
+        .await;
+        let invoice = insert_source_row(
+            &db,
+            target,
+            "faktura",
+            &[("Job", link()), ("Number", Kind::Text("A".into()))],
+        )
+        .await;
+        let draft = automatic_document(&db, target, &name, invoice.record_id).await;
+        assert_eq!(draft.data["items"], json!([{"price":"1.20"}]));
+    }
+}
