@@ -463,6 +463,13 @@ impl Einvoicing for EinvoicingService {
         ))
     }
 
+    async fn create_credit_note(
+        &self,
+        _request: Request<CreateCreditNoteRequest>,
+    ) -> Result<Response<CreateCreditNoteResponse>, Status> {
+        Err(Status::unimplemented("CreateCreditNote"))
+    }
+
     /// Archiving a sent document afterwards takes `insert` on the archive and
     /// `read` on the table of the record it sent.
     async fn archive_delivery(

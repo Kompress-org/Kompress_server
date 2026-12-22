@@ -169,6 +169,7 @@ impl Channel {
                 .collect(),
             participant_id: self.participant_id.clone(),
             disabled: self.disabled,
+            ..Default::default()
         }
     }
 }

@@ -2,6 +2,7 @@
 
 use common::proto::kompress::document_data::{DocumentRevisionRequest, InvoiceXmlReview};
 use jiff::civil::Date;
+use common::iso_money::IsoMoney;
 use jiff_sqlx::ToSqlx;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tonic::Status;
@@ -322,14 +323,24 @@ pub(super) struct Preview {
     pub review_sha256: String,
 }
 
-fn fully_credited(original: &xml::XmlElement, credit: &xml::XmlElement) -> bool {
-    let payable = |xml| {
-        let root = incoming_invoice::Node(xml);
-        root.one(super::received::CAC, "LegalMonetaryTotal")?
-            .amount("PayableAmount", root.value("DocumentCurrencyCode")?)
-    };
-    correction::is_credit_note(credit)
-        && matches!((payable(original), payable(credit)), (Ok(a), Ok(b)) if a == b)
+fn payable(document: &xml::XmlElement) -> Result<IsoMoney, Status> {
+    let root = incoming_invoice::Node(document);
+    root.one(super::received::CAC, "LegalMonetaryTotal")?
+        .amount("PayableAmount", root.value("DocumentCurrencyCode")?)
+}
+
+/// Several credit notes can together credit the whole invoice.
+fn fully_credited(original: &xml::XmlElement, credits: &[String]) -> Result<bool, Status> {
+    let credits = credits.iter().map(|credit| xml::parse(credit)).collect::<Result<Vec<_>, _>>()?;
+    if !credits.iter().any(correction::is_credit_note) {
+        return Ok(false);
+    }
+    let mut open = payable(original)?;
+    for credit in credits.iter().filter(|credit| correction::is_credit_note(credit)) {
+        let Ok(rest) = open.sub(payable(credit)?) else { return Ok(false) };
+        open = rest;
+    }
+    Ok(open.is_zero())
 }
 
 // Issue repeats this check with the shared source row locked.
@@ -349,6 +360,10 @@ async fn already_invoiced(
              FROM doc_draft_cycles c
              WHERE c.schema_id = $1 AND c.finalized_at IS NOT NULL AND c.discarded_at IS NULL
                AND c.invoice_xml IS NOT NULL AND c.corrects_xml_sha256 IS NULL
+               AND NOT EXISTS (SELECT 1 FROM doc_draft_cycles newer
+                               WHERE newer.schema_id = c.schema_id AND newer.document_run_id = c.document_run_id
+                                 AND newer.last_revision > c.last_revision AND newer.invoice_xml IS NOT NULL
+                                 AND newer.finalized_at IS NOT NULL AND newer.discarded_at IS NULL)
                AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.issued_sources) s
                            WHERE (s->>'table_def_id')::bigint = $2 AND (s->>'record_id')::bigint = $3
                              AND s->>'collection_link_column_id' IS NOT NULL)",
@@ -360,7 +375,7 @@ async fn already_invoiced(
             }
             let original = xml::parse(&xml)?;
             if correction::is_correction(&original) || correction::is_credit_note(&original)
-                || credits.iter().any(|text| xml::parse(text).is_ok_and(|credit| fully_credited(&original, &credit)))
+                || fully_credited(&original, &credits)?
             {
                 continue;
             }

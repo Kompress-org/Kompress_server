@@ -710,7 +710,7 @@ pub(super) async fn enable(
     for (role, name, ty) in [(Rate, "VAT rate", FieldType::Numeric), (Category, "VAT category", FieldType::Text)] {
         if let std::collections::btree_map::Entry::Vacant(slot) = s.columns.entry(role) {
             let name = slot.insert(free(&mut taken, name));
-            added.push(Column::new(name, ty));
+            added.push(Column::new(name.clone(), ty));
         }
     }
     let new_category = added.iter().any(|c| c.field_type == FieldType::Text);

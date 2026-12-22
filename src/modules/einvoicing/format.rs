@@ -86,6 +86,7 @@ impl Issue {
             severity: self.severity.to_proto() as i32,
             path: self.path.clone(),
             message: self.message.clone(),
+            ..Default::default()
         }
     }
 }

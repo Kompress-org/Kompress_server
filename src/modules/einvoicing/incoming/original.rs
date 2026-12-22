@@ -288,7 +288,7 @@ mod tests {
         )
         .await
         .unwrap();
-        incoming::commit(tx, channel, id).await.unwrap()
+        incoming::commit(tx, channel, id, actor).await.unwrap()
     }
 
     #[test]

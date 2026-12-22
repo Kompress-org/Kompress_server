@@ -236,6 +236,7 @@ async fn save_channel(
             credentials: credentials.into_iter().collect(),
             participant_id: channel.participant_id.clone(),
             disabled: channel.disabled,
+            ..Default::default()
         },
     )
     .await

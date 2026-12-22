@@ -178,6 +178,7 @@ impl Prepared {
                 .is_some_and(|channel| channel.protocol.postman().is_some()),
             provider_findings_omitted: 0,
             sending_state: self.sending_state.into(),
+            provider_check: api::ProviderCheck::Unspecified.into(),
         };
         if let Some(channel) = &self.channel && channel.disabled {
             response.can_send = false;

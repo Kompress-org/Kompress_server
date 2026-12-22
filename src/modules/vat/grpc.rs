@@ -102,6 +102,13 @@ impl Vat for VatService {
         Ok(Response::new(result))
     }
 
+    async fn get_vat_breakdown(
+        &self,
+        _request: Request<api::BreakdownRequest>,
+    ) -> Result<Response<api::Breakdown>, Status> {
+        Err(Status::unimplemented("GetVatBreakdown"))
+    }
+
     async fn enable_vat(
         &self,
         request: Request<api::EnableRequest>,
