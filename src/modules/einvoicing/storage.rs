@@ -736,7 +736,7 @@ pub(crate) async fn begin_delivery(
         sqlx::query_as::<_, (uuid::Uuid, jiff_sqlx::Timestamp)>(
             "UPDATE einvoicing_deliveries SET retried = TRUE
              WHERE schema_id = $1 AND source_table_id = $2 AND record_id = $3 AND channel_id = $4
-               AND document_run_id IS NOT DISTINCT FROM $5 AND document_revision IS NOT DISTINCT FROM $6
+               AND document_run_id = $5 AND document_revision = $6
                AND document_sha256 = $7 AND route->>'protocol' = $9 AND route->>'endpoint' = $10
                AND lower(route->>'participant_id') = lower($11)
                AND request_sha256 = $8 AND status = 'failed' AND NOT retried
@@ -760,13 +760,13 @@ pub(crate) async fn begin_delivery(
     };
     let id = sqlx::query_scalar(
         "INSERT INTO einvoicing_deliveries
-             (channel_id, record_id, status, xml, document_sha256, archive_requested,
+             (channel_id, record_id, status, xml, document_sha256,
               schema_id, source_table_id, document_run_id, document_revision, idempotency_key, route,
               request_sha256, source_table_ids, retry_until, created_at,
               invoice_number_key, invoice_issue_date, corrects_xml_sha256, sent_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-                 COALESCE($16::TIMESTAMPTZ, clock_timestamp() + $15::BIGINT * INTERVAL '1 second'),
-                 clock_timestamp(), $17, $18, $19, $20)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+                 COALESCE($15::TIMESTAMPTZ, clock_timestamp() + $14::BIGINT * INTERVAL '1 second'),
+                 clock_timestamp(), $16, $17, $18, $19)
          ON CONFLICT DO NOTHING RETURNING id",
     )
     .bind(delivery.channel.id)
@@ -774,7 +774,6 @@ pub(crate) async fn begin_delivery(
     .bind(DeliveryStatus::Pending.as_str())
     .bind(delivery.xml)
     .bind(delivery.document_sha256)
-    .bind(true)
     .bind(delivery.schema_id)
     .bind(delivery.table_id)
     .bind(delivery.revision.document_id)
@@ -884,15 +883,14 @@ struct DeliveryRow {
     id: i64,
     record_id: i64,
     profile_name: String,
-    document_run_id: Option<i64>,
-    document_revision: Option<i32>,
+    document_run_id: i64,
+    document_revision: i32,
     status: String,
     http_status: i32,
     response: String,
     document_sha256: String,
     provider_document_id: String,
     archive_id: Option<i64>,
-    archive_requested: bool,
     idempotency_key: uuid::Uuid,
     retried: bool,
     can_reconcile: bool,
@@ -931,7 +929,7 @@ async fn delivery_rows(
 ) -> Result<Vec<api::Delivery>, Status> {
     let rows = sqlx::query_as::<_, DeliveryRow>(sqlx::AssertSqlSafe(format!(
         "SELECT delivery.id, record_id, status, http_status, response, document_sha256, provider_document_id,
-                archive_id, archive_requested, sent_by, confirmed_at, delivery.created_at, profile.name AS profile_name, document_run_id,
+                archive_id, sent_by, confirmed_at, delivery.created_at, profile.name AS profile_name, document_run_id,
                 document_revision, idempotency_key, retried, previous_status, resolution_evidence, resolved_by, resolved_at,
                 delivery.route->>'protocol' AS protocol, delivery.route->>'endpoint' AS endpoint,
                 (SELECT summary FROM einvoicing_tracking WHERE delivery_id = delivery.id ORDER BY id DESC LIMIT 1) AS tracking,
@@ -963,10 +961,9 @@ async fn delivery_rows(
                 id: row.id,
                 channel: channel.name.clone(),
                 record_id: row.record_id,
-                document_revision: row.document_run_id.zip(row.document_revision)
-                    .map(|(document_id, expected_version_number)| DocumentRevisionRequest {
-                        profile_name: row.profile_name, document_id, expected_version_number,
-                    }),
+                document_revision: Some(DocumentRevisionRequest {
+                    profile_name: row.profile_name, document_id: row.document_run_id, expected_version_number: row.document_revision,
+                }),
                 status: DeliveryStatus::parse(&row.status)?.to_proto() as i32,
                 http_status: row.http_status,
                 response: row.response,
@@ -974,7 +971,6 @@ async fn delivery_rows(
                 created_at: row.created_at.to_jiff().to_string(),
                 provider_document_id: row.provider_document_id,
                 archive_id: row.archive_id,
-                archive_requested: row.archive_requested,
                 retried: row.retried,
                 can_reconcile: row.can_reconcile,
                 submission_key: row.idempotency_key.to_string(),

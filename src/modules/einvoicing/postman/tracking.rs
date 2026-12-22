@@ -558,7 +558,7 @@ pub(in crate::modules::einvoicing) async fn evidence(
 ) -> Result<api::DeliveryEvidence, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema = service::require_enabled(&mut tx, &input.profile_name).await?;
-    let (xml, digest, run, revision) = sqlx::query_as::<_, (String, String, Option<i64>, Option<i32>)>(
+    let (xml, digest, run, revision) = sqlx::query_as::<_, (String, String, i64, i32)>(
         "SELECT xml, document_sha256, document_run_id, document_revision
          FROM einvoicing_deliveries WHERE schema_id = $1 AND id = $2",
     )
@@ -568,17 +568,13 @@ pub(in crate::modules::einvoicing) async fn evidence(
     if sha256_hex(xml.as_bytes()) != digest {
         return Err(damaged());
     }
-    let mapping = if let Some((document_id, expected_version_number)) = run.zip(revision) {
-        let revision = common::proto::kompress::document_data::DocumentRevisionRequest {
-            profile_name: input.profile_name.clone(), document_id, expected_version_number,
-        };
-        let (_, frozen) = crate::documents::invoice_revision_on(&mut tx, &revision)
-            .await.map_err(crate::documents::status)?;
-        let frozen = frozen.filter(|issue| issue.xml_sha256 == digest).ok_or_else(damaged)?;
-        Some(frozen.mapping()?.to_proto(&input.profile_name))
-    } else {
-        None
+    let revision = common::proto::kompress::document_data::DocumentRevisionRequest {
+        profile_name: input.profile_name.clone(), document_id: run, expected_version_number: revision,
     };
+    let (_, frozen) = crate::documents::invoice_revision_on(&mut tx, &revision)
+        .await.map_err(crate::documents::status)?;
+    let frozen = frozen.filter(|issue| issue.xml_sha256 == digest).ok_or_else(damaged)?;
+    let mapping = Some(frozen.mapping()?.to_proto(&input.profile_name));
     let rows = sqlx::query_as::<_, (i64, Vec<u8>)>(
         "SELECT t.id, t.summary FROM einvoicing_tracking t
          JOIN einvoicing_deliveries d ON d.id = t.delivery_id

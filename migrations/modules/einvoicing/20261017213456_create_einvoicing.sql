@@ -66,8 +66,8 @@ CREATE TABLE einvoicing_deliveries (
     source_table_id BIGINT NOT NULL,
     source_table_ids BIGINT[] NOT NULL,
     record_id BIGINT NOT NULL,
-    document_run_id BIGINT,
-    document_revision INTEGER,
+    document_run_id BIGINT NOT NULL,
+    document_revision INTEGER NOT NULL,
     idempotency_key UUID NOT NULL,
     sent_by UUID,
     confirmed_at TIMESTAMPTZ,
@@ -92,7 +92,6 @@ CREATE TABLE einvoicing_deliveries (
     corrects_xml_sha256 TEXT,
     provider_document_id TEXT NOT NULL DEFAULT '',
     xml TEXT NOT NULL DEFAULT '',
-    archive_requested BOOLEAN NOT NULL DEFAULT FALSE,
     archive_id BIGINT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -117,12 +116,8 @@ CREATE UNIQUE INDEX einvoicing_correction_send_idx
 -- before calling the provider, including while its answer is uncertain.
 CREATE UNIQUE INDEX einvoicing_issued_send_idx
     ON einvoicing_deliveries (schema_id, source_table_id, record_id)
-    WHERE document_run_id IS NOT NULL AND NOT retried
+    WHERE NOT retried
       AND status IN ('pending', 'accepted', 'failed', 'unconfirmed');
-
-CREATE UNIQUE INDEX einvoicing_standalone_send_idx
-    ON einvoicing_deliveries (channel_id, source_table_id, record_id)
-    WHERE document_run_id IS NULL AND NOT retried AND status IN ('pending', 'failed', 'unconfirmed');
 
 -- Submission acceptance, transport and recipient confirmation are independent.
 -- Keep successive provider reports and the exact receipt bytes with the delivery.

@@ -1,6 +1,6 @@
 use super::*;
 use crate::modules::einvoicing::{
-    format::Format,
+    format::{Format, Place, describe_issues},
     incoming_invoice::validate_outgoing,
     presets::SK_EFAKTURA,
     protocol::Protocol,
@@ -8,6 +8,7 @@ use crate::modules::einvoicing::{
     tests::database::{EXPECTED, FULL_CREDIT_NOTE, peppol_format},
 };
 use crate::modules::xml::{self, tests::invoice_fixture::render_rows};
+use common::proto::kompress::einvoicing as api;
 use serde_json::{Value, json};
 
 fn findings(content: &str) -> Vec<Issue> {
@@ -15,7 +16,7 @@ fn findings(content: &str) -> Vec<Issue> {
 }
 
 fn has(issues: &[Issue], severity: Severity, path: &str) -> bool {
-    issues.iter().any(|issue| issue.path == path && issue.severity == severity)
+    issues.iter().any(|issue| issue.path.path() == path && issue.severity == severity)
 }
 
 #[test]
@@ -180,6 +181,51 @@ fn accept(name: &str, content: &str) {
     if let Some(directory) = std::env::var_os("KOMPRESS_INVOICE_CASES") {
         std::fs::write(std::path::Path::new(&directory).join(format!("{name}.xml")), content).unwrap();
     }
+}
+
+#[test]
+fn review_names_the_missing_vat_column_even_when_only_tax_id_was_written() {
+    let mut rows = domestic_rows();
+    rows["einvoices"][0]["Seller"]["VAT ID"] = "".into();
+    let (xml, export) = xml::tests::invoice_fixture::render_with_mapping(&preset(), &rows);
+    let mut issues = findings(&xml);
+    issues.push(Issue {
+        path: Place::Validator("/Invoice/cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme[1]/cbc:CompanyID".into()),
+        message: "invalid tax ID".into(), severity: Severity::Error,
+    });
+    let issues = describe_issues(&export, &issues);
+    assert_eq!(issues[0].column_name, "VAT ID");
+    assert_eq!(issues[1].column_name, "Tax ID");
+
+    // The check of a written tax ID counts the elements that were written.
+    rows["einvoices"][0]["Seller"]["Tax ID"] = "12".into();
+    let (xml, export) = xml::tests::invoice_fixture::render_with_mapping(&preset(), &rows);
+    let issues = describe_issues(&export, &findings(&xml));
+    assert!(issues.iter().any(|issue| issue.column_name == "Tax ID" && issue.message == i18n::text("server-invoice-dic")));
+}
+
+#[test]
+fn review_reports_the_first_own_error_once_and_keeps_validator_errors_after_warnings() {
+    let mut rows = domestic_rows();
+    rows["einvoices"][0]["Issue date"] = "".into();
+    let (xml, export) = xml::tests::invoice_fixture::render_with_mapping(&preset(), &rows);
+    let format = Format::from_proto(&peppol_format()).unwrap();
+    let checked = format.check(&xml::parse(&xml).unwrap(), None);
+    let mut issues = checked.issues;
+    issues.extend(findings(&xml));
+    issues.extend([
+        ("cbc:ID".into(), "warning", Severity::Warning),
+        ("cbc:DueDate".into(), "warning", Severity::Warning),
+        ("cbc:DueDate".into(), "error", Severity::Error),
+        (Place::Validator("/Invoice/cbc:IssueDate".into()), "provider date", Severity::Error),
+        (Place::Validator("/Invoice/cbc:ID".into()), "provider number", Severity::Error),
+    ].map(|(path, message, severity)| Issue { path, message: message.into(), severity }));
+    let issues = describe_issues(&export, &issues);
+    assert_eq!(issues.iter().map(|issue| (issue.path.as_str(), issue.message.clone(), issue.severity())).collect::<Vec<_>>(), [
+        ("cbc:IssueDate", i18n::text("server-invoice-required"), api::Severity::Error),
+        ("cbc:ID", "warning\nprovider number".into(), api::Severity::Error),
+        ("cbc:DueDate", "error".into(), api::Severity::Error),
+    ]);
 }
 
 fn refuse(rows: &Value, message: &str) {

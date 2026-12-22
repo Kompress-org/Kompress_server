@@ -218,6 +218,7 @@ async fn linked_rows_stay_live_until_issue_and_after_unlock() {
         }))
         .await
         .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     exchange
         .put_channel(superadmin_request(api::PutChannelRequest {
             channel: Some(api::Channel {
@@ -226,7 +227,7 @@ async fn linked_rows_stay_live_until_issue_and_after_unlock() {
                 format: "Invoice".into(),
                 mapping: "lines".into(),
                 protocol: api::Protocol::HttpPost.into(),
-                endpoint: "http://127.0.0.1:12345".into(),
+                endpoint: format!("http://{}", listener.local_addr().unwrap()),
                 ..Default::default()
             }),
         }))
@@ -400,6 +401,14 @@ async fn linked_rows_stay_live_until_issue_and_after_unlock() {
     let checked = review(&draft).await;
     assert!(checked.can_send, "{:?}", checked.issues);
     change_price(&first, "14").await;
+    let assert_stale = |stale: &api::CheckDocumentResponse| {
+        assert!(!stale.can_send && stale.review_sha256.is_empty());
+        assert_eq!(stale.issues.len(), 1);
+        assert_eq!(stale.issues[0].message, server::i18n::text_args("server-invoice-source-changed", &[]));
+    };
+    let stale_draft = review(&draft).await;
+    assert_stale(&stale_draft);
+    assert!(stale_draft.xml.is_empty());
     assert_eq!(
         issue(&draft, checked.review_sha256)
             .await
@@ -531,6 +540,9 @@ async fn linked_rows_stay_live_until_issue_and_after_unlock() {
     )
     .await
     .unwrap();
+    let stale_issue = review(&held).await;
+    assert_stale(&stale_issue);
+    assert_eq!(stale_issue.xml, checked.xml);
     let changed = open(&held).await;
     assert_eq!(changed.state, DocumentState::Draft);
     assert_eq!(changed.data["items"][1]["price"], "15.00");
@@ -551,6 +563,41 @@ async fn linked_rows_stay_live_until_issue_and_after_unlock() {
     tx.commit().await.unwrap();
     change_price(&last, "16").await;
     assert_eq!(open(&second).await.state, DocumentState::Finalized);
+
+    let job = insert_source_row(&db, &profile, "zakazka", &[("Name", Kind::Text("Two".into()))]).await;
+    let link = || Kind::Link(LinkValue { id: job.record_id, version: None });
+    let line = insert_source_row(&db, &profile, "tovar", &[("Price", eur("17")), ("Order", link())]).await;
+    let third = insert_source_row(&db, &profile, "faktura", &[("Number", Kind::Text("C".into())), ("Job", link())]).await;
+    let draft = automatic_document(&db, &profile, &name, third.record_id).await;
+    let checked = review(&draft).await;
+    issue(&draft, checked.review_sha256).await.unwrap();
+    let unlock = async || server::tables_data::unfreeze_row(
+        &db, &profile, "faktura", third.record_id, version(&third).await, Some(actor), "edit",
+    ).await;
+    unlock().await.unwrap();
+    assert!(review(&draft).await.can_send);
+    let send = exchange.send_document(request(actor, api::SendDocumentRequest {
+        profile_name: profile.clone(), channel: "out".into(), document_revision: Some(revision(&draft)),
+    }));
+    let confirm = async {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut bytes = vec![0; checked.xml.len() + 4096];
+        let mut length = 0;
+        while !bytes[..length].ends_with(checked.xml.as_bytes()) {
+            let count = socket.read(&mut bytes[length..]).await.unwrap();
+            assert_ne!(count, 0);
+            length += count;
+        }
+        change_price(&line, "18").await;
+        socket.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+    };
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(send, confirm)
+    }).await.unwrap();
+    assert!(!result.unwrap().into_inner().delivery.unwrap().confirmed_at.is_empty());
+    let reason = unlock().await.unwrap_err();
+    assert_eq!(reason.metadata().get("kompress-message-key").unwrap(), "server-row-lock-sealed-permanent");
 }
 
 #[tokio::test]

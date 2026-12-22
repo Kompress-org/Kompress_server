@@ -217,7 +217,7 @@ pub(super) async fn save(
     stored: &Stored,
     mode: Mode,
 ) -> Result<(), Status> {
-    let actor = match mode { Mode::Save(actor) | Mode::Line(actor) | Mode::Adopt(actor) => actor, Mode::Read | Mode::Review | Mode::Issued => None };
+    let actor = match mode { Mode::Save(actor) | Mode::Line(actor) | Mode::Adopt(actor) => actor, Mode::Read | Mode::Review => None };
     let difference = stored.difference(totals);
     if difference.is_empty() {
         return Ok(());

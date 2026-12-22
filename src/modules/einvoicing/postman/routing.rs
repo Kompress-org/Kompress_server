@@ -2,7 +2,7 @@
 
 use digital_postman::{Failure, FailureKind, Provider};
 
-use super::super::format::{Issue, Severity};
+use super::super::format::{Issue, Place, Severity};
 use crate::modules::xml::XmlElement;
 
 const CBC: &str = "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2";
@@ -164,7 +164,7 @@ pub(in crate::modules::einvoicing) async fn validate(
                 digital_postman::Severity::Error => Severity::Error,
                 digital_postman::Severity::Warning => Severity::Warning,
             },
-            path: issue.path,
+            path: Place::Validator(issue.path),
             message: if issue.synthetic {
                 crate::i18n::text("server-invoice-provider-rejected")
             } else {

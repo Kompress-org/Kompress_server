@@ -53,7 +53,7 @@ fn issues(format: &Format, xml: &str, today: jiff::civil::Date) -> Vec<(Severity
         .check(&parse(xml).unwrap(), Some(today))
         .issues
         .into_iter()
-        .map(|issue| (issue.severity, issue.path))
+        .map(|issue| (issue.severity, issue.path.path().to_owned()))
         .collect()
 }
 
@@ -1444,7 +1444,7 @@ pub(super) mod database {
         let accepted = first.ok().xor(second.ok()).expect("one decision");
         assert_eq!(accepted.status(), api::DeliveryStatus::Accepted);
         assert_eq!(accepted.provider_document_id, "provider-45");
-        assert!(accepted.archive_requested && accepted.archive_id.is_none());
+        assert!(accepted.archive_id.is_none());
         let audit = accepted.reconciliation.unwrap();
         assert_eq!(audit.previous_status(), api::DeliveryStatus::Pending);
         assert_eq!(audit.evidence, decision.evidence);

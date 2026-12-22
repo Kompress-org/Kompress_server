@@ -89,7 +89,7 @@ impl Report {
     pub(in crate::modules::einvoicing) fn findings(&self) -> impl Iterator<Item = super::super::format::Issue> {
         self.issues.iter().map(|issue| super::super::format::Issue {
             severity: issue.severity,
-            path: issue.location.clone(),
+            path: super::super::format::Place::Validator(issue.location.clone()),
             message: crate::i18n::text_args("server-invoice-local-message", &[("message", issue.message.clone())]),
         })
     }

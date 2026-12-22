@@ -16,7 +16,7 @@ use super::storage::{
 use super::{postman, review, sending, transport};
 use crate::auth::rbac;
 use crate::db::DatabaseContext;
-use crate::documents::{self, DocumentState};
+use crate::documents;
 use crate::modules::{legal_archive, xml};
 
 /// The profile's schema id, if both this module and XML are enabled for it.
@@ -118,7 +118,7 @@ pub(super) fn revision<'a>(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DocumentSource {
     Draft,
-    Issued(Option<jiff::Timestamp>),
+    Issued(jiff::Timestamp),
 }
 
 struct Prepared {
@@ -151,12 +151,6 @@ impl Prepared {
     fn response(&self) -> api::CheckDocumentResponse {
         let mut response = api::CheckDocumentResponse {
             xml: self.xml.clone(),
-            issues: self
-                .checked
-                .issues
-                .iter()
-                .map(|issue| issue.to_proto())
-                .collect(),
             due_date: self
                 .checked
                 .due_date
@@ -175,30 +169,32 @@ impl Prepared {
             provider_findings_omitted: self.checked.omitted,
             sending_state: self.sending_state.into(),
             provider_check: self.checked.provider_check.into(),
+            ..Default::default()
         };
+        let mut issues = self.checked.issues.clone();
         if let Some(channel) = &self.channel && channel.disabled {
             response.can_send = false;
-            response.issues.push(Issue {
+            issues.push(Issue {
                 severity: if self.source == DocumentSource::Draft { Severity::Warning } else { Severity::Error },
-                path: channel.name.clone(),
+                path: channel.name.as_str().into(),
                 message: crate::i18n::text("server-postman-disabled"),
-            }.to_proto());
+            });
         }
         if self.checked.requires_provider && let Some(channel) = &self.channel
             && channel.protocol == Protocol::HttpPost
         {
             response.can_send = false;
-            response.issues.push(Issue {
+            issues.push(Issue {
                 severity: if self.source == DocumentSource::Draft && !self.review_sha256.is_empty() {
                     Severity::Warning
                 } else {
                     Severity::Error
                 },
-                path: channel.name.clone(),
+                path: channel.name.as_str().into(),
                 message: crate::i18n::text("server-invoice-provider-required"),
-            }.to_proto());
+            });
         }
-        super::format::describe_issues(&self.mapping, &mut response.issues);
+        response.issues = super::format::describe_issues(&self.mapping, &issues);
         response
     }
 }
@@ -223,7 +219,7 @@ fn provider_validation_follows_the_prepared_channel_for_drafts_and_issues() {
     };
     assert!(prepared.response().requires_provider_validation);
     prepared.review_sha256.clear();
-    prepared.source = DocumentSource::Issued(Some(jiff::Timestamp::now()));
+    prepared.source = DocumentSource::Issued(jiff::Timestamp::now());
     assert!(prepared.response().requires_provider_validation);
     prepared.channel.as_mut().unwrap().protocol = Protocol::Ipostar;
     assert!(prepared.response().requires_provider_validation);
@@ -244,18 +240,13 @@ enum Operation {
 
 async fn prepare(
     tx: &mut Transaction<'_, Postgres>,
-    profile: &str,
     channel_name: &str,
     revision: &DocumentRevisionRequest,
+    (snapshot, saved): (documents::DocumentDataSnapshotRow, Option<review::FrozenInvoiceXml>),
     operation: Operation,
     today: Date,
 ) -> Result<Prepared, Status> {
-    if operation == Operation::Send {
-        let schema_id = require_enabled(tx, profile).await?;
-        storage::lock_for_send(tx, schema_id, channel_name, revision).await?;
-    }
-    let (snapshot, saved) = documents::invoice_revision_on(tx, revision)
-        .await.map_err(documents::status)?;
+    let profile = &revision.profile_name;
     let source = snapshot.source_records.first()
         .ok_or_else(|| crate::error::internal("missing invoice source"))?;
     let table_id = source.table_def_id;
@@ -263,7 +254,7 @@ async fn prepare(
         .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     let record_id = source.record_id;
     let schema_id = snapshot.schema_id;
-    if snapshot.state == DocumentState::Finalized {
+    if let Some(issued_at) = snapshot.finalized_at {
         let saved = saved.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-invoice-missing-xml"))?;
         if channel_name != saved.channel {
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-invoice-wrong-channel"));
@@ -306,7 +297,7 @@ async fn prepare(
             let checked = Checked {
                 issues: vec![Issue {
                     severity: Severity::Error,
-                    path: channel_name.to_string(),
+                    path: channel_name.into(),
                     message: changed.message().into(),
                 }],
                 ..Default::default()
@@ -316,14 +307,23 @@ async fn prepare(
         if superseded {
             checked.issues.push(Issue {
                 severity: Severity::Error,
-                path: channel_name.to_string(),
+                path: channel_name.into(),
                 message: crate::i18n::text("server-invoice-newer-issue"),
             });
         } else if sending.newer_draft {
             checked.issues.push(Issue {
                 severity: Severity::Error,
-                path: channel_name.to_string(),
+                path: channel_name.into(),
                 message: crate::i18n::text("server-invoice-newer-draft"),
+            });
+        }
+        if operation == Operation::Check && sending.can_send
+            && let Some(problem) = documents::autogenerate::source_problem(tx, &snapshot).await.map_err(documents::status)?
+        {
+            checked.issues.push(Issue {
+                severity: Severity::Error,
+                path: "".into(),
+                message: problem.message().into(),
             });
         }
         if let Some(channel) = &channel {
@@ -332,13 +332,12 @@ async fn prepare(
         return Ok(Prepared {
             schema_id, channel, table_id, source_table_ids, record_id, mapping: saved.rendered_mapping()?, xml: saved.xml, checked,
             already_sent: sending.blocked, sending_state: sending.state,
-            review_sha256: String::new(), source: DocumentSource::Issued(snapshot.finalized_at), issued_validation, evidence,
+            review_sha256: String::new(), source: DocumentSource::Issued(issued_at), issued_validation, evidence,
         });
     }
     if operation == Operation::Send {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-document-finalize-first"));
     }
-    require_enabled(tx, profile).await?;
     let channel = storage::load_channel(tx, schema_id, channel_name).await?.for_document(tx, &snapshot).await?;
     let (_, format) = storage::load_format(tx, &channel.format).await?;
     let mut preview = review::preview(tx, &snapshot, &channel, &format, today, Some(jiff::Timestamp::now())).await?;
@@ -363,14 +362,26 @@ pub(crate) async fn check_document(
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *tx).await.map_err(crate::error::internal)?;
-    let mut prepared = prepare(&mut tx, &request.profile_name, &request.channel,
-        revision(&request.profile_name, request.document_revision.as_ref())?, Operation::Check, today).await?;
+    let revision = revision(&request.profile_name, request.document_revision.as_ref())?;
+    let (snapshot, saved) = documents::invoice_revision_on(&mut tx, revision).await.map_err(documents::status)?;
+    if snapshot.state == documents::DocumentState::Draft {
+        require_enabled(&mut tx, &request.profile_name).await?;
+        if let Some(problem) = documents::autogenerate::source_problem(&mut tx, &snapshot).await.map_err(documents::status)? {
+            return Ok(api::CheckDocumentResponse {
+                issues: vec![api::Issue {
+                    severity: api::Severity::Error.into(), message: problem.message().into(), ..Default::default()
+                }],
+                ..Default::default()
+            });
+        }
+    }
+    let mut prepared = prepare(&mut tx, &request.channel, revision, (snapshot, saved), Operation::Check, today).await?;
     if prepared.channel.is_some()
         && !crate::capabilities::for_profile_on(&mut tx, &request.profile_name).await?.contains(legal_archive::ID)
     {
         prepared.checked.issues.push(Issue {
             severity: Severity::Warning,
-            path: String::new(),
+            path: "".into(),
             message: crate::i18n::text("server-invoice-archive-disabled"),
         });
     }
@@ -394,15 +405,11 @@ async fn prepare_send(
     today: Date,
 ) -> Result<(Transaction<'static, Postgres>, Prepared), Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let prepared = prepare(
-        &mut tx,
-        &request.profile_name,
-        &request.channel,
-        revision(&request.profile_name, request.document_revision.as_ref())?,
-        Operation::Send,
-        today,
-    )
-    .await?;
+    let revision = revision(&request.profile_name, request.document_revision.as_ref())?;
+    let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
+    storage::lock_for_send(&mut tx, schema_id, &request.channel, revision).await?;
+    let document = documents::invoice_revision_on(&mut tx, revision).await.map_err(documents::status)?;
+    let prepared = prepare(&mut tx, &request.channel, revision, document, Operation::Send, today).await?;
     Ok((tx, prepared))
 }
 
@@ -432,10 +439,10 @@ pub(crate) async fn send_document(
             Outgoing::HttpPost
         }
         Protocol::SapiSk | Protocol::Ipostar => {
-            let created = match prepared.source {
-                DocumentSource::Issued(Some(issued_at)) => issued_at,
-                _ => jiff::Timestamp::now(),
-            }.round(jiff::Unit::Millisecond).map_err(crate::error::internal)?;
+            let DocumentSource::Issued(issued_at) = prepared.source else {
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-document-finalize-first"));
+            };
+            let created = issued_at.round(jiff::Unit::Millisecond).map_err(crate::error::internal)?;
             let metadata = routing::Metadata::for_sender(
                 &xml::parse(&prepared.xml)?, created, &channel.participant_id,
             ).map_err(xml::invalid_document)?;
@@ -744,7 +751,7 @@ fn delivery_readiness(channel: &Channel, checked: &mut Checked, severity: Severi
     let Err(problem) = ready(channel) else { return };
     checked.issues.push(Issue {
         severity,
-        path: channel.name.clone(),
+        path: channel.name.as_str().into(),
         message: problem.message().into(),
     });
 }

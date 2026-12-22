@@ -40,7 +40,8 @@ pub(crate) async fn archive_delivery(
     .execute(&mut *tx).await.map_err(crate::error::internal)?;
     let row = sqlx::query(
         "SELECT channel.name AS channel, delivery.record_id, delivery.xml, delivery.archive_id,
-                delivery.source_table_id, delivery.route, delivery.confirmed_at IS NOT NULL AS confirmed
+                delivery.source_table_id, delivery.document_run_id, delivery.document_revision,
+                delivery.route, delivery.confirmed_at IS NOT NULL AS confirmed
          FROM einvoicing_deliveries delivery
          JOIN einvoicing_channels channel ON channel.id = delivery.channel_id
          WHERE channel.schema_id = $1 AND delivery.schema_id = $1 AND delivery.id = $2
@@ -80,18 +81,16 @@ pub(crate) async fn archive_delivery(
         return Err(crate::error::data_loss("Delivered invoice XML digest mismatch"));
     }
     let mut metadata: serde_json::Value = row.get("route");
-    if let Some(revision) = delivery.document_revision {
-        let request = common::proto::kompress::legal_archive::StoreDocumentRequest {
-            profile_name: revision.profile_name,
-            document_id: revision.document_id,
-            expected_version_number: revision.expected_version_number,
-            ..Default::default()
-        };
-        let output = legal_archive::documents::store_document_on(
-            &mut tx, schema_id, &request, actor, Some(&delivery.document_sha256),
-        ).await?;
-        metadata["output_archive_id"] = output.into();
-    }
+    let request = common::proto::kompress::legal_archive::StoreDocumentRequest {
+        profile_name: profile.into(),
+        document_id: row.get("document_run_id"),
+        expected_version_number: row.get("document_revision"),
+        ..Default::default()
+    };
+    let output = legal_archive::documents::store_document_on(
+        &mut tx, schema_id, &request, actor, Some(&delivery.document_sha256),
+    ).await?;
+    metadata["output_archive_id"] = output.into();
     metadata["sent_by"] = delivery.sent_by.into();
     metadata["sent_at"] = delivery.created_at.into();
     metadata["confirmed_at"] = delivery.confirmed_at.into();

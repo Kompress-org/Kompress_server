@@ -50,13 +50,12 @@ fn states(editions: &str) -> String {
                  ) effective
                  CROSS JOIN LATERAL (
                      SELECT {blocking} AND (delivery.status <> 'failed'
-                                OR (delivery.document_run_id, delivery.document_revision) IS DISTINCT FROM (edition.run_id, edition.revision)
+                                OR (delivery.document_run_id, delivery.document_revision) <> (edition.run_id, edition.revision)
                                 OR delivery.retry_until IS NULL
                                 OR delivery.retry_until <= clock_timestamp() + INTERVAL '10 minutes') AS blocks,
-                            (delivery.document_run_id, delivery.document_revision) IS NOT DISTINCT FROM (edition.run_id, edition.revision)
+                            (delivery.document_run_id, delivery.document_revision) = (edition.run_id, edition.revision)
                             OR delivery.document_sha256 = edition.xml_sha256 AS own,
-                            COALESCE(delivery.document_run_id = edition.run_id
-                                AND delivery.document_revision > edition.revision, FALSE) AS later
+                            delivery.document_run_id = edition.run_id AND delivery.document_revision > edition.revision AS later
                  ) relation
                  WHERE delivery.schema_id = edition.schema_id AND delivery.source_table_id = edition.table_id
                    AND delivery.record_id = edition.record_id AND NOT delivery.retried

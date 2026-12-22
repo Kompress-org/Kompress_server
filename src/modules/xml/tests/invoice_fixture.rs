@@ -5,6 +5,10 @@ use crate::modules::xml::blueprint::PortableMapping;
 use serde_json::Value;
 
 pub(crate) fn render_rows(blueprint: &Value, data: &Value) -> String {
+    render_with_mapping(blueprint, data).0
+}
+
+pub(crate) fn render_with_mapping(blueprint: &Value, data: &Value) -> (String, super::super::write::RenderedMapping) {
     let portable: PortableMapping =
         serde_json::from_value(blueprint["profile"]["xml_mappings"][0].clone()).unwrap();
     let tables = blueprint["tables"].as_array().unwrap();
@@ -119,5 +123,5 @@ pub(crate) fn render_rows(blueprint: &Value, data: &Value) -> String {
             records[index].push(record);
         }
     }
-    render(&template, &records[0][0]).unwrap()
+    super::super::write::RenderedMapping::render(&template, &records[0][0], mapping).unwrap()
 }
