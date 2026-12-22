@@ -580,7 +580,7 @@ pub(super) mod database {
         .unwrap();
     }
 
-    async fn export_blueprint(db: &DatabaseContext, profile: &str) -> String {
+    pub(in crate::modules::einvoicing) async fn export_blueprint(db: &DatabaseContext, profile: &str) -> String {
         crate::table_definition::export_profile_blueprint(
             db,
             td::ExportProfileBlueprintRequest {
@@ -593,7 +593,7 @@ pub(super) mod database {
         .blueprint_json
     }
 
-    async fn import_blueprint(db: &DatabaseContext, profile: &str, json: &str, actor: uuid::Uuid) {
+    pub(in crate::modules::einvoicing) async fn import_blueprint(db: &DatabaseContext, profile: &str, json: &str, actor: uuid::Uuid) {
         let plan = crate::table_definition::plan_profile_blueprint_import(
             db,
             td::PlanProfileBlueprintImportRequest {

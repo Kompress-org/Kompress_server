@@ -42,11 +42,15 @@ fn sample_nodes(parent: &xml::XmlElement, prefix: &str, nodes: &mut Vec<XmlMappi
 }
 
 async fn invoice_record(db: &DatabaseContext, number: &str) -> i64 {
+    invoice_record_in(db, PROFILE, number).await
+}
+
+async fn invoice_record_in(db: &DatabaseContext, profile: &str, number: &str) -> i64 {
     let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
     let record = crate::tables_data::post_table_data(
         db,
         PostTableDataRequest {
-            profile_name: PROFILE.into(),
+            profile_name: profile.into(),
             table_name: "sales".into(),
             data: common::cell_input::value_writes([(
                 "Number".into(),
@@ -592,49 +596,52 @@ async fn invoice_lock_allows_another_document_and_protects_the_manual_send(pool:
     use common::proto::kompress::tables_data::{GetTableDataRequest, PutTableDataRequest};
     use crate::auth::{jwt::Claims, rbac};
     use crate::modules::einvoicing::sending::locks;
+    use crate::modules::einvoicing::tests::database::{export_blueprint, import_blueprint};
     use crate::tables_data::{self, row_locks::FreezeState};
     use storage::DeliveryStatus;
 
     let (db, writer) = setup(&pool, &["documents_text", "xml", "einvoicing"]).await;
-    let initial = draft(&db).await;
-    let schema = initial.schema_id;
-    let table = initial.source_records[0].table_def_id;
-    // Two independent designs use the same table and number column.
-    let note = documents::register_document_template_version(&pool, documents::DocumentTemplateVersionInput {
-        template_name: "delivery note".into(),
-        input_table_name: "sales".into(),
-        format: documents::DocumentFormat::PlainText,
-        source_code: "Delivery of {{number}}".into(),
-        renderer_version: common::text_template::VERSION.into(),
-        pdf_layout: None,
-        created_by: Some(writer.actor),
-    }).await.unwrap();
-    sqlx::query(
-        "INSERT INTO doc_bindings (schema_id, template_version_id, field_path, ordinal, table_definition_id, column_definition_id)
-         SELECT schema_id, $1, field_path, ordinal, table_definition_id, column_definition_id FROM doc_bindings
-         WHERE schema_id = $2 AND template_version_id = $3",
-    ).bind(note.id).bind(schema).bind(initial.template_version_id).execute(&pool).await.unwrap();
-    sqlx::query(
-        "INSERT INTO active_templates (schema_id, template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id)
-         VALUES ($1, $2, $3, $4, 'sales', $5)",
-    ).bind(schema).bind(note.template_id).bind(note.id).bind(&note.template_name).bind(table)
-        .execute(&pool).await.unwrap();
-    let id = invoice_record(&db, "FA-20").await;
-    let get = async |name: &str| documents::list_documents(&pool, PROFILE, Some(name), None, None, Some(id), 1)
+    draft(&db).await;
+    // Install two independent designs on the same table through a profile blueprint.
+    let profile = "shared_designs";
+    let note = "delivery note";
+    let source = "Delivery of {{number}}";
+    let hash = sha256_hex(source.as_bytes());
+    let mut blueprint: serde_json::Value = serde_json::from_str(&export_blueprint(&db, PROFILE).await).unwrap();
+    let designs = &mut blueprint["profile"]["documents_text"];
+    let mut template = designs["templates"][0].clone();
+    template["name"] = note.into();
+    template["source_code"] = source.into();
+    template["source_sha256"] = hash.clone().into();
+    designs["templates"].as_array_mut().unwrap().push(template);
+    for key in ["enabled_templates", "invoice_bindings"] {
+        let mut entry = designs[key][0].clone();
+        entry["template_name"] = note.into();
+        entry["template_source_sha256"] = hash.clone().into();
+        designs[key].as_array_mut().unwrap().push(entry);
+    }
+    import_blueprint(&db, profile, &blueprint.to_string(), writer.actor).await;
+    let id = invoice_record_in(&db, profile, "FA-20").await;
+    let get = async |name: &str| documents::list_documents(&pool, profile, Some(name), None, None, Some(id), 1)
         .await.unwrap().pop().unwrap();
     let invoice = get("invoice").await;
-    let delivery_note = get(&note.template_name).await;
+    let delivery_note = get(note).await;
+    let schema = invoice.schema_id;
+    let table = invoice.source_records[0].table_def_id;
+    assert_ne!(invoice.template_version_id, delivery_note.template_version_id);
+    assert_ne!(invoice.document_run_id, delivery_note.document_run_id);
+    assert_eq!(delivery_note.source_records, invoice.source_records);
     let row = async || tables_data::get_table_data(&db, GetTableDataRequest {
-        profile_name: PROFILE.into(), table_name: "sales".into(), id,
+        profile_name: profile.into(), table_name: "sales".into(), id,
     }).await.unwrap().data;
     let unlock = async || tables_data::unfreeze_row(
-        &pool, PROFILE, "sales", id, row().await["row_revision"].parse().unwrap(), Some(writer.actor), "edit",
+        &pool, profile, "sales", id, row().await["row_revision"].parse().unwrap(), Some(writer.actor), "edit",
     ).await.unwrap().freeze_state;
     sqlx::query("UPDATE einvoicing_local_validators SET revision = 1, enabled = FALSE WHERE singleton")
         .execute(&pool).await.unwrap();
     sqlx::query("UPDATE users SET role = 'accountant' WHERE id = $1")
         .bind(writer.actor).execute(&pool).await.unwrap();
-    let object = rbac::resolve_table_object(&pool, PROFILE, "sales").await.unwrap().unwrap();
+    let object = rbac::resolve_table_object(&pool, profile, "sales").await.unwrap().unwrap();
     for action in [rbac::action::READ, rbac::action::UPDATE] {
         sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, $2)")
             .bind(&object).bind(action).execute(&pool).await.unwrap();
@@ -643,10 +650,10 @@ async fn invoice_lock_allows_another_document_and_protects_the_manual_send(pool:
     rbac::reload(&pool).await.unwrap();
     let grpc = documents::grpc::DocumentDataServiceImpl { db_pool: pool.clone() };
     let revision = |number| DocumentRevisionRequest {
-        profile_name: PROFILE.into(), document_id: invoice.document_run_id, expected_version_number: number,
+        profile_name: profile.into(), document_id: invoice.document_run_id, expected_version_number: number,
     };
     let check = async |version: &DocumentRevisionRequest| service::check_document(&db, &api::CheckDocumentRequest {
-        profile_name: PROFILE.into(), channel: "out".into(), record_id: 0, document_revision: Some(version.clone()),
+        profile_name: profile.into(), channel: "out".into(), record_id: 0, document_revision: Some(version.clone()),
     }, jiff::civil::date(2027, 3, 1)).await.unwrap();
     let issue = async |version: &DocumentRevisionRequest| {
         let reviewed = check(version).await;
@@ -663,22 +670,29 @@ async fn invoice_lock_allows_another_document_and_protects_the_manual_send(pool:
     let first = revision(invoice.version_number);
     let original = issue(&first).await;
     let protected = row().await;
-    documents::finalize_document(&pool, documents::FinalizeDocumentInput {
-        profile_name: PROFILE.into(), document_run_id: delivery_note.document_run_id,
-        expected_version_number: delivery_note.version_number,
-    }, writer.actor, None).await.unwrap();
+    assert_eq!(grpc.require_document(rbac::GUEST, profile, delivery_note.document_run_id, delivery_note.version_number)
+        .await.unwrap_err().code(), tonic::Code::PermissionDenied);
+    let mut message = tonic::Request::new(FinalizeDocumentRequest {
+        revision: Some(DocumentRevisionRequest {
+            profile_name: profile.into(), document_id: delivery_note.document_run_id,
+            expected_version_number: delivery_note.version_number,
+        }),
+        pdf: None, invoice_xml: None,
+    });
+    message.extensions_mut().insert(Claims { sub: writer.actor, exp: i64::MAX, iat: 0, epoch: 0 });
+    grpc.finalize_document(message).await.unwrap();
     assert_eq!(row().await, protected);
-    let output = documents::get_document_output(&pool, PROFILE, delivery_note.document_run_id, delivery_note.version_number)
+    let output = documents::get_document_output(&pool, profile, delivery_note.document_run_id, delivery_note.version_number)
         .await.unwrap();
     assert_eq!(output.content, b"Delivery of FA-20");
-    let issued_note = get(&note.template_name).await;
+    let issued_note = get(note).await;
     assert!(issued_note.invoice_xml.is_none());
     assert_eq!(issued_note.source_records[0].row_version, get("invoice").await.source_records[0].row_version);
 
     assert_eq!(unlock().await, FreezeState::Open);
     let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
     tables_data::put_table_data(&pool, PutTableDataRequest {
-        profile_name: PROFILE.into(), table_name: "sales".into(), id,
+        profile_name: profile.into(), table_name: "sales".into(), id,
         expected_revision: row().await["row_revision"].parse().unwrap(),
         data: common::cell_input::value_writes([("Number".into(), CellValue {
             kind: Some(Kind::Text("FA-21".into())),
@@ -687,7 +701,7 @@ async fn invoice_lock_allows_another_document_and_protects_the_manual_send(pool:
     let outdated = check(&first).await;
     assert_eq!(outdated.xml, original);
     assert!(outdated.issues.iter().any(|issue| issue.message == crate::i18n::text("server-invoice-newer-draft")));
-    assert!(!service::list_sendings(&db, "accountant", PROFILE, &[first.clone()]).await.unwrap()[0].can_send);
+    assert!(!service::list_sendings(&db, "accountant", profile, &[first.clone()]).await.unwrap()[0].can_send);
     let new = revision(get("invoice").await.history.last().unwrap().last_revision);
     let xml = issue(&new).await;
     assert_ne!(xml, original);
@@ -725,11 +739,11 @@ async fn invoice_lock_allows_another_document_and_protects_the_manual_send(pool:
     finish(reserve().await, DeliveryStatus::Rejected).await;
     // A rejection leaves the manual lock in place until the user unlocks.
     assert_eq!(unlock().await, FreezeState::Open);
-    tables_data::freeze_row(&pool, PROFILE, "sales", id, row().await["row_revision"].parse().unwrap(),
+    tables_data::freeze_row(&pool, profile, "sales", id, row().await["row_revision"].parse().unwrap(),
         Some(writer.actor), "review").await.unwrap();
     let before_send = row().await["row_revision"].parse().unwrap();
     let pending = reserve().await;
-    assert!(tables_data::unfreeze_row(&pool, PROFILE, "sales", id, before_send, Some(writer.actor), "stale")
+    assert!(tables_data::unfreeze_row(&pool, profile, "sales", id, before_send, Some(writer.actor), "stale")
         .await.is_err());
     assert_eq!(unlock().await, FreezeState::Frozen);
     finish(pending, DeliveryStatus::Accepted).await;
