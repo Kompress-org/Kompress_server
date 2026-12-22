@@ -30,7 +30,7 @@ async fn design(db: &DatabaseContext, name: &str, lines: &str, linked: bool) {
             template_name: name.into(),
             input_table_name: name.into(),
             format: documents::DocumentFormat::PlainText,
-            source_code: "{{number}} {{kind}} {{original}} {{issued}} {{#items}}{{name}}{{/items}}"
+            source_code: "{{number}} {{kind}} {{original}} {{issued}} {{date}} {{currency}} {{memo}} {{#items}}{{name}}{{/items}}"
                 .into(),
             renderer_version: common::text_template::VERSION.into(),
             pdf_layout: None,
@@ -65,6 +65,9 @@ async fn design(db: &DatabaseContext, name: &str, lines: &str, linked: bool) {
         column("Kind", "text"),
         column("Original", "text"),
         column("Day", "date"),
+        column("Date", "date"),
+        column("Currency", "text"),
+        column("Memo", "text"),
     ];
     let mut detail = vec![];
     if linked {
@@ -88,6 +91,9 @@ async fn design(db: &DatabaseContext, name: &str, lines: &str, linked: bool) {
                 ("kind", "Kind"),
                 ("original", "Original"),
                 ("issued", "Day"),
+                ("date", "Date"),
+                ("currency", "Currency"),
+                ("memo", "Memo"),
                 ("items[].name", "Product"),
             ]
             .into_iter()
@@ -122,6 +128,14 @@ async fn mapping(db: &DatabaseContext, credit: bool, table: &str, lines: &str, o
     };
     for node in &mut nodes {
         match node.path.as_str() {
+            "cbc:IssueDate" => {
+                node.column = "Date".into();
+                node.value.clear();
+            }
+            "cac:TaxTotal/cbc:TaxAmount/@currencyID" | "cac:LegalMonetaryTotal/cbc:PayableAmount/@currencyID" => {
+                node.column = "Currency".into();
+                node.value.clear();
+            }
             "cbc:InvoiceTypeCode" => {
                 node.column = "Kind".into();
                 node.value.clear();
@@ -263,13 +277,14 @@ async fn scenario(pool: PgPool, linked: bool) {
         &db,
         PROFILE,
         "sales",
-        &[("Number", "FA-1"), ("Kind", "380"), ("Job", &job)],
+        &[("Number", "FA-1"), ("Kind", "380"), ("Job", &job),
+          ("Date", "2027-03-01"), ("Currency", "EUR"), ("Memo", "Agreed")],
     )
     .await;
     if !linked {
         insert_item("Owner", sale).await;
     }
-    sqlx::query("UPDATE users SET role='accountant' WHERE id=$1")
+    sqlx::query("UPDATE users SET role='accountant', timezone='Pacific/Kiritimati' WHERE id=$1")
         .bind(actor)
         .execute(&pool)
         .await
@@ -296,7 +311,7 @@ async fn scenario(pool: PgPool, linked: bool) {
     }
     let _ = rbac::init_rbac(&pool).await;
     rbac::reload(&pool).await.unwrap();
-    let (indexer_tx, _rx) = tokio::sync::mpsc::channel(64);
+    let (indexer_tx, mut rx) = tokio::sync::mpsc::channel(64);
     let exchange = EinvoicingService {
         db_pool: db.clone(),
         indexer_tx: indexer_tx.clone(),
@@ -470,6 +485,8 @@ async fn scenario(pool: PgPool, linked: bool) {
                 ("Number", "text"),
                 ("Original", "text"),
                 ("Day", "date"),
+                ("Date", "date"),
+                ("Currency", "text"),
                 ("Kind", "text"),
             ],
         )
@@ -499,9 +516,43 @@ async fn scenario(pool: PgPool, linked: bool) {
         assert_eq!(create().await.unwrap_err().message(), crate::i18n::text("server-credit-design"));
         mapping(&db, true, target, details, "Owner").await;
     }
+    if linked {
+        let table = crate::catalog::shared::table_resolution::resolve_visible_table(&db, PROFILE, target).await.unwrap();
+        crate::table_script::post_table_script(&db, common::proto::kompress::table_script::PostTableScriptRequest {
+            table_definition_id: table.table_definition_id,
+            target_column: "Memo".into(),
+            script: r#"(steel_get_column "Kind")"#.into(),
+            enforcement: common::blueprint::ScriptEnforcement::Overridable.to_proto(),
+            ..Default::default()
+        }).await.unwrap();
+    } else {
+        sqlx::raw_sql(
+            "CREATE SEQUENCE credit_attempt;
+             CREATE FUNCTION fail_first_credit() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF nextval('credit_attempt') = 1 THEN
+                     RAISE EXCEPTION 'could not serialize access' USING ERRCODE = '40001';
+                 END IF;
+                 RETURN NEW;
+             END $$;
+             CREATE CONSTRAINT TRIGGER fail_first_credit AFTER INSERT ON doc_draft_cycles
+                 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_first_credit();"
+        ).execute(&pool).await.unwrap();
+    }
+    while rx.try_recv().is_ok() {}
     let note = create().await.unwrap().into_inner();
     assert_eq!(note.table_name, target);
+    let mut indexed = Vec::new();
+    while let Ok(command) = rx.try_recv() {
+        if let crate::search::IndexCommand::BulkAddOrUpdate(data) = command {
+            indexed.push(data.table_name);
+        }
+    }
+    assert_eq!(indexed, [target, details]);
     let first = get(target, note.record_id).await;
+    let today = jiff::Timestamp::now().in_tz("Pacific/Kiritimati").unwrap().date();
+    assert_eq!((&first.data["date"], &first.data["currency"], &first.data["memo"]),
+        (&serde_json::json!(today.to_string()), &serde_json::json!("EUR"), &serde_json::json!("Agreed")));
     assert_eq!(first.data["number"], "");
     assert_eq!(first.data["kind"], "381");
     assert_eq!(first.data["original"], "FA-1");
@@ -509,6 +560,13 @@ async fn scenario(pool: PgPool, linked: bool) {
     assert_eq!(first.data["items"][0]["name"], "Original");
     edit(target, note.record_id, "Number", "CN-1").await;
     let draft = get(target, note.record_id).await;
+    if !linked {
+        let mut padded = get(target, note.record_id).await;
+        padded.data["kind"] = serde_json::json!(" 381 ");
+        let mut conn = db.acquire().await.unwrap();
+        let channel = storage::load_channel(&mut conn, padded.schema_id, "out").await.unwrap();
+        assert_eq!(channel.for_document(&mut conn, &padded).await.unwrap().mapping, "CreditNote");
+    }
     // Issue half the invoice. The second credit may still be reviewed in
     // full until the first is confirmed sent.
     let full = xml::service::get_mapping(&db, PROFILE, "CreditNote")
@@ -567,6 +625,14 @@ async fn scenario(pool: PgPool, linked: bool) {
             .bind(object).execute(&pool).await.unwrap();
         rbac::reload(&pool).await.unwrap();
         assert!(check().await.review_sha256.is_empty());
+        let target = rbac::resolve_table_object(&pool, PROFILE, target).await.unwrap().unwrap();
+        sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant' AND object = $1 AND action = 'read'")
+            .bind(target).execute(&pool).await.unwrap();
+        rbac::reload(&pool).await.unwrap();
+        let stale = exchange.create_credit_note(request(actor, api::CreateCreditNoteRequest {
+            document_revision: Some(revision(&first)),
+        })).await.unwrap_err();
+        assert_eq!(stale.code(), tonic::Code::PermissionDenied);
     }
 }
 

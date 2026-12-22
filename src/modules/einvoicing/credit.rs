@@ -125,6 +125,7 @@ impl Channel {
                 .ok_or_else(|| i18n::status(Code::FailedPrecondition, "server-credit-type"))?;
             match value_at(&document.data, &path_segments(&path).map_err(internal)?)
                 .and_then(Value::as_str)
+                .map(str::trim)
             {
                 Some("381") => Kind::CreditNote,
                 _ => Kind::Invoice,
@@ -349,9 +350,10 @@ impl CopyPlan {
         let mut skip = crate::modules::vat::calculated_columns(connection, target).await?;
         skip.extend(
             sqlx::query_scalar::<_, String>(
-                "SELECT target_column FROM table_scripts WHERE table_definitions_id = $1",
+                "SELECT target_column FROM table_scripts WHERE table_definitions_id = $1 AND enforcement = $2",
             )
             .bind(target)
+            .bind(common::blueprint::ScriptEnforcement::Strict.as_db())
             .fetch_all(&mut *connection)
             .await
             .map_err(internal)?,
@@ -370,18 +372,20 @@ impl CopyPlan {
         // The invoice number and calculated totals must never become inputs,
         // even when a design binds the same column at several paths.
         let mut ignored = HashSet::new();
-        for node in &mapping.nodes {
+        for node in mapping.nodes.iter().filter(|n| n.direction.exports()) {
             if let Source::Column { column, .. } = &node.source
+                && node.path.attribute.is_none()
                 && (matches_path(mapping, &node.path, &[(CBC, "ID")])
-                    || node.path.elements.iter().any(|e| {
-                        e.name.local == "LegalMonetaryTotal" || e.name.local == "TaxTotal"
+                    || node.path.elements.iter().rev().skip(1).any(|step| {
+                        matches!(step.name.local.as_str(), "LegalMonetaryTotal" | "TaxTotal")
+                            && mapping.namespaces.iter().any(|(prefix, ns)| prefix == &step.name.prefix && ns == CAC)
                     }))
             {
                 ignored.insert(column.id);
             }
         }
         columns.retain(|c| {
-            c.accepts_record_input()
+            (c.accepts_record_input() || c.field_type.is_currency())
                 && !skip.contains(&c.physical_name)
                 && !ignored.contains(&c.id)
                 && !common::system_column::is_system_column(&c.physical_name)
@@ -500,6 +504,7 @@ impl CopyPlan {
         &self,
         mapping: &Mapping,
         original: &correction::Original,
+        today: jiff::civil::Date,
         row: &mut HashMap<String, Cell>,
     ) -> Result<(), Status> {
         let reference = [(CAC, "BillingReference"), (CAC, "InvoiceDocumentReference")];
@@ -512,6 +517,8 @@ impl CopyPlan {
             };
             let text = if matches_path(mapping, &node.path, &[(CBC, "CreditNoteTypeCode")]) {
                 "381".into()
+            } else if matches_path(mapping, &node.path, &[(CBC, "IssueDate")]) {
+                today.to_string()
             } else if matches_path(
                 mapping,
                 &node.path,
@@ -543,6 +550,18 @@ pub(super) async fn create(
     role: &str,
     revision: &DocumentRevisionRequest,
 ) -> Result<CreateCreditNoteResponse, Status> {
+    crate::tables_data::retry::retry_transaction("credit note", || {
+        create_attempt(db, indexer, &writer, role, revision)
+    }).await
+}
+
+async fn create_attempt(
+    db: &DatabaseContext,
+    indexer: &mpsc::Sender<IndexCommand>,
+    writer: &xml::Writer,
+    role: &str,
+    revision: &DocumentRevisionRequest,
+) -> Result<CreateCreditNoteResponse, Status> {
     let profile = &revision.profile_name;
     let mut tx = db.begin().await.map_err(internal)?;
     // The inserts can run aggregate scripts and must see the same owner and mapping.
@@ -551,18 +570,10 @@ pub(super) async fn create(
         .await
         .map_err(internal)?;
     let schema = service::require_enabled(&mut tx, profile).await?;
-    let (snapshot, issue) = documents::invoice_revision_on(&mut tx, revision)
+    let (snapshot, issue) = documents::read_invoice_revision_on(&mut tx, revision, Some(role))
         .await
         .map_err(documents::status)?;
     let invalid = || i18n::status(Code::FailedPrecondition, "server-credit-issued");
-    let tables: HashSet<_> = snapshot
-        .source_records
-        .iter()
-        .map(|s| s.table_def_id)
-        .collect();
-    for table in tables {
-        rbac::authorize_catalogue_read_on(&mut tx, role, table).await?;
-    }
     let issue = issue.ok_or_else(invalid)?;
     let issued_mapping = issue.mapping()?;
     let key = (snapshot.document_run_id, snapshot.version_number);
@@ -627,7 +638,8 @@ pub(super) async fn create(
     let mut row = header
         .copy(&mut tx, &snapshot.source_records, &fields)
         .await?;
-    header.reference(&mapping, &original, &mut row)?;
+    let today = jiff::Timestamp::now().in_tz(&writer.timezone).map_err(internal)?.date();
+    header.reference(&mapping, &original, today, &mut row)?;
     let insert = |table: &str, data| TransactionalInsert {
         profile_name: profile.clone(),
         table_name: table.into(),

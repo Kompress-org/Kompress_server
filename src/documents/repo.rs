@@ -375,6 +375,14 @@ pub(crate) async fn invoice_revision_on(
     tx: &mut Transaction<'_, Postgres>,
     revision: &DocumentRevisionRequest,
 ) -> Result<(DocumentDataSnapshotRow, Option<FrozenInvoiceXml>)> {
+    read_invoice_revision_on(tx, revision, None).await
+}
+
+pub(crate) async fn read_invoice_revision_on(
+    tx: &mut Transaction<'_, Postgres>,
+    revision: &DocumentRevisionRequest,
+    role: Option<&str>,
+) -> Result<(DocumentDataSnapshotRow, Option<FrozenInvoiceXml>)> {
     let run = revision.document_id;
     let version = revision.expected_version_number;
     if run <= 0 || version <= 0 {
@@ -383,6 +391,12 @@ pub(crate) async fn invoice_revision_on(
     let context = profile_context(tx, &revision.profile_name).await?;
     let snapshot = snapshot_on(tx, &context, run, SnapshotSelection::Revision(version)).await?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
+    if let Some(role) = role {
+        let tables = snapshot.source_records.iter().map(|s| s.table_def_id).collect::<std::collections::BTreeSet<_>>();
+        for table in tables {
+            crate::auth::rbac::authorize_catalogue_read_on(tx, role, table).await?;
+        }
+    }
     if snapshot.state == DocumentState::Draft {
         if !snapshot.history.last().is_some_and(|head| !head.finalized && head.last_revision == version) {
             return Err(crate::i18n::status(tonic::Code::Aborted, "server-eaf7a715ee6a").into());
