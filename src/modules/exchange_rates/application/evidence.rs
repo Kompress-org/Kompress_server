@@ -5,7 +5,8 @@ use sqlx::PgPool;
 use sqlx::Row;
 use tonic::Status;
 
-use crate::column_types::money::format_decimal;
+use crate::column_types::money::{format_decimal, round_money};
+use crate::currency_conversion::{ConversionDetails, ConversionQuote, ConversionRequest};
 use crate::column_types::stored_money::read_money;
 
 const DEFAULT_EVIDENCE_LIMIT: i32 = 100;
@@ -23,18 +24,62 @@ const EVIDENCE_COLUMNS: &str = r#"evidence.id, evidence.original_amount, evidenc
             metadata.reason AS selection_reason, metadata.provider_evidence::JSONB,
             (metadata.usage::JSONB ->> 'row_revision')::BIGINT AS row_revision"#;
 
-pub(crate) async fn review_evidence(
+/// The conversion ID comes from the live source line locked by the posting transaction.
+pub(crate) async fn accepted_posting_quote(
+    conn: &mut sqlx::PgConnection, request: &ConversionRequest, id: i64,
+) -> Result<Option<ConversionQuote>, Status> {
+    let row = evidence_row(conn, &request.profile_name, id).await?;
+    let selection = row.try_get::<serde_json::Value, _>("selection").map_err(row_read_error)?;
+    let stored: crate::currency_conversion::CurrencyConversionOptions =
+        serde_json::from_value(selection["options"].clone()).map_err(crate::error::internal)?;
+    let accepted = super::options::parse_selection(&stored)?;
+    if row.try_get::<String, _>("original_currency").map_err(row_read_error)? != request.original.currency().iso_alpha_code
+        || row.try_get::<String, _>("accounting_currency").map_err(row_read_error)? != request.target_currency.iso_alpha_code
+        || row.try_get::<jiff_sqlx::Date, _>("conversion_basis_date").map_err(row_read_error)?.to_jiff() != request.basis_date
+        || request.options.as_ref().is_none_or(|options| options.module_id != stored.module_id)
+        || super::options::selection_for_request(request)? != Some(accepted)
+    {
+        return Ok(None);
+    }
+    let target_units = crate::column_types::stored_decimal::read(&row, "accounting_units").map_err(row_read_error)?;
+    let source_units = crate::column_types::stored_decimal::read(&row, "foreign_units").map_err(row_read_error)?;
+    let converted = super::DirectQuote::new(
+        super::CurrencyCode::from_iso(request.target_currency), target_units,
+        super::CurrencyCode::from_iso(request.original.currency()), source_units,
+    ).and_then(|quote| quote.convert(request.original)).map_err(super::service::error)?;
+    Ok(Some(ConversionQuote {
+        converted: round_money(converted, request.rounding),
+        details: ConversionDetails {
+            target_units: Some(target_units),
+            source_units: Some(source_units),
+            source_id: row.try_get("source_id").map_err(row_read_error)?,
+            method: row.try_get("determination_method").map_err(row_read_error)?,
+            context: row.try_get("conversion_context").map_err(row_read_error)?,
+            rate_date: row.try_get::<Option<jiff_sqlx::Date>, _>("rate_date").map_err(row_read_error)?.map(|date| date.to_jiff()),
+            reason: row.try_get("selection_reason").map_err(row_read_error)?,
+            evidence: row.try_get("provider_evidence").map_err(row_read_error)?,
+        },
+    }))
+}
+
+async fn evidence_row(
     conn: &mut sqlx::PgConnection, profile: &str, id: i64,
-) -> Result<(ConversionEvidence, serde_json::Value), Status> {
+) -> Result<sqlx::postgres::PgRow, Status> {
     let (_, conversions) = super::storage::source(&mut *conn, profile, super::storage::CONVERSIONS)
         .await?.ok_or_else(|| crate::error::internal("Conversions table is missing"))?;
     let (_, metadata) = super::storage::source(&mut *conn, profile, super::storage::METADATA)
         .await?.ok_or_else(|| crate::error::internal("Conversion metadata table is missing"))?;
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {EVIDENCE_COLUMNS}, metadata.requested_selection::JSONB AS selection
          FROM {} evidence JOIN {} metadata ON metadata.id = evidence.metadata_id
          WHERE evidence.id = $1", conversions.read_sql(), metadata.read_sql(),
-    ))).bind(id).fetch_one(conn).await.map_err(row_read_error)?;
+    ))).bind(id).fetch_one(conn).await.map_err(row_read_error)
+}
+
+pub(crate) async fn review_evidence(
+    conn: &mut sqlx::PgConnection, profile: &str, id: i64,
+) -> Result<(ConversionEvidence, serde_json::Value), Status> {
+    let row = evidence_row(conn, profile, id).await?;
     let selection = row.try_get("selection").map_err(row_read_error)?;
     let mut evidence = row_to_evidence(row)?;
     // Preview rolls back the insert. Confirmation allocates its own ID and creation time.

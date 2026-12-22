@@ -311,24 +311,18 @@ async fn plan_source(
     )
     .await?;
     let mut lines = vec![PlannedLine {
-        account_id, posting, component: SourceComponent::Primary, conversion_options, accounting_amount: Decimal::ZERO,
+        account_id, posting, component: SourceComponent::Primary, conversion_options,
     }];
     if let Some(rounding) = rounding {
         lines.push(PlannedLine { account_id, posting: rounding.settlement,
-            component: SourceComponent::RoundingSettlement, conversion_options: None, accounting_amount: Decimal::ZERO });
+            component: SourceComponent::RoundingSettlement, conversion_options: None });
         lines.push(PlannedLine { account_id: rounding.result_account, posting: rounding.result,
-            component: SourceComponent::RoundingResult, conversion_options: None, accounting_amount: Decimal::ZERO });
-    }
-    for line in &mut lines {
-        line.accounting_amount = super::journal::preview_journal_amount(tx, &relations,
-            &line.posting.lines()[0].money(), &accounting_currency, tax_point_date,
-            line.conversion_options.clone()).await?;
+            component: SourceComponent::RoundingResult, conversion_options: None });
     }
     Ok(Some(SourcePlan { journal_id, accounting_currency, posting_date: tax_point_date, lines }))
 }
 
 struct PlannedLine {
-    accounting_amount: Decimal,
     account_id: i64,
     posting: ValidatedPosting,
     component: SourceComponent,
@@ -800,6 +794,7 @@ async fn persist_posting(
     posting: &ValidatedPosting,
     component: SourceComponent,
     conversion_options: Option<CurrencyConversionOptions>,
+    accepted: Option<crate::currency_conversion::ConversionQuote>,
     selected_by_user_id: Option<Uuid>,
     corrects_line_id: Option<i64>,
 ) -> Result<(), Status> {
@@ -818,6 +813,7 @@ async fn persist_posting(
         accounting_currency,
         posting_date,
         conversion_options,
+        accepted,
         selected_by_user_id,
     )
     .await?;
@@ -956,38 +952,6 @@ async fn effective_source_lines(
     })).collect()
 }
 
-async fn unchanged_line(
-    tx: &mut Transaction<'_, Postgres>,
-    relations: &crate::modules::accounting::relations::AccountingRelations,
-    old: &SourceLine, new: &PlannedLine, plan: &SourcePlan,
-) -> Result<bool, Status> {
-    let line = &new.posting.lines()[0];
-    if old.journal_book_id != plan.journal_id
-        || old.account_ref != new.account_id
-        || old.posting_date.to_jiff() != plan.posting_date
-        || old.amount != new.accounting_amount
-    {
-        return Ok(false);
-    }
-    if line.money().currency().iso_alpha_code == plan.accounting_currency {
-        return Ok(old.original_amount.is_none() && old.amount == line.amount());
-    }
-    if old.original_amount != Some(line.amount())
-        || old.original_currency.as_deref() != Some(line.money().currency().iso_alpha_code) {
-        return Ok(false);
-    }
-    let Some(proof) = old.conversion_evidence_id else { return Ok(false); };
-    let (_, conversions) = crate::modules::exchange_rates::application::storage::source(&mut **tx, relations.profile_name(), "conversions")
-        .await?.ok_or_else(|| crate::error::internal("Conversions table is missing"))?;
-    let (_, metadata) = crate::modules::exchange_rates::application::storage::source(&mut **tx, relations.profile_name(), "rate_evidence")
-        .await?.ok_or_else(|| crate::error::internal("Conversion metadata table is missing"))?;
-    let options = sqlx::query_scalar::<_, serde_json::Value>(sqlx::AssertSqlSafe(format!(
-        "SELECT metadata.requested_selection -> 'options' FROM {} conversion JOIN {} metadata ON metadata.id = conversion.metadata_id WHERE conversion.id = $1",
-        conversions.read_sql(), metadata.read_sql()
-    ))).bind(proof).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-    Ok(options == serde_json::to_value(&new.conversion_options).map_err(crate::error::internal)?)
-}
-
 async fn append_storno(
     tx: &mut Transaction<'_, Postgres>,
     relations: &crate::modules::accounting::relations::AccountingRelations,
@@ -1010,13 +974,26 @@ async fn apply_source_plan(
     let relations = resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
     let mut old_lines = effective_source_lines(tx, &relations, table, record).await?;
     for new in &plan.lines {
-        let side = new.posting.lines()[0].side().as_str();
-        let old = old_lines.iter().position(|old| old.source_component == new.component.storage() && old.side == side)
+        let line = &new.posting.lines()[0];
+        let old = old_lines.iter().position(|old| old.source_component == new.component.storage())
             .map(|index| old_lines.remove(index));
         let mut root = None;
+        let mut accepted = None;
         if let Some(old) = old {
-            if unchanged_line(tx, &relations, &old, new, plan).await? { continue; }
-            if old.account_ref == new.account_id && old.journal_book_id == plan.journal_id {
+            let request = super::journal::journal_conversion_request(&relations, &line.money(),
+                &plan.accounting_currency, plan.posting_date, new.conversion_options.clone())?;
+            if let (Some(proof), Some(request)) = (old.conversion_evidence_id, &request) {
+                accepted = crate::modules::exchange_rates::application::accepted_posting_quote(
+                    tx, request, proof,
+                ).await?;
+            }
+            if old.account_ref == new.account_id && old.journal_book_id == plan.journal_id
+                && old.side == line.side().as_str() {
+                let same_amount = match request {
+                    None => old.original_amount.is_none() && old.amount == line.amount(),
+                    Some(_) => accepted.is_some() && old.original_amount == Some(line.amount()),
+                };
+                if old.posting_date.to_jiff() == plan.posting_date && same_amount { continue; }
                 root = Some(old.corrects_line_id.unwrap_or(old.id));
             }
             let storno_journal = old.journal_book_id;
@@ -1024,7 +1001,7 @@ async fn apply_source_plan(
         }
         persist_posting(tx, &relations, plan.journal_id, table, record, revision, new.account_id,
             &plan.accounting_currency, plan.posting_date, &new.posting, new.component,
-            new.conversion_options.clone(), actor, root).await?;
+            new.conversion_options.clone(), accepted, actor, root).await?;
     }
     for old in old_lines {
         let storno_journal = old.journal_book_id;

@@ -58,6 +58,10 @@ fn accounting_table(profile_name: &str) -> PostTableDefinitionRequest {
             rounding: MoneyRounding::None.into(),
             currency: "CZK".to_string(),
             ..Default::default()
+        }, ColumnDefinition {
+            name: "description".into(),
+            field_type: "text".into(),
+            ..Default::default()
         }],
         row_display_columns: vec!["name".to_string()],
         ..Default::default()
@@ -555,4 +559,122 @@ async fn ordinary_conversion_columns_on_accounting_sources_get_new_proofs() {
     assert_eq!(read.data["row_revision"], updated.row_revision.to_string());
     assert!(f.conversion_exists(first_proof).await);
     assert!(f.conversion_exists(second_proof).await);
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, sqlx::FromRow)]
+struct PostedRate {
+    id: i64,
+    credit: bool,
+    corrects_line_id: Option<i64>,
+    amount: rust_decimal::Decimal,
+    conversion_evidence_id: i64,
+    source_units: rust_decimal::Decimal,
+    observation_id: i64,
+}
+
+async fn posted_rates(f: &Fixture, id: i64) -> Vec<PostedRate> {
+    let schema: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
+        .bind(&f.profile_name).fetch_one(&f.pool).await.unwrap();
+    sqlx::query_as(
+        "SELECT line.id, line.side = 'credit' AS credit, line.corrects_line_id,
+                line.amount, line.conversion_evidence_id, evidence.source_units,
+                (evidence.provider_evidence ->> 'official_observation_id')::BIGINT AS observation_id
+         FROM journal_lines line
+         JOIN conversions c ON c.schema_id = $1 AND c.id = line.conversion_evidence_id
+         JOIN rate_evidence evidence ON evidence.schema_id = $1 AND evidence.id = c.metadata_id
+         WHERE line.schema_id = $1 AND line.source_record_id = $2 ORDER BY line.id",
+    ).bind(schema).bind(id).fetch_all(&f.pool).await.unwrap()
+}
+
+async fn corrected_publication() -> (Fixture, i64, PostedRate) {
+    let f = fixture().await;
+    let account = f.account("2212", "CZK").await;
+    crate::common::published_rate_fixture(&f.pool, "2026-08-12", "CZK", "1.10").await;
+    let (id, _) = f.post_mode(&account, "none", None, None).await;
+    let before = posted_rates(&f, id).await;
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].source_units, rust_decimal::Decimal::new(110, 2));
+    crate::common::published_rate_fixture(&f.pool, "2026-08-12", "CZK", "1.20").await;
+    crate::common::published_rate_fixture(&f.pool, "2026-08-13", "CZK", "1.25").await;
+    (f, id, before[0])
+}
+
+async fn edit_after_correction(
+    f: &Fixture, id: i64, edits: impl IntoIterator<Item = (&'static str, Value)>, rate_date: &str,
+) -> Vec<PostedRate> {
+    put_table_data_for_actor_timezone(&f.pool, PutTableDataRequest {
+        profile_name: f.profile_name.clone(), table_name: TABLE.into(), id, expected_revision: f.current_revision(id).await,
+        data: value_writes(edits.into_iter().map(|(column, value)| (column.into(), value))),
+    }, f.actor, &f.indexer, "Europe/Bratislava", Some("SK")).await.unwrap();
+    let after = posted_rates(f, id).await;
+    let row = get_table_data(&f.pool, GetTableDataRequest {
+        profile_name: f.profile_name.clone(), table_name: TABLE.into(), id,
+    }).await.unwrap();
+    assert_eq!(row.data[LINK], after.last().unwrap().conversion_evidence_id.to_string());
+    assert_eq!(row.data["rate date"], rate_date);
+    after
+}
+
+#[tokio::test]
+#[serial]
+async fn accepted_rate_description_edit_leaves_posting_untouched() {
+    let (f, id, before) = corrected_publication().await;
+    let after = edit_after_correction(&f, id, [("description", text("Updated"))], "2026-08-12").await;
+    assert_eq!(after, [before]);
+}
+
+#[tokio::test]
+#[serial]
+async fn accepted_rate_amount_edit_reuses_publication() {
+    let (f, id, before) = corrected_publication().await;
+    let after = edit_after_correction(&f, id, [("debit", money_cell("110", "CZK"))], "2026-08-12").await;
+    assert_eq!(after.len(), 3);
+    assert_eq!(after[1].amount, -before.amount);
+    assert_ne!(after[2].conversion_evidence_id, before.conversion_evidence_id);
+    assert_eq!(after[2].amount, rust_decimal::Decimal::from(100));
+    assert_eq!(after[2].source_units, before.source_units);
+    assert_eq!(after[2].observation_id, before.observation_id);
+
+    let second = edit_after_correction(&f, id, [("debit", money_cell("220", "CZK"))], "2026-08-12").await;
+    assert_eq!(second.len(), 5);
+    assert_eq!(second[4].amount, rust_decimal::Decimal::from(200));
+    assert_eq!(second[4].observation_id, before.observation_id);
+    let unchanged = edit_after_correction(&f, id, [("description", text("Updated"))], "2026-08-12").await;
+    assert_eq!(unchanged, second);
+}
+
+#[tokio::test]
+#[serial]
+async fn accepted_rate_side_flip_keeps_publication() {
+    let (f, id, before) = corrected_publication().await;
+    let after = edit_after_correction(&f, id, [
+        ("debit", money_cell("0", "CZK")), ("credit", money_cell("2500", "CZK")),
+    ], "2026-08-12").await;
+    assert_eq!(after.len(), 3);
+    assert!(after[2].credit);
+    assert_eq!(after[2].corrects_line_id, None);
+    assert_eq!(after[2].amount, before.amount);
+    assert_eq!(after[2].observation_id, before.observation_id);
+}
+
+#[tokio::test]
+#[serial]
+async fn accepted_rate_mode_change_takes_corrected_publication() {
+    let (f, id, before) = corrected_publication().await;
+    let after = edit_after_correction(&f, id, [
+        ("rate mode", text("date")), ("rate date", temporal("2026-08-12")),
+    ], "2026-08-12").await;
+    assert_eq!(after.len(), 3);
+    assert_ne!(after[2].observation_id, before.observation_id);
+    assert_eq!(after[2].source_units, rust_decimal::Decimal::new(120, 2));
+}
+
+#[tokio::test]
+#[serial]
+async fn accepted_rate_date_edit_gets_new_publication() {
+    let (f, id, _) = corrected_publication().await;
+    let after = edit_after_correction(&f, id, [("tax_point_date", temporal("2026-08-14"))], "2026-08-13").await;
+    assert_eq!(after.len(), 3);
+    assert_eq!(after[2].amount, rust_decimal::Decimal::from(2000));
+    assert_eq!(after[2].source_units, rust_decimal::Decimal::new(125, 2));
 }

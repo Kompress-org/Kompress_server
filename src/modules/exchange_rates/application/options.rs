@@ -19,6 +19,17 @@ pub fn conversion_options(
     })
 }
 
+pub(super) fn parse_selection(options: &CurrencyConversionOptions) -> Result<ExchangeRateSelection, Status> {
+    let selection = serde_json::from_str(&options.options_json).map_err(|error| {
+        crate::i18n::status_args(
+            tonic::Code::InvalidArgument,
+            "server-template-ed84b47f03d9",
+            &[("detail0", format!("{}", error))],
+        )
+    })?;
+    Selection::from_proto(selection).map(|selection| selection.to_proto())
+}
+
 pub(super) fn selection_for_request(
     request: &ConversionRequest,
 ) -> Result<Option<ExchangeRateSelection>, Status> {
@@ -26,16 +37,7 @@ pub(super) fn selection_for_request(
         ConversionPurpose::Posting | ConversionPurpose::RowValue => request
             .options
             .as_ref()
-            .map(|options| {
-                let selection = serde_json::from_str(&options.options_json).map_err(|error| {
-                    crate::i18n::status_args(
-                        tonic::Code::InvalidArgument,
-                        "server-template-ed84b47f03d9",
-                        &[("detail0", format!("{}", error))],
-                    )
-                })?;
-                Selection::from_proto(selection).map(|selection| selection.to_proto())
-            })
+            .map(parse_selection)
             .transpose(),
         ConversionPurpose::ClosingValuation {
             policy,

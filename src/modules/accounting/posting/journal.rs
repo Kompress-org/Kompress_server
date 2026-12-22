@@ -259,6 +259,7 @@ async fn post_journal_changes(
             &accounting_currency,
             transaction_date,
             conversion_options,
+            None,
             actor,
         )
         .await?;
@@ -1045,6 +1046,7 @@ pub async fn correct_journal(
             &accounting_currency,
             correction_date,
             conversion_options,
+            None,
             Some(corrected_by_user_id),
         )
         .await?;
@@ -1706,7 +1708,7 @@ fn row_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!("Failed to read journal: {}", error))
 }
 
-fn journal_conversion_request(
+pub(super) fn journal_conversion_request(
     relations: &AccountingRelations, money: &IsoMoney, accounting_currency: &str,
     conversion_basis_date: Date, conversion_options: Option<CurrencyConversionOptions>,
 ) -> Result<Option<ConversionRequest>, Status> {
@@ -1754,17 +1756,6 @@ pub(crate) async fn preview_journal_conversions(
     Ok(conversions)
 }
 
-pub(super) async fn preview_journal_amount(
-    tx: &mut Transaction<'_, Postgres>, relations: &AccountingRelations,
-    money: &IsoMoney, accounting_currency: &str, date: Date,
-    options: Option<CurrencyConversionOptions>,
-) -> Result<Decimal, Status> {
-    let Some(request) = journal_conversion_request(relations, money, accounting_currency, date, options)? else {
-        return Ok(*money.amount());
-    };
-    Ok(*crate::currency_conversion::preview(tx, &request).await?.converted.amount())
-}
-
 pub(super) async fn prepare_journal_amount(
     tx: &mut Transaction<'_, Postgres>,
     relations: &AccountingRelations,
@@ -1774,6 +1765,7 @@ pub(super) async fn prepare_journal_amount(
     accounting_currency: &str,
     conversion_basis_date: Date,
     conversion_options: Option<CurrencyConversionOptions>,
+    accepted: Option<crate::currency_conversion::ConversionQuote>,
     selected_by_user_id: Option<Uuid>,
 ) -> Result<PreparedJournalAmount, Status> {
     let Some(request) = journal_conversion_request(relations, money, accounting_currency,
@@ -1789,15 +1781,11 @@ pub(super) async fn prepare_journal_amount(
     };
     let actor = selected_by_user_id
         .ok_or_else(|| crate::error::internal("Currency conversion requires an acting user"))?;
-    let conversion = crate::currency_conversion::convert(
-        tx,
-        &request,
-        ConversionContext {
-            actor,
-            target: ConversionTarget::Record(posted_value),
-        },
-    )
-    .await?;
+    let context = ConversionContext { actor, target: ConversionTarget::Record(posted_value) };
+    let conversion = match accepted {
+        Some(quote) => crate::currency_conversion::record_posting_quote(tx, &request, context, quote).await?,
+        None => crate::currency_conversion::convert(tx, &request, context).await?,
+    };
     Ok(PreparedJournalAmount {
         amount: conversion.conversion.converted,
         conversion: Some(conversion.conversion),
