@@ -237,6 +237,7 @@ pub async fn hydrate_script_dependencies(
                         source_table: request.table_name.clone(),
                         source_id: request.row_id,
                         source_column: conversion.accepted,
+                        basis_date: None,
                     });
                 }
                 _ => return Err(crate::i18n::status_args(

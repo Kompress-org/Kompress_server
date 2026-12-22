@@ -90,5 +90,6 @@ CREATE TABLE table_row_waiting (
     source_table TEXT NOT NULL,
     source_id BIGINT NOT NULL,
     source_column TEXT NOT NULL,
+    basis_date DATE,
     PRIMARY KEY (table_definition_id, row_id, target_column)
 );

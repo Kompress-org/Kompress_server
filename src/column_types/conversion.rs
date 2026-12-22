@@ -947,6 +947,7 @@ impl<'a> SettlementPlan<'a> {
                 source_table: context.source.relation.clone(),
                 source_id: context.record_id,
                 source_column: column.accepted.clone(),
+                basis_date: saved.date.map(|date| date.to_string()),
             }));
         }
         self.rates.push(PlannedRate { column, input: saved, quote, accepted, changed });

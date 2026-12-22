@@ -793,19 +793,20 @@ pub(crate) async fn aggregate_dependency_value(
             live_source = Some((target, column));
         } else {
             let query = format!(
-                "SELECT w.reason, w.source_table, w.source_id, w.source_column
+                "SELECT w.reason, w.source_table, w.source_id, w.source_column, w.basis_date
                  FROM ({reachable}) r JOIN table_row_waiting w ON w.row_id = r.id
                  WHERE w.table_definition_id = $2 AND w.target_column = $3
-                 ORDER BY w.row_id LIMIT 1",
+                 ORDER BY w.basis_date NULLS FIRST, w.row_id LIMIT 1",
             );
-            if let Some((reason, source_table, source_id, source_column)) =
-                sqlx::query_as::<_, (String, String, i64, String)>(sqlx::AssertSqlSafe(query))
+            if let Some((reason, source_table, source_id, source_column, date)) =
+                sqlx::query_as::<_, (String, String, i64, String, Option<jiff_sqlx::Date>)>(sqlx::AssertSqlSafe(query))
                     .bind(start_row_id).bind(target).bind(column)
                     .fetch_optional(&mut **tx).await.map_err(read_error)?
             {
                 waiting::merge(issue, Some(FieldState {
                     state: common::proto::kompress::tables_data::ValueState::Waiting.into(),
                     reason, source_table, source_id, source_column,
+                    basis_date: date.map(|d| d.to_jiff().to_string()),
                 }));
                 return Ok(ScriptValue::Empty);
             }

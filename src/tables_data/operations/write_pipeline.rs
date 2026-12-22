@@ -679,18 +679,19 @@ impl RowWrite<'_> {
         for column in self.schema.columns.iter().filter(|column| is_ledger_backed(column)) {
             self.waiting.remove(&column.name);
         }
-        let rows = sqlx::query_as::<_, (String, String, String, i64, String)>(
-            "SELECT DISTINCT ON (p.target_column) p.target_column, w.reason, w.source_table, w.source_id, w.source_column
+        let rows = sqlx::query_as::<_, (String, String, String, i64, String, Option<jiff_sqlx::Date>)>(
+            "SELECT DISTINCT ON (p.target_column) p.target_column, w.reason, w.source_table, w.source_id, w.source_column, w.basis_date
              FROM pending_ledger_inputs p
              JOIN table_row_waiting w ON w.table_definition_id = p.source_table_id
                  AND w.row_id = p.source_row_id AND w.target_column = p.source_column
              WHERE p.target_table_id = $1 AND p.target_row_id = $2
-             ORDER BY p.target_column, p.source_table_id, p.source_row_id, p.source_column",
+             ORDER BY p.target_column, w.basis_date NULLS FIRST, p.source_table_id, p.source_row_id, p.source_column",
         ).bind(self.schema.id).bind(existing.id).fetch_all(&mut **tx).await.map_err(internal)?;
-        for (name, reason, source_table, source_id, source_column) in rows {
+        for (name, reason, source_table, source_id, source_column, date) in rows {
             self.effective.insert(name.clone(), Cell::Empty);
             self.waiting.insert(name, FieldState {
                 state: ValueState::Waiting.into(), reason, source_table, source_id, source_column,
+                basis_date: date.map(|d| d.to_jiff().to_string()),
             });
         }
         Ok(())

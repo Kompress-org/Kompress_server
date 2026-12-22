@@ -2,6 +2,8 @@
 use std::collections::HashMap;
 
 use common::proto::kompress::tables_data::{FieldState, ValueState};
+use jiff::civil::Date;
+use jiff_sqlx::ToSqlx;
 use sqlx::{PgConnection, Postgres, Transaction, types::Json};
 use tonic::Status;
 
@@ -13,10 +15,14 @@ use crate::steel::snapshot::saved_link_version;
 pub(crate) type States = HashMap<String, FieldState>;
 pub(crate) const SNAPSHOT: &str = "$waiting";
 
-/// Invalid dominates Waiting regardless of the order in which inputs are read.
+/// A copy of several unresolved inputs must block the earliest affected period.
+/// An unknown date blocks every period. Invalid always dominates Waiting.
 pub(crate) fn merge(current: &mut Option<FieldState>, next: Option<FieldState>) {
+    let basis = |state: &FieldState| state.basis_date.as_deref().and_then(|date| date.parse::<Date>().ok());
     if let Some(state) = next
-        && (current.is_none() || state.state == ValueState::Invalid as i32)
+        && (state.state == ValueState::Invalid as i32 || current.as_ref().is_none_or(|old| {
+            old.state != ValueState::Invalid as i32 && basis(&state) < basis(old)
+        }))
     {
         *current = Some(state);
     }
@@ -36,12 +42,15 @@ pub(crate) fn blocked(state: &FieldState) -> Status {
 }
 
 pub(crate) async fn load(conn: &mut PgConnection, table: i64, row: i64) -> Result<States, Status> {
-    let rows = sqlx::query_as::<_, (String, String, String, i64, String)>(
-        "SELECT target_column, reason, source_table, source_id, source_column
+    let rows = sqlx::query_as::<_, (String, String, String, i64, String, Option<jiff_sqlx::Date>)>(
+        "SELECT target_column, reason, source_table, source_id, source_column, basis_date
          FROM table_row_waiting WHERE table_definition_id = $1 AND row_id = $2",
     ).bind(table).bind(row).fetch_all(conn).await.map_err(internal)?;
-    Ok(rows.into_iter().map(|(key, reason, source_table, source_id, source_column)| {
-        (key, FieldState { state: ValueState::Waiting.into(), reason, source_table, source_id, source_column })
+    Ok(rows.into_iter().map(|(key, reason, source_table, source_id, source_column, date)| {
+        (key, FieldState {
+            state: ValueState::Waiting.into(), reason, source_table, source_id, source_column,
+            basis_date: date.map(|d| d.to_jiff().to_string()),
+        })
     }).collect())
 }
 
@@ -79,17 +88,19 @@ pub(crate) async fn save(
     sqlx::query("DELETE FROM table_row_waiting WHERE table_definition_id = $1 AND row_id = $2")
         .bind(table).bind(row).execute(&mut *conn).await.map_err(internal)?;
     for (name, state) in states {
+        let basis = state.basis_date.as_deref().map(str::parse::<Date>).transpose().map_err(internal)?;
         sqlx::query(
             "INSERT INTO table_row_waiting
-                 (table_definition_id, row_id, target_column, reason, source_table, source_id, source_column)
-             SELECT $1, $2, $3, $4, $5, $6, $7
+                 (table_definition_id, row_id, target_column, reason, source_table, source_id, source_column, basis_date)
+             SELECT $1, $2, $3, $4, $5, $6, $7, $8
              WHERE NOT EXISTS (SELECT 1 FROM table_live_columns live
                                JOIN table_definition_columns c ON c.id = live.column_id
                                WHERE c.table_definition_id = $1 AND c.physical_name = $3)",
         )
         .bind(table).bind(row).bind(name).bind(&state.reason).bind(&state.source_table)
         .bind(if state.source_id == 0 { row } else { state.source_id })
-        .bind(&state.source_column).execute(&mut *conn).await.map_err(internal)?;
+        .bind(&state.source_column).bind(basis.map(|d| d.to_sqlx()))
+        .execute(&mut *conn).await.map_err(internal)?;
     }
     Ok(())
 }
@@ -187,6 +198,7 @@ pub(crate) fn hide_source(state: &mut FieldState) {
     state.source_table.clear();
     state.source_id = 0;
     state.source_column.clear();
+    state.basis_date = None;
     state.reason = crate::i18n::text("server-calculation-restricted-source");
 }
 
@@ -215,58 +227,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_copied_total_keeps_the_earliest_missing_rate_until_all_its_inputs_settle() {
+        let waiting = |date: &str| FieldState {
+            basis_date: Some(date.into()), state: ValueState::Waiting.into(), ..Default::default()
+        };
+        let mut state = Some(waiting("2026-12-01"));
+        merge(&mut state, Some(waiting("2026-11-25")));
+        merge(&mut state, Some(waiting("2026-12-03")));
+        assert_eq!(state, Some(waiting("2026-11-25")));
+        merge(&mut state, Some(FieldState { state: ValueState::Invalid.into(), ..Default::default() }));
+        merge(&mut state, Some(waiting("2026-10-01")));
+        assert_eq!(state.unwrap().state, ValueState::Invalid as i32);
+    }
+
+    #[test]
     fn restricted_inputs_keep_the_state_without_source_identifiers_or_details() {
         let mut state = FieldState {
             state: ValueState::Invalid.into(),
             reason: "secret formula".into(), source_table: "payments".into(),
             source_id: 57, source_column: "amount".into(),
+            basis_date: Some("2026-11-25".into()),
         };
         hide_source(&mut state);
         assert!(state.source_table.is_empty() && state.source_column.is_empty());
         assert_eq!(state.source_id, 0);
+        assert!(state.basis_date.is_none());
         assert_eq!(state.state, ValueState::Invalid as i32);
         assert!(!state.reason.contains("secret"));
     }
 }
 
-/// A pinned copy can still be waiting after the current source was fixed.
-/// Use the originating rate's date, including its lifecycle owner, so a
-/// future invoice does not hold an earlier accounting period open.
+/// Use the date carried by each waiting value. A copied value can outlive
+/// the original revision, its owner, or even the source itself.
 pub(crate) async fn require_settled_until(
     conn: &mut PgConnection,
     schema: i64,
-    until: jiff::civil::Date,
+    until: Date,
 ) -> Result<(), Status> {
-    use crate::catalog::shared::{column_mapping::load_table_column_mappings, table_source};
-    use crate::column_types::conversion;
-
-    let origins = sqlx::query_as::<_, (Option<i64>, String, i64, String, String)>(
-        "SELECT DISTINCT origin.id, w.source_table, w.source_id, w.source_column, w.reason
-         FROM table_row_waiting w
-         JOIN active_table_definitions holder ON holder.id = w.table_definition_id
-         LEFT JOIN active_table_definitions origin ON origin.schema_id = holder.schema_id
-             AND origin.table_name = w.source_table
-         WHERE holder.schema_id = $1 ORDER BY 1, 3, 4",
-    ).bind(schema).fetch_all(&mut *conn).await.map_err(internal)?;
-    for (table, source_table, source_id, source_column, reason) in origins {
-        if let Some(table) = table {
-            let mappings = load_table_column_mappings(&mut *conn, table, &[]).await.map_err(internal)?;
-            let conversions = conversion::load(&mut *conn, table, &mappings).await?;
-            if let Some(rate) = conversions.iter().find(|rate| rate.accepted == source_column)
-                && let Some(basis) = conversion::waiting_basis(conn, table, rate, None).await?
-            {
-                let source = table_source::load(&mut *conn, table).await?;
-                let date = sqlx::query_scalar::<_, Option<jiff_sqlx::Date>>(sqlx::AssertSqlSafe(format!(
-                    "SELECT {basis} FROM {} current_source WHERE current_source.id = $1",
-                    source.read_sql(),
-                ))).bind(source_id).fetch_optional(&mut *conn).await.map_err(internal)?.flatten();
-                if date.is_some_and(|date| date.to_jiff() > until) {
-                    continue;
-                }
-            }
-        }
-        let state = FieldState { state: ValueState::Waiting.into(), reason, source_table, source_id, source_column };
-        return Err(blocked(&state));
+    let blocked = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (
+             SELECT 1 FROM table_row_waiting w
+             JOIN active_table_definitions holder ON holder.id = w.table_definition_id
+             WHERE holder.schema_id = $1 AND (w.basis_date IS NULL OR w.basis_date <= $2)
+         )",
+    ).bind(schema).bind(until.to_sqlx()).fetch_one(conn).await.map_err(internal)?;
+    if blocked {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-calculation-rate-waiting"));
     }
     Ok(())
 }

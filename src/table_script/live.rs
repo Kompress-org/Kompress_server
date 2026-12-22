@@ -178,6 +178,7 @@ pub(crate) fn read<'a>(
                         source_table: table_name.clone(),
                         source_id: id,
                         source_column: name.clone(),
+                        basis_date: None,
                     }))
                 }
                 Err(error) => return Err(error),
