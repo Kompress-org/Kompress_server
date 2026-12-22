@@ -268,14 +268,18 @@ async fn new_formulas_skip_older_owned_totals_and_postings_even_after_more_edits
         quantity_ledger: true, ..money("Balance")
     }]).await.unwrap();
     let (account, _) = f.post("accounts", vec![("Label", text("Income"))]).await.unwrap();
-    f.create("invoices", vec![column("Account", "link(accounts)"), money("Total"), money("Posted")]).await.unwrap();
+    let mut total = money("Total");
+    total.ledger_postings.push(LedgerPostingDefinition {
+        link_column: "Account".into(), target_column: "Balance".into(),
+        date_column: String::new(), direction: LedgerPostingDirection::Add.into(),
+    });
+    f.create("invoices", vec![column("Account", "link(accounts)"), total]).await.unwrap();
     owned_columns(&f, "items", "invoices", vec![money("Net")]).await.unwrap();
     let (old, _) = f.post("invoices", vec![("Account", link(account))]).await.unwrap();
     let line = |invoice, amount| vec![("Invoice", link(invoice)), ("Net", eur(amount))];
     f.post("items", line(old, "60.00")).await.unwrap();
     let before = read(&f, "invoices", old).await;
     formula(&f, "invoices", "Total", r#"(steel_related_aggregate "sum" "items" "Net" "items")"#).await;
-    formula(&f, "invoices", "Posted", r#"(quantity-add "Account" "Balance" (steel_get_column "Total"))"#).await;
     f.post("items", line(old, "40.00")).await.unwrap();
     assert_eq!(read(&f, "invoices", old).await.data, before.data);
     assert_eq!(stored(&f, "invoices", old, "Total").await, None);
