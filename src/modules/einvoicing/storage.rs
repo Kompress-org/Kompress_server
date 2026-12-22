@@ -913,7 +913,7 @@ pub(crate) async fn deliveries(
                 document_revision, idempotency_key, retried, previous_status, resolution_evidence, resolved_by, resolved_at,
                 delivery.route->>'protocol' AS protocol, delivery.route->>'endpoint' AS endpoint,
                 (SELECT summary FROM einvoicing_tracking WHERE delivery_id = delivery.id ORDER BY id DESC LIMIT 1) AS tracking,
-                NOT retried AND (status IN ('failed', 'unconfirmed') OR (status = 'accepted' AND undelivered)
+                NOT retried AND (status IN ('failed', 'unconfirmed') OR (status = 'accepted' AND progress = 'undelivered')
                     OR (status = 'pending' AND delivery.created_at < clock_timestamp() - INTERVAL '15 minutes')) AS can_reconcile
          FROM einvoicing_deliveries delivery
          JOIN schemas profile ON profile.id = delivery.schema_id

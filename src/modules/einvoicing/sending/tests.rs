@@ -117,17 +117,17 @@ async fn every_delivery_result_has_one_state_and_the_same_action(pool: sqlx::PgP
     let cases = [
         (own, None, None, State::NotSent, true, true),
         (own, Some(DeliveryStatus::Pending), None, State::Sending, false, false),
-        (own, Some(DeliveryStatus::Unconfirmed), None, State::Unconfirmed, false, false),
+        (own, Some(DeliveryStatus::Unconfirmed), None, State::Unconfirmed, false, true),
         (own, Some(DeliveryStatus::Rejected), None, State::Rejected, true, true),
         (own, Some(DeliveryStatus::Failed), None, State::Failed, true, true),
         (own, Some(accepted), None, State::Sent, false, false),
-        (&ipostar, Some(accepted), None, State::Unconfirmed, false, false),
+        (&ipostar, Some(accepted), None, State::Unconfirmed, false, true),
         (&ipostar, Some(accepted), Some(("QUEUED", None)), State::Sending, false, false),
         (&ipostar, Some(accepted), Some(("SENDING", Some("REJECTED"))), State::Sending, false, false),
         (&ipostar, Some(accepted), Some(("SENT", None)), State::Sent, false, false),
         (&ipostar, Some(accepted), Some(("SENT", Some("ACCEPTED"))), State::Sent, false, false),
         (&ipostar, Some(accepted), Some(("ISSUED", None)), State::IssuedWithoutTransfer, false, false),
-        (&ipostar, Some(accepted), Some(("FAILED", Some("ACCEPTED"))), State::Unconfirmed, false, false),
+        (&ipostar, Some(accepted), Some(("FAILED", Some("ACCEPTED"))), State::Unconfirmed, false, true),
         (&ipostar, Some(accepted), Some(("FAILED", None)), State::NotDelivered, false, true),
         (&ipostar, Some(accepted), Some(("SENT", Some("REJECTED"))), State::NotDelivered, false, true),
     ];
@@ -189,8 +189,13 @@ async fn an_earlier_version_decides_unless_the_xml_is_identical(pool: sqlx::PgPo
     assert_eq!(fixture.of(&first).await.state, State::Failed);
     let second = edition(2, run, 2, "<E/>").await;
     let later = fixture.of(&second).await;
-    assert_eq!((later.state, later.can_send, later.needs_action), (State::EarlierUnconfirmed, false, false));
-    assert_eq!(fixture.of(&first).await.state, State::Unconfirmed);
+    assert_eq!((later.state, later.can_send, later.needs_action), (State::EarlierUnconfirmed, false, true));
+    let replaced = fixture.of(&first).await;
+    assert_eq!((replaced.state, replaced.can_send, replaced.needs_action), (State::Unconfirmed, false, false));
+    assert_eq!(fixture.needing_action(None, 50).await, (vec![run], false));
+    sqlx::query("UPDATE einvoicing_deliveries SET status = 'rejected' WHERE record_id = 2").execute(&pool).await.unwrap();
+    assert_eq!(fixture.of(&second).await.state, State::NotSent);
+    sqlx::query("DELETE FROM doc_draft_cycles WHERE document_run_id = 0").execute(&pool).await.unwrap();
 
     // A replaced version that was never sent cannot be sent any more.
     let run = fixture.run().await;

@@ -18,17 +18,26 @@ mod tests;
 ///
 /// A transport failure may have happened after acceptance. Only an identical
 /// retry can reuse the original key and creation timestamp.
+///
+/// An unsent or rejected edition needs a person while it can be sent. Any other
+/// outcome does until the invoice is known to be sent or is on its way, also
+/// after a later issue without XML.
 fn states(editions: &str) -> String {
     format!(
         "WITH edition AS ({editions}),
          state AS (
              SELECT edition.*, sent.*,
-                    edition.latest AND (sent.delivery_id IS NULL OR sent.status = 'rejected'
-                        OR (sent.status = 'failed' AND NOT sent.blocks)
-                        OR (sent.status = 'accepted' AND sent.undelivered)) AS needs_action
+                    CASE WHEN sent.delivery_id IS NULL OR sent.status = 'rejected' THEN edition.latest
+                         ELSE edition.last_xml AND NOT COALESCE(
+                             (sent.status = 'accepted' AND (sent.progress IN ('sent', 'stored')
+                                 OR (sent.progress IS NULL AND sent.protocol <> '{ipostar}')))
+                             OR (sent.own AND ((sent.status = 'pending' AND NOT sent.overdue)
+                                 OR (sent.status = 'accepted' AND sent.progress = 'open'))), FALSE)
+                    END AS needs_action
              FROM edition
              LEFT JOIN LATERAL (
-                 SELECT delivery.id AS delivery_id, delivery.status, delivery.undelivered,
+                 SELECT delivery.id AS delivery_id, delivery.status, delivery.progress,
+                        delivery.created_at < clock_timestamp() - INTERVAL '15 minutes' AS overdue,
                         channel.name AS channel, delivery.route->>'protocol' AS protocol,
                         relation.blocks, relation.own, relation.later
                  FROM einvoicing_deliveries delivery
@@ -51,10 +60,11 @@ fn states(editions: &str) -> String {
              ) sent ON TRUE
          )
          SELECT run_id, revision, latest, due_date, needs_action,
-                delivery_id, status, channel, protocol, blocks, own, later,
+                delivery_id, status, progress, overdue, channel, protocol, blocks, own, later,
                 (SELECT summary FROM einvoicing_tracking tracking
                  WHERE tracking.delivery_id = state.delivery_id ORDER BY tracking.id DESC LIMIT 1) AS tracking
-         FROM state"
+         FROM state",
+        ipostar = Protocol::Ipostar.as_str(),
     )
 }
 
@@ -66,7 +76,11 @@ const ISSUED: &str = "SELECT cycle.schema_id, (cycle.issued_sources->0->>'table_
             NOT EXISTS (SELECT 1 FROM doc_draft_cycles newer
                         WHERE newer.schema_id = cycle.schema_id AND newer.document_run_id = cycle.document_run_id
                           AND newer.last_revision > cycle.last_revision
-                          AND newer.finalized_at IS NOT NULL AND newer.discarded_at IS NULL) AS latest
+                          AND newer.finalized_at IS NOT NULL AND newer.discarded_at IS NULL) AS latest,
+            NOT EXISTS (SELECT 1 FROM doc_draft_cycles newer
+                        WHERE newer.schema_id = cycle.schema_id AND newer.document_run_id = cycle.document_run_id
+                          AND newer.last_revision > cycle.last_revision AND newer.invoice_xml_sha256 IS NOT NULL
+                          AND newer.finalized_at IS NOT NULL AND newer.discarded_at IS NULL) AS last_xml
      FROM doc_draft_cycles cycle
      WHERE cycle.schema_id = $1 AND cycle.invoice_xml_sha256 IS NOT NULL
        AND cycle.finalized_at IS NOT NULL AND cycle.discarded_at IS NULL
@@ -83,6 +97,8 @@ struct Row {
     needs_action: bool,
     delivery_id: Option<i64>,
     status: Option<String>,
+    progress: Option<Progress>,
+    overdue: Option<bool>,
     channel: Option<String>,
     protocol: Option<String>,
     blocks: Option<bool>,
@@ -118,11 +134,11 @@ impl Sending {
             (row.delivery_id, &row.status, &row.channel, &row.protocol)
         {
             let summary = row.tracking.as_deref().map(Summary::read).transpose()?;
-            let progress = summary.as_ref().map(Summary::progress);
             let evidence = Evidence {
                 status: DeliveryStatus::parse(status)?,
                 // Only iPoštár reports the transfer. Its missing report is unknown.
-                progress: progress.or((Protocol::parse(protocol)? != Protocol::Ipostar).then_some(Progress::Sent)),
+                progress: row.progress.or((Protocol::parse(protocol)? != Protocol::Ipostar).then_some(Progress::Sent)),
+                overdue: row.overdue.unwrap_or(false),
                 blocked,
                 latest: row.latest,
             };
@@ -170,6 +186,8 @@ impl Sending {
 struct Evidence {
     status: DeliveryStatus,
     progress: Option<Progress>,
+    /// Longer pending than any send lasts, so its outcome is unknown.
+    overdue: bool,
     blocked: bool,
     latest: bool,
 }
@@ -177,6 +195,7 @@ struct Evidence {
 impl Evidence {
     fn own_state(&self) -> State {
         match (self.status, self.progress) {
+            (DeliveryStatus::Pending, _) if self.overdue => State::Unconfirmed,
             (DeliveryStatus::Pending, _) => State::Sending,
             (DeliveryStatus::Unconfirmed, _) => State::Unconfirmed,
             (DeliveryStatus::Rejected, _) => State::Rejected,
@@ -213,7 +232,7 @@ pub(super) async fn of(connection: &mut PgConnection, edition: Edition<'_>) -> R
     let query = states(
         "SELECT $1::BIGINT AS schema_id, $2::BIGINT AS table_id, $3::BIGINT AS record_id, $4::BIGINT AS run_id,
                 $5::INTEGER AS revision, $6::TEXT AS xml_sha256, NULL::DATE AS due_date,
-                $7::BOOLEAN AS latest",
+                $7::BOOLEAN AS latest, $7::BOOLEAN AS last_xml",
     );
     let row = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(query))
         .bind(edition.schema_id).bind(edition.table_id).bind(edition.record_id)

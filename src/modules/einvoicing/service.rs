@@ -952,12 +952,13 @@ pub(super) async fn list_needing_action(
     let ids: Vec<_> = sendings.iter().map(|sending| sending.document_id).collect();
     let mut documents = documents::grpc::DocumentDataServiceImpl { db_pool: db.pool().clone() }
         .documents_by_id(role, profile, &ids).await?
-        .into_iter().map(|document| ((document.document_id, document.version_number), document))
+        .into_iter().map(|document| (document.document_id, document))
         .collect::<std::collections::HashMap<_, _>>();
-    // A version issued meanwhile replaces its row. It shows up on the next load.
+    // The document is its latest issue. An unresolved outcome can belong to an
+    // earlier one, which the sending names.
     let invoices = describe_sendings(db, role, profile, &sendings).await?.into_iter().zip(&sendings)
         .filter_map(|(sending, row)| Some(api::InvoiceNeedingAction {
-            document: Some(documents.remove(&(row.document_id, row.revision))?),
+            document: Some(documents.remove(&row.document_id)?),
             sending: Some(sending),
         }))
         .collect();

@@ -31,7 +31,8 @@ pub(in crate::modules::einvoicing) struct Summary {
 }
 
 /// Where the provider's report leaves an accepted upload.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
 pub(in crate::modules::einvoicing) enum Progress {
     Open,
     Sent,
@@ -294,8 +295,8 @@ impl Report {
         .execute(&mut *connection)
         .await
         .map_err(crate::error::database)?;
-        sqlx::query("UPDATE einvoicing_deliveries SET undelivered = $2 WHERE id = $1")
-            .bind(delivery).bind(self.summary.progress() == Progress::Undelivered)
+        sqlx::query("UPDATE einvoicing_deliveries SET progress = $2 WHERE id = $1")
+            .bind(delivery).bind(self.summary.progress())
             .execute(connection).await.map_err(crate::error::database)?;
         Ok(())
     }

@@ -71,8 +71,8 @@ CREATE TABLE einvoicing_deliveries (
     retried BOOLEAN NOT NULL DEFAULT FALSE,
     route JSONB NOT NULL,
     status TEXT NOT NULL,
-    -- The latest provider report is a final failure of an accepted upload.
-    undelivered BOOLEAN NOT NULL DEFAULT FALSE,
+    -- What the latest provider report says about an accepted upload.
+    progress TEXT,
     previous_status TEXT,
     resolution_evidence TEXT,
     resolved_by UUID,
