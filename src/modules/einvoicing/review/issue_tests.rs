@@ -484,6 +484,12 @@ async fn issued_invoices_need_action_until_they_are_sent(pool: PgPool) {
     }
     let _ = rbac::init_rbac(&pool).await;
     rbac::reload(&pool).await.unwrap();
+    let mut renamed = first.source_records[0].clone();
+    renamed.table_name = "previous_sales_name".into();
+    assert!(documents::grpc::may_read_sources(&pool, "accountant", &[renamed.clone()]).await.unwrap());
+    renamed.table_name = "sales".into();
+    renamed.table_def_id = -1;
+    assert!(!documents::grpc::may_read_sources(&pool, "accountant", &[renamed]).await.unwrap());
     let claims = Claims { sub: writer.actor, exp: i64::MAX, iat: 0, epoch: 0 };
     let documents = documents::grpc::DocumentDataServiceImpl { db_pool: pool.clone() };
     let revision = |draft: &DocumentDataSnapshotRow| DocumentRevisionRequest {

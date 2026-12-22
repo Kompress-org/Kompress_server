@@ -662,3 +662,55 @@ async fn copies_and_blueprints_keep_the_collection_outside_the_invoice_family() 
         assert_eq!(draft.data["items"], json!([{"price":"1.20"}]));
     }
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn empty_collection_still_requires_read_access_for_open_list_and_refresh() {
+    use common::proto::kompress::document_data::{GetDocumentRequest, GetDocumentsRequest, RefreshDocumentDraftRequest};
+    use server::auth::{middleware::AuthenticatedUser, rbac};
+
+    fn limited<T>(value: T) -> tonic::Request<T> {
+        let mut request = superadmin_request(value);
+        request.extensions_mut().get_mut::<AuthenticatedUser>().unwrap().role = "invoice_editor".into();
+        request
+    }
+
+    let db = setup_isolated_db().await;
+    let profile = unique_profile_name();
+    let config = setup(&db, &profile).await;
+    let name = config.template_name.clone();
+    apply_invoice_template_table(&db, config).await.unwrap();
+    let row = insert_source_row(&db, &profile, "faktura", &[("Number", Kind::Text("A".into()))]).await;
+    let draft = automatic_document(&db, &profile, &name, row.record_id).await;
+    assert_eq!(draft.source_records.len(), 1);
+    let documents = DocumentDataServiceImpl { db_pool: db.pool().clone() };
+    sqlx::query("INSERT INTO roles (name, kind, built_in) VALUES ('invoice_editor', 'data', FALSE)")
+        .execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('invoice_editor', $1, 'update')")
+        .bind(format!("data:{profile}/faktura")).execute(&db).await.unwrap();
+    for (table, allowed) in [("faktura", false), ("tovar", false), ("zakazka", true)] {
+        sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('invoice_editor', $1, 'read')")
+            .bind(format!("data:{profile}/{table}")).execute(&db).await.unwrap();
+        rbac::reload(&db).await.unwrap();
+        let shown = documents.get_document(limited(GetDocumentRequest {
+            profile_name: profile.clone(), document_id: draft.document_run_id,
+        })).await.unwrap().into_inner();
+        assert_eq!(shown.document.is_some(), allowed);
+        let list = documents.get_documents(limited(GetDocumentsRequest {
+            profile_name: profile.clone(), ..Default::default()
+        })).await.unwrap().into_inner();
+        assert_eq!(!list.documents.is_empty(), allowed);
+        let result = documents.refresh_document_draft(limited(RefreshDocumentDraftRequest {
+            revision: Some(DocumentRevisionRequest {
+                profile_name: profile.clone(), document_id: draft.document_run_id,
+                expected_version_number: draft.version_number,
+            }),
+            ..Default::default()
+        })).await;
+        if allowed {
+            assert!(result.unwrap().into_inner().document.is_some());
+        } else {
+            assert_eq!(result.unwrap_err().code(), tonic::Code::PermissionDenied);
+        }
+    }
+}

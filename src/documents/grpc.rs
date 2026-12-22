@@ -28,7 +28,7 @@ pub(crate) async fn may_read_sources(
         return Ok(false);
     }
     for source in sources {
-        if !rbac::may_read_table(pool, role, &source.profile_name, &source.table_name).await? {
+        if !rbac::may_read_table_definition(pool, role, source.table_def_id).await? {
             return Ok(false);
         }
     }
@@ -185,7 +185,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
         let actor = actor(&request);
         let RefreshDocumentDraftRequest { revision, apply_template_version_id } = request.into_inner();
         let request = revision.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-22104cfc3a60"))?;
-        self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number).await?;
+        self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number, apply_template_version_id).await?;
         let profile = request.profile_name.clone();
         let draft = repo::refresh_document_draft(&self.db_pool, request.into(), apply_template_version_id, actor)
             .await.map_err(repo::status)?;
@@ -198,7 +198,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
     ) -> Result<Response<GetDocumentResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let request = request.into_inner();
-        self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number).await?;
+        self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number, None).await?;
         let profile = request.profile_name.clone();
         let issued = repo::discard_document_draft(&self.db_pool, request.into())
             .await.map_err(repo::status)?;
@@ -233,12 +233,12 @@ impl DocumentDataService for DocumentDataServiceImpl {
             .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?;
         let FinalizeDocumentRequest { revision, pdf, invoice_xml } = request.into_inner();
         let request = revision.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-22104cfc3a60"))?;
-        self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number)
+        self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number, None)
             .await?;
         let invoice_xml = if let Some(review) = invoice_xml {
             let issue = InvoiceIssue::prepare(&self.db_pool, &request, review).await;
             if issue.requires_reauthorization() {
-                self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number)
+                self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number, None)
                     .await?;
             }
             Some(issue)
@@ -338,7 +338,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
         let mut version = None;
         if let Some(snapshot) = snapshot {
             if snapshot.template_version_id == request.template_version_id
-                && may_read_sources(&self.db_pool, &role, &snapshot.source_records).await?
+                && self.may_read_snapshot(&role, &snapshot).await?
             {
                 version = templates::get_document_template_version(
                     &self.db_pool,
@@ -368,11 +368,35 @@ impl From<DocumentRevisionRequest> for repo::FinalizeDocumentInput {
 }
 
 impl DocumentDataServiceImpl {
-    async fn require_edit(&self, role: &str, profile: &str, run: i64, revision: i32) -> Result<(), Status> {
+    async fn may_read_design(&self, role: &str, snapshot: &repo::DocumentDataSnapshotRow, version: i64) -> Result<bool, Status> {
+        let Some(root) = snapshot.source_records.first() else { return Ok(false) };
+        let mut tx = self.db_pool.begin().await.map_err(crate::error::internal)?;
+        let tables = super::autogenerate::source_tables(&mut tx, snapshot.schema_id, version, root.table_def_id)
+            .await.map_err(repo::status)?;
+        tx.commit().await.map_err(crate::error::internal)?;
+        let ids = tables.into_iter().collect::<Vec<_>>();
+        let readable = rbac::guard::readable_table_definitions(&self.db_pool, role, &ids).await?;
+        Ok(readable.len() == ids.len())
+    }
+
+    async fn may_read_snapshot(&self, role: &str, snapshot: &repo::DocumentDataSnapshotRow) -> Result<bool, Status> {
+        Ok(may_read_sources(&self.db_pool, role, &snapshot.source_records).await?
+            && (snapshot.state == repo::DocumentState::Finalized
+                || self.may_read_design(role, snapshot, snapshot.template_version_id).await?))
+    }
+
+    async fn require_edit(&self, role: &str, profile: &str, run: i64, revision: i32, design: Option<i64>) -> Result<(), Status> {
         let snapshot = self.require_document(role, profile, run, revision).await?;
         let root = snapshot.source_records.first()
             .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
-        rbac::authorize_table_for_role(&self.db_pool, role, profile, &root.table_name, rbac::action::UPDATE).await
+        let version = design.unwrap_or(snapshot.template_version_id);
+        if (snapshot.state == repo::DocumentState::Finalized || version != snapshot.template_version_id)
+            && !self.may_read_design(role, &snapshot, version).await?
+        {
+            return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-1888a4035671"));
+        }
+        let mut connection = self.db_pool.acquire().await.map_err(crate::error::internal)?;
+        rbac::authorize_catalogue_on(&mut connection, role, root.table_def_id, rbac::action::UPDATE).await
     }
 
     pub(crate) async fn require_document(&self, role: &str, profile: &str, run: i64, revision: i32) -> Result<repo::DocumentDataSnapshotRow, Status> {
@@ -380,7 +404,7 @@ impl DocumentDataServiceImpl {
             .await
             .map_err(repo::status)?
             .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
-        if !may_read_sources(&self.db_pool, role, &snapshot.source_records).await? {
+        if !self.may_read_snapshot(role, &snapshot).await? {
             return Err(crate::i18n::status(
                 tonic::Code::PermissionDenied,
                 "server-1888a4035671",
@@ -397,7 +421,7 @@ impl DocumentDataServiceImpl {
     ) -> Result<Option<Document>, Status> {
         match snapshot {
             Some(snapshot)
-                if may_read_sources(&self.db_pool, role, &snapshot.source_records).await? =>
+                if self.may_read_snapshot(role, &snapshot).await? =>
             {
                 let archived = self
                     .archive_status(role, profile, std::slice::from_ref(&snapshot))
