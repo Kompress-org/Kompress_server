@@ -37,6 +37,7 @@ struct Reader {
 pub(in crate::tables_data::operations) struct Readers {
     paths: BTreeMap<i64, Vec<Reader>>,
     changes: BTreeSet<Record>,
+    edited: BTreeSet<Record>,
     before: BTreeMap<Record, live::Read>,
     consumers: BTreeSet<Record>,
 }
@@ -54,12 +55,16 @@ impl Readers {
         changes: Option<&PhysicalRow<Cell>>,
     ) -> Result<(), Status> {
         self.changed(key);
-        let mut readers = self.walk(tx, profile, BTreeSet::from([key]), changes).await?;
+        let readers = self.walk(tx, profile, BTreeSet::from([key]), changes).await?;
         if live::is_live(tx, key.0, None).await? {
-            readers.insert(key);
+            self.edited.insert(key);
+            self.consumers.insert(key);
+            if !self.before.contains_key(&key) {
+                self.before.insert(key, live::current(tx, key.0, key.1).await?);
+            }
         }
         for &(table, id) in &readers {
-            if self.before.len() == LISTED { break }
+            if self.before.len() == LISTED + self.edited.len() { break }
             if !self.before.contains_key(&(table, id)) {
                 self.before.insert((table, id), live::current(tx, table, id).await?);
             }
@@ -134,12 +139,12 @@ impl Readers {
         }
         // Records with a known old value come first, so the review can show
         // what changes on them.
-        let (known, new): (Vec<_>, Vec<_>) = self.consumers.into_iter()
+        let (edited, readers): (Vec<_>, Vec<_>) = self.consumers.into_iter()
             .filter(|(table, _)| !hidden.contains(table))
-            .partition(|key| self.before.contains_key(key));
-        let consumers = known.into_iter().chain(new).collect::<Vec<_>>();
-        let unlisted = consumers.len().saturating_sub(LISTED);
-        for (table, id) in consumers.into_iter().take(LISTED) {
+            .partition(|key| self.edited.contains(key));
+        let unlisted = readers.len().saturating_sub(LISTED);
+        let (known, new): (Vec<_>, Vec<_>) = readers.into_iter().partition(|key| self.before.contains_key(key));
+        for (table, id) in edited.into_iter().chain(known.into_iter().chain(new).take(LISTED)) {
             let source = table_source::load(&mut **tx, table).await?;
             let Some(revision) = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
                 "SELECT row_revision FROM {} consumer_row WHERE id = $1 AND NOT deleted", source.read_sql(),

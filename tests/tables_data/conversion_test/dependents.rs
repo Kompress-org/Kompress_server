@@ -199,7 +199,11 @@ async fn a_widely_used_product_saves_without_reading_its_users_and_its_review_is
     use common::proto::kompress::table_definition::{LinkMode, LinkedValueDefinition};
 
     let f = Fixture::new().await;
-    f.create("products", vec![column("Label", "text")]).await.unwrap();
+    let money = |name: &str| ColumnDefinition { name: name.into(), ..total() };
+    f.create("products", vec![column("Label", "text"), money("Gross"), money("Due")]).await.unwrap();
+    f.create("payments", vec![column("Product", "link(products)"), money("Paid")]).await.unwrap();
+    scripts::formula(&f, "products", "Due", r#"(money-sub (steel_get_column "Gross")
+        (steel_related_aggregate "sum" "payments" "Paid" "payments"))"#).await;
     let shown = ColumnDefinition {
         name: "Product label".into(),
         linked_value: Some(LinkedValueDefinition {
@@ -209,7 +213,8 @@ async fn a_widely_used_product_saves_without_reading_its_users_and_its_review_is
         ..Default::default()
     };
     f.create("items", vec![column("Product", "link(products)"), shown]).await.unwrap();
-    let (product, revision) = f.post("products", vec![("Label", text("Old"))]).await.unwrap();
+    let (product, revision) = f.post("products", vec![("Label", text("Old")), ("Gross", money_cell("20.00", "EUR"))]).await.unwrap();
+    f.post("payments", vec![("Product", link(product)), ("Paid", money_cell("5.00", "EUR"))]).await.unwrap();
     for _ in 0..53 {
         f.post("items", vec![("Product", link(product))]).await.unwrap();
     }
@@ -220,8 +225,10 @@ async fn a_widely_used_product_saves_without_reading_its_users_and_its_review_is
     let saved = f.service.put_table_data(authorized(f.actor, change(revision, "New"))).await.unwrap().into_inner();
     assert!(saved.affected_records.iter().all(|row| row.table_name != "items"));
 
+    let mut update = change(saved.row_revision, "Newest");
+    update.data.insert("Gross".into(), money_cell("25.00", "EUR").into());
     let review = PutTableDataConfirmedRequest {
-        update: Some(change(saved.row_revision, "Newest")),
+        update: Some(update),
         change_review: Some(RecordChangeReview::default()),
         ..Default::default()
     };
@@ -229,5 +236,9 @@ async fn a_widely_used_product_saves_without_reading_its_users_and_its_review_is
     let listed = preview.affected_records.iter().filter(|row| row.table_name == "items").collect::<Vec<_>>();
     assert_eq!((listed.len(), preview.unlisted_records), (50, 3));
     assert_eq!(listed[0].changes[0].after, Some(text("Newest")));
+    let edited = preview.affected_records.iter().find(|row| row.table_name == "products" && row.id == product).unwrap();
+    let due = edited.changes.iter().find(|change| change.column == "Due").unwrap();
+    assert_eq!(due.before, Some(money_cell("15.00", "EUR")));
+    assert_eq!(due.after, Some(money_cell("20.00", "EUR")));
     f.apply(review, preview).await.unwrap();
 }
