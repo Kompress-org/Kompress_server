@@ -26,16 +26,22 @@ async fn ensure_rbac(pool: &DatabaseContext) {
 
 pub(crate) async fn import_rok2017_profile(
     pool: &DatabaseContext,
-    file: &str,
+    customize: Option<fn(&mut common::blueprint::Blueprint)>,
 ) -> (String, Vec<BlueprintCopySuggestion>) {
     use common::proto::kompress::table_definition::{
         ModuleScope, SetModuleConfigurationRequest, module_scope, table_definition_server::TableDefinition,
     };
 
-    let blueprint_json = std::fs::read_to_string(
+    let file = "rok_2017_prod11.kompress-profile.json";
+    let mut blueprint_json = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../profile_export1/rok_2017_prod").join(file),
     ).expect("the production blueprint in the matching Kompress workspace");
+    if let Some(customize) = customize {
+        let mut blueprint = common::blueprint::parse(&blueprint_json).unwrap();
+        customize(&mut blueprint);
+        blueprint_json = serde_json::to_string(&blueprint).unwrap();
+    }
     ensure_rbac(pool).await;
     server::table_definition::grpc::TableDefinitionService::new(pool.clone())
         .set_module_configuration(superadmin_request(SetModuleConfigurationRequest {
@@ -63,10 +69,31 @@ pub(crate) async fn import_rok2017_profile(
 
 #[tokio::test]
 #[parallel(db)]
-async fn prod9_import_keeps_the_receipt_owner_live_and_the_batch_overridable() {
+async fn prod11_import_keeps_the_receipt_owner_live_and_the_batch_overridable() {
+    use common::blueprint::{ScriptDeclaration, ScriptEnforcement};
+    use common::field_type::FieldType;
     use common::proto::kompress::table_definition::LinkMode;
     let pool = setup_isolated_db().await;
-    let (target, suggestions) = import_rok2017_profile(&pool, "rok_2017_prod9.kompress-profile.json").await;
+    let (target, suggestions) = import_rok2017_profile(&pool, Some(|blueprint| {
+        // Copy suggestions come from direct reads through Karta, which prod11 already stores as copies.
+        let issue = blueprint.tables.iter_mut().find(|table| table.name == "Vydaj").unwrap();
+        for (name, field_type, currency, source) in [
+            ("Cena", FieldType::Money, Some("EUR"), "PC"),
+            ("Sarza", FieldType::Text, None, "Sarza"),
+        ] {
+            let column = issue.columns.iter_mut().find(|column| column.name == name).unwrap();
+            column.linked_value = None;
+            column.field_type = Some(field_type);
+            column.currency = currency.map(String::from);
+            issue.scripts.push(ScriptDeclaration {
+                column: name.into(),
+                script: format!(r#"(steel_get_column "Karta" "{source}")"#),
+                description: None,
+                display_equation: None,
+                enforcement: ScriptEnforcement::Overridable,
+            });
+        }
+    })).await;
     let copy = |column: &str, source: &str| BlueprintCopySuggestion {
         table: Some(BlueprintTableRef { name: "Vydaj".into(), global: false }),
         column: column.into(),

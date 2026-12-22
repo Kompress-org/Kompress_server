@@ -34,29 +34,21 @@ async fn review(f: &Fixture, id: i64, column: &str, action: CopiedFieldAction) -
     }
 }
 
-async fn prod10_card() -> (Fixture, i64) {
-    stock_card("rok_2017_prod10.kompress-profile.json", vec![]).await
-}
-
 async fn prod11_card() -> (Fixture, i64) {
     use common::proto::kompress::common::{CellValue, cell_value::Kind};
-    // Both ledger inputs are absent until the new card has been inserted.
-    let empty = CellValue { kind: Some(Kind::Empty(Default::default())) };
-    stock_card("rok_2017_prod11.kompress-profile.json", vec![("Hodnota", empty)]).await
-}
-
-async fn stock_card(file: &str, mut fields: Vec<(&str, common::proto::kompress::common::CellValue)>) -> (Fixture, i64) {
     use crate::table_definition::portable_profile_blueprint_test::import_rok2017_profile;
     let mut f = Fixture::new().await;
-    let (profile, suggestions) = import_rok2017_profile(&f.pool, file).await;
-    assert!(suggestions.is_empty(), "{file} already uses copied values: {suggestions:?}");
+    let (profile, suggestions) = import_rok2017_profile(&f.pool, None).await;
+    assert!(suggestions.is_empty(), "prod11 already uses copied values: {suggestions:?}");
     f.profile = profile;
     let product = f.post("Sk_Osnova", vec![("C.Tovaru", integer(1)), ("Tovar", text("Bolt"))]).await.unwrap();
-    fields.extend([
+    // Both ledger inputs are absent until the new card has been inserted.
+    let empty = CellValue { kind: Some(Kind::Empty(Default::default())) };
+    let card = f.post("Skladova_karta", vec![
+        ("Hodnota", empty),
         ("C.Karty", text("A")), ("C.Tovaru", link_cell(product)), ("Sarza", text("B1")),
         ("Balenie", text("12")), ("PC", money_cell("10.00", "EUR")), ("DPH %", decimal_cell("20")),
-    ]);
-    let card = f.post("Skladova_karta", fields).await.unwrap();
+    ]).await.unwrap();
     (f, card)
 }
 
@@ -85,9 +77,9 @@ async fn refresh_copy(
 
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn prod10_issue_keeps_price_and_batch_independent_and_reposts_the_effective_total() {
+async fn prod11_issue_keeps_price_and_batch_independent_and_reposts_the_effective_total() {
     use common::proto::kompress::table_definition::GetProfileDetailsRequest;
-    let (f, card) = prod10_card().await;
+    let (f, card) = prod11_card().await;
     let tables = server::table_definition::get_profile_details(&f.pool, crate::common::superadmin_request(
         GetProfileDetailsRequest { profile_name: f.profile.clone() },
     )).await.unwrap().into_inner().tables;
@@ -124,26 +116,26 @@ async fn prod10_issue_keeps_price_and_batch_independent_and_reposts_the_effectiv
     );
     assert_eq!(f.revision("Vydaj", id).await, revision);
     assert_eq!(f.read("Skladova_karta", card, "Pocet_MJ").await, "8");
-    assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "60.00");
+    assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "64.00");
     let price = refresh_copy(&f, "Vydaj", id, "Cena").await;
     assert_eq!(price.copied, Some(money_cell("10.00", "EUR")));
     assert_eq!(price.manual, price.copied);
     assert_eq!(price.latest, Some(money_cell("12.00", "EUR")));
     assert_eq!(f.read("Vydaj", id, "Sarza").await, "B1");
     assert_eq!(f.read("Vydaj", id, "Spolu").await, "20.00");
-    assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "60.00");
+    assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "64.00");
     f.put("Vydaj", id, vec![("Cena", automatic_cell()), ("Spolu", money_cell("24.00", "EUR").into())]).await.unwrap();
     assert_eq!(f.read("Vydaj", id, "Cena").await, "12.00");
     assert_eq!(f.read("Vydaj", id, "Spolu").await, "24.00");
-    assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "56.00");
+    assert_eq!(f.read("Skladova_karta", card, "Hodnota").await, "64.00");
     assert_eq!(f.read("Skladova_karta", card, "Pocet_MJ").await, "8");
 }
 
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn prod10_order_keeps_transaction_terms_while_descriptions_follow_the_catalog() {
+async fn prod11_order_keeps_transaction_terms_while_descriptions_follow_the_catalog() {
     use common::proto::kompress::table_definition::GetProfileDetailsRequest;
-    let (f, card) = prod10_card().await;
+    let (f, card) = prod11_card().await;
     let tables = server::table_definition::get_profile_details(&f.pool, crate::common::superadmin_request(
         GetProfileDetailsRequest { profile_name: f.profile.clone() },
     )).await.unwrap().into_inner().tables;
@@ -190,8 +182,8 @@ async fn prod10_order_keeps_transaction_terms_while_descriptions_follow_the_cata
 
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn prod10_receipt_correction_keeps_the_order_cost_at_its_copied_movement_until_refresh() {
-    let (f, card) = prod10_card().await;
+async fn prod11_receipt_correction_keeps_the_order_cost_at_its_copied_movement_until_refresh() {
+    let (f, card) = prod11_card().await;
     assert_eq!(f.read("Skladova_karta", card, "Nakupna_cena").await, "0.00");
     let receipt = stock_receipt(&f, card).await;
     assert_code(f.post("Prijem", vec![
