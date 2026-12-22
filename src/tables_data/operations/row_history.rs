@@ -44,7 +44,7 @@ pub(super) struct StoredField {
     display_alias: Option<String>,
 }
 
-pub(super) struct Field {
+pub(crate) struct Field {
     pub id: i64,
     pub physical: String,
     pub name: String,
@@ -299,7 +299,7 @@ pub(super) fn missing() -> Status {
     crate::i18n::status(Code::NotFound, "server-004fac34ae2c")
 }
 
-pub(super) async fn snapshot(
+pub(crate) async fn snapshot(
     conn: &mut PgConnection,
     table_id: i64,
     row_id: i64,
@@ -311,7 +311,7 @@ pub(super) async fn snapshot(
 
 /// Legacy snapshots without descriptors can only identify fields still
 /// present by physical key. Never guess removed fields or historical names.
-pub(super) fn saved_fields(
+pub(crate) fn saved_fields(
     snapshot: &Value,
     columns: &[TableColumnMapping],
     visibility: &crate::capabilities::ColumnVisibility,

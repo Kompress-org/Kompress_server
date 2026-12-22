@@ -4,9 +4,9 @@
 
 1. Vyberte profil a v jeho moduloch zapnite eFaktúru a XML. Otvorte **eFaktúra → Pripravené nastavenia**.
 2. Pre profil zvoľte jednu šablónu. **Typst (PDF)** potrebuje Typst aj na počítači, na ktorom budete vystavovať doklady. Použite rovnakú verziu ako pri inštalácii šablóny. **Text (TXT)** vykreslí server. Ak už profil používa modul dokumentov, vyberte zodpovedajúcu šablónu.
-3. Kliknite na **Použiť**. Nastavenie pridá tabuľky, výpočet DPH, šablónu, mapovania XML a doručovacie kanály. Existujúce zákazky ani tovar sa tým neskopírujú.
+3. Kliknite na **Použiť**. Nastavenie pridá tabuľky, výpočet DPH, šablónu, mapovania XML a doručovací kanál. Existujúce zákazky ani tovar sa tým neskopírujú.
 4. V tabuľke `einvoice_sellers` vytvorte záznam dodávateľa. Vyplňte obchodné meno, adresu, identifikátory, kategóriu DPH a platobné údaje. V tabuľke `sadzby_dph` skontrolujte sadzby a dátumy platnosti.
-5. V časti **eFaktúra** nastavte poskytovateľa, adresu služby, identifikátor účastníka a poverenia pre každý používaný kanál. Pre faktúry a opravné faktúry použite **eFaktúra**, pre dobropisy **eFaktúra (381)**. Overte príjemcu a prostredie poskytovateľa. Kanály nastavte pred vystavením, pretože vystavená verzia si uchová cieľ doručenia.
+5. Na kanáli **eFaktúra** nastavte poskytovateľa, adresu služby, identifikátor účastníka a poverenia raz. Overte príjemcu a prostredie poskytovateľa pred vystavením. Kanál používa pre faktúry a opravné faktúry mapovanie **Peppol invoice**, pre dobropisy **Peppol credit note**. Pri spoločnej tabuľke rozhoduje kód typu dokladu. Dobropisy môžu mať aj vlastnú tabuľku.
 
 ## Prepojenie s ERP
 
@@ -28,9 +28,8 @@ Najprv nastavte prepojenia, až potom zadávajte faktúry. Priamy LOOKUP pre exi
 
 ## Dobropis alebo opravná faktúra
 
-Vytvorte v `einvoices` samostatný záznam s vlastným číslom. Vyplňte `Original invoice number` a `Original issue date` podľa pôvodnej faktúry typu `380` s rovnakým dodávateľom a odberateľom. Kompress musí vedieť jednoznačne nájsť pôvodnú faktúru v tomto profile.
+Na odoslanej faktúre typu `380` vyberte **Vytvoriť dobropis**. Dobropis typu `381` dostane údaje z vystavenej verzie faktúry, odkaz na pôvodnú faktúru a vlastné riadky. Doplňte nové číslo a skontrolujte dátum. Pri čiastočnom dobropise znížte množstvá alebo odstráňte riadky. Sumy ponechajte kladné. Súčet dobropisov nesmie presiahnuť sumu faktúry.
 
-- Pri dobropise zadajte typ `381`, riadky dobropisu a vyberte kanál **eFaktúra (381)**.
-- Pri nefinančnej oprave zadajte typ `384`, zachovajte pôvodné finančné údaje a použite kanál **eFaktúra**. Skontrolujte a potvrďte rozdiely oproti pôvodnej faktúre.
+Pri nefinančnej oprave vytvorte v `einvoices` nový záznam typu `384` s vlastným číslom. Vyplňte `Original invoice number` a `Original issue date`. Zachovajte pôvodné finančné údaje a potvrďte rozdiely oproti pôvodnej faktúre.
 
 Každý nový doklad skontrolujte, vystavte a odošlite samostatne.

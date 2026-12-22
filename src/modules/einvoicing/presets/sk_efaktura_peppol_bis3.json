@@ -818,16 +818,9 @@
           "format": "Peppol BIS Billing 3.0 (SK eFaktúra)",
           "headers": [],
           "mapping": "Peppol invoice",
+          "credit_note_format": "Peppol BIS Billing 3.0 (SK eFaktúra, 381)",
+          "credit_note_mapping": "Peppol credit note",
           "name": "eFaktúra",
-          "participant_id": "",
-          "protocol": "sapi_sk"
-        },
-        {
-          "endpoint": "",
-          "format": "Peppol BIS Billing 3.0 (SK eFaktúra, 381)",
-          "headers": [],
-          "mapping": "Peppol credit note",
-          "name": "eFaktúra (381)",
           "participant_id": "",
           "protocol": "sapi_sk"
         }

@@ -213,6 +213,7 @@ fn provider_validation_follows_the_prepared_channel_for_drafts_and_issues() {
     let mut prepared = Prepared {
         schema_id: 1, table_id: 2, source_table_ids: vec![2], record_id: 3,
         channel: Some(Channel {
+            credit: None,
             id: 4, name: "Invoices".into(), format: "BIS".into(), mapping: "UBL".into(), table_id: 2,
             endpoint: "https://sender.invalid".into(), headers: Default::default(), protocol: Protocol::SapiSk,
             credentials: Default::default(), participant_id: "0245:1234567890".into(),
@@ -291,7 +292,10 @@ async fn prepare(
             // Viewing an issue requires only the original source grants. Its
             // bytes survive a disabled module, deleted channel or new routing.
             let modules = crate::capabilities::for_profile_on(tx, profile).await?;
-            let channel = storage::find_channel(tx, schema_id, channel_name).await?;
+            let channel = match storage::find_channel(tx, schema_id, channel_name).await? {
+                Some(channel) => Some(channel.for_document(tx, &snapshot).await?),
+                None => None,
+            };
             let (mut checked, evidence) = if modules.contains(super::ID) && modules.contains(xml::ID)
                 && let Some(channel) = &channel
                 && saved.routed_to(channel)?
@@ -346,7 +350,7 @@ async fn prepare(
             return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-document-finalize-first"));
         }
         require_enabled(tx, profile).await?;
-        let channel = storage::load_channel(tx, schema_id, channel_name).await?;
+        let channel = storage::load_channel(tx, schema_id, channel_name).await?.for_document(tx, &snapshot).await?;
         let (_, format) = storage::load_format(tx, &channel.format).await?;
         let mut preview = review::preview(tx, &snapshot, &channel, &format, today, Some(jiff::Timestamp::now())).await?;
         delivery_readiness(&channel, &mut preview.checked, Severity::Warning);

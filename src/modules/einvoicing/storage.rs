@@ -136,6 +136,13 @@ pub(crate) async fn delete_format(connection: &mut PgConnection, name: &str) -> 
     Ok(())
 }
 
+#[derive(Clone, PartialEq)]
+pub(super) struct CreditMapping {
+    pub format: String,
+    pub mapping: String,
+    pub table_id: i64,
+}
+
 /// A channel as stored. Header and credential values are secrets.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Channel {
@@ -144,6 +151,7 @@ pub(crate) struct Channel {
     pub format: String,
     pub mapping: String,
     pub table_id: i64,
+    pub(super) credit: Option<CreditMapping>,
     pub endpoint: String,
     pub headers: BTreeMap<String, String>,
     pub protocol: Protocol,
@@ -160,6 +168,8 @@ impl Channel {
             name: self.name.clone(),
             format: self.format.clone(),
             mapping: self.mapping.clone(),
+            credit_note_format: self.credit.as_ref().map(|c| c.format.clone()).unwrap_or_default(),
+            credit_note_mapping: self.credit.as_ref().map(|c| c.mapping.clone()).unwrap_or_default(),
             endpoint: self.endpoint.clone(),
             headers: self.headers.keys().map(|name| (name.clone(), String::new())).collect(),
             protocol: self.protocol.to_proto() as i32,
@@ -169,7 +179,6 @@ impl Channel {
                 .collect(),
             participant_id: self.participant_id.clone(),
             disabled: self.disabled,
-            ..Default::default()
         }
     }
 }
@@ -247,6 +256,14 @@ pub(crate) async fn save_channel(
     validate_participant(participant_id)?;
     let (format_id, _) = load_format(&mut *connection, &channel.format).await?;
     let mapping_id = find_mapping_id(&mut *connection, schema_id, &channel.mapping).await?;
+    let (credit_format, credit_mapping) = match (channel.credit_note_format.trim(), channel.credit_note_mapping.trim()) {
+        ("", "") => (None, None),
+        ("", _) | (_, "") => return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-credit-pair")),
+        (format, mapping) => (
+            Some(load_format(connection, format).await?.0),
+            Some(find_mapping_id(connection, schema_id, mapping).await?),
+        ),
+    };
     // Serialize even concurrent initial upserts. Receipt persistence takes a
     // shared lock on the same row after the HTTP response has arrived.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(lower($1), $2))")
@@ -333,12 +350,14 @@ pub(crate) async fn save_channel(
     }
     sqlx::query(
         "INSERT INTO einvoicing_channels
-             (schema_id, name, format_id, mapping_id, endpoint, headers, protocol, credentials, participant_id, disabled)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+             (schema_id, name, format_id, mapping_id, endpoint, headers, protocol, credentials, participant_id, disabled,
+              credit_note_format_id, credit_note_mapping_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $12, $13)
          ON CONFLICT (schema_id, (lower(name))) DO UPDATE SET
              name = EXCLUDED.name, format_id = EXCLUDED.format_id, mapping_id = EXCLUDED.mapping_id,
              endpoint = EXCLUDED.endpoint, headers = EXCLUDED.headers, protocol = EXCLUDED.protocol,
              credentials = EXCLUDED.credentials, participant_id = EXCLUDED.participant_id,
+             credit_note_format_id = EXCLUDED.credit_note_format_id, credit_note_mapping_id = EXCLUDED.credit_note_mapping_id,
              disabled = EXCLUDED.disabled,
              sandbox = CASE WHEN NOT $11 THEN einvoicing_channels.sandbox END,
              inbox_cursor = CASE WHEN NOT $11 THEN einvoicing_channels.inbox_cursor END,
@@ -349,6 +368,7 @@ pub(crate) async fn save_channel(
     .bind(protocol.as_str())
     .bind(serde_json::to_value(&credentials).map_err(crate::error::internal)?)
     .bind(participant_id).bind(channel.disabled).bind(changed)
+    .bind(credit_format).bind(credit_mapping)
     .execute(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
@@ -356,10 +376,13 @@ pub(crate) async fn save_channel(
 }
 
 const CHANNEL_SELECT: &str = "SELECT channel.id, channel.name, format.name AS format, mapping.name AS mapping, mapping.table_id,
+            credit_format.name AS credit_format, credit.name AS credit_mapping, credit.table_id AS credit_table,
             channel.endpoint, channel.headers, channel.protocol, channel.credentials, channel.participant_id, channel.disabled
      FROM einvoicing_channels channel
      JOIN einvoicing_formats format ON format.id = channel.format_id
-     JOIN xml_mappings mapping ON mapping.id = channel.mapping_id";
+     JOIN xml_mappings mapping ON mapping.id = channel.mapping_id
+     LEFT JOIN einvoicing_formats credit_format ON credit_format.id = channel.credit_note_format_id
+     LEFT JOIN xml_mappings credit ON credit.id = channel.credit_note_mapping_id";
 
 fn channel(row: sqlx::postgres::PgRow) -> Result<Channel, Status> {
     Ok(Channel {
@@ -367,6 +390,11 @@ fn channel(row: sqlx::postgres::PgRow) -> Result<Channel, Status> {
         name: row.get("name"),
         format: row.get("format"),
         mapping: row.get("mapping"),
+        credit: row.get::<Option<String>, _>("credit_mapping").map(|mapping| CreditMapping {
+            mapping,
+            format: row.get("credit_format"),
+            table_id: row.get("credit_table"),
+        }),
         table_id: row.get("table_id"),
         endpoint: row.get("endpoint"),
         headers: serde_json::from_value(row.get("headers")).map_err(crate::error::internal)?,
@@ -556,14 +584,14 @@ pub(super) async fn lock_channel(
 ) -> Result<(), Status> {
     sqlx::query(
         "SELECT channel.id FROM einvoicing_channels channel
-         JOIN einvoicing_formats format ON format.id = channel.format_id
-         JOIN xml_mappings mapping ON mapping.id = channel.mapping_id
+         JOIN einvoicing_formats format ON format.id IN (channel.format_id, channel.credit_note_format_id)
+         JOIN xml_mappings mapping ON mapping.id IN (channel.mapping_id, channel.credit_note_mapping_id)
          WHERE channel.schema_id = $1 AND lower(channel.name) = lower($2)
-         FOR SHARE OF channel, format, mapping",
+         ORDER BY format.id, mapping.id FOR SHARE OF channel, format, mapping",
     )
     .bind(schema_id).bind(name.trim())
-    .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?
-    .ok_or_else(|| channel_not_found(name))?;
+    .fetch_all(&mut *connection).await.map_err(crate::error::internal)?
+    .first().ok_or_else(|| channel_not_found(name))?;
     Ok(())
 }
 
@@ -576,12 +604,12 @@ pub(super) async fn original_invoice(
     number_key: &str,
     date: Option<jiff::civil::Date>,
 ) -> Result<Option<String>, Status> {
-    let rows = sqlx::query_as::<_, (i64, i64, String, bool, Option<i64>, Option<i32>, Option<i64>)>(
+    let rows = sqlx::query_as::<_, (i64, i64, String, Vec<i64>, Option<i64>, Option<i32>, Option<i64>)>(
         "WITH candidates AS (
              SELECT (issued_sources->0->>'table_def_id')::BIGINT AS source_table_id,
                     (issued_sources->0->>'record_id')::BIGINT AS record_id, invoice_xml_sha256 AS digest,
-                    NOT EXISTS (SELECT 1 FROM jsonb_array_elements(issued_sources) source
-                                WHERE ((source->>'table_def_id')::BIGINT = ANY($4)) IS NOT TRUE) AS readable,
+                    ARRAY(SELECT DISTINCT (source->>'table_def_id')::BIGINT
+                          FROM jsonb_array_elements(issued_sources) source) AS tables,
                     document_run_id, last_revision, NULL::BIGINT AS delivery_id
              FROM doc_draft_cycles original
              WHERE schema_id = $1 AND invoice_number_key = $2 AND ($3::DATE IS NULL OR invoice_issue_date = $3)
@@ -593,25 +621,35 @@ pub(super) async fn original_invoice(
                      AND newer.finalized_at IS NOT NULL AND newer.discarded_at IS NULL
                )
              UNION ALL
-             SELECT source_table_id, record_id, document_sha256, cardinality(source_table_ids) > 0 AND source_table_ids <@ $4,
+             SELECT source_table_id, record_id, document_sha256, source_table_ids,
                     NULL, NULL, id
              FROM einvoicing_deliveries
              WHERE schema_id = $1 AND invoice_number_key = $2 AND ($3::DATE IS NULL OR invoice_issue_date = $3)
                AND corrects_xml_sha256 IS NULL AND document_run_id IS NULL AND status = 'accepted'
          )
          SELECT DISTINCT ON (source_table_id, record_id, digest)
-                source_table_id, record_id, digest, readable, document_run_id, last_revision, delivery_id
+                source_table_id, record_id, digest, tables, document_run_id, last_revision, delivery_id
          FROM candidates
-         ORDER BY source_table_id, record_id, digest, readable DESC, document_run_id, last_revision, delivery_id
+         ORDER BY source_table_id, record_id, digest, document_run_id, last_revision, delivery_id
          LIMIT 2",
     )
-    .bind(sources.schema_id).bind(number_key).bind(date.map(|date| date.to_sqlx())).bind(sources.tables)
+    .bind(sources.schema_id).bind(number_key).bind(date.map(|date| date.to_sqlx()))
     .fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
-    let [(table, record, digest, true, run, revision, delivery)] = rows.as_slice() else {
+    let [(table, record, digest, tables, run, revision, delivery)] = rows.as_slice() else {
         return Ok(None);
     };
-    if *table != sources.table_id || *record == sources.record_id {
+    if (*table, *record) == (sources.table_id, sources.record_id) || !tables.contains(table) {
         return Ok(None);
+    }
+    for id in tables {
+        if sources.tables.contains(id) { continue }
+        let Ok(role) = super::REVIEW_ROLE.try_with(Clone::clone) else { return Ok(None) };
+        if let Err(status) = crate::auth::rbac::authorize_catalogue_read_on(connection, &role, *id).await {
+            if status.code() == tonic::Code::PermissionDenied {
+                return Ok(None);
+            }
+            return Err(status);
+        }
     }
     let xml: Option<String> = match (run, revision, delivery) {
         (Some(run), Some(revision), None) => sqlx::query_scalar(

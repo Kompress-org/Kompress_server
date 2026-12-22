@@ -131,6 +131,7 @@ pub(super) struct Sending {
     pub blocked: bool,
     pub newer_draft: bool,
     pub can_send: bool,
+    can_credit: bool,
     pub needs_action: bool,
     due_date: Option<jiff::civil::Date>,
     pub delivery: Option<Delivery>,
@@ -169,6 +170,7 @@ impl Sending {
             state,
             blocked,
             newer_draft: row.newer_draft,
+            can_credit: false,
             can_send: row.latest && !row.newer_draft && !blocked,
             needs_action: row.needs_action,
             due_date: row.due_date.map(|date| date.to_jiff()),
@@ -187,6 +189,7 @@ impl Sending {
             }),
             state: self.state.into(),
             can_send: self.can_send,
+            can_credit: self.can_credit,
             due_date: self.due_date.filter(|_| self.needs_action).map(|date| date.to_string()).unwrap_or_default(),
             delivery_id: delivery.map(|delivery| delivery.id),
             delivery_channel: delivery.map(|delivery| delivery.channel.clone()).unwrap_or_default(),
@@ -284,10 +287,17 @@ pub(super) async fn list(
     let query = states(&format!(
         "{ISSUED} AND (cycle.document_run_id, cycle.last_revision) IN (SELECT * FROM unnest($3::BIGINT[], $4::INTEGER[]))"
     ));
-    sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(query))
+    let mut sendings = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(query))
         .bind(schema_id).bind(readable).bind(documents).bind(versions)
-        .fetch_all(connection).await.map_err(crate::error::internal)?
-        .into_iter().map(Sending::read).collect()
+        .fetch_all(&mut *connection).await.map_err(crate::error::internal)?
+        .into_iter().map(Sending::read).collect::<Result<Vec<_>, _>>()?;
+    let (runs, versions): (Vec<_>, Vec<_>) = sendings.iter().filter(|s| s.state == State::Sent)
+        .map(|s| (s.document_id, s.revision)).unzip();
+    let eligible = super::credit::can_credit(connection, schema_id, &runs, &versions).await?;
+    for sending in &mut sendings {
+        sending.can_credit = eligible.contains_key(&(sending.document_id, sending.revision));
+    }
+    Ok(sendings)
 }
 
 /// Latest issues that need a person, oldest deadline first, and whether more

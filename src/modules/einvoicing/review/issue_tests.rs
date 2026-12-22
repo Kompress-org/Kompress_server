@@ -9,6 +9,7 @@ use sqlx::postgres::PgPoolOptions;
 use tokio::time::{sleep, timeout};
 
 use super::*;
+mod credit;
 use crate::db::DatabaseContext;
 use crate::modules::einvoicing::local_validation::Report;
 use crate::modules::einvoicing::received::{CAC, CBC, INVOICE};

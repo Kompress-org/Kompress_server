@@ -64,7 +64,7 @@ async fn configure(db: &DatabaseContext, participant: &str, key: &str) {
         protocol: api::Protocol::Ipostar.into(),
         participant_id: participant.into(),
         credentials: [("api_key".into(), key.into())].into(),
-        ..Default::default()
+        ..service::list_channels(db, PROFILE).await.unwrap().remove(0)
     };
     let saved = checked(
         "channel configuration",
@@ -236,6 +236,56 @@ fn verify_invoice(invoice: &api::ReceivedInvoice, participant: &str, reference: 
             "Unexpected synthetic invoice amount"
         );
     }
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn credit_account_preset_recalculates_owned_lines_after_transfer(pool: sqlx::PgPool) {
+    use crate::modules::einvoicing::credit;
+    use crate::modules::xml::Writer;
+    let (db, actor) = profile(&pool).await;
+    let participant = "0245:1234567890";
+    configure(&db, participant, "").await;
+    let (record, revision, check) = mapped_invoice(&db, actor, participant, "FA-42", today()).await;
+    let mut connection = db.acquire().await.unwrap();
+    let schema = service::require_enabled(&mut connection, PROFILE).await.unwrap();
+    let channel = storage::load_channel(&mut connection, schema, CHANNEL).await.unwrap();
+    let object = rbac::resolve_table_object(&pool, PROFILE, "einvoices").await.unwrap().unwrap();
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, $2)")
+        .bind(object).bind(rbac::action::INSERT).execute(&pool).await.unwrap();
+    rbac::reload(&pool).await.unwrap();
+    let digest = sha256_hex(check.xml.as_bytes());
+    let id = storage::begin_delivery(&mut connection, storage::BeginDelivery {
+        channel: &channel, schema_id: schema, table_id: channel.table_id, record_id: record,
+        source_table_ids: &[channel.table_id], revision: Some(&revision), xml: &check.xml,
+        document_sha256: &digest, request_sha256: &digest, evidence: Default::default(), archive_requested: false,
+    }).await.unwrap().unwrap().id;
+    storage::finish_delivery(&mut connection, storage::FinishDelivery {
+        id, status: storage::DeliveryStatus::Accepted, http_status: 200, response: "", provider_document_id: "73",
+    }).await.unwrap();
+    drop(connection);
+    let (indexer, _rx) = tokio::sync::mpsc::channel(16);
+    let create = async || credit::create(
+        &db, &indexer, Writer { actor, timezone: "UTC".into() }, "accountant", &revision,
+    ).await;
+    let can_credit = async || service::list_sendings(&db, "accountant", PROFILE, std::slice::from_ref(&revision))
+        .await.unwrap()[0].can_credit;
+    assert!(!can_credit().await);
+    assert_eq!(create().await.unwrap_err().code(), tonic::Code::FailedPrecondition);
+    sqlx::query("UPDATE einvoicing_deliveries SET progress = 'sent' WHERE id = $1")
+        .bind(id).execute(&pool).await.unwrap();
+    assert!(can_credit().await);
+    let credit = create().await.unwrap();
+    let draft = documents::list_documents(&db, PROFILE, None, None, Some("einvoices"), Some(credit.record_id), 1)
+        .await.unwrap().pop().unwrap();
+    assert_eq!(draft.data["type"], "381");
+    assert_eq!(draft.data["number"], "");
+    assert_eq!(draft.data["original"], "FA-42");
+    assert_eq!(draft.data["seller"]["name"], "Kompress Sandbox A");
+    assert_eq!(draft.data["lines"][0]["quantity"], "2");
+    assert_eq!(draft.data["lines"][0]["amount"], "20.00");
+    assert_eq!(draft.data["vat"][0]["tax"], "4.60");
+    assert_eq!(draft.data["payable"], "24.60");
 }
 
 #[sqlx::test(migrations = false)]

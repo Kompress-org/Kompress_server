@@ -3502,6 +3502,12 @@ server-row-restore-limit = Obnovení zahrnuje více než 1 000 položek. Obnovte
 server-data-menu-invalid = Rozložení DataMenu je neplatné.
 server-data-menu-conflict = DataMenu se změnilo na jiném zařízení. Před uložením ho znovu načtěte.
 
+server-credit-pair = Nastavte na kanálu formát dobropisu i jeho mapování XML.
+server-credit-type = Přiřaďte kód typu dobropisu k poli v šabloně dokumentu.
+server-credit-issued = Vyberte odeslanou fakturu typu 380.
+server-credit-lines = Pro tabulku { $table } nastavte samostatnou tabulku položek, které patří přímo dobropisu.
+server-credit-design = Pro tabulku dobropisů vyberte jednu aktivní šablonu dokumentu.
+server-credit-limit = Zkontrolujte měnu a částku dobropisu. Součet včetně již odeslaných dobropisů nesmí překročit částku původní faktury.
 server-correction-original = Vyberte jednu vystavenou nebo přijatou původní fakturu z jiného záznamu se stejnými stranami. Zkontrolujte původní číslo, datum a přístupová práva.
 server-correction-number = Zvolte nové číslo. Faktura a opravná faktura nemohou mít stejné číslo.
 server-correction-review = Před odesláním zkontrolujte aktuální fakturu a její změny.

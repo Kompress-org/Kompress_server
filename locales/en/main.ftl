@@ -3502,6 +3502,12 @@ server-row-restore-limit = This restore includes more than 1,000 items. Restore 
 server-data-menu-invalid = The DataMenu layout is invalid.
 server-data-menu-conflict = DataMenu changed on another device. Reload before saving.
 
+server-credit-pair = Set both the credit note format and its XML mapping on the channel.
+server-credit-type = Bind the credit note type code to a field in the document design.
+server-credit-issued = Select a sent invoice of type 380.
+server-credit-lines = Set up a separate table of owned credit note lines for table { $table }.
+server-credit-design = Select a single active document design for the credit note table.
+server-credit-limit = Check the credit currency and amount. The total including previously sent credit notes must not exceed the original invoice amount.
 server-correction-original = Select one issued or accepted original invoice from a different record with the same parties. Check the original number, date and access rights.
 server-correction-number = Choose a new number. An invoice and a correction cannot share a number.
 server-correction-review = Check the current invoice and review its changes before sending.

@@ -236,7 +236,9 @@ impl DocumentDataService for DocumentDataServiceImpl {
         self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number)
             .await?;
         let invoice_xml = if let Some(review) = invoice_xml {
-            let issue = InvoiceIssue::prepare(&self.db_pool, &request, review).await;
+            let issue = crate::modules::einvoicing::REVIEW_ROLE.scope(
+                role.clone(), InvoiceIssue::prepare(&self.db_pool, &request, review),
+            ).await;
             if issue.requires_reauthorization() {
                 self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number)
                     .await?;
@@ -245,9 +247,9 @@ impl DocumentDataService for DocumentDataServiceImpl {
         } else {
             None
         };
-        let finalized_at = repo::finalize_with_outputs(
+        let finalized_at = crate::modules::einvoicing::REVIEW_ROLE.scope(role, repo::finalize_with_outputs(
             &self.db_pool, request.into(), actor, pdf, invoice_xml,
-        ).await.map_err(repo::status)?;
+        )).await.map_err(repo::status)?;
         Ok(Response::new(FinalizeDocumentResponse {
             finalized_at: finalized_at.to_string(),
         }))
