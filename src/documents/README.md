@@ -140,7 +140,7 @@ An invoice can also have a `Buyer name` LOOKUP column that reads `buyers.Name`
 through its `Buyer` link. Bind the document and XML to `invoices.Buyer name`.
 The template then requires read access to both tables, and the issued document
 records the buyer version that supplied the value. Lock retains that value
-through Unlock until Restore LOOKUPs. This direct binding supports a scalar
+through Unlock until Restore LOOKUPs. Unlocking an issued invoice restores them. This direct binding supports a scalar
 through one live link. Use a COPIED value for a script input such as Unit price.
 
 With Typst, declare all of those paths in
@@ -179,7 +179,7 @@ field, ambiguous collection or unsupported value blocks XML review.
 Issuing with XML applies **Lock** to the invoice and its owned rows. Linked
 customer and product records stay independent. You can issue another configured
 document from the same locked records. Before sending, **Unlock** permits edits
-and keeps the captured values. Use **Restore LOOKUPs** to fetch live values.
+and makes the draft live again, including values shown from linked records.
 Review and issue the updated invoice before sending. A newer draft blocks sending.
 
 Sending is manual. A separate lock protects the invoice while the outcome
