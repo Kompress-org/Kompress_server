@@ -408,7 +408,7 @@ impl DocumentPlan {
 }
 
 pub(super) async fn source_tables(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut sqlx::PgConnection,
     schema: i64,
     version: i64,
     root: i64,
