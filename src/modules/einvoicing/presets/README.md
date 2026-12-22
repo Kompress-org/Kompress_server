@@ -15,7 +15,7 @@
 3. Ak stĺpec kategórie DPH chýba, nechajte ho vytvoriť. Pri kladnej sadzbe znamená prázdna kategória `S`. Pri nulovej sadzbe vyberte príslušnú kategóriu.
 4. Údaje odberateľa a číslo objednávky vyberte zo zákazky alebo z prepojenej tabuľky, napríklad `Klient → IČO`. Ak prepojíte DIČ, vyberte aj elektronickú adresu alebo ju zadajte na faktúre. Kliknite na **Použiť**.
 
-**Ak nie ste platiteľom DPH**, na každom riadku zadajte kategóriu `O` a sadzbu nechajte prázdnu. Neprepájajte IČ DPH odberateľa. XML faktúry mimo rozsahu DPH ho nesmie obsahovať.
+**Ak nie ste platiteľom DPH**, na každom riadku zadajte kategóriu `O` a sadzbu nechajte prázdnu. IČ DPH odberateľa neprepájajte ani nevypĺňajte. XML faktúry mimo rozsahu DPH ho nesmie obsahovať.
 
 Ak položky zadávate priamo k faktúre, ponechajte **Vlastná tabuľka faktúr**. Riadky potom pridávajte do `einvoice_lines` cez prepojenie `Invoice`.
 

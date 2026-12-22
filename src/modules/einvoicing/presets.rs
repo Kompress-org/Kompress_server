@@ -239,12 +239,9 @@ pub(super) async fn prepare(db: &mut PgConnection, request: PreparePresetRequest
             return Err(invalid());
         }
     }
-    // Scripts cannot read live LOOKUPs. Use the same source for the XML
-    // VAT ID and for the printed country when those fields are linked.
-    for (field, output) in [("Buyer VAT ID", "Buyer VAT ID for XML"), ("Buyer country code", "Buyer country")] {
-        if let Some(source) = buyer.get(field).cloned() {
-            buyer.insert(output, source);
-        }
+    // Scripts cannot read live LOOKUPs. Print the linked country code too.
+    if let Some(source) = buyer.get("Buyer country code").cloned() {
+        buyer.insert("Buyer country", source);
     }
     let mut setup = recipe_with(format, lines.contains_key("Line ID"));
     existing_rows(&mut setup, format, &rows, &link, &lines, &parent, &buyer);

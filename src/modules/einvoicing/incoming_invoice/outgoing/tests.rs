@@ -126,7 +126,7 @@ fn domestic_rows() -> Value {
                 "Tax ID": "2020123456", "VAT ID": "SK2020123456",
                 "Street": "Hlavná 1", "City": "Bratislava", "Postal code": "81101", "Country code": "SK"},
             "Buyer name": "Test B", "Buyer electronic address": "2020654321", "Buyer registration ID": "87654326",
-            "Buyer VAT ID for XML": "", "Buyer street": "Dlhá 2", "Buyer city": "Košice",
+            "Buyer VAT ID": "", "Buyer street": "Dlhá 2", "Buyer city": "Košice",
             "Buyer postal code": "04001", "Buyer country code": "SK",
             "IBAN": "SK3112000000198742637541", "Line total": "10.00", "Tax exclusive total": "10.00",
             "Tax total": "2.30", "Tax inclusive total": "12.30", "Payable amount": "12.30"
@@ -193,14 +193,14 @@ fn review_names_the_missing_vat_column_even_when_only_tax_id_was_written() {
         path: Place::Validator("/Invoice/cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme[1]/cbc:CompanyID".into()),
         message: "invalid tax ID".into(), severity: Severity::Error,
     });
-    let issues = describe_issues(&export, &issues);
+    let issues = describe_issues(&export, &Default::default(), &issues);
     assert_eq!(issues[0].column_name, "VAT ID");
     assert_eq!(issues[1].column_name, "Tax ID");
 
     // The check of a written tax ID counts the elements that were written.
     rows["einvoices"][0]["Seller"]["Tax ID"] = "12".into();
     let (xml, export) = xml::tests::invoice_fixture::render_with_mapping(&preset(), &rows);
-    let issues = describe_issues(&export, &findings(&xml));
+    let issues = describe_issues(&export, &Default::default(), &findings(&xml));
     assert!(issues.iter().any(|issue| issue.column_name == "Tax ID" && issue.message == i18n::text("server-invoice-dic")));
 }
 
@@ -220,7 +220,7 @@ fn review_reports_the_first_own_error_once_and_keeps_validator_errors_after_warn
         (Place::Validator("/Invoice/cbc:IssueDate".into()), "provider date", Severity::Error),
         (Place::Validator("/Invoice/cbc:ID".into()), "provider number", Severity::Error),
     ].map(|(path, message, severity)| Issue { path, message: message.into(), severity }));
-    let issues = describe_issues(&export, &issues);
+    let issues = describe_issues(&export, &Default::default(), &issues);
     assert_eq!(issues.iter().map(|issue| (issue.path.as_str(), issue.message.clone(), issue.severity())).collect::<Vec<_>>(), [
         ("cbc:IssueDate", i18n::text("server-invoice-required"), api::Severity::Error),
         ("cbc:ID", "warning\nprovider number".into(), api::Severity::Error),
@@ -280,14 +280,14 @@ fn sk_invoice_preset_serves_a_seller_who_is_not_a_vat_payer() {
     registered["einvoices"][0]["Seller"]["VAT ID"] = "SK2020123456".into();
     refuse(&registered, "BR-O-02");
     let mut registered = rows.clone();
-    registered["einvoices"][0]["Buyer VAT ID for XML"] = "SK2020654321".into();
+    registered["einvoices"][0]["Buyer VAT ID"] = "SK2020654321".into();
     refuse(&registered, "BR-O-02");
 }
 
 #[test]
 fn sk_invoice_preset_writes_a_domestic_reverse_charge() {
     let mut rows = untaxed_rows("AE", "0", "VATEX-EU-AE", "Prenesenie daňovej povinnosti");
-    rows["einvoices"][0]["Buyer VAT ID for XML"] = "SK2020654321".into();
+    rows["einvoices"][0]["Buyer VAT ID"] = "SK2020654321".into();
     let xml = render_rows(&preset(), &rows);
     let category = xml.split_once("<cac:TaxCategory>").unwrap().1;
     assert_order(category, &["<cbc:ID>AE</cbc:ID>", "<cbc:Percent>0</cbc:Percent>", "<cbc:TaxExemptionReasonCode>",

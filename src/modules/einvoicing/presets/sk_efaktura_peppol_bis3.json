@@ -669,22 +669,10 @@
           "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
         },
         {
-          "column": "Buyer VAT ID for XML",
-          "field_path": "buyer.vat_id_for_xml",
-          "module_role": null,
-          "ordinal": 54,
-          "source_column": null,
-          "source_global": false,
-          "source_table": null,
-          "table": "einvoices",
-          "template_name": "Slovenská faktúra",
-          "template_source_sha256": "7a3736645716662782263162f2a6dc082e497d3826124b8c2708ba710c8bb308"
-        },
-        {
           "column": "VAT category",
           "field_path": "vat_category",
           "module_role": null,
-          "ordinal": 55,
+          "ordinal": 54,
           "source_column": null,
           "source_global": false,
           "source_table": null,
@@ -696,7 +684,7 @@
           "column": "Line total",
           "field_path": "line_total",
           "module_role": null,
-          "ordinal": 56,
+          "ordinal": 55,
           "source_column": null,
           "source_global": false,
           "source_table": null,
@@ -708,7 +696,7 @@
           "column": "Unit code",
           "field_path": "lines[].unit_code",
           "module_role": null,
-          "ordinal": 57,
+          "ordinal": 56,
           "source_column": null,
           "source_global": false,
           "source_table": null,
@@ -720,7 +708,7 @@
           "column": "VAT category",
           "field_path": "lines[].vat_category",
           "module_role": null,
-          "ordinal": 58,
+          "ordinal": 57,
           "source_column": null,
           "source_global": false,
           "source_table": null,
@@ -732,7 +720,7 @@
           "column": "VAT category",
           "field_path": "vat[].category",
           "module_role": null,
-          "ordinal": 59,
+          "ordinal": 58,
           "source_column": null,
           "source_global": false,
           "source_table": null,
@@ -744,7 +732,7 @@
           "column": "Exemption reason code",
           "field_path": "vat[].reason_code",
           "module_role": null,
-          "ordinal": 60,
+          "ordinal": 59,
           "source_column": null,
           "source_global": false,
           "source_table": null,
@@ -756,7 +744,7 @@
           "column": "Document title",
           "field_path": "title",
           "module_role": null,
-          "ordinal": 61,
+          "ordinal": 60,
           "source_column": null,
           "source_global": false,
           "source_table": null,
@@ -768,7 +756,7 @@
           "column": "Original reference",
           "field_path": "reference",
           "module_role": null,
-          "ordinal": 62,
+          "ordinal": 61,
           "source_column": null,
           "source_global": false,
           "source_table": null,
@@ -780,7 +768,7 @@
           "column": "Payment label",
           "field_path": "payment_label",
           "module_role": null,
-          "ordinal": 63,
+          "ordinal": 62,
           "source_column": null,
           "source_global": false,
           "source_table": null,
@@ -792,7 +780,7 @@
           "column": "Balance label",
           "field_path": "balance_label",
           "module_role": null,
-          "ordinal": 64,
+          "ordinal": 63,
           "source_column": null,
           "source_global": false,
           "source_table": null,
@@ -1210,7 +1198,7 @@
             "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode"
           },
           {
-            "column": "Buyer VAT ID for XML",
+            "column": "Buyer VAT ID",
             "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyTaxScheme/cbc:CompanyID"
           },
           {
@@ -1532,7 +1520,7 @@
             "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode"
           },
           {
-            "column": "Buyer VAT ID for XML",
+            "column": "Buyer VAT ID",
             "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyTaxScheme/cbc:CompanyID"
           },
           {
@@ -2093,10 +2081,6 @@
         },
         {
           "field_type": "text",
-          "name": "Buyer VAT ID for XML"
-        },
-        {
-          "field_type": "text",
           "name": "Buyer reference"
         },
         {
@@ -2184,7 +2168,6 @@
         }
       ],
       "hidden_from_forms": [
-        "Buyer VAT ID for XML",
         "Document title",
         "Original reference",
         "Payment label",
@@ -2206,11 +2189,6 @@
           "description": "The Slovak electronic address is the tax ID (DIČ)",
           "enforcement": "overridable",
           "script": "(steel_get_column \"Buyer tax ID\")"
-        },
-        {
-          "column": "Buyer VAT ID for XML",
-          "description": "Empty when the seller has no VAT ID, as Peppol rule BR-O-02 requires",
-          "script": "(if (string? (steel_get_column \"Seller\" \"VAT ID\"))\n    (steel_get_column \"Buyer VAT ID\")\n    \"\")"
         },
         {
           "column": "Document title",
