@@ -13,7 +13,7 @@ use super::postman::routing;
 use super::storage::{
     self, BeginDelivery, Channel, DeliveryStatus, FinishDelivery,
 };
-use super::{invalid_channel, postman, review, sending, transport};
+use super::{postman, review, sending, transport};
 use crate::auth::rbac;
 use crate::db::DatabaseContext;
 use crate::documents::{self, DocumentState};
@@ -299,15 +299,15 @@ async fn prepare(
                 review::Records(&channel.mapping, &snapshot.source_records)).await?;
             (checked, evidence)
         } else {
-            let message = crate::i18n::text("server-invoice-channel-changed");
+            let changed = crate::i18n::status(tonic::Code::InvalidArgument, "server-invoice-channel-changed");
             if operation == Operation::Send {
-                return Err(invalid_channel(message));
+                return Err(changed);
             }
             let checked = Checked {
                 issues: vec![Issue {
                     severity: Severity::Error,
                     path: channel_name.to_string(),
-                    message,
+                    message: changed.message().into(),
                 }],
                 ..Default::default()
             };
@@ -370,7 +370,7 @@ pub(crate) async fn check_document(
         let validators = super::LocalValidators::load(db).await;
         if prepared.source == DocumentSource::Draft {
             prepared.checked.validate_external(
-                db, &request.profile_name, prepared.schema_id, channel, &prepared.xml, validators,
+                db, &request.profile_name, prepared.schema_id, channel, &prepared.xml, validators, review::ValidationPhase::Review,
             ).await;
         } else {
             prepared.checked.validate_local(&prepared.xml, validators).await;
@@ -435,7 +435,8 @@ pub(crate) async fn send_document(
             tx.rollback().await.map_err(crate::error::internal)?;
             let existing = prepared.checked.issues.len();
             let validated = prepared.checked.validate_external(
-                db, &request.profile_name, prepared.schema_id, channel, &prepared.xml, super::LocalValidators::load(db).await,
+                db, &request.profile_name, prepared.schema_id, channel, &prepared.xml,
+                super::LocalValidators::load(db).await, review::ValidationPhase::Send,
             ).await;
             let Some((provider, sandbox)) = validated.filter(|_| prepared.checked.can_send()) else {
                 check = prepared.response();

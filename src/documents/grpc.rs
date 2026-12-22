@@ -228,31 +228,34 @@ impl DocumentDataService for DocumentDataServiceImpl {
         &self,
         request: Request<FinalizeDocumentRequest>,
     ) -> Result<Response<FinalizeDocumentResponse>, Status> {
-        let role = rbac::role_of(&self.db_pool, &request).await?;
-        let actor = actor(&request)
-            .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?;
-        let FinalizeDocumentRequest { revision, pdf, invoice_xml } = request.into_inner();
-        let request = revision.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-22104cfc3a60"))?;
-        self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number, None)
-            .await?;
-        let invoice_xml = if let Some(review) = invoice_xml {
-            let issue = crate::modules::einvoicing::REVIEW_ROLE.scope(
-                role.clone(), InvoiceIssue::prepare(&self.db_pool, &request, review),
-            ).await;
-            if issue.requires_reauthorization() {
-                self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number, None)
-                    .await?;
-            }
-            Some(issue)
-        } else {
-            None
-        };
-        let finalized_at = crate::modules::einvoicing::REVIEW_ROLE.scope(role, repo::finalize_with_outputs(
-            &self.db_pool, request.into(), actor, pdf, invoice_xml,
-        )).await.map_err(repo::status)?;
-        Ok(Response::new(FinalizeDocumentResponse {
-            finalized_at: finalized_at.to_string(),
-        }))
+        let metadata = request.metadata().clone();
+        crate::i18n::localized(&metadata, async {
+            let role = rbac::role_of(&self.db_pool, &request).await?;
+            let actor = actor(&request)
+                .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?;
+            let FinalizeDocumentRequest { revision, pdf, invoice_xml } = request.into_inner();
+            let request = revision.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-22104cfc3a60"))?;
+            self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number, None)
+                .await?;
+            let invoice_xml = if let Some(review) = invoice_xml {
+                let issue = crate::modules::einvoicing::REVIEW_ROLE.scope(
+                    role.clone(), InvoiceIssue::prepare(&self.db_pool, &request, review),
+                ).await;
+                if issue.requires_reauthorization() {
+                    self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number, None)
+                        .await?;
+                }
+                Some(issue)
+            } else {
+                None
+            };
+            let finalized_at = crate::modules::einvoicing::REVIEW_ROLE.scope(role, repo::finalize_with_outputs(
+                &self.db_pool, request.into(), actor, pdf, invoice_xml,
+            )).await.map_err(repo::status)?;
+            Ok(Response::new(FinalizeDocumentResponse {
+                finalized_at: finalized_at.to_string(),
+            }))
+        }).await
     }
 
     async fn get_documents(

@@ -334,7 +334,7 @@ async fn review_issue_and_manually_send_a_correction_and_credit_note(pool: PgPoo
         match request.path.as_str() {
             "/sapi/document/validate" => match *remote.lock().unwrap() {
                 ProviderCheck::Failed => (200, r#"{"valid":false,"errors":[{"severity":"ERROR","ruleId":"BR-01","message":"Bad number","location":"/Invoice[1]/cbc:ID[1]"}]}"#.into()),
-                ProviderCheck::Unavailable => (503, String::new()),
+                ProviderCheck::Unavailable => sapi_error(503, "TEMPORARY", "SAPI-TMP-001", true),
                 _ => access_point(request, earlier),
             },
             "/sapi/document/send" => match earlier.iter().filter(|old| old.path == request.path).count() {
@@ -401,8 +401,12 @@ async fn review_issue_and_manually_send_a_correction_and_credit_note(pool: PgPoo
     assert!(reviewed.correction.is_none());
     assert_eq!(reviewed.provider_check(), ProviderCheck::Passed);
     *verdict.lock().unwrap() = ProviderCheck::Failed;
-    let error = documents.finalize_document(finalize(&request, reviewed.review_sha256.clone())).await.unwrap_err();
+    let mut message = finalize(&request, reviewed.review_sha256.clone());
+    message.metadata_mut().insert("accept-language", "sk-SK".parse().unwrap());
+    let expected = crate::i18n::localized(message.metadata(), async { crate::i18n::text("server-invoice-review-failed") }).await;
+    let error = documents.finalize_document(message).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(error.message(), expected);
     let failed = service::check_document(&db, &request, today).await.unwrap();
     assert_eq!(failed.provider_check(), ProviderCheck::Failed);
     assert!(!failed.can_send && failed.review_sha256.is_empty());
@@ -467,9 +471,17 @@ async fn review_issue_and_manually_send_a_correction_and_credit_note(pool: PgPoo
     let issued = service::check_document(&db, &request, today).await.unwrap();
     assert!(issued.can_send && issued.review_sha256.is_empty());
     assert_eq!(issued.correction.as_ref(), Some(&comparison));
+    sqlx::query("UPDATE einvoicing_channels SET endpoint = 'https://other.invalid' WHERE name = 'out'")
+        .execute(&pool).await.unwrap();
+    assert_eq!(send(&request).await.unwrap_err().message(), crate::i18n::text("server-invoice-channel-changed"));
+    service::put_channel(&db, channel("out", "BIS", "UBL")).await.unwrap();
     let refused = send(&request).await.unwrap();
     assert!(refused.delivery.is_none());
-    assert_eq!(refused.check.unwrap().provider_check(), ProviderCheck::Unavailable);
+    let refused = refused.check.unwrap();
+    assert_eq!(refused.provider_check(), ProviderCheck::Unavailable);
+    assert!(refused.issues.iter().any(|issue| issue.severity() == api::Severity::Error
+        && issue.message.contains("HTTP 503: SAPI-TMP-001")), "{:?}", refused.issues);
+    assert!(!refused.issues.iter().any(|issue| issue.message == crate::i18n::text("server-invoice-review-unavailable")));
     assert!(seen.lock().unwrap().iter().all(|call| call.path != "/sapi/document/send"));
     *verdict.lock().unwrap() = ProviderCheck::Passed;
     let failed = send(&request).await.unwrap().delivery.unwrap();
@@ -941,6 +953,14 @@ async fn duplicate_review_counts_only_the_latest_live_credit_with_confirmed_deli
     assert!(!blocked().await, "deleted after rejection");
 }
 
+#[tokio::test]
+async fn issued_local_validation_reports_unavailability() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut checked = Checked::default();
+    checked.validate_local("<Invoice/>", LocalValidators::test_helper(dir.path(), "exit 1")).await;
+    assert_eq!(checked.provider_check, ProviderCheck::Unavailable);
+}
+
 #[sqlx::test(migrations = false)]
 async fn foreign_header_errors_are_review_findings(pool: PgPool) {
     let (db, _) = setup(&pool, &["documents_text", "xml", "einvoicing"]).await;
@@ -968,5 +988,34 @@ async fn foreign_header_errors_are_review_findings(pool: PgPool) {
             && issue.message == crate::i18n::text(key)), "{:?}", response.issues);
         mapping.nodes.retain(|node| node.path != "cbc:ID");
         mapping.nodes.iter_mut().find(|node| node.path == "cbc:IssueDate").unwrap().value = "2027-03-01".into();
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn send_preserves_account_and_validation_errors(pool: PgPool) {
+    use crate::modules::einvoicing::tests::database::{EXPECTED, access_point, sapi_stub};
+    let (endpoint, _) = sapi_stub(Box::new(|request, earlier| {
+        if request.path == "/sapi/document/validate" {
+            (200, "invalid".into())
+        } else {
+            access_point(request, earlier)
+        }
+    })).await;
+    for (protocol, key) in [
+        (Protocol::Ipostar, "server-postman-account"),
+        (Protocol::SapiSk, "server-invoice-provider-invalid-report"),
+    ] {
+        let channel = Channel {
+            id: 1, name: "out".into(), format: "BIS".into(), mapping: "UBL".into(), table_id: 1,
+            endpoint: endpoint.clone(), headers: Default::default(), protocol, credit: None,
+            credentials: [("client_id".into(), "erp".into()), ("client_secret".into(), "secret".into()), ("api_key".into(), "secret".into())].into(),
+            participant_id: "0245:2020123456".into(), disabled: false,
+        };
+        let mut checked = Checked { requires_provider: true, ..Default::default() };
+        checked.validate_external(&pool, PROFILE, 1, &channel, EXPECTED, LocalValidators::default(), ValidationPhase::Send).await;
+        assert!(!checked.can_send());
+        assert_eq!(checked.issues.len(), 1);
+        assert_eq!(checked.issues[0].severity, Severity::Error);
+        assert_eq!(checked.issues[0].message, crate::i18n::text(key));
     }
 }

@@ -151,6 +151,7 @@ pub(in crate::modules::einvoicing) async fn validate(
         .map_err(|failure| {
             let key = match failure.kind {
                 FailureKind::InvalidReport => "server-invoice-provider-invalid-report",
+                FailureKind::Http | FailureKind::AccountMismatch => return super::provider_failed(failure),
                 _ => "server-invoice-provider-unavailable",
             };
             crate::i18n::status(tonic::Code::FailedPrecondition, key)

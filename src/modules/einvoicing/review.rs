@@ -492,6 +492,12 @@ fn stale_review() -> Status {
     crate::i18n::status(tonic::Code::Aborted, "server-eaf7a715ee6a")
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ValidationPhase {
+    Review,
+    Send,
+}
+
 /// Runs only after the snapshot transaction has been released. A provider
 /// connection is returned only for the payload it has just accepted.
 impl Checked {
@@ -501,6 +507,7 @@ impl Checked {
         if let Some(report) = &self.official {
             self.issues.extend(report.findings());
         } else if configured {
+            self.provider_check = ProviderCheck::Unavailable;
             self.issues.push(Issue {
                 severity: Severity::Warning, path: String::new(),
                 message: crate::i18n::text("server-invoice-local-unavailable"),
@@ -517,6 +524,7 @@ impl Checked {
         channel: &'a Channel,
         content: &str,
         validators: LocalValidators,
+        phase: ValidationPhase,
     ) -> Option<(digital_postman::Provider<'a>, Option<bool>)> {
         if !self.requires_provider {
             return None;
@@ -549,12 +557,16 @@ impl Checked {
             let report = routing::validate(&provider, &metadata.sender_participant_id, content).await?;
             Ok::<_, Status>((provider, sandbox, report))
         }.await;
-        let Ok((provider, sandbox, report)) = result else {
-            self.issues.push(Issue {
-                severity: Severity::Warning, path: String::new(),
-                message: crate::i18n::text("server-invoice-review-unavailable"),
-            });
-            return None;
+        let (provider, sandbox, report) = match result {
+            Ok(validated) => validated,
+            Err(error) => {
+                let (severity, message) = match phase {
+                    ValidationPhase::Review => (Severity::Warning, crate::i18n::text("server-invoice-review-unavailable")),
+                    ValidationPhase::Send => (Severity::Error, error.message().to_owned()),
+                };
+                self.issues.push(Issue { severity, path: String::new(), message });
+                return None;
+            }
         };
         self.omitted = report.omitted;
         self.issues.extend(report.issues);
@@ -623,7 +635,7 @@ impl InvoiceIssue {
     ) -> Self {
         let local = if let Some((mut result, channel, schema)) = Self::candidate(db, revision, &review).await {
             result.checked.validate_external(
-                db, &revision.profile_name, schema, &channel, &result.invoice.xml, validators,
+                db, &revision.profile_name, schema, &channel, &result.invoice.xml, validators, ValidationPhase::Review,
             ).await;
             Some((result, channel))
         } else {
