@@ -1180,7 +1180,7 @@ pub(crate) mod database {
 #[test]
 fn sk_invoice_omits_empty_amounts_but_preserves_explicit_zero() {
     let mut mapping = invoice_mapping();
-    mapping.namespaces[1].1 = super::write::UBL_BASIC.into();
+    mapping.namespaces[1].1 = "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2".into();
     for (name, column) in [("PrepaidAmount", "7"), ("PayableRoundingAmount", "8")] {
         let path = format!("cac:LegalMonetaryTotal/cbc:{name}");
         mapping.nodes.push(node(&path, value(1, column)));
@@ -1191,6 +1191,9 @@ fn sk_invoice_omits_empty_amounts_but_preserves_explicit_zero() {
     let mut record = invoice_record();
     record.values.extend(values(&[("7", ""), ("9", "EUR")]));
     let xml = render(&template, &record).unwrap();
+    let expected = INVOICE_XML.replace("urn:cbc", &mapping.namespaces[1].1)
+        .replace("</Invoice>", "  <cac:Metadata code=\"EUR\"/>\n</Invoice>");
+    assert_eq!(xml.as_bytes(), expected.as_bytes());
     assert!(!xml.contains("LegalMonetaryTotal"));
     assert!(xml.contains(r#"<cac:Metadata code="EUR"/>"#));
     record.values.extend(values(&[("7", "0.00"), ("8", "-0.01")]));
@@ -1210,7 +1213,7 @@ fn an_attribute_from_the_data_writes_its_element_unless_it_only_qualifies_missin
         let record = Record { values: values(&[("7", ""), ("8", "A1")]), ..Default::default() };
         render(&Template::compile(&mapping).unwrap(), &record).unwrap()
     };
-    let ubl = super::write::UBL_BASIC;
+    let ubl = "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2";
     let own_data: [(&str, &str, &[&str]); 6] = [
         (ubl, "Item", &["code"]),
         (ubl, "PrepaidAmount", &["currencyID"]),

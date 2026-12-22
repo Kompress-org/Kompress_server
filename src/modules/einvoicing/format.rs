@@ -9,6 +9,16 @@ use crate::modules::xml::XmlElement;
 use crate::modules::xml::path::{Name, Namespaces};
 use crate::modules::xml::query::Query;
 
+/// A currency, unit or identification scheme has no value without its UBL text.
+pub(crate) fn qualifies_text(namespace: Option<&str>, element: &str, attribute: &str) -> bool {
+    namespace == Some(super::received::CBC) && match attribute {
+        "currencyID" => element.ends_with("Amount"),
+        "unitCode" => element.ends_with("Quantity"),
+        "schemeID" => element.ends_with("ID"),
+        _ => false,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Severity {

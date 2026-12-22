@@ -8,7 +8,7 @@
 //! element text it counts as data, as an attribute it only completes an
 //! element written for other reasons (`unitCode="C62"` on a quantity). An
 //! attribute from the data writes its element even without text, except when
-//! it only qualifies the missing text of a UBL amount, quantity or identifier.
+//! the template marks it as a qualifier of the missing text.
 
 use std::collections::HashMap;
 
@@ -35,44 +35,6 @@ struct Rendered {
     attributes: Vec<(String, String)>,
     text: Option<String>,
     children: Vec<Rendered>,
-}
-
-pub(super) const UBL_BASIC: &str =
-    "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2";
-
-/// UBL names a basic component after its data type. The attribute of these
-/// types says nothing on its own: a currency without an amount is no amount.
-enum Qualified {
-    Amount,
-    Quantity,
-    Identifier,
-}
-
-impl Qualified {
-    fn of(element: &Element) -> Option<Self> {
-        if element.namespace.as_deref() != Some(UBL_BASIC) {
-            return None;
-        }
-        match element.name.local.as_str() {
-            name if name.ends_with("Amount") => Some(Self::Amount),
-            name if name.ends_with("Quantity") => Some(Self::Quantity),
-            name if name.ends_with("ID") => Some(Self::Identifier),
-            _ => None,
-        }
-    }
-
-    fn qualifier(&self) -> &'static str {
-        match self {
-            Self::Amount => "currencyID",
-            Self::Quantity => "unitCode",
-            Self::Identifier => "schemeID",
-        }
-    }
-}
-
-fn only_qualified(element: &Element) -> bool {
-    matches!(element.attributes.as_slice(), [attribute] if attribute.namespace.is_none()
-        && Qualified::of(element).is_some_and(|kind| kind.qualifier() == attribute.name.local))
 }
 
 #[derive(Default)]
@@ -168,7 +130,7 @@ fn value(slot: &Slot, record: &Record, weight: &mut Weight, text: bool) -> Optio
 fn element(template: &Element, record: &Record) -> (Option<Rendered>, Weight) {
     let mut weight = Weight::default();
     let text = value(&template.text, record, &mut weight, true);
-    let unstated = text.is_none() && template.text.export.is_some() && only_qualified(template);
+    let unstated = text.is_none() && template.text.export.is_some() && template.attributes_require_text;
     let mut ignored = Weight::default();
     let counted = if unstated { &mut ignored } else { &mut weight };
     let attributes = template

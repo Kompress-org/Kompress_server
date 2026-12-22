@@ -73,6 +73,7 @@ pub(crate) struct Element {
     pub index: usize,
     pub text: Slot,
     pub attributes: Vec<Attribute>,
+    pub attributes_require_text: bool,
     pub children: Vec<Element>,
     /// The scope whose rows this element repeats for.
     pub repeat: Option<Repeat>,
@@ -95,6 +96,7 @@ impl Element {
             index,
             text: Slot::default(),
             attributes: Vec::new(),
+            attributes_require_text: false,
             children: Vec::new(),
             repeat: None,
         }
@@ -402,6 +404,11 @@ impl Template {
 /// with nothing to import from importing. Says whether anything in `element`
 /// is imported.
 fn settle(element: &mut Element) -> Result<bool, Status> {
+    if let [attribute] = element.attributes.as_slice() && attribute.namespace.is_none() {
+        element.attributes_require_text = crate::modules::einvoicing::qualifies_text(
+            element.namespace.as_deref(), &element.name.local, &attribute.name.local,
+        );
+    }
     let mut imports = element.text.import.is_some()
         || element
             .attributes
