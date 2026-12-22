@@ -182,6 +182,8 @@ CREATE TABLE doc_draft_cycles (
     invoice_validation_sha256 TEXT,
     invoice_number_key TEXT,
     invoice_issue_date DATE,
+    -- The sending deadline as reviewed at issuance.
+    invoice_due_date DATE,
     corrects_xml_sha256 TEXT,
     invoice_correction BYTEA,
     invoice_correction_sha256 TEXT,

@@ -7,6 +7,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::{DocumentFormat, DocumentTemplateVersionRow, templates};
+use crate::catalog::repo::profiles::GLOBAL_SCHEMA_NAME;
 use crate::modules::einvoicing::{FrozenInvoiceXml, InvoiceIssue};
 use common::proto::kompress::document_data::{DocumentRevisionRequest, IssuedInvoiceXml};
 use common::proto::kompress::document_data::{DocumentEdition, DocumentOutput, PrepareDocumentRequest, RenderedDocumentPdf, SourceRecord};
@@ -395,7 +396,7 @@ pub(crate) async fn invoice_revision_on(
         "SELECT invoice_xml AS xml, invoice_xml_sha256 AS xml_sha256, invoice_channel_id AS channel_id,
                 invoice_channel AS channel, invoice_routing_sha256 AS routing_sha256,
                 invoice_validation AS validation, invoice_validation_sha256 AS validation_sha256,
-                invoice_number_key AS number_key, invoice_issue_date AS issue_date, corrects_xml_sha256,
+                invoice_number_key AS number_key, invoice_issue_date AS issue_date, invoice_due_date AS due_date, corrects_xml_sha256,
                 invoice_correction AS correction, invoice_correction_sha256 AS correction_sha256
          FROM doc_draft_cycles
          WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3
@@ -465,7 +466,7 @@ async fn mark_finalized(
              invoice_channel_id = $9, invoice_channel = $10, invoice_routing_sha256 = $11,
              invoice_validation = $12, invoice_validation_sha256 = $13,
              invoice_number_key = $14, invoice_issue_date = $15, corrects_xml_sha256 = $16,
-             invoice_correction = $17, invoice_correction_sha256 = $18
+             invoice_correction = $17, invoice_correction_sha256 = $18, invoice_due_date = $19
          WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3
            AND finalized_at IS NULL AND discarded_at IS NULL RETURNING finalized_at",
     ).bind(context.schema_id).bind(draft.document_run_id).bind(draft.version_number)
@@ -480,6 +481,7 @@ async fn mark_finalized(
         .bind(invoice.and_then(|value| value.corrects_xml_sha256.as_deref()))
         .bind(invoice.and_then(|value| value.correction.as_deref()))
         .bind(invoice.and_then(|value| value.correction_sha256.as_deref()))
+        .bind(invoice.and_then(|value| value.due_date))
         .fetch_one(&mut **tx).await?;
     // Links to doc_runs pin the issue number, independent of the number of draft saves.
     if draft.document_version == 1 {
@@ -614,10 +616,43 @@ pub async fn list_documents(
     source_record: Option<i64>,
     limit: i64,
 ) -> Result<Vec<DocumentDataSnapshotRow>> {
+    let filter = DocumentFilter { template_name, source_profile, source_table, source_record, ..Default::default() };
+    Ok(list_documents_page(db, profile, filter, limit).await?.0)
+}
+
+#[derive(Default)]
+pub(super) struct DocumentFilter<'a> {
+    pub template_name: Option<&'a str>,
+    pub source_profile: Option<&'a str>,
+    pub source_table: Option<&'a str>,
+    pub source_record: Option<i64>,
+    pub runs: Option<&'a [i64]>,
+    pub schema_id: Option<i64>,
+    /// Only documents whose every source table is among these.
+    pub readable: Option<&'a [i64]>,
+}
+
+/// Tables a document of the profile can take its data from.
+pub(super) async fn source_tables(db: &PgPool, profile: &str) -> Result<Vec<i64>> {
+    Ok(sqlx::query_scalar(
+        "SELECT definition.id FROM table_definitions definition JOIN schemas schema ON schema.id = definition.schema_id
+         WHERE schema.name IN ($1, $2) AND NOT definition.deleted",
+    )
+    .bind(profile).bind(GLOBAL_SCHEMA_NAME).fetch_all(db).await?)
+}
+
+/// The newest documents, and whether the limit left out older ones.
+pub(super) async fn list_documents_page(
+    db: &PgPool,
+    profile: &str,
+    filter: DocumentFilter<'_>,
+    limit: i64,
+) -> Result<(Vec<DocumentDataSnapshotRow>, bool)> {
+    let limit = limit.clamp(1, 1000) as usize;
     let mut tx = db.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *tx).await?;
     let context = profile_context(&mut tx, profile).await?;
-    let rows = sqlx::query_as::<_, SnapshotRecord>(
+    let mut rows = sqlx::query_as::<_, SnapshotRecord>(
         "SELECT snapshot.id, snapshot.document_run_id,
                 CASE WHEN snapshot.version_number = cycle.last_revision
                      THEN COALESCE(cycle.issued_sources, snapshot.source_records)
@@ -638,7 +673,13 @@ pub async fn list_documents(
            AND snapshot.document_run_id = run.id AND snapshot.version_number = cycle.last_revision
          JOIN doc_versions version ON version.id = snapshot.template_version_id
          JOIN doc_templates template ON template.id = version.template_id
-         WHERE run.schema_id = $6 AND ($1::text IS NULL OR template.template_name = $1)
+         WHERE run.schema_id = $6 AND ($7::bigint[] IS NULL OR run.id = ANY($7))
+           AND ($8::bigint IS NULL OR run.schema_id = $8)
+           AND ($9::bigint[] IS NULL OR (
+               jsonb_array_length(COALESCE(cycle.issued_sources, snapshot.source_records)) > 0
+               AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(cycle.issued_sources, snapshot.source_records)) source
+                               WHERE ((source->>'table_def_id')::bigint = ANY($9)) IS NOT TRUE)))
+           AND ($1::text IS NULL OR template.template_name = $1)
            AND ($2::text IS NULL AND $3::text IS NULL AND $4::bigint IS NULL OR EXISTS (
                SELECT 1 FROM jsonb_array_elements(snapshot.source_records) source
                WHERE ($2::text IS NULL OR source->>'profile_name' = $2)
@@ -646,16 +687,19 @@ pub async fn list_documents(
                  AND ($4::bigint IS NULL OR (source->>'record_id')::bigint = $4)))
          ORDER BY COALESCE(cycle.finalized_at, snapshot.created_at) DESC, run.id DESC LIMIT $5",
     )
-    .bind(template_name).bind(source_profile).bind(source_table).bind(source_record)
-    .bind(limit.clamp(1, 1000)).bind(context.schema_id)
+    .bind(filter.template_name).bind(filter.source_profile).bind(filter.source_table).bind(filter.source_record)
+    .bind(limit as i64 + 1).bind(context.schema_id).bind(filter.runs)
+    .bind(filter.schema_id).bind(filter.readable)
     .fetch_all(&mut *tx).await?;
+    let has_more = rows.len() > limit;
+    rows.truncate(limit);
     let mut result = rows
         .into_iter()
         .map(|row| decode_snapshot(row, &context))
         .collect::<Result<Vec<_>>>()?;
     load_history(&mut tx, &context, &mut result).await?;
     tx.commit().await?;
-    Ok(result)
+    Ok((result, has_more))
 }
 
 pub(super) async fn snapshot_on(

@@ -3283,6 +3283,7 @@ server-76a832c965bf = a bizonylatot archiválni kell, és Önnek nincs joga a jo
 server-66739c16a360 = A kézbesítés nem található
 server-delivery-reconciliation-invalid = Válassza ki az ellenőrzött eredményt és adja meg az igazolást. Ha a szolgáltató átvette a dokumentumot, a szolgáltatói dokumentumazonosító is szükséges.
 server-delivery-reconciliation-stale = A beküldés folyamatban van, megváltozott vagy már lezárult. Frissítse a kézbesítési előzményeket.
+server-delivery-outcome-changed = A szolgáltató most más eredményt jelez. A jelentését mentettük, a döntését nem. Ellenőrizze újra a kézbesítést.
 server-delivery-unresolved = Egy korábbi küldés még folyamatban van vagy az eredménye ismeretlen. Újabb küldés előtt ellenőrizze a kézbesítési előzményeket.
 server-90993cf45827 = A fogadott bizonylat nem található
 server-ad09c6f4eed5 = Csak elfogadott kézbesítések archiválhatók

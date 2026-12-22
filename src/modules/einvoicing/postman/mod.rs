@@ -14,7 +14,7 @@ pub(super) mod inbox;
 pub(super) mod routing;
 mod tracking;
 
-pub(super) use tracking::{Summary, decode, evidence, initial, record, sync, verify_submission};
+pub(super) use tracking::{Progress, Report, Summary, Tracked, decode, evidence, initial, record, sync, tracked, verify_submission};
 
 pub(super) fn capabilities(protocol: Protocol) -> Vec<i32> {
     use api::ProviderCapability::*;

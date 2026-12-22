@@ -3283,6 +3283,7 @@ server-76a832c965bf = doklad se má archivovat a nemáte oprávnění vkládat d
 server-66739c16a360 = Doručení nebylo nalezeno
 server-delivery-reconciliation-invalid = Vyberte ověřený výsledek a uveďte doklad. Pokud poskytovatel dokument přijal, uveďte jeho ID u poskytovatele.
 server-delivery-reconciliation-stale = Odeslání probíhá, změnilo se nebo již bylo vyřešeno. Obnovte historii doručení.
+server-delivery-outcome-changed = Poskytovatel nyní hlásí jiný výsledek. Jeho zpráva se uložila, vaše rozhodnutí ne. Znovu zkontrolujte doručení.
 server-delivery-unresolved = Předchozí odeslání stále probíhá nebo jeho výsledek není znám. Před dalším odesláním zkontrolujte historii doručení.
 server-90993cf45827 = Přijatý doklad nebyl nalezen
 server-ad09c6f4eed5 = Archivovat lze pouze přijatá doručení

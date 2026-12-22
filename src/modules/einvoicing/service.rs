@@ -13,7 +13,8 @@ use super::postman::routing;
 use super::storage::{
     self, BeginDelivery, Channel, DeliveryStatus, FinishDelivery, StandaloneDispatch,
 };
-use super::{invalid_channel, postman, review, transport};
+use super::{invalid_channel, postman, review, sending, transport};
+use crate::auth::rbac;
 use crate::db::DatabaseContext;
 use crate::documents::{self, DocumentState};
 use crate::modules::{legal_archive, xml};
@@ -138,6 +139,7 @@ struct Prepared {
     evidence: review::Evidence,
     issued_validation: Option<super::local_validation::Report>,
     already_sent: bool,
+    sending_state: api::InvoiceSendingState,
     review_sha256: String,
     source: DocumentSource,
 }
@@ -175,6 +177,7 @@ impl Prepared {
             requires_provider_validation: self.channel.as_ref()
                 .is_some_and(|channel| channel.protocol.postman().is_some()),
             provider_findings_omitted: 0,
+            sending_state: self.sending_state.into(),
         };
         if let Some(channel) = &self.channel && channel.disabled {
             response.can_send = false;
@@ -216,7 +219,8 @@ fn provider_validation_follows_the_prepared_channel_for_drafts_and_issues() {
         }),
         xml: "<Invoice/>".into(),
         checked: Checked { issues: vec![], due_date: None, requires_provider: true, official: None },
-        evidence: Default::default(), issued_validation: None, already_sent: false, review_sha256: "draft".into(),
+        evidence: Default::default(), issued_validation: None, already_sent: false,
+        sending_state: api::InvoiceSendingState::NotSent, review_sha256: "draft".into(),
         source: DocumentSource::Draft,
     };
     assert!(prepared.response().requires_provider_validation);
@@ -266,8 +270,6 @@ async fn prepare(
             .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
         let record_id = source.record_id;
         let schema_id = snapshot.schema_id;
-        let already_sent = storage::invoice_dispatched(tx, schema_id, table_id, record_id, revision).await?;
-        let sending_at = (!already_sent).then(jiff::Timestamp::now);
         if snapshot.state == DocumentState::Finalized {
             let saved = saved.ok_or_else(|| xml::invalid_document("this revision has no issued XML"))?;
             if channel_name != saved.channel {
@@ -276,6 +278,15 @@ async fn prepare(
             let issued_validation = super::local_validation::Report::issued(
                 &saved.xml_sha256, saved.validation.as_deref(), saved.validation_sha256.as_deref(),
             )?;
+            let superseded = snapshot.history.iter()
+                .any(|edition| edition.finalized && edition.last_revision > snapshot.version_number);
+            if operation == Operation::Send {
+                storage::lock_deliveries(tx, schema_id, table_id, record_id).await?;
+            }
+            let sending = sending::of(tx, sending::Edition {
+                schema_id, table_id, record_id, revision, xml_sha256: &saved.xml_sha256, latest: !superseded,
+            }).await?;
+            let sending_at = (!sending.blocked).then(jiff::Timestamp::now);
             // Viewing an issue requires only the original source grants. Its
             // bytes survive a disabled module, deleted channel or new routing.
             let modules = crate::capabilities::for_profile_on(tx, profile).await?;
@@ -308,7 +319,7 @@ async fn prepare(
                 };
                 (checked, review::Evidence { correction: saved.saved_correction()?, ..Default::default() })
             };
-            if snapshot.history.iter().any(|edition| edition.finalized && edition.last_revision > snapshot.version_number) {
+            if superseded {
                 checked.issues.push(Issue {
                     severity: Severity::Error,
                     path: channel_name.to_string(),
@@ -319,7 +330,8 @@ async fn prepare(
                 delivery_readiness(channel, &mut checked, Severity::Error);
             }
             return Ok(Prepared {
-                schema_id, channel, table_id, source_table_ids, record_id, xml: saved.xml, checked, already_sent,
+                schema_id, channel, table_id, source_table_ids, record_id, xml: saved.xml, checked,
+                already_sent: sending.blocked, sending_state: sending.state,
                 review_sha256: String::new(), source: DocumentSource::Issued(snapshot.finalized_at), issued_validation, evidence,
             });
         }
@@ -329,11 +341,15 @@ async fn prepare(
         require_enabled(tx, profile).await?;
         let channel = storage::load_channel(tx, schema_id, channel_name).await?;
         let (_, format) = storage::load_format(tx, &channel.format).await?;
-        let mut preview = review::preview(tx, &snapshot, &channel, &format, today, sending_at).await?;
+        let mut preview = review::preview(tx, &snapshot, &channel, &format, today, Some(jiff::Timestamp::now())).await?;
         delivery_readiness(&channel, &mut preview.checked, Severity::Warning);
+        let sending = sending::of(tx, sending::Edition {
+            schema_id, table_id, record_id, revision, xml_sha256: &preview.invoice.xml_sha256, latest: true,
+        }).await?;
         return Ok(Prepared {
             schema_id, channel: Some(channel), table_id, source_table_ids, record_id, xml: preview.invoice.xml,
-            checked: preview.checked, already_sent, review_sha256: preview.review_sha256, source: DocumentSource::Draft,
+            checked: preview.checked, already_sent: sending.blocked, sending_state: sending.state,
+            review_sha256: preview.review_sha256, source: DocumentSource::Draft,
             issued_validation: None, evidence: preview.evidence,
         });
     }
@@ -346,6 +362,9 @@ async fn prepare(
         std::iter::once(scope.table_id).chain(scope.linked.iter().map(|(_, table)| table.id))
     }).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     let (xml, table_id) = xml::service::export_template_on(tx, schema_id, &template, record_id).await?;
+    if operation == Operation::Send {
+        storage::lock_deliveries(tx, schema_id, table_id, record_id).await?;
+    }
     let dispatch = storage::standalone_dispatch(tx, schema_id, &channel, record_id, &xml).await?;
     let sending_at = (dispatch == StandaloneDispatch::Ready).then(jiff::Timestamp::now);
     let (mut checked, document) = review::validate(&channel, &format, &xml, today, sending_at)?;
@@ -368,6 +387,7 @@ async fn prepare(
         evidence,
         issued_validation: None,
         already_sent: dispatch != StandaloneDispatch::Ready,
+        sending_state: api::InvoiceSendingState::Unspecified,
         review_sha256,
         source: DocumentSource::Standalone,
     })
@@ -596,83 +616,161 @@ pub(crate) async fn send_document(
     })
 }
 
-/// Only provider evidence can close a submission whose outcome is unknown.
+/// A decision checked against the delivery it settles, whose row it locks.
+struct Decision {
+    schema: i64,
+    channel: Channel,
+    record_id: i64,
+    xml: String,
+    protocol: Protocol,
+    status: String,
+    resolution: DeliveryStatus,
+    evidence: String,
+    provider_id: String,
+    /// The provider accepted the upload before. Only its report can settle it.
+    tracked: bool,
+}
+
+fn stale_decision() -> Status {
+    crate::i18n::status(tonic::Code::FailedPrecondition, "server-delivery-reconciliation-stale")
+}
+
+impl Decision {
+    async fn read(
+        tx: &mut Transaction<'_, Postgres>,
+        input: &api::ReconcileDeliveryRequest,
+    ) -> Result<Self, Status> {
+        let invalid = || crate::i18n::status(tonic::Code::InvalidArgument, "server-delivery-reconciliation-invalid");
+        let resolution = match api::DeliveryResolution::try_from(input.resolution) {
+            Ok(api::DeliveryResolution::Accepted) => DeliveryStatus::Accepted,
+            Ok(api::DeliveryResolution::NotAccepted) => DeliveryStatus::Rejected,
+            _ => return Err(invalid()),
+        };
+        let evidence = input.evidence.trim();
+        let provider_id = input.provider_document_id.trim();
+        if evidence.is_empty() || evidence.chars().count() > 2000 || provider_id.chars().count() > 512
+            || evidence.contains('\0') || provider_id.contains('\0')
+        {
+            return Err(invalid());
+        }
+        let schema = require_enabled(tx, &input.profile_name).await?;
+        let (name, record_id, xml, protocol, status) = sqlx::query_as::<_, (String, i64, String, String, String)>(
+            "SELECT channel.name, delivery.record_id, delivery.xml, delivery.route->>'protocol', delivery.status
+             FROM einvoicing_deliveries delivery
+             JOIN einvoicing_channels channel ON channel.id = delivery.channel_id AND channel.schema_id = delivery.schema_id
+             WHERE delivery.schema_id = $1 AND delivery.id = $2 FOR UPDATE OF delivery",
+        )
+        .bind(schema).bind(input.delivery_id)
+        .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
+        .ok_or_else(super::archive::delivery_not_found)?;
+        let channel = storage::load_channel(tx, schema, &name).await?;
+        let delivery = storage::deliveries(tx, &channel, Some(record_id)).await?
+            .into_iter().find(|row| row.id == input.delivery_id).ok_or_else(stale_decision)?;
+        if !delivery.can_reconcile || delivery.status != input.expected_status
+            || delivery.document_sha256 != input.document_sha256
+        {
+            return Err(stale_decision());
+        }
+        // An accepted upload can only be released, and a contradicted release
+        // can only be taken back.
+        let accepted = delivery.status() == api::DeliveryStatus::Accepted;
+        let contradicted = delivery.reconciliation.as_ref().is_some_and(|earlier| earlier.contradicted);
+        if (accepted && resolution == DeliveryStatus::Accepted) || (contradicted && resolution != DeliveryStatus::Accepted) {
+            return Err(invalid());
+        }
+        // Keep every decision made about this delivery.
+        let evidence = match &delivery.reconciliation {
+            Some(earlier) => format!("{evidence}\n\n{} {}: {}", earlier.decided_at, earlier.decided_by, earlier.evidence),
+            None => evidence.to_string(),
+        };
+        if crate::digest::sha256_hex(xml.as_bytes()) != delivery.document_sha256 {
+            return Err(crate::error::data_loss("Delivered invoice XML digest mismatch"));
+        }
+        let protocol = Protocol::parse(&protocol)?;
+        if (!delivery.provider_document_id.is_empty() && provider_id != delivery.provider_document_id)
+            || (resolution == DeliveryStatus::Accepted && protocol.postman().is_some()
+                && provider_id.is_empty())
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            schema, channel, record_id, xml, protocol, status, resolution, evidence,
+            provider_id: provider_id.to_string(), tracked: accepted || contradicted,
+        })
+    }
+
+    async fn record(
+        self,
+        mut tx: Transaction<'_, Postgres>,
+        input: &api::ReconcileDeliveryRequest,
+        actor: Uuid,
+    ) -> Result<api::Delivery, Status> {
+        let updated = sqlx::query(
+            "UPDATE einvoicing_deliveries
+             SET previous_status = status, status = $3, resolution_evidence = $4, resolved_by = $5,
+                 resolved_at = clock_timestamp(), provider_document_id = $6
+             WHERE schema_id = $1 AND id = $2 AND NOT retried AND status = $7 AND document_sha256 = $8",
+        )
+        .bind(self.schema).bind(input.delivery_id).bind(self.resolution.as_str()).bind(self.evidence).bind(actor)
+        .bind(self.provider_id).bind(DeliveryStatus::parse(&self.status)?.as_str()).bind(&input.document_sha256)
+        .execute(&mut *tx).await.map_err(crate::error::database)?;
+        if updated.rows_affected() != 1 {
+            return Err(stale_decision());
+        }
+        let updated = storage::deliveries(&mut tx, &self.channel, Some(self.record_id)).await?
+            .into_iter().find(|row| row.id == input.delivery_id).ok_or_else(stale_decision)?;
+        tx.commit().await.map_err(crate::error::database)?;
+        Ok(updated)
+    }
+}
+
+/// Only provider evidence can close a submission whose outcome is unknown, or
+/// release an invoice whose accepted upload finally failed.
 /// Lock the same row a retry would claim. This operation never sends XML.
 pub(crate) async fn reconcile_delivery(
     db: &DatabaseContext,
     input: &api::ReconcileDeliveryRequest,
     actor: Uuid,
 ) -> Result<api::Delivery, Status> {
-    let invalid = || crate::i18n::status(tonic::Code::InvalidArgument, "server-delivery-reconciliation-invalid");
-    let stale = || crate::i18n::status(tonic::Code::FailedPrecondition, "server-delivery-reconciliation-stale");
-    let resolution = match api::DeliveryResolution::try_from(input.resolution) {
-        Ok(api::DeliveryResolution::Accepted) => DeliveryStatus::Accepted,
-        Ok(api::DeliveryResolution::NotAccepted) => DeliveryStatus::Rejected,
-        _ => return Err(invalid()),
-    };
-    let evidence = input.evidence.trim();
-    let provider_id = input.provider_document_id.trim();
-    if evidence.is_empty() || evidence.chars().count() > 2000 || provider_id.chars().count() > 512
-        || evidence.contains('\0') || provider_id.contains('\0')
-    {
-        return Err(invalid());
-    }
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let schema = require_enabled(&mut tx, &input.profile_name).await?;
-    let (name, record_id, xml, protocol, status) = sqlx::query_as::<_, (String, i64, String, String, String)>(
-        "SELECT channel.name, delivery.record_id, delivery.xml, delivery.route->>'protocol', delivery.status
-         FROM einvoicing_deliveries delivery
-         JOIN einvoicing_channels channel ON channel.id = delivery.channel_id AND channel.schema_id = delivery.schema_id
-         WHERE delivery.schema_id = $1 AND delivery.id = $2 FOR UPDATE OF delivery",
-    )
-    .bind(schema).bind(input.delivery_id)
-    .fetch_optional(&mut *tx).await.map_err(crate::error::internal)?
-    .ok_or_else(super::archive::delivery_not_found)?;
-    let channel = storage::load_channel(&mut tx, schema, &name).await?;
-    let find = |row: &api::Delivery| row.id == input.delivery_id;
-    let delivery = storage::deliveries(&mut tx, &channel, Some(record_id)).await?
-        .into_iter().find(find).ok_or_else(stale)?;
-    if !delivery.can_reconcile || delivery.status != input.expected_status
-        || delivery.document_sha256 != input.document_sha256
-    {
-        return Err(stale());
-    }
-    if crate::digest::sha256_hex(xml.as_bytes()) != delivery.document_sha256 {
-        return Err(crate::error::data_loss("Delivered invoice XML digest mismatch"));
-    }
-    let protocol = Protocol::parse(&protocol)?;
-    if (!delivery.provider_document_id.is_empty() && provider_id != delivery.provider_document_id)
-        || (resolution == DeliveryStatus::Accepted && protocol.postman().is_some()
-            && provider_id.is_empty())
-    {
-        return Err(invalid());
-    }
-    if protocol == Protocol::Ipostar && resolution == DeliveryStatus::Accepted {
+    let decision = Decision::read(&mut tx, input).await?;
+    if decision.tracked {
         tx.rollback().await.map_err(crate::error::internal)?;
-        let report = postman::verify_submission(db, &input.profile_name, schema, &channel, provider_id, &xml).await?;
+        let upload = postman::tracked(db, &input.profile_name, input.delivery_id).await?;
+        let report = upload.ask(db, &input.profile_name).await?;
+        return settle_tracked(db, input, actor, &upload, report).await;
+    }
+    if decision.protocol == Protocol::Ipostar && decision.resolution == DeliveryStatus::Accepted {
+        tx.rollback().await.map_err(crate::error::internal)?;
+        let report = postman::verify_submission(
+            db, &input.profile_name, decision.schema, &decision.channel, &decision.provider_id, &decision.xml,
+        ).await?;
         tx = db.begin().await.map_err(crate::error::internal)?;
-        if require_enabled(&mut tx, &input.profile_name).await? != schema {
-            return Err(stale());
+        if require_enabled(&mut tx, &input.profile_name).await? != decision.schema {
+            return Err(stale_decision());
         }
-        storage::lock_receiver(&mut tx, schema, &channel).await?;
+        storage::lock_receiver(&mut tx, decision.schema, &decision.channel).await?;
         report.save(&mut tx, input.delivery_id).await?;
     }
-    let updated = sqlx::query(
-        "UPDATE einvoicing_deliveries
-         SET previous_status = status, status = $3, resolution_evidence = $4, resolved_by = $5,
-             resolved_at = clock_timestamp(), provider_document_id = $6
-         WHERE schema_id = $1 AND id = $2 AND NOT retried AND status = $7 AND document_sha256 = $8",
-    )
-    .bind(schema).bind(input.delivery_id).bind(resolution.as_str()).bind(evidence).bind(actor).bind(provider_id)
-    .bind(DeliveryStatus::parse(&status)?.as_str()).bind(&input.document_sha256)
-    .execute(&mut *tx).await.map_err(crate::error::database)?;
-    if updated.rows_affected() != 1 {
-        return Err(stale());
+    decision.record(tx, input, actor).await
+}
+
+/// The stored report may be old. Decide only on the one just given by the
+/// provider, and keep it even when it speaks against the decision.
+pub(super) async fn settle_tracked(
+    db: &DatabaseContext,
+    input: &api::ReconcileDeliveryRequest,
+    actor: Uuid,
+    upload: &postman::Tracked,
+    report: postman::Report,
+) -> Result<api::Delivery, Status> {
+    let (mut tx, progress) = upload.attach(db, &input.profile_name, report).await?;
+    let release = input.resolution() == api::DeliveryResolution::NotAccepted;
+    if release != (progress == postman::Progress::Undelivered) {
+        tx.commit().await.map_err(crate::error::database)?;
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-delivery-outcome-changed"));
     }
-    let updated = storage::deliveries(&mut tx, &channel, Some(record_id)).await?
-        .into_iter().find(find).ok_or_else(stale)?;
-    tx.commit().await.map_err(crate::error::database)?;
-    Ok(updated)
+    Decision::read(&mut tx, input).await?.record(tx, input, actor).await
 }
 
 /// How a checked document goes out, once nothing it needs is missing.
@@ -852,6 +950,96 @@ pub(crate) async fn list_received_history(
         0
     };
     Ok(api::ListReceivedHistoryResponse { events, next_before_revision })
+}
+
+/// The profile's schema and the tables behind its issued invoices, of the
+/// given documents or all, that the role may read. Deciding grants before the
+/// invoices are read keeps every filter ahead of the page limit.
+async fn readable_sources(
+    db: &DatabaseContext,
+    role: &str,
+    profile: &str,
+    documents: Option<&[i64]>,
+) -> Result<(i64, Vec<i64>), Status> {
+    let mut connection = db.acquire().await.map_err(crate::error::internal)?;
+    let schema_id = require_enabled(&mut connection, profile).await?;
+    let tables = sending::source_tables(&mut connection, schema_id, documents).await?;
+    drop(connection);
+    let readable = rbac::guard::readable_table_definitions(db, role, &tables).await?;
+    Ok((schema_id, readable.into_iter().collect()))
+}
+
+pub(super) async fn list_sendings(
+    db: &DatabaseContext,
+    role: &str,
+    profile: &str,
+    revisions: &[DocumentRevisionRequest],
+) -> Result<Vec<api::InvoiceSending>, Status> {
+    if revisions.iter().any(|revision| revision.profile_name != profile) {
+        return Err(xml::invalid_document("select document revisions in the given profile"));
+    }
+    let documents: Vec<_> = revisions.iter().map(|revision| revision.document_id).collect();
+    let (schema_id, readable) = readable_sources(db, role, profile, Some(&documents)).await?;
+    let mut connection = db.acquire().await.map_err(crate::error::internal)?;
+    let sendings = sending::list(&mut connection, schema_id, &readable, revisions).await?;
+    drop(connection);
+    describe_sendings(db, role, profile, &sendings).await
+}
+
+/// Name the delivery behind a state only to a role that may list it.
+async fn describe_sendings(
+    db: &DatabaseContext,
+    role: &str,
+    profile: &str,
+    sendings: &[sending::Sending],
+) -> Result<Vec<api::InvoiceSending>, Status> {
+    let ids: Vec<_> = sendings.iter().filter_map(|sending| Some(sending.delivery.as_ref()?.id)).collect();
+    let sources = storage::delivery_sources(db, role, profile, &ids).await?;
+    Ok(sendings.iter().map(|sending| {
+        let readable = sending.delivery.as_ref()
+            .is_some_and(|delivery| matches!(sources.get(&delivery.id), Some(Some(_))));
+        sending.to_proto(profile, readable)
+    }).collect())
+}
+
+pub(super) async fn list_needing_action(
+    db: &DatabaseContext,
+    role: &str,
+    request: &api::ListInvoicesNeedingActionRequest,
+) -> Result<api::ListInvoicesNeedingActionResponse, Status> {
+    let profile = &request.profile_name;
+    if request.after.as_ref().is_some_and(|after| after.profile_name != *profile) {
+        return Err(xml::invalid_document("select document revisions in the given profile"));
+    }
+    let limit = match request.page_size {
+        0 => 50,
+        size => size.min(200) as usize,
+    };
+    let (schema_id, readable) = readable_sources(db, role, profile, None).await?;
+    let mut connection = db.acquire().await.map_err(crate::error::internal)?;
+    let (sendings, more) = sending::needing_action(
+        &mut connection, schema_id, &readable, request.source_table_name.as_deref(), request.after.as_ref(), limit,
+    ).await?;
+    drop(connection);
+    let next = sendings.last().filter(|_| more).map(|last| DocumentRevisionRequest {
+        profile_name: profile.clone(),
+        document_id: last.document_id,
+        expected_version_number: last.revision,
+    });
+    let ids: Vec<_> = sendings.iter().map(|sending| sending.document_id).collect();
+    let mut documents = documents::grpc::DocumentDataServiceImpl { db_pool: db.pool().clone() }
+        .documents_by_id(role, profile, &ids).await?
+        .into_iter().map(|document| (document.document_id, document))
+        .collect::<std::collections::HashMap<_, _>>();
+    // The document is its latest issue. An unresolved outcome can belong to an
+    // earlier one, which the sending names.
+    let invoices = describe_sendings(db, role, profile, &sendings).await?.into_iter().zip(&sendings)
+        .filter_map(|(sending, row)| Some(api::InvoiceNeedingAction {
+            document: Some(documents.remove(&row.document_id)?),
+            sending: Some(sending),
+        }))
+        .collect();
+    Ok(api::ListInvoicesNeedingActionResponse { invoices, next })
 }
 
 pub(crate) async fn list_deliveries(
