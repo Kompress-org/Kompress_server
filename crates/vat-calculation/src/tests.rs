@@ -135,3 +135,17 @@ fn exact_product_just_below_midpoint() {
     );
     assert!(calculate(iso::EUR, []).unwrap().groups.is_empty());
 }
+
+#[test]
+fn large_whole_taxes_and_long_rates_round_once() {
+    for (base, rate, due) in [
+        (dec!(100), dec!(10), dec!(10)),
+        (dec!(1000), dec!(10), dec!(100)),
+        (dec!(100000000000000000000000000), dec!(90), dec!(90000000000000000000000000)),
+        (dec!(-0.01), dec!(49.999999999999999999999999999), dec!(0)),
+        (dec!(0.01), dec!(50.000000000000000000000000001), dec!(0.01)),
+    ] {
+        let result = calculate(iso::EUR, [line(base, rate)]).unwrap();
+        assert_eq!(*result.vat.amount(), due);
+    }
+}
