@@ -94,11 +94,13 @@ pub(crate) enum Place {
     Written(String),
     /// A validator, which knows only the written document.
     Validator(String),
+    /// The channel of this name, not a place in the invoice.
+    Channel(String),
 }
 
 impl Place {
     pub(crate) fn path(&self) -> &str {
-        let (Self::Mapping(path) | Self::Written(path) | Self::Validator(path)) = self;
+        let (Self::Mapping(path) | Self::Written(path) | Self::Validator(path) | Self::Channel(path)) = self;
         path
     }
 
@@ -176,10 +178,11 @@ fn location(mapping: &Mapping, path: &str) -> Option<Path> {
 /// The place of the mapping that a finding names. Repeated rows keep their
 /// number, so findings on different rows stay apart.
 fn mapped(export: &RenderedMapping, place: &Place) -> Option<Path> {
-    let path = location(&export.mapping, place.path())?;
-    if matches!(place, Place::Mapping(_)) {
-        return Some(path);
-    }
+    let path = match place {
+        Place::Channel(_) => return None,
+        Place::Mapping(path) => return location(&export.mapping, path),
+        Place::Written(path) | Place::Validator(path) => location(&export.mapping, path)?,
+    };
     let mut result = path.clone();
     for (depth, step) in result.elements.iter_mut().enumerate() {
         if let Some((_, index)) = export.positions.iter().find(|(written, _)| written == &path.elements[..=depth]) {
@@ -189,7 +192,33 @@ fn mapped(export: &RenderedMapping, place: &Place) -> Option<Path> {
     Some(result)
 }
 
-fn source<'a>(mapping: &'a Mapping, place: &Path) -> Option<(&'a str, &'a str)> {
+/// A column that only shows a linked record's value is changed on that record.
+pub(super) type ColumnSources = std::collections::HashMap<i64, (String, String)>;
+
+pub(super) async fn column_sources(tx: &mut sqlx::PgConnection, mapping: &Mapping) -> Result<ColumnSources, Status> {
+    let columns = mapping.nodes.iter().filter_map(|node| match &node.source {
+        Source::Column { column, .. } | Source::Linked { column, .. } => Some(column.id),
+        _ => None,
+    }).collect::<Vec<_>>();
+    let rows = sqlx::query_as::<_, (i64, String, String)>(
+        "WITH RECURSIVE sources AS (
+             SELECT output_column_id AS shown, source_column_id AS read
+             FROM table_definition_link_projections WHERE output_column_id = ANY($1) AND mode = $2
+             UNION
+             SELECT s.shown, p.source_column_id FROM sources s
+             JOIN table_definition_link_projections p ON p.output_column_id = s.read AND p.mode = $2
+         )
+         SELECT s.shown, t.table_name, c.display_name FROM sources s
+         JOIN table_definition_columns c ON c.id = s.read
+         JOIN table_definitions t ON t.id = c.table_definition_id
+         WHERE NOT EXISTS (SELECT 1 FROM table_definition_link_projections WHERE output_column_id = s.read AND mode = $2)",
+    )
+    .bind(columns).bind(common::proto::kompress::table_definition::LinkMode::Lookup as i16)
+    .fetch_all(tx).await.map_err(crate::error::internal)?;
+    Ok(rows.into_iter().map(|(shown, table, column)| (shown, (table, column))).collect())
+}
+
+fn source<'a>(mapping: &'a Mapping, sources: &'a ColumnSources, place: &Path) -> Option<(&'a str, &'a str)> {
     let mut path = place.clone();
     let mut table = &mapping.table;
     for depth in 0..path.elements.len() {
@@ -208,6 +237,11 @@ fn source<'a>(mapping: &'a Mapping, place: &Path) -> Option<(&'a str, &'a str)> 
         }
     }
     let node = mapping.nodes.iter().find(|node| node.direction.exports() && node.path == path)?;
+    if let Source::Linked { column, .. } | Source::Column { column, .. } = &node.source
+        && let Some((table, column)) = sources.get(&column.id)
+    {
+        return Some((table, column));
+    }
     match &node.source {
         Source::Linked { via, column, .. } => Some((&via.links_to.as_ref()?.name, &column.name)),
         Source::Column { column, .. } => Some((&table.name, &column.name)),
@@ -219,7 +253,7 @@ fn source<'a>(mapping: &'a Mapping, place: &Path) -> Option<(&'a str, &'a str)> 
 /// One message per mistake. At one place our first error is enough, whatever
 /// else we or a validator report there. A warning of ours gives way to our
 /// error and stands beside what a validator reports.
-pub(super) fn describe_issues(export: &RenderedMapping, issues: &[Issue]) -> Vec<api::Issue> {
+pub(super) fn describe_issues(export: &RenderedMapping, sources: &ColumnSources, issues: &[Issue]) -> Vec<api::Issue> {
     struct Found<'a> {
         place: Option<Path>,
         first: &'a Issue,
@@ -251,7 +285,7 @@ pub(super) fn describe_issues(export: &RenderedMapping, issues: &[Issue]) -> Vec
         }
     }
     found.into_iter().map(|kept| {
-        let (table, column) = kept.place.as_ref().and_then(|place| source(&export.mapping, place)).unwrap_or_default();
+        let (table, column) = kept.place.as_ref().and_then(|place| source(&export.mapping, sources, place)).unwrap_or_default();
         api::Issue {
             severity: kept.severity.to_proto().into(),
             message: kept.messages.join("\n"),
@@ -270,7 +304,7 @@ fn review_maps_links_repeats_and_positions_and_keeps_distinct_lines() {
         "cac:Line[2]/cbc:ID", "cac:Line[3]/cbc:ID", "cac:TaxTotal[2]/cbc:TaxAmount", "cbc:CustomizationID",
     ].map(|path| Issue { severity: Severity::Warning, path: Place::Validator(path.into()), message: path.into() });
     issues[2].severity = Severity::Error;
-    let issues = describe_issues(&RenderedMapping { mapping, positions: Vec::new() }, &issues);
+    let issues = describe_issues(&RenderedMapping { mapping, positions: Vec::new() }, &ColumnSources::new(), &issues);
     assert_eq!(issues[0].severity(), api::Severity::Warning);
     assert_eq!(issues[1].severity(), api::Severity::Error);
     assert_eq!(issues[1].message, "cac:Buyer/cbc:Name\nSAPI BR-01 /Invoice[1]/cac:Buyer[1]/cbc:Name[1]");
@@ -289,7 +323,7 @@ fn review_keeps_element_and_attribute_messages_separate() {
         ("cac:Line[2]/cbc:Quantity/@unitCode", "unit"),
         ("cac:Line[2]/cbc:Quantity/@other", "other"),
     ].map(|(path, message)| Issue { severity: Severity::Error, path: Place::Validator(path.into()), message: message.into() });
-    let issues = describe_issues(&RenderedMapping { mapping, positions: Vec::new() }, &issues);
+    let issues = describe_issues(&RenderedMapping { mapping, positions: Vec::new() }, &ColumnSources::new(), &issues);
     assert_eq!(issues.iter().map(|i| i.message.as_str()).collect::<Vec<_>>(), ["quantity", "unit\ninvalid", "other"]);
     assert_eq!(issues[1].column_name, "Unit");
 }
@@ -329,7 +363,7 @@ fn review_uses_the_exported_position_and_names_the_repeated_table() {
     assert_eq!(xml.matches("<cac:TaxTotal>").count(), 1);
     let issues = ["cac:TaxTotal[1]/cbc:TaxAmount", "cac:Line[2]", "cac:Line[2]/cbc:ID"]
         .map(|path| Issue { severity: Severity::Error, path: Place::Validator(path.into()), message: path.into() });
-    let issues = describe_issues(&mapping, &issues);
+    let issues = describe_issues(&mapping, &ColumnSources::new(), &issues);
     assert_eq!(issues[0].column_name, "5");
     assert_eq!(issues[1].table_name, "invoice_lines");
     assert!(issues[1].column_name.is_empty());
@@ -338,7 +372,7 @@ fn review_uses_the_exported_position_and_names_the_repeated_table() {
     import_only.nodes.iter_mut().find(|node| node.path.to_string() == "cac:Line").unwrap().direction =
         serde_json::from_str(r#""import""#).unwrap();
     let line = location(&import_only, "cac:Line[2]/cbc:Quantity").unwrap();
-    assert!(source(&import_only, &line).is_none());
+    assert!(source(&import_only, &ColumnSources::new(), &line).is_none());
 }
 
 #[tokio::test]

@@ -7,7 +7,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
-use super::format::{Checked, Format, Issue, Severity};
+use super::format::{self, Checked, ColumnSources, Format, Issue, Place, Severity};
 use super::protocol::Protocol;
 use super::postman::routing;
 use super::storage::{
@@ -130,6 +130,7 @@ struct Prepared {
     record_id: i64,
     xml: String,
     mapping: xml::service::RenderedMapping,
+    column_sources: ColumnSources,
     checked: Checked,
     evidence: review::Evidence,
     issued_validation: Option<super::local_validation::Report>,
@@ -176,7 +177,7 @@ impl Prepared {
             response.can_send = false;
             issues.push(Issue {
                 severity: if self.source == DocumentSource::Draft { Severity::Warning } else { Severity::Error },
-                path: channel.name.as_str().into(),
+                path: Place::Channel(channel.name.clone()),
                 message: crate::i18n::text("server-postman-disabled"),
             });
         }
@@ -190,11 +191,11 @@ impl Prepared {
                 } else {
                     Severity::Error
                 },
-                path: channel.name.as_str().into(),
+                path: Place::Channel(channel.name.clone()),
                 message: crate::i18n::text("server-invoice-provider-required"),
             });
         }
-        response.issues = super::format::describe_issues(&self.mapping, &issues);
+        response.issues = super::format::describe_issues(&self.mapping, &self.column_sources, &issues);
         response
     }
 }
@@ -212,6 +213,7 @@ fn provider_validation_follows_the_prepared_channel_for_drafts_and_issues() {
         }),
         xml: "<Invoice/>".into(),
         mapping: xml::service::RenderedMapping { mapping: xml::tests::invoice_mapping(), positions: Vec::new() },
+        column_sources: Default::default(),
         checked: Checked { requires_provider: true, ..Default::default() },
         evidence: Default::default(), issued_validation: None, already_sent: false,
         sending_state: api::InvoiceSendingState::NotSent, review_sha256: "draft".into(),
@@ -297,7 +299,7 @@ async fn prepare(
             let checked = Checked {
                 issues: vec![Issue {
                     severity: Severity::Error,
-                    path: channel_name.into(),
+                    path: Place::Channel(channel_name.into()),
                     message: changed.message().into(),
                 }],
                 ..Default::default()
@@ -307,13 +309,13 @@ async fn prepare(
         if superseded {
             checked.issues.push(Issue {
                 severity: Severity::Error,
-                path: channel_name.into(),
+                path: Place::Channel(channel_name.into()),
                 message: crate::i18n::text("server-invoice-newer-issue"),
             });
         } else if sending.newer_draft {
             checked.issues.push(Issue {
                 severity: Severity::Error,
-                path: channel_name.into(),
+                path: Place::Channel(channel_name.into()),
                 message: crate::i18n::text("server-invoice-newer-draft"),
             });
         }
@@ -329,8 +331,10 @@ async fn prepare(
         if let Some(channel) = &channel {
             delivery_readiness(channel, &mut checked, Severity::Error);
         }
+        let mapping = saved.rendered_mapping()?;
+        let column_sources = format::column_sources(tx, &mapping.mapping).await?;
         return Ok(Prepared {
-            schema_id, channel, table_id, source_table_ids, record_id, mapping: saved.rendered_mapping()?, xml: saved.xml, checked,
+            schema_id, channel, table_id, source_table_ids, record_id, mapping, column_sources, xml: saved.xml, checked,
             already_sent: sending.blocked, sending_state: sending.state,
             review_sha256: String::new(), source: DocumentSource::Issued(issued_at), issued_validation, evidence,
         });
@@ -345,9 +349,11 @@ async fn prepare(
     let sending = sending::of(tx, sending::Edition {
         schema_id, table_id, record_id, revision, xml_sha256: &preview.invoice.xml_sha256, latest: true,
     }).await?;
+    let mapping = preview.invoice.rendered_mapping()?;
+    let column_sources = format::column_sources(tx, &mapping.mapping).await?;
     Ok(Prepared {
         schema_id, channel: Some(channel), table_id, source_table_ids, record_id,
-        mapping: preview.invoice.rendered_mapping()?, xml: preview.invoice.xml,
+        mapping, column_sources, xml: preview.invoice.xml,
         checked: preview.checked, already_sent: sending.blocked, sending_state: sending.state,
         review_sha256: preview.review_sha256, source: DocumentSource::Draft,
         issued_validation: None, evidence: preview.evidence,
@@ -751,7 +757,7 @@ fn delivery_readiness(channel: &Channel, checked: &mut Checked, severity: Severi
     let Err(problem) = ready(channel) else { return };
     checked.issues.push(Issue {
         severity,
-        path: channel.name.as_str().into(),
+        path: Place::Channel(channel.name.clone()),
         message: problem.message().into(),
     });
 }

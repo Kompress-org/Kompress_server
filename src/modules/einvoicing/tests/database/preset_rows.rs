@@ -475,7 +475,8 @@ async fn lifecycle(pool: sqlx::PgPool, official: bool) {
             documents::FinalizeDocumentInput {
                 profile_name: PROFILE.into(),
                 document_run_id: head.document_run_id,
-                expected_version_number: head.version_number,
+                // The list shows the issue, opening continues its newer draft.
+                expected_version_number: head.history.iter().map(|edition| edition.last_revision).max().unwrap(),
             },
             None,
             Some(actor),
@@ -563,22 +564,48 @@ async fn lifecycle(pool: sqlx::PgPool, official: bool) {
     let documents = documents::grpc::DocumentDataServiceImpl {
         db_pool: pool.clone(),
     };
-    documents
-        .finalize_document(request(
-            actor,
-            FinalizeDocumentRequest {
-                revision: Some(version.clone()),
-                pdf: None,
-                invoice_xml: Some(InvoiceXmlReview {
-                    channel: CHANNEL.into(),
-                    review_sha256: checked.review_sha256,
-                }),
-            },
-        ))
-        .await
-        .unwrap();
+    let issue = async |version: &DocumentRevisionRequest, checked: &api::CheckDocumentResponse| {
+        documents
+            .finalize_document(request(
+                actor,
+                FinalizeDocumentRequest {
+                    revision: Some(version.clone()),
+                    pdf: None,
+                    invoice_xml: Some(InvoiceXmlReview {
+                        channel: CHANNEL.into(),
+                        review_sha256: checked.review_sha256.clone(),
+                    }),
+                },
+            ))
+            .await
+            .unwrap();
+    };
+    issue(&version, &checked).await;
+    edit(&rpc, "Odberatelia", customer, &[("Firma", "Nový názov"), ("IČO", "123")]).await;
+    assert_eq!(open().await.data, draft.data);
+    // Unlock makes the customer live again, not only the lines.
+    let row = tables_data::get_table_data(db, GetTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "einvoices".into(), id: invoice,
+    }).await.unwrap();
+    tables_data::unfreeze_row(
+        db, PROFILE, "einvoices", invoice, row.data["row_revision"].parse().unwrap(), Some(actor), "edit",
+    ).await.unwrap();
+    let draft = open().await;
+    assert_eq!(draft.state, documents::DocumentState::Draft);
+    assert_eq!(draft.data["buyer"]["name"], "Nový názov");
+    // The mistake is corrected on the customer, so that is what the review names.
+    let wrong = rpc.check_document(request(actor, api::CheckDocumentRequest {
+        profile_name: PROFILE.into(), channel: CHANNEL.into(), document_revision: Some(revision(&draft)),
+    })).await.unwrap().into_inner();
+    assert!(wrong.issues.iter().any(|issue| issue.severity() == api::Severity::Error
+        && issue.table_name == "Odberatelia" && issue.column_name == "IČO"), "{:?}", wrong.issues);
+    edit(&rpc, "Odberatelia", customer, &[("IČO", "12345679")]).await;
+    let draft = open().await;
+    let version = revision(&draft);
+    let checked = review(&version).await;
+    issue(&version, &checked).await;
     change("1", "13.00").await;
-    edit(&rpc, "Odberatelia", customer, &[("Firma", "Nový názov")]).await;
+    edit(&rpc, "Odberatelia", customer, &[("Firma", "Neskorší názov")]).await;
     let issued = latest("einvoices", invoice).await;
     assert_eq!(issued.state, documents::DocumentState::Finalized);
     assert!(issued.source_records.iter().any(|source| source.table_name == "Odberatelia"
@@ -655,7 +682,7 @@ async fn lifecycle(pool: sqlx::PgPool, official: bool) {
     let note = latest(&credit.table_name, credit.record_id).await;
     assert_eq!(note.data["number"], "");
     assert_eq!(note.data["original"], "FA-17");
-    assert_eq!(note.data["buyer"]["name"], "Odberateľ a.s.");
+    assert_eq!(note.data["buyer"]["name"], "Nový názov");
     assert_eq!(note.data["payable"], "81.88");
     assert_eq!(note.data["lines"][0]["quantity"], "3");
     let own = note
