@@ -781,6 +781,48 @@ async fn discard_requires_access_to_the_issued_design_even_with_empty_lines() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
+async fn broken_draft_is_hidden_before_pagination_for_restricted_readers() {
+    use common::proto::kompress::document_data::GetDocumentsRequest;
+    use server::auth::middleware::AuthenticatedUser;
+
+    let (db, profile, role, revision) = drafts_with_different_sources().await;
+    sqlx::query(
+        "DELETE FROM table_definition_links WHERE source_table_id = (
+            SELECT t.id FROM table_definitions t JOIN schemas s ON s.id = t.schema_id
+            WHERE s.name = $1 AND t.table_name = 'tovar')",
+    ).bind(&profile).execute(&db).await.unwrap();
+    let service = DocumentDataServiceImpl { db_pool: db.pool().clone() };
+    let request = |limit| GetDocumentsRequest { profile_name: profile.clone(), limit, ..Default::default() };
+    for limit in [1, 2] {
+        let mut restricted = superadmin_request(request(limit));
+        restricted.extensions_mut().get_mut::<AuthenticatedUser>().unwrap().role = role.clone();
+        let page = service.get_documents(restricted).await.unwrap().into_inner();
+        assert_eq!(page.documents.len(), limit as usize);
+        assert_eq!(page.has_more, limit == 1);
+        if limit == 2 {
+            assert_eq!(page.documents[1].document_id, revision.document_run_id);
+        }
+    }
+    // Conflicting scope tables are an internal error. Only a restricted
+    // request whose candidates include that design should encounter it.
+    sqlx::query(
+        "UPDATE doc_bindings SET field_path = 'item' WHERE field_path = 'items[].price'
+         AND schema_id = (SELECT id FROM schemas WHERE name = $1)",
+    ).bind(&profile).execute(&db).await.unwrap();
+    let mut restricted = superadmin_request(request(10));
+    restricted.extensions_mut().get_mut::<AuthenticatedUser>().unwrap().role = role.clone();
+    assert_eq!(service.get_documents(restricted).await.unwrap_err().code(), tonic::Code::Internal);
+    let all = service.get_documents(superadmin_request(request(10))).await.unwrap().into_inner();
+    assert_eq!(all.documents.len(), 3);
+    let mut filtered = superadmin_request(GetDocumentsRequest {
+        source_record_id: Some(all.documents[0].source_records[0].record_id), ..request(10)
+    });
+    filtered.extensions_mut().get_mut::<AuthenticatedUser>().unwrap().role = role;
+    assert_eq!(service.get_documents(filtered).await.unwrap().into_inner().documents.len(), 1);
+}
+
+#[tokio::test]
 async fn deleted_middle_record_is_reported_when_opening_the_draft() {
     let db = setup_isolated_db().await;
     let profile = unique_profile_name();

@@ -448,7 +448,9 @@ impl DocumentDataServiceImpl {
         let tables = repo::source_tables(&self.db_pool, profile).await.map_err(repo::status)?;
         let readable: Vec<_> = rbac::guard::readable_table_definitions(&self.db_pool, role, &tables)
             .await?.into_iter().collect();
-        let filter = repo::DocumentFilter { readable: Some(&readable), ..filter };
+        let filter = repo::DocumentFilter {
+            readable: Some(&readable), reads_all_tables: readable.len() == tables.len(), ..filter
+        };
         let (snapshots, has_more) = repo::list_documents_page(&self.db_pool, profile, filter, limit)
             .await
             .map_err(repo::status)?;
