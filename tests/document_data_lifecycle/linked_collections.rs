@@ -403,8 +403,9 @@ async fn linked_rows_stay_live_until_issue_and_after_unlock() {
     change_price(&first, "14").await;
     let assert_stale = |stale: &api::CheckDocumentResponse| {
         assert!(!stale.can_send && stale.review_sha256.is_empty());
-        assert_eq!(stale.issues.len(), 1);
-        assert_eq!(stale.issues[0].message, server::i18n::text_args("server-invoice-source-changed", &[]));
+        let errors = stale.issues.iter().filter(|issue| issue.severity() == api::Severity::Error).collect::<Vec<_>>();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].message, server::i18n::text_args("server-invoice-source-changed", &[]));
     };
     let stale_draft = review(&draft).await;
     assert_stale(&stale_draft);

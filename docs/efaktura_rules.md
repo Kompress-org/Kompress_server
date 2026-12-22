@@ -28,7 +28,7 @@ Zákazka and Tovar are examples. Nothing may depend on these names. Any table ca
 3. Issue saves the version of every row it used: the invoice, the record behind the link (Zákazka) even when the design prints nothing from it, every line and every linked record. It also saves the output, the design version, the exact XML with its SHA-256, and the XML mapping it was made with.
 4. Issue locks the invoice row. It does not lock the Zákazka or its rows. They stay editable.
 5. While the invoice row has been locked without interruption since its issue, the issue is what counts: opening it creates no new draft, and it can be sent, whatever happens to the Zákazka later.
-6. Unlock makes the draft live again. It must be reviewed and issued again before sending if anything differs.
+6. Unlock makes the draft live again, including the values it shows from linked records. It must be reviewed and issued again before sending if anything differs.
 7. After a successful send the invoice is sealed permanently.
 8. A second ordinary invoice for the same source record is refused at review and at Issue, unless the earlier one was deleted before it was ever sent, or was fully credited. Corrections and credit notes are not ordinary invoices.
 
@@ -66,7 +66,7 @@ One channel is one account at a digital postman. It holds the mapping and format
 ## 6. After Send
 
 1. The server asks the provider for the status of open deliveries on its own. It only reads.
-2. When the transfer is confirmed (iPoštár reports SENT, other protocols accept), the invoice is sealed, also when its dispatch lock had been released before, and the exact XML and the issued output are stored in the legal archive.
+2. When the transfer is confirmed (iPoštár reports SENT, other protocols accept), the invoice is sealed, also when its dispatch lock had been released before. Only a record that was changed or issued again in the meantime stays open, because it no longer says what was sent. In every case the exact XML and the issued output are stored in the legal archive.
 3. A failed archiving is repeated. Only the archiving is repeated.
 
 ## 7. Credit note

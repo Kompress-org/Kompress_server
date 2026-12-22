@@ -24,6 +24,7 @@ pub(crate) mod row_restore;
 pub mod row_versioning;
 pub(crate) mod value_overrides;
 mod write_pipeline;
+pub(crate) use lookup_restore::reconnect_issued;
 pub(crate) use write_pipeline::after_refresh;
 
 use super::retry::retry_transaction;

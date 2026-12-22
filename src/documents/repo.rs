@@ -371,6 +371,28 @@ async fn issued_output_on(
 
 /// Only the active draft head may be previewed. Issued XML is read by exact
 /// revision, including when a newer issue or draft exists.
+pub(crate) async fn has_issued_invoice(
+    tx: &mut sqlx::PgConnection,
+    schema: i64,
+    table: i64,
+    record: i64,
+) -> Result<bool, Status> {
+    // Any row can be unlocked, also where no profile has ever used documents.
+    let installed: bool = sqlx::query_scalar("SELECT to_regclass('doc_draft_cycles') IS NOT NULL")
+        .fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
+    if !installed {
+        return Ok(false);
+    }
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM doc_draft_cycles
+                        WHERE schema_id = $1 AND invoice_xml IS NOT NULL AND finalized_at IS NOT NULL AND discarded_at IS NULL
+                          AND (issued_sources->0->>'table_def_id')::bigint = $2
+                          AND (issued_sources->0->>'record_id')::bigint = $3)",
+    )
+    .bind(schema).bind(table).bind(record)
+    .fetch_one(tx).await.map_err(crate::error::internal)
+}
+
 pub(crate) async fn invoice_revision_on(
     tx: &mut Transaction<'_, Postgres>,
     revision: &DocumentRevisionRequest,

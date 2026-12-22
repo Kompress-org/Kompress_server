@@ -103,6 +103,7 @@ pub async fn unfreeze_row(
         FREEZE_REF,
     )
     .await?;
+    super::lookup_restore::reconnect_issued(&mut tx, &row.source, row.target.table_definition_id, row_id, actor_id).await?;
     let event = audit_event(&row, row_id, RowAuditEventKind::RowUnfrozen, actor_id, reason);
     finish(tx, &row, row_id, event, None).await
 }
@@ -406,7 +407,7 @@ async fn finish(
     Ok(outcome)
 }
 
-async fn row_state(
+pub(super) async fn row_state(
     tx: &mut Transaction<'_, Postgres>,
     source: &TableSource,
     row_id: i64,

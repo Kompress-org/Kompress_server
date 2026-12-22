@@ -193,6 +193,7 @@ pub(in crate::modules::einvoicing) async fn resolve(tx: Tx<'_, '_>, delivery: i6
         let source = table_source::load(&mut **tx, d.source_table_id).await?;
         row_locks::release_row_lock(tx, &source, source.schema_id, d.source_table_id, d.record_id, ID,
             &d.idempotency_key.to_string()).await?;
+        crate::tables_data::operations::reconnect_issued(tx, &source, d.source_table_id, d.record_id, d.sent_by).await?;
         crate::tables_data::operations::after_refresh(tx, &source, d.source_table_id, d.record_id, d.sent_by).await?;
     }
     Ok(())

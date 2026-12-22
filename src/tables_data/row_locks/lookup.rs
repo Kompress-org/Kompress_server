@@ -25,6 +25,16 @@ pub(crate) async fn lock_owned_children(
     children(tx, schema_id, table_id, row_ids, false).await
 }
 
+/// Like [`lock_owned_children`], without the rows that have a lock of their own.
+pub(crate) async fn open_owned_children(
+    tx: &mut PgConnection,
+    schema_id: i64,
+    table_id: i64,
+    row_ids: &[i64],
+) -> Result<Vec<(i64, Vec<i64>)>, Status> {
+    children(tx, schema_id, table_id, row_ids, true).await
+}
+
 pub(super) async fn children(
     tx: &mut PgConnection,
     schema_id: i64,

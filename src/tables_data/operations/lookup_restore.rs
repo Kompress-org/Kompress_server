@@ -218,7 +218,7 @@ async fn run(
     preserve(&mut tx, &root, &batches, actor).await?;
     for batch in &batches {
         batch.reconnect(&mut tx).await?;
-        batch.record(&mut tx, actor).await?;
+        record_restored(&mut tx, &batch.source, batch.table_id, &batch.ids, Some(actor)).await?;
     }
     tx.commit().await.map_err(crate::error::database)?;
     for batch in batches {
@@ -231,6 +231,77 @@ async fn run(
         }
     }
     Ok(response)
+}
+
+/// Unlocking an issued invoice makes its draft live again. The changed values
+/// are reviewed before the next Issue, so they need no confirmation here.
+/// A child with a lock of its own keeps what it was locked with.
+pub(crate) async fn reconnect_issued(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &TableSource,
+    table_id: i64,
+    row_id: i64,
+    actor: Option<Uuid>,
+) -> Result<(), Status> {
+    if !crate::documents::has_issued_invoice(tx, source.schema_id, table_id, row_id).await?
+        || super::row_lifecycle::row_state(tx, source, row_id).await?.freeze_state != FreezeState::Open
+    {
+        return Ok(());
+    }
+    let mut pending = vec![(table_id, vec![row_id])];
+    let mut visited = BTreeSet::new();
+    while let Some((table_id, ids)) = pending.pop() {
+        if !visited.insert(table_id) {
+            return Err(crate::table_definition::lifecycle_policy::invalid_owner());
+        }
+        let source = table_source::load(&mut **tx, table_id).await?;
+        let held: Vec<i64> = sqlx::query_scalar(
+            "DELETE FROM table_row_lookup_suspensions
+             WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = ANY($3) RETURNING row_id",
+        )
+        .bind(source.schema_id).bind(table_id).bind(&ids)
+        .fetch_all(&mut **tx).await.map_err(internal)?;
+        if !held.is_empty() {
+            record_restored(tx, &source, table_id, &held, actor).await?;
+        }
+        if source.storage.is_none() {
+            pending.extend(row_locks::open_owned_children(tx, source.schema_id, table_id, &ids).await?);
+        }
+    }
+    Ok(())
+}
+
+/// The row revision trigger also protects editors open during restore.
+async fn record_restored(
+    tx: &mut Transaction<'_, Postgres>, source: &TableSource, table_id: i64, ids: &[i64], actor: Option<Uuid>,
+) -> Result<(), Status> {
+    let updated: Vec<(i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "UPDATE {} SET row_revision = row_revision
+         WHERE id = ANY($1) AND NOT deleted AND {} RETURNING id, row_revision",
+        source.physical_relation(), source.scope_predicate(),
+    )))
+    .bind(ids).fetch_all(&mut **tx).await.map_err(internal)?;
+    if updated.len() != ids.len() {
+        return Err(stale());
+    }
+    for (id, revision) in updated {
+        super::write_pipeline::after_refresh(tx, source, table_id, id, actor).await?;
+        record_row_audit_event(tx, RowAuditEventSpec {
+            schema_id: source.schema_id,
+            table_definition_id: Some(table_id),
+            row_id: Some(id),
+            event_kind: RowAuditEventKind::LookupsRestored,
+            actor_id: actor,
+            row_revision: Some(revision),
+            version_number: None,
+            reason: String::new(),
+            details: serde_json::json!({}),
+        }).await?;
+        enqueue_search_index_job(
+            tx, &source.schema, &source.relation, id, SearchIndexOperation::Upsert,
+        ).await.map_err(internal)?;
+    }
+    Ok(())
 }
 
 impl Batch {
@@ -327,37 +398,6 @@ impl Batch {
             response.rows.push(LookupRestoreRow {
                 table_name: self.source.relation.clone(), id, changes,
             });
-        }
-        Ok(())
-    }
-
-    async fn record(&self, tx: &mut Transaction<'_, Postgres>, actor: Uuid) -> Result<(), Status> {
-        // The row revision trigger also protects editors open during restore.
-        let updated: Vec<(i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "UPDATE {} SET row_revision = row_revision
-             WHERE id = ANY($1) AND NOT deleted AND {} RETURNING id, row_revision",
-            self.source.physical_relation(), self.source.scope_predicate(),
-        )))
-        .bind(&self.ids).fetch_all(&mut **tx).await.map_err(internal)?;
-        if updated.len() != self.ids.len() {
-            return Err(stale());
-        }
-        for (id, revision) in updated {
-            super::write_pipeline::after_refresh(tx, &self.source, self.table_id, id, Some(actor)).await?;
-            record_row_audit_event(tx, RowAuditEventSpec {
-                schema_id: self.source.schema_id,
-                table_definition_id: Some(self.table_id),
-                row_id: Some(id),
-                event_kind: RowAuditEventKind::LookupsRestored,
-                actor_id: Some(actor),
-                row_revision: Some(revision),
-                version_number: None,
-                reason: String::new(),
-                details: serde_json::json!({}),
-            }).await?;
-            enqueue_search_index_job(
-                tx, &self.source.schema, &self.source.relation, id, SearchIndexOperation::Upsert,
-            ).await.map_err(internal)?;
         }
         Ok(())
     }
