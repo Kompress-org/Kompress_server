@@ -788,7 +788,10 @@ mod single_entry_scenarios {
                 profile_name: fixture.profile.clone(), category: Some(book::Category { name: "Consulting renamed".into(), ..created }),
             });
             stale.extensions_mut().get_mut::<Claims>().unwrap().sub = other_actor;
-            assert_eq!(fixture.service.save_category(stale).await.unwrap_err().code(), Code::Aborted);
+            let error = fixture.service.save_category(stale).await.unwrap_err();
+            assert_eq!(error.code(), Code::FailedPrecondition);
+            assert_eq!(error.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(),
+                common::grpc_error::ROW_STALE_REASON);
             let workspace = fixture.service.get_workspace(fixture.request(book::WorkspaceRequest {
                 profile_name: fixture.profile.clone(), period_id: String::new(),
             })).await.unwrap().into_inner();
@@ -1335,7 +1338,7 @@ mod single_entry_scenarios {
             let summary = fixture.service.get_book_summary(fixture.request(book::StatementsRequest {
                 profile_name: fixture.profile.clone(), period_id: period.id.clone(),
             })).await.unwrap().into_inner();
-            let stock_line = summary.lines.iter().find(|line| line.item_id == stock.id).unwrap();
+            let stock_line = summary.lines.iter().find(|line| line.book == book::BookKind::Register as i32 && line.item_id == stock.id).unwrap();
             assert_eq!((shown(&stock_line.opening_accounting), shown(&stock_line.increases_accounting), shown(&stock_line.decreases_accounting), shown(&stock_line.closing_accounting)), ("50.00", "5.00", "10.00", "45.00"));
             assert_eq!((stock_line.opening_quantity.as_str(), stock_line.closing_quantity.as_str()), ("10", "9"));
             let closed = fixture.close(&fixture.preview(&period).await).await.unwrap();
