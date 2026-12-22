@@ -176,6 +176,17 @@ impl Plan {
         self.positions.insert(key, Some(position));
     }
 
+    pub(crate) fn copy_projection(
+        &mut self, key: String, output: String, position: LinkPosition, automatic: Option<Cell>,
+    ) {
+        if let Some(value) = automatic {
+            self.replacements.insert(output, Replacement {
+                target: Some(position.id), copied: value, overridable: false, manual: None,
+            });
+        }
+        self.positions.insert(key, Some(position));
+    }
+
     pub(super) fn restored_version(&self, link: &str, id: i64) -> Option<i64> {
         let (_, target, version) = self.roots.get(link)?;
         version.filter(|_| *target == Some(id))
@@ -376,7 +387,7 @@ pub(super) fn underlying_changes(
     }).collect()
 }
 
-fn saved_positions(snapshot: &Value) -> Result<Positions, Status> {
+pub(crate) fn saved_positions(snapshot: &Value) -> Result<Positions, Status> {
     let mut saved = Positions::new();
     for key in ["$link_positions", "$copied_positions"] {
         if let Some(value) = snapshot.get(key) {

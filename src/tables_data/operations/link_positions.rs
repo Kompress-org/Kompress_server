@@ -19,7 +19,7 @@ use crate::catalog::shared::{
 use crate::error::internal;
 use crate::table_definition::lifecycle_policy::declared_ledger_projection_columns_in_tx;
 
-pub(super) type Positions = BTreeMap<String, LinkPosition>;
+pub(crate) type Positions = BTreeMap<String, LinkPosition>;
 
 // Both recursion depth and breadth matter for graphs with shared targets.
 // Refuse an oversized capture atomically instead of saving a partial result.
