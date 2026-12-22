@@ -5,6 +5,9 @@ edition.workspace = true
 license = "AGPL-3.0-or-later"
 description = "Typed SAPI-SK and iPoštár transports for Peppol UBL documents"
 
+[features]
+test-provider = []
+
 [dependencies]
 jiff = { version = "0.2.15", default-features = false, features = ["std", "serde"] }
 reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls"] }

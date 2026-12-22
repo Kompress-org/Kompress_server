@@ -2769,9 +2769,26 @@ server-input-requires-copied = A(z) „{ $input }” bemenet „{ $link }” hiv
 server-copied-link-lookup-value = A(z) „{ $value }” kapcsolt értéknek COPIED típusúnak kell lennie, mert a(z) „{ $link }” hivatkozás COPIED
 server-overridable-linked-value-requires-copied = A(z) „{ $v0 }” kapcsolt érték csak COPIED típusként lehet felülírható
 server-overridable-linked-value-source = A(z) „{ $v0 }” kapcsolt érték nem lehet felülírható, mert a(z) „{ $v1 }” forrásoszlop hivatkozás, generált kísérőoszlopai vannak, vagy soronként tárolja a pénznemet
-server-linked-value-existing-mode = A(z) „{ $column }” oszlop már létezik. A(z) „{ $source }” értékének átvételéhez válassza a kézzel felülírható COPIED módot vagy üres tábla megfelelő oszlopánál a LOOKUP módot.
-server-linked-value-existing-type = A(z) „{ $column }” oszlop nem veheti át a(z) „{ $source }” értékét, mert a két oszlop típusának és pénznemének meg kell egyeznie
-server-linked-value-existing-settings = A(z) „{ $column }” oszlop nem veheti át más tábla értékét, mert számított, egyedi, indexelt vagy nyilvántartásba könyvel
+server-linked-value-existing-mode = A(z) { $table }.{ $column } oszlop már létezik. { $reason ->
+        [link] A LOOKUP módhoz közvetlen LOOKUP kapcsolat szükséges a(z) { $link } oszlopban.
+        [storage] A LOOKUP módhoz saját tárolóval rendelkező üres tábla szükséges.
+        [type] A LOOKUP módhoz szöveg, dátum, szám vagy rögzített pénznemű összeg szükséges.
+       *[override] COPIED módban engedélyezze a kézi felülírást.
+    }
+server-linked-value-existing-type = A(z) { $table }.{ $column } oszlop típusa { $actual }. A(z) { $source } forrásoszlop típusa { $expected }.
+server-linked-value-existing-currency = A(z) { $table }.{ $column } oszlop pénzneme { $actual }. A(z) { $source } forrásoszlop pénzneme { $expected }.
+server-linked-value-existing-rounding = A(z) { $table }.{ $column } oszlop kerekítési módja { $actual }. A(z) { $source } forrásoszlopé { $expected }.
+server-linked-value-existing-role = A(z) { $table }.{ $column } oszlop modulszerepe { $actual }. Kapcsolt érték nem kaphat ilyen szerepet.
+server-linked-value-existing-settings = A(z) { $table }.{ $column } oszlop nem veheti át a(z) { $source } értékét, mert { $actual ->
+        [script] az értékét parancsfájl számítja ki
+        [index] indexelt
+        [unique] az értékeinek egyedinek kell lenniük
+        [vat] az értékét az áfamodul számítja ki
+        [accounting] a könyvelés védi
+        [document] egy dokumentum forrásként használja
+        [dependency] egy parancsfájl vagy kapcsolat a jelenlegi meghatározástól függ
+       *[definition] a beállításai önálló tárolást igényelnek
+    }.
 server-row-has-lookup-references = Más sorok még hivatkoznak erre a sorra; törlés előtt távolítsa el ezeket a hivatkozásokat
 server-extra-3c5e0a91b7d2 = A(z) „{ $v0 }” tervtábla a(z) { $v2 } listában többször vagy nem létező oszlopként adja meg ezt: „{ $v1 }”
 server-extra-9f41c6d2e8a7 = A(z) „{ $v0 }” tábla nem exportálható profiltervként: { $detail1 }
@@ -3303,7 +3320,7 @@ server-delivery-reconciliation-stale = A beküldés folyamatban van, megváltozo
 server-delivery-outcome-changed = A szolgáltató most más eredményt jelez. A jelentését mentettük, a döntését nem. Ellenőrizze újra a kézbesítést.
 server-delivery-unresolved = Egy korábbi küldés még folyamatban van vagy az eredménye ismeretlen. Újabb küldés előtt ellenőrizze a kézbesítési előzményeket.
 server-90993cf45827 = A fogadott bizonylat nem található
-server-ad09c6f4eed5 = Csak elfogadott kézbesítések archiválhatók
+server-ad09c6f4eed5 = Csak a visszaigazolt átvitelű küldemények archiválhatók.
 server-312324e29784 = Ehhez a kézbesítéshez nincs archiválható tárolt XML
 server-13dc91c81ccd = Csak rendezett beérkezett tételek archiválhatók
 server-1fe5dd8501d2 = A bizonylat ezen változata már más tartalommal archiválva van

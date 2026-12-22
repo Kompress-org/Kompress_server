@@ -912,6 +912,8 @@ pub(super) async fn delivery_sources(
 #[derive(sqlx::FromRow)]
 struct DeliveryRow {
     tracking: Option<Vec<u8>>,
+    sent_by: Option<uuid::Uuid>,
+    confirmed_at: Option<jiff_sqlx::Timestamp>,
     id: i64,
     record_id: i64,
     profile_name: String,
@@ -942,9 +944,27 @@ pub(crate) async fn deliveries(
     channel: &Channel,
     record_id: Option<i64>,
 ) -> Result<Vec<api::Delivery>, Status> {
+    delivery_rows(connection, channel, record_id, None).await
+}
+
+pub(super) async fn delivery(
+    connection: &mut PgConnection,
+    channel: &Channel,
+    id: i64,
+) -> Result<api::Delivery, Status> {
+    delivery_rows(connection, channel, None, Some(id)).await?
+        .pop().ok_or_else(super::archive::delivery_not_found)
+}
+
+async fn delivery_rows(
+    connection: &mut PgConnection,
+    channel: &Channel,
+    record_id: Option<i64>,
+    id: Option<i64>,
+) -> Result<Vec<api::Delivery>, Status> {
     let rows = sqlx::query_as::<_, DeliveryRow>(sqlx::AssertSqlSafe(format!(
         "SELECT delivery.id, record_id, status, http_status, response, document_sha256, provider_document_id,
-                archive_id, archive_requested, delivery.created_at, profile.name AS profile_name, document_run_id,
+                archive_id, archive_requested, sent_by, confirmed_at, delivery.created_at, profile.name AS profile_name, document_run_id,
                 document_revision, idempotency_key, retried, previous_status, resolution_evidence, resolved_by, resolved_at,
                 delivery.route->>'protocol' AS protocol, delivery.route->>'endpoint' AS endpoint,
                 (SELECT summary FROM einvoicing_tracking WHERE delivery_id = delivery.id ORDER BY id DESC LIMIT 1) AS tracking,
@@ -958,17 +978,20 @@ pub(crate) async fn deliveries(
                 {CONTRADICTED} AS contradicted
          FROM einvoicing_deliveries delivery
          JOIN schemas profile ON profile.id = delivery.schema_id
-         WHERE channel_id = $1 AND ($2::BIGINT IS NULL OR record_id = $2)
+         WHERE channel_id = $1 AND ($2::BIGINT IS NULL OR record_id = $2) AND ($3::BIGINT IS NULL OR delivery.id = $3)
          ORDER BY delivery.id DESC",
     )))
     .bind(channel.id)
     .bind(record_id)
+    .bind(id)
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
     rows.into_iter()
         .map(|row| {
             Ok(api::Delivery {
+                sent_by: row.sent_by.map(|actor| actor.to_string()).unwrap_or_default(),
+                confirmed_at: row.confirmed_at.map(|at| at.to_jiff().to_string()).unwrap_or_default(),
                 id: row.id,
                 channel: channel.name.clone(),
                 record_id: row.record_id,

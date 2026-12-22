@@ -2769,9 +2769,26 @@ server-input-requires-copied = Vstup „{ $input }“ vyžaduje odkaz „{ $link
 server-copied-link-lookup-value = Propojená hodnota „{ $value }“ musí být COPIED, protože odkaz „{ $link }“ je COPIED
 server-overridable-linked-value-requires-copied = Propojená hodnota „{ $v0 }“ může být přepsatelná, jen pokud je COPIED
 server-overridable-linked-value-source = Propojená hodnota „{ $v0 }“ nemůže být přepsatelná, protože její zdrojový sloupec „{ $v1 }“ je odkaz, má generované doprovodné sloupce nebo uchovává měnu v každém řádku
-server-linked-value-existing-mode = Sloupec „{ $column }“ už existuje. Pro hodnotu z „{ $source }“ zvolte COPIED s možností ruční změny nebo LOOKUP pro vhodný sloupec v prázdné tabulce.
-server-linked-value-existing-type = Sloupec „{ $column }“ nemůže přebírat hodnotu z „{ $source }“, protože oba sloupce musí mít stejný typ a měnu
-server-linked-value-existing-settings = Sloupec „{ $column }“ nemůže přebírat hodnotu z jiné tabulky, protože je počítaný, jedinečný, indexovaný nebo zapisuje do evidence
+server-linked-value-existing-mode = Sloupec { $table }.{ $column } již existuje. { $reason ->
+        [link] Režim LOOKUP vyžaduje ve sloupci { $link } přímé propojení typu LOOKUP.
+        [storage] Režim LOOKUP vyžaduje prázdnou tabulku s vlastním úložištěm.
+        [type] Režim LOOKUP vyžaduje text, datum, číslo nebo částku s pevnou měnou.
+       *[override] V režimu COPIED povolte ruční změny.
+    }
+server-linked-value-existing-type = Sloupec { $table }.{ $column } má typ { $actual }. Zdrojový sloupec { $source } má typ { $expected }.
+server-linked-value-existing-currency = Sloupec { $table }.{ $column } používá měnu { $actual }. Zdrojový sloupec { $source } používá měnu { $expected }.
+server-linked-value-existing-rounding = Sloupec { $table }.{ $column } používá zaokrouhlování { $actual }. Zdrojový sloupec { $source } používá { $expected }.
+server-linked-value-existing-role = Sloupec { $table }.{ $column } má roli modulu { $actual }. Propojená hodnota nemůže mít tuto roli.
+server-linked-value-existing-settings = Sloupec { $table }.{ $column } nemůže přebírat hodnotu z { $source }, protože { $actual ->
+        [script] jej vypočítává skript
+        [index] je indexovaný
+        [unique] jeho hodnoty musí být jedinečné
+        [vat] jej vypočítává modul DPH
+        [accounting] jej chrání účetnictví
+        [document] jej dokument používá jako zdroj
+        [dependency] skript nebo propojení závisí na aktuální definici
+       *[definition] jeho nastavení vyžadují samostatné uložení
+    }.
 server-row-has-lookup-references = Na tento řádek stále odkazují jiné řádky; před smazáním tyto odkazy odstraňte
 server-extra-3c5e0a91b7d2 = Tabulka předlohy „{ $v0 }“ uvádí „{ $v1 }“ v { $v2 } vícekrát nebo uvádí sloupec, který nemá
 server-extra-9f41c6d2e8a7 = Tabulku „{ $v0 }“ nelze exportovat do předlohy: { $detail1 }
@@ -3303,7 +3320,7 @@ server-delivery-reconciliation-stale = Odeslání probíhá, změnilo se nebo ji
 server-delivery-outcome-changed = Poskytovatel nyní hlásí jiný výsledek. Jeho zpráva se uložila, vaše rozhodnutí ne. Znovu zkontrolujte doručení.
 server-delivery-unresolved = Předchozí odeslání stále probíhá nebo jeho výsledek není znám. Před dalším odesláním zkontrolujte historii doručení.
 server-90993cf45827 = Přijatý doklad nebyl nalezen
-server-ad09c6f4eed5 = Archivovat lze pouze přijatá doručení
+server-ad09c6f4eed5 = Archivovat lze pouze zásilky s potvrzeným přenosem.
 server-312324e29784 = Toto doručení nemá uložené XML k archivaci
 server-13dc91c81ccd = Archivovat lze pouze vyřízené položky doručené pošty
 server-1fe5dd8501d2 = Tato revize dokladu je již archivována s jiným obsahem

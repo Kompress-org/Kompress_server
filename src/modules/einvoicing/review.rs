@@ -17,7 +17,7 @@ use crate::documents::{self, DocumentDataSnapshotRow};
 use crate::modules::xml;
 
 #[cfg(all(test, unix))]
-mod issue_tests;
+pub(super) mod issue_tests;
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub(crate) struct FrozenInvoiceXml {

@@ -114,6 +114,8 @@ fn formats_that_cannot_check_anything_are_rejected() {
 }
 
 pub(super) mod database {
+    #[cfg(unix)]
+    mod after;
     mod ipostar;
 
     use std::collections::HashMap;
@@ -1568,8 +1570,9 @@ pub(super) mod database {
                         log.push(request);
                         reply
                     };
+                    let mime = if body.starts_with('<') { "application/xml" } else { "application/json" };
                     let response = format!(
-                        "HTTP/1.1 {status} Stub\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        "HTTP/1.1 {status} Stub\r\ncontent-type: {mime}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                         body.len()
                     );
                     let _ = socket.write_all(response.as_bytes()).await;

@@ -608,7 +608,7 @@ pub(crate) async fn send_document(
     {
         tracing::warn!(id, code = ?error.code(), "Provider tracking awaits refresh");
     }
-    if request.archive && outcome.status == DeliveryStatus::Accepted
+    if request.archive && outcome.status == DeliveryStatus::Accepted && channel.protocol != Protocol::Ipostar
         && let Err(error) = super::archive::archive_delivery(db, &request.profile_name, id, actor).await
     {
         tracing::warn!(id, code = ?error.code(), "Accepted invoice awaits archival");

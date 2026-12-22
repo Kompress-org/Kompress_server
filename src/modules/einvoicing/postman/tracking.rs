@@ -1,5 +1,5 @@
 //! A provider's submission response, AS4 transfer, MLS and receipt are
-//! distinct facts. A refresh never changes the submission or local ledger.
+//! distinct facts. A refresh verifies the original submission without sending.
 
 use common::proto::kompress::einvoicing as api;
 use digital_postman::{Direction, MlsStatus, TransferStatus};
@@ -45,6 +45,10 @@ pub(in crate::modules::einvoicing) enum Progress {
 }
 
 impl Summary {
+    pub(in crate::modules::einvoicing) fn sent(&self) -> bool {
+        self.transfer == TransferStatus::Sent
+    }
+
     pub(in crate::modules::einvoicing) fn progress(&self) -> Progress {
         match (self.transfer, self.mls) {
             (TransferStatus::Queued | TransferStatus::Sending, _) => Progress::Open,
@@ -421,7 +425,7 @@ pub(in crate::modules::einvoicing) async fn verify_submission(
 #[derive(sqlx::FromRow)]
 struct Target {
     channel: String,
-    record_id: i64,
+    unconfirmed: bool,
     xml: String,
     document_sha256: String,
     provider_document_id: String,
@@ -434,7 +438,7 @@ pub(in crate::modules::einvoicing) struct Tracked {
     schema: i64,
     delivery: i64,
     channel: Channel,
-    record_id: i64,
+    unconfirmed: bool,
     xml: String,
     provider_document_id: String,
     previous: Option<i64>,
@@ -448,12 +452,12 @@ pub(in crate::modules::einvoicing) async fn tracked(
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema = service::require_enabled(&mut tx, profile).await?;
     let target = sqlx::query_as::<_, Target>(
-        "SELECT c.name AS channel, d.record_id, d.xml, d.document_sha256, d.provider_document_id,
+        "SELECT c.name AS channel, d.status = 'unconfirmed' AS unconfirmed, d.xml, d.document_sha256, d.provider_document_id,
                 (SELECT MAX(id) FROM einvoicing_tracking WHERE delivery_id = d.id) AS previous
          FROM einvoicing_deliveries d
          JOIN einvoicing_channels c ON c.schema_id = d.schema_id AND c.id = d.channel_id
          WHERE d.schema_id = $1 AND d.id = $2 AND d.provider_document_id <> ''
-           AND (d.status = 'accepted' OR (d.status = 'rejected' AND d.previous_status = 'accepted'))
+           AND (d.status IN ('accepted', 'unconfirmed') OR (d.status = 'rejected' AND d.previous_status = 'accepted'))
            AND c.protocol = $3 AND d.route->>'protocol' = c.protocol AND d.route->>'endpoint' = c.endpoint
            AND lower(d.route->>'participant_id') = lower(c.participant_id)",
     )
@@ -466,7 +470,7 @@ pub(in crate::modules::einvoicing) async fn tracked(
         return Err(damaged());
     }
     Ok(Tracked {
-        schema, delivery, channel, record_id: target.record_id, xml: target.xml,
+        schema, delivery, channel, unconfirmed: target.unconfirmed, xml: target.xml,
         provider_document_id: target.provider_document_id, previous: target.previous,
     })
 }
@@ -495,6 +499,19 @@ impl Tracked {
         }
         storage::lock_receiver(&mut tx, self.schema, &self.channel).await?;
         let latest = lock_latest(&mut tx, self.schema, self.delivery).await?;
+        if self.unconfirmed {
+            // The account, identical XML and provider evidence were all verified.
+            // A concurrent human decision must win over this stale lookup.
+            let updated = sqlx::query(
+                "UPDATE einvoicing_deliveries SET status = 'accepted'
+                 WHERE id = $1 AND status = 'unconfirmed' AND provider_document_id = $2 AND NOT retried",
+            )
+            .bind(self.delivery).bind(&self.provider_document_id)
+            .execute(&mut *tx).await.map_err(crate::error::database)?;
+            if updated.rows_affected() != 1 {
+                return Err(changed());
+            }
+        }
         // Another report was stored meanwhile and this one may be older. Never
         // let it renew a final failure, and never lose it when it denies one.
         if latest.as_ref().map(|(id, _)| *id) != self.previous && progress == Progress::Undelivered {
@@ -534,11 +551,7 @@ pub(in crate::modules::einvoicing) async fn sync(
     let upload = tracked(db, &input.profile_name, input.delivery_id).await?;
     let report = upload.ask(db, &input.profile_name).await?;
     let (mut tx, _) = upload.attach(db, &input.profile_name, report).await?;
-    let result = storage::deliveries(&mut tx, &upload.channel, Some(upload.record_id))
-        .await?
-        .into_iter()
-        .find(|row| row.id == upload.delivery)
-        .ok_or_else(archive::delivery_not_found)?;
+    let result = storage::delivery(&mut tx, &upload.channel, upload.delivery).await?;
     tx.commit().await.map_err(crate::error::database)?;
     Ok(result)
 }
@@ -549,6 +562,27 @@ pub(in crate::modules::einvoicing) async fn evidence(
 ) -> Result<api::DeliveryEvidence, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema = service::require_enabled(&mut tx, &input.profile_name).await?;
+    let (xml, digest, run, revision) = sqlx::query_as::<_, (String, String, Option<i64>, Option<i32>)>(
+        "SELECT xml, document_sha256, document_run_id, document_revision
+         FROM einvoicing_deliveries WHERE schema_id = $1 AND id = $2",
+    )
+    .bind(schema).bind(input.delivery_id)
+    .fetch_optional(&mut *tx).await.map_err(crate::error::internal)?
+    .ok_or_else(archive::delivery_not_found)?;
+    if sha256_hex(xml.as_bytes()) != digest {
+        return Err(damaged());
+    }
+    let mapping = if let Some((document_id, expected_version_number)) = run.zip(revision) {
+        let revision = common::proto::kompress::document_data::DocumentRevisionRequest {
+            profile_name: input.profile_name.clone(), document_id, expected_version_number,
+        };
+        let (_, frozen) = crate::documents::invoice_revision_on(&mut tx, &revision)
+            .await.map_err(crate::documents::status)?;
+        let frozen = frozen.filter(|issue| issue.xml_sha256 == digest).ok_or_else(damaged)?;
+        Some(frozen.mapping.to_proto(&input.profile_name))
+    } else {
+        None
+    };
     let rows = sqlx::query_as::<_, (i64, Vec<u8>)>(
         "SELECT t.id, t.summary FROM einvoicing_tracking t
          JOIN einvoicing_deliveries d ON d.id = t.delivery_id
@@ -560,7 +594,7 @@ pub(in crate::modules::einvoicing) async fn evidence(
     .await
     .map_err(crate::error::internal)?;
     let Some((id, latest)) = rows.first() else {
-        return Ok(api::DeliveryEvidence::default());
+        return Ok(api::DeliveryEvidence { xml, mapping, ..Default::default() });
     };
     let (evidence_json, receipt_xml) = sqlx::query_as::<_, (String, Vec<u8>)>(
         "SELECT evidence_json, receipt_xml FROM einvoicing_tracking WHERE id = $1 AND delivery_id = $2",
@@ -573,7 +607,7 @@ pub(in crate::modules::einvoicing) async fn evidence(
         .map(|(_, bytes)| decode(&bytes))
         .collect::<Result<_, _>>()?;
     Ok(api::DeliveryEvidence {
-        history,
+        xml, mapping, history,
         evidence_json,
         receipt_xml,
     })

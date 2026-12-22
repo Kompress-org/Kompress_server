@@ -7,7 +7,7 @@ use sqlx::{Postgres, Transaction};
 use tonic::{Code, Status};
 use uuid::Uuid;
 
-use super::{DeliveryStatus, Progress, Protocol};
+use super::{DeliveryStatus, Progress, Protocol, Summary};
 use crate::catalog::shared::table_source::{self, TableSource};
 use crate::documents;
 use crate::modules::einvoicing::{ID, InvoiceIssue};
@@ -98,6 +98,14 @@ pub(in crate::modules::einvoicing) async fn reserve(
         result => { result.map_err(crate::error::internal)?
             .ok_or_else(|| crate::i18n::status(Code::FailedPrecondition, "server-row-lock-row-missing"))?; }
     }
+    // Keep the dispatcher even if a later decision releases this lock.
+    sqlx::query(
+        "UPDATE einvoicing_deliveries SET sent_by = $1
+         WHERE schema_id = $2 AND source_table_id = $3 AND record_id = $4
+           AND idempotency_key = $5 AND status = 'pending' AND NOT retried",
+    )
+    .bind(actor).bind(source.schema_id).bind(table).bind(record).bind(key)
+    .execute(&mut **tx).await.map_err(crate::error::internal)?;
     acquire(tx, &source, table, record, RowLockSpec {
         owner_module: ID.into(),
         owner_ref: key.to_string(),
@@ -109,37 +117,75 @@ pub(in crate::modules::einvoicing) async fn reserve(
     documents::autogenerate::require_issued_data(tx, &issued).await.map_err(documents::status)
 }
 
-/// The delivery row is locked by the status update. An older report must
-/// never release a new reservation or seal an invoice edited after rejection.
+#[derive(sqlx::FromRow)]
+struct Dispatch {
+    source_table_id: i64,
+    record_id: i64,
+    issued: bool,
+    status: String,
+    protocol: String,
+    progress: Option<Progress>,
+    summary: Option<Vec<u8>>,
+    idempotency_key: Uuid,
+    sent_by: Option<Uuid>,
+    frozen: bool,
+    archive_requested: bool,
+}
+
+/// The caller holds the delivery row. Confirmation, sealing and making the
+/// archive due commit together. A late SENT can contradict a prior release.
 pub(in crate::modules::einvoicing) async fn resolve(tx: Tx<'_, '_>, delivery: i64) -> Result<(), Status> {
-    let row = sqlx::query_as::<_, (i64, i64, String, String, Option<Progress>, String, Option<Uuid>)>(
-        "SELECT d.source_table_id, d.record_id, d.status, d.route->>'protocol', d.progress, held.owner_ref, held.locked_by
+    let dispatch = sqlx::query_as::<_, Dispatch>(
+        "SELECT d.source_table_id, d.record_id, d.document_run_id IS NOT NULL AS issued,
+                d.status, d.route->>'protocol' AS protocol, d.progress, d.idempotency_key, d.sent_by,
+                d.archive_requested, held.owner_ref IS NOT NULL AS frozen,
+                (SELECT summary FROM einvoicing_tracking WHERE delivery_id = d.id ORDER BY id DESC LIMIT 1) AS summary
          FROM einvoicing_deliveries d
-         JOIN table_row_locks held ON held.schema_id = d.schema_id AND held.table_definition_id = d.source_table_id
+         LEFT JOIN table_row_locks held ON held.schema_id = d.schema_id AND held.table_definition_id = d.source_table_id
            AND held.row_id = d.record_id AND held.owner_module = $2 AND held.owner_ref = d.idempotency_key::TEXT
-         WHERE d.id = $1 AND d.document_run_id IS NOT NULL AND NOT d.retried AND held.lock_level = 'frozen'",
+           AND held.lock_level = 'frozen'
+         WHERE d.id = $1 AND NOT d.retried AND d.confirmed_at IS NULL",
     )
     .bind(delivery).bind(ID)
     .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
-    let Some((table, record, status, protocol, progress, key, actor)) = row else { return Ok(()) };
+    let Some(d) = dispatch else { return Ok(()) };
+    let status = DeliveryStatus::parse(&d.status)?;
+    let ipostar = Protocol::parse(&d.protocol)? == Protocol::Ipostar;
+    // A later MLS rejection does not undo the AS4 transfer.
+    let confirmed = if ipostar {
+        d.summary.as_deref().map(Summary::read).transpose()?.is_some_and(|summary| summary.sent())
+    } else {
+        status == DeliveryStatus::Accepted
+    };
+    let poll = ipostar && matches!(status, DeliveryStatus::Accepted | DeliveryStatus::Unconfirmed)
+        && matches!(d.progress, None | Some(Progress::Open));
+    sqlx::query(
+        "UPDATE einvoicing_deliveries
+         SET confirmed_at = CASE WHEN $2 THEN clock_timestamp() END,
+             next_attempt_at = CASE WHEN $2 AND $3 THEN clock_timestamp()
+                                    WHEN $4 THEN COALESCE(next_attempt_at, clock_timestamp() + INTERVAL '15 seconds') END,
+             attempts = CASE WHEN $2 THEN 0 ELSE attempts END
+         WHERE id = $1",
+    )
+    .bind(delivery).bind(confirmed).bind(d.issued || d.archive_requested).bind(poll)
+    .execute(&mut **tx).await.map_err(crate::error::internal)?;
+    let release = status == DeliveryStatus::Rejected && d.frozen;
+    if !d.issued || !(confirmed || release) {
+        return Ok(());
+    }
+    let (table, record, key, actor) = (d.source_table_id, d.record_id, d.idempotency_key.to_string(), d.sent_by);
     let source = table_source::load(&mut **tx, table).await?;
-    match DeliveryStatus::parse(&status)? {
-        DeliveryStatus::Accepted if Protocol::parse(&protocol)? != Protocol::Ipostar
-            || progress == Some(Progress::Sent) =>
-        {
-            acquire(tx, &source, table, record, RowLockSpec {
-                owner_module: ID.into(),
-                owner_ref: key,
-                lock_level: RowLockLevel::Sealed,
-                locked_columns: Vec::new(),
-                locked_by: actor,
-                reason: crate::i18n::text("server-invoice-sent-lock"),
-            }).await?;
-        }
-        DeliveryStatus::Rejected => {
-            row_locks::release_row_lock(tx, &source, source.schema_id, table, record, ID, &key).await?;
-        }
-        _ => return Ok(()),
+    if confirmed {
+        acquire(tx, &source, table, record, RowLockSpec {
+            owner_module: ID.into(),
+            owner_ref: key,
+            lock_level: RowLockLevel::Sealed,
+            locked_columns: Vec::new(),
+            locked_by: actor,
+            reason: crate::i18n::text("server-invoice-sent-lock"),
+        }).await?;
+    } else {
+        row_locks::release_row_lock(tx, &source, source.schema_id, table, record, ID, &key).await?;
     }
     crate::modules::vat::settle(tx, actor).await
 }

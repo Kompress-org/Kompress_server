@@ -167,7 +167,7 @@ pub(crate) async fn execute_post_table_definition_with_projections(
         if definition
             .columns
             .iter()
-            .any(|column| column.name == projection.name)
+            .any(|column| canonical_alias(&column.name) == canonical_alias(&projection.name))
         {
             return Err(crate::i18n::status_args(
                 tonic::Code::AlreadyExists,
@@ -742,7 +742,7 @@ pub(crate) async fn reject_direct_ledger_input(
     ).bind(column_id).fetch_all(connection).await.map_err(crate::error::internal)?;
     for (name, columns) in dependencies {
         let declarations = crate::table_script::validation::read_columns(columns)?;
-        let column = declarations.iter().find(|column| column.name == name)
+        let column = declarations.iter().find(|column| canonical_alias(&column.name) == canonical_alias(&name))
             .ok_or_else(|| crate::error::internal("Missing linked value declaration"))?;
         if crate::table_definition::models::is_ledger_backed(column) {
             return Err(crate::i18n::status_args(

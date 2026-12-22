@@ -90,6 +90,13 @@ impl Fixture {
         }
         drop(connection);
         if let Some((transfer, mls)) = transfer {
+            // A transfer can now seal its source even without a dispatch lock.
+            let table = crate::catalog::shared::table_source::load(&*self.db, channel.table_id).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "INSERT INTO {} (id) OVERRIDING SYSTEM VALUE VALUES ($1) ON CONFLICT DO NOTHING",
+                table.physical_relation(),
+            )))
+            .bind(record).execute(&*self.db).await.unwrap();
             postman::record(&self.db, self.schema, id, summary(transfer, mls)).await.unwrap();
         }
         id
@@ -534,12 +541,35 @@ async fn a_failure_the_provider_corrects_to_sent_blocks_another_send(pool: sqlx:
     assert_eq!((sending.state, sending.can_send), (State::Sent, false));
 
     // Corrected after it.
+    use crate::tables_data::row_locks::{self, RowLockLevel, RowLockSpec};
     let (revision, id) = fixture.failed_upload(2).await;
     let delivery = fixture.uploads(2).await.remove(0);
+    let table = fixture.channel.table_id;
+    let source = crate::catalog::shared::table_source::load(&pool, table).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    row_locks::acquire_row_lock(&mut tx, &source, fixture.schema, table, 2, RowLockSpec {
+        owner_module: crate::modules::einvoicing::ID.into(),
+        owner_ref: delivery.submission_key.clone(),
+        lock_level: RowLockLevel::Frozen,
+        locked_columns: vec![],
+        locked_by: Some(fixture.actor),
+        reason: "dispatch".into(),
+    }).await.unwrap();
+    tx.commit().await.unwrap();
     fixture.settle(&delivery, NotAccepted, "FAILED", None).await.unwrap();
     assert!(fixture.of(&revision).await.can_send);
+    let mut tx = pool.begin().await.unwrap();
+    assert!(row_locks::list_row_locks(&mut tx, fixture.schema, table, 2).await.unwrap().is_empty());
+    tx.rollback().await.unwrap();
     fixture.refresh(&fixture.upload(id).await, "SENT", None).await.unwrap();
-    assert!(fixture.uploads(2).await.remove(0).reconciliation.unwrap().contradicted);
+    let late = fixture.uploads(2).await.remove(0);
+    assert!(late.reconciliation.unwrap().contradicted);
+    assert!(!late.confirmed_at.is_empty());
+    let mut tx = pool.begin().await.unwrap();
+    let locks = row_locks::list_row_locks(&mut tx, fixture.schema, table, 2).await.unwrap();
+    assert!(locks.iter().any(|lock| lock.owner_ref == late.submission_key
+        && lock.lock_level == RowLockLevel::Sealed));
+    tx.rollback().await.unwrap();
     assert!(!fixture.of(&revision).await.can_send);
 }
 
@@ -556,4 +586,26 @@ async fn a_late_report_after_a_new_send_is_shown_without_reopening_the_old_one(p
     assert!(old.reconciliation.unwrap().contradicted && !old.can_reconcile);
     let sending = fixture.of(&revision).await;
     assert_eq!((sending.state, sending.can_send), (State::Sent, false));
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_month_without_a_final_report_needs_attention_and_never_resends(pool: sqlx::PgPool) {
+    let fixture = Fixture::new(&pool).await;
+    let revision = fixture.issue(1, "<A/>").await;
+    let id = fixture.deliver(&fixture.ipostar, 1, &revision, "<A/>", DeliveryStatus::Accepted, Some(("QUEUED", None))).await;
+    sqlx::query(
+        "UPDATE einvoicing_deliveries SET created_at = CURRENT_TIMESTAMP - INTERVAL '31 days',
+             next_attempt_at = CURRENT_TIMESTAMP WHERE id = $1",
+    )
+    .bind(id).execute(&pool).await.unwrap();
+    assert!(!crate::modules::einvoicing::worker::attempt(&fixture.db).await.unwrap());
+    let state = fixture.of(&revision).await;
+    assert_eq!((state.state, state.needs_action, state.can_send), (State::Unconfirmed, true, false));
+
+    // An operator may still refresh it. The profile has no archive module.
+    fixture.refresh(&fixture.upload(id).await, "SENT", None).await.unwrap();
+    assert_eq!(fixture.of(&revision).await.state, State::Sent);
+    assert!(!crate::modules::einvoicing::worker::attempt(&fixture.db).await.unwrap());
+    let delivery = fixture.uploads(1).await.remove(0);
+    assert!(!delivery.confirmed_at.is_empty() && delivery.archive_id.is_none());
 }

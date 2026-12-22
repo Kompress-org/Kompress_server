@@ -2769,9 +2769,26 @@ server-input-requires-copied = Input '{ $input }' requires link '{ $link }' to b
 server-copied-link-lookup-value = Linked value '{ $value }' must be COPIED because link '{ $link }' is COPIED
 server-overridable-linked-value-requires-copied = Linked value '{ $v0 }' can be overridable only when it is COPIED
 server-overridable-linked-value-source = Linked value '{ $v0 }' cannot be overridable because its source column '{ $v1 }' is a link, has generated companion columns or keeps its currency per row
-server-linked-value-existing-mode = Column '{ $column }' already exists. To use '{ $source }', choose COPIED with manual overrides, or LOOKUP for a compatible column on an empty table.
-server-linked-value-existing-type = Column '{ $column }' cannot take its value from '{ $source }', because both columns must have the same type and currency
-server-linked-value-existing-settings = Column '{ $column }' cannot take its value from another table, because it is calculated, unique, indexed or posts to a ledger
+server-linked-value-existing-mode = Column { $table }.{ $column } already exists. { $reason ->
+        [link] LOOKUP requires a direct LOOKUP link in { $link }.
+        [storage] LOOKUP requires an empty table with its own storage.
+        [type] LOOKUP requires text, date, numeric or money with a fixed currency.
+       *[override] Enable manual overrides for COPIED.
+    }
+server-linked-value-existing-type = Column { $table }.{ $column } has type { $actual }. Source column { $source } has type { $expected }.
+server-linked-value-existing-currency = Column { $table }.{ $column } uses currency { $actual }. Source column { $source } uses { $expected }.
+server-linked-value-existing-rounding = Column { $table }.{ $column } uses rounding { $actual }. Source column { $source } uses { $expected }.
+server-linked-value-existing-role = Column { $table }.{ $column } has module role { $actual }. A linked value cannot have that role.
+server-linked-value-existing-settings = Column { $table }.{ $column } cannot take its value from { $source } because { $actual ->
+        [script] a script calculates it
+        [index] it is indexed
+        [unique] its values must be unique
+        [vat] VAT calculates it
+        [accounting] accounting protects it
+        [document] a document reads it as a source
+        [dependency] a script or link depends on the current definition
+       *[definition] its settings require independent storage
+    }.
 server-row-has-lookup-references = Rows still link to this row; remove those links before deleting it
 server-extra-3c5e0a91b7d2 = Blueprint table '{ $v0 }' lists '{ $v1 }' in { $v2 } more than once or names a column it does not have
 server-extra-9f41c6d2e8a7 = Table '{ $v0 }' cannot be exported as a blueprint: { $detail1 }
@@ -3303,7 +3320,7 @@ server-delivery-reconciliation-stale = This submission is active, has changed or
 server-delivery-outcome-changed = The provider now reports a different outcome. Its report was saved and your decision was not. Check the delivery again.
 server-delivery-unresolved = A previous submission is pending or uncertain. Check the delivery history before sending again.
 server-90993cf45827 = Received document not found
-server-ad09c6f4eed5 = Only accepted deliveries can be archived
+server-ad09c6f4eed5 = Only deliveries with a confirmed transfer can be archived.
 server-312324e29784 = This delivery has no stored XML to archive
 server-13dc91c81ccd = Only settled inbox entries can be archived
 server-1fe5dd8501d2 = This document revision is already archived with different content
