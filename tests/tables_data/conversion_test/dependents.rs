@@ -11,6 +11,49 @@ async fn read(f: &Fixture, table: &str, id: i64) -> HashMap<String, String> {
 
 #[tokio::test]
 #[serial_test::serial(db)]
+async fn only_frozen_lines_using_the_formula_block_an_owner_edit() {
+    use common::proto::kompress::table_definition::{LinkMode, LinkedValueDefinition};
+
+    let f = Fixture::new().await;
+    let fee = ColumnDefinition { name: "Fee".into(), ..total() };
+    let freight = ColumnDefinition { name: "Freight".into(), ..total() };
+    f.create("quotes", vec![fee, freight]).await.unwrap();
+    let shown = ColumnDefinition {
+        name: "Shown fee".into(),
+        linked_value: Some(LinkedValueDefinition {
+            link_column: "Invoice".into(), source_column: "Fee".into(),
+            mode: LinkMode::Lookup.into(), overridable: false,
+        }),
+        ..Default::default()
+    };
+    inherited::owned_columns(&f, "items", "quotes", vec![shown, total()]).await.unwrap();
+    let eur = |amount: &str| money_cell(amount, "EUR");
+    let (owner, _) = f.post("quotes", vec![("Fee", eur("1.00")), ("Freight", eur("2.00"))]).await.unwrap();
+    let (old, revision) = f.post("items", vec![("Invoice", link(owner))]).await.unwrap();
+    script(&f, "items", r#"(money-add (steel_get_column "Invoice" "Freight") (steel_get_column "Shown fee"))"#).await;
+    let (new, _) = f.post("items", vec![("Invoice", link(owner))]).await.unwrap();
+    server::tables_data::freeze_row(&f.pool, &f.profile, "items", old, revision, Some(f.actor), "Checked").await.unwrap();
+
+    let before = read(&f, "items", old).await;
+    let revision = read(&f, "quotes", owner).await["row_revision"].parse().unwrap();
+    let revision = f.put("quotes", owner, revision, vec![("Freight", eur("4.00"))]).await.unwrap();
+    f.put("quotes", owner, revision, vec![("Fee", eur("3.00"))]).await.unwrap();
+    assert_eq!(read(&f, "items", old).await, before);
+    let line = read(&f, "items", new).await;
+    assert_eq!(line["Total"], "7.00");
+    server::tables_data::freeze_row(
+        &f.pool, &f.profile, "items", new, line["row_revision"].parse().unwrap(), Some(f.actor), "Checked",
+    ).await.unwrap();
+    let revision = read(&f, "quotes", owner).await["row_revision"].parse().unwrap();
+    for name in ["Freight", "Fee"] {
+        let error = f.put("quotes", owner, revision, vec![(name, eur("5.00"))]).await.unwrap_err();
+        assert_eq!(message_key(&error), "server-calculation-owned-held", "{error:?}");
+        assert!(error.message().contains(&format!("#{new}")), "{error:?}");
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
 async fn import_settles_one_invoice_once_then_posts_the_final_balance_script() {
     let f = Fixture::new().await;
     f.grant_rates().await;

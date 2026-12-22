@@ -123,21 +123,23 @@ impl Pending {
             if !self.readers.contains_key(&owner) {
                 self.readers.insert(owner, owned_readers(tx, owner).await?);
             }
-            let mut children = BTreeMap::<(i64, String), (BTreeSet<String>, bool)>::new();
+            let mut children = BTreeMap::<(i64, &str), Vec<&OwnedReader>>::new();
             for reader in self.readers[&owner].iter().filter(|reader| columns.contains(&reader.input)) {
-                let (shown, calculates) = children.entry((reader.table, reader.owner_link.clone())).or_default();
-                shown.extend(reader.output.clone());
-                *calculates |= reader.calculates;
+                children.entry((reader.table, &reader.owner_link)).or_default().push(reader);
             }
-            for ((child, link), (shown, calculates)) in children {
+            for ((child, link), readers) in children {
+                let calculates_after = readers.iter().filter_map(|reader| reader.calculates_after).min();
+                // LOOKUPs and inherited rates still follow the owner on older rows.
+                let all_rows = readers.iter().any(|reader| reader.output.is_some() || reader.calculates_after.is_none());
+                let after = if all_rows { 0 } else { calculates_after.unwrap_or_default() };
                 let source = table_source::load(&mut **tx, child).await?;
                 let rows = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-                    "SELECT id FROM {} WHERE {} = ANY($1) AND NOT deleted AND ({}) ORDER BY id",
-                    source.physical_relation(), quote(&link), source.scope_predicate(),
-                ))).bind(&ids).fetch_all(&mut **tx).await.map_err(internal)?;
+                    "SELECT id FROM {} WHERE {} = ANY($1) AND id > $2 AND NOT deleted AND ({}) ORDER BY id",
+                    source.physical_relation(), quote(link), source.scope_predicate(),
+                ))).bind(&ids).bind(after).fetch_all(&mut **tx).await.map_err(internal)?;
                 if rows.is_empty() { continue }
-                if calculates && let Some(row) = crate::tables_data::row_locks::first_held(
-                    tx, source.schema_id, child, &rows,
+                if let Some(cutoff) = calculates_after && let Some(row) = crate::tables_data::row_locks::first_held(
+                    tx, source.schema_id, child, &rows[rows.partition_point(|id| *id <= cutoff)..],
                 ).await? {
                     return Err(crate::i18n::status_args(
                         tonic::Code::FailedPrecondition, "server-calculation-owned-held",
@@ -145,6 +147,7 @@ impl Pending {
                     ));
                 }
                 self.dirty.extend(rows.iter().map(|row| (child, *row)));
+                let shown = readers.iter().filter_map(|reader| reader.output.clone()).collect::<BTreeSet<_>>();
                 if shown.is_empty() { continue }
                 // A shown value changes without a write to its row. Its own
                 // readers and a total over it still have to follow.

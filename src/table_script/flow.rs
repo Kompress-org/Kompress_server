@@ -441,14 +441,14 @@ async fn load(
 
 /// One field of an owner that its owned rows calculate with. A LOOKUP shows
 /// it as `output` without storing it, so the readers of `output` follow too.
-/// `calculates` is false when the rows only show it.
+/// A formula holds up an owner edit only on rows where it applies.
 #[derive(sqlx::FromRow)]
 pub(crate) struct OwnedReader {
     pub(crate) table: i64,
     pub(crate) owner_link: String,
     pub(crate) input: String,
     pub(crate) output: Option<String>,
-    pub(crate) calculates: bool,
+    pub(crate) calculates_after: Option<i64>,
 }
 
 /// Together with the owner's rows these are one document. A COPIED value
@@ -458,19 +458,20 @@ pub(crate) async fn owned_readers(
     owner: i64,
 ) -> Result<Vec<OwnedReader>, Status> {
     sqlx::query_as(
-        "SELECT child.id AS \"table\", col.physical_name AS owner_link, reads.input, reads.output, reads.calculates
+        "SELECT child.id AS \"table\", col.physical_name AS owner_link, reads.input, reads.output, reads.calculates_after
          FROM active_table_definitions parent
          JOIN table_definition_links link ON link.linked_table_id = parent.id
          JOIN active_table_definitions child ON child.id = link.source_table_id AND child.schema_id = parent.schema_id
          JOIN table_definition_columns col ON col.id = link.column_id
              AND col.physical_name = child.lifecycle_policy->>'owner_link_column'
          CROSS JOIN LATERAL (
-             SELECT d.context_info->>'column' AS input, NULL AS output, TRUE AS calculates
-             FROM script_dependencies d
+             SELECT d.context_info->>'column' AS input, NULL AS output, s.applies_after_id AS calculates_after
+             FROM script_dependencies d JOIN table_scripts s ON s.id = d.script_id
              WHERE d.link_column_id = col.id AND d.dependency_type = 'column_access' AND link.mode = $2
              UNION
-             SELECT source.physical_name, output.physical_name, EXISTS (
-                 SELECT 1 FROM script_dependencies d
+             SELECT source.physical_name, output.physical_name, (
+                 SELECT MIN(CASE WHEN s.table_definitions_id = child.id THEN s.applies_after_id ELSE 0 END)
+                 FROM script_dependencies d JOIN table_scripts s ON s.id = d.script_id
                  WHERE d.target_table_id = child.id AND d.context_info->>'column' = output.physical_name
              )
              FROM table_definition_link_projections p
@@ -478,7 +479,7 @@ pub(crate) async fn owned_readers(
              JOIN table_definition_columns output ON output.id = p.output_column_id
              WHERE p.link_column_id = col.id AND p.mode = $2
              UNION
-             SELECT inherited.physical_name, NULL, FALSE
+             SELECT inherited.physical_name, NULL, NULL
              FROM table_definition_rates rate
              JOIN table_definition_columns selection ON selection.id = rate.rate_column_id
              JOIN table_definition_columns inherited ON inherited.id = rate.owner_rate_column_id
