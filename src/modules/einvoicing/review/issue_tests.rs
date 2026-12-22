@@ -911,9 +911,14 @@ async fn duplicate_review_counts_only_the_latest_live_credit_with_confirmed_deli
         storage::finish_delivery(&mut connection, FinishDelivery {
             id, status, http_status: 0, response: "", provider_document_id: "",
         }).await.unwrap();
+        id
     };
     assert!(blocked().await, "issued but unsent credit");
-    deliver(credit, credit_run, &note, DeliveryStatus::Accepted).await;
+    let id = deliver(credit, credit_run, &note, DeliveryStatus::Accepted).await;
+    assert!(blocked().await, "an accepted upload still needs confirmation");
+    let mut tx = pool.begin().await.unwrap();
+    crate::modules::einvoicing::sending::locks::resolve(&mut tx, id).await.unwrap();
+    tx.commit().await.unwrap();
     assert!(!blocked().await, "sent in full");
     let source = crate::catalog::shared::table_source::load(&mut *connection, table).await.unwrap();
     let set_deleted = async |id: i64, deleted: bool| {
@@ -943,4 +948,17 @@ async fn duplicate_review_counts_only_the_latest_live_credit_with_confirmed_deli
     assert!(blocked().await);
     set_deleted(original, true).await;
     assert!(!blocked().await, "deleted after rejection");
+    let id = deliver(original, original_run, xml, DeliveryStatus::Accepted).await;
+    assert!(!blocked().await, "deleted before confirmation");
+    let mut tx = pool.begin().await.unwrap();
+    crate::modules::einvoicing::sending::locks::resolve(&mut tx, id).await.unwrap();
+    tx.commit().await.unwrap();
+    assert!(blocked().await, "confirmation of an older issue survives deletion");
+    set_deleted(original, false).await;
+    let mut root = candidate.source_records[0].clone();
+    root.record_id = original;
+    let issue = InvoiceIssue { review: Default::default(), local: None };
+    let mut tx = pool.begin().await.unwrap();
+    let error = issue.lock_source(&mut tx, &root, &source, uuid::Uuid::new_v4()).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-invoice-delivery-lock");
 }
