@@ -802,6 +802,7 @@ pub(crate) async fn execute_table_definition(
         table_name: &table_name,
         global,
         profile_is_new,
+        links_changed: false,
     };
     if profile_is_new {
         crate::capabilities::runtime::configuration::initialize_profile_selection(
@@ -935,6 +936,7 @@ pub(crate) async fn execute_table_definition(
                 table_name: &managed_table.table_name,
                 global,
                 profile_is_new,
+                links_changed: false,
             },
             &managed_table.columns,
             Some(&capability_state),

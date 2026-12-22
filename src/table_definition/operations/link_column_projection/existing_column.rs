@@ -101,6 +101,7 @@ pub(super) async fn adopt(
     .execute(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
+    let links_changed = columns.iter().any(|(column, _)| column.field_type.link_target().is_some());
     for (column, mut projection) in columns {
         require_adoptable(tx, table, &column, &projection, &indexes).await?;
         projection.definition.name = column.name().to_owned();
@@ -160,6 +161,7 @@ pub(super) async fn adopt(
                 table_name: &table.table_name,
                 global: table.is_global,
                 profile_is_new: false,
+                links_changed,
             },
             &[],
             None,
