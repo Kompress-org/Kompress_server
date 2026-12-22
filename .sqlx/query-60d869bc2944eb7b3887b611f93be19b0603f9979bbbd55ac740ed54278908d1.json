@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT path, column_id, via_column_id, repeat_table_id, value, direction AS \"direction: Direction\"\n         FROM xml_mapping_nodes WHERE mapping_id = $1 ORDER BY ordinal",
+  "query": "SELECT path, column_id, via_column_id, repeat_table_id, value, row_number, direction AS \"direction: Direction\"\n         FROM xml_mapping_nodes WHERE mapping_id = $1 ORDER BY ordinal",
   "describe": {
     "columns": [
       {
@@ -60,6 +60,17 @@
       },
       {
         "ordinal": 5,
+        "name": "row_number",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "xml_mapping_nodes",
+            "name": "row_number"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
         "name": "direction: Direction",
         "type_info": "Text",
         "origin": {
@@ -81,8 +92,9 @@
       true,
       true,
       true,
+      false,
       false
     ]
   },
-  "hash": "1ed576c778edd5fe8056ead4245570c3b8aed3fd8c4558f707b8e460798740c7"
+  "hash": "60d869bc2944eb7b3887b611f93be19b0603f9979bbbd55ac740ed54278908d1"
 }

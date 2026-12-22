@@ -17,6 +17,58 @@ use crate::modules::legal_archive;
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn only_the_worker_learns_sent_and_a_restart_retries_only_the_archive(pool: sqlx::PgPool) {
+    send_and_archive(pool, Scenario::Poll).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn immediate_sent_archives_as_the_dispatcher(pool: sqlx::PgPool) {
+    send_and_archive(pool, Scenario::Immediate).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn immediate_sent_with_an_mls_rejection_is_not_confirmed(pool: sqlx::PgPool) {
+    send_and_archive(pool, Scenario::Rejected).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn late_confirmation_seals_an_unchanged_unlocked_row_and_archives_even_if_disabled(pool: sqlx::PgPool) {
+    send_and_archive(pool, Scenario::Released).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn late_confirmation_preserves_the_issue_after_an_edit(pool: sqlx::PgPool) {
+    send_and_archive(pool, Scenario::Edited).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn late_confirmation_preserves_the_issue_after_deletion(pool: sqlx::PgPool) {
+    send_and_archive(pool, Scenario::Deleted).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn late_confirmation_cannot_seal_a_newer_issue(pool: sqlx::PgPool) {
+    send_and_archive(pool, Scenario::Reissued).await;
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Scenario {
+    Poll,
+    Immediate,
+    Rejected,
+    Released,
+    Edited,
+    Deleted,
+    Reissued,
+}
+
+async fn send_and_archive(pool: sqlx::PgPool, scenario: Scenario) {
+    let immediate = scenario == Scenario::Immediate;
     let (db, writer) = setup(
         &pool,
         &["documents_text", "xml", "einvoicing", "legal_archive"],
@@ -32,6 +84,9 @@ async fn only_the_worker_learns_sent_and_a_restart_retries_only_the_archive(pool
         let body = match (request.method.as_str(), request.path.as_str()) {
             ("GET", "/sapi/account") => r#"{"peppol_id":"0245:2020123456","sandbox":true}"#,
             ("POST", "/sapi/validate") => r#"{"valid":true,"errors":0,"issues":[]}"#,
+            ("POST", "/sapi/invoices") if scenario == Scenario::Rejected => return (202,
+                r#"{"id":812,"invoiceRef":"FA-17","status":"SENT","mlsStatus":"REJECTED","sandbox":true}"#.into()),
+            ("POST", "/sapi/invoices") if immediate => return (202, r#"{"id":812,"invoiceRef":"FA-17","status":"SENT","sandbox":true}"#.into()),
             ("POST", "/sapi/invoices") => return (202, r#"{"id":812,"invoiceRef":"FA-17","status":"QUEUED","sandbox":true}"#.into()),
             ("GET", "/sapi/invoices/812/xml") => &earlier.iter().find(|r| r.path == "/sapi/invoices").unwrap().body,
             ("GET", "/sapi/invoices/812") => r#"{"id":812,"invoice_ref":"FA-17","status":"SENT","sandbox":true}"#,
@@ -131,6 +186,18 @@ async fn only_the_worker_learns_sent_and_a_restart_retries_only_the_archive(pool
     .await
     .unwrap();
     let delivery = response.delivery.expect("issued invoice was sent");
+    if scenario == Scenario::Rejected {
+        assert!(delivery.confirmed_at.is_empty() && delivery.can_reconcile && response.archive_id.is_none());
+        assert_eq!(delivery.tracking.unwrap().mls(), api::MlsStatus::Rejected);
+        return;
+    }
+    if immediate {
+        assert!(!delivery.confirmed_at.is_empty());
+        let entry = legal_archive::service::get_entry(&db, PROFILE, response.archive_id.unwrap()).await.unwrap();
+        assert_eq!(entry.archived_by, writer.actor.to_string());
+        assert_eq!(entry.content, checked.xml.as_bytes());
+        return;
+    }
     assert_eq!(
         delivery.tracking.unwrap().transfer(),
         api::TransferStatus::Queued
@@ -138,6 +205,61 @@ async fn only_the_worker_learns_sent_and_a_restart_retries_only_the_archive(pool
     assert_eq!(delivery.sent_by, writer.actor.to_string());
     assert!(delivery.confirmed_at.is_empty() && delivery.archive_id.is_none());
     let id = delivery.id;
+    if scenario != Scenario::Poll {
+        let root = &invoice.source_records[0];
+        let source = crate::catalog::shared::table_source::load(&pool, root.table_def_id).await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let locks = crate::tables_data::row_locks::list_row_locks(
+            &mut tx, invoice.schema_id, root.table_def_id, root.record_id,
+        ).await.unwrap();
+        for lock in locks {
+            crate::tables_data::row_locks::release_row_lock(
+                &mut tx, &source, invoice.schema_id, root.table_def_id, root.record_id, &lock.owner_module, &lock.owner_ref,
+            ).await.unwrap();
+        }
+        let change = match scenario {
+            Scenario::Edited => {
+                let name: String = sqlx::query_scalar("SELECT physical_name FROM table_definition_columns
+                    WHERE table_definition_id = $1 AND display_name = 'Number'")
+                    .bind(root.table_def_id).fetch_one(&mut *tx).await.unwrap();
+                Some(format!("{} = 'FA-18'", crate::catalog::shared::table_source::quote(&name)))
+            }
+            Scenario::Deleted => Some("deleted = TRUE".into()),
+            Scenario::Released => None,
+            Scenario::Reissued => {
+                sqlx::query("INSERT INTO doc_draft_cycles (schema_id, document_run_id, document_version, first_revision,
+                             last_revision, issued_sources, finalized_at)
+                             SELECT schema_id, document_run_id, document_version + 1, last_revision + 1, last_revision + 1,
+                                    issued_sources, clock_timestamp() FROM doc_draft_cycles WHERE document_run_id = $1")
+                    .bind(revision.document_id).execute(&mut *tx).await.unwrap();
+                sqlx::query("INSERT INTO doc_snapshots (schema_id, document_run_id, template_version_id, source_records,
+                             data, data_sha256, change_kind, version_number, created_at)
+                             SELECT schema_id, document_run_id, template_version_id, source_records, data, data_sha256,
+                                    change_kind, version_number + 1, clock_timestamp() FROM doc_snapshots WHERE id = $1")
+                    .bind(invoice.id).execute(&mut *tx).await.unwrap();
+                None
+            }
+            _ => unreachable!(),
+        };
+        if let Some(change) = change {
+            sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {} SET {change} WHERE id = $1", source.physical_relation())))
+                .bind(root.record_id).execute(&mut *tx).await.unwrap();
+        }
+        tx.commit().await.unwrap();
+        let confirmed = postman::sync(&db, &api::SyncDeliveryRequest { profile_name: PROFILE.into(), delivery_id: id })
+            .await.unwrap();
+        assert!(!confirmed.confirmed_at.is_empty());
+        let sealed: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM table_row_locks WHERE owner_ref = $1 AND lock_level = 'sealed')",
+        ).bind(delivery.submission_key).fetch_one(&pool).await.unwrap();
+        assert_eq!(sealed, scenario == Scenario::Released);
+        sqlx::query("UPDATE einvoicing_channels SET disabled = TRUE").execute(&pool).await.unwrap();
+        assert!(worker::attempt(&db).await.unwrap());
+        let archived: Vec<Vec<u8>> = sqlx::query_scalar("SELECT content FROM legal_archive ORDER BY id")
+            .fetch_all(&pool).await.unwrap();
+        assert_eq!(archived, [b"FA-17".to_vec(), checked.xml.into_bytes()]);
+        return;
+    }
     let due = async || {
         sqlx::query(
             "UPDATE einvoicing_deliveries SET next_attempt_at = CURRENT_TIMESTAMP WHERE id = $1",
@@ -198,6 +320,18 @@ async fn only_the_worker_learns_sent_and_a_restart_retries_only_the_archive(pool
     assert!(sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT 1 FROM table_row_locks WHERE owner_ref = $1 AND lock_level = 'sealed')",
     ).bind(delivery.submission_key).fetch_one(&pool).await.unwrap());
+
+    let mut sender = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM doc_runs WHERE id = $1 FOR UPDATE")
+        .bind(revision.document_id).execute(&mut *sender).await.unwrap();
+    {
+        let archiving = archive::archive_delivery(&db, PROFILE, id, None);
+        tokio::pin!(archiving);
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(300), &mut archiving).await.is_err());
+        sqlx::query("SELECT id FROM einvoicing_deliveries WHERE id = $1 FOR UPDATE NOWAIT")
+            .bind(id).execute(&mut *sender).await.unwrap();
+    }
+    sender.rollback().await.unwrap();
 
     // Restart at the boundary between the two commits. Fail the second entry
     // twice and check that the first entry never escapes the transaction.
@@ -314,6 +448,7 @@ async fn unconfirmed_requires_a_provider_id_and_matching_xml_and_a_bad_delivery_
         let id = storage::begin_delivery(
             &mut tx,
             storage::BeginDelivery {
+                sent_by: None,
                 channel: &channel,
                 schema_id,
                 table_id: channel.table_id,
@@ -345,6 +480,9 @@ async fn unconfirmed_requires_a_provider_id_and_matching_xml_and_a_bad_delivery_
         .await
         .unwrap();
         sending::locks::resolve(&mut tx, id).await.unwrap();
+        let scheduled: bool = sqlx::query_scalar("SELECT next_attempt_at IS NOT NULL FROM einvoicing_deliveries WHERE id = $1")
+            .bind(id).fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(scheduled, !provider_document_id.is_empty());
     }
     sqlx::query("UPDATE einvoicing_deliveries SET next_attempt_at = CURRENT_TIMESTAMP")
         .execute(&mut *tx)

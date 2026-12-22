@@ -221,7 +221,7 @@ pub(super) async fn valid(
     Ok(Err(Problem {
         key,
         args: vec![
-            ("rate", rate.map(|r| format!("{r} %")).unwrap_or_default()),
+            ("rate", rate.map(|r| format!(" {r} %")).unwrap_or_default()),
             ("category", category.code().into()),
             ("date", day.to_string()),
         ],

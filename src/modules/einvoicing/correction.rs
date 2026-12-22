@@ -103,6 +103,11 @@ fn slovak(root: Node<'_>, role: &'static str) -> bool {
         .is_ok_and(|code| code == "SK")
 }
 
+pub(super) fn issue_date(root: Node<'_>) -> Result<Date, Status> {
+    root.value("IssueDate").and_then(date)
+        .map_err(|_| i18n::status(tonic::Code::InvalidArgument, "server-invoice-issue-date"))
+}
+
 fn header(root: Node<'_>, domestic: bool) -> Result<Original, Status> {
     let participant = |role| routing::participant(root.0, role).map_err(|issue| invalid_document(issue.message));
     let supplier_id = participant("AccountingSupplierParty")?;
@@ -111,8 +116,8 @@ fn header(root: Node<'_>, domestic: bool) -> Result<Original, Status> {
         return Err(invalid_document(i18n::text("server-correction-domestic")));
     }
     Ok(Original {
-        number: root.value("ID")?.to_owned(),
-        issue_date: date(root.value("IssueDate")?)?,
+        number: routing::document_number(root.0).map_err(|issue| invalid_document(issue.message))?,
+        issue_date: issue_date(root)?,
         supplier_id,
         customer_id,
     })

@@ -76,6 +76,7 @@ pub(crate) enum ChildReferenceCreation {
 }
 
 pub(crate) struct PreparedAddColumns {
+    pub(super) projections: Vec<super::link_column_projection::ResolvedProjection>,
     pub(super) recipe_columns: Vec<common::proto::kompress::table_definition::ColumnDefinition>,
     pub(super) child_reference_creation: ChildReferenceCreation,
     pub(super) nonnegative_ledger_columns: Vec<String>,
@@ -344,6 +345,7 @@ pub(crate) fn prepare_typed_add_columns(
     }
 
     Ok(PreparedAddColumns {
+        projections: Vec::new(),
         recipe_columns,
         child_reference_creation: ChildReferenceCreation::Immediate,
         nonnegative_ledger_columns: Vec::new(),
@@ -878,6 +880,11 @@ pub(crate) async fn execute_add_columns(
     .await?;
     crate::column_types::row_currency::validate_table(&mut **tx, table_def.id).await?;
 
+    // A projected link is not a collection route. AfterChange must see
+    // the completed definition, including projections added with the links.
+    for projection in &prepared.projections {
+        super::link_column_projection::register_projection(tx, table_def.id, projection).await?;
+    }
     crate::capabilities::registry()
         .definition(
             tx,
@@ -889,6 +896,7 @@ pub(crate) async fn execute_add_columns(
                 table_name: &stored_table_name,
                 global: resolved.is_global,
                 profile_is_new: false,
+                links_changed: !resolved_links.is_empty(),
             },
             &[],
             None,

@@ -183,7 +183,7 @@ pub(super) async fn prepare(db: &mut PgConnection, request: PreparePresetRequest
             return Err(invalid());
         }
     }
-    if ["Item", "Quantity", "Unit", "Unit price", "Line amount", "VAT rate", "VAT category", "Line ID"]
+    if ["Item", "Quantity", "Unit", "Unit price", "Line amount", "VAT rate", "VAT category"]
         .iter().any(|key| !lines.contains_key(key))
     {
         return Err(invalid());
@@ -234,6 +234,8 @@ fn existing_rows(
         "einvoice_vat" => "credit_note_vat",
         _ => unreachable!("bundled invoice table"),
     };
+    // Without a column of their own the lines are numbered in the XML.
+    let numbered = lines.contains_key("Line ID");
     let tables = setup["tables"].as_array_mut().unwrap();
     // Clone the original family before changing the invoice. The credit note
     // owns its lines and VAT summary and never links back to a live order.
@@ -248,6 +250,10 @@ fn existing_rows(
         if table["name"] == "einvoice_lines" {
             if !lines.contains_key("Unit code") {
                 copy["scripts"].as_array_mut().unwrap().retain(|s| s["column"] != "Unit code");
+            }
+            if !numbered {
+                copy["columns"].as_array_mut().unwrap().retain(|c| c["name"] != "Line ID");
+                copy["carry"][0]["fields"].as_object_mut().unwrap().remove("Line ID");
             }
             for field in copy["columns"].as_array_mut().unwrap() {
                 if matches!(field["name"].as_str(), Some("Quantity" | "Line ID")) {
@@ -288,9 +294,6 @@ fn existing_rows(
     }
     vat.push(other);
     vat[0]["lines"] = rows.name.clone().into();
-    if let Some(owner) = vat[0]["columns"].get_mut("Owner") {
-        *owner = link.into();
-    }
     for role in ["Amount", "Category", "Rate"] {
         let column = &mut vat[0]["columns"][role];
         *column = lines[column.as_str().unwrap()].clone().into();
@@ -308,6 +311,9 @@ fn existing_rows(
         list.push(copy);
     }
     let bindings = documents["invoice_bindings"].as_array_mut().unwrap();
+    if !numbered {
+        bindings.retain(|binding| binding["table"] != "einvoice_lines" || binding["column"] != "Line ID");
+    }
     let mut copies = bindings.clone();
     for copy in &mut copies {
         copy["template_name"] = DESIGN.into();
@@ -329,6 +335,10 @@ fn existing_rows(
             mapping["table"] = CREDIT.into();
         }
         for node in mapping["nodes"].as_array_mut().unwrap() {
+            if !numbered && node["column"] == "Line ID" {
+                node.as_object_mut().unwrap().remove("column");
+                node["row_number"] = true.into();
+            }
             if credit {
                 if let Some(table) = node["repeat_table"].as_str() {
                     node["repeat_table"] = credit_table(table).into();

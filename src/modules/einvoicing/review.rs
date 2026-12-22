@@ -10,6 +10,7 @@ use tonic::Status;
 
 pub(super) use super::correction::posting::Records;
 use super::format::{Checked, Format, Issue, Severity};
+#[cfg(test)]
 use super::protocol::Protocol;
 use super::storage::{self, Channel};
 use super::{LocalValidators, correction, incoming_invoice, postman::{self, routing}, service};
@@ -59,6 +60,10 @@ fn routing_sha256(channel: &Channel) -> Result<String, Status> {
 impl FrozenInvoiceXml {
     // The mapping is saved as the exact text its digest covers.
     pub(super) fn mapping(&self) -> Result<xml::service::Mapping, Status> {
+        serde_json::from_str(&self.mapping).map_err(crate::error::internal)
+    }
+
+    pub(super) fn rendered_mapping(&self) -> Result<xml::service::RenderedMapping, Status> {
         serde_json::from_str(&self.mapping).map_err(crate::error::internal)
     }
 
@@ -341,7 +346,7 @@ async fn sent_credits(
     schema: i64,
     original: &str,
 ) -> Result<Vec<String>, Status> {
-    let rows = sqlx::query_as::<_, (i64, i64, String)>(sqlx::AssertSqlSafe(format!(
+    let rows = sqlx::query_as::<_, (i64, i64, String)>(
         "SELECT (c.issued_sources->0->>'table_def_id')::bigint, (c.issued_sources->0->>'record_id')::bigint, c.invoice_xml
          FROM doc_draft_cycles c
          WHERE c.schema_id = $1 AND c.corrects_xml_sha256 = $2 AND c.invoice_xml IS NOT NULL
@@ -352,10 +357,8 @@ async fn sent_credits(
                              AND newer.finalized_at IS NOT NULL AND newer.discarded_at IS NULL)
            AND EXISTS (SELECT 1 FROM einvoicing_deliveries d
                        WHERE d.schema_id = c.schema_id AND d.document_run_id = c.document_run_id
-                         AND d.document_revision = c.last_revision AND d.status = 'accepted' AND NOT d.retried
-                         AND (d.progress IN ('sent', 'stored') OR (d.progress IS NULL AND d.route->>'protocol' <> '{}')))",
-        Protocol::Ipostar.as_str(),
-    ))).bind(schema).bind(original).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+                         AND d.document_revision = c.last_revision AND d.confirmed_at IS NOT NULL)",
+    ).bind(schema).bind(original).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     let mut credits = Vec::new();
     for (table, record, xml) in rows {
         if !deleted(tx, table, record).await? {
@@ -372,24 +375,27 @@ async fn already_invoiced(
 ) -> Result<bool, Status> {
     let root = &draft.source_records[0];
     for source in draft.source_records.iter().filter(|row| row.collection_link_column_id.is_some()) {
-        let previous = sqlx::query_as::<_, (i64, i64, String, String, bool)>(sqlx::AssertSqlSafe(format!(
+        let previous = sqlx::query_as::<_, (i64, i64, String, String, bool)>(
             "SELECT (c.issued_sources->0->>'table_def_id')::bigint, (c.issued_sources->0->>'record_id')::bigint,
                     c.invoice_xml, c.invoice_xml_sha256,
-                    EXISTS (SELECT 1 FROM einvoicing_deliveries delivery
-                            WHERE delivery.schema_id = c.schema_id AND delivery.document_run_id = c.document_run_id
-                              AND {blocking})
+                    sent.confirmed
              FROM doc_draft_cycles c
+             CROSS JOIN LATERAL (
+                 SELECT EXISTS (SELECT 1 FROM einvoicing_deliveries d
+                                WHERE d.schema_id = c.schema_id AND d.document_run_id = c.document_run_id
+                                  AND d.document_revision = c.last_revision AND d.confirmed_at IS NOT NULL) AS confirmed
+             ) sent
              WHERE c.schema_id = $1 AND c.finalized_at IS NOT NULL AND c.discarded_at IS NULL
                AND c.invoice_xml IS NOT NULL AND c.corrects_xml_sha256 IS NULL
-               AND NOT EXISTS (SELECT 1 FROM doc_draft_cycles newer
-                               WHERE newer.schema_id = c.schema_id AND newer.document_run_id = c.document_run_id
-                                 AND newer.last_revision > c.last_revision AND newer.invoice_xml IS NOT NULL
-                                 AND newer.finalized_at IS NOT NULL AND newer.discarded_at IS NULL)
+               AND (sent.confirmed OR NOT EXISTS (
+                   SELECT 1 FROM doc_draft_cycles newer
+                   WHERE newer.schema_id = c.schema_id AND newer.document_run_id = c.document_run_id
+                     AND newer.last_revision > c.last_revision AND newer.invoice_xml IS NOT NULL
+                     AND newer.finalized_at IS NOT NULL AND newer.discarded_at IS NULL))
                AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.issued_sources) s
                            WHERE (s->>'table_def_id')::bigint = $2 AND (s->>'record_id')::bigint = $3
                              AND s->>'collection_link_column_id' IS NOT NULL)",
-            blocking = *storage::BLOCKING_DELIVERY,
-        ))).bind(draft.schema_id).bind(source.table_def_id).bind(source.record_id)
+        ).bind(draft.schema_id).bind(source.table_def_id).bind(source.record_id)
             .fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         for (table, record, xml, digest, sent) in previous {
             if (table, record) == (root.table_def_id, root.record_id) {
@@ -495,6 +501,12 @@ fn stale_review() -> Status {
     crate::i18n::status(tonic::Code::Aborted, "server-eaf7a715ee6a")
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ValidationPhase {
+    Review,
+    Send,
+}
+
 /// Runs only after the snapshot transaction has been released. A provider
 /// connection is returned only for the payload it has just accepted.
 impl Checked {
@@ -504,6 +516,7 @@ impl Checked {
         if let Some(report) = &self.official {
             self.issues.extend(report.findings());
         } else if configured {
+            self.provider_check = ProviderCheck::Unavailable;
             self.issues.push(Issue {
                 severity: Severity::Warning, path: String::new(),
                 message: crate::i18n::text("server-invoice-local-unavailable"),
@@ -520,6 +533,7 @@ impl Checked {
         channel: &'a Channel,
         content: &str,
         validators: LocalValidators,
+        phase: ValidationPhase,
     ) -> Option<(digital_postman::Provider<'a>, Option<bool>)> {
         if !self.requires_provider {
             return None;
@@ -552,12 +566,16 @@ impl Checked {
             let report = routing::validate(&provider, &metadata.sender_participant_id, content).await?;
             Ok::<_, Status>((provider, sandbox, report))
         }.await;
-        let Ok((provider, sandbox, report)) = result else {
-            self.issues.push(Issue {
-                severity: Severity::Warning, path: String::new(),
-                message: crate::i18n::text("server-invoice-review-unavailable"),
-            });
-            return None;
+        let (provider, sandbox, report) = match result {
+            Ok(validated) => validated,
+            Err(error) => {
+                let (severity, message) = match phase {
+                    ValidationPhase::Review => (Severity::Warning, crate::i18n::text("server-invoice-review-unavailable")),
+                    ValidationPhase::Send => (Severity::Error, error.message().to_owned()),
+                };
+                self.issues.push(Issue { severity, path: String::new(), message });
+                return None;
+            }
         };
         self.omitted = report.omitted;
         self.issues.extend(report.issues);
@@ -572,38 +590,41 @@ impl Checked {
     }
 }
 
-enum ReviewPhase {
-    Prepare,
-    Issue,
-}
-
 async fn reviewed_preview(
     tx: &mut Transaction<'_, Postgres>,
     draft: &DocumentDataSnapshotRow,
     review: &InvoiceXmlReview,
-    phase: ReviewPhase,
+    expected: Option<&Channel>,
 ) -> Result<(Preview, Channel), Status> {
     let schema = service::require_enabled(tx, &draft.profile_name).await?;
     if schema != draft.schema_id {
         return Err(stale_review());
     }
-    if matches!(phase, ReviewPhase::Issue) {
-        storage::lock_channel(tx, schema, &review.channel).await?;
+    if expected.is_some() {
+        storage::lock_channel(tx, schema, &review.channel).await.map_err(|error| {
+            if error.code() == tonic::Code::NotFound { stale_review() } else { error }
+        })?;
     }
-    let channel = storage::load_channel(tx, schema, &review.channel).await?.for_document(tx, draft).await?;
+    // Compare the entire account before selecting the document's mapping.
+    // Credentials stay in memory and never enter the public review digest.
+    let account = storage::load_channel(tx, schema, &review.channel).await?;
+    if expected.is_some_and(|prepared| prepared != &account) {
+        return Err(stale_review());
+    }
+    let channel = account.clone().for_document(tx, draft).await?;
     let (_, format) = storage::load_format(tx, &channel.format).await?;
     // The local date affects deadline warnings only.
     let result = preview(tx, draft, &channel, &format, jiff::Zoned::now().date(), None).await?;
     if review.review_sha256.is_empty() || result.review_sha256 != review.review_sha256 {
         return Err(stale_review());
     }
-    Ok((result, channel))
+    Ok((result, account))
 }
 
 /// Only the server can pair a helper response with its input.
 pub(crate) struct InvoiceIssue {
     review: InvoiceXmlReview,
-    local: Option<Preview>,
+    local: Option<(Preview, Channel)>,
 }
 
 impl InvoiceIssue {
@@ -623,9 +644,9 @@ impl InvoiceIssue {
     ) -> Self {
         let local = if let Some((mut result, channel, schema)) = Self::candidate(db, revision, &review).await {
             result.checked.validate_external(
-                db, &revision.profile_name, schema, &channel, &result.invoice.xml, validators,
+                db, &revision.profile_name, schema, &channel, &result.invoice.xml, validators, ValidationPhase::Review,
             ).await;
-            Some(result)
+            Some((result, channel))
         } else {
             None
         };
@@ -646,14 +667,14 @@ impl InvoiceIssue {
         if draft.state != documents::DocumentState::Draft {
             return None;
         }
-        let (result, channel) = reviewed_preview(&mut tx, &draft, review, ReviewPhase::Prepare).await.ok()?;
+        let (result, channel) = reviewed_preview(&mut tx, &draft, review, None).await.ok()?;
         tx.rollback().await.ok()?;
-        result.checked.requires_provider.then_some((result, channel, draft.schema_id))
+        Some((result, channel, draft.schema_id))
     }
 
     pub(crate) fn requires_reauthorization(&self) -> bool {
         // Even a failed helper may have taken time while permissions changed.
-        self.local.is_some()
+        self.local.as_ref().is_some_and(|(result, _)| result.checked.requires_provider)
     }
 
     /// Called in the same transaction that verifies and freezes the document.
@@ -662,10 +683,8 @@ impl InvoiceIssue {
         tx: &mut Transaction<'_, Postgres>,
         draft: &DocumentDataSnapshotRow,
     ) -> Result<FrozenInvoiceXml, Status> {
-        let (current, _) = reviewed_preview(tx, draft, &self.review, ReviewPhase::Issue).await?;
-        let Some(local) = self.local else {
-            return if current.checked.requires_provider { Err(stale_review()) } else { Ok(current.invoice) };
-        };
+        let (local, account) = self.local.ok_or_else(stale_review)?;
+        let (current, _) = reviewed_preview(tx, draft, &self.review, Some(&account)).await?;
         // The review covers the revision and format rules. Also compare the
         // exact UTF-8 bytes, digest, channel and route before adding evidence.
         if local.review_sha256 != current.review_sha256 || local.invoice != current.invoice {

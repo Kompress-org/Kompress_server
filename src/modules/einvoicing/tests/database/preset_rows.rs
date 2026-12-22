@@ -158,7 +158,7 @@ async fn install(pool: &sqlx::PgPool, preset: &str) -> (EinvoicingService, Uuid)
             "{error}"
         );
     }
-    for role in [Line::LineNumber, Line::VatCategory] {
+    for role in [Line::Item, Line::VatCategory] {
         let mut bad = choice.clone();
         bad.lines.retain(|f| f.role() != role);
         assert_eq!(
@@ -189,6 +189,9 @@ async fn install(pool: &sqlx::PgPool, preset: &str) -> (EinvoicingService, Uuid)
             role: Line::UnitCode.into(),
             column: "MJ".into(),
         });
+    } else {
+        // The lifecycle runs on lines that have no number of their own.
+        choice.lines.retain(|f| f.role() != Line::LineNumber);
     }
     let prepared = service
         .prepare_preset(request(actor, choice))
@@ -401,9 +404,9 @@ async fn lifecycle(pool: sqlx::PgPool, official: bool) {
     .to_string();
     let mut ids = Vec::new();
     for (number, name, price, quantity, amount, rate, category) in [
-        ("1", "Stolička", "13.00", "3", "39.00", "23", "S"),
-        ("2", "Kniha", "6.50", "1", "6.50", "5", "S"),
-        ("3", "Zošit", "6.75", "1", "6.75", "5", "S"),
+        ("1", "Stolička", "13.00", "3", "39.00", "23", ""),
+        ("2", "Kniha", "6.50", "1", "6.50", "5", ""),
+        ("3", "Zošit", "6.75", "1", "6.75", "5", ""),
         ("4", "Položka", "20.00", "1", "20.00", "0", "Z"),
     ] {
         ids.push(
@@ -539,6 +542,9 @@ async fn lifecycle(pool: sqlx::PgPool, official: bool) {
     );
     assert!(checked.xml.contains("unitCode=\"C62\""));
     assert!(checked.xml.contains("81.88"));
+    for number in 1..=4 {
+        assert!(checked.xml.contains(&format!("<cac:InvoiceLine>\n    <cbc:ID>{number}</cbc:ID>")));
+    }
     let documents = documents::grpc::DocumentDataServiceImpl {
         db_pool: pool.clone(),
     };

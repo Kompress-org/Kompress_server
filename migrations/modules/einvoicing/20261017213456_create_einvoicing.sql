@@ -43,6 +43,7 @@ CREATE TABLE einvoicing_channels (
     mapping_id BIGINT NOT NULL REFERENCES xml_mappings(id),
     credit_note_format_id BIGINT REFERENCES einvoicing_formats(id),
     credit_note_mapping_id BIGINT REFERENCES xml_mappings(id),
+    CHECK ((credit_note_format_id IS NULL) = (credit_note_mapping_id IS NULL)),
     endpoint TEXT NOT NULL DEFAULT '',
     headers JSONB NOT NULL DEFAULT '{}',
     protocol TEXT NOT NULL,

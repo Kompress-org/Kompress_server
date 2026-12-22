@@ -13,7 +13,7 @@ use super::postman::routing;
 use super::storage::{
     self, BeginDelivery, Channel, DeliveryStatus, FinishDelivery,
 };
-use super::{invalid_channel, postman, review, sending, transport};
+use super::{postman, review, sending, transport};
 use crate::auth::rbac;
 use crate::db::DatabaseContext;
 use crate::documents::{self, DocumentState};
@@ -129,7 +129,7 @@ struct Prepared {
     source_table_ids: Vec<i64>,
     record_id: i64,
     xml: String,
-    mapping: xml::service::Mapping,
+    mapping: xml::service::RenderedMapping,
     checked: Checked,
     evidence: review::Evidence,
     issued_validation: Option<super::local_validation::Report>,
@@ -215,7 +215,7 @@ fn provider_validation_follows_the_prepared_channel_for_drafts_and_issues() {
             disabled: false,
         }),
         xml: "<Invoice/>".into(),
-        mapping: xml::tests::invoice_mapping(),
+        mapping: xml::service::RenderedMapping { mapping: xml::tests::invoice_mapping(), positions: Vec::new() },
         checked: Checked { requires_provider: true, ..Default::default() },
         evidence: Default::default(), issued_validation: None, already_sent: false,
         sending_state: api::InvoiceSendingState::NotSent, review_sha256: "draft".into(),
@@ -299,15 +299,15 @@ async fn prepare(
                 review::Records(&channel.mapping, &snapshot.source_records)).await?;
             (checked, evidence)
         } else {
-            let message = crate::i18n::text("server-invoice-channel-changed");
+            let changed = crate::i18n::status(tonic::Code::InvalidArgument, "server-invoice-channel-changed");
             if operation == Operation::Send {
-                return Err(invalid_channel(message));
+                return Err(changed);
             }
             let checked = Checked {
                 issues: vec![Issue {
                     severity: Severity::Error,
                     path: channel_name.to_string(),
-                    message,
+                    message: changed.message().into(),
                 }],
                 ..Default::default()
             };
@@ -330,7 +330,7 @@ async fn prepare(
             delivery_readiness(channel, &mut checked, Severity::Error);
         }
         return Ok(Prepared {
-            schema_id, channel, table_id, source_table_ids, record_id, mapping: saved.mapping()?, xml: saved.xml, checked,
+            schema_id, channel, table_id, source_table_ids, record_id, mapping: saved.rendered_mapping()?, xml: saved.xml, checked,
             already_sent: sending.blocked, sending_state: sending.state,
             review_sha256: String::new(), source: DocumentSource::Issued(snapshot.finalized_at), issued_validation, evidence,
         });
@@ -348,7 +348,7 @@ async fn prepare(
     }).await?;
     Ok(Prepared {
         schema_id, channel: Some(channel), table_id, source_table_ids, record_id,
-        mapping: preview.invoice.mapping()?, xml: preview.invoice.xml,
+        mapping: preview.invoice.rendered_mapping()?, xml: preview.invoice.xml,
         checked: preview.checked, already_sent: sending.blocked, sending_state: sending.state,
         review_sha256: preview.review_sha256, source: DocumentSource::Draft,
         issued_validation: None, evidence: preview.evidence,
@@ -370,7 +370,7 @@ pub(crate) async fn check_document(
         let validators = super::LocalValidators::load(db).await;
         if prepared.source == DocumentSource::Draft {
             prepared.checked.validate_external(
-                db, &request.profile_name, prepared.schema_id, channel, &prepared.xml, validators,
+                db, &request.profile_name, prepared.schema_id, channel, &prepared.xml, validators, review::ValidationPhase::Review,
             ).await;
         } else {
             prepared.checked.validate_local(&prepared.xml, validators).await;
@@ -435,7 +435,8 @@ pub(crate) async fn send_document(
             tx.rollback().await.map_err(crate::error::internal)?;
             let existing = prepared.checked.issues.len();
             let validated = prepared.checked.validate_external(
-                db, &request.profile_name, prepared.schema_id, channel, &prepared.xml, super::LocalValidators::load(db).await,
+                db, &request.profile_name, prepared.schema_id, channel, &prepared.xml,
+                super::LocalValidators::load(db).await, review::ValidationPhase::Send,
             ).await;
             let Some((provider, sandbox)) = validated.filter(|_| prepared.checked.can_send()) else {
                 check = prepared.response();
@@ -470,6 +471,7 @@ pub(crate) async fn send_document(
     let reservation = storage::begin_delivery(
         &mut tx,
         BeginDelivery {
+            sent_by: actor,
             channel,
             record_id,
             schema_id: prepared.schema_id,
@@ -546,17 +548,16 @@ pub(crate) async fn send_document(
     {
         tracing::warn!(id, code = ?error.code(), "Provider tracking awaits refresh");
     }
-    if outcome.status == DeliveryStatus::Accepted && channel.protocol != Protocol::Ipostar
-        && let Err(error) = super::archive::archive_delivery(db, &request.profile_name, id, actor).await
-    {
-        tracing::warn!(id, code = ?error.code(), "Accepted invoice awaits archival");
+    let mut delivery = {
+        let mut connection = db.acquire().await.map_err(crate::error::internal)?;
+        storage::delivery(&mut connection, channel, id).await?
+    };
+    if !delivery.confirmed_at.is_empty() {
+        match super::archive::archive_delivery(db, &request.profile_name, id, actor).await {
+            Ok(entry) => delivery.archive_id = Some(entry.archive_id),
+            Err(error) => tracing::warn!(id, code = ?error.code(), "Accepted invoice awaits archival"),
+        }
     }
-    let mut connection = db.acquire().await.map_err(crate::error::internal)?;
-    let delivery = storage::deliveries(&mut connection, channel, Some(record_id))
-        .await?
-        .into_iter()
-        .find(|delivery| delivery.id == id)
-        .ok_or_else(|| crate::error::internal("the recorded delivery is missing"))?;
     let archive_id = delivery.archive_id;
     Ok(api::SendDocumentResponse {
         check: Some(check),

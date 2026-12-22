@@ -51,7 +51,10 @@ impl EinvoicingService {
         let snapshot = documents.require_document(&role, profile, revision.document_id, revision.expected_version_number).await?;
         let root = snapshot.source_records.first()
             .ok_or_else(|| crate::error::internal("missing invoice source"))?;
-        let actor = authorize_table_action(&self.db_pool, request, profile, &root.table_name, root_action).await?;
+        let actor = rbac::claims(request)?.sub;
+        let mut connection = self.db_pool.acquire().await.map_err(crate::error::internal)?;
+        rbac::authorize_catalogue_on(&mut connection, &role, root.table_def_id, root_action).await?;
+        drop(connection);
         let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
         let today = jiff::Timestamp::now()
             .in_tz(&preferences.timezone)

@@ -48,7 +48,14 @@ pub(crate) async fn recompute_targets(
     if touched.is_empty() {
         return Ok(());
     }
-    recompute(tx, profile_name, touched, ScriptSource::Stored).await.map(|_| ())
+    recompute(tx, profile_name, touched, ScriptSource::Stored).await?;
+    for table in touched.iter().map(|&(table, _)| table).collect::<BTreeSet<_>>() {
+        let source = table_source::load(&mut **tx, table).await?;
+        for &(_, id) in touched.range((table, i64::MIN)..=(table, i64::MAX)) {
+            crate::tables_data::operations::after_refresh(tx, &source, table, id, None).await?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq)]

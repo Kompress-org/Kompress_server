@@ -3313,10 +3313,12 @@ server-invoice-local-message = Místní validátor: { $message }
 server-invoice-local-unavailable = Místní validátor není dostupný. Před odesláním zkontrolujte jeho nastavení.
 server-invoice-address = Doplňte slovenskou adresu.
 server-invoice-endpoint = Zadejte deset číslic slovenského DIČ a použijte schéma 0245.
-server-invoice-ico = Zadejte platné osmimístné slovenské IČO včetně kontrolní číslice.
+server-invoice-ico = Zadejte osm číslic slovenského IČO.
+server-invoice-ico-check-digit = Zkontrolujte poslední číslici slovenského IČO. Neodpovídá vypočtené kontrolní číslici.
 server-invoice-dic = Zadejte deset číslic slovenského DIČ.
 server-invoice-outside-vat = U kategorie O odstraňte IČ DPH (BR-O-02).
 server-invoice-buyer-ico = Pokud máte IČO odběratele, doplňte ho.
+server-invoice-number = Zadejte platné číslo faktury.
 server-invoice-issue-date = Zadejte platné datum vystavení.
 server-invoice-eur-tax = Uveďte samostatný součet DPH v EUR.
 server-invoice-reverse-charge = Uveďte text „prenesenie daňovej povinnosti“.
@@ -3331,6 +3333,8 @@ server-invoice-newer-draft = Existuje novější návrh. Před odesláním jej z
 server-collection-ambiguous = Vyberte jedno propojení kolekce z odpovídajících sloupců { $columns }.
 server-collection-no-route = Propojte kolekci s nadřazeným záznamem nebo se záznamem, na který odkazuje.
 server-collection-wrong-link = Místo sloupce { $column } vyberte propojení kolekce.
+server-xml-row-number-exclusive = Pro { $path } použijte číslo řádku jako jediný zdroj.
+server-xml-row-number-scope = Číslo řádku na cestě { $path } použijte pouze při exportu v opakujícím se prvku.
 server-collection-export-only = Toto mapování použijte pouze pro export. Řádky pocházejí z propojeného záznamu.
 server-invoice-source-used = Pro tento záznam již byla vystavena faktura. Vyberte jiný zdrojový záznam.
 server-invoice-source-changed = Údaje faktury se změnily. Před odesláním otevřete návrh, zkontrolujte změny a fakturu vystavte.
@@ -3551,6 +3555,7 @@ server-credit-type = Přiřaďte kód typu dobropisu k poli v šabloně dokument
 server-credit-issued = Vyberte odeslanou fakturu typu 380.
 server-credit-lines = Pro tabulku { $table } nastavte samostatnou tabulku položek, které patří přímo dobropisu.
 server-preset-selection = Vyberte nastavení, místní tabulku a její propojení na nadřazenou tabulku. Každé povinné pole faktury přiřaďte jednou.
+server-credit-copy = Vystavenou hodnotu ze sloupce { $source } nelze zkopírovat do sloupce { $target }. Zkontrolujte vazby, typy a měny.
 server-credit-design = Pro tabulku dobropisů vyberte jednu aktivní šablonu dokumentu.
 server-credit-limit = Zkontrolujte měnu a částku dobropisu. Součet včetně již odeslaných dobropisů nesmí překročit částku původní faktury.
 server-correction-original = Vyberte jednu vystavenou původní fakturu z jiného záznamu se stejnými stranami. Zkontrolujte původní číslo, datum a přístupová práva.
@@ -3591,7 +3596,7 @@ server-vat-missing-column = Tabulka { $table } nemá sloupec s názvem { $column
 server-vat-duplicate-column = Sloupec { $table }.{ $column } jste vybrali dvakrát. Pro každé pole DPH vyberte samostatný sloupec.
 server-vat-owner-column = Propojení { $table }.{ $column } musí odkazovat na vlastníka v tabulce { $expected }.
 server-vat-computed-column = Hodnota sloupce { $table }.{ $column } se již počítá. Vyberte sloupec, do kterého lze zapisovat.
-server-vat-invalid-rate = { $document } ({ $field }): kategorie DPH { $category } { $rate } neplatí k datu { $date }. Zkontrolujte datum dokladu a tabulku sazeb DPH.
+server-vat-invalid-rate = { $document } ({ $field }): kategorie DPH { $category }{ $rate } neplatí k datu { $date }. Zkontrolujte datum dokladu a tabulku sazeb DPH.
 server-vat-incomplete = { $document }: položka { $line } má prázdné pole { $field }. Vyplňte ho a součty se vypočítají.
 server-vat-category = { $document }: Kategorie DPH v poli { $field } na položce { $line } je neznámá. Použijte S, AE, O, E, Z, K nebo G.
 server-vat-pair = { $document }: Sazba v poli { $field } na položce { $line } neodpovídá kategorii DPH.
@@ -3599,16 +3604,17 @@ server-vat-amount = { $document }: Částka v poli { $field } přesahuje podporo
 server-vat-header = { $document }: pole { $field } je prázdné. Vyplňte ho a součty se vypočítají.
 server-vat-currency = { $document }: Zadejte platný kód měny podle ISO do pole { $field }.
 server-vat-binding = Výpočet DPH a celkových částek dokladu
-server-vat-ambiguous-rate = { $document } ({ $field }): pro { $category } { $rate } platí k datu { $date } více důvodů osvobození. Upravte překrývající se záznamy v tabulce sazeb DPH.
+server-vat-ambiguous-rate = { $document } ({ $field }): pro { $category }{ $rate } platí k datu { $date } více důvodů osvobození. Upravte překrývající se záznamy v tabulce sazeb DPH.
 server-vat-global-profile = DPH na dokladech se nastavuje v profilu, ne pro celou instalaci.
 server-vat-no-lines = { $document }: Před vystavením dokladu přidejte alespoň jednu položku s částkou v poli { $field }.
 server-vat-rounding = { $document }: Částka v poli { $field } na položce { $line } má příliš mnoho desetinných míst. Nastavte zaokrouhlování tohoto sloupce.
 server-vat-mixed = { $document }: Měna pole { $field } na položce { $line } se liší od měny dokladu.
+server-vat-refresh = { $document }: Řádky použité pro výpočet DPH z pole { $field } se změnily. Obnovte koncept a zkontrolujte součty.
+server-vat-unlock = { $document }: Řádky použité pro výpočet DPH z pole { $field } se změnily. Odemkněte fakturu a zkontrolujte součty.
 server-vat-locked-empty = { $document }: Uzamčený doklad nemá úplný rozpis DPH. Odemkněte ho a zkontrolujte pole { $field }.
 server-vat-needs-column = Určete sloupec, který obsahuje { $field ->
         [Date] datum dodání nebo vystavení
         [Currency] měnu
-        [Owner] odkaz na doklad
         [Amount] částku položky bez DPH
         [Rate] sazbu DPH
         [Category] kategorii DPH

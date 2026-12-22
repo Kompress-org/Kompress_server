@@ -217,7 +217,14 @@ pub(crate) async fn resolve(
         let column = non_empty(&node.column);
         let via = non_empty(&node.via_column);
         let value = non_empty(&node.value);
-        let source = if let Some(repeat) = non_empty(&node.repeat_table) {
+        let repeat = non_empty(&node.repeat_table);
+        let source = if node.row_number {
+            if column.is_some() || via.is_some() || value.is_some() || repeat.is_some() {
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-xml-row-number-exclusive",
+                    &[("path", path.to_string())]));
+            }
+            Source::RowNumber
+        } else if let Some(repeat) = repeat {
             if via.is_some() || value.is_some() {
                 return Err(invalid_mapping(format!(
                     "'{path}': a repeat takes only a table and its link column"
@@ -375,12 +382,13 @@ pub(crate) async fn save(
                 default,
             } => (Some(column.id), Some(via.id), None, default.clone()),
             Source::Constant(value) => (None, None, None, Some(value.clone())),
+            Source::RowNumber => (None, None, None, None),
             Source::Repeat { table, link, .. } => (Some(link.id), None, Some(table.id), None),
         };
         sqlx::query!(
             "INSERT INTO xml_mapping_nodes
-                (mapping_id, ordinal, path, column_id, via_column_id, repeat_table_id, value, direction)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                (mapping_id, ordinal, path, column_id, via_column_id, repeat_table_id, value, row_number, direction)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
             id,
             ordinal as i32,
             node.path.to_string(),
@@ -388,6 +396,7 @@ pub(crate) async fn save(
             via,
             repeat,
             value,
+            matches!(node.source, Source::RowNumber),
             node.direction as _,
         )
         .execute(&mut *connection)
@@ -423,7 +432,7 @@ pub(crate) async fn load(
     let root: String = row.root_element;
     let namespaces = row.namespaces;
     let nodes = sqlx::query!(
-        r#"SELECT path, column_id, via_column_id, repeat_table_id, value, direction AS "direction: Direction"
+        r#"SELECT path, column_id, via_column_id, repeat_table_id, value, row_number, direction AS "direction: Direction"
          FROM xml_mapping_nodes WHERE mapping_id = $1 ORDER BY ordinal"#,
         id,
     )
@@ -445,22 +454,23 @@ pub(crate) async fn load(
         let repeat: Option<i64> = node.repeat_table_id;
         let value: Option<String> = node.value;
         let direction: Direction = node.direction;
-        let source = match (column, via, repeat) {
-            (Some(link), None, Some(table)) => Source::Repeat {
+        let source = match (column, via, repeat, node.row_number) {
+            (Some(link), None, Some(table), false) => Source::Repeat {
                 via: None,
                 table: catalog.table(connection, table).await?.table.clone(),
                 link: catalog.column_by_id(connection, link).await?,
             },
-            (Some(column), Some(via), None) => Source::Linked {
+            (Some(column), Some(via), None, false) => Source::Linked {
                 via: catalog.column_by_id(connection, via).await?,
                 column: catalog.column_by_id(connection, column).await?,
                 default: value,
             },
-            (Some(column), None, None) => Source::Column {
+            (Some(column), None, None, false) => Source::Column {
                 column: catalog.column_by_id(connection, column).await?,
                 default: value,
             },
-            (None, None, None) => Source::Constant(value.unwrap_or_default()),
+            (None, None, None, false) => Source::Constant(value.unwrap_or_default()),
+            (None, None, None, true) if value.is_none() => Source::RowNumber,
             _ => {
                 return Err(crate::error::internal(
                     "Stored XML mapping node is inconsistent",

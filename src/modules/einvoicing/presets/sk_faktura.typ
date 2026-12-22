@@ -186,8 +186,8 @@
     fill: (x, y) => if y == 0 { ink } else if calc.even(y) { pale } else { none },
     table.header(..("Č.", "Názov tovaru alebo služby", "Množstvo", "MJ", "Cena za MJ bez DPH", "DPH", "Spolu bez DPH")
       .map(head)),
-    ..lines.map(row => (
-      field(row, "number"),
+    ..lines.enumerate(start: 1).map(((position, row)) => (
+      if field(row, "number") != "" { field(row, "number") } else { str(position) },
       field(row, "item"),
       short_number_sk(field(row, "quantity")),
       field(row, "unit"),

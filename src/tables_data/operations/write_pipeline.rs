@@ -45,7 +45,7 @@ use super::value_overrides::{self, ManualOverride, OverrideWrite};
 use super::{copied_fields, link_positions, record_duplicate};
 
 /// A stored conversion or restored lookup can change a row without an ordinary UPDATE.
-pub(super) async fn after_refresh(
+pub(crate) async fn after_refresh(
     tx: &mut Transaction<'_, Postgres>,
     source: &TableSource,
     table: i64,
@@ -372,8 +372,8 @@ impl<'a> ParsedWrite<'a> {
             _ => None,
         };
         let previous = existing.map(|row| row.data);
-        let mut links = link_projections::resolve_writes_with_versions(
-            tx, schema.id, &self.data, previous, accepted,
+        let mut links = link_projections::resolve_with_restore(
+            tx, schema.id, &self.data, previous, accepted, terms.filter(|_| previous.is_none()),
         )
         .await?;
         if let Some(plan) = terms {

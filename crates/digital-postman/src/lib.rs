@@ -99,6 +99,7 @@ pub struct Outcome {
     pub sandbox: Option<bool>,
     pub replayed: bool,
     pub transfer: Option<TransferStatus>,
+    pub mls_status: Option<MlsStatus>,
     pub retry_after_seconds: Option<u64>,
 }
 
@@ -112,6 +113,7 @@ impl Outcome {
             sandbox: None,
             replayed: false,
             transfer: None,
+            mls_status: None,
             retry_after_seconds: None,
         }
     }

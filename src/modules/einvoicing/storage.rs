@@ -249,6 +249,14 @@ fn validate_participant(participant: &str) -> Result<(), Status> {
     }
 }
 
+pub(super) fn credit_pair<'a>(format: &'a str, mapping: &'a str) -> Result<Option<(&'a str, &'a str)>, Status> {
+    match (format.trim(), mapping.trim()) {
+        ("", "") => Ok(None),
+        ("", _) | (_, "") => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-credit-pair")),
+        pair => Ok(Some(pair)),
+    }
+}
+
 /// Creates or replaces a channel. A header or credential sent with an empty
 /// value keeps its stored value, so clients never need to read secrets back.
 /// A channel always has every credential its protocol needs, set or not.
@@ -268,10 +276,9 @@ pub(crate) async fn save_channel(
     validate_participant(participant_id)?;
     let (format_id, _) = load_format(&mut *connection, &channel.format).await?;
     let mapping_id = find_mapping_id(&mut *connection, schema_id, &channel.mapping).await?;
-    let (credit_format, credit_mapping) = match (channel.credit_note_format.trim(), channel.credit_note_mapping.trim()) {
-        ("", "") => (None, None),
-        ("", _) | (_, "") => return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-credit-pair")),
-        (format, mapping) => (
+    let (credit_format, credit_mapping) = match credit_pair(&channel.credit_note_format, &channel.credit_note_mapping)? {
+        None => (None, None),
+        Some((format, mapping)) => (
             Some(load_format(connection, format).await?.0),
             Some(find_mapping_id(connection, schema_id, mapping).await?),
         ),
@@ -696,6 +703,7 @@ pub(super) async fn number_conflicts(
 
 /// A send about to happen, with the exact document that goes out.
 pub(crate) struct BeginDelivery<'a> {
+    pub sent_by: Option<uuid::Uuid>,
     pub channel: &'a Channel,
     pub schema_id: i64,
     pub table_id: i64,
@@ -755,10 +763,10 @@ pub(crate) async fn begin_delivery(
              (channel_id, record_id, status, xml, document_sha256, archive_requested,
               schema_id, source_table_id, document_run_id, document_revision, idempotency_key, route,
               request_sha256, source_table_ids, retry_until, created_at,
-              invoice_number_key, invoice_issue_date, corrects_xml_sha256)
+              invoice_number_key, invoice_issue_date, corrects_xml_sha256, sent_by)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
                  COALESCE($16::TIMESTAMPTZ, clock_timestamp() + $15::BIGINT * INTERVAL '1 second'),
-                 clock_timestamp(), $17, $18, $19)
+                 clock_timestamp(), $17, $18, $19, $20)
          ON CONFLICT DO NOTHING RETURNING id",
     )
     .bind(delivery.channel.id)
@@ -788,6 +796,7 @@ pub(crate) async fn begin_delivery(
     .bind(delivery.evidence.number_key.as_deref())
     .bind(delivery.evidence.issue_date.map(|date| date.to_sqlx()))
     .bind(delivery.evidence.original_sha256())
+    .bind(delivery.sent_by)
     .fetch_optional(&mut *tx)
     .await
     .map_err(crate::error::internal)?;
@@ -926,7 +935,8 @@ async fn delivery_rows(
                 document_revision, idempotency_key, retried, previous_status, resolution_evidence, resolved_by, resolved_at,
                 delivery.route->>'protocol' AS protocol, delivery.route->>'endpoint' AS endpoint,
                 (SELECT summary FROM einvoicing_tracking WHERE delivery_id = delivery.id ORDER BY id DESC LIMIT 1) AS tracking,
-                NOT retried AND (status IN ('failed', 'unconfirmed') OR (status = 'accepted' AND progress IS NOT DISTINCT FROM 'undelivered')
+                confirmed_at IS NULL AND NOT retried AND (status IN ('failed', 'unconfirmed')
+                    OR (status = 'accepted' AND progress IS NOT DISTINCT FROM 'undelivered')
                     OR (status = 'pending' AND delivery.created_at < clock_timestamp() - INTERVAL '15 minutes')
                     OR ({CONTRADICTED} AND NOT EXISTS (
                         SELECT 1 FROM einvoicing_deliveries other

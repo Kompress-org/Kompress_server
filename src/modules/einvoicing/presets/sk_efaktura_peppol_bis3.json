@@ -1037,7 +1037,6 @@
           "Gross": "Tax inclusive total",
           "LineTotal": "Line total",
           "Net": "Tax exclusive total",
-          "Owner": "Invoice",
           "Payable": "Payable amount",
           "Rate": "VAT rate",
           "Reason": "Exemption reason",
@@ -1359,7 +1358,8 @@
           },
           {
             "column": "VAT category",
-            "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID"
+            "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
+            "value": "S"
           },
           {
             "column": "VAT rate",
@@ -1684,7 +1684,8 @@
           },
           {
             "column": "VAT category",
-            "path": "cac:CreditNoteLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID"
+            "path": "cac:CreditNoteLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
+            "value": "S"
           },
           {
             "column": "VAT rate",

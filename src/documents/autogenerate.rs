@@ -14,7 +14,7 @@ use tonic::Status;
 
 use crate::capabilities::contracts::RowContext;
 use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
-use crate::catalog::shared::collection_route::{CollectionRoute, collection_route, required_columns};
+use crate::catalog::shared::collection_route::{CollectionRoute, RouteCheck, collection_route, required_columns};
 use crate::catalog::shared::link_paths;
 use crate::catalog::shared::table_source::{load, quote};
 use crate::tables_data::row_locks;
@@ -39,9 +39,10 @@ impl Binding {
     }
 }
 
-struct SourceStep {
-    target: repo::SourceColumn,
-    version_column: String,
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct SourceStep {
+    pub target: repo::SourceColumn,
+    pub version_column: String,
     copied: bool,
 }
 
@@ -408,8 +409,35 @@ impl DocumentPlan {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct BindingPath {
+    pub table: i64,
+    pub column: i64,
+    pub source: Vec<SourceStep>,
+}
+
+/// A directly bound projection already has its effective value in the saved
+/// row. Only explicit linked bindings need to traverse the issued sources.
+pub(crate) async fn binding_paths(
+    tx: &mut sqlx::PgConnection, schema: i64, version: i64, root: i64,
+) -> Result<HashMap<Vec<String>, BindingPath>> {
+    let plan = load_plan(tx, schema, version, root, MoneyOutput::Text).await?;
+    plan.bindings.into_iter().map(|binding| {
+        let path = if binding.scope.is_empty() {
+            binding.relative
+        } else {
+            format!("{}.{}", binding.scope, binding.relative)
+        };
+        Ok((common::typst_contract::path_segments(&path)?, BindingPath {
+            table: plan.scopes[&binding.scope].table,
+            column: binding.column,
+            source: binding.source,
+        }))
+    }).collect()
+}
+
 pub(super) async fn source_tables(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut sqlx::PgConnection,
     schema: i64,
     version: i64,
     root: i64,
@@ -417,17 +445,30 @@ pub(super) async fn source_tables(
     Ok(load_plan(tx, schema, version, root, MoneyOutput::Text).await?.source_tables())
 }
 
-pub(super) async fn active_routes(db: &mut sqlx::PgConnection, table: i64) -> Result<Vec<CollectionRoute>> {
+pub(super) async fn active_routes(
+    db: &mut sqlx::PgConnection,
+    table: i64,
+    check: RouteCheck,
+) -> Result<Vec<CollectionRoute>, Status> {
+    let tables = check.tables(db, table).await?;
+    // A nested collection with no fields of its own can be inferred from its family.
     let designs = sqlx::query_as::<_, (i64, i64, i64)>(
         "SELECT t.schema_id, t.applied_template_version_id, t.root_table_definition_id
-         FROM active_templates t JOIN table_definitions target ON target.id = $1
-         WHERE (t.schema_id = target.schema_id OR target.is_global)
-           AND EXISTS (SELECT 1 FROM doc_bindings b WHERE b.schema_id = t.schema_id
-                       AND b.template_version_id = t.applied_template_version_id AND b.field_path LIKE '%[]%')",
-    ).bind(table).fetch_all(&mut *db).await?;
+         FROM active_templates t
+         WHERE EXISTS (
+             SELECT 1 FROM doc_bindings b WHERE b.schema_id = t.schema_id
+               AND b.template_version_id = t.applied_template_version_id AND b.field_path LIKE '%[]%'
+               AND (t.root_table_definition_id = ANY($1) OR b.table_definition_id = ANY($1)
+                    OR (b.field_path LIKE '%[]%[]%' AND EXISTS (
+                        SELECT 1 FROM table_definitions child WHERE child.id = ANY($1)
+                          AND child.root_table_definition_id = t.root_table_definition_id))))",
+    ).bind(&tables).fetch_all(&mut *db).await.map_err(crate::error::internal)?;
     let mut routes = Vec::new();
     for (schema, version, root) in designs {
-        routes.extend(load_plan(db, schema, version, root, MoneyOutput::Text).await?.links.into_values());
+        let plan = load_plan(db, schema, version, root, MoneyOutput::Text).await.map_err(repo::status);
+        if let Some(plan) = check.resolve(plan)? {
+            routes.extend(plan.links.into_values());
+        }
     }
     Ok(routes)
 }

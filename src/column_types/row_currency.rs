@@ -766,7 +766,15 @@ pub(crate) async fn settle_row_currencies(
             }
         };
 
+        let outputs = if current.is_some() && currency != stored {
+            crate::capabilities::registry().outputs(tx, table_definition_id).await?
+        } else {
+            Default::default()
+        };
         for amount in &amounts {
+            if outputs.whole_table || outputs.columns.contains(&amount.physical_name) {
+                continue;
+            }
             match data.get(&amount.physical_name) {
                 Some(Cell::Money(money)) => {
                     let money_currency = money.currency();
@@ -1038,6 +1046,10 @@ pub(crate) async fn guard_source_currency_change(
             !value.same_value(previous.get(&source_column).unwrap_or(&Cell::Empty))
         });
         if !changed {
+            continue;
+        }
+        let outputs = crate::capabilities::registry().outputs(tx, owner_id).await?;
+        if outputs.whole_table || outputs.columns.contains(&amount_column) {
             continue;
         }
         let relation = crate::catalog::shared::table_source::load(&mut **tx, owner_id)

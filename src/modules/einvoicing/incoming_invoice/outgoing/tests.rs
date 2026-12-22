@@ -26,11 +26,20 @@ fn slovak_registration_numbers_include_the_check_digit() {
     for number in ["12345678", "1234567", "123456790", "1234567x"] {
         assert!(!valid_ico(number));
         let bad = EXPECTED.replace("87654326", number);
-        assert!(has(&findings(&bad), Severity::Error,
+        let severity = if number == "12345678" { Severity::Warning } else { Severity::Error };
+        assert!(has(&findings(&bad), severity,
             "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"));
         let foreign = bad.replace(">SK<", ">CZ<");
         assert!(findings(&foreign).is_empty());
     }
+}
+
+#[test]
+fn reverse_charge_subtotal_positions_restart_for_each_total() {
+    let xml = EXPECTED.replace("</cac:TaxTotal>", "</cac:TaxTotal><cac:TaxTotal><cac:TaxSubtotal>\
+        <cac:TaxCategory><cbc:ID>AE</cbc:ID></cac:TaxCategory></cac:TaxSubtotal></cac:TaxTotal>");
+    assert!(has(&findings(&xml), Severity::Error,
+        "cac:TaxTotal[2]/cac:TaxSubtotal[1]/cac:TaxCategory/cbc:TaxExemptionReason"));
 }
 
 #[test]

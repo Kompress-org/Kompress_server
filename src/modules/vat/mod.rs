@@ -272,6 +272,11 @@ async fn guard(conn: &mut PgConnection, table: i64, names: Vec<&str>) -> Result<
     Ok(())
 }
 
+pub(crate) async fn inserts_document_rows(conn: &mut PgConnection, tables: &[i64]) -> Result<bool, Status> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM vat_documents WHERE header = ANY($1) OR lines = ANY($1))")
+        .bind(tables).fetch_one(conn).await.map_err(internal)
+}
+
 async fn definition(tx: Tx<'_, '_>, table: i64) -> Result<Option<Calculator>, Status> {
     if !crate::capabilities::for_table_on(tx, table).await?.contains(ID) {
         return Ok(None);
@@ -293,8 +298,10 @@ pub(crate) async fn review_problem(
     tx: Tx<'_, '_>,
     source: &common::proto::kompress::document_data::SourceRecord,
 ) -> Result<Option<Status>, Status> {
+    // Issue pins a version on the root. A manual lock alone does not.
+    let mode = if source.row_version.is_some() { Mode::Issued } else { Mode::Review };
     if let Some(document) = definition(tx, source.table_def_id).await?
-        && let Outcome::Calculated { result: Err(problem), .. } = document.invoice(tx, source.record_id, Mode::Read).await?
+        && let Outcome::Calculated { result: Err(problem), .. } = document.invoice(tx, source.record_id, mode).await?
     {
         return Ok(Some(problem.status()));
     }
@@ -324,5 +331,85 @@ impl VatCapability {
             .bind(TOTALS.map(|r| r as i32).as_slice())
             .fetch_all(conn).await.map_err(internal)?;
         Ok(crate::capabilities::runtime::Outputs { whole_table, columns })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modules::xml::tests::database::{PROFILE, create_table, insert, setup};
+    use crate::tables_data::operations::post_table_data::requires_serializable_insert;
+    use common::proto::kompress::document_data::SourceRecord;
+    use Role::*;
+
+    async fn shared_order(pool: &PgPool) -> (Calculator, SourceRecord, i64) {
+        let (db, _) = setup(pool, &["vat"]).await;
+        create_table(&db, "jobs", &[("Name", "text")]).await;
+        create_table(&db, "bills", &[("Job", "link(jobs)"), ("Day", "date")]).await;
+        create_table(&db, "items", &[("Job", "link(jobs)"), ("Net", "numeric"), ("Rate", "numeric")]).await;
+        let mut tx = pool.begin().await.unwrap();
+        let schema = crate::catalog::shared::table_resolution::require_data_scope(&mut *tx, PROFILE).await.unwrap();
+        let spec = configuration::Spec {
+            header: "bills".into(), lines: "items".into(), fixed_currency: "EUR".into(),
+            summary: String::new(), rates: String::new(),
+            columns: [(Date, "Day".into()), (Amount, "Net".into()), (Rate, "Rate".into())].into(),
+        };
+        configuration::enable(&mut tx, schema, PROFILE, spec, false, None).await.unwrap();
+        let family = configuration::all(&mut tx, schema).await.unwrap().remove(0);
+        let document = Calculator::load(&mut tx, family).await.unwrap();
+        tx.commit().await.unwrap();
+        let job = insert(&db, "jobs", &[("Name", "Order")]).await.to_string();
+        let line = insert(&db, "items", &[("Job", &job), ("Net", "10"), ("Rate", "23")]).await;
+        let record_id = insert(&db, "bills", &[("Job", &job), ("Day", "2025-01-01")]).await;
+        let root = SourceRecord { table_def_id: document.family.header, record_id, ..Default::default() };
+        (document, root, line)
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn both_sides_of_a_shared_order_require_serializable_inserts(pool: PgPool) {
+        let (document, _, _) = shared_order(&pool).await;
+        let mut conn = pool.acquire().await.unwrap();
+        for table in [document.family.header, document.family.lines] {
+            assert!(requires_serializable_insert(&mut conn, &[table]).await.unwrap());
+        }
+        assert!(!requires_serializable_insert(&mut conn, &[document.family.rates]).await.unwrap());
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn stale_review_distinguishes_draft_manual_lock_and_issue(pool: PgPool) {
+        use crate::tables_data::{operations::row_lifecycle::manual_lock, row_locks};
+        let (document, mut root, line) = shared_order(&pool).await;
+        let mut tx = pool.begin().await.unwrap();
+        assert!(review_problem(&mut tx, &root).await.unwrap().is_none());
+        let mut summary_only = sqlx::Acquire::begin(&mut *tx).await.unwrap();
+        let sql = format!("UPDATE {} SET {} = 0", document.summary.physical_relation(), document.fields.sql(Vat));
+        sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&mut *summary_only).await.unwrap();
+        let problem = review_problem(&mut summary_only, &root).await.unwrap().unwrap();
+        assert_eq!(problem.metadata().get("kompress-message-key").unwrap(), "server-vat-refresh");
+        summary_only.rollback().await.unwrap();
+
+        let sql = format!("UPDATE {} SET {} = 20 WHERE id = $1", document.lines.physical_relation(), document.fields.sql(Amount));
+        sqlx::query(sqlx::AssertSqlSafe(sql)).bind(line).execute(&mut *tx).await.unwrap();
+        let problem = review_problem(&mut tx, &root).await.unwrap().unwrap();
+        assert_eq!(problem.metadata().get("kompress-message-key").unwrap(), "server-vat-refresh");
+        row_locks::acquire_row_lock(&mut tx, &document.header, document.header.schema_id, root.table_def_id,
+            root.record_id, manual_lock(None, "Review")).await.unwrap();
+        let problem = review_problem(&mut tx, &root).await.unwrap().unwrap();
+        assert_eq!(problem.metadata().get("kompress-message-key").unwrap(), "server-vat-unlock");
+        root.row_version = Some(1);
+        assert!(review_problem(&mut tx, &root).await.unwrap().is_none());
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn ledger_target_refresh_recalculates_vat_even_without_scripts(pool: PgPool) {
+        let (document, root, line) = shared_order(&pool).await;
+        let mut tx = pool.begin().await.unwrap();
+        let sql = format!("UPDATE {} SET {} = 20 WHERE id = $1", document.lines.physical_relation(), document.fields.sql(Amount));
+        sqlx::query(sqlx::AssertSqlSafe(sql)).bind(line).execute(&mut *tx).await.unwrap();
+        crate::ledgers::refresh::recompute_targets(&mut tx, PROFILE, &[(document.family.lines, line)].into()).await.unwrap();
+        let stored = projection::stored(&mut tx, &document, root.record_id).await.unwrap();
+        let Outcome::Calculated { result: Ok(live), .. } = document.invoice(&mut tx, root.record_id, Mode::Read).await.unwrap()
+            else { panic!("missing VAT") };
+        assert!(stored.matches(Some(&live)));
     }
 }

@@ -3313,10 +3313,12 @@ server-invoice-local-message = Helyi ellenőrző: { $message }
 server-invoice-local-unavailable = A helyi ellenőrző nem érhető el. Küldés előtt ellenőrizze a beállításait.
 server-invoice-address = Egészítse ki a szlovák címet.
 server-invoice-endpoint = Adja meg a szlovák adószám (DIČ) tíz számjegyét és használja a 0245 sémát.
-server-invoice-ico = Adja meg az érvényes szlovák cégazonosító (IČO) nyolc számjegyét az ellenőrző számjeggyel együtt.
+server-invoice-ico = Adja meg a szlovák cégazonosító (IČO) nyolc számjegyét.
+server-invoice-ico-check-digit = Ellenőrizze a szlovák cégazonosító (IČO) utolsó számjegyét. Nem egyezik a számított ellenőrző számjeggyel.
 server-invoice-dic = Adja meg a szlovák adószám (DIČ) tíz számjegyét.
 server-invoice-outside-vat = Az O kategóriánál távolítsa el a közösségi adószámot (BR-O-02).
 server-invoice-buyer-ico = Ha ismeri a vevő cégazonosítóját (IČO), adja meg.
+server-invoice-number = Adjon meg érvényes számlaszámot.
 server-invoice-issue-date = Adjon meg érvényes kiállítási dátumot.
 server-invoice-eur-tax = Adja meg külön az áfa teljes összegét euróban.
 server-invoice-reverse-charge = Adja meg a „prenesenie daňovej povinnosti” szöveget.
@@ -3331,6 +3333,8 @@ server-invoice-newer-draft = Van újabb piszkozat. Küldés előtt ellenőrizze,
 server-collection-ambiguous = Válasszon egyetlen kapcsolatot a gyűjteményhez a megfelelő oszlopok közül ({ $columns }).
 server-collection-no-route = Kapcsolja a gyűjteményt a szülőrekordhoz vagy a szülőrekord által hivatkozott rekordhoz.
 server-collection-wrong-link = A(z) { $column } oszlop helyett válassza a gyűjtemény kapcsolatát.
+server-xml-row-number-exclusive = A(z) { $path } útvonalon csak a sorszámot használja forrásként.
+server-xml-row-number-scope = A(z) { $path } útvonalon a sorszámot csak exportáláskor, ismétlődő elemen belül használja.
 server-collection-export-only = Ezt a leképezést csak exportáláshoz használja. A sorok egy kapcsolt rekordból származnak.
 server-invoice-source-used = Ehhez a rekordhoz már kiállítottak egy számlát. Válasszon másik forrásrekordot.
 server-invoice-source-changed = A számla adatai megváltoztak. Küldés előtt nyissa meg a piszkozatot, ellenőrizze a változásokat, majd állítsa ki a számlát.
@@ -3551,6 +3555,7 @@ server-credit-type = Rendelje a jóváíró számla típuskódját a dokumentums
 server-credit-issued = Válasszon egy elküldött, 380-as típusú számlát.
 server-credit-lines = Állítson be a(z) { $table } táblához külön tételtáblát, amelynek sorai közvetlenül a jóváíró számlához tartoznak.
 server-preset-selection = Válasszon beállítást, helyi táblát és a szülőtáblára mutató hivatkozást. Minden kötelező számlamezőt egyszer rendeljen hozzá.
+server-credit-copy = A kiállított számla { $source } oszlopának értéke nem másolható a(z) { $target } oszlopba. Ellenőrizze a hozzárendeléseket, a típusokat és a pénznemeket.
 server-credit-design = Válasszon egyetlen aktív dokumentumsablont a jóváíró számlák táblájához.
 server-credit-limit = Ellenőrizze a jóváírás pénznemét és összegét. A jóváírások összege a már elküldött jóváírásokkal együtt nem haladhatja meg az eredeti számla összegét.
 server-correction-original = Válasszon egy másik rekordból egy kiállított eredeti számlát ugyanazokkal a felekkel. Ellenőrizze az eredeti számlaszámot, a dátumot és a hozzáférési jogokat.
@@ -3591,7 +3596,7 @@ server-vat-missing-column = A(z) { $table } táblában nincs { $column } nevű o
 server-vat-duplicate-column = Kétszer választotta ki a(z) { $table }.{ $column } oszlopot. Minden áfamezőhöz külön oszlopot válasszon.
 server-vat-owner-column = A(z) { $table }.{ $column } hivatkozásnak a(z) { $expected } táblában lévő tulajdonosra kell mutatnia.
 server-vat-computed-column = A(z) { $table }.{ $column } oszlop értékét már képlet számítja ki. Válasszon írható oszlopot.
-server-vat-invalid-rate = { $document } ({ $field }): a(z) { $category } { $rate } áfakategória nem érvényes ezen a napon ({ $date }). Ellenőrizze a bizonylat dátumát és az áfakulcsok tábláját.
+server-vat-invalid-rate = { $document } ({ $field }): a(z) { $category }{ $rate } áfakategória nem érvényes ezen a napon ({ $date }). Ellenőrizze a bizonylat dátumát és az áfakulcsok tábláját.
 server-vat-incomplete = { $document }: a(z) { $line }. tétel { $field } mezője üres. Töltse ki, és az összegek kiszámítódnak.
 server-vat-category = { $document }: A(z) { $line }. tétel { $field } mezőjében ismeretlen áfakategória szerepel. Használja az S, AE, O, E, Z, K vagy G kódot.
 server-vat-pair = { $document }: A(z) { $line }. tétel { $field } mezőjében lévő áfakulcs nem felel meg az áfakategóriának.
@@ -3599,16 +3604,17 @@ server-vat-amount = { $document }: A(z) { $field } mezőben szereplő összeg me
 server-vat-header = { $document }: a(z) { $field } mező üres. Töltse ki, és az összegek kiszámítódnak.
 server-vat-currency = { $document }: Adjon meg érvényes ISO pénznemkódot a(z) { $field } mezőben.
 server-vat-binding = A bizonylat áfájának és végösszegeinek kiszámítása
-server-vat-ambiguous-rate = { $document } ({ $field }): a(z) { $category } { $rate } esetén több mentességi ok érvényes ezen a napon ({ $date }). Javítsa az átfedő bejegyzéseket az áfakulcsok táblájában.
+server-vat-ambiguous-rate = { $document } ({ $field }): a(z) { $category }{ $rate } esetén több mentességi ok érvényes ezen a napon ({ $date }). Javítsa az átfedő bejegyzéseket az áfakulcsok táblájában.
 server-vat-global-profile = A bizonylatok áfája profilban állítható be, nem a teljes telepítéshez.
 server-vat-no-lines = { $document }: A kiállítás előtt adjon hozzá legalább egy tételt, és töltse ki a(z) { $field } mezőt.
 server-vat-rounding = { $document }: A(z) { $line }. tétel { $field } mezőjében túl sok a tizedesjegy. Állítsa be az oszlop kerekítését.
 server-vat-mixed = { $document }: A(z) { $line }. tétel { $field } mezőjének pénzneme eltér a bizonylat pénznemétől.
+server-vat-refresh = { $document }: A(z) { $field } mező alapján végzett áfaszámításhoz használt sorok megváltoztak. Frissítse a tervezetet, és ellenőrizze az összegeket.
+server-vat-unlock = { $document }: A(z) { $field } mező alapján végzett áfaszámításhoz használt sorok megváltoztak. Oldja fel a számla zárolását, és ellenőrizze az összegeket.
 server-vat-locked-empty = { $document }: A zárolt bizonylat áfarészletezése hiányos. Oldja fel a zárolást, és ellenőrizze a(z) { $field } mezőt.
 server-vat-needs-column = Válasszon oszlopot { $field ->
         [Date] a teljesítés vagy a kiállítás dátumához
         [Currency] a pénznemhez
-        [Owner] a bizonylatra mutató hivatkozáshoz
         [Amount] a tétel nettó összegéhez
         [Rate] az áfakulcshoz
         [Category] az áfakategóriához

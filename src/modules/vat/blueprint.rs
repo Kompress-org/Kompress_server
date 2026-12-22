@@ -44,7 +44,7 @@ const DECLARED: [Role; 13] = [
     Role::Currency,
 ];
 
-fn check_columns(spec: &Spec, tables: &[TableDeclaration], created: &CreatedTables) -> Result<(), Status> {
+fn check_columns(spec: &Spec, tables: &[TableDeclaration], created: Option<&CreatedTables>) -> Result<(), Status> {
     let find = |name: &str| {
         tables.iter().find(|table| !table.global && canonical_table_name(&table.name) == canonical_table_name(name))
     };
@@ -71,15 +71,22 @@ fn check_columns(spec: &Spec, tables: &[TableDeclaration], created: &CreatedTabl
         }
         let declaration = find(table).ok_or_else(|| configuration::table_error("server-vat-missing-table", table))?;
         let refuse = |key| Err(configuration::mismatch(key, table, name, &configuration::expected_type(role, spec)));
+        let same = |other: &str| canonical_alias(other) == canonical_alias(name);
+        let Some(created) = created else {
+            // Inputs can be generated during creation. VAT writes its outputs
+            // directly, so the blueprint must already declare them.
+            if configuration::is_output(role) && !declaration.columns.iter().any(|column| same(&column.name)) {
+                return refuse("server-vat-missing-column");
+            }
+            continue;
+        };
         let Some(column) = created.column(declaration, name) else {
             return refuse("server-vat-missing-column");
         };
-        let owner = matches!(role, Role::Owner | Role::SummaryOwner);
         let target = column.field_type.link_target().map(canonical_table_name);
         if !configuration::fits(role, &column.field_type) || (role == Role::SummaryOwner && target != Some(canonical_table_name(&spec.header))) {
             return refuse("server-vat-column");
         }
-        let same = |other: &str| canonical_alias(other) == canonical_alias(name);
         let required = declaration.validations.iter()
             .find(|validation| same(&validation.column))
             .and_then(|validation| validation.changes.get("required")?.as_bool())
@@ -89,7 +96,7 @@ fn check_columns(spec: &Spec, tables: &[TableDeclaration], created: &CreatedTabl
         }
         let computed = declaration.scripts.iter().any(|script| same(&script.column))
             || declaration.columns.iter().any(|other| same(&other.name) && other.linked_value.is_some());
-        if computed && (owner || configuration::is_output(role)) {
+        if computed && configuration::is_output(role) {
             return refuse("server-vat-computed-column");
         }
     }
@@ -121,7 +128,7 @@ impl ProfileBlueprint for VatBlueprint {
         tables: &[TableDeclaration],
         created: &CreatedTables,
     ) -> Result<(), Status> {
-        decode(settings)?.iter().try_for_each(|spec| check_columns(spec, tables, created))
+        decode(settings)?.iter().try_for_each(|spec| check_columns(spec, tables, Some(created)))
     }
     async fn export(
         &self,
@@ -180,6 +187,7 @@ impl ProfileBlueprint for VatBlueprint {
         let mut rates = current.first().map(|spec| spec.rates.clone());
         let mut steps = Vec::new();
         for spec in decode(settings)? {
+            check_columns(&spec, context.tables, None)?;
             let resource = format!("vat/{}", spec.header);
             if let Some(found) = current
                 .iter()

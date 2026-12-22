@@ -16,6 +16,8 @@ use quick_xml::Writer;
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
 use tonic::Status;
 
+use super::mapping::Mapping;
+use super::path::Step;
 use super::read::carried;
 use super::template::{Element, Slot, Template, Value};
 
@@ -30,11 +32,11 @@ pub(crate) struct Record {
     pub children: HashMap<usize, Vec<Record>>,
 }
 
-struct Rendered {
-    name: String,
+struct Rendered<'a> {
+    template: &'a Element,
     attributes: Vec<(String, String)>,
     text: Option<String>,
-    children: Vec<Rendered>,
+    children: Vec<Rendered<'a>>,
 }
 
 #[derive(Default)]
@@ -42,6 +44,7 @@ struct Weight {
     data: bool,
     data_backed: bool,
     constant: bool,
+    row_number: bool,
 }
 
 impl Weight {
@@ -49,17 +52,57 @@ impl Weight {
         self.data |= other.data;
         self.data_backed |= other.data_backed;
         self.constant |= other.constant;
+        self.row_number |= other.row_number;
     }
 
-    fn emits(&self) -> bool {
-        self.data || (!self.data_backed && self.constant)
+    fn emits(&self, repeat: bool) -> bool {
+        // A number can supply its own element, but cannot create the row it numbers.
+        self.data || (!self.data_backed && (self.constant || (self.row_number && !repeat)))
     }
 }
 
 pub(crate) fn render(template: &Template, record: &Record) -> Result<String, Status> {
-    let (mut root, _) = element(&template.root, record);
+    serialize(template, element(&template.root, record, None).0)
+}
+
+/// An omitted sibling can change the position a validator reports. Keep only
+/// displaced paths with the mapping, including the row index of any repeat.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct RenderedMapping {
+    #[serde(flatten)]
+    pub mapping: Mapping,
+    pub positions: Vec<(Vec<Step>, usize)>,
+}
+
+impl RenderedMapping {
+    pub(crate) fn render(template: &Template, record: &Record, mapping: Mapping) -> Result<(String, Self), Status> {
+        let (root, _) = element(&template.root, record, None);
+        let mut export = Self { mapping, positions: Vec::new() };
+        if let Some(root) = &root {
+            export.collect(root, &mut Vec::new());
+        }
+        Ok((serialize(template, root)?, export))
+    }
+
+    fn collect(&mut self, parent: &Rendered<'_>, path: &mut Vec<Step>) {
+        let mut counts = HashMap::new();
+        for child in &parent.children {
+            let element = child.template;
+            let index = counts.entry(&element.name).or_insert(0);
+            *index += 1;
+            path.push(Step { name: element.name.clone(), index: *index });
+            if element.repeat.is_none() && element.index != *index {
+                self.positions.push((path.clone(), element.index));
+            }
+            self.collect(child, path);
+            path.pop();
+        }
+    }
+}
+
+fn serialize<'a>(template: &'a Template, mut root: Option<Rendered<'a>>) -> Result<String, Status> {
     let root = root.get_or_insert_with(|| Rendered {
-        name: template.root.name.to_string(),
+        template: &template.root,
         attributes: Vec::new(),
         text: None,
         children: Vec::new(),
@@ -92,13 +135,17 @@ pub(crate) fn render(template: &Template, record: &Record) -> Result<String, Sta
 impl Slot {
     /// Resolve an attribute exactly as it will appear on the exported element.
     pub(crate) fn attribute_value(&self, record: &Record) -> Option<String> {
-        value(self, record, &mut Weight::default(), false)
+        value(self, record, None, &mut Weight::default(), false)
     }
 }
 
-fn value(slot: &Slot, record: &Record, weight: &mut Weight, text: bool) -> Option<String> {
+fn value(slot: &Slot, record: &Record, row_number: Option<usize>, weight: &mut Weight, text: bool) -> Option<String> {
     let non_empty = |value: Option<&String>| value.filter(|value| !value.is_empty()).cloned();
     let (data, default) = match slot.export.as_ref()? {
+        Value::RowNumber => {
+            weight.row_number = true;
+            return row_number.map(|number| number.to_string());
+        }
         Value::Constant(value) => {
             weight.constant |= !value.is_empty();
             return non_empty(Some(value));
@@ -127,9 +174,9 @@ fn value(slot: &Slot, record: &Record, weight: &mut Weight, text: bool) -> Optio
     default
 }
 
-fn element(template: &Element, record: &Record) -> (Option<Rendered>, Weight) {
+fn element<'a>(template: &'a Element, record: &Record, row_number: Option<usize>) -> (Option<Rendered<'a>>, Weight) {
     let mut weight = Weight::default();
-    let text = value(&template.text, record, &mut weight, true);
+    let text = value(&template.text, record, row_number, &mut weight, true);
     let unstated = text.is_none() && template.text.export.is_some() && template.attributes_require_text;
     let mut ignored = Weight::default();
     let counted = if unstated { &mut ignored } else { &mut weight };
@@ -137,7 +184,7 @@ fn element(template: &Element, record: &Record) -> (Option<Rendered>, Weight) {
         .attributes
         .iter()
         .filter_map(|attribute| {
-            value(&attribute.slot, record, counted, false)
+            value(&attribute.slot, record, row_number, counted, false)
                 .map(|value| (attribute.name.to_string(), value))
         })
         .collect();
@@ -146,24 +193,26 @@ fn element(template: &Element, record: &Record) -> (Option<Rendered>, Weight) {
         match child.repeat {
             Some(repeat) if repeat.exports => {
                 weight.data_backed = true;
+                let mut next = 1;
                 for row in record.children.get(&repeat.scope).into_iter().flatten() {
-                    let (rendered, child_weight) = element(child, row);
+                    let (rendered, child_weight) = element(child, row, Some(next));
                     if let Some(rendered) = rendered {
                         weight.data |= child_weight.data || child_weight.constant;
                         children.push(rendered);
+                        next += 1;
                     }
                 }
             }
             Some(_) => {}
             None => {
-                let (rendered, child_weight) = element(child, record);
+                let (rendered, child_weight) = element(child, record, row_number);
                 weight.add(&child_weight);
                 children.extend(rendered);
             }
         }
     }
-    let rendered = weight.emits().then(|| Rendered {
-        name: template.name.to_string(),
+    let rendered = weight.emits(template.repeat.is_some()).then(|| Rendered {
+        template,
         attributes,
         text,
         children,
@@ -171,10 +220,11 @@ fn element(template: &Element, record: &Record) -> (Option<Rendered>, Weight) {
     (rendered, weight)
 }
 
-fn write(writer: &mut Writer<Vec<u8>>, element: &Rendered) -> Result<(), Status> {
-    let mut start = BytesStart::new(element.name.as_str());
+fn write(writer: &mut Writer<Vec<u8>>, element: &Rendered<'_>) -> Result<(), Status> {
+    let name = element.template.name.to_string();
+    let mut start = BytesStart::new(name.as_str());
     for (name, value) in &element.attributes {
-        carried(value, &format!("'{}/@{name}'", element.name))?;
+        carried(value, &format!("'{}/@{name}'", element.template.name))?;
         start.push_attribute((name.as_str(), value.as_str()));
     }
     if element.text.is_none() && element.children.is_empty() {
@@ -186,7 +236,7 @@ fn write(writer: &mut Writer<Vec<u8>>, element: &Rendered) -> Result<(), Status>
         .write_event(Event::Start(start))
         .map_err(crate::error::internal)?;
     if let Some(text) = &element.text {
-        carried(text, &format!("'{}'", element.name))?;
+        carried(text, &format!("'{}'", element.template.name))?;
         writer
             .write_event(Event::Text(BytesText::new(text)))
             .map_err(crate::error::internal)?;
@@ -195,6 +245,6 @@ fn write(writer: &mut Writer<Vec<u8>>, element: &Rendered) -> Result<(), Status>
         write(writer, child)?;
     }
     writer
-        .write_event(Event::End(BytesEnd::new(element.name.as_str())))
+        .write_event(Event::End(BytesEnd::new(name.as_str())))
         .map_err(crate::error::internal)
 }

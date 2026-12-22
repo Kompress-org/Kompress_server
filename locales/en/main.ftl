@@ -3313,10 +3313,12 @@ server-invoice-local-message = Local validator: { $message }
 server-invoice-local-unavailable = The local validator is unavailable. Check its settings before sending.
 server-invoice-address = Complete the Slovak address.
 server-invoice-endpoint = Enter the ten digits of the Slovak DIČ and use scheme 0245.
-server-invoice-ico = Enter a valid eight digit Slovak IČO including the check digit.
+server-invoice-ico = Enter the eight digits of the Slovak IČO.
+server-invoice-ico-check-digit = Check the last digit of the Slovak IČO. It does not match the calculated check digit.
 server-invoice-dic = Enter the ten digits of the Slovak DIČ.
 server-invoice-outside-vat = Remove the VAT identifier for category O (BR-O-02).
 server-invoice-buyer-ico = Enter the buyer’s IČO if available.
+server-invoice-number = Enter a valid invoice number.
 server-invoice-issue-date = Enter a valid issue date.
 server-invoice-eur-tax = Enter a separate VAT total in EUR.
 server-invoice-reverse-charge = Enter the wording “prenesenie daňovej povinnosti”.
@@ -3331,6 +3333,8 @@ server-invoice-newer-draft = There is a newer draft. Review it and issue the upd
 server-collection-ambiguous = Select a single collection link from the matching columns { $columns }.
 server-collection-no-route = Link the collection to its parent or to a record linked from the parent.
 server-collection-wrong-link = Select the collection link instead of column { $column }.
+server-xml-row-number-exclusive = Use the row number as the only source for { $path }.
+server-xml-row-number-scope = Use the row number at { $path } only for export inside a repeating element.
 server-collection-export-only = Use this mapping only for export. Its rows come from a linked record.
 server-invoice-source-used = An invoice has already been issued for this record. Select another source record.
 server-invoice-source-changed = The invoice data has changed. Open the draft, review the changes and issue it before sending.
@@ -3551,6 +3555,7 @@ server-credit-type = Bind the credit note type code to a field in the document d
 server-credit-issued = Select a sent invoice of type 380.
 server-credit-lines = Set up a separate table of owned credit note lines for table { $table }.
 server-preset-selection = Choose a setup, a local table and its parent link. Assign each required invoice field once.
+server-credit-copy = Cannot copy the issued value from column { $source } to column { $target }. Check the bindings, types and currencies.
 server-credit-design = Select a single active document design for the credit note table.
 server-credit-limit = Check the credit currency and amount. The total including previously sent credit notes must not exceed the original invoice amount.
 server-correction-original = Select one issued original invoice from a different record with the same parties. Check the original number, date and access rights.
@@ -3591,7 +3596,7 @@ server-vat-missing-column = Table { $table } has no column named { $column }. Ch
 server-vat-duplicate-column = Column { $table }.{ $column } was selected twice. Choose a separate column for each VAT field.
 server-vat-owner-column = The link { $table }.{ $column } must be the owner link to { $expected }.
 server-vat-computed-column = Column { $table }.{ $column } is already calculated. Choose a writable column.
-server-vat-invalid-rate = { $document } ({ $field }): VAT category { $category } { $rate } is not valid on { $date }. Check the document date and the VAT rates table.
+server-vat-invalid-rate = { $document } ({ $field }): VAT category { $category }{ $rate } is not valid on { $date }. Check the document date and the VAT rates table.
 server-vat-incomplete = { $document }: line { $line } has nothing in { $field }. Fill it in, then the totals are calculated.
 server-vat-category = { $document }: The VAT category in { $field } on line { $line } is unknown. Use S, AE, O, E, Z, K or G.
 server-vat-pair = { $document }: The rate in { $field } on line { $line } does not match the VAT category.
@@ -3599,16 +3604,17 @@ server-vat-amount = { $document }: The amount in { $field } exceeds the supporte
 server-vat-header = { $document }: { $field } is empty. Fill it in, then the totals are calculated.
 server-vat-currency = { $document }: Enter a valid ISO currency code in { $field }.
 server-vat-binding = Calculate document VAT and totals
-server-vat-ambiguous-rate = { $document } ({ $field }): more than one exemption reason applies to { $category } { $rate } on { $date }. Resolve the overlapping entries in the VAT rates table.
+server-vat-ambiguous-rate = { $document } ({ $field }): more than one exemption reason applies to { $category }{ $rate } on { $date }. Resolve the overlapping entries in the VAT rates table.
 server-vat-global-profile = Document VAT is set up in a profile, not for the whole installation.
 server-vat-no-lines = { $document }: Add at least one line with an amount in { $field } before issuing the document.
 server-vat-rounding = { $document }: The amount in { $field } on line { $line } has too many decimal places. Set rounding for this column.
 server-vat-mixed = { $document }: The currency of { $field } on line { $line } differs from the document currency.
+server-vat-refresh = { $document }: The rows used to calculate VAT from { $field } have changed. Refresh the draft and review the totals.
+server-vat-unlock = { $document }: The rows used to calculate VAT from { $field } have changed. Unlock the invoice and review the totals.
 server-vat-locked-empty = { $document }: The locked document has no complete VAT breakdown. Unlock it and check { $field }.
 server-vat-needs-column = Choose a column for { $field ->
         [Date] the delivery or issue date
         [Currency] the currency
-        [Owner] the link to the document
         [Amount] the line amount without VAT
         [Rate] the VAT rate
         [Category] the VAT category

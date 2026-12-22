@@ -45,10 +45,6 @@ pub(in crate::modules::einvoicing) enum Progress {
 }
 
 impl Summary {
-    pub(in crate::modules::einvoicing) fn sent(&self) -> bool {
-        self.transfer == TransferStatus::Sent
-    }
-
     pub(in crate::modules::einvoicing) fn progress(&self) -> Progress {
         match (self.transfer, self.mls) {
             (TransferStatus::Queued | TransferStatus::Sending, _) => Progress::Open,
@@ -256,7 +252,7 @@ pub(in crate::modules::einvoicing) fn initial(
         (DeliveryStatus::Accepted, Some(transfer), Some(sandbox)) => Some(Summary {
             transfer,
             sandbox,
-            mls: None,
+            mls: outcome.mls_status,
             failure: None,
             mls_reason: None,
             mls_at: None,
@@ -624,6 +620,7 @@ mod tests {
             provider_document_id: "27".into(),
             response: String::new(),
             transfer: Some(TransferStatus::Queued),
+            mls_status: None,
             sandbox: Some(sandbox),
             replayed: false,
             retry_after_seconds: None,

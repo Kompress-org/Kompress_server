@@ -202,12 +202,12 @@ pub async fn plan_profile_blueprint_import(
         .begin()
         .await
         .map_err(internal("Failed to start blueprint preflight"))?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *tx)
         .await
-        .map_err(internal("Failed to make blueprint preflight read-only"))?;
+        .map_err(internal("Failed to set blueprint preflight isolation"))?;
     let plan = plan_in_tx(&mut tx, &target, &blueprint, &request.keep_existing_tables).await?;
-    tx.commit()
+    tx.rollback()
         .await
         .map_err(internal("Failed to finish blueprint preflight"))?;
     Ok(plan_response(plan, &blueprint))

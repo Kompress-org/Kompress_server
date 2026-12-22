@@ -78,6 +78,7 @@ impl Fixture {
         let mut connection = self.db.acquire().await.unwrap();
         let digest = sha256_hex(xml.as_bytes());
         let id = storage::begin_delivery(&mut connection, BeginDelivery {
+            sent_by: Some(self.actor),
             channel, schema_id: self.schema, table_id: channel.table_id, source_table_ids: &[channel.table_id],
             record_id: record, revision: revision, xml, document_sha256: &digest, request_sha256: &digest,
             evidence: Default::default(),
@@ -87,6 +88,11 @@ impl Fixture {
             storage::finish_delivery(&mut connection, FinishDelivery {
                 id, status, http_status: 0, response: "", provider_document_id: &provider_document_id,
             }).await.unwrap();
+        }
+        if status == DeliveryStatus::Accepted && channel.protocol != Protocol::Ipostar {
+            let mut tx = sqlx::Connection::begin(&mut *connection).await.unwrap();
+            locks::resolve(&mut tx, id).await.unwrap();
+            tx.commit().await.unwrap();
         }
         drop(connection);
         if let Some((transfer, mls)) = transfer {
@@ -310,6 +316,10 @@ async fn an_unknown_outcome_stays_listed_with_its_deadline(pool: sqlx::PgPool) {
     .bind(revision.document_id).execute(&pool).await.unwrap();
     check(&revision, State::Unconfirmed, true).await;
     sqlx::query("UPDATE einvoicing_deliveries SET status = 'accepted' WHERE id = $1").bind(id).execute(&pool).await.unwrap();
+    check(&revision, State::Unconfirmed, true).await;
+    let mut tx = pool.begin().await.unwrap();
+    locks::resolve(&mut tx, id).await.unwrap();
+    tx.commit().await.unwrap();
     check(&revision, State::Sent, false).await;
 }
 
@@ -409,6 +419,10 @@ async fn a_final_failure_can_be_resolved_and_then_sent_again(pool: sqlx::PgPool)
         ).await;
         let delivery = fixture.uploads(record).await.remove(0);
         assert!(delivery.can_reconcile);
+        assert!(delivery.confirmed_at.is_empty());
+        assert!(!sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM table_row_locks WHERE owner_ref = $1 AND lock_level = 'sealed')",
+        ).bind(&delivery.submission_key).fetch_one(&pool).await.unwrap());
         let error = service::reconcile_delivery(&fixture.db, &decision(&delivery, Accepted), fixture.actor)
             .await.unwrap_err();
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
@@ -556,14 +570,16 @@ async fn a_failure_the_provider_corrects_to_sent_blocks_another_send(pool: sqlx:
     tx.rollback().await.unwrap();
     fixture.refresh(&fixture.upload(id).await, "SENT", None).await.unwrap();
     let late = fixture.uploads(2).await.remove(0);
-    assert!(late.reconciliation.unwrap().contradicted);
-    assert!(!late.confirmed_at.is_empty());
+    assert!(late.reconciliation.as_ref().unwrap().contradicted && late.can_reconcile);
+    assert!(late.confirmed_at.is_empty() && late.archive_id.is_none());
     let mut tx = pool.begin().await.unwrap();
-    let locks = row_locks::list_row_locks(&mut tx, fixture.schema, table, 2).await.unwrap();
-    assert!(locks.iter().any(|lock| lock.owner_ref == late.submission_key
-        && lock.lock_level == RowLockLevel::Sealed));
+    assert!(row_locks::list_row_locks(&mut tx, fixture.schema, table, 2).await.unwrap().is_empty());
     tx.rollback().await.unwrap();
-    assert!(!fixture.of(&revision).await.can_send);
+    let sending = fixture.of(&revision).await;
+    assert_eq!((sending.state, sending.can_send, sending.needs_action), (State::Unconfirmed, false, true));
+    let restored = fixture.settle(&late, api::DeliveryResolution::Accepted, "SENT", None).await.unwrap();
+    assert!(!restored.confirmed_at.is_empty() && !restored.can_reconcile);
+    assert_eq!(fixture.of(&revision).await.state, State::Sent);
 }
 
 #[sqlx::test(migrations = false)]
@@ -601,4 +617,20 @@ async fn a_month_without_a_final_report_needs_attention_and_never_resends(pool: 
     assert!(!crate::modules::einvoicing::worker::attempt(&fixture.db).await.unwrap());
     let delivery = fixture.uploads(1).await.remove(0);
     assert!(!delivery.confirmed_at.is_empty() && delivery.archive_id.is_none());
+}
+
+#[sqlx::test(migrations = false)]
+async fn late_mls_rejection_needs_attention_without_releasing_the_invoice(pool: sqlx::PgPool) {
+    let fixture = Fixture::new(&pool).await;
+    let revision = fixture.issue(1, "<A/>").await;
+    let id = fixture.deliver(&fixture.ipostar, 1, &revision, "<A/>", DeliveryStatus::Accepted, Some(("SENT", None))).await;
+    let before = fixture.uploads(1).await.remove(0);
+    fixture.refresh(&fixture.upload(id).await, "SENT", Some("REJECTED")).await.unwrap();
+    let after = fixture.uploads(1).await.remove(0);
+    assert_eq!(after.confirmed_at, before.confirmed_at);
+    assert!(!after.can_reconcile);
+    assert_eq!(after.tracking.unwrap().mls(), api::MlsStatus::Rejected);
+    let sending = fixture.of(&revision).await;
+    assert_eq!((sending.state, sending.can_send, sending.needs_action), (State::Sent, false, true));
+    assert_eq!(fixture.needing_action(None, 10).await.0, [revision.document_id]);
 }

@@ -54,6 +54,8 @@ pub(crate) fn render_rows(blueprint: &Value, data: &Value) -> String {
                 link: resolve(&table, &n.column),
                 table,
             }
+        } else if n.row_number {
+            Source::RowNumber
         } else if !n.via_column.is_empty() {
             let via = resolve(&owner, &n.via_column);
             Source::Linked {

@@ -27,6 +27,7 @@ pub(crate) struct DefinitionContext<'a> {
     pub table_name: &'a str,
     pub global: bool,
     pub profile_is_new: bool,
+    pub links_changed: bool,
 }
 
 pub(crate) struct IndexColumn<'a> {

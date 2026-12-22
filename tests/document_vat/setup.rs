@@ -326,7 +326,7 @@ async fn a_plan_names_what_an_import_would_fail_on() {
     let settings = json!([{
         "header": "quotes", "lines": "quotes_lines", "fixed_currency": "EUR",
         "columns": {
-            "Date": "Date", "Owner": "Owner", "Amount": "Net", "Rate": "Rate", "Category": "Category",
+            "Date": "Date", "Amount": "Net", "Rate": "Rate", "Category": "Category",
             "Net": "Net", "Tax": "VAT", "Gross": "Gross"
         }
     }]);
@@ -376,4 +376,30 @@ async fn a_partial_copy_leaves_vat_out_and_says_so() {
     assert!(target.setup().await.documents.is_empty());
     let quote = target.quote("2025-01-01").await;
     target.line(quote, "100", "99").await.unwrap();
+}
+
+#[tokio::test]
+async fn bundled_slovak_setup_can_be_planned_again() {
+    let f = Fixture::new().await;
+    let profile = support::unique_profile_name();
+    server::db::migrate(f.db.pool()).await.unwrap();
+    let setup = serde_json::from_str(include_str!("../../src/modules/einvoicing/presets/sk_efaktura_peppol_bis3.json")).unwrap();
+    f.import_blueprint(&profile, &setup).await;
+    let plan = f.plan(&profile, &setup).await;
+    assert!(plan.can_import, "{:?}", plan.actions);
+    assert!(plan.actions.iter().any(|action| action.resource == "vat/einvoices" && action.action == "reuse"));
+
+    // Trying a new binding on the existing tables must also leave the profile alone.
+    f.service.disable_vat(superadmin_request(vat::DisableRequest {
+        profile_name: profile.clone(), header: "einvoices".into(),
+    })).await.unwrap();
+    let plan = f.plan(&profile, &setup).await;
+    assert!(plan.can_import, "{:?}", plan.actions);
+    assert!(plan.actions.iter().any(|action| action.resource == "vat/einvoices" && action.action == "create"));
+    assert!(f.other(&profile).setup().await.documents.is_empty());
+}
+
+#[test]
+fn the_collection_route_replaces_the_owner_binding() {
+    assert!(vat::Role::try_from(3).is_err());
 }
