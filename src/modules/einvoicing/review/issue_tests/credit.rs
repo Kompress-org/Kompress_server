@@ -42,7 +42,7 @@ enum Case {
 async fn design(db: &DatabaseContext, name: &str, lines: &str, linked: bool, case: Case) {
     let extra = match case {
         Case::Lookup => "{{buyer}}",
-        Case::Linked if linked => "{{invoice_only}}",
+        Case::Linked if linked => "{{invoice_only}}{{buyer}}",
         Case::Linked => "{{credit_only}}{{#fees}}{{amount}}{{/fees}}",
         _ => "",
     };
@@ -101,19 +101,19 @@ async fn design(db: &DatabaseContext, name: &str, lines: &str, linked: bool, cas
         });
     }
     let mut additional = Vec::new();
+    if case == Case::Lookup || (case == Case::Linked && linked) {
+        root.push(column("Customer", "link(customers)"));
+        root.push(td::ColumnDefinition {
+            name: "Buyer name".into(),
+            linked_value: Some(td::LinkedValueDefinition {
+                link_column: "Customer".into(), source_column: "Name".into(),
+                mode: td::LinkMode::Lookup.into(), overridable: false,
+            }),
+            ..Default::default()
+        });
+        additional.push(("buyer", "Buyer name"));
+    }
     match case {
-        Case::Lookup => {
-            root.push(column("Customer", "link(customers)"));
-            root.push(td::ColumnDefinition {
-                name: "Buyer name".into(),
-                linked_value: Some(td::LinkedValueDefinition {
-                    link_column: "Customer".into(), source_column: "Name".into(),
-                    mode: td::LinkMode::Lookup.into(), overridable: false,
-                }),
-                ..Default::default()
-            });
-            additional.push(("buyer", "Buyer name"));
-        }
         Case::Linked => {
             let pair = if linked { ("invoice_only", "Delivery note") } else { ("credit_only", "Reason") };
             root.push(column(pair.1, "text"));
@@ -432,7 +432,7 @@ async fn scenario(pool: PgPool, case: Case, two_full: bool) {
         "sales",
         &[("Number", "FA-1"), ("Kind", "380"), ("Job", &job.to_string()),
           ("Date", INVOICE_DATE), ("Currency", "EUR"), ("Memo", "Agreed"),
-          ("Customer", if case == Case::Lookup { &buyer } else { "" })],
+          ("Customer", if matches!(case, Case::Lookup | Case::Linked) { &buyer } else { "" })],
     )
     .await;
     let owned = if linked { None } else { Some(insert_item("Owner", sale).await) };
@@ -771,7 +771,8 @@ async fn scenario(pool: PgPool, case: Case, two_full: bool) {
     let note = create().await.unwrap().into_inner();
     assert_eq!(note.table_name, target);
     if case == Case::Linked {
-        assert_eq!(note.not_copied, ["Delivery note", "Fee", "Reason"]);
+        assert_eq!(invoice.data["buyer"], "Smith");
+        assert_eq!(note.not_copied, ["Buyer name", "Delivery note", "Fee", "Reason"]);
     }
     if case == Case::Posting {
         let product = crate::tables_data::get_table_data(&db, GetTableDataRequest {

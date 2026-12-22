@@ -408,10 +408,11 @@ impl Columns {
                 shared.insert(path.clone());
                 continue;
             }
-            for (b, place) in from.map(|b| (b, None)).into_iter().chain(to.map(|b| (b, Some(path.clone())))) {
-                if self.writable(leaf(b)) {
-                    missing.push((self.name(leaf(b)).to_owned(), place));
-                }
+            if let Some(b) = from && !self.computed.contains(&leaf(b)) {
+                missing.push((self.name(leaf(b)).to_owned(), None));
+            }
+            if let Some(b) = to && self.writable(leaf(b)) {
+                missing.push((self.name(leaf(b)).to_owned(), Some(path.clone())));
             }
         }
         fields.retain(|key, _| shared.contains(key));
@@ -499,7 +500,7 @@ fn has_gap(data: &Value, path: &[String]) -> bool {
     value_at(data, &path[..i])
         .and_then(|parent| parent.get(path[i].trim_end_matches("[]")))
         .and_then(Value::as_array)
-        .is_none_or(|rows| rows.iter().any(|row| has_gap(row, &path[i + 1..])))
+        .is_none_or(|rows| rows.is_empty() || rows.iter().any(|row| has_gap(row, &path[i + 1..])))
 }
 
 struct LinkPin {
