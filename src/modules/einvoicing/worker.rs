@@ -69,12 +69,13 @@ pub(super) async fn attempt(db: &DatabaseContext) -> Result<bool, sqlx::Error> {
              FROM einvoicing_deliveries d
              JOIN einvoicing_channels c ON c.id = d.channel_id AND c.schema_id = d.schema_id
              JOIN schemas s ON s.id = d.schema_id
-             WHERE NOT c.disabled AND NOT d.retried AND d.archive_id IS NULL
+             WHERE NOT d.retried AND d.archive_id IS NULL
                AND d.next_attempt_at <= CURRENT_TIMESTAMP
                AND EXISTS (SELECT 1 FROM profile_modules WHERE scope_name = s.name AND module_id = $1)
                AND CASE WHEN d.confirmed_at IS NOT NULL THEN
                    EXISTS (SELECT 1 FROM profile_modules WHERE scope_name = s.name AND module_id = $2)
-               ELSE d.created_at > CURRENT_TIMESTAMP - INTERVAL '30 days' AND d.provider_document_id <> ''
+               ELSE NOT c.disabled AND d.created_at > CURRENT_TIMESTAMP - INTERVAL '30 days'
+                   AND d.provider_document_id <> ''
                    AND d.status IN ('accepted', 'unconfirmed') AND (d.progress IS NULL OR d.progress = 'open')
                    AND c.protocol = $3 AND d.route->>'protocol' = c.protocol END
              ORDER BY d.next_attempt_at, d.id LIMIT 1 FOR UPDATE OF d SKIP LOCKED
