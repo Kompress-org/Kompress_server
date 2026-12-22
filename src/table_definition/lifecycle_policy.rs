@@ -347,9 +347,7 @@ async fn save_lifecycle_policy(
     let row_version = store_lifecycle_policy(&mut tx, resolved.table_definition_id, &policy)
         .await?
         .unwrap_or(row_revision);
-    schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
-    })?;
+    schema_change.commit(tx).await?;
     Ok((policy, row_version, public))
 }
 

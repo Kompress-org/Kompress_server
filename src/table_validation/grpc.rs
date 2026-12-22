@@ -206,10 +206,7 @@ impl TableValidationService for TableValidationSvc {
                 None,
             )
             .await?;
-            schema_change
-                .commit(tx)
-                .await
-                .map_err(crate::error::internal)?;
+            schema_change.commit(tx).await?;
 
             Ok(Response::new(UpdateFieldValidationResponse {
                 success: true,
@@ -326,10 +323,7 @@ impl TableValidationService for TableValidationSvc {
         .execute(&mut *tx)
         .await
         .map_err(crate::error::internal)?;
-        schema_change
-            .commit(tx)
-            .await
-            .map_err(crate::error::internal)?;
+        schema_change.commit(tx).await?;
 
         Ok(Response::new(ReplaceTableValidationResponse {
             success: true,
@@ -553,10 +547,7 @@ impl TableValidationService for TableValidationSvc {
             &mut public_validation,
             &option_aliases,
         );
-        schema_change
-            .commit(tx)
-            .await
-            .map_err(crate::error::internal)?;
+        schema_change.commit(tx).await?;
         Ok(Response::new(ApplyValidationSetResponse {
             success: true,
             message: crate::i18n::text_args(
@@ -627,10 +618,7 @@ impl TableValidationService for TableValidationSvc {
             )
             .await?;
         }
-        schema_change
-            .commit(tx)
-            .await
-            .map_err(crate::error::internal)?;
+        schema_change.commit(tx).await?;
 
         Ok(Response::new(LockFieldValidationResponse {
             success: true,

@@ -3506,7 +3506,7 @@ server-correction-reclassified = A kiállított vagy elküldött helyesbítő sz
 server-correction-unposted-lines = Ha ezt a helyesbítő számlát normál számlává alakítja, a meglévő tételek könyveletlenek maradnának. Hozzon létre külön számlát.
 server-postman-remote-evidence = A szolgáltató érvénytelen átviteli igazolást adott, vagy az AS4-nyugta nem kapcsolható ehhez az átvitelhez.
 
-server-vat-config = Válasszon külön táblákat a bizonylatokhoz, a tételekhez és az összesítéshez, adja meg a kötelező áfamezőket és a pénznem forrását.
+server-vat-config = Válasszon egy táblát a bizonylatokhoz és egy másikat a tételeikhez.
 server-vat-protected = A táblát vagy oszlopot az áfaszámítás használja. A szerkezet módosítása előtt kapcsolja ki az áfát a bizonylatnál.
 server-vat-read-only = Az áfaösszesítés sorait és a végösszegeket a szerver számítja ki. Módosítsa a bizonylat tételeit.
 server-vat-column = A(z) { $table }.{ $column } oszlop típusa legyen { $expected }.
@@ -3514,12 +3514,46 @@ server-vat-missing-column = A(z) { $table } táblában nincs { $column } nevű o
 server-vat-duplicate-column = Kétszer választotta ki a(z) { $table }.{ $column } oszlopot. Minden áfamezőhöz külön oszlopot válasszon.
 server-vat-owner-column = A(z) { $table }.{ $column } hivatkozásnak a(z) { $expected } táblában lévő tulajdonosra kell mutatnia.
 server-vat-computed-column = A(z) { $table }.{ $column } oszlop értékét már képlet számítja ki. Válasszon írható oszlopot.
-server-vat-invalid-rate = A(z) { $category } kategória { $rate } áfakulcsa nem érvényes ezen a napon ({ $date }). Ellenőrizze a dátumot és az áfakulcsokat.
-server-vat-incomplete = A(z) { $line }. tétel { $field } mezője üres. A bizonylat kiállítása előtt töltse ki.
-server-vat-category = Ismeretlen áfakategória ({ $category }). Adja meg az UNCL5305 kódot.
-server-vat-pair = A(z) { $line }. tétel áfakulcsa nem felel meg a(z) { $category } áfakategóriának.
-server-vat-amount = Az áfaösszeg meghaladja a pénznem pontosságát vagy a támogatott tartományt.
-server-vat-header = Kiállítás előtt adja meg a bizonylat dátumát és pénznemét.
-server-vat-currency = Válasszon érvényes ISO pénznemet a bizonylathoz.
+server-vat-invalid-rate = { $document }: a(z) { $category } { $rate } áfakategória nem érvényes ezen a napon ({ $date }). Ellenőrizze a bizonylat dátumát és az áfakulcsok tábláját.
+server-vat-incomplete = { $document }: a(z) { $line }. tétel { $field } mezője üres. Töltse ki, és az összegek kiszámítódnak.
+server-vat-category = { $document }: a(z) { $line }. tétel áfakategóriája ismeretlen ({ $category }). Használja az S, AE, O, E, Z, K vagy G kódot.
+server-vat-pair = { $document }: a(z) { $line }. tétel áfakulcsa nem felel meg a(z) { $category } áfakategóriának.
+server-vat-amount = { $document }: az áfaösszeg meghaladja a pénznem pontosságát vagy a támogatott tartományt.
+server-vat-header = { $document }: a(z) { $field } mező üres. Töltse ki, és az összegek kiszámítódnak.
+server-vat-currency = { $document }: { $currency } nem érvényes ISO pénznemkód.
 server-vat-binding = A bizonylat áfájának és végösszegeinek kiszámítása
-server-vat-ambiguous-rate = A(z) { $category } { $rate } esetén több mentességi ok vagy kód érvényes ezen a napon ({ $date }). Javítsa az átfedő bejegyzéseket az áfakulcsok táblájában.
+server-vat-ambiguous-rate = { $document }: a(z) { $category } { $rate } esetén több mentességi ok érvényes ezen a napon ({ $date }). Javítsa az átfedő bejegyzéseket az áfakulcsok táblájában.
+server-vat-global-profile = A bizonylatok áfája profilban állítható be, nem a teljes telepítéshez.
+server-vat-no-lines = { $document } nem tartalmaz tételt. Kiállítás előtt adjon hozzá legalább egyet.
+server-vat-difference = { $document }: a tárolt összegek eltérnek a kiszámított áfától. Oldja fel és mentse a bizonylatot, majd kiállítás előtt ellenőrizze újra.
+server-vat-cycle = A(z) { $column } oszlop a(z) { $total } oszloptól függ, amelyet az áfaszámítás éppen belőle számít ki. Szüntesse meg ezt a függőséget.
+server-vat-posting = A(z) { $column } oszlop már a rekord mentésekor könyvelődik, mielőtt a(z) { $total } kiszámítódna. Az áfa végösszegei ott nem használhatók.
+server-vat-needs-column = Válasszon oszlopot { $field ->
+        [Date] a teljesítés vagy a kiállítás dátumához
+        [Currency] a pénznemhez
+        [Owner] a bizonylatra mutató hivatkozáshoz
+        [Amount] a tétel nettó összegéhez
+        [Rate] az áfakulcshoz
+        [Category] az áfakategóriához
+        [Net] a nettó végösszeghez
+        [Tax] az áfa végösszegéhez
+        [Gross] a bruttó végösszeghez
+        [SummaryOwner] az összesítésből a bizonylatra mutató hivatkozáshoz
+        [SummaryCategory] az összesítés kategóriájához
+        [SummaryRate] az összesítés áfakulcsához
+        [Base] az adóalaphoz
+        [Vat] az összesítés áfaösszegéhez
+       *[other] { $field }
+    }.
+server-vat-currency-source = Válasszon pénznemoszlopot vagy egy rögzített pénznemet.
+server-vat-fixed-currency = { $currency } nem érvényes ISO pénznemkód.
+server-vat-other-table = A(z) { $table } táblát másik modul kezeli, vagy minden profil közösen használja. Válasszon a profilhoz tartozó szokásos táblát.
+server-vat-already = A(z) { $table } táblánál az áfa már be van kapcsolva.
+server-vat-table-used = A(z) { $table } táblának már más szerepe van az áfaszámításban. Minden szerephez külön táblát válasszon.
+server-vat-required-column = A(z) { $table }.{ $column } oszlop az áfa kiszámításáig üres, ezért nem lehet kötelező. Kapcsolja ki a kötelező beállítást.
+server-vat-unknown-setting = Az áfabeállítás ismeretlen adatot tartalmaz: { $detail }
+server-vat-overwrite = Az áfaszámítás lecserélné vagy törölné { $count } meglévő bizonylat végösszegeit, például: { $documents }. Kapcsolja be az áfát az áfabeállításoknál, ahol a csere megerősíthető.
+server-vat-missing-table = Az áfabeállítás a(z) { $table } táblát használja, de az importált fájl nem tartalmazza.
+server-vat-installed-differently = Ennél a bizonylattáblánál az áfa már másképp van beállítva.
+server-vat-plan = A bizonylat áfájának és végösszegeinek kiszámítása. A szerver ezeket a táblákat is létrehozza: { $tables }
+server-vat-copy-skipped = A másolt { $table } táblánál nincs beállítva az áfa, mert nem minden szükséges tábla lett átmásolva

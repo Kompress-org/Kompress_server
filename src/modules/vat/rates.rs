@@ -1,7 +1,8 @@
 use super::*;
-use crate::catalog::shared::table_source;
+use crate::catalog::shared::table_source::{self, TableSource};
 use crate::table_definition::models::ColumnDeclaration as Column;
 use Role::*;
+use calculate::Problem;
 use configuration::{Family, Fields};
 use jiff::civil::{Date as Day, date};
 use jiff_sqlx::ToSqlx;
@@ -42,7 +43,8 @@ pub(super) async fn seed(tx: Tx<'_, '_>, family: &Family) -> Result<(), Status> 
     use VatCategory::*;
     let exempt = "dodanie je oslobodené od dane";
     let reverse = "prenesenie daňovej povinnosti";
-    let outside = "nie je predmetom DPH";
+    // One wording for both reasons to charge no VAT at all. A second row would leave category O ambiguous.
+    let outside = "dodávateľ nie je platiteľom DPH alebo dodanie nie je predmetom DPH";
     for (name, rate, kind, from, to, reason, code) in [
         ("23 %", Some(23), Standard, now, None, None, None),
         ("19 %", Some(19), Standard, now, None, None, None),
@@ -86,7 +88,7 @@ pub(super) async fn seed(tx: Tx<'_, '_>, family: &Family) -> Result<(), Status> 
             Some("VATEX-EU-AE"),
         ),
         (
-            outside,
+            "mimo DPH",
             None,
             OutsideScope,
             None,
@@ -136,7 +138,39 @@ pub(super) async fn seed(tx: Tx<'_, '_>, family: &Family) -> Result<(), Status> 
         .await
         .map_err(internal)?;
     }
+    let digest = contents(tx, &source).await?;
+    sqlx::query(
+        "INSERT INTO vat_seeds (rates, digest) VALUES ($1, $2) ON CONFLICT (rates) DO UPDATE SET digest = EXCLUDED.digest",
+    )
+    .bind(family.rates)
+    .bind(digest)
+    .execute(&mut **tx)
+    .await
+    .map_err(internal)?;
     Ok(())
+}
+
+async fn contents(conn: &mut PgConnection, source: &TableSource) -> Result<String, Status> {
+    let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT to_jsonb(rate)::text FROM {} rate ORDER BY id",
+        source.physical_relation()
+    )))
+    .fetch_all(conn)
+    .await
+    .map_err(internal)?;
+    Ok(crate::digest::sha256_hex(rows.join("\n").as_bytes()))
+}
+
+/// Whether the table still holds exactly the prefilled rows.
+pub(super) async fn unmodified(conn: &mut PgConnection, table: i64) -> Result<bool, Status> {
+    let seeded: Option<String> = sqlx::query_scalar("SELECT digest FROM vat_seeds WHERE rates = $1")
+        .bind(table)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(internal)?;
+    let Some(seeded) = seeded else { return Ok(false) };
+    let source = table_source::load(&mut *conn, table).await?;
+    Ok(contents(conn, &source).await? == seeded)
 }
 
 #[derive(sqlx::FromRow)]
@@ -145,17 +179,16 @@ pub(super) struct ReasonFields {
     pub code: Option<String>,
 }
 
+/// The one matching rate valid that day.
 pub(super) async fn valid(
     tx: Tx<'_, '_>,
-    family: &Family,
+    source: &TableSource,
     fields: &Fields,
     day: Day,
     category: VatCategory,
     rate: Option<Decimal>,
-) -> Result<ReasonFields, Status> {
-    let table = table_source::load(&mut **tx, family.rates)
-        .await?
-        .read_sql();
+) -> Result<Result<ReasonFields, Problem>, Status> {
+    let table = source.read_sql();
     let [code, percent, start, end, reason, reason_code] = [
         RateCategory,
         RateValue,
@@ -178,20 +211,19 @@ pub(super) async fn valid(
     .await
     .map_err(internal)?;
     if choices.len() == 1 {
-        return Ok(choices.remove(0));
+        return Ok(Ok(choices.remove(0)));
     }
     let key = if choices.is_empty() {
         "server-vat-invalid-rate"
     } else {
         "server-vat-ambiguous-rate"
     };
-    Err(crate::i18n::status_args(
-        Code::InvalidArgument,
+    Ok(Err(Problem {
         key,
-        &[
+        args: vec![
             ("rate", rate.map(|r| format!("{r} %")).unwrap_or_default()),
             ("category", category.code().into()),
             ("date", day.to_string()),
         ],
-    ))
+    }))
 }

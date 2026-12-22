@@ -2704,14 +2704,6 @@ impl Module {
         }
     }
 
-    // A global lookup source can feed documents in profiles other than the writer's.
-    pub(crate) async fn shared_row(
-        tx: &mut Transaction<'_, Postgres>,
-        context: &RowContext<'_>,
-    ) -> Result<(), Status> {
-        crate::modules::vat::shared_input(tx, &context.with_options(None)).await
-    }
-
     pub(crate) async fn row(
         &self,
         tx: &mut Transaction<'_, Postgres>,

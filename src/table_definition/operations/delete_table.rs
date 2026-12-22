@@ -177,10 +177,7 @@ pub async fn delete_table(
             .map_err(|e| crate::error::internal(format!("Schema cleanup failed: {}", e)))?;
     }
 
-    schema_change
-        .commit(transaction)
-        .await
-        .map_err(|e| crate::error::internal(format!("Transaction commit failed: {}", e)))?;
+    schema_change.commit(transaction).await?;
 
     Ok(DeleteTableResponse {
         success: true,

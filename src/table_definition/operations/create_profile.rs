@@ -57,9 +57,6 @@ pub async fn create_profile(
         &profile_name,
     )
     .await?;
-    schema_change
-        .commit(tx)
-        .await
-        .map_err(crate::error::internal)?;
+    schema_change.commit(tx).await?;
     Ok(schema_id)
 }

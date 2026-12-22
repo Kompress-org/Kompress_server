@@ -82,6 +82,7 @@ pub(super) async fn journal_lifecycle(
             &json!({"journal_id": journal_id}),
         )
         .await?;
+    crate::modules::vat::settle(&mut tx, Some(context.actor_id)).await?;
     tx.commit().await.map_err(|error| {
         crate::error::internal(format!("Failed to commit journal transaction: {error}"))
     })?;

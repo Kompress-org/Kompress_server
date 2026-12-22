@@ -172,9 +172,6 @@ pub(super) async fn create(
             Ok((column.display_name.clone(), value))
         })
         .collect::<Result<HashMap<_, _>, Status>>()?;
-    schema_change
-        .commit(tx)
-        .await
-        .map_err(crate::error::internal)?;
+    schema_change.commit(tx).await?;
     Ok(result)
 }

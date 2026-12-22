@@ -117,9 +117,7 @@ async fn save_added_columns(
 
     match execute_add_columns(&mut tx, prepared).await {
         Ok(response) => {
-            schema_change.commit(tx).await.map_err(|e| {
-                crate::error::internal(format!("Failed to commit transaction: {}", e))
-            })?;
+            schema_change.commit(tx).await?;
             Ok(response)
         }
         Err(e) => {

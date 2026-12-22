@@ -825,7 +825,7 @@ pub(crate) async fn run(
         return Ok(result);
     }
     if blocked || token != confirmation { return Err(stale()) }
-    tx.commit().await.map_err(crate::error::database)?;
+    crate::modules::vat::commit(tx, Some(actor)).await?;
     notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
         profile_name: request.profile_name.clone(), table_name: table.name, row_id: id,
     }));

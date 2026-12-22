@@ -355,6 +355,8 @@ async fn children(
         tx, parent.table_definition_id, parent.schema_id,
     ).await? {
         let rows = saved.remove(&(table_id, column_id)).unwrap_or_default();
+        // These rows are calculated again from the restored lines.
+        if crate::modules::vat::is_summary(tx, table_id).await? { continue }
         if rows.len() > MAX_ITEMS - response.items.len() { return Err(limit()) }
         let ids = rows.iter().map(|row| row.id).collect::<Vec<_>>();
         let table = child_table(tx, role, tables, parent.schema_id, table_id, column_id).await?;
@@ -534,6 +536,7 @@ async fn plan_recreation(
             let schema = table.target.schema_id;
             let links = row_locks::owned_child_links(tx, table_id, schema).await?;
             for group in groups.into_iter().filter(|group| !group.rows.is_empty()) {
+                if crate::modules::vat::is_summary(tx, group.table_id).await? { continue }
                 if group.rows.len() > capacity - branch.len() { return Err(limit()) }
                 if !links.iter().any(|(t, c, _)| (*t, *c) == (group.table_id, group.column_id)) {
                     return Ok(BranchPlan::Blocked(RowRestoreIssue::Unavailable));
@@ -1108,6 +1111,7 @@ pub(crate) async fn run(
         }
     }
 
+    crate::modules::vat::settle(&mut tx, Some(actor)).await?;
     let mut final_revision = None;
     for edit in &edits {
         let (after, changes) = edit.actual_changes(&mut tx).await?;
@@ -1130,7 +1134,7 @@ pub(crate) async fn run(
     }
     if token != digest { return Err(stale()) }
     (response.current_version, response.row_revision) = final_revision.ok_or_else(stale)?;
-    tx.commit().await.map_err(crate::error::database)?;
+    crate::modules::vat::commit(tx, Some(actor)).await?;
     for notification in notifications { notify_indexer(indexer, notification); }
     for edit in edits {
         notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {

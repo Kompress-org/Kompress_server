@@ -3506,7 +3506,7 @@ server-correction-reclassified = Vystavenou nebo odeslanou opravnou fakturu nelz
 server-correction-unposted-lines = Po změně této opravné faktury na běžnou fakturu by stávající položky zůstaly nezaúčtované. Vytvořte samostatnou fakturu.
 server-postman-remote-evidence = Poskytovatel vrátil neplatný doklad o přenosu nebo potvrzení AS4, které se nepodařilo přiřadit k tomuto přenosu.
 
-server-vat-config = Vyberte různé tabulky dokladů, položek a souhrnu, povinná pole DPH a jeden zdroj měny.
+server-vat-config = Vyberte jednu tabulku pro doklady a jinou pro jejich položky.
 server-vat-protected = Tabulku nebo sloupec používá výpočet DPH. Před úpravou struktury vypněte DPH pro doklad.
 server-vat-read-only = Řádky souhrnu DPH a celkové částky počítá server. Upravte položky dokladu.
 server-vat-column = Sloupec { $table }.{ $column } musí mít typ { $expected }.
@@ -3514,12 +3514,46 @@ server-vat-missing-column = Tabulka { $table } nemá sloupec s názvem { $column
 server-vat-duplicate-column = Sloupec { $table }.{ $column } jste vybrali dvakrát. Pro každé pole DPH vyberte samostatný sloupec.
 server-vat-owner-column = Propojení { $table }.{ $column } musí odkazovat na vlastníka v tabulce { $expected }.
 server-vat-computed-column = Hodnota sloupce { $table }.{ $column } se již počítá. Vyberte sloupec, do kterého lze zapisovat.
-server-vat-invalid-rate = Sazba DPH { $rate } pro kategorii { $category } neplatí k datu { $date }. Zkontrolujte datum dokladu a sazby DPH.
-server-vat-incomplete = V položce { $line } chybí hodnota v poli { $field }. Před vystavením dokladu ji doplňte.
-server-vat-category = Neznámá kategorie DPH { $category }. Zadejte kód UNCL5305.
-server-vat-pair = Sazba na položce { $line } neodpovídá kategorii DPH { $category }.
-server-vat-amount = Částka DPH přesahuje přesnost měny nebo podporovaný rozsah.
-server-vat-header = Před vystavením doplňte datum a měnu dokladu.
-server-vat-currency = Vyberte platnou měnu dokladu podle ISO.
+server-vat-invalid-rate = { $document }: kategorie DPH { $category } { $rate } neplatí k datu { $date }. Zkontrolujte datum dokladu a tabulku sazeb DPH.
+server-vat-incomplete = { $document }: položka { $line } má prázdné pole { $field }. Vyplňte ho a součty se vypočítají.
+server-vat-category = { $document }: položka { $line } má neznámou kategorii DPH { $category }. Použijte S, AE, O, E, Z, K nebo G.
+server-vat-pair = { $document }: sazba na položce { $line } neodpovídá kategorii DPH { $category }.
+server-vat-amount = { $document }: částka DPH přesahuje přesnost měny nebo podporovaný rozsah.
+server-vat-header = { $document }: pole { $field } je prázdné. Vyplňte ho a součty se vypočítají.
+server-vat-currency = { $document }: { $currency } není platný kód měny podle ISO.
 server-vat-binding = Výpočet DPH a celkových částek dokladu
-server-vat-ambiguous-rate = Pro { $category } { $rate } k datu { $date } platí různé důvody nebo kódy osvobození. Upravte překrývající se záznamy v tabulce sazeb DPH.
+server-vat-ambiguous-rate = { $document }: pro { $category } { $rate } platí k datu { $date } více důvodů osvobození. Upravte překrývající se záznamy v tabulce sazeb DPH.
+server-vat-global-profile = DPH na dokladech se nastavuje v profilu, ne pro celou instalaci.
+server-vat-no-lines = { $document } nemá žádné položky. Před vystavením přidejte alespoň jednu.
+server-vat-difference = { $document }: uložené součty se liší od vypočítané DPH. Odemkněte a uložte doklad, potom ho před vystavením znovu zkontrolujte.
+server-vat-cycle = Sloupec { $column } závisí na { $total }, který z něj počítá DPH. Odstraňte tuto závislost.
+server-vat-posting = Sloupec { $column } se zaúčtuje už při uložení záznamu, dříve než se vypočítá { $total }. Součty DPH tam nelze použít.
+server-vat-needs-column = Určete sloupec, který obsahuje { $field ->
+        [Date] datum dodání nebo vystavení
+        [Currency] měnu
+        [Owner] odkaz na doklad
+        [Amount] částku položky bez DPH
+        [Rate] sazbu DPH
+        [Category] kategorii DPH
+        [Net] částku celkem bez DPH
+        [Tax] DPH celkem
+        [Gross] částku celkem s DPH
+        [SummaryOwner] odkaz souhrnu na doklad
+        [SummaryCategory] kategorii v souhrnu
+        [SummaryRate] sazbu v souhrnu
+        [Base] základ daně
+        [Vat] částku DPH v souhrnu
+       *[other] { $field }
+    }.
+server-vat-currency-source = Vyberte buď sloupec s měnou, nebo jednu pevnou měnu.
+server-vat-fixed-currency = { $currency } není platný kód měny podle ISO.
+server-vat-other-table = Tabulku { $table } spravuje jiný modul nebo je společná pro všechny profily. Vyberte běžnou tabulku tohoto profilu.
+server-vat-already = Tabulka { $table } už má DPH zapnutou.
+server-vat-table-used = Tabulka { $table } už má při výpočtu DPH jinou úlohu. Pro každou úlohu vyberte samostatnou tabulku.
+server-vat-required-column = Sloupec { $table }.{ $column } je do výpočtu DPH prázdný, proto nemůže být povinný. Vypněte jeho povinnost.
+server-vat-unknown-setting = Nastavení DPH obsahuje neznámý údaj: { $detail }
+server-vat-overwrite = Výpočet DPH by nahradil nebo vymazal součty existujících dokladů. Jejich počet je { $count }, například { $documents }. Zapněte DPH v nastavení DPH, kde lze nahrazení potvrdit.
+server-vat-missing-table = Nastavení DPH používá tabulku { $table }, ale importovaný soubor ji neobsahuje.
+server-vat-installed-differently = Pro tuto tabulku dokladů je DPH už nastavena jinak.
+server-vat-plan = Výpočet DPH a celkových částek dokladu. Server vytvoří také tabulky: { $tables }
+server-vat-copy-skipped = Pro zkopírovanou tabulku { $table } není nastavena DPH, protože se nezkopírovaly všechny potřebné tabulky

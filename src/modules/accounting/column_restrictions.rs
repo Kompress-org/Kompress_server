@@ -92,6 +92,7 @@ pub(crate) async fn load(
             remove_error: (posting || rounding).then_some("Backend-managed accounting columns cannot be removed through PutTableDefinition"),
             rename_error: None,
             required,
+            required_error: None,
             manual_index: if account_catalog {
                 crate::capabilities::contracts::ManualIndexPolicy::Forbidden
             } else {

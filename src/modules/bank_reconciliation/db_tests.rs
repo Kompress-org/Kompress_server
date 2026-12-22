@@ -447,7 +447,6 @@ async fn an_edit_never_commits_over_a_confirmation_it_did_not_see(pool: PgPool) 
         let changes = PhysicalRow::from_storage(HashMap::from([(amount.clone(), crate::catalog::shared::cell::Cell::Money(common::iso_money::money_from_decimal(rust_decimal::Decimal::from(150), "EUR").unwrap()))]));
         let context = RowContext {
             table: crate::capabilities::TableContext {
-                is_global: false,
                 schema_id: bank.schema,
                 profile_name: PROFILE,
                 table_definition_id: bank.invoices,

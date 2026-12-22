@@ -125,9 +125,7 @@ pub async fn set_row_display_columns(
         .map(|alias| names.physical(alias).map(str::to_owned))
         .collect::<Result<Vec<_>, _>>()?;
     let response = store_row_display_columns(&mut tx, table.id, physical_display, false).await?;
-    schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
-    })?;
+    schema_change.commit(tx).await?;
 
     Ok(response)
 }

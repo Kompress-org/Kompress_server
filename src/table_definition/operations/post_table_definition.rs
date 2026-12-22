@@ -702,9 +702,7 @@ async fn save_table_definition(
 
     match execute_table_definition(&mut tx, prepared).await {
         Ok(response) => {
-            schema_change.commit(tx).await.map_err(|e| {
-                crate::error::internal(format!("Failed to commit transaction: {}", e))
-            })?;
+            schema_change.commit(tx).await?;
             Ok(response)
         }
         Err(e) => {

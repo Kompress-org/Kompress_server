@@ -47,8 +47,7 @@ pub(crate) async fn recompute_targets(
     if touched.is_empty() {
         return Ok(());
     }
-    recompute(tx, profile_name, touched, ScriptSource::Stored).await?;
-    crate::modules::vat::computed_inputs(tx, profile_name, touched, None).await
+    recompute(tx, profile_name, touched, ScriptSource::Stored).await.map(|_| ())
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -57,11 +56,12 @@ enum ScriptSource {
     Projected,
 }
 
+/// Also reads linked values as they are now. Returns the rows that changed.
 pub(crate) async fn recompute_scripts(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     touched: &BTreeSet<TouchedTarget>,
-) -> Result<(), Status> {
+) -> Result<BTreeSet<TouchedTarget>, Status> {
     recompute(tx, profile_name, touched, ScriptSource::Projected).await
 }
 
@@ -70,15 +70,16 @@ async fn recompute(
     profile_name: &str,
     touched: &BTreeSet<TouchedTarget>,
     input: ScriptSource,
-) -> Result<(), Status> {
+) -> Result<BTreeSet<TouchedTarget>, Status> {
+    let mut changed = BTreeSet::new();
     let mut by_table = BTreeMap::<i64, Vec<i64>>::new();
     for &(table_id, row_id) in touched {
         by_table.entry(table_id).or_default().push(row_id);
     }
     for (table_id, row_ids) in by_table {
-        recompute_table_rows(tx, profile_name, table_id, &row_ids, input).await?;
+        recompute_table_rows(tx, profile_name, table_id, &row_ids, input, &mut changed).await?;
     }
-    Ok(())
+    Ok(changed)
 }
 
 async fn recompute_table_rows(
@@ -87,6 +88,7 @@ async fn recompute_table_rows(
     table_id: i64,
     row_ids: &[i64],
     input: ScriptSource,
+    changed: &mut BTreeSet<TouchedTarget>,
 ) -> Result<(), Status> {
     let scripts = sqlx::query!(
         r#"SELECT script.id, target_column.physical_name AS target_column, script.script,
@@ -373,6 +375,7 @@ async fn recompute_table_rows(
                     ))
                 })
             })?;
+        changed.insert((table_id, row_id));
     }
 
     Ok(())

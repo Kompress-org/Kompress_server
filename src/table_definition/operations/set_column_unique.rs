@@ -137,9 +137,7 @@ pub async fn set_column_unique(
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-0f801dd624f2"));
     }
     if declaration.unique == request.unique {
-        schema_change.commit(tx).await.map_err(|error| {
-            crate::error::internal(format!("Failed to commit transaction: {error}"))
-        })?;
+        schema_change.commit(tx).await?;
         return Ok(SetColumnUniqueResponse {
             success: true,
             column_id: request.column_id,
@@ -231,9 +229,7 @@ pub async fn set_column_unique(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to update table columns: {error}")))?;
 
-    schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
-    })?;
+    schema_change.commit(tx).await?;
 
     Ok(SetColumnUniqueResponse {
         success: true,

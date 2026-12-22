@@ -79,7 +79,7 @@ pub async fn apply_invoice_template_table(
     let contract = format.fields(&template.source_code)?;
     if request.tables.is_empty() && request.field_bindings.is_empty() {
         apply_layout_revision(&mut tx, &profile_name, &template, &contract).await?;
-        schema_change.commit(tx).await.map_err(crate::error::internal)?;
+        schema_change.commit(tx).await?;
         return Ok(CreateInvoiceTemplateTableResponse {
             success: true,
             tables: Vec::new(),
@@ -175,9 +175,7 @@ pub async fn apply_invoice_template_table(
     )
     .await?;
 
-    schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
-    })?;
+    schema_change.commit(tx).await?;
     Ok(CreateInvoiceTemplateTableResponse {
         success: true,
         tables,

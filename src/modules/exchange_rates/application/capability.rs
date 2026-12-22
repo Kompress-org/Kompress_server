@@ -182,6 +182,7 @@ impl Capability for ExchangeRatesCapability {
                         )
                         .then_some("Core custom_rates columns cannot be renamed"),
                         remove_error: None,
+                        required_error: None,
                         manual_index: Default::default(),
                     },
                 )

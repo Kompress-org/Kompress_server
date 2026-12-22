@@ -272,10 +272,7 @@ pub async fn import_profile_blueprint(
     }
     let stats = apply_blueprint(&mut tx, &target, &blueprint, &plan, actor).await?;
     verify_applied_tables(&mut tx, &target, &blueprint, &plan).await?;
-    schema_change
-        .commit(tx)
-        .await
-        .map_err(internal("Failed to commit blueprint import"))?;
+    schema_change.commit(tx).await?;
     Ok(ImportProfileBlueprintResponse {
         success: true,
         message: crate::i18n::text_args(

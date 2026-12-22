@@ -521,7 +521,6 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     let qualified_table = source.read_sql();
     let capability_values = capability_options.as_ref().map(|options| options.values());
     let capability_table = crate::capabilities::TableContext {
-        is_global: resolved.is_global,
         schema_id,
         profile_name: &profile_name,
         table_definition_id: table_def.id,
@@ -788,6 +787,9 @@ pub(super) async fn put_table_data_attempt_with_transaction(
                 history.before_settlement(&mut tx, &mut plan, false).await?;
                 crate::column_types::conversion::apply_settlement(&mut tx, plan, &save_context)
                     .await?;
+                if owns_transaction {
+                    crate::modules::vat::settle(tx, selected_by_user_id).await?;
+                }
                 let revision_sql = format!(
                     "SELECT row_revision FROM {} current_source WHERE id = $1",
                     qualified_table
@@ -819,7 +821,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
                     })?;
                 }
                 if let TransactionScope::Owned(tx) = transaction {
-                    tx.commit().await.map_err(crate::error::database_with("Transaction commit failed"))?;
+                    crate::modules::vat::commit(tx, selected_by_user_id).await?;
                     if row_revision != current_revision {
                         notify_indexer(
                             indexer_tx,
@@ -983,13 +985,16 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             }
         }
     }
-    // Posting can set the row's conversion link.
+    if owns_transaction {
+        crate::modules::vat::settle(tx, selected_by_user_id).await?;
+    }
+    // Posting can set the row's conversion link, and VAT its totals.
     let committed = stored.finish(tx, &profile_name).await?;
     if let TransactionScope::Owned(mut tx) = transaction {
         if let Some(options) = &capability_options {
             options.values().rows_written(&mut tx).await?;
         }
-        tx.commit().await.map_err(crate::error::database_with("Failed to commit data transaction"))?;
+        crate::modules::vat::commit(tx, selected_by_user_id).await?;
     }
     // Queue record for search index update
     let command = IndexCommand::AddOrUpdate(IndexCommandData {

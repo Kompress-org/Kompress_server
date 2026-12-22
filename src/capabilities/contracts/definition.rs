@@ -47,6 +47,8 @@ pub(crate) struct ColumnRestrictions {
     pub remove_error: Option<&'static str>,
     pub rename_error: Option<&'static str>,
     pub required: bool,
+    /// Why the column may not be made required, for a value the server fills in later.
+    pub required_error: Option<&'static str>,
     pub manual_index: ManualIndexPolicy,
 }
 

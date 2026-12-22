@@ -72,10 +72,7 @@ pub async fn set_carry_rules(
     .fetch_one(&mut *tx)
     .await
     .map_err(crate::error::internal)?;
-    schema_change
-        .commit(tx)
-        .await
-        .map_err(crate::error::internal)?;
+    schema_change.commit(tx).await?;
 
     Ok(SetCarryRulesResponse { row_version })
 }

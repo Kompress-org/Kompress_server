@@ -42,9 +42,7 @@ pub async fn set_column_required(
         crate::table_validation::repo::RequiredSettingSource::User,
     )
     .await?;
-    schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
-    })?;
+    schema_change.commit(tx).await?;
 
     Ok(response)
 }

@@ -109,26 +109,29 @@ impl Vat for VatService {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let actor = rbac::claims(&request)?.sub;
         let input = request.into_inner();
-        let spec = input.document.ok_or_else(invalid)?.try_into()?;
+        let spec = input.document.ok_or_else(|| configuration::unknown_setting("document"))?.try_into()?;
         let change = read_plan_cache::begin_schema_change(&self.db_pool).await;
         let mut tx = self.db_pool.begin().await.map_err(internal)?;
         let schema = lock(&mut tx, &input.profile_name).await?;
-        configuration::enable(
-            &mut tx,
-            schema,
-            &input.profile_name,
-            spec,
-            false,
-            Some(actor),
-        )
-        .await?;
-        change.commit(tx).await.map_err(internal)?;
-        Ok(Response::new(api::Result {}))
+        let adoption =
+            configuration::enable(&mut tx, schema, &input.profile_name, spec, false, Some(actor)).await?;
+        let applied = input.overwrite || adoption.replaced.count == 0;
+        if applied {
+            change.commit(tx).await?;
+        } else {
+            tx.rollback().await.map_err(internal)?;
+        }
+        Ok(Response::new(api::Result {
+            applied,
+            replaced: Some(adoption.replaced.into()),
+            uncalculable: Some(adoption.uncalculable.into()),
+            locked: adoption.locked,
+        }))
     }
     async fn disable_vat(
         &self,
         request: Request<api::DisableRequest>,
-    ) -> Result<Response<api::Result>, Status> {
+    ) -> Result<Response<api::Disabled>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let input = request.into_inner();
         let change = read_plan_cache::begin_schema_change(&self.db_pool).await;
@@ -141,10 +144,27 @@ impl Vat for VatService {
             .execute(&mut *tx)
             .await
             .map_err(internal)?;
-        change.commit(tx).await.map_err(internal)?;
-        Ok(Response::new(api::Result {}))
+        graph::sync_triggers(&mut tx).await?;
+        change.commit(tx).await?;
+        Ok(Response::new(api::Disabled {}))
     }
 }
+
+impl From<configuration::Affected> for api::Affected {
+    fn from(value: configuration::Affected) -> Self {
+        let documents = value.documents.into_iter().map(|(name, problem)| {
+            let (message_key, message_args) = problem
+                .map(|problem| {
+                    let args = problem.args.into_iter().chain([("document", name.clone())]);
+                    (problem.key.to_owned(), args.map(|(key, arg)| (key.to_owned(), arg)).collect())
+                })
+                .unwrap_or_default();
+            api::AffectedDocument { name, message_key, message_args }
+        });
+        Self { count: value.count, documents: documents.collect() }
+    }
+}
+
 async fn lock(tx: Tx<'_, '_>, profile: &str) -> Result<i64, Status> {
     crate::capabilities::runtime::configuration::lock_configuration(tx).await?;
     crate::capabilities::for_profile_on(tx, profile)

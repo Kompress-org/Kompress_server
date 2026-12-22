@@ -138,9 +138,7 @@ pub(crate) async fn post_table_definition(
     let response = execute_post_table_definition_with_projections(
         &mut tx, definition, policy,
     ).await?;
-    schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
-    })?;
+    schema_change.commit(tx).await?;
     Ok(response)
 }
 
@@ -228,9 +226,7 @@ pub(crate) async fn add_table_columns(
         &mut tx, request, ChildReferenceCreation::Immediate,
     )
     .await?;
-    schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
-    })?;
+    schema_change.commit(tx).await?;
     Ok(response)
 }
 

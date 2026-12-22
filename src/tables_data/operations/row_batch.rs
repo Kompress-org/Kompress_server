@@ -134,8 +134,9 @@ impl<'a> RowBatch<'a> {
     }
 
     pub(crate) async fn commit(mut self) -> Result<(), Status> {
+        crate::modules::vat::settle(&mut self.tx, None).await?;
         self.options.values().rows_written(&mut self.tx).await?;
-        self.tx.commit().await.map_err(crate::error::database)?;
+        crate::modules::vat::commit(self.tx, None).await?;
         for command in self.written {
             notify_indexer(self.indexer, command);
         }

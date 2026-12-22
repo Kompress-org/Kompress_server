@@ -25,10 +25,7 @@ pub(crate) async fn set_column_option_aliases_for_actor(
     let response =
         execute_set_column_option_aliases(&mut tx, request, actor_id, OptionValueNaming::Public)
             .await?;
-    schema_change
-        .commit(tx)
-        .await
-        .map_err(crate::error::internal)?;
+    schema_change.commit(tx).await?;
     Ok(response)
 }
 

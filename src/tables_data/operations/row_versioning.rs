@@ -89,7 +89,7 @@ pub async fn save_row_version(
         .await
         .map_err(internal("enqueue saved row version for search indexing"))?;
     }
-    tx.commit().await.map_err(internal("commit saved row version"))?;
+    crate::modules::vat::commit(tx, Some(actor_id)).await?;
     Ok(saved)
 }
 
@@ -689,7 +689,6 @@ async fn guard_locked_row(
             crate::capabilities::RowPhase::BeforeWrite,
             &crate::capabilities::RowContext {
                 table: crate::capabilities::TableContext {
-                    is_global: target.is_global,
                     schema_id: target.schema_id,
                     profile_name,
                     table_definition_id: target.table_definition_id,

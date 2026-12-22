@@ -231,7 +231,7 @@ pub(crate) async fn run_locked(
         tx.rollback().await.map_err(internal)?;
     } else {
         if blocked || preview.preview_token != confirmation { return Err(stale()) }
-        tx.commit().await.map_err(crate::error::database)?;
+        crate::modules::vat::commit(tx, Some(actor)).await?;
         notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
             profile_name: profile, table_name: table.name, row_id: id,
         }));

@@ -42,6 +42,7 @@ pub async fn post_table_script(
         ScriptWritePolicy::EditEmptyTarget,
     )
     .await?;
+    crate::modules::vat::settle_definitions(&mut tx).await?;
     tx.commit().await.map_err(crate::error::internal)?;
     Ok(response)
 }

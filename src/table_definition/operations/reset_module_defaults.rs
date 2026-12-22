@@ -258,10 +258,7 @@ pub(crate) async fn reset_module_defaults_for_actor(
         .await?
         .row_version;
     }
-    schema_change
-        .commit(tx)
-        .await
-        .map_err(crate::error::internal)?;
+    schema_change.commit(tx).await?;
     Ok(ResetModuleDefaultsResponse {
         success: true,
         row_version,

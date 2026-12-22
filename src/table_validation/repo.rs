@@ -151,6 +151,15 @@ pub(crate) async fn store_field_validation(
                 &[("v0", format!("{}", alias))],
             ));
         }
+        if validation.required
+            && let Some(key) = restrictions.get(&column_id).and_then(|policy| policy.required_error)
+        {
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                key,
+                &[("table", source.relation.clone()), ("column", alias)],
+            ));
+        }
         if !matches!(
             origin,
             RequiredSettingSource::Module | RequiredSettingSource::Unchanged

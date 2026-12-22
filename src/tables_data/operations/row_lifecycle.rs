@@ -360,6 +360,7 @@ async fn finish(
             outcome.freeze_state.as_str().into(),
         );
     }
+    let actor = event.actor_id;
     record_row_audit_event(&mut tx, event).await?;
     // Retirement changes which rows are visible in search.
     if reindex.is_some() && row.source.storage.is_none() {
@@ -374,7 +375,7 @@ async fn finish(
         .await
         .map_err(crate::error::internal)?;
     }
-    tx.commit().await.map_err(crate::error::internal)?;
+    crate::modules::vat::commit(tx, actor).await?;
     if let Some(indexer_tx) = reindex
         && row.source.storage.is_none()
     {

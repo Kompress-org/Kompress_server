@@ -237,7 +237,6 @@ async fn delete_table_data_attempt_with_transaction(
     }
     let capability_context = crate::capabilities::RowContext {
         table: crate::capabilities::TableContext {
-            is_global: resolved.is_global,
             schema_id: resolved.schema_id,
             profile_name: &request.profile_name,
             table_definition_id: resolved.table_definition_id,
@@ -436,7 +435,7 @@ async fn delete_table_data_attempt_with_transaction(
         if let Some(options) = &capability_options {
             options.values().rows_written(&mut tx).await?;
         }
-        tx.commit().await.map_err(crate::error::database_with("Failed to commit delete transaction"))?;
+        crate::modules::vat::commit(tx, actor_id).await?;
     }
     if success && owns_transaction {
         let command = IndexCommand::Delete(IndexCommandData {

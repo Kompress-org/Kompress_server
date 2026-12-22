@@ -287,9 +287,7 @@ pub(crate) async fn set_table_qr_input_config_public(
     let row_version = store_qr_input_config(&mut tx, resolved.table_definition_id, &physical_config)
         .await?
         .unwrap_or(row_revision);
-    schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
-    })?;
+    schema_change.commit(tx).await?;
     Ok((public_config, row_version))
 }
 

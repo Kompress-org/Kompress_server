@@ -147,10 +147,7 @@ impl TableInteraction for TableInteractionService {
         .fetch_one(&mut *tx)
         .await
         .map_err(crate::error::internal)?;
-        schema_change
-            .commit(tx)
-            .await
-            .map_err(crate::error::internal)?;
+        schema_change.commit(tx).await?;
 
         Ok(Response::new(SetTableInteractionsResponse { row_version }))
     }

@@ -474,6 +474,6 @@ pub(crate) async fn ensure_conversion_links(
             .await?;
         }
     }
-    schema_change.commit(tx).await.map_err(crate::error::internal)?;
+    schema_change.commit(tx).await?;
     Ok(())
 }

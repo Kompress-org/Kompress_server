@@ -251,10 +251,7 @@ pub async fn delete_profile(
             crate::error::internal(format!("Profile metadata deletion failed: {error}"))
         })?;
 
-    schema_change
-        .commit(transaction)
-        .await
-        .map_err(|error| crate::error::internal(format!("Transaction commit failed: {error}")))?;
+    schema_change.commit(transaction).await?;
     if removed_profile_grants {
         crate::auth::rbac::reload(db_pool).await.map_err(|error| {
             crate::error::internal(format!("Authorization reload failed: {error}"))
@@ -295,7 +292,7 @@ async fn reject_profile_table_data(
         .fetch_one(&mut **transaction)
         .await
         .map_err(crate::error::internal)?;
-        if has_rows {
+        if has_rows && !crate::modules::vat::has_only_prefilled_rates(transaction, table.id).await? {
             tables_with_data.push(table.table_name.clone());
         }
     }

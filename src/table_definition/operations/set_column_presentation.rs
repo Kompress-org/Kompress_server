@@ -75,9 +75,7 @@ pub(crate) async fn set_column_presentation_for_actor(
         actor_id,
     )
     .await?;
-    schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
-    })?;
+    schema_change.commit(tx).await?;
     Ok(response)
 }
 

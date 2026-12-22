@@ -1,10 +1,14 @@
 //! Document VAT is independent of the selected document renderer.
 mod blueprint;
+mod calculate;
 mod configuration;
+mod graph;
 pub mod grpc;
 mod projection;
 mod rates;
-mod recalculate;
+mod settle;
+
+pub(crate) use settle::{commit, settle, settle_definitions};
 
 use crate::capabilities::contracts::*;
 use crate::error::internal;
@@ -59,7 +63,7 @@ impl Capability for VatCapability {
 
     async fn activate(&self, _tx: Tx<'_, '_>, context: ModuleContext<'_>) -> Result<(), Status> {
         if context.global {
-            return Err(invalid());
+            return Err(crate::i18n::status(Code::InvalidArgument, "server-vat-global-profile"));
         }
         Ok(())
     }
@@ -145,12 +149,8 @@ impl Capability for VatCapability {
         phase: RowPhase,
         context: &RowContext<'_, ()>,
     ) -> Result<Option<()>, Status> {
-        if phase == RowPhase::BeforeWrite {
-            if context.mutation == RowMutation::Delete {
-                guard(tx, context.table.table_definition_id, vec![]).await?;
-            }
-        } else if !context.table.is_global {
-            Box::pin(recalculate::written(tx, context)).await?;
+        if phase == RowPhase::BeforeWrite && context.mutation == RowMutation::Delete {
+            guard(tx, context.table.table_definition_id, vec![]).await?;
         }
         Ok(None)
     }
@@ -189,21 +189,23 @@ impl Capability for VatCapability {
         connection: &mut PgConnection,
         table: i64,
     ) -> Result<Vec<(i64, ColumnRestrictions)>, Status> {
-        let ids: Vec<i64> = sqlx::query_scalar(
-            "SELECT DISTINCT c.id FROM table_definition_columns c
-             JOIN vat_columns v ON v.column_id = c.id WHERE c.table_definition_id = $1",
+        let columns: Vec<(i64, bool)> = sqlx::query_as(
+            "SELECT c.id, BOOL_OR(v.role = ANY($2)) FROM table_definition_columns c
+             JOIN vat_columns v ON v.column_id = c.id WHERE c.table_definition_id = $1 GROUP BY c.id",
         )
         .bind(table)
+        .bind(configuration::CAN_BE_EMPTY.map(|r| r as i32).as_slice())
         .fetch_all(connection)
         .await
         .map_err(internal)?;
-        Ok(ids
+        Ok(columns
             .into_iter()
-            .map(|id| {
+            .map(|(id, can_be_empty)| {
                 (
                     id,
                     ColumnRestrictions {
                         remove_error: Some("server-vat-protected"),
+                        required_error: can_be_empty.then_some("server-vat-required-column"),
                         ..Default::default()
                     },
                 )
@@ -265,18 +267,58 @@ pub(crate) async fn guard_script(tx: Tx<'_, '_>, table: i64, column: &str) -> Re
     Ok(())
 }
 
+/// The caller has locked the reviewed rows. What is issued must equal a fresh calculation.
 pub(crate) async fn before_issue(
     tx: Tx<'_, '_>,
-    schema: i64,
     source: &common::proto::kompress::document_data::SourceRecord,
 ) -> Result<(), Status> {
-    if crate::capabilities::for_table_on(tx, source.table_def_id)
-        .await?
-        .contains(ID)
-    {
-        recalculate::check_issue(tx, schema, source.table_def_id, source.record_id).await?;
+    let table = source.table_def_id;
+    if !crate::capabilities::for_table_on(tx, table).await?.contains(ID) {
+        return Ok(());
+    }
+    if let Some(family) = configuration::find(tx, table).await? {
+        calculate::Calculator::load(tx, family).await?.check_issue(tx, source.record_id).await?;
     }
     Ok(())
+}
+
+pub(crate) async fn copy_warnings(tx: Tx<'_, '_>, profile: &str, schema: i64, ids: &[i64]) -> Result<Vec<String>, Status> {
+    if !crate::capabilities::for_profile_on(tx, profile).await?.contains(ID) {
+        return Ok(vec![]);
+    }
+    blueprint::copy_warnings(tx, schema, ids).await
+}
+
+/// Whether VAT is calculated from these tables. An inserted line must notice a value
+/// behind its links that another transaction changes at the same time.
+pub(crate) async fn reads(conn: &mut PgConnection, tables: &[i64]) -> Result<bool, Status> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM vat_watches WHERE table_id = ANY($1))")
+        .bind(tables)
+        .fetch_one(conn)
+        .await
+        .map_err(internal)
+}
+
+/// Summary rows are calculated, so nothing restores them from a saved version.
+pub(crate) async fn is_summary(tx: Tx<'_, '_>, table: i64) -> Result<bool, Status> {
+    if !crate::capabilities::for_table_on(tx, table).await?.contains(ID) {
+        return Ok(false);
+    }
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM vat_documents WHERE summary = $1)")
+        .bind(table)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(internal)
+}
+
+/// Prefilled rates nobody changed are not user data. Asked of any table, so it also
+/// answers in a database without this module.
+pub(crate) async fn has_only_prefilled_rates(conn: &mut PgConnection, table: i64) -> Result<bool, Status> {
+    let installed: bool = sqlx::query_scalar("SELECT to_regclass('public.vat_seeds') IS NOT NULL")
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(internal)?;
+    Ok(installed && rates::unmodified(conn, table).await?)
 }
 
 pub(crate) async fn calculated_columns(
@@ -298,81 +340,4 @@ pub(crate) async fn calculated_columns(
         .fetch_all(conn)
         .await
         .map_err(internal)
-}
-
-pub(crate) async fn shared_input(
-    tx: Tx<'_, '_>,
-    context: &RowContext<'_, ()>,
-) -> Result<(), Status> {
-    let profiles: Vec<(i64,String)> = sqlx::query_as(
-        "WITH RECURSIVE linked(id) AS (
-             SELECT $1::bigint
-             UNION
-             SELECT l.source_table_id FROM linked JOIN table_definition_links l ON l.linked_table_id = linked.id
-             WHERE l.mode = $2
-         )
-         SELECT DISTINCT s.id, s.name FROM linked
-         JOIN table_definitions t ON t.id = linked.id
-         JOIN schemas s ON s.id = t.schema_id
-         JOIN profile_modules p ON p.scope_name = s.name AND p.module_id = $3
-         WHERE NOT t.deleted ORDER BY s.id")
-        .bind(context.table.table_definition_id)
-        .bind(common::proto::kompress::table_definition::LinkMode::Lookup as i16)
-        .bind(ID).fetch_all(&mut **tx).await.map_err(internal)?;
-    for (schema, profile) in profiles {
-        Box::pin(recalculate::written_in(tx, context, schema, &profile)).await?;
-    }
-    Ok(())
-}
-
-pub(crate) async fn computed_inputs(
-    tx: Tx<'_, '_>,
-    profile: &str,
-    touched: &std::collections::BTreeSet<(i64, i64)>,
-    actor: Option<uuid::Uuid>,
-) -> Result<(), Status> {
-    if touched.is_empty() {
-        return Ok(());
-    }
-    let local = crate::capabilities::for_profile_on(tx, profile)
-        .await?
-        .contains(ID);
-    for &(table, id) in touched {
-        if !local
-            && !sqlx::query_scalar::<_, bool>(
-                "SELECT is_global FROM table_definitions WHERE id = $1",
-            )
-            .bind(table)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(internal)?
-        {
-            continue;
-        }
-        let source = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
-        let qualified = source.read_sql();
-        let context = RowContext {
-            table: TableContext {
-                is_global: source.schema == crate::catalog::repo::profiles::GLOBAL_SCHEMA_NAME,
-                schema_id: source.schema_id,
-                profile_name: profile,
-                table_definition_id: table,
-                table_name: &source.relation,
-                qualified_table: &qualified,
-            },
-            mutation: RowMutation::Update,
-            record_id: Some(id),
-            revision: 0,
-            actor_id: actor,
-            previous: None,
-            changes: None,
-            options: None,
-        };
-        if context.table.is_global {
-            shared_input(tx, &context).await?;
-        } else {
-            Box::pin(recalculate::written(tx, &context)).await?;
-        }
-    }
-    Ok(())
 }

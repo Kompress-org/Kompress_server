@@ -431,20 +431,21 @@ pub(super) async fn finalize_with_outputs(
     let run = input.document_run_id;
     let draft = lock_latest(&mut tx, &context, run, input.expected_version_number).await?;
     require_draft(&draft)?;
-    if let Some(root) = draft.source_records.first() {
-        crate::modules::vat::before_issue(&mut tx, context.schema_id, root).await?;
-    }
     let Some(sources) = super::autogenerate::preserve_reviewed_sources(&mut tx, &context, &draft, actor).await? else {
-        tx.commit().await?;
+        crate::modules::vat::commit(tx, Some(actor)).await?;
         return Err(crate::i18n::status(tonic::Code::Aborted, "server-document-review-again").into());
     };
+    // Only now are the reviewed rows locked, in the order row writers lock them.
+    if let Some(root) = draft.source_records.first() {
+        crate::modules::vat::before_issue(&mut tx, root).await?;
+    }
     let output = issue_output(&mut tx, &context, &draft, pdf).await?;
     let invoice = match invoice_xml {
         Some(issue) => Some(issue.freeze(&mut tx, &draft).await?),
         None => None,
     };
     let finalized_at = mark_finalized(&mut tx, &context, &draft, sources, actor, &output, invoice.as_ref()).await?;
-    tx.commit().await?;
+    crate::modules::vat::commit(tx, Some(actor)).await?;
     Ok(finalized_at)
 }
 

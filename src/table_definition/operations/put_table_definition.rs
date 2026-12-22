@@ -165,9 +165,7 @@ pub async fn put_table_definition(
         request.replacement,
     )
     .await?;
-    schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit table-definition update: {error}"))
-    })?;
+    schema_change.commit(tx).await?;
     Ok(response)
 }
 

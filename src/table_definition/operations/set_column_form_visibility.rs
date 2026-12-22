@@ -24,10 +24,7 @@ pub async fn set_column_form_visibility(
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
     let response = execute_set_column_form_visibility(&mut tx, request).await?;
-    schema_change
-        .commit(tx)
-        .await
-        .map_err(crate::error::internal)?;
+    schema_change.commit(tx).await?;
     Ok(response)
 }
 

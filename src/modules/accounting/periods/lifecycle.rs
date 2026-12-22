@@ -201,6 +201,7 @@ pub async fn close_accounting_period(
     lock_schema_periods_exclusive(&mut tx, schema_id).await?;
     super::balance_carry_forward::lock_carry_forward_rules(&mut tx, request.period_id).await?;
     close_period_in_transaction(&mut tx, &request, closed_by_user_id, CloseMode::Requested).await?;
+    crate::modules::vat::settle(&mut tx, Some(closed_by_user_id)).await?;
     tx.commit().await.map_err(period_row_error)?;
     load_period(db_pool, request.period_id).await
 }
@@ -676,6 +677,7 @@ pub async fn reopen_accounting_period(
     }
     super::balance_carry_forward::clear_carry_forward_after_reopen(&mut tx, request.period_id, reopened_by_user_id)
         .await?;
+    crate::modules::vat::settle(&mut tx, Some(reopened_by_user_id)).await?;
     tx.commit().await.map_err(|error| {
         crate::error::internal(format!("Failed to commit period reopen: {error}"))
     })?;

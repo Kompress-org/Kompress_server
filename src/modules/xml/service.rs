@@ -227,7 +227,7 @@ pub(crate) async fn import(
     let schema_id = require_enabled(&mut tx, profile).await?;
     let kept = import_kept_on(db, &mut tx, indexer, writer, profile, template, xml).await?;
     let import = imports::get(&mut tx, schema_id, kept.import_id).await?;
-    tx.commit().await.map_err(crate::error::database)?;
+    crate::modules::vat::commit(tx, Some(writer.actor)).await?;
     let record = kept.pending.map(|pending| {
         pending.notify(indexer, profile);
         imported(template, &pending.inserted)
@@ -590,10 +590,7 @@ pub(crate) async fn create_planned_tables(
         )?;
         execute_table_definition(&mut tx, prepared).await?;
     }
-    schema_change
-        .commit(tx)
-        .await
-        .map_err(crate::error::internal)
+    schema_change.commit(tx).await
 }
 
 /// Saves the planned mapping and imports the sample document through it,

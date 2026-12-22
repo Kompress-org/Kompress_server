@@ -78,9 +78,7 @@ pub async fn set_table_indexes(
     }
     let (indexes, row_version) = store_table_indexes(&mut tx, &resolved, request.indexes).await?;
 
-    schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
-    })?;
+    schema_change.commit(tx).await?;
 
     Ok(SetTableIndexesResponse {
         success: true,

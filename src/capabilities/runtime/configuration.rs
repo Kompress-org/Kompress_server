@@ -318,9 +318,7 @@ pub(crate) async fn set_configuration(
     }
 
     let response = configuration(&mut *tx, &scope).await?;
-    schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit module configuration: {error}"))
-    })?;
+    schema_change.commit(tx).await?;
     Ok(response)
 }
 

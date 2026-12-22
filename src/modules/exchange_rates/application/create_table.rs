@@ -64,9 +64,7 @@ pub async fn create_custom_exchange_rates_table(
         &super::tables::custom_rates(),
     )
     .await?;
-    schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
-    })?;
+    schema_change.commit(tx).await?;
 
     Ok(CreateCustomExchangeRatesTableResponse {
         table_definition_id,

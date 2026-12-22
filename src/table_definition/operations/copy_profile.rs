@@ -120,9 +120,7 @@ pub async fn copy_profile(
     .await
     {
         Ok(stats) => {
-            schema_change.commit(tx).await.map_err(|e| {
-                crate::error::internal(format!("Failed to commit transaction: {}", e))
-            })?;
+            schema_change.commit(tx).await?;
             Ok(CopyProfileResponse {
                 success: true,
                 message: success_message(
@@ -261,6 +259,9 @@ async fn execute_copy_profile(
         &target_existing_tables,
         &mut warnings,
     )?;
+    warnings.extend(
+        crate::modules::vat::copy_warnings(tx, source_profile_name, source_schema_id, &source_table_ids).await?,
+    );
 
     for table in &source_tables {
         let target_table_id = mapped_table_id(&table_id_map, table.id)?;

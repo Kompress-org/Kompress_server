@@ -87,9 +87,6 @@ impl CapabilityRegistry {
                 output.push(result);
             }
         }
-        if phase == RowPhase::AfterWrite && context.table.is_global {
-            Module::shared_row(tx, context).await?;
-        }
         Ok(output)
     }
 

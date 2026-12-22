@@ -3506,7 +3506,7 @@ server-correction-reclassified = An issued or submitted correction cannot be pos
 server-correction-unposted-lines = Changing this correction to an ordinary invoice would leave existing lines unposted. Create a separate invoice.
 server-postman-remote-evidence = The provider returned invalid transfer evidence or an AS4 receipt that could not be linked to this transmission.
 
-server-vat-config = Select distinct document, line and summary tables, the required VAT fields and one currency source.
+server-vat-config = Choose one table for the documents and a different one for their lines.
 server-vat-protected = This table or column is in use by document VAT. Turn VAT off for the document before changing its structure.
 server-vat-read-only = The server calculates VAT rows and document totals. Edit the document lines instead.
 server-vat-column = Column { $table }.{ $column } must have type { $expected }.
@@ -3514,12 +3514,46 @@ server-vat-missing-column = Table { $table } has no column named { $column }. Ch
 server-vat-duplicate-column = Column { $table }.{ $column } was selected twice. Choose a separate column for each VAT field.
 server-vat-owner-column = The link { $table }.{ $column } must be the owner link to { $expected }.
 server-vat-computed-column = Column { $table }.{ $column } is already calculated. Choose a writable column.
-server-vat-invalid-rate = VAT category { $category } at { $rate } is not valid on { $date }. Check the document date and VAT rates.
-server-vat-incomplete = Line { $line } is missing a value in { $field }. Complete the line before issuing the document.
-server-vat-category = Unknown VAT category { $category }. Enter a UNCL5305 code.
-server-vat-pair = The rate on line { $line } does not match VAT category { $category }.
-server-vat-amount = A VAT amount exceeds the currency precision or supported range.
-server-vat-header = Fill in the document date and currency before issuing.
-server-vat-currency = Select a valid ISO currency for the document.
+server-vat-invalid-rate = { $document }: VAT category { $category } { $rate } is not valid on { $date }. Check the document date and the VAT rates table.
+server-vat-incomplete = { $document }: line { $line } has nothing in { $field }. Fill it in, then the totals are calculated.
+server-vat-category = { $document }: line { $line } has the unknown VAT category { $category }. Use S, AE, O, E, Z, K or G.
+server-vat-pair = { $document }: the rate on line { $line } does not match VAT category { $category }.
+server-vat-amount = { $document }: a VAT amount exceeds the currency precision or supported range.
+server-vat-header = { $document }: { $field } is empty. Fill it in, then the totals are calculated.
+server-vat-currency = { $document }: { $currency } is not a valid ISO currency code.
 server-vat-binding = Calculate document VAT and totals
-server-vat-ambiguous-rate = Multiple exemption reasons or codes apply to { $category } { $rate } on { $date }. Resolve the overlapping entries in the VAT rates table.
+server-vat-ambiguous-rate = { $document }: more than one exemption reason applies to { $category } { $rate } on { $date }. Resolve the overlapping entries in the VAT rates table.
+server-vat-global-profile = Document VAT is set up in a profile, not for the whole installation.
+server-vat-no-lines = { $document } has no lines. Add at least one before issuing it.
+server-vat-difference = { $document }: the stored totals differ from the calculated VAT. Unlock and save the document, then review it again before issuing.
+server-vat-cycle = Column { $column } depends on { $total }, which VAT calculates from it. Remove that dependency.
+server-vat-posting = Column { $column } is posted when the record is saved, before { $total } is calculated. VAT totals cannot be used there.
+server-vat-needs-column = Choose a column for { $field ->
+        [Date] the delivery or issue date
+        [Currency] the currency
+        [Owner] the link to the document
+        [Amount] the line amount without VAT
+        [Rate] the VAT rate
+        [Category] the VAT category
+        [Net] the total without VAT
+        [Tax] the VAT total
+        [Gross] the total with VAT
+        [SummaryOwner] the link from the summary to the document
+        [SummaryCategory] the summary category
+        [SummaryRate] the summary rate
+        [Base] the taxable amount
+        [Vat] the summary VAT amount
+       *[other] { $field }
+    }.
+server-vat-currency-source = Choose either a currency column or one fixed currency.
+server-vat-fixed-currency = { $currency } is not a valid ISO currency code.
+server-vat-other-table = Table { $table } is managed by another module or shared by all profiles. Choose an ordinary table of this profile.
+server-vat-already = Table { $table } already has VAT set up.
+server-vat-table-used = Table { $table } already has another role in document VAT. Choose a separate table for each role.
+server-vat-required-column = Column { $table }.{ $column } is empty until VAT is calculated, so it cannot be required. Turn the required setting off.
+server-vat-unknown-setting = The VAT settings contain something unknown: { $detail }
+server-vat-overwrite = VAT would replace or clear the totals of { $count } existing documents, such as { $documents }. Turn VAT on in the VAT settings, where the replacement can be confirmed.
+server-vat-missing-table = The VAT settings use table { $table }, but the imported file does not define it.
+server-vat-installed-differently = VAT is already set up differently for this document table.
+server-vat-plan = Calculate document VAT and totals. The server also creates: { $tables }
+server-vat-copy-skipped = VAT is not set up for the copied table { $table }, because not all tables it needs were copied

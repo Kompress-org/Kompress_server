@@ -456,6 +456,7 @@ impl CapabilityRegistry {
             {
                 let current = restrictions.entry(id).or_default();
                 current.required |= next.required;
+                current.required_error = current.required_error.or(next.required_error);
                 current.manual_index = current.manual_index.max(next.manual_index);
                 current.remove_error = current.remove_error.or(next.remove_error);
                 current.rename_error = current.rename_error.or(next.rename_error);
