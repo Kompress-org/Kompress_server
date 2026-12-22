@@ -3511,6 +3511,8 @@ server-correction-unposted-lines = Changing this correction to an ordinary invoi
 server-postman-remote-evidence = The provider returned invalid transfer evidence or an AS4 receipt that could not be linked to this transmission.
 
 server-calculation-cycle = Calculation loop in { $v0 }. Remove a dependency before saving.
+server-calculation-live-input = The formula for '{ $v0 }' reads the live value '{ $v1 }'. Use an owned or copied value.
+server-calculation-owned-held = This change also recalculates { $table } #{ $row }, which keeps the linked values it was locked with. Nothing was changed. Unlock that record if it is locked, restore its LOOKUPs and try again.
 server-calculation-live-posting = The live value '{ $v0 }' cannot post to a ledger. Use an owned or copied value.
 server-calculation-live-conversion = The live value '{ $v0 }' cannot determine a saved exchange rate or conversion. Use an owned or copied value.
 server-calculation-rate-waiting = Choose an exchange rate or add the missing quote.

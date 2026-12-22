@@ -757,6 +757,27 @@ pub(crate) async fn reject_direct_ledger_input(
     Ok(())
 }
 
+/// A formula's stored result follows its owner, so it may read the owner's
+/// fields as they are. The compiled flow refuses an owner's live values.
+pub(crate) async fn require_stored_input(
+    connection: &mut sqlx::PgConnection,
+    column_id: i64,
+    follow_link: bool,
+    input: &str,
+) -> Result<(), Status> {
+    let owned = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (
+             SELECT 1 FROM table_definition_columns link
+             JOIN table_definitions t ON t.id = link.table_definition_id
+             LEFT JOIN table_definition_link_projections p ON p.link_column_id = link.id AND p.output_column_id = $1
+             WHERE link.physical_name = t.lifecycle_policy->>'owner_link_column'
+               AND (p.output_column_id IS NOT NULL OR ($2 AND link.id = $1))
+         )",
+    ).bind(column_id).bind(follow_link).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    if owned { return Ok(()) }
+    require_copied_input(connection, column_id, follow_link, input).await
+}
+
 pub(crate) async fn require_copied_input(
     connection: &mut sqlx::PgConnection,
     column_id: i64,

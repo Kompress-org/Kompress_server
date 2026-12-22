@@ -6,7 +6,7 @@ mod storage;
 
 pub(super) use storage::Proposal;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Instant;
 
 use common::blueprint::ScriptEnforcement;
@@ -711,11 +711,14 @@ pub(super) async fn clear_pending(
 }
 
 
-/// A scheduled balance or aggregate can itself change a rate input.
-/// During an explicit rate traversal the caller already owns this work.
-pub(super) struct Scheduled<'a> {
-    pub review: Option<&'a mut super::ledger_review::Effects>,
-    pub cascade: &'a mut super::rate_cascade::CascadeChanges,
+/// What a recalculated row passes on to the rows depending on it.
+pub(super) struct Recalculated {
+    pub affected: Option<AffectedRecord>,
+    pub proposal: Option<Proposal>,
+    pub changed: BTreeSet<String>,
+    /// Columns only a ledger writes. They never appear in `changed`.
+    pub balances: Vec<String>,
+    pub owners: Option<OwnerChain>,
 }
 
 /// No client cells enter a dependent recalculation. The caller collects its
@@ -726,8 +729,8 @@ pub(super) async fn recalculate(
     table_id: i64,
     id: i64,
     actor: Option<Uuid>,
-    scheduled: Option<Scheduled<'_>>,
-) -> Result<(Option<AffectedRecord>, Option<Proposal>), Status> {
+    review: Option<&mut super::ledger_review::Effects>,
+) -> Result<Recalculated, Status> {
     use crate::catalog::shared::row_data::{read_stored_row, stored_row_select};
     use crate::catalog::shared::table_resolution::resolve_visible_table;
     use sqlx::Row;
@@ -773,7 +776,7 @@ pub(super) async fn recalculate(
         schema_id: table.schema_id, profile_name: profile, table_definition_id: table_id,
         table_name: &table_name, qualified_table: &relation,
     };
-    let (validated, _) = evaluated.validate(tx, table_context, actor, None).await?;
+    let (validated, owners) = evaluated.validate(tx, table_context, actor, None).await?;
     if validated.moves_owner() {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-owner-refresh"));
     }
@@ -783,7 +786,16 @@ pub(super) async fn recalculate(
         changed.contains(&column.accepted)
             || column.member.as_ref().is_some_and(|member| changed.contains(&member.link))
     });
-    let before_rates = if rate_change && let Some(review) = scheduled.as_ref().and_then(|s| s.review.as_deref()) {
+    // A plain save may settle an owned amount for the first time. Replacing
+    // a rate it already accepted needs the owner's review.
+    let inherited = schema.conversions.iter().zip(&saved)
+        .filter(|(column, _)| column.owner_rate.is_some() && changed.contains(&column.accepted))
+        .map(|(_, rate)| rate.accepted.is_some()).collect::<Vec<_>>();
+    if !inherited.is_empty() {
+        let replaces = inherited.contains(&true);
+        super::rate_cascade::authorize(tx, table_id, actor, review.as_deref(), replaces).await?;
+    }
+    let before_rates = if rate_change && let Some(review) = review.as_deref() {
         let reader = super::ledger_correction::Table::for_review(tx, &review.role, profile, &table_name).await?;
         let before = reader.read(tx, id).await?;
         Some((reader, before))
@@ -817,24 +829,13 @@ pub(super) async fn recalculate(
     } else {
         written.finish(tx, profile).await?.affected
     };
-    if rate_change && let Some(mut work) = scheduled {
-        let context = conversion::SaveContext {
-            profile_name: profile, table_definition_id: table_id, source: &schema.source,
-            names: &schema.names, record_id: id, actor,
-        };
-        *work.cascade = Box::pin(super::rate_cascade::after_settlement(
-            tx, &context, &schema.conversions, &saved, Some(&rates), work.review.as_deref_mut(),
-        )).await?;
-        let final_proposal = if work.cascade.has_children {
-            let (owner, final_proposal) = Box::pin(recalculate(tx, profile, table_id, id, actor, None)).await?;
-            work.cascade.records.extend(owner);
-            final_proposal
-        } else { proposal };
-        if let (Some((reader, before)), Some(review)) = (before_rates, work.review) {
-            let after = reader.read(tx, id).await?;
-            review.capture_conversions(tx, &reader, id, &before, &after).await?;
-        }
-        return Ok((affected, final_proposal));
+    if let (Some((reader, before)), Some(review)) = (before_rates, review) {
+        let after = reader.read(tx, id).await?;
+        review.capture_conversions(tx, &reader, id, &before, &after).await?;
     }
-    Ok((affected, proposal))
+    Ok(Recalculated {
+        affected, proposal, owners,
+        changed: changed.into_iter().collect(),
+        balances: schema.columns.iter().filter(|column| is_ledger_backed(column)).map(|column| column.name.clone()).collect(),
+    })
 }

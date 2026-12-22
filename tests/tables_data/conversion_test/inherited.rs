@@ -19,7 +19,7 @@ pub(super) async fn owned(f: &Fixture, table: &str, selection: ColumnDefinition)
     owned_columns(f, table, "quotes", vec![quote_date(), selection, price]).await
 }
 
-async fn owned_columns(
+pub(super) async fn owned_columns(
     f: &Fixture,
     table: &str,
     parent: &str,

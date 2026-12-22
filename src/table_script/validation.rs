@@ -583,11 +583,11 @@ pub(crate) async fn validate_script_column_references(
                     connection, column.id,
                 ).await?;
             }
-            crate::table_definition::operations::link_column_projection::require_copied_input(
+            crate::table_definition::operations::link_column_projection::require_stored_input(
                 connection, link.column_id, true, &input,
             ).await?;
         } else if let Some(column) = referenced_column {
-            crate::table_definition::operations::link_column_projection::require_copied_input(
+            crate::table_definition::operations::link_column_projection::require_stored_input(
                 connection, column.id, false, &input,
             ).await?;
         }

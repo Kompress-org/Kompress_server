@@ -32,6 +32,7 @@ use crate::common::{
 };
 
 mod dependents;
+mod document;
 mod inherited;
 mod history;
 mod order;

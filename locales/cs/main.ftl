@@ -3511,6 +3511,8 @@ server-correction-unposted-lines = Po změně této opravné faktury na běžnou
 server-postman-remote-evidence = Poskytovatel vrátil neplatný doklad o přenosu nebo potvrzení AS4, které se nepodařilo přiřadit k tomuto přenosu.
 
 server-calculation-cycle = Výpočty tvoří cyklus v { $v0 }. Před uložením odstraňte jednu závislost.
+server-calculation-live-input = Vzorec pro '{ $v0 }' čte aktuální hodnotu '{ $v1 }'. Použijte vlastní nebo zkopírovanou hodnotu.
+server-calculation-owned-held = Tato změna přepočítá také záznam { $table } č. { $row }, který si drží propojené hodnoty z doby uzamčení. Nic se nezměnilo. Pokud je záznam uzamčený, odemkněte jej, obnovte jeho hodnoty LOOKUP a zkuste to znovu.
 server-calculation-live-posting = Z aktuální hodnoty '{ $v0 }' nelze účtovat. Použijte vlastní nebo zkopírovanou hodnotu.
 server-calculation-live-conversion = Aktuální hodnota '{ $v0 }' nemůže určovat uložený kurz nebo přepočet. Použijte vlastní nebo zkopírovanou hodnotu.
 server-calculation-rate-waiting = Vyberte kurz nebo doplňte chybějící kurz.

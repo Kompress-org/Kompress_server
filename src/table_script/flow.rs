@@ -28,6 +28,10 @@ struct Flow {
     balances: BTreeSet<i64>,
     conversions: BTreeSet<i64>,
     posters: BTreeMap<i64, Poster>,
+    /// What a formula reads from another row, as (input, output). A stored
+    /// result follows its owner, so only a value read live is refused.
+    linked: BTreeSet<(i64, i64)>,
+    unowned: BTreeSet<(i64, i64)>,
 }
 
 /// Everything one column posts is replaced together, so it waits for all
@@ -119,6 +123,14 @@ impl Flow {
                 path.push(column);
                 column = *self.inputs[&column].first().expect("unresolved predecessor");
             }
+        }
+        let unowned = self.unowned.first()
+            .or_else(|| self.linked.iter().find(|(input, _)| self.live.contains(input)));
+        if let Some(&(input, output)) = unowned {
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument, "server-calculation-live-input",
+                &[("v0", label(output)), ("v1", label(input))],
+            ));
         }
         for (blocked, key) in [
             (&self.postings, "server-calculation-live-posting"),
@@ -250,6 +262,7 @@ async fn load(
     let field = |table, name: &str| fields.get(&(table, name)).copied();
     let table_ids = graph.tables.iter().map(|t| (t.table_name.as_str(), t.id)).collect::<HashMap<_, _>>();
     let mut owners = HashMap::new();
+    let mut owner_links = BTreeSet::new();
     let mut modes = HashMap::new();
     for (id, mode, child, parent, owner) in sqlx::query_as::<_, (i64, i16, String, String, Option<String>)>(
         "SELECT l.column_id, l.mode, child.table_name, parent.table_name, c.physical_name
@@ -262,10 +275,19 @@ async fn load(
     ).bind(schema).fetch_all(&mut **tx).await.map_err(internal)? {
         modes.insert(id, parse_link_mode(mode)?);
         if let Some(link) = owner {
+            owner_links.insert(id);
             owners.insert(child, (parent, link));
         }
     }
 
+    let projections = sqlx::query_as::<_, (i64, i64, i64, i16)>(
+        "SELECT p.output_column_id, p.link_column_id, p.source_column_id, p.mode
+         FROM table_definition_link_projections p
+         JOIN table_definition_columns c ON c.id = p.output_column_id
+         WHERE c.table_definition_id = ANY($1)",
+    ).bind(&tables).fetch_all(&mut **tx).await.map_err(internal)?;
+    let lookups = projections.iter().filter(|(.., mode)| *mode == LinkMode::Lookup as i16)
+        .map(|(output, ..)| *output).collect::<BTreeSet<_>>();
     let mut flow = Flow::default();
     for script in &graph.scripts {
         let output = field(script.table_id, &script.target_column)
@@ -299,14 +321,15 @@ async fn load(
                         let pinned = dependency.link_column_id.is_some_and(|link| {
                             modes.get(&link) == Some(&LinkMode::Copied)
                         });
-                        let kind = if pinned {
-                            Kind::Pinned
-                        } else if dependency.link_column_id.is_some() {
-                            Kind::Live
-                        } else {
-                            Kind::Owned
-                        };
-                        flow.edge(input, output, kind);
+                        if !pinned {
+                            match dependency.link_column_id {
+                                Some(link) if !owner_links.contains(&link) => { flow.unowned.insert((input, output)); }
+                                Some(_) => { flow.linked.insert((input, output)); }
+                                None if lookups.contains(&input) => { flow.linked.insert((input, output)); }
+                                None => {}
+                            }
+                        }
+                        flow.edge(input, output, if pinned { Kind::Pinned } else { Kind::Owned });
                     }
                 }
                 ScriptDependencyContext::LedgerEffect { column, .. } => {
@@ -316,15 +339,16 @@ async fn load(
             }
         }
     }
-    for (output, link, source, mode) in sqlx::query_as::<_, (i64, i64, i64, i16)>(
-        "SELECT p.output_column_id, p.link_column_id, p.source_column_id, p.mode
-         FROM table_definition_link_projections p
-         JOIN table_definition_columns c ON c.id = p.output_column_id
-         WHERE c.table_definition_id = ANY($1)",
-    ).bind(&tables).fetch_all(&mut **tx).await.map_err(internal)? {
+    for (output, link, source, mode) in projections {
         let pinned = parse_link_mode(mode)? == LinkMode::Copied;
         flow.edge(link, output, Kind::Owned);
-        flow.edge(source, output, if pinned { Kind::Pinned } else { Kind::Live });
+        flow.edge(source, output, if pinned {
+            Kind::Pinned
+        } else if owner_links.contains(&link) {
+            Kind::Owned
+        } else {
+            Kind::Live
+        });
     }
     for (output, input) in conversion_inputs(tx, &tables).await? {
         flow.conversions.insert(output);
@@ -341,6 +365,56 @@ async fn load(
         flow.post(source, std::iter::once(link).chain(date), target);
     }
     Ok((tables, graph, flow))
+}
+
+/// One field of an owner that its owned rows calculate with. A LOOKUP shows
+/// it as `output` without storing it, so the readers of `output` follow too.
+/// `calculates` is false when the rows only show it.
+#[derive(sqlx::FromRow)]
+pub(crate) struct OwnedReader {
+    pub(crate) table: i64,
+    pub(crate) owner_link: String,
+    pub(crate) input: String,
+    pub(crate) output: Option<String>,
+    pub(crate) calculates: bool,
+}
+
+/// Together with the owner's rows these are one document. A COPIED value
+/// keeps what it was and an ordinary link is read when it is needed.
+pub(crate) async fn owned_readers(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: i64,
+) -> Result<Vec<OwnedReader>, Status> {
+    sqlx::query_as(
+        "SELECT child.id AS \"table\", col.physical_name AS owner_link, reads.input, reads.output, reads.calculates
+         FROM active_table_definitions parent
+         JOIN table_definition_links link ON link.linked_table_id = parent.id
+         JOIN active_table_definitions child ON child.id = link.source_table_id AND child.schema_id = parent.schema_id
+         JOIN table_definition_columns col ON col.id = link.column_id
+             AND col.physical_name = child.lifecycle_policy->>'owner_link_column'
+         CROSS JOIN LATERAL (
+             SELECT d.context_info->>'column' AS input, NULL AS output, TRUE AS calculates
+             FROM script_dependencies d
+             WHERE d.link_column_id = col.id AND d.dependency_type = 'column_access' AND link.mode = $2
+             UNION
+             SELECT source.physical_name, output.physical_name, EXISTS (
+                 SELECT 1 FROM script_dependencies d
+                 WHERE d.target_table_id = child.id AND d.context_info->>'column' = output.physical_name
+             )
+             FROM table_definition_link_projections p
+             JOIN table_definition_columns source ON source.id = p.source_column_id
+             JOIN table_definition_columns output ON output.id = p.output_column_id
+             WHERE p.link_column_id = col.id AND p.mode = $2
+             UNION
+             SELECT inherited.physical_name, NULL, FALSE
+             FROM table_definition_rates rate
+             JOIN table_definition_columns selection ON selection.id = rate.rate_column_id
+             JOIN table_definition_columns inherited ON inherited.id = rate.owner_rate_column_id
+             WHERE selection.table_definition_id = child.id AND inherited.table_definition_id = parent.id
+         ) reads
+         WHERE parent.id = $1
+         ORDER BY child.id",
+    ).bind(owner).bind(LinkMode::Lookup as i16).fetch_all(&mut **tx).await.map_err(internal)
 }
 
 /// A stored aggregate can only cross ownership links. A membership change
@@ -418,6 +492,20 @@ mod tests {
         flow.edge(3, 4, Kind::Pinned);
         flow.post(4, [], 5);
         assert_eq!(flow.order(|id| id.to_string()).unwrap().0, BTreeSet::from([2, 3]));
+    }
+
+    #[test]
+    fn a_formula_never_stores_a_live_value_of_its_owner() {
+        let mut flow = Flow::default();
+        flow.edge(1, 2, Kind::Owned);
+        flow.linked.insert((1, 2));
+        assert!(flow.order(|id| id.to_string()).unwrap().0.is_empty());
+
+        let mut flow = Flow::default();
+        flow.edge(1, 2, Kind::Live);
+        flow.edge(2, 3, Kind::Owned);
+        flow.linked.insert((2, 3));
+        assert!(flow.order(|id| id.to_string()).unwrap_err().message().contains('3'));
     }
 
     #[test]

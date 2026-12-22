@@ -815,6 +815,25 @@ async fn sync_freeze_states(
     Ok(())
 }
 
+/// The first of these rows that keeps the linked values it was locked with.
+pub(crate) async fn first_held(
+    tx: &mut PgConnection,
+    schema_id: i64,
+    table_definition_id: i64,
+    row_ids: &[i64],
+) -> Result<Option<i64>, Status> {
+    sqlx::query_scalar(
+        "SELECT MIN(row_id) FROM table_row_lookup_suspensions
+         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = ANY($3)",
+    )
+    .bind(schema_id)
+    .bind(table_definition_id)
+    .bind(row_ids)
+    .fetch_one(tx)
+    .await
+    .map_err(crate::error::internal)
+}
+
 /// Refuses a generic write the row's locks forbid. `changed_physical_columns`
 /// covers explicit and calculated edits as well as LOOKUP restoration.
 pub async fn guard_row_mutation(

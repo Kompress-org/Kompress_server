@@ -217,11 +217,12 @@ pub(super) async fn restore_row_in_transaction(
     copies: &super::copied_fields::Plan,
     owner_review: Option<RecordChangeReview>,
     snapshot: &serde_json::Value,
+    batch: &mut super::dependents::Pending,
 ) -> Result<PutTableDataResponse, Status> {
     Box::pin(put_table_data_attempt_with_transaction(
         pool, request, indexer, "UTC", Some(phone_country), false, &[], None,
         Some(actor), Some(tx),
-        UpdatePurpose::Restore { version: from_version, already_preserved, copies, snapshot }, owner_review, None, None,
+        UpdatePurpose::Restore { version: from_version, already_preserved, copies, snapshot }, owner_review, None, Some(batch),
     )).await
 }
 
@@ -832,14 +833,6 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     )
     .await?;
 
-    let save_context = crate::column_types::conversion::SaveContext {
-        profile_name: &profile_name,
-        table_definition_id: table_def.id,
-        source,
-        names: &table_def.names,
-        record_id,
-        actor: selected_by_user_id,
-    };
     if bound.is_empty() && capability_options.is_none() && terms.is_none() {
         return Ok(PutTableDataResponse {
             success: true,
@@ -875,27 +868,11 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     }
     #[cfg(feature = "custom_eshop")]
     let stock = crate::modules::eshop::StockTarget::lock(&mut tx, capability_values).await?;
-    let cascade = Box::pin(super::rate_cascade::after_settlement(
-        tx, &save_context, conversions, &saved_conversions, rate_review.as_ref(),
-        effects_review.as_deref_mut(),
-    )).await?;
-    // The owner's new acceptance drives the lines. Only after every line has
+    // The owner's new fields drive its lines. Only after every line has
     // settled can the owner's totals and effects be final.
     pending.owners(tx, table_def.id, history.owners.as_ref()).await?;
-    for record in cascade.changed {
-        pending.live.changed(record);
-    }
-    for proposal in cascade.proposals {
-        pending.propose(Some(proposal));
-    }
-    let (settled_owner, proposal) = if cascade.has_children {
-        Box::pin(super::write_pipeline::recalculate(
-            tx, &profile_name, table_def.id, updated_id, selected_by_user_id, None,
-        )).await?
-    } else {
-        (None, stored.proposal())
-    };
-    pending.propose(proposal);
+    pending.changed(tx, table_def.id, updated_id, &changed.iter().cloned().collect()).await?;
+    pending.propose(stored.proposal());
     let dependents = if deferred {
         super::dependents::Changes::default()
     } else {
@@ -960,7 +937,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     // Posting can set the row's conversion link.
     let committed = stored.finish(tx, &profile_name).await?;
     let affected_records = super::dependents::merged(committed.affected.into_iter()
-        .chain(settled_owner).chain(cascade.records).chain(dependents.records));
+        .chain(dependents.records));
     if let TransactionScope::Owned(mut tx) = transaction {
         if let Some(options) = &capability_options {
             options.values().rows_written(&mut tx).await?;

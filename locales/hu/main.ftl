@@ -3511,6 +3511,8 @@ server-correction-unposted-lines = Ha ezt a helyesbítő számlát normál szám
 server-postman-remote-evidence = A szolgáltató érvénytelen átviteli igazolást adott, vagy az AS4-nyugta nem kapcsolható ehhez az átvitelhez.
 
 server-calculation-cycle = Körkörös számítás itt: { $v0 }. Mentés előtt távolítson el egy függőséget.
+server-calculation-live-input = A(z) '{ $v0 }' képlete a(z) '{ $v1 }' élő értéket olvassa. Használjon saját vagy másolt értéket.
+server-calculation-owned-held = Ez a módosítás a(z) { $table } #{ $row } rekordot is újraszámítaná, amely a zároláskor érvényes kapcsolt értékeket őrzi. Semmi sem változott. Ha a rekord zárolva van, oldja fel, állítsa vissza a LOOKUP értékeit, majd próbálja újra.
 server-calculation-live-posting = A(z) '{ $v0 }' élő érték nem könyvelhető. Használjon saját vagy másolt értéket.
 server-calculation-live-conversion = A(z) '{ $v0 }' élő érték nem határozhat meg mentett árfolyamot vagy átváltást. Használjon saját vagy másolt értéket.
 server-calculation-rate-waiting = Válasszon árfolyamot vagy adja meg a hiányzó árfolyamot.

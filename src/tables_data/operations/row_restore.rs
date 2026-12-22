@@ -1075,6 +1075,8 @@ pub(crate) async fn run(
             &mut tx, &table.target, &table.source, request.id, actor, Some(request.version),
         ).await?;
     }
+    // Owned rows settle once, after every selected row has its saved values.
+    let mut dependents = super::dependents::Pending::default();
     // A parent's snapshot may have advanced this child's revision during
     // this transaction. Every input revision above is bound to the review.
     for edit in edits.iter_mut().filter(|edit| edit.writes()) {
@@ -1090,7 +1092,7 @@ pub(crate) async fn run(
         } else { None };
         put_table_data::restore_row_in_transaction(
             pool, &mut tx, update, actor, indexer, phone_country, edit.member.version,
-            already_preserved, &edit.copies, owner_review, &edit.snapshot,
+            already_preserved, &edit.copies, owner_review, &edit.snapshot, &mut dependents,
         ).await?;
     }
 
@@ -1146,6 +1148,22 @@ pub(crate) async fn run(
         }
     }
 
+    for edit in &edits {
+        let table = &edit.member.table;
+        let rates = table.rates.read(&mut tx, &table.source, edit.member.id).await?;
+        let groups = super::rate_cascade::changed_rates(&table.rates.columns, &edit.rates_before, &rates);
+        if !groups.is_empty() {
+            super::rate_cascade::validate_restored_children(
+                &mut tx, &request.profile_name, table.target.table_definition_id, edit.member.id, actor, role, &groups,
+            ).await?;
+        }
+    }
+    let settled = Box::pin(dependents.finish(&mut tx, &request.profile_name, Some(actor), None)).await?;
+    // A restore must never replay or reverse historical ledger effects.
+    if !settled.targets.is_empty() {
+        return Err(crate::i18n::status(Code::FailedPrecondition, "server-row-restore-ledger"));
+    }
+
     let mut final_revision = None;
     for edit in &edits {
         let (after, changes) = edit.actual_changes(&mut tx).await?;
@@ -1155,15 +1173,6 @@ pub(crate) async fn run(
             &mut tx, role, &request.profile_name, &table.target.table_name, &table.visibility, edit.member.id,
             crate::capabilities::RowMutation::Update, &edit.rates_before, &rates, &mut proof,
         ).await?;
-        let changed_groups = super::rate_cascade::changed_rates(
-            &table.rates.columns, &edit.rates_before, &rates,
-        );
-        if !changed_groups.is_empty() {
-            super::rate_cascade::validate_restored_children(
-                &mut tx, &request.profile_name, table.target.table_definition_id, edit.member.id, actor, role,
-                &changed_groups,
-            ).await?;
-        }
         match edit.member.slot {
             Some(slot) => {
                 response.items[slot].changes = changes;

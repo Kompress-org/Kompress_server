@@ -18,12 +18,11 @@ use uuid::Uuid;
 
 use super::ledger_review::Effects;
 use super::write_pipeline::{self, Proposal};
-use crate::catalog::shared::table_source;
+use crate::catalog::shared::table_source::{self, quote};
 use crate::error::internal;
 use crate::ledgers::{ContributionOrigin, TouchedTarget};
-use crate::table_definition::lifecycle_policy::load_table_lifecycle_policy;
-use crate::table_script::flow::{owner_consumers, posting_stages};
-use crate::tables_data::row_locks::{self, OwnerChain};
+use crate::table_script::flow::{OwnedReader, owned_readers, owner_consumers, posting_stages};
+use crate::tables_data::row_locks::OwnerChain;
 
 type Record = (i64, i64);
 
@@ -43,6 +42,7 @@ pub(crate) async fn repost_pending(
 pub(crate) struct Pending {
     pub(super) live: live::Readers,
     owners: BTreeMap<i64, BTreeSet<i64>>,
+    readers: BTreeMap<i64, Vec<OwnedReader>>,
     dirty: BTreeSet<Record>,
     proposals: BTreeMap<Record, Proposal>,
     deleted: BTreeSet<Record>,
@@ -107,6 +107,59 @@ impl Pending {
         Ok(())
     }
 
+    /// Owned rows calculate with their owner's fields. Only fields that
+    /// really changed reach them, and a row that ends up the same is not
+    /// written. A row that was locked keeps its linked values until they are
+    /// restored. It could not follow, so it refuses the change of its owner.
+    pub(super) async fn changed(
+        &mut self,
+        tx: &mut Transaction<'_, Postgres>,
+        table: i64,
+        id: i64,
+        columns: &BTreeSet<String>,
+    ) -> Result<(), Status> {
+        let mut next = vec![(table, vec![id], columns.clone())];
+        while let Some((owner, ids, columns)) = next.pop() {
+            if !self.readers.contains_key(&owner) {
+                self.readers.insert(owner, owned_readers(tx, owner).await?);
+            }
+            let mut children = BTreeMap::<(i64, String), (BTreeSet<String>, bool)>::new();
+            for reader in self.readers[&owner].iter().filter(|reader| columns.contains(&reader.input)) {
+                let (shown, calculates) = children.entry((reader.table, reader.owner_link.clone())).or_default();
+                shown.extend(reader.output.clone());
+                *calculates |= reader.calculates;
+            }
+            for ((child, link), (shown, calculates)) in children {
+                let source = table_source::load(&mut **tx, child).await?;
+                let rows = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+                    "SELECT id FROM {} WHERE {} = ANY($1) AND NOT deleted AND ({}) ORDER BY id",
+                    source.physical_relation(), quote(&link), source.scope_predicate(),
+                ))).bind(&ids).fetch_all(&mut **tx).await.map_err(internal)?;
+                if rows.is_empty() { continue }
+                if calculates && let Some(row) = crate::tables_data::row_locks::first_held(
+                    tx, source.schema_id, child, &rows,
+                ).await? {
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::FailedPrecondition, "server-calculation-owned-held",
+                        &[("table", source.relation.clone()), ("row", row.to_string())],
+                    ));
+                }
+                self.dirty.extend(rows.iter().map(|row| (child, *row)));
+                if shown.is_empty() { continue }
+                // A shown value changes without a write to its row. Its own
+                // readers and a total over it still have to follow.
+                if !self.owners.contains_key(&child) {
+                    self.owners.insert(child, owner_consumers(tx, child).await?);
+                }
+                if self.owners[&child].contains(&owner) {
+                    self.dirty.extend(ids.iter().map(|id| (owner, *id)));
+                }
+                next.push((child, rows, shown));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) async fn finish(
         self,
         tx: &mut Transaction<'_, Postgres>,
@@ -136,30 +189,20 @@ impl Pending {
                 for key @ (_, id) in rows_for(&self.dirty, table) {
                     self.dirty.remove(&key);
                     if self.deleted.contains(&key) { continue }
-                    // A ledger target can itself be an owned line.
-                    if self.result.targets.contains(&key) {
-                        let policy = load_table_lifecycle_policy(&mut **tx, table).await?;
-                        if policy.owner_link_column.is_some() {
-                            let source = table_source::load(&mut **tx, table).await?;
-                            let owners = row_locks::guard_stored_owners(tx, &source, table, &policy, id).await?;
-                            self.owners(tx, table, owners.as_ref()).await?;
-                        }
-                    }
                     self.live.before(tx, profile, key, None, review.is_some()).await?;
-                    let mut cascade = super::rate_cascade::CascadeChanges::default();
-                    let work = write_pipeline::Scheduled { review: review.as_deref_mut(), cascade: &mut cascade };
-                    let (affected, proposal) = Box::pin(write_pipeline::recalculate(
-                        tx, profile, table, id, actor, Some(work),
+                    let mut row = Box::pin(write_pipeline::recalculate(
+                        tx, profile, table, id, actor, review.as_deref_mut(),
                     )).await?;
-                    self.result.records.extend(affected);
-                    self.result.records.extend(cascade.records);
-                    for row in cascade.changed {
-                        self.live.changed(row);
+                    // The ledger wrote the balance before this calculation.
+                    if self.result.targets.contains(&key) {
+                        row.changed.extend(row.balances);
                     }
-                    for child in cascade.proposals {
-                        self.propose(Some(child));
+                    if !row.changed.is_empty() {
+                        self.owners(tx, table, row.owners.as_ref()).await?;
+                        self.changed(tx, table, id, &row.changed).await?;
                     }
-                    self.propose(proposal);
+                    self.result.records.extend(row.affected);
+                    self.propose(row.proposal);
                 }
             }
             for (key, proposal) in std::mem::take(&mut self.proposals) {
