@@ -481,8 +481,8 @@ pub(super) mod database {
     const RECEIVED_INVOICE: &str = "Peppol invoice (received)";
     const RECEIVED_CREDIT_NOTE: &str = "Peppol credit note (received)";
 
-    /// Builds the SK eFaktúra setup through the generic APIs only. The bundled
-    /// preset is this profile's blueprint.
+    /// Standalone XML fixture for transport tests. The packaged templates
+    /// require a reviewed revision and cannot send a live record.
     pub(in crate::modules::einvoicing) async fn build_preset(db: &DatabaseContext) {
         create_table(
             db,
@@ -619,46 +619,154 @@ pub(super) mod database {
         .unwrap();
     }
 
-    /// The bundled preset builds the same profile as the recipe. Run with
-    /// `UPDATE_EINVOICING_PRESETS=1` to rewrite it after changing the recipe.
-    #[sqlx::test(migrations = false)]
-    async fn the_bundled_preset_is_the_recipe(pool: sqlx::PgPool) {
-        let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
-        // `setup` inserts the profile directly, while an import into a new
-        // profile provisions the quantity ledger as a real profile has it.
-        let schema: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
-            .bind(PROFILE)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        let mut tx = pool.begin().await.unwrap();
-        crate::ledgers::numeric::provision_quantity_ledger_system_table(&mut tx, schema, PROFILE)
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-        build_preset(&db).await;
-        let mapping = crate::modules::xml::service::get_mapping(&db, PROFILE, MAPPING).await.unwrap();
-        assert!(mapping.nodes.iter().any(|node| node.path == "cbc:TaxPointDate" && node.column == "Tax point date"));
-        let mut exported: serde_json::Value =
-            serde_json::from_str(&export_blueprint(&db, PROFILE).await).unwrap();
-        exported["source_profile"] = "sk_efaktura".into();
+    #[test]
+    fn the_bundled_preset_is_the_recipe() {
+        let recipe = presets::recipe(crate::documents::DocumentFormat::Typst);
         if std::env::var_os("UPDATE_EINVOICING_PRESETS").is_some() {
             std::fs::write(
                 concat!(
                     env!("CARGO_MANIFEST_DIR"),
                     "/src/modules/einvoicing/presets/sk_efaktura_peppol_bis3.json"
                 ),
-                format!("{}\n", serde_json::to_string_pretty(&exported).unwrap()),
+                format!("{}\n", serde_json::to_string_pretty(&recipe).unwrap()),
             )
             .unwrap();
             return;
         }
-        let imported_profile = "bundled_preset";
-        import_blueprint(&db, imported_profile, presets::SK_EFAKTURA, writer.actor).await;
-        let mut bundled: serde_json::Value =
-            serde_json::from_str(&export_blueprint(&db, imported_profile).await).unwrap();
-        bundled["source_profile"] = "sk_efaktura".into();
-        assert_eq!(exported, bundled);
+        let bundled: serde_json::Value = serde_json::from_str(presets::SK_EFAKTURA).unwrap();
+        assert_eq!(recipe, bundled);
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn both_presets_import_and_bind_the_same_erp_values_to_the_design_and_xml(pool: sqlx::PgPool) {
+        use crate::documents::{self, DocumentFormat};
+        let (db, writer) = setup(&pool, &[]).await;
+        let setups = presets::all();
+        assert_eq!(setups.len(), 2);
+        let mut invoice_xml = None;
+        for (setup, format, profile) in [
+            (&setups[0], DocumentFormat::Typst, "typst_invoices"),
+            (&setups[1], DocumentFormat::PlainText, "text_invoices"),
+        ] {
+            import_blueprint(&db, profile, &setup.blueprint_json, writer.actor).await;
+            import_blueprint(&db, profile, &setup.blueprint_json, writer.actor).await;
+            let exported = common::blueprint::parse(&export_blueprint(&db, profile).await).unwrap();
+            assert!(exported.tables.iter().any(|table| table.name == "sadzby_dph"));
+            let templates = documents::list_enabled_document_templates(&db, profile).await.unwrap();
+            let [template] = templates.as_slice() else { panic!("expected one invoice design") };
+            assert_eq!(template.format, format);
+
+            // Use an ordinary live customer link and a price copied when the product is chosen.
+            let column = |name: &str, ty: &str| td::ColumnDefinition {
+                name: name.into(), field_type: ty.into(), ..Default::default()
+            };
+            for (name, field) in [
+                ("customers", column("Company", "text")),
+                ("products", td::ColumnDefinition {
+                    currency: "EUR".into(), ..column("Price", "money")
+                }),
+            ] {
+                crate::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
+                    profile_name: profile.into(), table_name: name.into(), columns: vec![field], ..Default::default()
+                }).await.unwrap();
+            }
+            for (table, link, target, mode, output, source) in [
+                ("einvoices", "Customer", "customers", td::LinkMode::Lookup, "Buyer name", "Company"),
+                ("einvoice_lines", "Product", "products", td::LinkMode::Copied, "Unit price", "Price"),
+            ] {
+                crate::table_definition::add_table_columns(&db, td::AddTableColumnsRequest {
+                    profile_name: profile.into(), table_name: table.into(),
+                    columns: vec![
+                        td::ColumnDefinition { link_mode: mode.into(), ..column(link, &format!("link({target})")) },
+                        td::ColumnDefinition {
+                            name: output.into(),
+                            linked_value: Some(td::LinkedValueDefinition {
+                                link_column: link.into(), source_column: source.into(),
+                                mode: mode.into(), overridable: mode == td::LinkMode::Copied,
+                            }),
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                }).await.unwrap();
+            }
+            let customer = insert(&db, profile, "customers", &[("Company", "Odberateľ a.s.")]).await;
+            let product = insert(&db, profile, "products", &[("Price", "10.00")]).await;
+            let seller = insert(&db, profile, "einvoice_sellers", &[
+                ("Name", "Dodávateľ s.r.o."), ("Registration ID", "12345678"), ("Tax ID", "2020123456"),
+                ("VAT ID", "SK2020123456"), ("VAT category", "S"), ("Country", "Slovensko"),
+                ("Street", "Hlavná 1"), ("City", "Bratislava"), ("Postal code", "81101"),
+            ]).await;
+            let invoice = insert(&db, profile, "einvoices", &[
+                ("Number", "FA-42"), ("Seller", &seller.to_string()), ("Customer", &customer.to_string()),
+                ("Buyer registration ID", "87654321"), ("Buyer tax ID", "2020654321"), ("Buyer country", "SK"),
+                ("Buyer street", "Dlhá 2"), ("Buyer city", "Košice"), ("Buyer postal code", "04001"),
+                ("Buyer reference", "PO-42"), ("Issue date", "2027-01-05"), ("Due date", "2027-01-19"),
+                ("Delivery date", "2027-01-04"), ("Payment means", "10"),
+            ]).await;
+            insert(&db, profile, "einvoice_lines", &[
+                ("Invoice", &invoice.to_string()), ("Product", &product.to_string()), ("Line ID", "1"),
+                ("Item", "Stolička"), ("Quantity", "2"), ("Unit", "ks"), ("VAT rate", "23"),
+            ]).await;
+            let draft = documents::list_documents(&db, profile, Some(&template.template_name), None, Some("einvoices"), Some(invoice), 1)
+                .await.unwrap().pop().unwrap();
+            assert_eq!(draft.data["buyer"]["name"], "Odberateľ a.s.");
+            assert_eq!(draft.data["lines"][0]["amount"], "20.00");
+            assert_eq!(draft.data["vat"][0]["tax"], "4.60");
+            assert_eq!(draft.data["payable"], "24.60");
+            let mut tx = db.begin().await.unwrap();
+            let xml = documents::render_invoice_xml(&mut tx, &draft, MAPPING).await.unwrap();
+            tx.rollback().await.unwrap();
+            assert!(xml.contains("<cbc:RegistrationName>Odberateľ a.s.</cbc:RegistrationName>"));
+            assert!(xml.contains(r#"<cbc:InvoicedQuantity unitCode="H87">2</cbc:InvoicedQuantity>"#));
+            assert!(xml.contains(r#"<cbc:PayableAmount currencyID="EUR">24.60</cbc:PayableAmount>"#));
+            assert!(xml.contains("<cbc:TaxPointDate>2027-01-04</cbc:TaxPointDate>"));
+            if let Some(first) = invoice_xml.replace(xml.clone()) {
+                assert_eq!(xml, first);
+            }
+            if format == DocumentFormat::PlainText {
+                let text = common::text_template::render(&template.source_code, &draft.data).unwrap();
+                for expected in ["FAKTÚRA č. FA-42", "Odberateľ a.s.", "Stolička", "24.60 EUR"] {
+                    assert!(text.contains(expected), "{text}");
+                }
+            }
+
+            for (code, title, mapping, root) in [
+                ("381", "DOBROPIS", "Peppol credit note", "CreditNote"),
+                ("384", "OPRAVNÁ FAKTÚRA", MAPPING, "Invoice"),
+            ] {
+                let correction = insert(&db, profile, "einvoices", &[
+                    ("Number", &format!("OP-{code}")), ("Type code", code),
+                    ("Original invoice number", "FA-42"), ("Original issue date", "2027-01-05"),
+                    ("Issue date", "2027-01-08"), ("Due date", "2027-01-19"), ("Delivery date", "2027-01-04"),
+                    ("Seller", &seller.to_string()), ("Customer", &customer.to_string()),
+                    ("Buyer registration ID", "87654321"), ("Buyer tax ID", "2020654321"), ("Buyer country", "SK"),
+                    ("Buyer street", "Dlhá 2"), ("Buyer city", "Košice"), ("Buyer postal code", "04001"),
+                    ("Buyer reference", "PO-42"), ("Payment means", "10"),
+                ]).await;
+                insert(&db, profile, "einvoice_lines", &[
+                    ("Invoice", &correction.to_string()), ("Product", &product.to_string()), ("Line ID", "1"),
+                    ("Item", "Stolička"), ("Quantity", "1"), ("Unit", "ks"), ("VAT rate", "23"),
+                ]).await;
+                let draft = documents::list_documents(&db, profile, None, None, Some("einvoices"), Some(correction), 1)
+                    .await.unwrap().pop().unwrap();
+                assert_eq!(draft.data["type"], code);
+                assert_eq!(draft.data["original"], "FA-42");
+                assert_eq!(draft.data["original_issued"], "2027-01-05");
+                if format == DocumentFormat::PlainText {
+                    let text = common::text_template::render(&template.source_code, &draft.data).unwrap();
+                    assert!(text.contains(&format!("{title} č. OP-{code}")), "{text}");
+                    assert!(text.contains("K faktúre FA-42 zo dňa 2027-01-05"), "{text}");
+                }
+                let mut tx = db.begin().await.unwrap();
+                let xml = documents::render_invoice_xml(&mut tx, &draft, mapping).await.unwrap();
+                tx.rollback().await.unwrap();
+                assert!(xml.contains(&format!("<{root} xmlns=")));
+                assert!(xml.contains(&format!("<cbc:{root}TypeCode>{code}</cbc:{root}TypeCode>")));
+                assert!(xml.contains("<cbc:ID>FA-42</cbc:ID>"));
+                assert!(xml.contains("<cbc:IssueDate>2027-01-05</cbc:IssueDate>"));
+            }
+        }
     }
 
     async fn insert(
@@ -1057,13 +1165,14 @@ pub(super) mod database {
         xml
     }
 
-    /// The imported Peppol preset needs provider validation. A private XML
+    /// Standalone Peppol XML needs provider validation. A private XML
     /// contract on the same tables can use direct HTTP delivery.
     #[sqlx::test(migrations = false)]
     async fn direct_http_sends_independent_xml_but_cannot_bypass_peppol_validation(pool: sqlx::PgPool) {
-        let (db, writer) = setup(&pool, &[]).await;
+        let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
+        build_preset(&db).await;
         let customer = "customer";
-        import_blueprint(&db, customer, presets::SK_EFAKTURA, writer.actor).await;
+        import_blueprint(&db, customer, &export_blueprint(&db, PROFILE).await, writer.actor).await;
 
         let invoice = fill_invoice(&db, customer, "2020123456").await;
 

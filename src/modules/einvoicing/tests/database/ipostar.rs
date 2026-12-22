@@ -2,10 +2,16 @@
 //! table links, UBL mapping, local checks and delivery reservations.
 
 use super::{CHANNEL, FORMAT, MAPPING, import_blueprint, insert, setup};
+use crate::auth::{jwt::Claims, rbac};
+use crate::documents::{self, DocumentFormat};
 use crate::column_types::money::{money_text, read_money_proto_in};
 use crate::db::DatabaseContext;
 use crate::digest::sha256_hex;
 use crate::modules::einvoicing::{incoming, incoming_invoice, postman, presets, service, storage};
+use common::proto::kompress::document_data::{
+    DocumentRevisionRequest, FinalizeDocumentRequest, InvoiceXmlReview,
+    document_data_service_server::DocumentDataService,
+};
 use common::proto::kompress::einvoicing as api;
 use digital_postman::IPOSTAR_ENDPOINT;
 use futures::FutureExt;
@@ -32,7 +38,20 @@ fn today() -> Date {
 
 async fn profile(pool: &sqlx::PgPool) -> (DatabaseContext, Uuid) {
     let (db, writer) = setup(pool, &[]).await;
-    import_blueprint(&db, PROFILE, presets::SK_EFAKTURA, writer.actor).await;
+    let setup = presets::recipe(DocumentFormat::PlainText);
+    import_blueprint(&db, PROFILE, &setup.to_string(), writer.actor).await;
+    sqlx::query("UPDATE users SET role = 'accountant' WHERE id = $1")
+        .bind(writer.actor).execute(pool).await.unwrap();
+    // The invoice grant includes its lines and VAT summary.
+    for table in ["einvoices", "einvoice_sellers"] {
+        let object = rbac::resolve_table_object(pool, PROFILE, table).await.unwrap().unwrap();
+        for action in [rbac::action::READ, rbac::action::UPDATE] {
+            sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, $2)")
+                .bind(&object).bind(action).execute(pool).await.unwrap();
+        }
+    }
+    let _ = rbac::init_rbac(pool).await;
+    rbac::reload(pool).await.unwrap();
     (db, writer.actor)
 }
 
@@ -63,57 +82,29 @@ fn tax_id(participant: &str) -> &str {
         .expect("Expected a Slovak sandbox Peppol ID")
 }
 
-async fn synthetic_party(
-    db: &DatabaseContext,
-    dic: &str,
-    name: &str,
-    street: &str,
-    city: &str,
-    postal_code: &str,
-) -> i64 {
-    insert(
-        db,
-        PROFILE,
-        "einvoice_parties",
-        &[
-            ("Name", name),
-            ("Registration ID", "12345679"),
-            ("Tax ID", dic),
-            ("VAT ID", &format!("SK{dic}")),
-            ("Street", street),
-            ("City", city),
-            ("Postal code", postal_code),
-            ("Country", "SK"),
-            ("Electronic address", dic),
-            ("Electronic address scheme", "0245"),
-        ],
-    )
-    .await
-}
-
 async fn mapped_invoice(
     db: &DatabaseContext,
+    actor: Uuid,
     participant: &str,
     reference: &str,
     date: Date,
-) -> (i64, api::CheckDocumentResponse) {
+) -> (i64, DocumentRevisionRequest, api::CheckDocumentResponse) {
     let dic = tax_id(participant);
-    let seller = synthetic_party(
+    let seller = insert(
         db,
-        dic,
-        "Kompress Sandbox A",
-        "Testovacia 1",
-        "Bratislava",
-        "81101",
-    )
-    .await;
-    let buyer = synthetic_party(
-        db,
-        dic,
-        "Kompress Sandbox B",
-        "Testovacia 2",
-        "Žilina",
-        "01001",
+        PROFILE,
+        "einvoice_sellers",
+        &[
+            ("Name", "Kompress Sandbox A"),
+            ("Registration ID", "12345679"),
+            ("Tax ID", dic),
+            ("VAT ID", &format!("SK{dic}")),
+            ("VAT category", "S"),
+            ("Street", "Testovacia 1"),
+            ("City", "Bratislava"),
+            ("Postal code", "81101"),
+            ("Country", "SK"),
+        ],
     )
     .await;
     let day = date.to_string();
@@ -127,16 +118,17 @@ async fn mapped_invoice(
             ("Issue date", &day),
             ("Due date", &day),
             ("Delivery date", &day),
-            ("Currency code", "EUR"),
             ("Buyer reference", "SANDBOX"),
             ("Seller", &seller.to_string()),
-            ("Buyer", &buyer.to_string()),
+            ("Buyer name", "Kompress Sandbox B"),
+            ("Buyer registration ID", "12345679"),
+            ("Buyer tax ID", dic),
+            ("Buyer VAT ID", &format!("SK{dic}")),
+            ("Buyer street", "Testovacia 2"),
+            ("Buyer city", "Žilina"),
+            ("Buyer postal code", "01001"),
+            ("Buyer country", "SK"),
             ("Payment means", "10"),
-            ("Line total", "20.00"),
-            ("Tax exclusive total", "20.00"),
-            ("Tax total", "4.60"),
-            ("Tax inclusive total", "24.60"),
-            ("Payable amount", "24.60"),
         ],
     )
     .await;
@@ -152,39 +144,43 @@ async fn mapped_invoice(
             ("Quantity", "2"),
             ("Unit", "H87"),
             ("Unit price", "10.00"),
-            ("Line amount", "20.00"),
-            ("VAT category", "S"),
             ("VAT rate", "23"),
         ],
     )
     .await;
-    insert(
-        db,
-        PROFILE,
-        "einvoice_vat",
-        &[
-            ("Invoice", &link),
-            ("Taxable amount", "20.00"),
-            ("Tax amount", "4.60"),
-            ("VAT category", "S"),
-            ("VAT rate", "23"),
-        ],
-    )
-    .await;
-    let check = checked(
-        "blueprint XML check",
-        service::check_document(
-            db,
-            &api::CheckDocumentRequest {
-                profile_name: PROFILE.into(),
-                channel: CHANNEL.into(),
-                record_id,
-                ..Default::default()
-            },
-            date,
-        )
-        .await,
-    );
+    let draft = documents::list_documents(
+        db, PROFILE, None, None, Some("einvoices"), Some(record_id), 1,
+    ).await.unwrap().pop().unwrap();
+    let revision = DocumentRevisionRequest {
+        profile_name: PROFILE.into(),
+        document_id: draft.document_run_id,
+        expected_version_number: draft.version_number,
+    };
+    let request = api::CheckDocumentRequest {
+        profile_name: PROFILE.into(),
+        channel: CHANNEL.into(),
+        record_id: 0,
+        document_revision: Some(revision.clone()),
+    };
+    let review = checked("blueprint XML review", service::check_document(db, &request, date).await);
+    assert!(!review.review_sha256.is_empty());
+    let mut issue = tonic::Request::new(FinalizeDocumentRequest {
+        revision: Some(revision.clone()),
+        pdf: None,
+        invoice_xml: Some(InvoiceXmlReview {
+            channel: CHANNEL.into(),
+            review_sha256: review.review_sha256,
+        }),
+    });
+    issue.extensions_mut().insert(Claims { sub: actor, exp: i64::MAX, iat: 0, epoch: 0 });
+    let documents = documents::grpc::DocumentDataServiceImpl { db_pool: (**db).clone() };
+    checked("issue reviewed text and XML", documents.finalize_document(issue).await);
+    let output = documents::get_document_output(db, PROFILE, revision.document_id, revision.expected_version_number)
+        .await.unwrap();
+    let text = checked("text invoice", String::from_utf8(output.content));
+    assert!(text.contains(CHAIRS) && text.contains("24.60 EUR") && text.contains(reference));
+    let check = checked("issued XML", service::check_document(db, &request, date).await);
+    assert!(check.xml == review.xml);
     assert!(check.requires_provider_validation && !check.already_sent);
     assert!(
         check
@@ -211,7 +207,7 @@ async fn mapped_invoice(
             .count()
             == 2
     );
-    (record_id, check)
+    (record_id, revision, check)
 }
 
 fn verify_invoice(invoice: &api::ReceivedInvoice, participant: &str, reference: &str) {
@@ -243,17 +239,18 @@ fn verify_invoice(invoice: &api::ReceivedInvoice, participant: &str, reference: 
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn blueprint_chairs_xml(pool: sqlx::PgPool) {
     let (db, actor) = profile(&pool).await;
     let synthetic = "0245:1234567890";
     configure(&db, synthetic, "").await;
     let date = today();
-    let (record, check) = mapped_invoice(&db, synthetic, "KOMPRESS-CHAIRS", date).await;
+    let (record, revision, check) = mapped_invoice(&db, actor, synthetic, "KOMPRESS-CHAIRS", date).await;
     assert!(!check.can_send);
     assert!(check.issues.iter().any(|issue| issue.path == CHANNEL
         && issue.severity() == api::Severity::Error && issue.message.contains("api_key")));
     let blocked = service::send_document(&db, &api::SendDocumentRequest {
-        profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: record,
+        profile_name: PROFILE.into(), channel: CHANNEL.into(), document_revision: Some(revision),
         resend: true, ..Default::default()
     }, None, date).await.unwrap();
     assert!(blocked.delivery.is_none());
@@ -530,7 +527,7 @@ async fn round_trip(
     println!("Verified the original sandbox inbox before submission");
 
     let date = today();
-    let (record_id, check) = mapped_invoice(db, participant, reference, date).await;
+    let (record_id, revision, check) = mapped_invoice(db, actor, participant, reference, date).await;
     assert!(check.can_send);
     let xml = check.xml;
     save_xml(&xml);
@@ -542,7 +539,7 @@ async fn round_trip(
             &api::SendDocumentRequest {
                 profile_name: PROFILE.into(),
                 channel: CHANNEL.into(),
-                record_id,
+                document_revision: Some(revision),
                 resend: false,
                 archive: false,
                 ..Default::default()
@@ -621,6 +618,7 @@ async fn round_trip(
 }
 
 #[sqlx::test(migrations = false)]
+#[serial_test::serial]
 #[ignore = "sends one synthetic invoice to the verified iPoštár sandbox account itself"]
 async fn sandbox_blueprint_round_trip(pool: sqlx::PgPool) {
     let required = |name| {

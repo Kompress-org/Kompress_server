@@ -110,18 +110,18 @@ fn domestic_rows() -> Value {
     json!({
         "einvoices": [{
             "Number": "INV-42", "Issue date": "2027-01-05", "Due date": "2027-01-19",
-            "Delivery date": "2027-01-04", "Tax point date": "2027-01-04",
-            "Buyer reference": "PO-8", "Currency code": "EUR",
+            "Delivery date": "2027-01-04",
+            "Buyer reference": "PO-8",
             "Seller": {"Name": "Test A", "Electronic address": "2020123456", "Registration ID": "12345678",
                 "Tax ID": "2020123456", "VAT ID": "SK2020123456",
-                "Street": "Hlavná 1", "City": "Bratislava", "Postal code": "81101", "Country": "SK"},
-            "Buyer": {"Name": "Test B", "Electronic address": "2020654321", "Registration ID": "87654321",
-                "Tax ID": "2020654321", "VAT ID": "",
-                "Street": "Dlhá 2", "City": "Košice", "Postal code": "04001", "Country": "SK"},
+                "Street": "Hlavná 1", "City": "Bratislava", "Postal code": "81101", "Country code": "SK"},
+            "Buyer name": "Test B", "Buyer electronic address": "2020654321", "Buyer registration ID": "87654321",
+            "Buyer VAT ID for XML": "", "Buyer street": "Dlhá 2", "Buyer city": "Košice",
+            "Buyer postal code": "04001", "Buyer country code": "SK",
             "IBAN": "SK3112000000198742637541", "Line total": "10.00", "Tax exclusive total": "10.00",
             "Tax total": "2.30", "Tax inclusive total": "12.30", "Payable amount": "12.30"
         }],
-        "einvoice_lines": [{"Line ID": "1", "Quantity": "1", "Unit": "H87", "Unit price": "10.00",
+        "einvoice_lines": [{"Line ID": "1", "Quantity": "1", "Unit code": "H87", "Unit price": "10.00",
             "Line amount": "10.00", "Item": "Cup", "VAT category": "S", "VAT rate": "23"}],
         "einvoice_vat": [{"Taxable amount": "10.00", "Tax amount": "2.30", "VAT category": "S", "VAT rate": "23",
             "Exemption reason code": "", "Exemption reason": ""}]
@@ -148,32 +148,12 @@ fn preset() -> Value {
     serde_json::from_str(SK_EFAKTURA).unwrap()
 }
 
-/// The bundled mapping is for invoices. A UBL credit note renames elements,
-/// has no `DueDate` and puts `TaxPointDate` before its type code.
 fn credit_note_preset() -> Value {
     let mut preset = preset();
-    let mapping = &mut preset["profile"]["xml_mappings"][0];
-    mapping["root"] = "CreditNote".into();
-    mapping["namespaces"][0]["uri"] = CREDIT_NOTE.into();
-    let nodes = mapping["nodes"].as_array_mut().unwrap();
-    for node in nodes.iter_mut() {
-        let path = node["path"].as_str().unwrap()
-            .replace("InvoiceTypeCode", "CreditNoteTypeCode")
-            .replace("cbc:DueDate", "cac:PaymentMeans/cbc:PaymentDueDate")
-            .replace("InvoiceLine", "CreditNoteLine")
-            .replace("InvoicedQuantity", "CreditedQuantity");
-        node["path"] = path.into();
-    }
-    for (path, previous) in [
-        ("cbc:TaxPointDate", "cbc:IssueDate"),
-        ("cac:PaymentMeans/cbc:PaymentDueDate", "cac:PaymentMeans/cbc:PaymentMeansCode"),
-    ] {
-        let position = |nodes: &[Value], path: &str| nodes.iter().position(|node| node["path"] == path).unwrap();
-        let from = position(nodes, path);
-        let node = nodes.remove(from);
-        let to = position(nodes, previous) + 1;
-        nodes.insert(to, node);
-    }
+    let mappings = preset["profile"]["xml_mappings"].as_array_mut().unwrap();
+    mappings.retain(|mapping| mapping["root"] == "CreditNote");
+    assert_eq!(mappings.len(), 1);
+    assert_eq!(mappings[0]["namespaces"][0]["uri"], CREDIT_NOTE);
     preset
 }
 
@@ -208,9 +188,9 @@ fn assert_order(content: &str, tags: &[&str]) {
 fn sk_invoice_preset_writes_several_standard_rates() {
     let mut rows = domestic_rows();
     rows["einvoice_lines"].as_array_mut().unwrap().extend([
-        json!({"Line ID": "2", "Quantity": "2", "Unit": "H87", "Unit price": "10.00",
+        json!({"Line ID": "2", "Quantity": "2", "Unit code": "H87", "Unit price": "10.00",
             "Line amount": "20.00", "Item": "Book", "VAT category": "S", "VAT rate": "5"}),
-        json!({"Line ID": "3", "Quantity": "1", "Unit": "H87", "Unit price": "10.00",
+        json!({"Line ID": "3", "Quantity": "1", "Unit code": "H87", "Unit price": "10.00",
             "Line amount": "10.00", "Item": "Juice", "VAT category": "S", "VAT rate": "19"}),
     ]);
     rows["einvoice_vat"].as_array_mut().unwrap().extend([
@@ -241,11 +221,12 @@ fn sk_invoice_preset_serves_a_seller_who_is_not_a_vat_payer() {
         "<cbc:CompanyID>2020123456</cbc:CompanyID>", "<cbc:ID>TAX</cbc:ID>", "<cac:AccountingCustomerParty>"]);
     accept("invoice-not-subject-to-vat", &xml);
 
-    for (party, id) in [("Seller", "SK2020123456"), ("Buyer", "SK2020654321")] {
-        let mut registered = rows.clone();
-        registered["einvoices"][0][party]["VAT ID"] = id.into();
-        refuse(&registered, "BR-O-02");
-    }
+    let mut registered = rows.clone();
+    registered["einvoices"][0]["Seller"]["VAT ID"] = "SK2020123456".into();
+    refuse(&registered, "BR-O-02");
+    let mut registered = rows.clone();
+    registered["einvoices"][0]["Buyer VAT ID for XML"] = "SK2020654321".into();
+    refuse(&registered, "BR-O-02");
     let mut rated = rows.clone();
     rated["einvoice_lines"][0]["VAT rate"] = "0".into();
     refuse(&rated, "unsupported VAT category or rate");
@@ -258,7 +239,7 @@ fn sk_invoice_preset_serves_a_seller_who_is_not_a_vat_payer() {
 #[test]
 fn sk_invoice_preset_writes_a_domestic_reverse_charge() {
     let mut rows = untaxed_rows("AE", "0", "VATEX-EU-AE", "Prenesenie daňovej povinnosti");
-    rows["einvoices"][0]["Buyer"]["VAT ID"] = "SK2020654321".into();
+    rows["einvoices"][0]["Buyer VAT ID for XML"] = "SK2020654321".into();
     let xml = render_rows(&preset(), &rows);
     let category = xml.split_once("<cac:TaxCategory>").unwrap().1;
     assert_order(category, &["<cbc:ID>AE</cbc:ID>", "<cbc:Percent>0</cbc:Percent>", "<cbc:TaxExemptionReasonCode>",
@@ -268,6 +249,24 @@ fn sk_invoice_preset_writes_a_domestic_reverse_charge() {
     let mut code_only = rows;
     code_only["einvoice_vat"][0]["Exemption reason"] = "".into();
     refuse(&code_only, "Missing Slovak reverse charge wording");
+}
+
+#[test]
+fn sk_invoice_writer_emits_a_linked_nonfinancial_correction() {
+    let mut rows = domestic_rows();
+    let original = render_rows(&preset(), &rows);
+    let invoice = &mut rows["einvoices"][0];
+    invoice["Number"] = "COR-42".into();
+    invoice["Type code"] = "384".into();
+    invoice["Original invoice number"] = "INV-42".into();
+    invoice["Original issue date"] = "2027-01-05".into();
+    invoice["Buyer reference"] = "PO-9".into();
+    let corrected = render_rows(&preset(), &rows);
+    let comparison = crate::modules::einvoicing::correction::compare(&original, &corrected).unwrap();
+    assert_eq!(comparison.original_number, "INV-42");
+    assert_eq!(comparison.changes.len(), 1);
+    assert_eq!(comparison.changes[0].after, "PO-9");
+    accept("invoice-correction", &corrected);
 }
 
 #[test]

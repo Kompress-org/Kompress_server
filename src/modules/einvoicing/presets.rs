@@ -4,6 +4,7 @@
 use common::proto::kompress::einvoicing::Preset;
 
 use super::format::{Issue, Severity};
+use crate::documents::DocumentFormat;
 use crate::modules::xml::XmlElement;
 
 pub(crate) const SK_EFAKTURA: &str = include_str!("presets/sk_efaktura_peppol_bis3.json");
@@ -38,13 +39,43 @@ pub(super) fn peppol_reference_issue(document: &XmlElement) -> Option<Issue> {
     })
 }
 
+/// Both renderers use exactly the same document bindings, including fields
+/// that only the XML mapping reads. Only the template revision changes.
+pub(super) fn recipe(format: DocumentFormat) -> serde_json::Value {
+    let (source, renderer) = match format {
+        DocumentFormat::Typst => (include_str!("presets/sk_faktura.typ"), "typst 0.14.2"),
+        DocumentFormat::PlainText => (include_str!("presets/sk_faktura.txt"), common::text_template::VERSION),
+    };
+    let hash = crate::digest::sha256_hex(source.as_bytes());
+    let mut setup: serde_json::Value = serde_json::from_str(SK_EFAKTURA).expect("bundled Slovak profile");
+    let module = DocumentFormat::Typst.module_id();
+    let mut documents = setup["profile"][module].take();
+    let template = &mut documents["templates"][0];
+    template["source_code"] = source.into();
+    template["renderer_version"] = renderer.into();
+    template["source_sha256"] = hash.clone().into();
+    documents["enabled_templates"][0]["template_source_sha256"] = hash.clone().into();
+    for field in documents["invoice_bindings"].as_array_mut().expect("invoice bindings") {
+        field["template_source_sha256"] = hash.clone().into();
+    }
+    let modules = setup["modules"].as_array_mut().expect("profile modules");
+    *modules.iter_mut().find(|id| id.as_str() == Some(module)).expect("document module") = format.module_id().into();
+    let profile = setup["profile"].as_object_mut().expect("profile settings");
+    profile.remove(module);
+    profile.insert(format.module_id().into(), documents);
+    setup
+}
+
 pub(crate) fn all() -> Vec<Preset> {
-    vec![Preset {
-        name: "sk-efaktura-peppol-bis3".into(),
-        description: "Slovak eFaktúra: Peppol BIS Billing 3.0 invoices with parties, lines and \
-                      VAT breakdown tables, the XML mapping, the format rules and a channel to \
-                      your access point"
-            .into(),
-        blueprint_json: SK_EFAKTURA.into(),
-    }]
+    [
+        (DocumentFormat::Typst, "sk-efaktura-peppol-bis3", "Typst (PDF)"),
+        (DocumentFormat::PlainText, "sk-efaktura-peppol-bis3-text", "Text (TXT)"),
+    ]
+    .into_iter()
+    .map(|(format, name, renderer)| Preset {
+        name: name.into(),
+        description: format!("Slovak eFaktúra, {renderer}. Invoices, corrections and credit notes with VAT and Peppol BIS Billing 3.0 XML."),
+        blueprint_json: recipe(format).to_string(),
+    })
+    .collect()
 }

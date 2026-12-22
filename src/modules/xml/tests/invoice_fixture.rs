@@ -21,9 +21,9 @@ pub(crate) fn render_rows(blueprint: &Value, data: &Value) -> String {
             .position(|c| c["name"] == name)
             .expect("fixture references an unknown column");
         let mut field = column(owner.id, &(index + 1).to_string(), name);
-        let kind = columns[index]["field_type"].as_str().unwrap();
-        field.links_to = kind
-            .strip_prefix("link(")
+        // Linked values inherit their scalar type from the source column.
+        field.links_to = columns[index]["field_type"].as_str()
+            .and_then(|kind| kind.strip_prefix("link("))
             .and_then(|s| s.strip_suffix(')'))
             .map(&lookup);
         field

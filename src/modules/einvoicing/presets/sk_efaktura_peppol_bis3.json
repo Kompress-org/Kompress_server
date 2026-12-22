@@ -3,10 +3,814 @@
   "module_tables": [],
   "modules": [
     "xml",
-    "einvoicing"
+    "einvoicing",
+    "vat",
+    "documents_typst"
   ],
   "profile": {
     "description": null,
+    "documents_typst": {
+      "enabled_templates": [
+        {
+          "input_table_name": "einvoices",
+          "root_table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        }
+      ],
+      "invoice_bindings": [
+        {
+          "column": "Number",
+          "field_path": "number",
+          "module_role": null,
+          "ordinal": 0,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Type code",
+          "field_path": "type",
+          "module_role": null,
+          "ordinal": 1,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Issue date",
+          "field_path": "issued",
+          "module_role": null,
+          "ordinal": 2,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Delivery date",
+          "field_path": "delivered",
+          "module_role": null,
+          "ordinal": 3,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Due date",
+          "field_path": "due",
+          "module_role": null,
+          "ordinal": 4,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Order reference",
+          "field_path": "order",
+          "module_role": null,
+          "ordinal": 5,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Buyer reference",
+          "field_path": "buyer_reference",
+          "module_role": null,
+          "ordinal": 6,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Original invoice number",
+          "field_path": "original",
+          "module_role": null,
+          "ordinal": 7,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Original issue date",
+          "field_path": "original_issued",
+          "module_role": null,
+          "ordinal": 8,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Note",
+          "field_path": "note",
+          "module_role": null,
+          "ordinal": 9,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Payment means",
+          "field_path": "payment",
+          "module_role": null,
+          "ordinal": 10,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Payment ID",
+          "field_path": "payment_symbol",
+          "module_role": null,
+          "ordinal": 11,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "IBAN",
+          "field_path": "iban",
+          "module_role": null,
+          "ordinal": 12,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "BIC",
+          "field_path": "bic",
+          "module_role": null,
+          "ordinal": 13,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Seller",
+          "field_path": "seller.name",
+          "module_role": null,
+          "ordinal": 14,
+          "source_column": "Name",
+          "source_global": false,
+          "source_table": "einvoice_sellers",
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Seller",
+          "field_path": "seller.registration_id",
+          "module_role": null,
+          "ordinal": 15,
+          "source_column": "Registration ID",
+          "source_global": false,
+          "source_table": "einvoice_sellers",
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Seller",
+          "field_path": "seller.tax_id",
+          "module_role": null,
+          "ordinal": 16,
+          "source_column": "Tax ID",
+          "source_global": false,
+          "source_table": "einvoice_sellers",
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Seller",
+          "field_path": "seller.vat_id",
+          "module_role": null,
+          "ordinal": 17,
+          "source_column": "VAT ID",
+          "source_global": false,
+          "source_table": "einvoice_sellers",
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Seller",
+          "field_path": "seller.street",
+          "module_role": null,
+          "ordinal": 18,
+          "source_column": "Street",
+          "source_global": false,
+          "source_table": "einvoice_sellers",
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Seller",
+          "field_path": "seller.postal_code",
+          "module_role": null,
+          "ordinal": 19,
+          "source_column": "Postal code",
+          "source_global": false,
+          "source_table": "einvoice_sellers",
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Seller",
+          "field_path": "seller.city",
+          "module_role": null,
+          "ordinal": 20,
+          "source_column": "City",
+          "source_global": false,
+          "source_table": "einvoice_sellers",
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Seller",
+          "field_path": "seller.country",
+          "module_role": null,
+          "ordinal": 21,
+          "source_column": "Country",
+          "source_global": false,
+          "source_table": "einvoice_sellers",
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Seller",
+          "field_path": "seller.register",
+          "module_role": null,
+          "ordinal": 22,
+          "source_column": "Commercial register",
+          "source_global": false,
+          "source_table": "einvoice_sellers",
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Seller",
+          "field_path": "seller.email",
+          "module_role": null,
+          "ordinal": 23,
+          "source_column": "Email",
+          "source_global": false,
+          "source_table": "einvoice_sellers",
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Seller",
+          "field_path": "seller.phone",
+          "module_role": null,
+          "ordinal": 24,
+          "source_column": "Phone",
+          "source_global": false,
+          "source_table": "einvoice_sellers",
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Buyer name",
+          "field_path": "buyer.name",
+          "module_role": null,
+          "ordinal": 25,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Buyer registration ID",
+          "field_path": "buyer.registration_id",
+          "module_role": null,
+          "ordinal": 26,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Buyer tax ID",
+          "field_path": "buyer.tax_id",
+          "module_role": null,
+          "ordinal": 27,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Buyer VAT ID",
+          "field_path": "buyer.vat_id",
+          "module_role": null,
+          "ordinal": 28,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Buyer street",
+          "field_path": "buyer.street",
+          "module_role": null,
+          "ordinal": 29,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Buyer postal code",
+          "field_path": "buyer.postal_code",
+          "module_role": null,
+          "ordinal": 30,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Buyer city",
+          "field_path": "buyer.city",
+          "module_role": null,
+          "ordinal": 31,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Buyer country",
+          "field_path": "buyer.country",
+          "module_role": null,
+          "ordinal": 32,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Line ID",
+          "field_path": "lines[].number",
+          "module_role": null,
+          "ordinal": 33,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoice_lines",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Item",
+          "field_path": "lines[].item",
+          "module_role": null,
+          "ordinal": 34,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoice_lines",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Quantity",
+          "field_path": "lines[].quantity",
+          "module_role": null,
+          "ordinal": 35,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoice_lines",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Unit",
+          "field_path": "lines[].unit",
+          "module_role": null,
+          "ordinal": 36,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoice_lines",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Unit price",
+          "field_path": "lines[].unit_price",
+          "module_role": null,
+          "ordinal": 37,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoice_lines",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "VAT rate",
+          "field_path": "lines[].vat_rate",
+          "module_role": null,
+          "ordinal": 38,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoice_lines",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Line amount",
+          "field_path": "lines[].amount",
+          "module_role": null,
+          "ordinal": 39,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoice_lines",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "VAT rate",
+          "field_path": "vat[].rate",
+          "module_role": null,
+          "ordinal": 40,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoice_vat",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Taxable amount",
+          "field_path": "vat[].base",
+          "module_role": null,
+          "ordinal": 41,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoice_vat",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Tax amount",
+          "field_path": "vat[].tax",
+          "module_role": null,
+          "ordinal": 42,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoice_vat",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Exemption reason",
+          "field_path": "vat[].reason",
+          "module_role": null,
+          "ordinal": 43,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoice_vat",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Tax exclusive total",
+          "field_path": "net",
+          "module_role": null,
+          "ordinal": 44,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Tax total",
+          "field_path": "tax",
+          "module_role": null,
+          "ordinal": 45,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Tax inclusive total",
+          "field_path": "gross",
+          "module_role": null,
+          "ordinal": 46,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Payable amount",
+          "field_path": "payable",
+          "module_role": null,
+          "ordinal": 47,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Seller",
+          "field_path": "seller.country_code",
+          "module_role": null,
+          "ordinal": 48,
+          "source_column": "Country code",
+          "source_global": false,
+          "source_table": "einvoice_sellers",
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Seller",
+          "field_path": "seller.electronic_address",
+          "module_role": null,
+          "ordinal": 49,
+          "source_column": "Electronic address",
+          "source_global": false,
+          "source_table": "einvoice_sellers",
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Seller",
+          "field_path": "seller.electronic_address_scheme",
+          "module_role": null,
+          "ordinal": 50,
+          "source_column": "Electronic address scheme",
+          "source_global": false,
+          "source_table": "einvoice_sellers",
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Buyer country code",
+          "field_path": "buyer.country_code",
+          "module_role": null,
+          "ordinal": 51,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Buyer electronic address",
+          "field_path": "buyer.electronic_address",
+          "module_role": null,
+          "ordinal": 52,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Buyer electronic address scheme",
+          "field_path": "buyer.electronic_address_scheme",
+          "module_role": null,
+          "ordinal": 53,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Buyer VAT ID for XML",
+          "field_path": "buyer.vat_id_for_xml",
+          "module_role": null,
+          "ordinal": 54,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "VAT category",
+          "field_path": "vat_category",
+          "module_role": null,
+          "ordinal": 55,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Line total",
+          "field_path": "line_total",
+          "module_role": null,
+          "ordinal": 56,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Unit code",
+          "field_path": "lines[].unit_code",
+          "module_role": null,
+          "ordinal": 57,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoice_lines",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "VAT category",
+          "field_path": "lines[].vat_category",
+          "module_role": null,
+          "ordinal": 58,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoice_lines",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "VAT category",
+          "field_path": "vat[].category",
+          "module_role": null,
+          "ordinal": 59,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoice_vat",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Exemption reason code",
+          "field_path": "vat[].reason_code",
+          "module_role": null,
+          "ordinal": 60,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoice_vat",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Document title",
+          "field_path": "title",
+          "module_role": null,
+          "ordinal": 61,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Original reference",
+          "field_path": "reference",
+          "module_role": null,
+          "ordinal": 62,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Payment label",
+          "field_path": "payment_label",
+          "module_role": null,
+          "ordinal": 63,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        },
+        {
+          "column": "Balance label",
+          "field_path": "balance_label",
+          "module_role": null,
+          "ordinal": 64,
+          "source_column": null,
+          "source_global": false,
+          "source_table": null,
+          "table": "einvoices",
+          "template_name": "Slovenská faktúra",
+          "template_source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        }
+      ],
+      "templates": [
+        {
+          "input_table_name": "einvoices",
+          "name": "Slovenská faktúra",
+          "pdf_layout": null,
+          "renderer_version": "typst 0.14.2",
+          "source_code": "#let kompress_fields = (\n  \"number\", \"type\", \"title\", \"issued\", \"delivered\", \"due\",\n  \"order\", \"buyer_reference\", \"original\", \"original_issued\", \"note\",\n  \"payment\", \"payment_label\", \"payment_symbol\", \"iban\", \"bic\",\n  \"seller.name\", \"seller.registration_id\", \"seller.tax_id\", \"seller.vat_id\",\n  \"seller.street\", \"seller.postal_code\", \"seller.city\", \"seller.country\",\n  \"seller.register\", \"seller.email\", \"seller.phone\",\n  \"buyer.name\", \"buyer.registration_id\", \"buyer.tax_id\", \"buyer.vat_id\",\n  \"buyer.street\", \"buyer.postal_code\", \"buyer.city\", \"buyer.country\",\n  \"lines[].number\", \"lines[].item\", \"lines[].quantity\", \"lines[].unit\",\n  \"lines[].unit_price\", \"lines[].vat_rate\", \"lines[].amount\",\n  \"vat[].rate\", \"vat[].base\", \"vat[].tax\", \"vat[].reason\",\n  \"net\", \"tax\", \"gross\", \"balance_label\", \"payable\",\n)\n\n// Money arrives as text on an issued document and as amount with currency in a preview.\n#let text_of(value) = {\n  if value == none { \"\" } else if type(value) == dictionary {\n    value.at(\"amount\", default: \"\")\n  } else { str(value) }\n}\n\n#let field(record, key) = text_of(record.at(key, default: none))\n\n// 2027-01-05 -> 5. 1. 2027\n#let date_sk(raw) = {\n  let parts = raw.split(\"-\")\n  if parts.len() != 3 { raw } else {\n    str(int(parts.at(2))) + \". \" + str(int(parts.at(1))) + \". \" + parts.at(0)\n  }\n}\n\n// 1234567.5 -> 1 234 567,5\n#let number_sk(raw) = {\n  if raw == \"\" { return \"\" }\n  let negative = raw.starts-with(\"-\")\n  let digits = raw.trim(\"-\", at: start)\n  let (whole, fraction) = if digits.contains(\".\") { digits.split(\".\") } else { (digits, \"\") }\n  let groups = ()\n  while whole.len() > 3 {\n    groups.insert(0, whole.slice(whole.len() - 3))\n    whole = whole.slice(0, whole.len() - 3)\n  }\n  groups.insert(0, whole)\n  let body = groups.join(\"\\u{a0}\")\n  if fraction != \"\" { body += \",\" + fraction }\n  if negative { \"-\" + body } else { body }\n}\n\n// 23.00 -> 23, 0.500 -> 0,5\n#let short_number_sk(raw) = {\n  number_sk(if raw.contains(\".\") { raw.trim(\"0\", at: end).trim(\".\", at: end) } else { raw })\n}\n\n#let rate_sk(raw) = if raw == \"\" { \"bez DPH\" } else { short_number_sk(raw) + \" %\" }\n\n// SK3112000000198742637541 -> SK31 1200 0000 1987 4263 7541\n#let iban_sk(raw) = {\n  let rest = raw.replace(\" \", \"\")\n  let groups = ()\n  while rest.len() > 4 {\n    groups.push(rest.slice(0, 4))\n    rest = rest.slice(4)\n  }\n  groups.push(rest)\n  groups.join(\"\\u{a0}\")\n}\n\n#let kompress_render(data) = {\n  let ink = rgb(\"1d2731\")\n  let accent = rgb(\"1f5f8b\")\n  let muted = rgb(\"5d6a75\")\n  let pale = rgb(\"f1f4f7\")\n  let rule = rgb(\"cfd8df\")\n\n  let record(key) = {\n    let value = data.at(key, default: none)\n    if value == none { (:) } else { value }\n  }\n  let rows(key) = {\n    let value = data.at(key, default: none)\n    if value == none { () } else { value }\n  }\n  let seller = record(\"seller\")\n  let buyer = record(\"buyer\")\n  let lines = rows(\"lines\")\n  let recap = rows(\"vat\")\n  let title = field(data, \"title\")\n  let number = field(data, \"number\")\n  let payable = data.at(\"payable\", default: none)\n  let currency = if type(payable) == dictionary { payable.at(\"currency\", default: \"EUR\") } else { \"EUR\" }\n\n  set page(paper: \"a4\", margin: (x: 16mm, top: 15mm, bottom: 20mm),\n    footer: context [\n      #set text(size: 7.5pt, fill: muted)\n      #line(length: 100%, stroke: 0.5pt + rule)\n      #grid(columns: (1fr, auto), gutter: 5mm,\n        [#field(seller, \"name\")#if number != \"\" [ · #title #number]],\n        [Strana #counter(page).display(\"1 / 1\", both: true)])\n    ])\n  set text(font: (\"DejaVu Sans\", \"Liberation Sans\", \"Noto Sans\", \"Libertinus Serif\"),\n    size: 8.8pt, fill: ink, lang: \"sk\")\n  set par(leading: 0.6em)\n\n  let label(body) = text(size: 7pt, fill: muted, weight: \"bold\", tracking: 0.5pt, body)\n  let filled(items) = items.filter(item => item != none and item != \"\")\n  let stacked(items) = filled(items).join(linebreak())\n  let named(name, value) = if value != \"\" { [#text(fill: muted, name + \":\") #value] }\n  let party(record, more) = {\n    text(size: 10.5pt, weight: \"bold\", field(record, \"name\"))\n    v(1mm)\n    stacked((\n      field(record, \"street\"),\n      filled((field(record, \"postal_code\"), field(record, \"city\"))).join(\" \"),\n      field(record, \"country\"),\n    ))\n    v(1.5mm)\n    let ids = stacked((\n      named(\"IČO\", field(record, \"registration_id\")),\n      named(\"DIČ\", field(record, \"tax_id\")),\n      named(\"IČ DPH\", field(record, \"vat_id\")),\n      ..more,\n    ))\n    text(size: 8pt)[#ids]\n  }\n\n  grid(columns: (1fr, auto), gutter: 8mm, align: (left + bottom, right + bottom),\n    text(size: 14pt, weight: \"bold\", field(seller, \"name\")),\n    [#label(title)\n     #linebreak()#text(size: 16pt, weight: \"bold\", fill: accent, number)])\n  v(2mm)\n  line(length: 100%, stroke: 1.4pt + accent)\n  v(4mm)\n\n  grid(columns: (1fr, 1fr), gutter: 8mm,\n    block(width: 100%, inset: (y: 4mm))[\n      #label[DODÁVATEĽ]\n      #v(1mm)\n      #party(seller, (\n        field(seller, \"register\"),\n        named(\"E-mail\", field(seller, \"email\")),\n        named(\"Telefón\", field(seller, \"phone\")),\n      ))\n    ],\n    block(width: 100%, stroke: 0.8pt + rule, radius: 3pt, inset: 4mm)[\n      #label[ODBERATEĽ]\n      #v(1mm)\n      #party(buyer, ())\n    ])\n  v(4mm)\n\n  let facts = (\n    (\"DÁTUM VYHOTOVENIA\", date_sk(field(data, \"issued\"))),\n    (\"DÁTUM DODANIA\", date_sk(field(data, \"delivered\"))),\n    (\"DÁTUM SPLATNOSTI\", date_sk(field(data, \"due\"))),\n    (\"ÚHRADA\", field(data, \"payment_label\")),\n    (\"OBJEDNÁVKA\", field(data, \"order\")),\n    (\"ZNAČKA ODBERATEĽA\", field(data, \"buyer_reference\")),\n    (\"K FAKTÚRE\", filled((\n      field(data, \"original\"),\n      if field(data, \"original_issued\") != \"\" { \"zo dňa \" + date_sk(field(data, \"original_issued\")) },\n    )).join(\" \")),\n  ).filter(fact => fact.at(1) != none and fact.at(1) != \"\")\n  block(width: 100%, fill: pale, radius: 3pt, inset: 3.5mm,\n    grid(columns: (1fr,) * 4, column-gutter: 4mm, row-gutter: 3.5mm,\n      ..facts.map(((name, value)) => [#label(name)#linebreak()#value])))\n  v(3mm)\n\n  let payment = (\n    (\"IBAN\", iban_sk(field(data, \"iban\"))),\n    (\"BIC\", field(data, \"bic\")),\n    (\"Variabilný symbol\", field(data, \"payment_symbol\")),\n  ).filter(entry => entry.at(1) != \"\")\n  if payment.len() > 0 {\n    block(width: 100%, stroke: 0.8pt + accent, radius: 3pt, inset: 3.5mm,\n      payment.map(((name, value)) => [#text(fill: muted, name + \":\") *#value*]).join(h(8mm)))\n    v(3mm)\n  }\n\n  let head(title) = text(size: 7pt, fill: white, weight: \"bold\", title)\n  set table.cell(breakable: false)\n  table(\n    columns: (10mm, 1fr, 17mm, 14mm, 24mm, 16mm, 27mm),\n    align: (left, left, right, left, right, right, right),\n    inset: (x: 1.8mm, y: 2.2mm), stroke: none,\n    fill: (x, y) => if y == 0 { ink } else if calc.even(y) { pale } else { none },\n    table.header(..(\"Č.\", \"Názov tovaru alebo služby\", \"Množstvo\", \"MJ\", \"Cena za MJ bez DPH\", \"DPH\", \"Spolu bez DPH\")\n      .map(head)),\n    ..lines.map(row => (\n      field(row, \"number\"),\n      field(row, \"item\"),\n      short_number_sk(field(row, \"quantity\")),\n      field(row, \"unit\"),\n      number_sk(field(row, \"unit_price\")),\n      rate_sk(field(row, \"vat_rate\")),\n      number_sk(field(row, \"amount\")),\n    )).flatten(),\n  )\n  v(4mm)\n\n  let reasons = filled(recap.map(row => field(row, \"reason\"))).dedup()\n  block(width: 100%, breakable: false,\n    grid(columns: (1fr, 74mm), gutter: 8mm,\n      [\n        #label[REKAPITULÁCIA DPH V #currency]\n        #v(1mm)\n        #table(columns: (auto, 1fr, 1fr, 1fr), align: right,\n          inset: (x: 1.8mm, y: 1.8mm), stroke: (x, y) => (bottom: 0.4pt + rule),\n          ..(\"Sadzba\", \"Základ dane\", \"DPH\", \"Spolu\").map(label),\n          ..recap.map(row => (\n            rate_sk(field(row, \"rate\")),\n            number_sk(field(row, \"base\")),\n            number_sk(field(row, \"tax\")),\n            if field(row, \"base\") != \"\" and field(row, \"tax\") != \"\" {\n              number_sk(str(decimal(field(row, \"base\")) + decimal(field(row, \"tax\"))))\n            } else { \"\" },\n          )).flatten())\n        #if reasons.len() > 0 [\n          #v(2mm)\n          #text(size: 8pt, weight: \"bold\", reasons.join(linebreak()))\n        ]\n      ],\n      block(width: 100%, inset: 4mm, radius: 3pt, stroke: 0.8pt + rule)[\n        #grid(columns: (1fr, auto), row-gutter: 2.4mm,\n          [Základ dane spolu], [#number_sk(field(data, \"net\")) #currency],\n          [DPH spolu], [#number_sk(field(data, \"tax\")) #currency],\n          [Spolu s DPH], [#number_sk(field(data, \"gross\")) #currency])\n        #v(1.5mm)\n        #line(length: 100%, stroke: 1pt + accent)\n        #v(1mm)\n        #grid(columns: (1fr, auto), align: (left + horizon, right + horizon),\n          text(weight: \"bold\", field(data, \"balance_label\")),\n          text(size: 13pt, weight: \"bold\", fill: accent)[#number_sk(field(data, \"payable\")) #currency])\n      ]))\n  if field(data, \"note\") != \"\" {\n    v(4mm)\n    label[POZNÁMKA]\n    linebreak()\n    field(data, \"note\")\n  }\n}\n",
+          "source_sha256": "08940386658016f48adcbcdef1306e6b2e97e54df81044b64e780b365437bc2c"
+        }
+      ]
+    },
     "einvoicing": {
       "channels": [
         {
@@ -15,6 +819,15 @@
           "headers": [],
           "mapping": "Peppol invoice",
           "name": "eFaktúra",
+          "participant_id": "",
+          "protocol": "sapi_sk"
+        },
+        {
+          "endpoint": "",
+          "format": "Peppol BIS Billing 3.0 (SK eFaktúra, 381)",
+          "headers": [],
+          "mapping": "Peppol credit note",
+          "name": "eFaktúra (381)",
           "participant_id": "",
           "protocol": "sapi_sk"
         }
@@ -254,10 +1067,274 @@
               "severity": "error"
             }
           ]
+        },
+        {
+          "deadline_days": 0,
+          "deadline_path": "",
+          "description": "Slovak eFaktúra credit note referencing the original invoice.",
+          "name": "Peppol BIS Billing 3.0 (SK eFaktúra, 381)",
+          "namespaces": [
+            {
+              "prefix": "",
+              "uri": "urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2"
+            },
+            {
+              "prefix": "cac",
+              "uri": "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+            },
+            {
+              "prefix": "cbc",
+              "uri": "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
+            }
+          ],
+          "root_element": "CreditNote",
+          "rules": [
+            {
+              "allowed_values": [
+                "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0"
+              ],
+              "path": "cbc:CustomizationID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cbc:ProfileID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cbc:ID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cbc:IssueDate",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cbc:CreditNoteTypeCode",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "allowed_values": [
+                "381"
+              ],
+              "path": "cbc:CreditNoteTypeCode",
+              "required": false,
+              "severity": "error"
+            },
+            {
+              "path": "cbc:DocumentCurrencyCode",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingSupplierParty",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingCustomerParty",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:TaxTotal/cbc:TaxAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:TaxTotal/cac:TaxSubtotal",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:LegalMonetaryTotal/cbc:PayableAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:CreditNoteLine",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:CreditNoteLine/cbc:ID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:CreditNoteLine/cbc:CreditedQuantity",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:CreditNoteLine/cbc:CreditedQuantity/@unitCode",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:CreditNoteLine/cbc:LineExtensionAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:CreditNoteLine/cac:Item/cbc:Name",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:CreditNoteLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:CreditNoteLine/cac:Price/cbc:PriceAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "allowed_values": [
+                "S",
+                "Z",
+                "E",
+                "AE",
+                "K",
+                "G",
+                "O",
+                "L",
+                "M"
+              ],
+              "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
+              "required": false,
+              "severity": "error"
+            },
+            {
+              "allowed_values": [
+                "S",
+                "Z",
+                "E",
+                "AE",
+                "K",
+                "G",
+                "O",
+                "L",
+                "M"
+              ],
+              "path": "cac:CreditNoteLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
+              "required": false,
+              "severity": "error"
+            },
+            {
+              "path": "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID",
+              "required": true,
+              "severity": "error"
+            }
+          ]
         }
       ]
     },
     "is_active": true,
+    "vat_documents": [
+      {
+        "columns": {
+          "Amount": "Line amount",
+          "Base": "Taxable amount",
+          "Category": "VAT category",
+          "Date": "Delivery date",
+          "DateFallback": "Issue date",
+          "Gross": "Tax inclusive total",
+          "LineTotal": "Line total",
+          "Net": "Tax exclusive total",
+          "Owner": "Invoice",
+          "Payable": "Payable amount",
+          "Rate": "VAT rate",
+          "Reason": "Exemption reason",
+          "ReasonCode": "Exemption reason code",
+          "SummaryCategory": "VAT category",
+          "SummaryOwner": "Invoice",
+          "SummaryRate": "VAT rate",
+          "Tax": "Tax total",
+          "Vat": "Tax amount"
+        },
+        "fixed_currency": "EUR",
+        "header": "einvoices",
+        "lines": "einvoice_lines",
+        "summary": "einvoice_vat"
+      }
+    ],
     "xml_mappings": [
       {
         "name": "Peppol invoice",
@@ -306,11 +1383,10 @@
             "path": "cbc:Note"
           },
           {
-            "column": "Tax point date",
+            "column": "Delivery date",
             "path": "cbc:TaxPointDate"
           },
           {
-            "column": "Currency code",
             "path": "cbc:DocumentCurrencyCode",
             "value": "EUR"
           },
@@ -357,7 +1433,7 @@
             "via_column": "Seller"
           },
           {
-            "column": "Country",
+            "column": "Country code",
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
             "via_column": "Seller"
           },
@@ -390,54 +1466,45 @@
             "via_column": "Seller"
           },
           {
-            "column": "Electronic address",
-            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID",
-            "via_column": "Buyer"
+            "column": "Buyer electronic address",
+            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID"
           },
           {
-            "column": "Electronic address scheme",
+            "column": "Buyer electronic address scheme",
             "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
-            "value": "0245",
-            "via_column": "Buyer"
+            "value": "0245"
           },
           {
-            "column": "Street",
-            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:StreetName",
-            "via_column": "Buyer"
+            "column": "Buyer street",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:StreetName"
           },
           {
-            "column": "City",
-            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:CityName",
-            "via_column": "Buyer"
+            "column": "Buyer city",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:CityName"
           },
           {
-            "column": "Postal code",
-            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:PostalZone",
-            "via_column": "Buyer"
+            "column": "Buyer postal code",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:PostalZone"
           },
           {
-            "column": "Country",
-            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
-            "via_column": "Buyer"
+            "column": "Buyer country code",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode"
           },
           {
-            "column": "VAT ID",
-            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyTaxScheme/cbc:CompanyID",
-            "via_column": "Buyer"
+            "column": "Buyer VAT ID for XML",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyTaxScheme/cbc:CompanyID"
           },
           {
             "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyTaxScheme/cac:TaxScheme/cbc:ID",
             "value": "VAT"
           },
           {
-            "column": "Name",
-            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
-            "via_column": "Buyer"
+            "column": "Buyer name",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName"
           },
           {
-            "column": "Registration ID",
-            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID",
-            "via_column": "Buyer"
+            "column": "Buyer registration ID",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
           },
           {
             "column": "Delivery date",
@@ -457,7 +1524,7 @@
             "path": "cac:PaymentMeans/cac:PayeeFinancialAccount/cbc:ID"
           },
           {
-            "column": "Payment provider ID",
+            "column": "BIC",
             "path": "cac:PaymentMeans/cac:PayeeFinancialAccount/cac:FinancialInstitutionBranch/cbc:ID"
           },
           {
@@ -465,7 +1532,6 @@
             "path": "cac:TaxTotal/cbc:TaxAmount"
           },
           {
-            "column": "Currency code",
             "path": "cac:TaxTotal/cbc:TaxAmount/@currencyID",
             "value": "EUR"
           },
@@ -479,20 +1545,16 @@
             "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount"
           },
           {
-            "column": "Currency code",
             "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount/@currencyID",
-            "value": "EUR",
-            "via_column": "Invoice"
+            "value": "EUR"
           },
           {
             "column": "Tax amount",
             "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount"
           },
           {
-            "column": "Currency code",
             "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount/@currencyID",
-            "value": "EUR",
-            "via_column": "Invoice"
+            "value": "EUR"
           },
           {
             "column": "VAT category",
@@ -519,7 +1581,6 @@
             "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount"
           },
           {
-            "column": "Currency code",
             "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount/@currencyID",
             "value": "EUR"
           },
@@ -528,7 +1589,6 @@
             "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount"
           },
           {
-            "column": "Currency code",
             "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount/@currencyID",
             "value": "EUR"
           },
@@ -537,7 +1597,6 @@
             "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount"
           },
           {
-            "column": "Currency code",
             "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount/@currencyID",
             "value": "EUR"
           },
@@ -546,7 +1605,6 @@
             "path": "cac:LegalMonetaryTotal/cbc:PayableAmount"
           },
           {
-            "column": "Currency code",
             "path": "cac:LegalMonetaryTotal/cbc:PayableAmount/@currencyID",
             "value": "EUR"
           },
@@ -564,7 +1622,7 @@
             "path": "cac:InvoiceLine/cbc:InvoicedQuantity"
           },
           {
-            "column": "Unit",
+            "column": "Unit code",
             "path": "cac:InvoiceLine/cbc:InvoicedQuantity/@unitCode",
             "value": "C62"
           },
@@ -573,10 +1631,8 @@
             "path": "cac:InvoiceLine/cbc:LineExtensionAmount"
           },
           {
-            "column": "Currency code",
             "path": "cac:InvoiceLine/cbc:LineExtensionAmount/@currencyID",
-            "value": "EUR",
-            "via_column": "Invoice"
+            "value": "EUR"
           },
           {
             "column": "Item",
@@ -599,13 +1655,336 @@
             "path": "cac:InvoiceLine/cac:Price/cbc:PriceAmount"
           },
           {
-            "column": "Currency code",
             "path": "cac:InvoiceLine/cac:Price/cbc:PriceAmount/@currencyID",
-            "value": "EUR",
-            "via_column": "Invoice"
+            "value": "EUR"
           }
         ],
         "root": "Invoice",
+        "table": "einvoices"
+      },
+      {
+        "name": "Peppol credit note",
+        "namespaces": [
+          {
+            "prefix": "",
+            "uri": "urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2"
+          },
+          {
+            "prefix": "cac",
+            "uri": "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+          },
+          {
+            "prefix": "cbc",
+            "uri": "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
+          }
+        ],
+        "nodes": [
+          {
+            "path": "cbc:CustomizationID",
+            "value": "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0"
+          },
+          {
+            "path": "cbc:ProfileID",
+            "value": "urn:fdc:peppol.eu:2017:poacc:billing:01:1.0"
+          },
+          {
+            "column": "Number",
+            "path": "cbc:ID"
+          },
+          {
+            "column": "Issue date",
+            "path": "cbc:IssueDate"
+          },
+          {
+            "column": "Delivery date",
+            "path": "cbc:TaxPointDate"
+          },
+          {
+            "column": "Type code",
+            "path": "cbc:CreditNoteTypeCode"
+          },
+          {
+            "column": "Note",
+            "path": "cbc:Note"
+          },
+          {
+            "path": "cbc:DocumentCurrencyCode",
+            "value": "EUR"
+          },
+          {
+            "column": "Buyer reference",
+            "path": "cbc:BuyerReference"
+          },
+          {
+            "column": "Order reference",
+            "path": "cac:OrderReference/cbc:ID"
+          },
+          {
+            "column": "Original invoice number",
+            "path": "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Original issue date",
+            "path": "cac:BillingReference/cac:InvoiceDocumentReference/cbc:IssueDate"
+          },
+          {
+            "column": "Electronic address",
+            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID",
+            "via_column": "Seller"
+          },
+          {
+            "column": "Electronic address scheme",
+            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
+            "value": "0245",
+            "via_column": "Seller"
+          },
+          {
+            "column": "Street",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:StreetName",
+            "via_column": "Seller"
+          },
+          {
+            "column": "City",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:CityName",
+            "via_column": "Seller"
+          },
+          {
+            "column": "Postal code",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:PostalZone",
+            "via_column": "Seller"
+          },
+          {
+            "column": "Country code",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
+            "via_column": "Seller"
+          },
+          {
+            "column": "VAT ID",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme/cbc:CompanyID",
+            "via_column": "Seller"
+          },
+          {
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme/cac:TaxScheme/cbc:ID",
+            "value": "VAT"
+          },
+          {
+            "column": "Tax ID",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme[2]/cbc:CompanyID",
+            "via_column": "Seller"
+          },
+          {
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme[2]/cac:TaxScheme/cbc:ID",
+            "value": "TAX"
+          },
+          {
+            "column": "Name",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
+            "via_column": "Seller"
+          },
+          {
+            "column": "Registration ID",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID",
+            "via_column": "Seller"
+          },
+          {
+            "column": "Buyer electronic address",
+            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID"
+          },
+          {
+            "column": "Buyer electronic address scheme",
+            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
+            "value": "0245"
+          },
+          {
+            "column": "Buyer street",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:StreetName"
+          },
+          {
+            "column": "Buyer city",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:CityName"
+          },
+          {
+            "column": "Buyer postal code",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:PostalZone"
+          },
+          {
+            "column": "Buyer country code",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode"
+          },
+          {
+            "column": "Buyer VAT ID for XML",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyTaxScheme/cbc:CompanyID"
+          },
+          {
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyTaxScheme/cac:TaxScheme/cbc:ID",
+            "value": "VAT"
+          },
+          {
+            "column": "Buyer name",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName"
+          },
+          {
+            "column": "Buyer registration ID",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
+          },
+          {
+            "column": "Delivery date",
+            "path": "cac:Delivery/cbc:ActualDeliveryDate"
+          },
+          {
+            "column": "Payment means",
+            "path": "cac:PaymentMeans/cbc:PaymentMeansCode",
+            "value": "30"
+          },
+          {
+            "column": "Due date",
+            "path": "cac:PaymentMeans/cbc:PaymentDueDate"
+          },
+          {
+            "column": "Payment ID",
+            "path": "cac:PaymentMeans/cbc:PaymentID"
+          },
+          {
+            "column": "IBAN",
+            "path": "cac:PaymentMeans/cac:PayeeFinancialAccount/cbc:ID"
+          },
+          {
+            "column": "BIC",
+            "path": "cac:PaymentMeans/cac:PayeeFinancialAccount/cac:FinancialInstitutionBranch/cbc:ID"
+          },
+          {
+            "column": "Tax total",
+            "path": "cac:TaxTotal/cbc:TaxAmount"
+          },
+          {
+            "path": "cac:TaxTotal/cbc:TaxAmount/@currencyID",
+            "value": "EUR"
+          },
+          {
+            "column": "Invoice",
+            "path": "cac:TaxTotal/cac:TaxSubtotal",
+            "repeat_table": "einvoice_vat"
+          },
+          {
+            "column": "Taxable amount",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount"
+          },
+          {
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount/@currencyID",
+            "value": "EUR"
+          },
+          {
+            "column": "Tax amount",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount"
+          },
+          {
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount/@currencyID",
+            "value": "EUR"
+          },
+          {
+            "column": "VAT category",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID"
+          },
+          {
+            "column": "VAT rate",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:Percent"
+          },
+          {
+            "column": "Exemption reason code",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:TaxExemptionReasonCode"
+          },
+          {
+            "column": "Exemption reason",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:TaxExemptionReason"
+          },
+          {
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cac:TaxScheme/cbc:ID",
+            "value": "VAT"
+          },
+          {
+            "column": "Line total",
+            "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount"
+          },
+          {
+            "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount/@currencyID",
+            "value": "EUR"
+          },
+          {
+            "column": "Tax exclusive total",
+            "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount"
+          },
+          {
+            "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount/@currencyID",
+            "value": "EUR"
+          },
+          {
+            "column": "Tax inclusive total",
+            "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount"
+          },
+          {
+            "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount/@currencyID",
+            "value": "EUR"
+          },
+          {
+            "column": "Payable amount",
+            "path": "cac:LegalMonetaryTotal/cbc:PayableAmount"
+          },
+          {
+            "path": "cac:LegalMonetaryTotal/cbc:PayableAmount/@currencyID",
+            "value": "EUR"
+          },
+          {
+            "column": "Invoice",
+            "path": "cac:CreditNoteLine",
+            "repeat_table": "einvoice_lines"
+          },
+          {
+            "column": "Line ID",
+            "path": "cac:CreditNoteLine/cbc:ID"
+          },
+          {
+            "column": "Quantity",
+            "path": "cac:CreditNoteLine/cbc:CreditedQuantity"
+          },
+          {
+            "column": "Unit code",
+            "path": "cac:CreditNoteLine/cbc:CreditedQuantity/@unitCode",
+            "value": "C62"
+          },
+          {
+            "column": "Line amount",
+            "path": "cac:CreditNoteLine/cbc:LineExtensionAmount"
+          },
+          {
+            "path": "cac:CreditNoteLine/cbc:LineExtensionAmount/@currencyID",
+            "value": "EUR"
+          },
+          {
+            "column": "Item",
+            "path": "cac:CreditNoteLine/cac:Item/cbc:Name"
+          },
+          {
+            "column": "VAT category",
+            "path": "cac:CreditNoteLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID"
+          },
+          {
+            "column": "VAT rate",
+            "path": "cac:CreditNoteLine/cac:Item/cac:ClassifiedTaxCategory/cbc:Percent"
+          },
+          {
+            "path": "cac:CreditNoteLine/cac:Item/cac:ClassifiedTaxCategory/cac:TaxScheme/cbc:ID",
+            "value": "VAT"
+          },
+          {
+            "column": "Unit price",
+            "path": "cac:CreditNoteLine/cac:Price/cbc:PriceAmount"
+          },
+          {
+            "path": "cac:CreditNoteLine/cac:Price/cbc:PriceAmount/@currencyID",
+            "value": "EUR"
+          }
+        ],
+        "root": "CreditNote",
         "table": "einvoices"
       }
     ]
@@ -614,10 +1993,32 @@
   "source_profile": "sk_efaktura",
   "tables": [
     {
+      "carry": [
+        {
+          "destination": {
+            "kind": "this"
+          },
+          "fields": {
+            "Invoice": {
+              "rule": "copy",
+              "source": "Invoice"
+            },
+            "Line ID": {
+              "rule": "increment",
+              "source": "Line ID"
+            },
+            "VAT rate": {
+              "rule": "copy",
+              "source": "VAT rate"
+            }
+          }
+        }
+      ],
       "columns": [
         {
           "field_type": "link(einvoices)",
-          "name": "Invoice"
+          "name": "Invoice",
+          "required": true
         },
         {
           "field_type": "text",
@@ -629,30 +2030,84 @@
         },
         {
           "field_type": "numeric",
-          "name": "Quantity"
+          "name": "Quantity",
+          "required": true
         },
         {
           "field_type": "text",
           "name": "Unit"
         },
         {
-          "field_type": "numeric",
+          "field_type": "text",
+          "name": "Unit code"
+        },
+        {
+          "currency": "EUR",
+          "field_type": "money",
           "name": "Unit price"
         },
         {
-          "field_type": "numeric",
-          "name": "Line amount"
-        },
-        {
-          "field_type": "text",
-          "name": "VAT category"
+          "currency": "EUR",
+          "field_type": "money",
+          "name": "Line amount",
+          "rounding": "half_up"
         },
         {
           "field_type": "numeric",
           "name": "VAT rate"
+        },
+        {
+          "linked_value": {
+            "link_column": "Invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "VAT category"
+          },
+          "name": "VAT category"
         }
       ],
-      "name": "einvoice_lines"
+      "lifecycle_policy": {
+        "on_profile_approval": "seal_all_rows",
+        "owner_link_column": "Invoice"
+      },
+      "name": "einvoice_lines",
+      "root_table": "einvoices",
+      "row_display_columns": [
+        "Item"
+      ],
+      "scripts": [
+        {
+          "column": "Unit code",
+          "description": "UNECE code of the unit for the XML",
+          "enforcement": "overridable",
+          "script": "(if (string? (steel_get_column \"Unit\"))\n    (or (hash-try-get\n      (hash \"ks\" \"H87\" \"kus\" \"H87\" \"kusy\" \"H87\" \"kusov\" \"H87\"\n            \"h\" \"HUR\" \"hod\" \"HUR\" \"hod.\" \"HUR\" \"hodina\" \"HUR\" \"hodiny\" \"HUR\" \"hodín\" \"HUR\"\n            \"deň\" \"DAY\" \"dni\" \"DAY\" \"dní\" \"DAY\" \"mes\" \"MON\" \"mes.\" \"MON\" \"mesiac\" \"MON\"\n            \"g\" \"GRM\" \"kg\" \"KGM\" \"t\" \"TNE\" \"m\" \"MTR\" \"km\" \"KMT\" \"m2\" \"MTK\" \"m²\" \"MTK\"\n            \"m3\" \"MTQ\" \"m³\" \"MTQ\" \"l\" \"LTR\" \"kwh\" \"KWH\" \"sada\" \"SET\" \"súbor\" \"SET\")\n      (string-downcase (trim (steel_get_column \"Unit\"))))\n    (string-upcase (trim (steel_get_column \"Unit\"))))\n    \"\")"
+        },
+        {
+          "column": "Line amount",
+          "description": "Unit price times quantity, rounded to cents",
+          "script": "(if (money? (steel_get_column \"Unit price\"))\n    (money-mul (steel_get_column \"Unit price\") (steel_get_column \"Quantity\"))\n    (steel_get_column \"Unit price\"))"
+        }
+      ],
+      "validations": [
+        {
+          "changes": {
+            "allowed_values": {
+              "allow_empty": true,
+              "case_insensitive": false,
+              "values": [
+                "S",
+                "AE",
+                "E",
+                "Z",
+                "O",
+                "K",
+                "G"
+              ]
+            }
+          },
+          "column": "VAT category"
+        }
+      ]
     },
     {
       "columns": [
@@ -674,6 +2129,11 @@
         },
         {
           "field_type": "text",
+          "name": "VAT category",
+          "required": true
+        },
+        {
+          "field_type": "text",
           "name": "Street"
         },
         {
@@ -690,6 +2150,30 @@
         },
         {
           "field_type": "text",
+          "name": "Country code"
+        },
+        {
+          "field_type": "text",
+          "name": "Commercial register"
+        },
+        {
+          "field_type": "text",
+          "name": "Email"
+        },
+        {
+          "field_type": "text",
+          "name": "Phone"
+        },
+        {
+          "field_type": "text",
+          "name": "IBAN"
+        },
+        {
+          "field_type": "text",
+          "name": "BIC"
+        },
+        {
+          "field_type": "text",
           "name": "Electronic address"
         },
         {
@@ -697,21 +2181,46 @@
           "name": "Electronic address scheme"
         }
       ],
-      "name": "einvoice_parties"
+      "name": "einvoice_sellers",
+      "row_display_columns": [
+        "Name"
+      ],
+      "scripts": [
+        {
+          "column": "Country code",
+          "description": "Two-letter country code for the XML",
+          "enforcement": "overridable",
+          "script": "(if (string? (steel_get_column \"Country\"))\n    (or (hash-try-get\n      (hash \"slovensko\" \"SK\" \"slovenská republika\" \"SK\" \"slovakia\" \"SK\"\n            \"česko\" \"CZ\" \"česká republika\" \"CZ\" \"czechia\" \"CZ\"\n            \"maďarsko\" \"HU\" \"poľsko\" \"PL\" \"rakúsko\" \"AT\" \"nemecko\" \"DE\")\n      (string-downcase (trim (steel_get_column \"Country\"))))\n    (string-upcase (trim (steel_get_column \"Country\"))))\n    \"\")"
+        },
+        {
+          "column": "Electronic address",
+          "description": "The Slovak electronic address is the tax ID (DIČ)",
+          "enforcement": "overridable",
+          "script": "(steel_get_column \"Tax ID\")"
+        }
+      ],
+      "validations": [
+        {
+          "changes": {
+            "allowed_values": {
+              "allow_empty": false,
+              "case_insensitive": false,
+              "values": [
+                "S",
+                "O"
+              ]
+            }
+          },
+          "column": "VAT category"
+        }
+      ]
     },
     {
       "columns": [
         {
           "field_type": "link(einvoices)",
-          "name": "Invoice"
-        },
-        {
-          "field_type": "numeric",
-          "name": "Taxable amount"
-        },
-        {
-          "field_type": "numeric",
-          "name": "Tax amount"
+          "name": "Invoice",
+          "required": true
         },
         {
           "field_type": "text",
@@ -722,6 +2231,16 @@
           "name": "VAT rate"
         },
         {
+          "currency": "EUR",
+          "field_type": "money",
+          "name": "Taxable amount"
+        },
+        {
+          "currency": "EUR",
+          "field_type": "money",
+          "name": "Tax amount"
+        },
+        {
           "field_type": "text",
           "name": "Exemption reason code"
         },
@@ -730,9 +2249,48 @@
           "name": "Exemption reason"
         }
       ],
-      "name": "einvoice_vat"
+      "lifecycle_policy": {
+        "on_profile_approval": "seal_all_rows",
+        "owner_link_column": "Invoice"
+      },
+      "name": "einvoice_vat",
+      "root_table": "einvoices",
+      "row_display_columns": [
+        "VAT category"
+      ]
     },
     {
+      "carry": [
+        {
+          "destination": {
+            "kind": "this"
+          },
+          "fields": {
+            "Delivery date": {
+              "rule": "today"
+            },
+            "Issue date": {
+              "rule": "today"
+            },
+            "Number": {
+              "rule": "increment",
+              "source": "Number"
+            },
+            "Payment ID": {
+              "rule": "increment",
+              "source": "Payment ID"
+            },
+            "Payment means": {
+              "rule": "copy",
+              "source": "Payment means"
+            },
+            "Seller": {
+              "rule": "copy",
+              "source": "Seller"
+            }
+          }
+        }
+      ],
       "columns": [
         {
           "field_type": "text",
@@ -744,23 +2302,77 @@
         },
         {
           "field_type": "date",
-          "name": "Due date"
-        },
-        {
-          "field_type": "date",
           "name": "Delivery date"
         },
         {
           "field_type": "date",
-          "name": "Tax point date"
+          "name": "Due date"
         },
         {
           "field_type": "text",
           "name": "Type code"
         },
         {
+          "field_type": "link(einvoice_sellers)",
+          "link_mode": "Copied",
+          "name": "Seller"
+        },
+        {
+          "linked_value": {
+            "link_column": "Seller",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "VAT category"
+          },
+          "name": "VAT category"
+        },
+        {
           "field_type": "text",
-          "name": "Currency code"
+          "name": "Buyer name"
+        },
+        {
+          "field_type": "text",
+          "name": "Buyer registration ID"
+        },
+        {
+          "field_type": "text",
+          "name": "Buyer tax ID"
+        },
+        {
+          "field_type": "text",
+          "name": "Buyer VAT ID"
+        },
+        {
+          "field_type": "text",
+          "name": "Buyer street"
+        },
+        {
+          "field_type": "text",
+          "name": "Buyer city"
+        },
+        {
+          "field_type": "text",
+          "name": "Buyer postal code"
+        },
+        {
+          "field_type": "text",
+          "name": "Buyer country"
+        },
+        {
+          "field_type": "text",
+          "name": "Buyer country code"
+        },
+        {
+          "field_type": "text",
+          "name": "Buyer electronic address"
+        },
+        {
+          "field_type": "text",
+          "name": "Buyer electronic address scheme"
+        },
+        {
+          "field_type": "text",
+          "name": "Buyer VAT ID for XML"
         },
         {
           "field_type": "text",
@@ -783,51 +2395,153 @@
           "name": "Note"
         },
         {
-          "field_type": "link(einvoice_parties)",
-          "name": "Seller"
-        },
-        {
-          "field_type": "link(einvoice_parties)",
-          "name": "Buyer"
-        },
-        {
           "field_type": "text",
           "name": "Payment means"
         },
         {
-          "field_type": "text",
+          "linked_value": {
+            "link_column": "Seller",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "IBAN"
+          },
           "name": "IBAN"
         },
         {
-          "field_type": "text",
-          "name": "Payment provider ID"
+          "linked_value": {
+            "link_column": "Seller",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "BIC"
+          },
+          "name": "BIC"
         },
         {
           "field_type": "text",
           "name": "Payment ID"
         },
         {
-          "field_type": "numeric",
+          "currency": "EUR",
+          "field_type": "money",
           "name": "Line total"
         },
         {
-          "field_type": "numeric",
+          "currency": "EUR",
+          "field_type": "money",
           "name": "Tax exclusive total"
         },
         {
-          "field_type": "numeric",
+          "currency": "EUR",
+          "field_type": "money",
           "name": "Tax total"
         },
         {
-          "field_type": "numeric",
+          "currency": "EUR",
+          "field_type": "money",
           "name": "Tax inclusive total"
         },
         {
-          "field_type": "numeric",
+          "currency": "EUR",
+          "field_type": "money",
           "name": "Payable amount"
+        },
+        {
+          "field_type": "text",
+          "name": "Document title"
+        },
+        {
+          "field_type": "text",
+          "name": "Original reference"
+        },
+        {
+          "field_type": "text",
+          "name": "Payment label"
+        },
+        {
+          "field_type": "text",
+          "name": "Balance label"
         }
       ],
-      "name": "einvoices"
+      "hidden_from_forms": [
+        "Buyer VAT ID for XML",
+        "Document title",
+        "Original reference",
+        "Payment label",
+        "Balance label"
+      ],
+      "name": "einvoices",
+      "row_display_columns": [
+        "Number"
+      ],
+      "scripts": [
+        {
+          "column": "Buyer country code",
+          "description": "Two-letter country code for the XML",
+          "enforcement": "overridable",
+          "script": "(if (string? (steel_get_column \"Buyer country\"))\n    (or (hash-try-get\n      (hash \"slovensko\" \"SK\" \"slovenská republika\" \"SK\" \"slovakia\" \"SK\"\n            \"česko\" \"CZ\" \"česká republika\" \"CZ\" \"czechia\" \"CZ\"\n            \"maďarsko\" \"HU\" \"poľsko\" \"PL\" \"rakúsko\" \"AT\" \"nemecko\" \"DE\")\n      (string-downcase (trim (steel_get_column \"Buyer country\"))))\n    (string-upcase (trim (steel_get_column \"Buyer country\"))))\n    \"\")"
+        },
+        {
+          "column": "Buyer electronic address",
+          "description": "The Slovak electronic address is the tax ID (DIČ)",
+          "enforcement": "overridable",
+          "script": "(steel_get_column \"Buyer tax ID\")"
+        },
+        {
+          "column": "Buyer VAT ID for XML",
+          "description": "Empty when the seller has no VAT ID, as Peppol rule BR-O-02 requires",
+          "script": "(if (string? (steel_get_column \"Seller\" \"VAT ID\"))\n    (steel_get_column \"Buyer VAT ID\")\n    \"\")"
+        },
+        {
+          "column": "Document title",
+          "script": "(if (equal? (steel_get_column \"Type code\") \"381\")\n    \"DOBROPIS\"\n    (if (equal? (steel_get_column \"Type code\") \"384\")\n        \"OPRAVNÁ FAKTÚRA\"\n        \"FAKTÚRA\"))"
+        },
+        {
+          "column": "Original reference",
+          "script": "(if (string? (steel_get_column \"Original invoice number\"))\n    (string-append \"K faktúre \" (steel_get_column \"Original invoice number\")\n        (if (string? (steel_get_column \"Original issue date\"))\n            (string-append \" zo dňa \" (steel_get_column \"Original issue date\")) \"\"))\n    \"\")"
+        },
+        {
+          "column": "Payment label",
+          "script": "(if (string? (steel_get_column \"Payment means\"))\n    (or (hash-try-get\n            (hash \"10\" \"v hotovosti\"\n                  \"30\" \"bankovým prevodom\" \"31\" \"bankovým prevodom\" \"58\" \"bankovým prevodom\"\n                  \"48\" \"platobnou kartou\" \"54\" \"platobnou kartou\" \"55\" \"platobnou kartou\"\n                  \"49\" \"inkasom\" \"59\" \"inkasom\")\n            (steel_get_column \"Payment means\"))\n        (string-append \"kód \" (steel_get_column \"Payment means\")))\n    \"bankovým prevodom\")"
+        },
+        {
+          "column": "Balance label",
+          "script": "(if (equal? (steel_get_column \"Type code\") \"381\")\n    \"Suma dobropisu\"\n    \"K úhrade\")"
+        }
+      ],
+      "validations": [
+        {
+          "changes": {
+            "allowed_values": {
+              "allow_empty": true,
+              "case_insensitive": false,
+              "values": [
+                "S",
+                "AE",
+                "E",
+                "Z",
+                "O",
+                "K",
+                "G"
+              ]
+            }
+          },
+          "column": "VAT category"
+        },
+        {
+          "changes": {
+            "allowed_values": {
+              "allow_empty": true,
+              "case_insensitive": false,
+              "values": [
+                "380",
+                "381",
+                "384"
+              ]
+            }
+          },
+          "column": "Type code"
+        }
+      ]
     }
   ],
   "version": 5

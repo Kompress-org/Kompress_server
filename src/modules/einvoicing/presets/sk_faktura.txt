@@ -1,0 +1,66 @@
+{{title}} č. {{number}}                                           EUR
+
+========================================================================
+
+DODÁVATEĽ                              ODBERATEĽ
+
+{{seller.name:39}}{{buyer.name}}
+
+{{seller.street:39}}{{buyer.street}}
+
+{{seller.postal_code:7}}{{seller.city:32}}{{buyer.postal_code}} {{buyer.city}}
+
+{{seller.country:39}}{{buyer.country}}
+
+IČO    {{seller.registration_id:32}}IČO    {{buyer.registration_id}}
+
+DIČ    {{seller.tax_id:32}}DIČ    {{buyer.tax_id}}
+
+IČ DPH {{seller.vat_id:32}}IČ DPH {{buyer.vat_id}}
+
+{{seller.register}}
+
+{{seller.email}}  {{seller.phone}}
+
+
+Vyhotovenie {{issued:13}}Dodanie {{delivered:13}}Splatnosť {{due}}
+
+Objednávka {{order:26}}Značka odberateľa {{buyer_reference}}
+
+{{reference}}
+
+
+Č.   Názov tovaru alebo služby
+
+     Množstvo     MJ     Cena za MJ bez DPH   DPH (%)   Spolu bez DPH
+
+------------------------------------------------------------------------
+{{#lines}}
+
+{{number:5}}{{item}}
+
+     {{quantity:13}}{{unit:7}}{{unit_price:21}}{{vat_rate:10}}{{amount}}
+{{/lines}}
+
+------------------------------------------------------------------------
+
+REKAPITULÁCIA DPH V EUR
+
+Sadzba (%)    Základ dane      DPH               Dôvod oslobodenia
+{{#vat}}
+
+{{rate:14}}{{base:17}}{{tax:18}}{{reason}}
+{{/vat}}
+
+------------------------------------------------------------------------
+
+Základ dane {{net:13}}DPH {{tax:13}}Spolu s DPH {{gross}}
+
+{{balance_label}}   {{payable}} EUR
+
+
+Spôsob úhrady {{payment_label}}   Variabilný symbol {{payment_symbol}}
+
+{{iban}}  {{bic}}
+
+{{note}}
