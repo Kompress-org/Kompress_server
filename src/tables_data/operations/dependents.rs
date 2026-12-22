@@ -200,6 +200,9 @@ impl Pending {
                         row.changed.extend(row.balances);
                     }
                     if !row.changed.is_empty() {
+                        if let Some(effects) = review.as_deref_mut() {
+                            effects.owners(key, row.owners.as_ref());
+                        }
                         self.owners(tx, table, row.owners.as_ref()).await?;
                         self.changed(tx, table, id, &row.changed).await?;
                     }

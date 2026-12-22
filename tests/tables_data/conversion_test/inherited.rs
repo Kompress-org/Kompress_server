@@ -829,3 +829,44 @@ async fn a_parent_edit_cannot_silently_replace_a_lines_own_calculated_rate() {
     f.apply(request, preview).await.unwrap();
     assert_eq!(f.stored("items", item).await.0.as_deref(), Some("50"));
 }
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn review_explains_each_changed_line_and_the_live_amount_due() {
+    use super::scripts::formula;
+    let f = Fixture::new().await;
+    f.grant_rates().await;
+    let money = |name: &str| ColumnDefinition { name: name.into(), ..total() };
+    f.create("quotes", vec![quote_date(), rate("Sale", "USD", "EUR"), total(), money("Paid"), money("Due")])
+        .await.unwrap();
+    owned(&f, "items", from_owner("Billing", "USD", "Sale")).await.unwrap();
+    f.create("bank", vec![column("Invoice", "link(quotes)"), money("Amount")]).await.unwrap();
+    script(&f, "quotes", r#"(steel_related_aggregate "sum" "items" "Price in EUR" "items")"#).await;
+    formula(&f, "quotes", "Paid", r#"(steel_related_aggregate "sum" "bank" "Amount" "bank")"#).await;
+    formula(&f, "quotes", "Due", r#"(money-sub (steel_get_column "Total") (steel_get_column "Paid"))"#).await;
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.10").await;
+    publish_ecb_rate(&f.pool, "2026-11-02", "USD", "2.20").await;
+    let (parent, _) = f.post("quotes", vec![("Quote date", temporal_cell("2026-11-02"))]).await.unwrap();
+    let (one, _) = f.post("items", line(parent, "55.00")).await.unwrap();
+    let (two, _) = f.post("items", line(parent, "55.00")).await.unwrap();
+    f.post("bank", vec![("Invoice", link(parent)), ("Amount", money_cell("40.00", "EUR"))]).await.unwrap();
+    let before = read(&f, "quotes", parent).await;
+    assert_eq!(before.data["Due"], "60.00");
+    let revision = before.data["row_revision"].parse().unwrap();
+    let request = f.review(parent, revision, vec![("Quote date", temporal_cell("2026-11-03"))], &[]);
+    let preview = f.preview(&request).await.unwrap();
+    let edge = |from: &str, source: i64, to: &str, target: i64| preview.dependencies.iter().any(|d| {
+        d.input_column == from && d.input_id == source && d.column == to && d.id == target
+    });
+    assert!(edge("Quote date", parent, "Sale", parent));
+    for id in [one, two] {
+        assert!(edge("Sale", parent, "Billing", id));
+        assert!(edge("Billing", id, "Price in EUR", id));
+        assert!(edge("Price in EUR", id, "Total", parent));
+    }
+    assert!(!edge("Billing", one, "Price in EUR", two));
+    assert!(edge("Total", parent, "Due", parent));
+    assert!(!edge("Paid", parent, "Due", parent));
+    f.apply(request, preview).await.unwrap();
+    assert_eq!(read(&f, "quotes", parent).await.data["Due"], "10.00");
+}

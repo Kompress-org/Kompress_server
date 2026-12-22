@@ -274,7 +274,17 @@ pub(crate) async fn run_locked(
             && !column.field_type.is_exchange_rate() { continue }
         changes.retain(|change| change.column != column.display_name);
     }
+    let mut changed = effects.changed_rates;
+    for row in &response.affected_records {
+        for change in &row.changes {
+            changed.entry((row.table_name.clone(), change.column.clone())).or_default().insert(row.id);
+        }
+    }
+    for change in &changes {
+        changed.entry((table.name.clone(), change.column.clone())).or_default().insert(id);
+    }
     let mut preview = RecordChangePreview {
+        dependencies: crate::table_script::flow::changed_inputs(&mut tx, table.source.schema_id, &changed, &effects.related).await?,
         refreshed_sources: super::copied_fields::refreshed_sources(
             &mut tx, table.id, &table.columns, &original_positions, &positions,
         ).await?,

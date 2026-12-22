@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use common::proto::kompress::table_definition::LinkMode;
+use common::proto::kompress::tables_data::ChangeDependency;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
@@ -216,7 +217,7 @@ pub(crate) async fn validate(tx: &mut Transaction<'_, Postgres>, table: i64) -> 
         "SELECT s.id FROM schemas s JOIN table_definitions t ON t.schema_id = s.id
          WHERE t.id = $1 FOR NO KEY UPDATE OF s",
     ).bind(table).fetch_one(&mut **tx).await.map_err(internal)?;
-    let (tables, graph, flow) = load(tx, schema).await?;
+    let (tables, graph, flow) = load(tx, schema, None).await?;
     let (live, stages) = flow.order(|id| {
         let Some(c) = graph.metadata.iter().find(|c| c.id == id) else { return id.to_string() };
         let table = graph.tables.iter().find(|t| t.id == c.table_definition_id)
@@ -279,13 +280,54 @@ pub(crate) async fn posting_stages(
     Ok(stages)
 }
 
+/// Only connect fields that the preview already discloses. Across tables,
+/// use the actual locked owner chains, never a match on row ids or names.
+pub(crate) async fn changed_inputs(
+    tx: &mut Transaction<'_, Postgres>,
+    schema: i64,
+    changed: &BTreeMap<(String, String), BTreeSet<i64>>,
+    related: &BTreeMap<(i64, i64), BTreeSet<(i64, i64)>>,
+) -> Result<Vec<ChangeDependency>, Status> {
+    if changed.len() < 2 { return Ok(Vec::new()) }
+    let names = changed.keys().map(|(table, _)| table.as_str()).collect::<BTreeSet<_>>();
+    let (_, graph, flow) = load(tx, schema, Some(names.into_iter().collect())).await?;
+    let tables = graph.tables.iter().filter(|table| table.schema_id == schema)
+        .map(|table| (table.id, &table.table_name)).collect::<HashMap<_, _>>();
+    let visible = graph.metadata.iter().filter_map(|column| {
+        let table = *tables.get(&column.table_definition_id)?;
+        let rows = changed.get(&(table.clone(), column.display_name.clone()))?;
+        Some((column.id, (table, column, rows)))
+    }).collect::<HashMap<_, _>>();
+    let mut dependencies = Vec::new();
+    for (output, inputs) in flow.inputs {
+        let Some(&(table, column, rows)) = visible.get(&output) else { continue };
+        for input in inputs {
+            let Some(&(source, field, sources)) = visible.get(&input) else { continue };
+            for &id in rows {
+                let key = (column.table_definition_id, id);
+                for &(input_table, input_id) in std::iter::once(&key).chain(related.get(&key).into_iter().flatten()) {
+                    if input_table == field.table_definition_id && sources.contains(&input_id) {
+                        dependencies.push(ChangeDependency {
+                            table_name: table.clone(), id, column: column.display_name.clone(),
+                            input_table: source.clone(), input_id, input_column: field.display_name.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    Ok(dependencies)
+}
+
 async fn load(
     tx: &mut Transaction<'_, Postgres>,
     schema: i64,
+    names: Option<Vec<&str>>,
 ) -> Result<(Vec<i64>, DependencyGraph, Flow), Status> {
     let tables = sqlx::query_scalar::<_, i64>(
-        "SELECT id FROM active_table_definitions WHERE schema_id = $1 ORDER BY id",
-    ).bind(schema).fetch_all(&mut **tx).await.map_err(internal)?;
+        "SELECT id FROM active_table_definitions
+         WHERE schema_id = $1 AND ($2::TEXT[] IS NULL OR table_name = ANY($2)) ORDER BY id",
+    ).bind(schema).bind(names).fetch_all(&mut **tx).await.map_err(internal)?;
     let graph = DependencyGraph::load(tx, &tables, GraphScope::Owned).await?;
     let fields = graph.metadata.iter().map(|c| ((c.table_definition_id, c.physical_name.as_str()), c.id))
         .collect::<HashMap<_, _>>();

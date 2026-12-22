@@ -47,14 +47,28 @@ pub(crate) struct Effects {
     pub(super) conversions: Vec<ConversionChange>,
     pub(super) conversion_proof: Vec<u8>,
     pub(super) unlisted_records: u32,
+    pub(super) changed_rates: BTreeMap<(String, String), BTreeSet<i64>>,
+    pub(super) related: BTreeMap<TouchedTarget, BTreeSet<TouchedTarget>>,
 }
 
 impl Effects {
     pub(super) fn new(role: &str, profile: &str) -> Self {
         Self {
             role: role.to_owned(), profile: profile.to_owned(), references: Vec::new(),
+            changed_rates: BTreeMap::new(), related: BTreeMap::new(),
             tables: BTreeMap::new(), before: BTreeMap::new(), changes: Vec::new(),
             refresh: BTreeSet::new(), conversions: Vec::new(), conversion_proof: Vec::new(), unlisted_records: 0,
+        }
+    }
+
+    pub(super) fn owners(&mut self, row: TouchedTarget, chain: Option<&crate::tables_data::row_locks::OwnerChain>) {
+        let Some(chain) = chain else { return };
+        for level in &chain.levels {
+            for owner in &level.rows {
+                let parent = (level.table_id, owner.id);
+                self.related.entry(row).or_default().insert(parent);
+                self.related.entry(parent).or_default().insert(row);
+            }
         }
     }
 
@@ -183,6 +197,9 @@ impl Effects {
                 continue;
             }
             self.authorize_rates()?;
+            if acceptance(before) != acceptance(after) {
+                self.changed_rates.entry((table.name.clone(), column.rate_column.clone())).or_default().insert(id);
+            }
             if column.owner_rate.is_some() {
                 let (owner, _) = crate::tables_data::row_locks::owner_link(tx, table.id).await?.ok_or_else(unsupported)?;
                 rbac::authorize_catalogue_read_on(tx, &self.role, owner).await?;

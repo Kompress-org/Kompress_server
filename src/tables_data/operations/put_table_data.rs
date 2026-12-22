@@ -767,7 +767,8 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     let mut single = super::dependents::Pending::default();
     let deferred = batch.is_some();
     let pending = batch.unwrap_or(&mut single);
-    if effects_review.is_some() {
+    if let Some(effects) = effects_review.as_deref_mut() {
+        effects.owners((table_def.id, record_id), owners.as_ref());
         pending.live.before(tx, &profile_name, (table_def.id, record_id), Some(data)).await?;
     }
     let history = EditHistory {
