@@ -319,6 +319,9 @@ pub(super) async fn finish_review(
         affected_records,
         unlisted_records: effects.unlisted_records,
     };
+    preview.dependencies.retain(|edge| {
+        effects.generated_dates.get(&(edge.table_name.clone(), edge.id, edge.column.clone())) != Some(&edge.input_column)
+    });
     let blocked = preview.ledgers.iter().any(|entry| !entry.blocked_columns.is_empty());
     if !blocked {
         crate::ledgers::numeric::require_final_balances(&mut tx).await?;

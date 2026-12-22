@@ -3,6 +3,7 @@
 //! posting and a transfer all show the affected records before confirmation.
 use std::collections::{BTreeMap, BTreeSet};
 
+use common::field_type::RateMode;
 use common::proto::kompress::exchange_rates::ConversionEvidence;
 use common::proto::kompress::tables_data::{ConversionChange, LedgerTargetChange};
 use sqlx::{Postgres, Transaction};
@@ -48,6 +49,7 @@ pub(crate) struct Effects {
     pub(super) conversion_proof: Vec<u8>,
     pub(super) unlisted_records: u32,
     pub(super) changed_rates: BTreeMap<(String, String), BTreeSet<i64>>,
+    pub(super) generated_dates: BTreeMap<(String, i64, String), String>,
     pub(super) related: BTreeMap<TouchedTarget, BTreeSet<TouchedTarget>>,
 }
 
@@ -55,7 +57,7 @@ impl Effects {
     pub(super) fn new(role: &str, profile: &str) -> Self {
         Self {
             role: role.to_owned(), profile: profile.to_owned(), references: Vec::new(),
-            changed_rates: BTreeMap::new(), related: BTreeMap::new(),
+            changed_rates: BTreeMap::new(), generated_dates: BTreeMap::new(), related: BTreeMap::new(),
             tables: BTreeMap::new(), before: BTreeMap::new(), changes: Vec::new(),
             refresh: BTreeSet::new(), conversions: Vec::new(), conversion_proof: Vec::new(), unlisted_records: 0,
         }
@@ -199,6 +201,13 @@ impl Effects {
             self.authorize_rates()?;
             if acceptance(before) != acceptance(after) {
                 self.changed_rates.entry((table.name.clone(), column.rate_column.clone())).or_default().insert(id);
+                // Automatic dates are outputs of the quote, not inputs to it.
+                if let Some(local) = &column.selectors
+                    && let Some(Cell::Text(mode)) = after.values.get(&local.mode)
+                    && matches!(RateMode::parse(mode).map_err(internal)?, RateMode::None | RateMode::Rate)
+                {
+                    self.generated_dates.insert((table.name.clone(), id, column.rate_column.clone()), names.alias(&local.date)?.to_owned());
+                }
             }
             if column.owner_rate.is_some() {
                 let (owner, _) = crate::tables_data::row_locks::owner_link(tx, table.id).await?.ok_or_else(unsupported)?;

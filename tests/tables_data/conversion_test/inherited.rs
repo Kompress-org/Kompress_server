@@ -859,6 +859,7 @@ async fn review_explains_each_changed_line_and_the_live_amount_due() {
         d.input_column == from && d.input_id == source && d.column == to && d.id == target
     });
     assert!(edge("Quote date", parent, "Sale", parent));
+    assert!(!edge("Sale rate date", parent, "Sale", parent));
     for id in [one, two] {
         assert!(edge("Sale", parent, "Billing", id));
         assert!(edge("Billing", id, "Price in EUR", id));
