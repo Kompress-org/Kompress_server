@@ -129,7 +129,7 @@ struct Prepared {
     source_table_ids: Vec<i64>,
     record_id: i64,
     xml: String,
-    mapping: xml::service::Mapping,
+    mapping: xml::service::RenderedMapping,
     checked: Checked,
     evidence: review::Evidence,
     issued_validation: Option<super::local_validation::Report>,
@@ -215,7 +215,7 @@ fn provider_validation_follows_the_prepared_channel_for_drafts_and_issues() {
             disabled: false,
         }),
         xml: "<Invoice/>".into(),
-        mapping: xml::tests::invoice_mapping(),
+        mapping: xml::service::RenderedMapping { mapping: xml::tests::invoice_mapping(), positions: Vec::new() },
         checked: Checked { requires_provider: true, ..Default::default() },
         evidence: Default::default(), issued_validation: None, already_sent: false,
         sending_state: api::InvoiceSendingState::NotSent, review_sha256: "draft".into(),
@@ -330,7 +330,7 @@ async fn prepare(
             delivery_readiness(channel, &mut checked, Severity::Error);
         }
         return Ok(Prepared {
-            schema_id, channel, table_id, source_table_ids, record_id, mapping: saved.mapping()?, xml: saved.xml, checked,
+            schema_id, channel, table_id, source_table_ids, record_id, mapping: saved.rendered_mapping()?, xml: saved.xml, checked,
             already_sent: sending.blocked, sending_state: sending.state,
             review_sha256: String::new(), source: DocumentSource::Issued(snapshot.finalized_at), issued_validation, evidence,
         });
@@ -348,7 +348,7 @@ async fn prepare(
     }).await?;
     Ok(Prepared {
         schema_id, channel: Some(channel), table_id, source_table_ids, record_id,
-        mapping: preview.invoice.mapping()?, xml: preview.invoice.xml,
+        mapping: preview.invoice.rendered_mapping()?, xml: preview.invoice.xml,
         checked: preview.checked, already_sent: sending.blocked, sending_state: sending.state,
         review_sha256: preview.review_sha256, source: DocumentSource::Draft,
         issued_validation: None, evidence: preview.evidence,

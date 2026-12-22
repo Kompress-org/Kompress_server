@@ -16,7 +16,7 @@ use super::read::{Misfits, extract, parse};
 use super::storage::{self, Catalog};
 pub(crate) use super::mapping::{Mapping, Source};
 pub(crate) use super::template::{Slot, Template};
-pub(crate) use super::write::{Record, render};
+pub(crate) use super::write::{Record, RenderedMapping, render};
 use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
 use crate::table_definition::operations::post_table_definition::{

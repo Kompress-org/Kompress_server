@@ -14,7 +14,7 @@ use crate::catalog::shared::column_mapping::{
 use crate::modules::xml::{
     invalid_mapping,
     path::Path,
-    service::{Mapping, Record, Slot, Source, Template, mapping_on, render},
+    service::{Mapping, Record, RenderedMapping, Slot, Source, Template, mapping_on},
 };
 use common::row_currency::RowCurrency;
 use std::collections::HashMap;
@@ -23,7 +23,7 @@ pub(crate) async fn render_invoice_xml(
     tx: &mut Transaction<'_, Postgres>,
     draft: &repo::DocumentDataSnapshotRow,
     mapping: &str,
-) -> Result<(String, Mapping)> {
+) -> Result<(String, RenderedMapping)> {
     let root = draft
         .source_records
         .first()
@@ -57,7 +57,7 @@ pub(crate) async fn render_invoice_xml(
     let columns = load_table_column_mappings_by_table(&mut **tx, &tables).await?;
     let projection = Projection::bind(&plan, &mapping, &template, &columns, 0, "")?;
     let record = projection.record(&draft.data, None)?;
-    Ok((render(&template, &record)?, mapping))
+    Ok(RenderedMapping::render(&template, &record, mapping)?)
 }
 
 struct Field {

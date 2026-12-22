@@ -62,6 +62,10 @@ impl FrozenInvoiceXml {
         serde_json::from_str(&self.mapping).map_err(crate::error::internal)
     }
 
+    pub(super) fn rendered_mapping(&self) -> Result<xml::service::RenderedMapping, Status> {
+        serde_json::from_str(&self.mapping).map_err(crate::error::internal)
+    }
+
     pub(super) fn routed_to(&self, channel: &Channel) -> Result<bool, Status> {
         Ok(self.channel_id == channel.id && self.routing_sha256 == routing_sha256(channel)?)
     }
