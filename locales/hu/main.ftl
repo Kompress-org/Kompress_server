@@ -3603,6 +3603,8 @@ server-vat-global-profile = A bizonylatok áfája profilban állítható be, nem
 server-vat-no-lines = { $document }: A kiállítás előtt adjon hozzá legalább egy tételt, és töltse ki a(z) { $field } mezőt.
 server-vat-rounding = { $document }: A(z) { $line }. tétel { $field } mezőjében túl sok a tizedesjegy. Állítsa be az oszlop kerekítését.
 server-vat-mixed = { $document }: A(z) { $line }. tétel { $field } mezőjének pénzneme eltér a bizonylat pénznemétől.
+server-vat-refresh = { $document }: A(z) { $field } mező alapján végzett áfaszámításhoz használt sorok megváltoztak. Frissítse a tervezetet, és ellenőrizze az összegeket.
+server-vat-unlock = { $document }: A(z) { $field } mező alapján végzett áfaszámításhoz használt sorok megváltoztak. Oldja fel a számla zárolását, és ellenőrizze az összegeket.
 server-vat-locked-empty = { $document }: A zárolt bizonylat áfarészletezése hiányos. Oldja fel a zárolást, és ellenőrizze a(z) { $field } mezőt.
 server-vat-needs-column = Válasszon oszlopot { $field ->
         [Date] a teljesítés vagy a kiállítás dátumához

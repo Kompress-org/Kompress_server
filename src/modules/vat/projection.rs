@@ -73,6 +73,7 @@ struct Difference<'a> {
 impl Stored {
     /// A frozen review uses only the saved rows, including their exemption wording.
     pub fn saved(self, currency: &'static common::money::iso::Currency) -> Option<Totals> {
+        if self.rows.is_empty() { return None; }
         let amount = |value| IsoMoney::from_decimal(value, currency);
         let total = |role| self.totals.iter().find(|(r, _)| *r == role)?.1.map(amount);
         let mut summary = Summary { net: total(Net)?, vat: total(Tax)?, gross: total(Gross)?, groups: Vec::new() };
@@ -116,7 +117,6 @@ impl Stored {
         difference
     }
 
-    #[cfg(test)]
     pub fn matches(&self, totals: Option<&Totals>) -> bool {
         self.difference(totals).is_empty()
     }
@@ -217,7 +217,7 @@ pub(super) async fn save(
     stored: &Stored,
     mode: Mode,
 ) -> Result<(), Status> {
-    let actor = match mode { Mode::Save(actor) | Mode::Line(actor) | Mode::Adopt(actor) => actor, Mode::Read => None };
+    let actor = match mode { Mode::Save(actor) | Mode::Line(actor) | Mode::Adopt(actor) => actor, Mode::Read | Mode::Review | Mode::Issued => None };
     let difference = stored.difference(totals);
     if difference.is_empty() {
         return Ok(());
@@ -423,6 +423,14 @@ mod tests {
             has_reason: true,
             has_code: true,
         }
+    }
+
+    #[test]
+    fn saved_totals_need_at_least_one_summary_row() {
+        let mut values = stored(Some(100), 100);
+        values.totals.extend([(Tax, Some(20.into())), (Gross, Some(120.into()))]);
+        values.rows.clear();
+        assert!(values.saved(common::iso_money::require_iso_currency_code("EUR").unwrap()).is_none());
     }
 
     #[test]

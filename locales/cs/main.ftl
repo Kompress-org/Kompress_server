@@ -3603,6 +3603,8 @@ server-vat-global-profile = DPH na dokladech se nastavuje v profilu, ne pro celo
 server-vat-no-lines = { $document }: Před vystavením dokladu přidejte alespoň jednu položku s částkou v poli { $field }.
 server-vat-rounding = { $document }: Částka v poli { $field } na položce { $line } má příliš mnoho desetinných míst. Nastavte zaokrouhlování tohoto sloupce.
 server-vat-mixed = { $document }: Měna pole { $field } na položce { $line } se liší od měny dokladu.
+server-vat-refresh = { $document }: Řádky použité pro výpočet DPH z pole { $field } se změnily. Obnovte koncept a zkontrolujte součty.
+server-vat-unlock = { $document }: Řádky použité pro výpočet DPH z pole { $field } se změnily. Odemkněte fakturu a zkontrolujte součty.
 server-vat-locked-empty = { $document }: Uzamčený doklad nemá úplný rozpis DPH. Odemkněte ho a zkontrolujte pole { $field }.
 server-vat-needs-column = Určete sloupec, který obsahuje { $field ->
         [Date] datum dodání nebo vystavení

@@ -3603,6 +3603,8 @@ server-vat-global-profile = Document VAT is set up in a profile, not for the who
 server-vat-no-lines = { $document }: Add at least one line with an amount in { $field } before issuing the document.
 server-vat-rounding = { $document }: The amount in { $field } on line { $line } has too many decimal places. Set rounding for this column.
 server-vat-mixed = { $document }: The currency of { $field } on line { $line } differs from the document currency.
+server-vat-refresh = { $document }: The rows used to calculate VAT from { $field } have changed. Refresh the draft and review the totals.
+server-vat-unlock = { $document }: The rows used to calculate VAT from { $field } have changed. Unlock the invoice and review the totals.
 server-vat-locked-empty = { $document }: The locked document has no complete VAT breakdown. Unlock it and check { $field }.
 server-vat-needs-column = Choose a column for { $field ->
         [Date] the delivery or issue date

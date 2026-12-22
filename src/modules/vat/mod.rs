@@ -298,8 +298,10 @@ pub(crate) async fn review_problem(
     tx: Tx<'_, '_>,
     source: &common::proto::kompress::document_data::SourceRecord,
 ) -> Result<Option<Status>, Status> {
+    // Issue pins a version on the root. A manual lock alone does not.
+    let mode = if source.row_version.is_some() { Mode::Issued } else { Mode::Review };
     if let Some(document) = definition(tx, source.table_def_id).await?
-        && let Outcome::Calculated { result: Err(problem), .. } = document.invoice(tx, source.record_id, Mode::Read).await?
+        && let Outcome::Calculated { result: Err(problem), .. } = document.invoice(tx, source.record_id, mode).await?
     {
         return Ok(Some(problem.status()));
     }
@@ -371,5 +373,30 @@ mod tests {
             assert!(requires_serializable_insert(&mut conn, &[table]).await.unwrap());
         }
         assert!(!requires_serializable_insert(&mut conn, &[document.family.rates]).await.unwrap());
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn stale_review_distinguishes_draft_manual_lock_and_issue(pool: PgPool) {
+        use crate::tables_data::{operations::row_lifecycle::manual_lock, row_locks};
+        let (document, mut root, line) = shared_order(&pool).await;
+        let mut tx = pool.begin().await.unwrap();
+        assert!(review_problem(&mut tx, &root).await.unwrap().is_none());
+        let mut summary_only = sqlx::Acquire::begin(&mut *tx).await.unwrap();
+        let sql = format!("UPDATE {} SET {} = 0", document.summary.physical_relation(), document.fields.sql(Vat));
+        sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&mut *summary_only).await.unwrap();
+        let problem = review_problem(&mut summary_only, &root).await.unwrap().unwrap();
+        assert_eq!(problem.metadata().get("kompress-message-key").unwrap(), "server-vat-refresh");
+        summary_only.rollback().await.unwrap();
+
+        let sql = format!("UPDATE {} SET {} = 20 WHERE id = $1", document.lines.physical_relation(), document.fields.sql(Amount));
+        sqlx::query(sqlx::AssertSqlSafe(sql)).bind(line).execute(&mut *tx).await.unwrap();
+        let problem = review_problem(&mut tx, &root).await.unwrap().unwrap();
+        assert_eq!(problem.metadata().get("kompress-message-key").unwrap(), "server-vat-refresh");
+        row_locks::acquire_row_lock(&mut tx, &document.header, document.header.schema_id, root.table_def_id,
+            root.record_id, manual_lock(None, "Review")).await.unwrap();
+        let problem = review_problem(&mut tx, &root).await.unwrap().unwrap();
+        assert_eq!(problem.metadata().get("kompress-message-key").unwrap(), "server-vat-unlock");
+        root.row_version = Some(1);
+        assert!(review_problem(&mut tx, &root).await.unwrap().is_none());
     }
 }
