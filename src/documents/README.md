@@ -50,8 +50,8 @@ history, the frozen input preserves the values used.
    access never refreshes data. Applying a layout explicitly selects a new
    template revision. Reverting the input and layout clears the pending draft.
 5. `FinalizeDocument` verifies the reviewed input and pins the records, template
-   and output together. A changed input requires another review. Issuing leaves
-   source protections intact. A locked or sealed source can be preserved without
+   and output together. A changed input requires another review. Issuing with
+   reviewed XML also locks the invoice. A locked or sealed source can be preserved without
    advancing its live version. The last unlock or restore advances that version
    before the next edit. Unchanged inputs can reuse a saved version.
 6. Default reads return the latest issue or the initial draft before first issue.
@@ -168,6 +168,17 @@ field, ambiguous collection or unsupported value blocks XML review.
 3. Use the same exact revision with `CheckDocument` to retrieve the stored
    XML or `SendDocument` to dispatch it. Only the final revision of that
    edition owns the XML. Changes to live data and layouts leave it intact.
+
+Issuing with XML applies **Lock** to the invoice and its owned rows. Linked
+customer and product records stay independent. You can issue another configured
+document from the same locked records. Before sending, **Unlock** permits edits
+and keeps the captured values. Use **Restore LOOKUPs** to fetch live values.
+Review and issue the updated invoice before sending. A newer draft blocks sending.
+
+Sending is manual. A separate lock protects the invoice while the outcome
+is uncertain. A confirmed rejection releases that lock. A successful send
+applies **Seal permanently**. For iPoštár the transfer must be reported as
+sent. Upload acceptance alone keeps the invoice locked.
 
 The local format rules can catch incomplete fields. Peppol conformance
 also requires validation against the applicable UBL and business rules.

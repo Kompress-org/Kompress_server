@@ -325,6 +325,12 @@ async fn prepare(
                     path: channel_name.to_string(),
                     message: "A newer issue exists. Select the latest issued invoice to send it.".into(),
                 });
+            } else if sending.newer_draft {
+                checked.issues.push(Issue {
+                    severity: Severity::Error,
+                    path: channel_name.to_string(),
+                    message: crate::i18n::text("server-invoice-newer-draft"),
+                });
             }
             if let Some(channel) = &channel {
                 delivery_readiness(channel, &mut checked, Severity::Error);
@@ -541,7 +547,10 @@ pub(crate) async fn send_document(
         }
         return Ok(unsent(check));
     };
-    tx.commit().await.map_err(crate::error::internal)?;
+    if let Some(revision) = &request.document_revision {
+        sending::locks::reserve(&mut tx, revision, key, actor).await?;
+    }
+    crate::modules::vat::commit(tx, actor).await?;
     let call = async {
         match outgoing {
             Outgoing::HttpPost => {
@@ -591,6 +600,7 @@ pub(crate) async fn send_document(
         },
     )
     .await?;
+    sending::locks::resolve(&mut tx, id).await?;
     tx.commit().await.map_err(crate::error::database)?;
     if let Some(tracking) = outcome.tracking
         && let Err(error) = postman::record(db, prepared.schema_id, id, tracking).await
@@ -717,6 +727,7 @@ impl Decision {
         if updated.rows_affected() != 1 {
             return Err(stale_decision());
         }
+        sending::locks::resolve(&mut tx, input.delivery_id).await?;
         let updated = storage::deliveries(&mut tx, &self.channel, Some(self.record_id)).await?
             .into_iter().find(|row| row.id == input.delivery_id).ok_or_else(stale_decision)?;
         tx.commit().await.map_err(crate::error::database)?;

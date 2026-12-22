@@ -10,6 +10,8 @@ use super::postman::{Progress, Summary};
 use super::protocol::Protocol;
 use super::storage::{CONTRADICTED, DeliveryStatus};
 
+pub(super) mod locks;
+
 #[cfg(test)]
 mod tests;
 
@@ -63,6 +65,10 @@ fn states(editions: &str) -> String {
              ) sent ON TRUE
          )
          SELECT run_id, revision, latest, due_date, needs_action,
+                EXISTS (SELECT 1 FROM doc_draft_cycles draft
+                        WHERE draft.schema_id = state.schema_id AND draft.document_run_id = state.run_id
+                          AND draft.last_revision > state.revision
+                          AND draft.finalized_at IS NULL AND draft.discarded_at IS NULL) AS newer_draft,
                 delivery_id, status, progress, overdue, channel, protocol, blocks, own, later,
                 (SELECT summary FROM einvoicing_tracking tracking
                  WHERE tracking.delivery_id = state.delivery_id ORDER BY tracking.id DESC LIMIT 1) AS tracking
@@ -96,6 +102,7 @@ struct Row {
     run_id: i64,
     revision: i32,
     latest: bool,
+    newer_draft: bool,
     due_date: Option<jiff_sqlx::Date>,
     needs_action: bool,
     delivery_id: Option<i64>,
@@ -122,6 +129,7 @@ pub(super) struct Sending {
     pub state: State,
     /// A delivery of this source record already went out or may have.
     pub blocked: bool,
+    pub newer_draft: bool,
     pub can_send: bool,
     pub needs_action: bool,
     due_date: Option<jiff::civil::Date>,
@@ -160,7 +168,8 @@ impl Sending {
             revision: row.revision,
             state,
             blocked,
-            can_send: row.latest && !blocked,
+            newer_draft: row.newer_draft,
+            can_send: row.latest && !row.newer_draft && !blocked,
             needs_action: row.needs_action,
             due_date: row.due_date.map(|date| date.to_jiff()),
             delivery,

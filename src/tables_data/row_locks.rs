@@ -1364,7 +1364,10 @@ async fn sync_freeze_state(
         .map(|lock| lock.lock_level.freeze_state())
         .max()
         .unwrap_or(FreezeState::Open);
-    if effective == current && retirement.is_none() {
+    // Taking or releasing a second Lock changes what Unlock would do.
+    // Advance the row revision even when it stays locked, so a concurrent
+    // serializable Unlock cannot reopen an invoice during dispatch.
+    if effective == current && retirement.is_none() && effective != FreezeState::Frozen {
         return Ok(());
     }
     let (retirement_set, retired_by) = match retirement {

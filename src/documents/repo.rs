@@ -432,7 +432,9 @@ pub(super) async fn finalize_with_outputs(
     let run = input.document_run_id;
     let draft = lock_latest(&mut tx, &context, run, input.expected_version_number).await?;
     require_draft(&draft)?;
-    let Some(sources) = super::autogenerate::preserve_reviewed_sources(&mut tx, &context, &draft, actor).await? else {
+    let Some(sources) = super::autogenerate::preserve_reviewed_sources(
+        &mut tx, &context, &draft, actor, invoice_xml.as_ref(),
+    ).await? else {
         crate::modules::vat::commit(tx, Some(actor)).await?;
         return Err(crate::i18n::status(tonic::Code::Aborted, "server-document-review-again").into());
     };

@@ -9,7 +9,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::{Code, Status};
 
 use super::super::storage::{self, Channel, DeliveryStatus};
-use super::super::{archive, provider_failed, service, transport};
+use super::super::{archive, provider_failed, sending, service, transport};
 use super::{Protocol, changed, environment, routing, wrong_account};
 use crate::db::DatabaseContext;
 use crate::digest::sha256_hex;
@@ -339,6 +339,7 @@ pub(in crate::modules::einvoicing) async fn record(
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     if lock_latest(&mut tx, schema, delivery).await?.is_none() {
         Report::from(summary).save(&mut tx, delivery).await?;
+        sending::locks::resolve(&mut tx, delivery).await?;
     }
     tx.commit().await.map_err(crate::error::database)
 }
@@ -521,6 +522,7 @@ impl Tracked {
         } else {
             report.save(&mut tx, self.delivery).await?;
         }
+        sending::locks::resolve(&mut tx, self.delivery).await?;
         Ok((tx, progress))
     }
 }

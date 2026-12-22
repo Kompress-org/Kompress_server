@@ -532,3 +532,152 @@ async fn issued_invoices_need_action_until_they_are_sent(pool: PgPool) {
     assert!(left.next.is_none());
     assert_eq!(left.invoices[0].document.as_ref().unwrap().document_id, second.document_run_id);
 }
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn invoice_lock_allows_another_document_and_protects_the_manual_send(pool: PgPool) {
+    use common::proto::kompress::document_data::{
+        FinalizeDocumentRequest, document_data_service_server::DocumentDataService,
+    };
+    use common::proto::kompress::tables_data::{GetTableDataRequest, PutTableDataRequest};
+    use crate::auth::{jwt::Claims, rbac};
+    use crate::modules::einvoicing::sending::locks;
+    use crate::tables_data::{self, row_locks::FreezeState};
+    use storage::DeliveryStatus;
+
+    let (db, writer) = setup(&pool, &["documents_text", "xml", "einvoicing"]).await;
+    let initial = draft(&db).await;
+    let schema = initial.schema_id;
+    let table = initial.source_records[0].table_def_id;
+    // Two independent designs use the same table and number column.
+    let note = documents::register_document_template_version(&pool, documents::DocumentTemplateVersionInput {
+        template_name: "delivery note".into(),
+        input_table_name: "sales".into(),
+        format: documents::DocumentFormat::PlainText,
+        source_code: "Delivery of {{number}}".into(),
+        renderer_version: common::text_template::VERSION.into(),
+        pdf_layout: None,
+        created_by: Some(writer.actor),
+    }).await.unwrap();
+    sqlx::query(
+        "INSERT INTO doc_bindings (schema_id, template_version_id, field_path, ordinal, table_definition_id, column_definition_id)
+         SELECT schema_id, $1, field_path, ordinal, table_definition_id, column_definition_id FROM doc_bindings
+         WHERE schema_id = $2 AND template_version_id = $3",
+    ).bind(note.id).bind(schema).bind(initial.template_version_id).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO active_templates (schema_id, template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id)
+         VALUES ($1, $2, $3, $4, 'sales', $5)",
+    ).bind(schema).bind(note.template_id).bind(note.id).bind(&note.template_name).bind(table)
+        .execute(&pool).await.unwrap();
+    let id = invoice_record(&db, "FA-20").await;
+    let get = async |name: &str| documents::list_documents(&pool, PROFILE, Some(name), None, None, Some(id), 1)
+        .await.unwrap().pop().unwrap();
+    let invoice = get("invoice").await;
+    let delivery_note = get(&note.template_name).await;
+    let row = async || tables_data::get_table_data(&db, GetTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "sales".into(), id,
+    }).await.unwrap().data;
+    let unlock = async || tables_data::unfreeze_row(
+        &pool, PROFILE, "sales", id, row().await["row_revision"].parse().unwrap(), Some(writer.actor), "edit",
+    ).await.unwrap().freeze_state;
+    sqlx::query("UPDATE einvoicing_local_validators SET revision = 1, enabled = FALSE WHERE singleton")
+        .execute(&pool).await.unwrap();
+    sqlx::query("UPDATE users SET role = 'accountant' WHERE id = $1")
+        .bind(writer.actor).execute(&pool).await.unwrap();
+    let object = rbac::resolve_table_object(&pool, PROFILE, "sales").await.unwrap().unwrap();
+    for action in [rbac::action::READ, rbac::action::UPDATE] {
+        sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, $2)")
+            .bind(&object).bind(action).execute(&pool).await.unwrap();
+    }
+    let _ = rbac::init_rbac(&pool).await;
+    rbac::reload(&pool).await.unwrap();
+    let grpc = documents::grpc::DocumentDataServiceImpl { db_pool: pool.clone() };
+    let revision = |number| DocumentRevisionRequest {
+        profile_name: PROFILE.into(), document_id: invoice.document_run_id, expected_version_number: number,
+    };
+    let check = async |version: &DocumentRevisionRequest| service::check_document(&db, &api::CheckDocumentRequest {
+        profile_name: PROFILE.into(), channel: "out".into(), record_id: 0, document_revision: Some(version.clone()),
+    }, jiff::civil::date(2027, 3, 1)).await.unwrap();
+    let issue = async |version: &DocumentRevisionRequest| {
+        let reviewed = check(version).await;
+        assert!(!reviewed.review_sha256.is_empty(), "{:?}", reviewed.issues);
+        let mut message = tonic::Request::new(FinalizeDocumentRequest {
+            revision: Some(version.clone()),
+            pdf: None,
+            invoice_xml: Some(InvoiceXmlReview { channel: "out".into(), review_sha256: reviewed.review_sha256 }),
+        });
+        message.extensions_mut().insert(Claims { sub: writer.actor, exp: i64::MAX, iat: 0, epoch: 0 });
+        grpc.finalize_document(message).await.unwrap();
+        reviewed.xml
+    };
+    let first = revision(invoice.version_number);
+    let original = issue(&first).await;
+    let protected = row().await;
+    documents::finalize_document(&pool, documents::FinalizeDocumentInput {
+        profile_name: PROFILE.into(), document_run_id: delivery_note.document_run_id,
+        expected_version_number: delivery_note.version_number,
+    }, writer.actor, None).await.unwrap();
+    assert_eq!(row().await, protected);
+    let output = documents::get_document_output(&pool, PROFILE, delivery_note.document_run_id, delivery_note.version_number)
+        .await.unwrap();
+    assert_eq!(output.content, b"Delivery of FA-20");
+    let issued_note = get(&note.template_name).await;
+    assert!(issued_note.invoice_xml.is_none());
+    assert_eq!(issued_note.source_records[0].row_version, get("invoice").await.source_records[0].row_version);
+
+    assert_eq!(unlock().await, FreezeState::Open);
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+    tables_data::put_table_data(&pool, PutTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "sales".into(), id,
+        expected_revision: row().await["row_revision"].parse().unwrap(),
+        data: common::cell_input::value_writes([("Number".into(), CellValue {
+            kind: Some(Kind::Text("FA-21".into())),
+        })]),
+    }, &indexer).await.unwrap();
+    let outdated = check(&first).await;
+    assert_eq!(outdated.xml, original);
+    assert!(outdated.issues.iter().any(|issue| issue.message == crate::i18n::text("server-invoice-newer-draft")));
+    assert!(!service::list_sendings(&db, "accountant", PROFILE, &[first.clone()]).await.unwrap()[0].can_send);
+    let new = revision(get("invoice").await.history.last().unwrap().last_revision);
+    let xml = issue(&new).await;
+    assert_ne!(xml, original);
+    assert_eq!(check(&first).await.xml, original);
+
+    // Exercise the reservation and outcome without contacting the provider.
+    let digest = sha256_hex(xml.as_bytes());
+    let reserve = async || {
+        let mut tx = pool.begin().await.unwrap();
+        storage::lock_for_send(&mut tx, schema, "out", Some(&new)).await.unwrap();
+        let channel = storage::load_channel(&mut tx, schema, "out").await.unwrap();
+        let reservation = storage::begin_delivery(&mut tx, storage::BeginDelivery {
+            channel: &channel, schema_id: schema, table_id: table, record_id: id,
+            source_table_ids: &[table], revision: Some(&new), xml: &xml, document_sha256: &digest,
+            request_sha256: &digest, evidence: Default::default(), archive_requested: false,
+        }).await.unwrap().unwrap();
+        locks::reserve(&mut tx, &new, reservation.key, Some(writer.actor)).await.unwrap();
+        crate::modules::vat::commit(tx, Some(writer.actor)).await.unwrap();
+        reservation.id
+    };
+    let finish = async |id, status| {
+        let mut tx = pool.begin().await.unwrap();
+        storage::finish_delivery(&mut tx, storage::FinishDelivery {
+            id, status, http_status: 200, response: "", provider_document_id: "",
+        }).await.unwrap();
+        locks::resolve(&mut tx, id).await.unwrap();
+        tx.commit().await.unwrap();
+    };
+    finish(reserve().await, DeliveryStatus::Rejected).await;
+    // A rejection leaves the manual lock in place until the user unlocks.
+    assert_eq!(unlock().await, FreezeState::Open);
+    tables_data::freeze_row(&pool, PROFILE, "sales", id, row().await["row_revision"].parse().unwrap(),
+        Some(writer.actor), "review").await.unwrap();
+    let before_send = row().await["row_revision"].parse().unwrap();
+    let pending = reserve().await;
+    assert!(tables_data::unfreeze_row(&pool, PROFILE, "sales", id, before_send, Some(writer.actor), "stale")
+        .await.is_err());
+    assert_eq!(unlock().await, FreezeState::Frozen);
+    finish(pending, DeliveryStatus::Accepted).await;
+    let mut tx = pool.begin().await.unwrap();
+    let locks = tables_data::row_locks::list_row_locks(&mut tx, schema, table, id).await.unwrap();
+    assert!(locks.iter().any(|lock| lock.lock_level == tables_data::row_locks::RowLockLevel::Sealed));
+}

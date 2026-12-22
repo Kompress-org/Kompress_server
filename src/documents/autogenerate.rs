@@ -262,6 +262,7 @@ pub(super) async fn preserve_reviewed_sources(
     profile: &repo::ProfileContext,
     draft: &repo::DocumentDataSnapshotRow,
     actor: uuid::Uuid,
+    invoice: Option<&crate::modules::einvoicing::InvoiceIssue>,
 ) -> Result<Option<Vec<SourceRecord>>> {
     use crate::catalog::shared::table_resolution::resolve_visible_table;
     use crate::tables_data::operations::row_versioning::preserve_row_in_tx;
@@ -300,7 +301,22 @@ pub(super) async fn preserve_reviewed_sources(
         update_draft(tx, profile, draft, draft.template_version_id, data, sources, Some(actor)).await?;
         return Ok(None);
     }
-    let mut records = sources.records;
+    let mut records = if let Some(invoice) = invoice {
+        let root = sources.records.first().ok_or_else(stale)?;
+        let (_, source) = &tables[&root.table_def_id];
+        invoice.lock_source(tx, root, source, actor).await?;
+        // A projected LOOKUP may read a row outside the template's direct
+        // sources. Verify the values captured by Lock before saving versions.
+        let (captured, links) = current_data(tx, profile, draft, draft.template_version_id).await?;
+        let identity = |row: &SourceRecord| (row.table_def_id, row.record_id);
+        let reviewed = sources.records.iter().map(identity).collect::<HashSet<_>>();
+        if captured != data || links.records.iter().map(identity).collect::<HashSet<_>>() != reviewed {
+            return Err(stale().into());
+        }
+        links.records
+    } else {
+        sources.records
+    };
     let mut preserved = HashMap::new();
     for record in &mut records {
         let (target, source) = &tables[&record.table_def_id];
@@ -319,6 +335,20 @@ pub(super) async fn preserve_reviewed_sources(
         }
     }
     Ok(Some(records))
+}
+
+/// Restoring live LOOKUPs can change values before a draft is opened. Verify
+/// the locked input here, and always use the issued XML for the send.
+pub(crate) async fn require_issued_data(
+    tx: &mut Transaction<'_, Postgres>,
+    issued: &repo::DocumentDataSnapshotRow,
+) -> Result<()> {
+    let profile = repo::profile_context(tx, &issued.profile_name).await?;
+    let (data, sources) = current_data(tx, &profile, issued, issued.template_version_id).await?;
+    if !matches_input(issued, issued.template_version_id, &data, &sources) {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-invoice-source-changed").into());
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]

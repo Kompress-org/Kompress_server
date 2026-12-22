@@ -37,6 +37,17 @@ struct OpenedRow {
     source: TableSource,
 }
 
+pub(crate) fn manual_lock(actor: Option<Uuid>, reason: &str) -> RowLockSpec {
+    RowLockSpec {
+        owner_module: MANUAL_OWNER.into(),
+        owner_ref: FREEZE_REF.into(),
+        lock_level: RowLockLevel::Frozen,
+        locked_columns: Vec::new(),
+        locked_by: actor,
+        reason: reason.trim().to_string(),
+    }
+}
+
 /// Freezes the row for all writers, including ledger postings.
 pub async fn freeze_row(
     db_pool: &PgPool,
@@ -55,14 +66,7 @@ pub async fn freeze_row(
         row.target.schema_id,
         row.target.table_definition_id,
         row_id,
-        RowLockSpec {
-            owner_module: MANUAL_OWNER.into(),
-            owner_ref: FREEZE_REF.into(),
-            lock_level: RowLockLevel::Frozen,
-            locked_columns: Vec::new(),
-            locked_by: actor_id,
-            reason: reason.trim().to_string(),
-        },
+        manual_lock(actor_id, reason),
     )
     .await?;
     let event = audit_event(&row, row_id, RowAuditEventKind::RowFrozen, actor_id, reason);
