@@ -50,6 +50,7 @@ pub(crate) fn render_rows(blueprint: &Value, data: &Value) -> String {
         let source = if !n.repeat_table.is_empty() {
             let table = lookup(&n.repeat_table);
             Source::Repeat {
+                via: None,
                 link: resolve(&table, &n.column),
                 table,
             }

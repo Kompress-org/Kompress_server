@@ -25,6 +25,8 @@ pub(crate) struct FrozenInvoiceXml {
     pub channel: String,
     pub xml: String,
     pub xml_sha256: String,
+    pub mapping: sqlx::types::Json<xml::service::Mapping>,
+    pub mapping_sha256: String,
     pub routing_sha256: String,
     pub validation: Option<Vec<u8>>,
     pub validation_sha256: Option<String>,
@@ -320,6 +322,63 @@ pub(super) struct Preview {
     pub review_sha256: String,
 }
 
+fn fully_credited(original: &xml::XmlElement, credit: &xml::XmlElement) -> bool {
+    let payable = |xml| {
+        let root = incoming_invoice::Node(xml);
+        root.one(super::received::CAC, "LegalMonetaryTotal")?
+            .amount("PayableAmount", root.value("DocumentCurrencyCode")?)
+    };
+    correction::is_credit_note(credit)
+        && matches!((payable(original), payable(credit)), (Ok(a), Ok(b)) if a == b)
+}
+
+// Issue repeats this check with the shared source row locked.
+async fn already_invoiced(
+    tx: &mut Transaction<'_, Postgres>,
+    draft: &DocumentDataSnapshotRow,
+) -> Result<bool, Status> {
+    let root = &draft.source_records[0];
+    for source in draft.source_records.iter().filter(|row| row.collection_link_column_id.is_some()) {
+        let previous = sqlx::query_as::<_, (i64, i64, String, bool, Vec<String>)>(
+            "SELECT (c.issued_sources->0->>'table_def_id')::bigint, (c.issued_sources->0->>'record_id')::bigint,
+                    c.invoice_xml,
+                    EXISTS (SELECT 1 FROM einvoicing_deliveries d WHERE d.schema_id = c.schema_id AND d.document_run_id = c.document_run_id),
+                    ARRAY(SELECT credit.invoice_xml FROM doc_draft_cycles credit
+                          WHERE credit.schema_id = c.schema_id AND credit.corrects_xml_sha256 = c.invoice_xml_sha256
+                            AND credit.finalized_at IS NOT NULL AND credit.discarded_at IS NULL)
+             FROM doc_draft_cycles c
+             WHERE c.schema_id = $1 AND c.finalized_at IS NOT NULL AND c.discarded_at IS NULL
+               AND c.invoice_xml IS NOT NULL AND c.corrects_xml_sha256 IS NULL
+               AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.issued_sources) s
+                           WHERE (s->>'table_def_id')::bigint = $2 AND (s->>'record_id')::bigint = $3
+                             AND s->>'collection_link_column_id' IS NOT NULL)",
+        ).bind(draft.schema_id).bind(source.table_def_id).bind(source.record_id)
+            .fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        for (table, record, xml, sent, credits) in previous {
+            if (table, record) == (root.table_def_id, root.record_id) {
+                continue;
+            }
+            let original = xml::parse(&xml)?;
+            if correction::is_correction(&original) || correction::is_credit_note(&original)
+                || credits.iter().any(|text| xml::parse(text).is_ok_and(|credit| fully_credited(&original, &credit)))
+            {
+                continue;
+            }
+            if !sent {
+                let relation = crate::catalog::shared::table_source::load(&mut **tx, table).await?.read_sql();
+                let deleted: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "SELECT deleted FROM {relation} WHERE id = $1"
+                ))).bind(record).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+                if deleted {
+                    continue;
+                }
+            }
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Render from the visual document's data, including its captured links.
 /// A changed destination or validation contract also requires another review.
 pub(super) async fn preview(
@@ -330,7 +389,7 @@ pub(super) async fn preview(
     today: Date,
     sending_at: Option<jiff::Timestamp>,
 ) -> Result<Preview, Status> {
-    let xml = documents::render_invoice_xml(tx, draft, &channel.mapping)
+    let (xml, mapping) = documents::render_invoice_xml(tx, draft, &channel.mapping)
         .await
         .map_err(documents::status)?;
     let (mut checked, document) = validate(channel, format, &xml, today, sending_at)?;
@@ -339,12 +398,23 @@ pub(super) async fn preview(
     let evidence = evidence(tx, Sources {
         schema_id: draft.schema_id, table_id: root.table_def_id, record_id: root.record_id, tables: &tables,
     }, &document, &xml, &mut checked, None, Records::Snapshot(&channel.mapping, &draft.source_records)).await?;
+    if !correction::is_credit_note(&document) && !correction::is_correction(&document)
+        && already_invoiced(tx, draft).await?
+    {
+        checked.issues.push(Issue {
+            severity: Severity::Error,
+            path: String::new(),
+            message: crate::i18n::text("server-invoice-source-used"),
+        });
+    }
     let xml_sha256 = sha256_hex(xml.as_bytes());
     let (correction, correction_sha256) = evidence.correction.as_ref()
         .map(|value| seal_correction(&xml_sha256, value)).transpose()?.unzip();
     let invoice = FrozenInvoiceXml {
         channel_id: channel.id,
         channel: channel.name.clone(),
+        mapping_sha256: sha256_hex(&serde_json::to_vec(&mapping).map_err(crate::error::internal)?),
+        mapping: sqlx::types::Json(mapping),
         xml_sha256,
         routing_sha256: routing_sha256(channel)?,
         xml,
@@ -364,6 +434,7 @@ pub(super) async fn preview(
         draft.template_version_id,
         &draft.data_sha256,
         &invoice.xml_sha256,
+        &invoice.mapping_sha256,
         &invoice.routing_sha256,
         format.to_proto(),
         &invoice.corrects_xml_sha256,
@@ -515,6 +586,8 @@ fn issued_correction_evidence_is_bound_to_both_documents_and_the_reviewed_change
     let xml_sha256 = sha256_hex(b"correction");
     let (bytes, digest) = seal_correction(&xml_sha256, &value).unwrap();
     let invoice = FrozenInvoiceXml {
+        mapping: sqlx::types::Json(xml::tests::invoice_mapping()),
+        mapping_sha256: String::new(),
         channel_id: 1,
         channel: "invoice".into(),
         routing_sha256: String::new(),
@@ -557,6 +630,8 @@ fn an_issued_route_allows_credentials_to_rotate_but_pins_the_destination() {
         disabled: false,
     };
     let invoice = FrozenInvoiceXml {
+        mapping: sqlx::types::Json(xml::tests::invoice_mapping()),
+        mapping_sha256: String::new(),
         channel_id: channel.id,
         channel: channel.name.clone(),
         routing_sha256: routing_sha256(&channel).unwrap(),

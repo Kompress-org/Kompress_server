@@ -1,0 +1,120 @@
+use sqlx::PgConnection;
+use std::collections::HashSet;
+use tonic::{Code, Status};
+
+use crate::catalog::repo::columns;
+use crate::table_definition::lifecycle_policy::load_table_lifecycle_policy;
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Via {
+    pub table: i64,
+    pub column: i64,
+    pub link: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CollectionRoute {
+    pub link: String,
+    pub via: Option<Via>,
+}
+
+pub(crate) async fn collection_route(
+    db: &mut PgConnection,
+    table: i64,
+    parent: i64,
+) -> Result<CollectionRoute, Status> {
+    let links = columns::by_table(&mut *db, table).await?;
+    let direct = links
+        .iter()
+        .filter(|c| c.linked_table_id == Some(parent))
+        .collect::<Vec<_>>();
+    let ambiguous = |names: Vec<String>| {
+        crate::i18n::status_args(
+            Code::InvalidArgument,
+            "server-collection-ambiguous",
+            &[("columns", names.join(", "))],
+        )
+    };
+    if !direct.is_empty() {
+        let link = if let [only] = direct.as_slice() {
+            only
+        } else {
+            let policy = load_table_lifecycle_policy(&mut *db, table).await?;
+            if let Some(link) = policy.owner_link_column
+                && direct.iter().any(|column| column.physical_name == link)
+            {
+                return Ok(CollectionRoute { link, via: None });
+            }
+            let required = required_columns(db, table).await?;
+            let mut preferred = direct
+                .iter()
+                .filter(|c| required.contains(&c.physical_name));
+            preferred
+                .next()
+                .filter(|_| preferred.next().is_none())
+                .ok_or_else(|| ambiguous(direct.iter().map(|c| c.display_name.clone()).collect()))?
+        };
+        return Ok(CollectionRoute {
+            link: link.physical_name.clone(),
+            via: None,
+        });
+    }
+    let parent_links = columns::by_table(&mut *db, parent).await?;
+    let mut candidates = Vec::new();
+    for row in &links {
+        let Some(target) = row.linked_table_id else {
+            continue;
+        };
+        for via in parent_links
+            .iter()
+            .filter(|c| c.linked_table_id == Some(target))
+        {
+            candidates.push((row, via, target));
+        }
+    }
+    match candidates.as_slice() {
+        [] => Err(crate::i18n::status(
+            Code::InvalidArgument,
+            "server-collection-no-route",
+        )),
+        [(row, via, target)] => Ok(CollectionRoute {
+            link: row.physical_name.clone(),
+            via: Some(Via {
+                table: *target,
+                column: via.id,
+                link: via.physical_name.clone(),
+            }),
+        }),
+        _ => Err(ambiguous(
+            candidates
+                .iter()
+                .map(|(row, via, _)| format!("{} / {}", row.display_name, via.display_name))
+                .collect(),
+        )),
+    }
+}
+
+pub(crate) async fn required_columns(
+    db: &mut PgConnection,
+    table: i64,
+) -> Result<HashSet<String>, Status> {
+    let rules = sqlx::query!(
+        "SELECT data_key, config FROM table_validation_rules WHERE table_def_id = $1",
+        table,
+    )
+    .fetch_all(db)
+    .await
+    .map_err(crate::error::internal)?;
+    let mut required = HashSet::new();
+    for rule in rules {
+        let validation = crate::table_validation::config::deserialize_field_validation(
+            rule.data_key,
+            rule.config,
+        )
+        .map_err(crate::error::internal)?;
+        if validation.required {
+            required.insert(validation.data_key);
+        }
+    }
+    Ok(required)
+}

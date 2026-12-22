@@ -2,6 +2,7 @@ pub(crate) mod alias_history;
 pub(crate) mod aliasing;
 pub mod cell;
 pub mod column_mapping;
+pub(crate) mod collection_route;
 pub(crate) mod entries;
 pub(crate) mod features;
 pub mod object_naming;

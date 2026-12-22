@@ -715,7 +715,7 @@ pub(super) mod database {
             assert_eq!(draft.data["vat"][0]["tax"], "4.60");
             assert_eq!(draft.data["payable"], "24.60");
             let mut tx = db.begin().await.unwrap();
-            let xml = documents::render_invoice_xml(&mut tx, &draft, MAPPING).await.unwrap();
+            let (xml, _) = documents::render_invoice_xml(&mut tx, &draft, MAPPING).await.unwrap();
             tx.rollback().await.unwrap();
             assert!(xml.contains("<cbc:RegistrationName>Odberateľ a.s.</cbc:RegistrationName>"));
             assert!(xml.contains(r#"<cbc:InvoicedQuantity unitCode="H87">2</cbc:InvoicedQuantity>"#));
@@ -759,7 +759,7 @@ pub(super) mod database {
                     assert!(text.contains("K faktúre FA-42 zo dňa 2027-01-05"), "{text}");
                 }
                 let mut tx = db.begin().await.unwrap();
-                let xml = documents::render_invoice_xml(&mut tx, &draft, mapping).await.unwrap();
+                let (xml, _) = documents::render_invoice_xml(&mut tx, &draft, mapping).await.unwrap();
                 tx.rollback().await.unwrap();
                 assert!(xml.contains(&format!("<{root} xmlns=")));
                 assert!(xml.contains(&format!("<cbc:{root}TypeCode>{code}</cbc:{root}TypeCode>")));

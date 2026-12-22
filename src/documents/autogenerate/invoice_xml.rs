@@ -23,7 +23,7 @@ pub(crate) async fn render_invoice_xml(
     tx: &mut Transaction<'_, Postgres>,
     draft: &repo::DocumentDataSnapshotRow,
     mapping: &str,
-) -> Result<String> {
+) -> Result<(String, Mapping)> {
     let root = draft
         .source_records
         .first()
@@ -57,7 +57,7 @@ pub(crate) async fn render_invoice_xml(
     let columns = load_table_column_mappings_by_table(&mut **tx, &tables).await?;
     let projection = Projection::bind(&plan, &mapping, &template, &columns, 0, "")?;
     let record = projection.record(&draft.data, None)?;
-    Ok(render(&template, &record)?)
+    Ok((render(&template, &record)?, mapping))
 }
 
 struct Field {
@@ -115,7 +115,8 @@ fn currency(
             }
         }),
         RowCurrency::SourceAmount { source, .. } if binding.source.is_empty() => {
-            let owner = plan.links.get(&binding.scope) == Some(&source.link_column);
+            let owner = plan.links.get(&binding.scope)
+                .is_some_and(|route| route.via.is_none() && route.link == source.link_column);
             if owner && parent {
                 return Err(missing().into());
             }
@@ -241,7 +242,7 @@ impl Projection {
             // currency through the very link that defines this collection.
             let from_parent = binding.is_none()
                 && via.as_ref().is_some_and(|link| {
-                    scope.link.as_ref() == Some(&link.physical)
+                    scope.route.as_ref().is_some_and(|route| route.via.is_none() && route.link == link.physical)
                         && plan.scopes[&document.parent].table == column.table_id
                 });
             let binding = if from_parent {
@@ -297,7 +298,7 @@ impl Projection {
                 !candidate.is_empty()
                     && scope.parent == path
                     && scope.table == child.table_id
-                    && plan.links.get(*candidate) == child.link.as_ref()
+                    && plan.links.get(*candidate) == child.route.as_ref()
             });
             let Some((child_path, _)) = matching.next().filter(|_| matching.next().is_none())
             else {

@@ -3395,6 +3395,7 @@ async fn insert_source_row(
         record_id: inserted.inserted_id,
         row_version: None,
         via: None,
+        collection_link_column_id: None,
     }
 }
 

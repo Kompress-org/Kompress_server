@@ -86,7 +86,24 @@ pub async fn apply_invoice_template_table(
             template_version_id: template.version_id,
         });
     }
+    let schema_id = crate::catalog::repo::profiles::id_by_name(&mut *tx, &profile_name)
+        .await
+        .and_then(crate::catalog::repo::required)
+        .map_err(|error| crate::error::internal(format!("Failed to resolve profile: {error}")))?;
+
+    let mut existing = HashMap::new();
+    for table in &request.tables {
+        if let Some(definition) = &table.definition
+            && !table.collection_path.trim().is_empty()
+            && let Some(id) = crate::catalog::repo::tables::id_in_schema(&mut *tx, schema_id, &definition.table_name)
+                .await.map_err(crate::error::internal)?
+        {
+            let columns = crate::catalog::repo::columns::by_table(&mut *tx, id).await?;
+            existing.insert(canonical_table_name(&definition.table_name), columns);
+        }
+    }
     let approved = validate_admin_bundle(
+        &existing,
         &profile_name,
         &template.input_table_name,
         &contract,
@@ -103,6 +120,10 @@ pub async fn apply_invoice_template_table(
             .as_ref()
             .and_then(|_| table_names_by_scope.get(&parent_collection_path))
             .cloned();
+        table_names_by_scope.insert(collection_path.clone(), table_name.clone());
+        if existing.contains_key(&canonical_table_name(&table_name)) {
+            continue;
+        }
         let result = if let Some(request) = projected {
             crate::table_definition::operations::link_column_projection::execute_post_table_definition_with_projections(
                 &mut tx, request, None,
@@ -110,7 +131,6 @@ pub async fn apply_invoice_template_table(
         } else {
             execute_table_definition(&mut tx, prepare_table_definition(definition, &modules)?).await?
         };
-        table_names_by_scope.insert(collection_path.clone(), table_name.clone());
         tables.push(GeneratedInvoiceTemplateTable {
             table_name,
             collection_path: collection_path.unwrap_or_default(),
@@ -138,20 +158,6 @@ pub async fn apply_invoice_template_table(
             "Failed to resolve enabled template root table: {error}"
         ))
     })?;
-    let schema_id = crate::catalog::repo::profiles::id_by_name(&mut *tx, &profile_name)
-        .await
-        .and_then(crate::catalog::repo::required)
-        .map_err(|error| crate::error::internal(format!("Failed to resolve profile: {error}")))?;
-
-    persist_approved_bindings(
-        &mut tx,
-        schema_id,
-        template.version_id,
-        &profile_name,
-        &table_names_by_scope,
-        &approved.bindings,
-    )
-    .await?;
     super::repo::ensure_enabled_template(
         &mut tx,
         schema_id,
@@ -162,6 +168,18 @@ pub async fn apply_invoice_template_table(
         root_table_definition_id,
     )
     .await?;
+
+    persist_approved_bindings(
+        &mut tx,
+        schema_id,
+        template.version_id,
+        &profile_name,
+        &table_names_by_scope,
+        &approved.bindings,
+    )
+    .await?;
+    super::autogenerate::source_tables(&mut tx, schema_id, template.version_id, root_table_definition_id)
+        .await.map_err(super::repo::status)?;
 
     schema_change.commit(tx).await?;
     Ok(CreateInvoiceTemplateTableResponse {
@@ -247,6 +265,7 @@ struct ApprovedBinding {
 }
 
 fn validate_admin_bundle(
+    existing: &HashMap<String, Vec<crate::catalog::repo::columns::StoredColumn>>,
     profile_name: &str,
     input_table_name: &str,
     contract: &[String],
@@ -294,6 +313,9 @@ fn validate_admin_bundle(
                 &[("v0", format!("{}", table.collection_path))],
             )
         })?;
+        if existing.contains_key(&canonical_table_name(&definition.table_name)) {
+            definition.columns.clear();
+        }
         // A linked value takes its type from its source. Resolve it through the ordinary
         // table writer once any parent collection it refers to has been created.
         let projected = definition.columns.iter().any(|column| column.linked_value.is_some())
@@ -301,7 +323,12 @@ fn validate_admin_bundle(
         for column in definition.columns.extract_if(.., |column| column.linked_value.is_some()) {
             linked_values.insert((collection_path.clone(), canonical_alias(&column.name)));
         }
-        let definition = TableDefinitionRequest::try_from(definition)?;
+        let mut definition = TableDefinitionRequest::try_from(definition)?;
+        if let Some(columns) = existing.get(&canonical_table_name(&definition.table_name)) {
+            definition.columns = columns.iter().map(|column| {
+                crate::table_definition::models::ColumnDeclaration::new(&column.display_name, column.field_type.clone())
+            }).collect();
+        }
         if definition.profile_name != profile_name {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
@@ -364,7 +391,7 @@ fn validate_admin_bundle(
                 &[("v0", format!("{}", table.table_name))],
             ));
         }
-        if table.collection_path.is_some() {
+        if table.collection_path.is_some() && !existing.contains_key(&canonical_table_name(&table.table_name)) {
             let parent = definitions_by_scope
                 .get(&table.parent_collection_path)
                 .ok_or_else(|| {
@@ -394,8 +421,10 @@ fn validate_admin_bundle(
                     ],
                 ));
             };
-            if candidates.next().is_some() {
-                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-7453f1de2747"));
+            let names = std::iter::once(owner).chain(candidates).map(|column| column.name.as_str()).collect::<Vec<_>>();
+            if names.len() > 1 {
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument,
+                    "server-collection-ambiguous", &[("columns", names.join(", "))]));
             }
             owners.insert(table.table_name.clone(), owner.name.clone());
         }
@@ -893,7 +922,7 @@ fn collection_paths(path: &str) -> Result<Vec<String>, Status> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ModuleColumnRole, validate_admin_bundle};
+    use super::{HashMap, ModuleColumnRole, validate_admin_bundle};
     use common::field_type::{AccountingField, FieldType};
     use common::proto::kompress::table_definition::{
         ColumnDefinition, GeneratedColumnAlias, InvoiceTemplateFieldBinding,
@@ -994,6 +1023,7 @@ mod tests {
             "summary.debit".to_string(),
         ];
         let result = validate_admin_bundle(
+            &HashMap::new(),
             "sales",
             "invoice",
             &contract,
@@ -1038,6 +1068,7 @@ mod tests {
     #[test]
     fn every_typst_path_must_be_bound_exactly_once() {
         let error = validate_admin_bundle(
+            &HashMap::new(),
             "sales",
             "invoice",
             &["number".to_string(), "issued_at".to_string()],
@@ -1054,7 +1085,7 @@ mod tests {
         let validate = |extra: Vec<InvoiceTemplateFieldBinding>, tables| {
             let mut bindings = vec![regular("number", "", "number")];
             bindings.extend(extra);
-            validate_admin_bundle("sales", "invoice", &["number".to_string()], tables, bindings)
+            validate_admin_bundle(&HashMap::new(), "sales", "invoice", &["number".to_string()], tables, bindings)
         };
         let root = || table("", "invoice", vec![column("number", FieldType::Text), column("note", FieldType::Text)]);
         let items = || table("items[]", "invoice_items", vec![
@@ -1093,6 +1124,7 @@ mod tests {
         for role in ["name", "tax_point_date", "account", "debit", "credit"] {
             let validate = |columns, binding| {
                 validate_admin_bundle(
+                    &HashMap::new(),
                     "sales",
                     "invoice",
                     &["value".to_string()],
@@ -1147,6 +1179,7 @@ mod tests {
         let mut customer = column("customer", FieldType::Link("customers".to_string()));
         customer.link_mode = common::proto::kompress::table_definition::LinkMode::Copied as i32;
         let result = validate_admin_bundle(
+            &HashMap::new(),
             "sales",
             "invoice",
             &["customer.name".to_string()],
@@ -1173,6 +1206,7 @@ mod tests {
     #[test]
     fn repeated_scope_requires_its_own_table_and_parent_link() {
         let error = validate_admin_bundle(
+            &HashMap::new(),
             "sales",
             "invoice",
             &["number".to_string(), "items[].quantity".to_string()],
@@ -1201,6 +1235,7 @@ mod tests {
             ..column(name, FieldType::Link("invoice".into()))
         };
         let error = validate_admin_bundle(
+            &HashMap::new(),
             "sales",
             "invoice",
             &["number".into(), "items[].quantity".into()],
@@ -1212,6 +1247,6 @@ mod tests {
             ],
             vec![regular("number", "", "number"), regular("items[].quantity", "items[]", "quantity")],
         ).unwrap_err();
-        assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-7453f1de2747");
+        assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-collection-ambiguous");
     }
 }

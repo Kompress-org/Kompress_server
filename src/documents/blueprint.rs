@@ -120,7 +120,15 @@ impl ProfileBlueprint for DocumentBlueprint {
         .fetch_all(&mut **tx)
         .await
         .map_err(internal("Failed to load document dependencies"))?;
-        Ok(rows.into_iter().map(|row| (row.source_table_definition_id, row.reason)).collect())
+        let collections = sqlx::query_scalar::<_, i64>(
+            "SELECT DISTINCT b.table_definition_id FROM active_templates t
+             JOIN doc_bindings b ON b.schema_id = t.schema_id AND b.template_version_id = t.applied_template_version_id
+             JOIN table_definitions root ON root.id = t.root_table_definition_id
+             WHERE t.schema_id = $1 AND root.canonical_table_name = $2 AND b.table_definition_id <> root.id",
+        ).bind(schema_id).bind(common::alias::canonical_table_name(&table.name))
+            .fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        Ok(rows.into_iter().map(|row| (row.source_table_definition_id, row.reason))
+            .chain(collections.into_iter().map(|id| (id, "document collection".to_owned()))).collect())
     }
 
     async fn plan(
@@ -308,6 +316,13 @@ impl BlueprintOperation for DocumentOperation {
                 .await?;
             }
             Self::Verify { format, contract } => {
+                let versions = sqlx::query_as::<_, (i64, i64)>(
+                    "SELECT applied_template_version_id, root_table_definition_id FROM active_templates WHERE schema_id = $1",
+                ).bind(context.target_schema_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+                for (version, root) in versions {
+                    super::autogenerate::source_tables(tx, context.target_schema_id, version, root)
+                        .await.map_err(repo::status)?;
+                }
                 super::tables::reindex_configuration(tx, context.target_profile_name).await?;
                 let create_ids = context
                     .tables
@@ -715,7 +730,7 @@ fn validate_contract(
                 .map_err(|error| Status::invalid_argument(error.to_string()))?;
             // An intermediate collection can have no fields of its own.
             for path in collection.into_iter().rev().chain(std::iter::once(String::new())) {
-                if !family.contains(&name) || path.is_empty() != (name == root_name)
+                if path.is_empty() != (name == root_name)
                     || scopes.insert(path, name.clone()).is_some_and(|previous| previous != name)
                 {
                     return Err(crate::i18n::status(
@@ -723,6 +738,7 @@ fn validate_contract(
                         "server-190074930fde",
                     ));
                 }
+                if !family.contains(&name) { break; }
                 let Some(parent) = owners.get(&name) else { break };
                 name = parent.clone();
             }
@@ -832,7 +848,7 @@ async fn load_template_contracts(
            JOIN table_definition_columns target_column ON target_column.id = binding.column_definition_id
            LEFT JOIN table_definitions source_table ON source_table.id = binding.source_table_definition_id
            LEFT JOIN table_definition_columns source_column ON source_column.id = binding.source_column_definition_id
-           WHERE binding.schema_id = $1 AND binding.table_definition_id = ANY($2::bigint[]) AND template.format = $3
+           WHERE binding.schema_id = $1 AND active.root_table_definition_id = ANY($2::bigint[]) AND template.format = $3
            ORDER BY template.canonical_template_name, binding.ordinal"#,
         schema_id,
         binding_table_ids.as_slice(),

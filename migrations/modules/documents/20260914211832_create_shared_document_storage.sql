@@ -175,6 +175,8 @@ CREATE TABLE doc_draft_cycles (
     -- Optional second representation, covered by the same issue immutability trigger.
     invoice_xml TEXT,
     invoice_xml_sha256 TEXT,
+    invoice_mapping JSONB,
+    invoice_mapping_sha256 TEXT,
     invoice_channel_id BIGINT,
     invoice_channel TEXT,
     invoice_routing_sha256 TEXT,

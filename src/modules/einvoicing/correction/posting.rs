@@ -86,7 +86,11 @@ async fn owner(
     }
     while let Some(parent) = template.scopes[scope].parent {
         let child = &template.scopes[scope];
-        let link = quote(child.link.as_deref().ok_or_else(conflict)?);
+        let route = child.route.as_ref().ok_or_else(conflict)?;
+        if route.via.is_some() {
+            return Ok(None);
+        }
+        let link = quote(&route.link);
         let source = table_source::load(&mut *connection, child.table_id).await?;
         let sql = format!(
             "SELECT {link} FROM {} WHERE id = $1 AND ({}) FOR SHARE",
@@ -165,7 +169,11 @@ async fn tree_matches(
                 continue;
             }
             let source = table_source::load(&mut *connection, scope.table_id).await?;
-            let link = quote(scope.link.as_deref().ok_or_else(conflict)?);
+            let route = scope.route.as_ref().ok_or_else(conflict)?;
+            if route.via.is_some() {
+                continue;
+            }
+            let link = quote(&route.link);
             let live = if source
                 .storage
                 .as_ref()

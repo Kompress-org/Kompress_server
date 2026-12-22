@@ -9,6 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use tonic::Status;
 
+use crate::catalog::shared::collection_route::CollectionRoute;
 use super::invalid_mapping;
 use super::mapping::{Direction, Mapping, Source, TableRef};
 use super::path::{Name, Namespaces, Step};
@@ -17,8 +18,8 @@ use super::path::{Name, Namespaces, Step};
 pub(crate) struct Scope {
     pub table_id: i64,
     pub table_name: String,
-    /// Physical column of this scope's table that links to the parent row.
-    pub link: Option<String>,
+    pub route: Option<CollectionRoute>,
+    via_table: Option<String>,
     pub parent: Option<usize>,
     /// Which ways rows of this scope travel. A repeat inside another repeat
     /// keeps only what the outer one allows.
@@ -120,7 +121,8 @@ impl Template {
         let mut scopes = vec![Scope {
             table_id: mapping.table.id,
             table_name: mapping.table.name.clone(),
-            link: None,
+            route: None,
+            via_table: None,
             parent: None,
             direction: Direction::Both,
             linked: Vec::new(),
@@ -133,13 +135,13 @@ impl Template {
             .nodes
             .iter()
             .filter_map(|node| match &node.source {
-                Source::Repeat { table, link } => Some((node, table, link)),
+                Source::Repeat { table, link, via } => Some((node, table, link, via)),
                 _ => None,
             })
             .collect::<Vec<_>>();
-        repeats.sort_by_key(|(node, _, _)| node.path.elements.len());
+        repeats.sort_by_key(|(node, ..)| node.path.elements.len());
         let mut scope_by_path: HashMap<Vec<Step>, usize> = HashMap::new();
-        for (node, table, link) in repeats {
+        for (node, table, link, via) in repeats {
             if node.path.attribute.is_some() || node.path.elements.is_empty() {
                 return Err(invalid_mapping(format!(
                     "'{}': only an element can repeat",
@@ -170,7 +172,8 @@ impl Template {
                     node.path, link.name, table.name
                 )));
             }
-            if link.links_to.as_ref().map(|target| target.id) != Some(scopes[parent].table_id) {
+            let target = via.as_ref().map_or(scopes[parent].table_id, |via| via.table);
+            if link.links_to.as_ref().map(|target| target.id) != Some(target) {
                 return Err(invalid_mapping(format!(
                     "'{}': column '{}' must link to table '{}'",
                     node.path, link.name, scopes[parent].table_name
@@ -185,11 +188,19 @@ impl Template {
                         node.path
                     ))
                 })?;
+            let direction = if via.is_some() {
+                direction.within(Direction::Export).ok_or_else(||
+                    crate::i18n::status(tonic::Code::InvalidArgument, "server-collection-export-only")
+                )?
+            } else {
+                direction
+            };
             scope_by_path.insert(node.path.elements.clone(), scopes.len());
             scopes.push(Scope {
                 table_id: table.id,
                 table_name: table.name.clone(),
-                link: Some(link.physical.clone()),
+                route: Some(CollectionRoute { link: link.physical.clone(), via: via.clone() }),
+                via_table: via.as_ref().and(link.links_to.as_ref()).map(|table| table.name.clone()),
                 parent: Some(parent),
                 direction,
                 linked: Vec::new(),
@@ -364,9 +375,17 @@ impl Template {
             .iter()
             .flat_map(|scope| {
                 std::iter::once(scope.table_name.as_str())
+                    .chain(scope.via_table.as_deref())
                     .chain(scope.linked.iter().map(|(_, target)| target.name.as_str()))
             })
             .collect()
+    }
+
+    pub(crate) fn require_import(&self) -> Result<(), Status> {
+        if self.scopes.iter().any(|scope| scope.route.as_ref().is_some_and(|route| route.via.is_some())) {
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-collection-export-only"));
+        }
+        Ok(())
     }
 
     /// Every table an import writes rows to.

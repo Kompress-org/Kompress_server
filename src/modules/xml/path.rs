@@ -7,7 +7,7 @@ use std::fmt;
 /// A prefixed name as written in a mapping. The prefix is resolved against
 /// the mapping's namespaces; an empty prefix means the default namespace for
 /// elements and no namespace for attributes, as in XML itself.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Name {
     pub prefix: String,
     pub local: String,
@@ -58,7 +58,7 @@ fn is_ncname(value: &str) -> bool {
 }
 
 /// One element step; `index` picks the n-th sibling of that name, from 1.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Step {
     pub name: Name,
     pub index: usize,
@@ -75,7 +75,7 @@ impl fmt::Display for Step {
 }
 
 /// Element steps below the root, optionally ending at an attribute.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Path {
     pub elements: Vec<Step>,
     pub attribute: Option<Name>,

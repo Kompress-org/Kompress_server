@@ -145,6 +145,7 @@ impl Xml for XmlService {
         let input = request.get_ref();
         let template =
             service::template(&self.db_pool, &input.profile_name, &input.mapping_name).await?;
+        template.require_import()?;
         // A document is loaded in as a whole, which is what `import` grants.
         let actor = self
             .authorize_tables(

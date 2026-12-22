@@ -191,14 +191,16 @@ impl Loader<'_> {
             if child_scope.parent != Some(scope) || !child_scope.direction.exports() {
                 continue;
             }
-            let link = child_scope
-                .link
-                .as_deref()
-                .expect("a child scope has a link");
+            let route = child_scope.route.as_ref().expect("a child scope has a route");
+            let keys = records.iter().zip(&ids).map(|(record, &id)| match &route.via {
+                Some(via) => record.values.get(&via.link).and_then(|value| value.parse::<i64>().ok()),
+                None => Some(id),
+            }).collect::<Vec<_>>();
+            let selected = keys.iter().flatten().copied().collect::<Vec<_>>();
             let rows = self
                 .reader(connection, child_scope.table_id)
                 .await?
-                .rows(connection, link, &ids)
+                .rows(connection, &route.link, &selected)
                 .await?;
             let parents = rows
                 .iter()
@@ -210,20 +212,19 @@ impl Loader<'_> {
                 .collect();
             // Recursion needs the indirection of a box.
             let children = Box::pin(self.records(connection, child, rows)).await?;
-            let position = ids
-                .iter()
-                .enumerate()
-                .map(|(position, id)| (*id, position))
-                .collect::<HashMap<_, _>>();
-            for record in &mut records {
-                record.children.insert(child, Vec::new());
+            let mut positions = HashMap::<_, Vec<_>>::new();
+            for (index, key) in keys.into_iter().enumerate() {
+                records[index].children.insert(child, Vec::new());
+                if let Some(id) = key {
+                    positions.entry(id).or_default().push(index);
+                }
             }
             for (parent, row) in parents.into_iter().zip(children) {
-                records[position[&parent]]
-                    .children
-                    .get_mut(&child)
-                    .expect("every record has the child scope")
-                    .push(row);
+                let (last, others) = positions[&parent].split_last().unwrap();
+                for &index in others {
+                    records[index].children.get_mut(&child).unwrap().push(row.clone());
+                }
+                records[*last].children.get_mut(&child).unwrap().push(row);
             }
         }
         Ok(records)
@@ -355,8 +356,8 @@ impl Inserter<'_> {
                 Ok((column.clone(), cell))
             })
             .collect::<Result<HashMap<_, _>, Status>>()?;
-        if let (Some(link), Some(parent)) = (&scope_def.link, parent) {
-            data.insert(link.clone(), Cell::Link { id: parent, version: None });
+        if let (Some(route), Some(parent)) = (&scope_def.route, parent) {
+            data.insert(route.link.clone(), Cell::Link { id: parent, version: None });
         }
         let response = insert_row_in_transaction(
             self.db,

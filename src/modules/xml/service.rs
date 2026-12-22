@@ -259,6 +259,7 @@ pub(crate) async fn import_kept_on(
     xml: &str,
 ) -> Result<KeptImport, Status> {
     let schema_id = require_enabled(&mut *tx, profile).await?;
+    template.require_import()?;
     let attempt = match parse(xml).and_then(|document| extract(template, &document)) {
         Ok(extracted) => {
             // A rejected insert leaves the transaction usable for keeping

@@ -122,7 +122,7 @@ impl<'a> Node<'a> {
         Ok(money)
     }
 
-    fn amount(self, name: &'static str, currency: &str) -> Result<IsoMoney, Status> {
+    pub(super) fn amount(self, name: &'static str, currency: &str) -> Result<IsoMoney, Status> {
         self.one(CBC, name)?.money(currency)
     }
 

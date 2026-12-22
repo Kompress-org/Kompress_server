@@ -41,7 +41,6 @@ pub struct DocumentTemplateFieldBindingRow {
     pub source_column_name: String,
     pub source_profile_name: String,
     pub source_table_definition_id: Option<i64>,
-    pub(crate) source_tables: Vec<i64>,
 }
 
 pub(crate) async fn require_available(
@@ -272,6 +271,14 @@ pub async fn list_document_template_field_bindings(
     profile: &str,
     version: i64,
 ) -> Result<Vec<DocumentTemplateFieldBindingRow>> {
+    Ok(bindings_with_sources(db, profile, version).await?.0)
+}
+
+pub(super) async fn bindings_with_sources(
+    db: &PgPool,
+    profile: &str,
+    version: i64,
+) -> Result<(Vec<DocumentTemplateFieldBindingRow>, std::collections::HashSet<i64>)> {
     let mut tx = db.begin().await?;
     let context = super::repo::profile_context(&mut tx, profile).await?;
     let rows = sqlx::query!(
@@ -289,34 +296,19 @@ pub async fn list_document_template_field_bindings(
         version,
         context.schema_id,
     ).fetch_all(&mut *tx).await?;
-    // Keep the public binding on its local column. A role also needs permission
-    // for the table that supplies the LOOKUP, even before a buyer is selected.
-    let lookups = sqlx::query_as::<_, (String, i64)>(
-        "SELECT b.field_path, source.table_definition_id FROM doc_bindings b
-         JOIN table_definition_link_projections p ON p.output_column_id = b.column_definition_id
-         JOIN table_definition_columns source ON source.id = p.source_column_id
-         WHERE b.schema_id = $1 AND b.template_version_id = $2 AND p.mode = $3",
-    )
-    .bind(context.schema_id)
-    .bind(version)
-    .bind(common::proto::kompress::table_definition::LinkMode::Lookup as i16)
-    .fetch_all(&mut *tx).await?
-    .into_iter().collect::<std::collections::HashMap<_, _>>();
+    let root = sqlx::query_scalar::<_, i64>(
+        "SELECT root_table_definition_id FROM active_templates WHERE schema_id = $1 AND applied_template_version_id = $2",
+    ).bind(context.schema_id).bind(version).fetch_optional(&mut *tx).await?;
+    let tables = match root {
+        Some(root) => super::autogenerate::source_tables(&mut tx, context.schema_id, version, root).await?,
+        None => Default::default(),
+    };
     let mut bindings = Vec::with_capacity(rows.len());
     for row in rows {
         let field_path: String = row.field_path;
         let collection_path = common::typst_contract::collection_paths(&field_path)?
             .pop()
             .unwrap_or_default();
-        let mut source_tables = Vec::new();
-        if let Some(table) = lookups.get(&field_path) {
-            source_tables.push(*table);
-        }
-        if let (Some(table), Some(column)) = (row.source_table_definition_id, row.source_column_definition_id) {
-            let first = super::repo::SourceColumn { table, column };
-            let route = super::repo::linked_path(&mut tx, context.schema_id, &field_path, first).await?;
-            source_tables.extend(route.iter().map(|source| source.table));
-        }
         bindings.push(DocumentTemplateFieldBindingRow {
             field_path,
             collection_path,
@@ -325,11 +317,10 @@ pub async fn list_document_template_field_bindings(
             source_column_name: row.source_column,
             source_profile_name: row.source_profile,
             source_table_definition_id: row.source_table_definition_id,
-            source_tables,
         });
     }
     tx.commit().await?;
-    Ok(bindings)
+    Ok((bindings, tables))
 }
 
 #[derive(sqlx::FromRow)]

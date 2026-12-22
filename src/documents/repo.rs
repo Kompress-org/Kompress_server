@@ -395,6 +395,7 @@ pub(crate) async fn invoice_revision_on(
     let frozen = sqlx::query_as::<_, FrozenInvoiceXml>(
         "SELECT invoice_xml AS xml, invoice_xml_sha256 AS xml_sha256, invoice_channel_id AS channel_id,
                 invoice_channel AS channel, invoice_routing_sha256 AS routing_sha256,
+                invoice_mapping AS mapping, invoice_mapping_sha256 AS mapping_sha256,
                 invoice_validation AS validation, invoice_validation_sha256 AS validation_sha256,
                 invoice_number_key AS number_key, invoice_issue_date AS issue_date, invoice_due_date AS due_date, corrects_xml_sha256,
                 invoice_correction AS correction, invoice_correction_sha256 AS correction_sha256
@@ -403,7 +404,8 @@ pub(crate) async fn invoice_revision_on(
            AND finalized_at IS NOT NULL AND discarded_at IS NULL",
     ).bind(context.schema_id).bind(run).bind(version).fetch_one(&mut **tx).await?;
     if sha256_hex(frozen.xml.as_bytes()) != summary.xml_sha256 || frozen.xml_sha256 != summary.xml_sha256
-        || frozen.channel != summary.channel
+        || frozen.channel != summary.channel || frozen.mapping.name != summary.mapping_name
+        || sha256_hex(&serde_json::to_vec(&frozen.mapping.0)?) != summary.mapping_sha256
     {
         return Err(crate::error::data_loss("Issued invoice XML digest mismatch").into());
     }
@@ -468,7 +470,8 @@ async fn mark_finalized(
              invoice_channel_id = $9, invoice_channel = $10, invoice_routing_sha256 = $11,
              invoice_validation = $12, invoice_validation_sha256 = $13,
              invoice_number_key = $14, invoice_issue_date = $15, corrects_xml_sha256 = $16,
-             invoice_correction = $17, invoice_correction_sha256 = $18, invoice_due_date = $19
+             invoice_correction = $17, invoice_correction_sha256 = $18, invoice_due_date = $19,
+             invoice_mapping = $20, invoice_mapping_sha256 = $21
          WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3
            AND finalized_at IS NULL AND discarded_at IS NULL RETURNING finalized_at",
     ).bind(context.schema_id).bind(draft.document_run_id).bind(draft.version_number)
@@ -484,6 +487,8 @@ async fn mark_finalized(
         .bind(invoice.and_then(|value| value.correction.as_deref()))
         .bind(invoice.and_then(|value| value.correction_sha256.as_deref()))
         .bind(invoice.and_then(|value| value.due_date))
+        .bind(invoice.map(|value| &value.mapping))
+        .bind(invoice.map(|value| &value.mapping_sha256))
         .fetch_one(&mut **tx).await?;
     // Links to doc_runs pin the issue number, independent of the number of draft saves.
     if draft.document_version == 1 {
@@ -662,11 +667,12 @@ pub(super) async fn list_documents_page(
                 snapshot.template_version_id,
                 snapshot.data, snapshot.data_sha256, snapshot.change_kind, snapshot.version_number, snapshot.created_at,
                 cycle.document_version, cycle.first_revision, cycle.finalized_at,
-                cycle.invoice_channel, cycle.invoice_xml_sha256
+                cycle.invoice_channel, cycle.invoice_xml_sha256,
+                cycle.invoice_mapping->>'name' AS mapping_name, cycle.invoice_mapping_sha256
          FROM doc_runs run
          JOIN LATERAL (
              SELECT last_revision, first_revision, document_version, issued_sources, finalized_at,
-                    invoice_channel, invoice_xml_sha256
+                    invoice_channel, invoice_xml_sha256, invoice_mapping, invoice_mapping_sha256
              FROM doc_draft_cycles
              WHERE schema_id = run.schema_id AND document_run_id = run.id AND discarded_at IS NULL
              ORDER BY (finalized_at IS NOT NULL) DESC, document_version DESC LIMIT 1
@@ -723,7 +729,8 @@ pub(super) async fn snapshot_on(
                 snapshot.data, snapshot.data_sha256, snapshot.change_kind, snapshot.version_number, snapshot.created_at,
                 cycle.document_version, cycle.first_revision,
                 CASE WHEN snapshot.version_number = cycle.last_revision THEN cycle.finalized_at END AS finalized_at,
-                cycle.invoice_channel, cycle.invoice_xml_sha256
+                cycle.invoice_channel, cycle.invoice_xml_sha256,
+                cycle.invoice_mapping->>'name' AS mapping_name, cycle.invoice_mapping_sha256
          FROM doc_draft_cycles cycle
          JOIN doc_snapshots snapshot ON snapshot.document_run_id = cycle.document_run_id
            AND snapshot.schema_id = cycle.schema_id AND snapshot.version_number = COALESCE($2, cycle.last_revision)
@@ -837,6 +844,8 @@ struct SnapshotRecord {
     finalized_at: Option<jiff_sqlx::Timestamp>,
     invoice_channel: Option<String>,
     invoice_xml_sha256: Option<String>,
+    mapping_name: Option<String>,
+    invoice_mapping_sha256: Option<String>,
 }
 
 fn decode_snapshot(
@@ -845,9 +854,11 @@ fn decode_snapshot(
 ) -> Result<DocumentDataSnapshotRow> {
     let finalized_at = row.finalized_at.map(|at| at.to_jiff());
     let created = row.created_at.to_jiff();
-    let invoice_xml = match (finalized_at, row.invoice_channel, row.invoice_xml_sha256) {
-        (None, _, _) | (_, None, None) => None,
-        (_, Some(channel), Some(xml_sha256)) => Some(IssuedInvoiceXml { channel, xml_sha256 }),
+    let invoice_xml = match (finalized_at, row.invoice_channel, row.invoice_xml_sha256, row.mapping_name, row.invoice_mapping_sha256) {
+        (None, ..) | (_, None, None, None, None) => None,
+        (_, Some(channel), Some(xml_sha256), Some(mapping_name), Some(mapping_sha256)) => {
+            Some(IssuedInvoiceXml { channel, xml_sha256, mapping_name, mapping_sha256 })
+        }
         _ => return Err(crate::error::data_loss("Incomplete issued invoice XML metadata").into()),
     };
     Ok(DocumentDataSnapshotRow {
@@ -1122,7 +1133,15 @@ pub(crate) async fn store_template_binding(
             binding.module_role as _,
         ).execute(&mut **tx).await.map_err(crate::error::internal)?;
     }
-    sqlx::query!("UPDATE table_definition_columns SET invoice_template_managed = TRUE WHERE id = $1 AND table_definition_id = $2", binding.column_id, binding.table_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    let managed: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM active_templates t JOIN table_definitions d ON d.id = $3
+                        WHERE t.schema_id = $1 AND t.applied_template_version_id = $2
+                          AND t.root_table_definition_id IN (d.id, d.root_table_definition_id))",
+    ).bind(binding.schema_id).bind(binding.version_id).bind(binding.table_id)
+        .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    if managed {
+        sqlx::query!("UPDATE table_definition_columns SET invoice_template_managed = TRUE WHERE id = $1 AND table_definition_id = $2", binding.column_id, binding.table_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    }
     Ok(())
 }
 

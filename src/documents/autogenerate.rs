@@ -14,6 +14,7 @@ use tonic::Status;
 
 use crate::capabilities::contracts::RowContext;
 use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
+use crate::catalog::shared::collection_route::{CollectionRoute, collection_route, required_columns};
 use crate::catalog::shared::link_paths;
 use crate::catalog::shared::table_source::{load, quote};
 use crate::tables_data::row_locks;
@@ -113,13 +114,16 @@ async fn generate(
             }
             ensure!(matches.len() == 1, "Written table has no unique binding scope");
             let path = matches[0].0.as_str();
+            if links[path].via.is_some() {
+                continue;
+            }
             let scope = &scopes[path];
             if let Some(root_record) = root_of(tx, scopes, links, path, record).await? {
                 roots.insert(root_record);
             }
             let left = context
                 .previous
-                .and_then(|row| row.get(&links[path]))
+                .and_then(|row| row.get(&links[path].link))
                 .and_then(row_locks::linked_row_id);
             if let Some(parent) = left
                 && let Some(root_record) =
@@ -166,6 +170,9 @@ async fn generate(
                 // A change of profile default never silently changes an existing document.
                 let version = head.template_version_id;
                 if version == template_id {
+                    if held_since_issue(tx, &head).await? {
+                        continue;
+                    }
                     let (data, sources) = prepare_data(tx, &plan, root_record).await?;
                     update_draft(tx, &profile, &head, version, data, sources, context.actor_id).await?;
                 } else {
@@ -201,7 +208,8 @@ fn matches_input(
     snapshot.template_version_id == template && &snapshot.data == data
         && snapshot.source_records.len() == sources.records.len()
         && snapshot.source_records.iter().zip(&sources.records).all(|(a, b)| {
-            a.table_def_id == b.table_def_id && a.record_id == b.record_id && match (&a.via, &b.via) {
+            a.table_def_id == b.table_def_id && a.record_id == b.record_id
+                && a.collection_link_column_id == b.collection_link_column_id && match (&a.via, &b.via) {
                 (Some(a), Some(b)) => {
                     // A display alias change alone does not create another draft.
                     a.origin_index == b.origin_index && a.position_version == b.position_version
@@ -259,6 +267,9 @@ pub(super) async fn refresh(
     template: i64,
     actor: Option<uuid::Uuid>,
 ) -> Result<repo::DocumentDataSnapshotRow> {
+    if held_since_issue(tx, head).await? {
+        return Ok(head.clone());
+    }
     let (data, sources) = current_data(tx, profile, head, template).await?;
     update_draft(tx, profile, head, template, data, sources, actor).await
 }
@@ -345,12 +356,29 @@ pub(super) async fn preserve_reviewed_sources(
     Ok(Some(records))
 }
 
+async fn held_since_issue(
+    tx: &mut Transaction<'_, Postgres>,
+    head: &repo::DocumentDataSnapshotRow,
+) -> Result<bool> {
+    let (Some(at), Some(root)) = (head.finalized_at, head.source_records.first()) else {
+        return Ok(false);
+    };
+    let manual = crate::tables_data::operations::row_lifecycle::manual_lock(None, "");
+    let locks = row_locks::list_row_locks(tx, head.schema_id, root.table_def_id, root.record_id).await?;
+    Ok(locks.iter().any(|lock| lock.locked_at <= at
+        && (lock.lock_level == row_locks::RowLockLevel::Sealed
+            || (lock.owner_module == manual.owner_module && lock.owner_ref == manual.owner_ref))))
+}
+
 /// Restoring live LOOKUPs can change values before a draft is opened. Verify
 /// the locked input here, and always use the issued XML for the send.
 pub(crate) async fn require_issued_data(
     tx: &mut Transaction<'_, Postgres>,
     issued: &repo::DocumentDataSnapshotRow,
 ) -> Result<()> {
+    if held_since_issue(tx, issued).await? {
+        return Ok(());
+    }
     let profile = repo::profile_context(tx, &issued.profile_name).await?;
     let (data, sources) = current_data(tx, &profile, issued, issued.template_version_id).await?;
     if !matches_input(issued, issued.template_version_id, &data, &sources) {
@@ -368,8 +396,26 @@ enum MoneyOutput {
 struct DocumentPlan {
     money: MoneyOutput,
     scopes: BTreeMap<String, Scope>,
-    links: BTreeMap<String, String>,
+    links: BTreeMap<String, CollectionRoute>,
     bindings: Vec<Binding>,
+}
+
+impl DocumentPlan {
+    fn source_tables(&self) -> HashSet<i64> {
+        self.scopes.values().map(|scope| scope.table)
+            .chain(self.bindings.iter().flat_map(|binding| binding.sources().map(|source| source.target.table)))
+            .chain(self.links.values().filter_map(|route| route.via.as_ref().map(|via| via.table)))
+            .collect()
+    }
+}
+
+pub(super) async fn source_tables(
+    tx: &mut Transaction<'_, Postgres>,
+    schema: i64,
+    version: i64,
+    root: i64,
+) -> Result<HashSet<i64>> {
+    Ok(load_plan(tx, schema, version, root, MoneyOutput::Text).await?.source_tables())
 }
 
 async fn load_plan(
@@ -462,8 +508,11 @@ async fn load_plan(
         let scope = &scopes[&path];
         let parent = scope.parent.clone();
         let expected = scopes.get(&parent).map(|scope| scope.table);
-        let (table, link) = collection_parent(tx, scope.table, expected, root).await?;
-        links.insert(path, link);
+        let table = match expected {
+            Some(table) => table,
+            None => inferred_scope_table(tx, scope.table, root).await?,
+        };
+        links.insert(path, collection_route(tx, scope.table, table).await?);
         // A collection containing only subcollections has no binding of its own.
         if expected.is_none() {
             let ancestor = common::typst_contract::collection_paths(&parent)?
@@ -526,10 +575,7 @@ pub(super) async fn prepare_document(
     };
     let plan = load_plan(&mut tx, profile.schema_id, version, root, money).await?;
     let tables: HashSet<_> = plan.scopes.values().map(|scope| scope.table).collect();
-    let linked: HashSet<_> = plan.bindings.iter()
-        .flat_map(|binding| binding.sources().map(|source| source.target.table))
-        .collect();
-    for &table in tables.union(&linked) {
+    for table in plan.source_tables() {
         if table != root {
             crate::auth::rbac::authorize_catalogue_read_on(&mut tx, role, table).await?;
         }
@@ -557,16 +603,19 @@ pub(super) async fn prepare_document(
 async fn root_of<'s>(
     tx: &mut Transaction<'_, Postgres>,
     scopes: &'s BTreeMap<String, Scope>,
-    links: &BTreeMap<String, String>,
+    links: &BTreeMap<String, CollectionRoute>,
     mut path: &'s str,
     mut record: i64,
 ) -> Result<Option<i64>> {
     while !path.is_empty() {
+        if links[path].via.is_some() {
+            return Ok(None);
+        }
         let scope = &scopes[path];
         let qualified = load(&mut **tx, scope.table).await?.read_sql();
         let parent: Option<Option<i64>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT {} FROM {qualified} WHERE id = $1",
-            quote(&links[path])
+            quote(&links[path].link)
         )))
         .bind(record)
         .fetch_optional(&mut **tx)
@@ -588,31 +637,14 @@ fn relative_path<'a>(path: &'a str, scope: &str) -> Result<&'a str> {
         .ok_or_else(|| anyhow::anyhow!("Binding has no field path"))
 }
 
-async fn collection_parent(
-    tx: &mut Transaction<'_, Postgres>,
-    child: i64,
-    expected: Option<i64>,
-    root: i64,
-) -> Result<(i64, String)> {
-    if let Some((parent, link)) = row_locks::owner_link(tx, child).await? {
-        if expected.is_some_and(|table| table != parent) {
-            return Err(crate::table_definition::lifecycle_policy::invalid_owner().into());
-        }
-        return Ok((parent, link));
-    }
-    // Older document families can have an ordinary link without a declared owner.
-    let parent = match expected {
-        Some(parent) => parent,
-        None => parent_table(tx, child, root).await?,
-    };
-    Ok((parent, parent_link(tx, child, parent).await?))
-}
-
-async fn parent_table(
+async fn inferred_scope_table(
     tx: &mut Transaction<'_, Postgres>,
     child: i64,
     root: i64,
 ) -> Result<i64> {
+    if let Some((parent, _)) = row_locks::owner_link(tx, child).await? {
+        return Ok(parent);
+    }
     let parents = sqlx::query_scalar::<_, i64>(
         "SELECT DISTINCT parent.id FROM table_definition_links link
          JOIN table_definitions parent ON parent.id = link.linked_table_id
@@ -625,51 +657,6 @@ async fn parent_table(
     .await?;
     ensure!(parents.len() == 1, "Collection has no unique parent table");
     Ok(parents[0])
-}
-
-async fn parent_link(
-    tx: &mut Transaction<'_, Postgres>,
-    table: i64,
-    parent: i64,
-) -> Result<String> {
-    let ids: Vec<i64> = sqlx::query_scalar!(
-        "SELECT column_id FROM table_definition_links WHERE source_table_id = $1 AND linked_table_id = $2",
-        table,
-        parent,
-    ).fetch_all(&mut **tx).await?;
-    let columns = load_table_column_mappings(&mut **tx, table, &[]).await?;
-    let matches: Vec<_> = columns.iter()
-        .filter(|column| ids.contains(&column.id) && matches!(column.field_type, FieldType::Link(_)))
-        .collect();
-    if matches.len() == 1 {
-        return Ok(matches[0].physical_name.clone());
-    }
-    let required = required_columns(tx, table).await?;
-    let preferred: Vec<_> = matches.iter()
-        .filter(|column| required.contains(&column.physical_name))
-        .collect();
-    ensure!(preferred.len() == 1, "Collection has no unique required parent link");
-    Ok(preferred[0].physical_name.clone())
-}
-
-async fn required_columns(
-    tx: &mut Transaction<'_, Postgres>,
-    table: i64,
-) -> Result<HashSet<String>> {
-    let rules = sqlx::query!(
-        "SELECT data_key, config FROM table_validation_rules WHERE table_def_id = $1",
-        table,
-    )
-    .fetch_all(&mut **tx)
-    .await?;
-    let mut required = HashSet::new();
-    for rule in rules {
-        let validation = crate::table_validation::config::deserialize_field_validation(rule.data_key, rule.config)?;
-        if validation.required {
-            required.insert(validation.data_key);
-        }
-    }
-    Ok(required)
 }
 
 async fn source_record(
@@ -705,6 +692,7 @@ async fn source_record(
         record_id: record,
         row_version,
         via,
+        collection_link_column_id: None,
     });
     Ok(index)
 }
@@ -923,12 +911,24 @@ fn hydrate<'a>(
             set_path(&mut data, &binding.relative, value)?;
         }
         for (child_path, child) in scopes.iter().filter(|(key, child)| !key.is_empty() && child.parent == path) {
+            let route = &links[child_path];
+            let key = if let Some(via) = &route.via {
+                let Some(id) = row.try_get::<Option<i64>, _>(via.link.as_str())? else {
+                    set_path(&mut data, &child.key, json!([]))?;
+                    continue;
+                };
+                let index = source_record(tx, via.table, id, sources, None, None).await?;
+                sources.records[index as usize].collection_link_column_id = Some(via.column);
+                id
+            } else {
+                record
+            };
             let qualified = load(&mut **tx, child.table).await?.read_sql();
             let records: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT id FROM {qualified} WHERE {} = $1 AND deleted = FALSE ORDER BY id LIMIT $2",
-                quote(&links[child_path])
+                quote(&route.link)
             )))
-            .bind(record)
+            .bind(key)
             .bind((repo::MAX_COLLECTION_ROWS + 1) as i64)
             .fetch_all(&mut **tx)
             .await?;

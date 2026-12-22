@@ -47,7 +47,7 @@ fn value(table_id: i64, physical: &str) -> Source {
 }
 
 /// An invoice (table 1) with lines (table 2) and a buyer in companies (3).
-fn invoice_mapping() -> Mapping {
+pub(crate) fn invoice_mapping() -> Mapping {
     let invoices = table(1, "invoices");
     Mapping {
         name: "invoice".into(),
@@ -90,6 +90,7 @@ fn invoice_mapping() -> Mapping {
             node(
                 "cac:Line",
                 Source::Repeat {
+                    via: None,
                     table: table(2, "invoice_lines"),
                     link: link(2, "1", "Invoice", invoices),
                 },
@@ -356,6 +357,7 @@ fn mappings_that_cannot_work_are_rejected() {
     wrong_link.nodes.push(node(
         "cac:Other",
         Source::Repeat {
+            via: None,
             table: table(2, "invoice_lines"),
             link: column(2, "2", "Item"),
         },
@@ -364,6 +366,7 @@ fn mappings_that_cannot_work_are_rejected() {
     indexed_repeat.nodes.push(node(
         "cac:Other[2]",
         Source::Repeat {
+            via: None,
             table: table(2, "invoice_lines"),
             link: link(2, "1", "Invoice", table(1, "invoices")),
         },

@@ -205,6 +205,8 @@ pub(crate) async fn copy(
         )
         .await?;
         super::blueprint::copy_bindings(tx, context, version).await?;
+        super::autogenerate::source_tables(tx, context.target_schema_id, version, *target_root)
+            .await.map_err(super::repo::status)?;
     }
     super::tables::reindex_configuration(tx, context.target_profile_name).await?;
     Ok(())

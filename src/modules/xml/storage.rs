@@ -228,6 +228,7 @@ pub(crate) async fn resolve(
             })?;
             let info = catalog.table_by_name(connection, &repeat).await?;
             Source::Repeat {
+                via: None,
                 table: info.table.clone(),
                 link: info.column(&link)?,
             }
@@ -268,15 +269,38 @@ pub(crate) async fn resolve(
             direction,
         });
     }
-    let mapping = Mapping {
+    let mut mapping = Mapping {
         name,
         table,
         root,
         namespaces,
         nodes,
     };
+    resolve_routes(connection, &mut mapping).await?;
     let template = Template::compile(&mapping)?;
     Ok((mapping, template))
+}
+
+async fn resolve_routes(connection: &mut PgConnection, mapping: &mut Mapping) -> Result<(), Status> {
+    let scopes: Vec<_> = mapping.nodes.iter().filter_map(|node| match &node.source {
+        Source::Repeat { table, .. } => Some((node.path.elements.clone(), table.id)),
+        _ => None,
+    }).collect();
+    for node in &mut mapping.nodes {
+        let Source::Repeat { table, link, via } = &mut node.source else { continue };
+        let path = &node.path.elements;
+        let parent = scopes.iter()
+            .filter(|(steps, _)| steps.len() < path.len() && path.starts_with(steps))
+            .max_by_key(|(steps, _)| steps.len())
+            .map_or(mapping.table.id, |(_, id)| *id);
+        let route = crate::catalog::shared::collection_route::collection_route(connection, table.id, parent).await?;
+        if route.link != link.physical {
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-collection-wrong-link",
+                &[("column", link.name.clone())]));
+        }
+        *via = route.via;
+    }
+    Ok(())
 }
 
 pub(crate) async fn exists(
@@ -351,7 +375,7 @@ pub(crate) async fn save(
                 default,
             } => (Some(column.id), Some(via.id), None, default.clone()),
             Source::Constant(value) => (None, None, None, Some(value.clone())),
-            Source::Repeat { table, link } => (Some(link.id), None, Some(table.id), None),
+            Source::Repeat { table, link, .. } => (Some(link.id), None, Some(table.id), None),
         };
         sqlx::query!(
             "INSERT INTO xml_mapping_nodes
@@ -423,6 +447,7 @@ pub(crate) async fn load(
         let direction: Direction = node.direction;
         let source = match (column, via, repeat) {
             (Some(link), None, Some(table)) => Source::Repeat {
+                via: None,
                 table: catalog.table(connection, table).await?.table.clone(),
                 link: catalog.column_by_id(connection, link).await?,
             },
@@ -448,6 +473,7 @@ pub(crate) async fn load(
             direction,
         });
     }
+    resolve_routes(connection, &mut mapping).await?;
     let template = Template::compile(&mapping)?;
     Ok((mapping, template))
 }
