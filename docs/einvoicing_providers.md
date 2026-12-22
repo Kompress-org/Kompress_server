@@ -36,7 +36,7 @@ UBL type 384 corrections require a digital postman.
    A successful test sends no invoice and does not establish that the
    account can send.
 6. Enable the channel and save it when ready. Use **Receive now** to
-   start the [inbox sync](incoming_invoice_review.md). Select **Send**
+   start the [inbox sync](receiving_invoices.md). Select **Send**
    only when ready to submit the full invoice.
 
 Start with a sandbox account and synthetic invoices. The
@@ -69,13 +69,13 @@ In **E-invoicing → Check and send**, select **eFaktúra** and enter the
 locally. Verify the two matching endpoints and the **24.60 EUR** payable.
 **Send** transmits the XML to iPoštár for validation and submission.
 After simulated delivery, choose **Received documents → Receive now**
-and open the invoice's **Original XML**. **Refresh** reloads the stored
-list only. Receiving neither approves the invoice nor posts a journal.
+and choose **Open record** or **Original XML**. **Refresh** reloads the stored
+list only. The invoice and its lines appear in the received tables.
 
 To generate this XML locally without an API key, use a SQLx test database
 and set `IPOSTAR_SANDBOX_XML_PATH` to a file that does not yet exist.
-The test simulates delivery and checks that PostgreSQL stores one pending,
-unposted inbox entry with the exact XML even after a duplicate arrival.
+The test simulates delivery and checks that PostgreSQL stores one inbox
+entry with the exact XML and a link to the invoice even after a duplicate arrival.
 
 ```sh
 IPOSTAR_SANDBOX_XML_PATH=chairs.xml cargo test -p server --lib modules::einvoicing::tests::database::ipostar::blueprint_chairs_xml -- --exact
@@ -107,7 +107,7 @@ replacement key the same visibility over incoming documents. A key with
 limited access can hide documents from synchronization. For another
 participant, provider or environment, create a new channel and preserve the
 old channel for history. Disabling a channel stops remote operations except
-an explicit connection test. Stored XML, review data and saved evidence
+an explicit connection test. Stored XML and saved evidence
 remain available to authorized users.
 
 ## Set up SAPI-SK

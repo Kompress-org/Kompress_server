@@ -16,7 +16,7 @@ use crate::capabilities::contracts::ModuleContext;
 use crate::catalog::module_tables::exposure::ExposedTable;
 
 const INVOICES: &str = "inbox_invoices";
-const INVOICE_MAPPING: &str = "Peppol invoice (received)";
+pub(super) const INVOICE_MAPPING: &str = "Peppol invoice (received)";
 const CREDIT_NOTE_MAPPING: &str = "Peppol credit note (received)";
 
 pub(super) const INVOICE: &str = "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2";
@@ -44,6 +44,13 @@ pub(super) const RESERVED: &[&str] = &[
 
 /// The unique index that keeps one row per seller, number and issue date.
 pub(super) const DOCUMENT_KEY: &str = "received_invoices_document_key";
+
+/// The supplier's number of a received document, shown in the inbox even
+/// when the document could not be imported.
+pub(super) fn number(xml: &str) -> Option<String> {
+    let document = crate::modules::xml::parse(xml).ok()?;
+    super::incoming_invoice::Node(&document).value("ID").ok().map(str::to_owned)
+}
 
 /// Words shown in capitals in the default column names.
 const CAPITALS: [&str; 4] = ["id", "vat", "mime", "uri"];

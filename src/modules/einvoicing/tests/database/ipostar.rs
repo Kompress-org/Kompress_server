@@ -1,11 +1,10 @@
 //! Use a fresh SQLx database and the shipped Slovak profile, including its
 //! table links, UBL mapping, local checks and delivery reservations.
 
-use super::{CHANNEL, FORMAT, MAPPING, import_blueprint, insert, setup};
-use crate::column_types::money::{money_text, read_money_proto_in};
+use super::{CHANNEL, FORMAT, MAPPING, import_blueprint, insert, receive_documents, setup};
 use crate::db::DatabaseContext;
 use crate::digest::sha256_hex;
-use crate::modules::einvoicing::{incoming, incoming_invoice, postman, presets, service, storage};
+use crate::modules::einvoicing::{incoming_invoice, postman, presets, protocol::Protocol, received, service, storage};
 use common::proto::kompress::einvoicing as api;
 use digital_postman::IPOSTAR_ENDPOINT;
 use futures::FutureExt;
@@ -193,10 +192,22 @@ async fn mapped_invoice(
             .flat_map(|report| &report.issues)
             .all(|issue| issue.severity() != api::Severity::Error)
     );
-    let invoice = checked("local UBL parse", incoming_invoice::parse(&check.xml)).to_proto();
-    verify_invoice(&invoice, participant, reference);
-    assert!(invoice.lines[0].description == CHAIRS && invoice.issue_date == day);
-    assert!(invoice.supplier == "Kompress Sandbox A" && invoice.customer == "Kompress Sandbox B");
+    let doc = crate::modules::xml::parse(&check.xml).unwrap();
+    assert!(incoming_invoice::validate_outgoing(&doc, Protocol::Ipostar).unwrap().is_empty());
+    for role in ["AccountingSupplierParty", "AccountingCustomerParty"] {
+        assert!(postman::routing::participant(&doc, role).unwrap() == participant);
+    }
+    for text in [CHAIRS, &day, "Kompress Sandbox A", "Kompress Sandbox B", reference,
+        ">380<", ">EUR<", ">SANDBOX<", "<cbc:PaymentMeansCode>10<", "unitCode=\"H87\">2<",
+        ">23</cbc:Percent>", ">S</cbc:ID>", ">10.00</cbc:PriceAmount>", ">20.00</cbc:LineExtensionAmount>",
+        ">20.00</cbc:TaxableAmount>", ">4.60</cbc:TaxAmount>", ">20.00</cbc:TaxExclusiveAmount>",
+        ">24.60</cbc:TaxInclusiveAmount>", ">24.60</cbc:PayableAmount>",
+    ] {
+        assert!(check.xml.contains(text), "Unexpected synthetic invoice");
+    }
+    for tag in ["<cac:PaymentMeans>", "<cac:InvoiceLine>", "<cac:TaxSubtotal>"] {
+        assert_eq!(check.xml.matches(tag).count(), 1);
+    }
     assert!(
         check
             .xml
@@ -212,34 +223,6 @@ async fn mapped_invoice(
             == 2
     );
     (record_id, check)
-}
-
-fn verify_invoice(invoice: &api::ReceivedInvoice, participant: &str, reference: &str) {
-    assert!(invoice.kind() == api::ReceivedKind::Invoice && invoice.number == reference);
-    assert!(invoice.supplier_id == participant && invoice.customer_id == participant);
-    assert!(invoice.currency == "EUR" && invoice.buyer_reference == "SANDBOX");
-    assert!(invoice.payments.len() == 1 && invoice.payments[0].code == "10");
-    assert!(invoice.lines.len() == 1 && invoice.vat_breakdown.len() == 1);
-    let line = &invoice.lines[0];
-    assert!(line.quantity == "2" && line.unit == "H87" && line.vat_rate == "23");
-    let vat = &invoice.vat_breakdown[0];
-    assert!(vat.category == "S" && vat.rate == "23");
-    for (field, expected) in [
-        (&line.unit_price, "10.00"),
-        (&line.net, "20.00"),
-        (&vat.taxable, "20.00"),
-        (&vat.tax, "4.60"),
-        (&invoice.net, "20.00"),
-        (&invoice.tax, "4.60"),
-        (&invoice.gross, "24.60"),
-        (&invoice.payable, "24.60"),
-    ] {
-        let value = checked("EUR amount", read_money_proto_in(field.as_ref(), "EUR"));
-        assert!(
-            money_text(&value) == expected,
-            "Unexpected synthetic invoice amount"
-        );
-    }
 }
 
 #[sqlx::test(migrations = false)]
@@ -288,9 +271,16 @@ async fn blueprint_chairs_xml(pool: sqlx::PgPool) {
     };
     let claimed = storage::claim_received(&mut tx, schema_id, channel_id, id, false)
         .await.unwrap().expect("Missing inbox entry");
-    let snapshot = incoming::evaluate(&mut tx, schema_id, &claimed).await.unwrap();
+    let (indexer, _rx) = tokio::sync::mpsc::channel(64);
+    let writer = crate::modules::xml::Writer { actor, timezone: "Europe/Bratislava".into() };
+    let template = crate::modules::xml::service::template_for(
+        &mut tx, schema_id, received::INVOICE_MAPPING, &claimed.xml,
+    ).await.unwrap();
+    let imported = crate::modules::xml::service::import_kept_on(
+        &db, &mut tx, &indexer, &writer, PROFILE, &template, &claimed.xml,
+    ).await.unwrap();
     storage::settle_received(&mut tx, storage::Settled {
-        schema_id, channel_id, id, xml_sha256: &claimed.xml_sha256, review: snapshot, archive_id: None,
+        schema_id, channel_id, id, import_id: Some(imported.import_id), import_error: &imported.error, archive_id: None,
     }).await.unwrap();
     tx.commit().await.unwrap();
 
@@ -299,7 +289,7 @@ async fn blueprint_chairs_xml(pool: sqlx::PgPool) {
         profile_name: PROFILE.into(), channel: CHANNEL.into(), ..Default::default()
     }).await.unwrap();
     assert!(inbox.documents.len() == 1 && inbox.documents[0].id == id);
-    review(&db, id, synthetic, "KOMPRESS-CHAIRS", Some(&xml)).await;
+    verify_receipt(&db, id, synthetic, "KOMPRESS-CHAIRS", Some(&xml)).await;
 }
 
 async fn require_sandbox(db: &DatabaseContext, participant: &str, key: &str) {
@@ -357,7 +347,7 @@ async fn receive(db: &DatabaseContext, actor: Uuid) -> Vec<api::ReceivedDocument
     for _ in 0..3 {
         let page = checked(
             "receive",
-            service::receive_documents(
+            receive_documents(
                 db,
                 actor,
                 false,
@@ -378,7 +368,7 @@ async fn receive(db: &DatabaseContext, actor: Uuid) -> Vec<api::ReceivedDocument
     panic!("Sandbox inbox exceeds the bounded test scan")
 }
 
-async fn review(
+async fn verify_receipt(
     db: &DatabaseContext,
     id: i64,
     participant: &str,
@@ -398,17 +388,8 @@ async fn review(
         .await,
     );
     let document = detail.document.expect("Missing inbox entry");
-    assert!(document.settled && document.status() == api::ReceivedStatus::Pending);
-    assert!(
-        document.journal_id.is_none()
-            && document.archive_id.is_none()
-            && document.decided_by.is_empty()
-    );
-    assert!(document.review_revision == 1 && document.review_error.is_empty());
-    assert!(
-        document.validation() == api::ReceivedValidation::Passed
-            && !document.snapshot_sha256.is_empty()
-    );
+    assert!(document.settled && document.archive_id.is_none());
+    assert!(document.import_error.is_empty() && document.record_id.is_some());
     assert!(document.xml_sha256 == sha256_hex(detail.xml.as_bytes()));
     assert!(
         expected.is_none_or(|xml| xml == detail.xml),
@@ -423,11 +404,7 @@ async fn review(
         serde_json::from_str(&detail.evidence_json),
     );
     assert!(evidence["receipt"]["sent"] == true);
-    let invoice = detail.invoice.expect("Missing invoice snapshot");
-    verify_invoice(&invoice, participant, reference);
-    assert!(
-        checked("received XML parse", incoming_invoice::parse(&detail.xml)).to_proto() == invoice
-    );
+    assert!(detail.xml.contains(&format!("<cbc:ID>{reference}</cbc:ID>")));
 }
 
 async fn track(db: &DatabaseContext, delivery_id: i64) {
@@ -520,7 +497,7 @@ async fn round_trip(
             .iter()
             .find(|doc| doc.document_id == previous)
             .expect("Previous invoice missing");
-        review(db, entry.id, participant, previous, None).await;
+        verify_receipt(db, entry.id, participant, previous, None).await;
     } else {
         assert!(
             before.is_empty(),
@@ -588,7 +565,7 @@ async fn round_trip(
     })
     .await
     .expect("Timed out waiting for sandbox inbox");
-    review(db, id, participant, reference, Some(&xml)).await;
+    verify_receipt(db, id, participant, reference, Some(&xml)).await;
     assert!(
         !receive(db, actor)
             .await
@@ -616,7 +593,7 @@ async fn round_trip(
             .count()
             == 1
     );
-    review(db, id, participant, reference, Some(&xml)).await;
+    verify_receipt(db, id, participant, reference, Some(&xml)).await;
     println!("Verified exact XML, EUR 24.60 and one pending unposted receipt");
 }
 

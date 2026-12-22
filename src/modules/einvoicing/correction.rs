@@ -54,10 +54,6 @@ pub(super) struct Correction {
 }
 
 impl Correction {
-    pub(super) fn payment_sensitive(&self) -> bool {
-        self.changes.iter().any(|change| change.payment_sensitive)
-    }
-
     pub(super) fn to_proto(&self) -> api::InvoiceCorrection {
         api::InvoiceCorrection {
             original_number: self.original_number.clone(),
@@ -89,15 +85,10 @@ pub(super) fn is_correction(document: &XmlElement) -> bool {
 }
 
 fn header(root: Node<'_>, domestic: bool) -> Result<Original, Status> {
-    let (_, supplier_id, supplier) = party(root, "AccountingSupplierParty")?;
-    let (_, customer_id, customer) = party(root, "AccountingCustomerParty")?;
+    let (supplier_id, supplier) = party(root, "AccountingSupplierParty")?;
+    let (customer_id, customer) = party(root, "AccountingCustomerParty")?;
     if domestic
-        && [supplier, customer].iter().any(|party| {
-            party
-                .address
-                .as_ref()
-                .is_none_or(|address| address.country != "SK")
-        })
+        && [supplier, customer].iter().any(|country| *country != Some("SK"))
     {
         return Err(invalid_document(i18n::text("server-correction-domestic")));
     }
@@ -115,13 +106,6 @@ pub(super) fn read_original(document: &XmlElement) -> Result<Option<Original>, S
         return header(root, false).map(Some);
     }
     Ok(None)
-}
-
-pub(super) fn reference(xml: &str) -> Result<Option<Reference>, Status> {
-    let document = xml::parse(xml)?;
-    is_correction(&document)
-        .then(|| read_reference(&document))
-        .transpose()
 }
 
 pub(super) fn read_reference(document: &XmlElement) -> Result<Reference, Status> {
@@ -462,13 +446,13 @@ mod tests {
             .unwrap();
         assert_eq!(baseline.number, SOURCE);
         assert!(read_original(&xml::parse(&xml).unwrap()).unwrap().is_none());
-        assert!(reference(EXPECTED).unwrap().is_none());
-        let target = reference(&xml).unwrap().unwrap();
+        assert!(!is_correction(&xml::parse(EXPECTED).unwrap()));
+        let target = read_reference(&xml::parse(&xml).unwrap()).unwrap();
         assert_eq!(target.number, "OP-2027-0002");
         assert_eq!(target.original_issue_date, Some(baseline.issue_date));
         let linked = compare(EXPECTED, &xml).unwrap();
         assert_eq!(linked.original_xml_sha256, sha256_hex(EXPECTED.as_bytes()));
-        assert!(linked.payment_sensitive());
+        assert!(linked.changes.iter().any(|change| change.payment_sensitive));
         let view = linked.to_proto();
         assert_eq!(view.original_number, SOURCE);
         assert_eq!(view.original_issue_date, "2027-01-05");
@@ -487,16 +471,6 @@ mod tests {
             .unwrap();
         assert!(postal.path.ends_with("/cbc:PostalZone"));
         assert_eq!((&*postal.before, &*postal.after), ("81101", "81102"));
-        let projected = incoming_invoice::parse(&xml).unwrap().to_proto();
-        assert_eq!(projected.kind(), api::ReceivedKind::Correction);
-        assert_eq!(projected.prior_invoice_numbers, [SOURCE]);
-        assert_eq!(
-            projected.payable,
-            incoming_invoice::parse(EXPECTED)
-                .unwrap()
-                .to_proto()
-                .payable
-        );
         let doc = xml::parse(&xml).unwrap();
         assert!(
             incoming_invoice::validate_outgoing(&doc, Protocol::HttpPost)
@@ -528,7 +502,7 @@ mod tests {
             assert_eq!(comparison.changes, [Change {
                 path: path.into(), before: before.into(), after: after.into(), payment_sensitive: true,
             }]);
-            assert!(incoming_invoice::parse(&new).is_ok());
+            assert!(incoming_invoice::validate_outgoing(&xml::parse(&new).unwrap(), Protocol::HttpPost).unwrap().is_empty());
         }
         let next = with_branch(&next, &clearing)
             .replace("SK3112000000198742637541", "SK8975000000000012345671")
@@ -583,7 +557,7 @@ mod tests {
             &REFERENCE.replace("<cbc:IssueDate>2027-01-05</cbc:IssueDate>", ""),
         );
         let result = compare(EXPECTED, &xml).unwrap();
-        assert!(!result.payment_sensitive());
+        assert!(!result.changes.iter().any(|change| change.payment_sensitive));
         assert_eq!(result.changes.len(), 1);
         for invalid in [
             xml.replace("<cbc:ID>FA-2027-0001</cbc:ID>", ""),
@@ -652,7 +626,7 @@ mod tests {
         let balanced = corrected()
             .replace(">10</cbc:InvoicedQuantity>", ">20</cbc:InvoicedQuantity>")
             .replace(">12.00<", ">6.00<");
-        assert!(!incoming_invoice::parse(&balanced).unwrap().blocked());
+        assert!(incoming_invoice::validate_outgoing(&xml::parse(&balanced).unwrap(), Protocol::HttpPost).unwrap().is_empty());
         assert!(compare(EXPECTED, &balanced).is_err());
         let foreign = |xml: &str| xml.replace(">SK<", ">DE<");
         assert!(compare(&foreign(EXPECTED), &foreign(&corrected())).is_err());
