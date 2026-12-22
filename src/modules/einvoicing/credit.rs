@@ -41,7 +41,7 @@ use crate::search::{BulkIndexCommandData, IndexCommand, notify_indexer};
 use crate::tables_data::operations::{
     computed_value::ComputedValues,
     post_table_data::{IncomingRow, TransactionalInsert, insert_row_in_transaction},
-    copied_fields, link_positions::LinkPosition, row_history, row_restore, value_overrides,
+    copied_fields, link_positions::LinkPosition, row_history, row_restore,
 };
 
 #[derive(PartialEq, Eq)]
@@ -283,7 +283,6 @@ struct CopyPlan {
     columns: Vec<TableColumnMapping>,
     pairs: HashMap<i64, BindingPath>,
     pins: HashMap<i64, LinkPin>,
-    manual: HashSet<String>,
 }
 
 struct SavedRow {
@@ -422,7 +421,6 @@ impl CopyPlan {
         let to_links = row_links(connection, target).await?;
         let mut pairs = HashMap::new();
         let mut pins = HashMap::new();
-        let manual = value_overrides::targets(&mut *connection, target).await?.into_keys().collect();
         let mut add = |input: BindingPath, id: i64, path: &str| -> Result<(), Status> {
             let column = columns.iter().find(|c| c.id == id)
                 .ok_or_else(|| copy_error(path, path))?;
@@ -480,7 +478,7 @@ impl CopyPlan {
             }
         }
         let columns = columns.into_iter().filter(|c| !skip.contains(&c.physical_name)).collect();
-        Ok(Self { columns, pairs, pins, manual })
+        Ok(Self { columns, pairs, pins })
     }
 
     async fn copy(
@@ -558,12 +556,10 @@ impl CopyPlan {
         &self, profile: &str, table: &str, actor: uuid::Uuid,
         data: HashMap<String, Cell>, terms: &'a copied_fields::Plan,
     ) -> TransactionalInsert<'a> {
-        let modes = data.keys().filter(|name| self.manual.contains(*name))
-            .map(|name| (name.clone(), value_overrides::OverrideWrite::Manual)).collect();
         TransactionalInsert {
             profile_name: profile.into(),
             table_name: table.into(),
-            row: IncomingRow::Restore { data: PhysicalRow::from_storage(data), modes, terms },
+            row: IncomingRow::CreditNote { data: PhysicalRow::from_storage(data), terms },
             computed: ComputedValues::Server,
             actor,
             user_timezone: "UTC".into(),

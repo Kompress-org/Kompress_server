@@ -279,6 +279,11 @@ pub(crate) enum IncomingRow<'a> {
         modes: HashMap<String, OverrideWrite>,
         terms: &'a super::copied_fields::Plan,
     },
+    /// A new credit note has normal insert effects and issued COPIED terms.
+    CreditNote {
+        data: crate::catalog::shared::row_data::PhysicalRow<Cell>,
+        terms: &'a super::copied_fields::Plan,
+    },
     /// Module mappings explicitly supply their inputs. Any mapped overridable
     /// value is manual, and unmapped outputs are computed by the server.
     MappedInputs(crate::catalog::shared::row_data::PhysicalRow<Cell>),
@@ -471,6 +476,7 @@ async fn post_table_data_attempt(
     let table_def = WriteSchema::load(tx, &resolved).await?;
     let mut duplicate_terms = None;
     let mut restore_terms = None;
+    let mut credit_terms = None;
     let mut inherited_instants = std::collections::HashSet::new();
     let mut duplicate_review = None;
     let mut import_links = None;
@@ -493,6 +499,10 @@ async fn post_table_data_attempt(
         IncomingRow::Restore { data, modes, terms } => {
             restore_terms = Some(terms);
             table_def.parse((data, modes))?
+        }
+        IncomingRow::CreditNote { data, terms } => {
+            credit_terms = Some(terms);
+            table_def.mapped_inputs(data)?
         }
         IncomingRow::MappedInputs(data) => table_def.mapped_inputs(data)?,
     };
@@ -587,7 +597,9 @@ async fn post_table_data_attempt(
         )
         .await?;
     let accepted = super::link_projections::extract_accepted_versions(&mut parsed.data, &table_def.columns)?;
-    let target = if duplicate_review.is_some() {
+    let target = if let Some(terms) = credit_terms {
+        WriteTarget::CreditNote(terms)
+    } else if duplicate_review.is_some() {
         WriteTarget::Duplicate(duplicate_terms.as_ref().map(|(_, terms)| terms))
     } else {
         WriteTarget::Insert
@@ -692,7 +704,7 @@ async fn post_table_data_attempt(
         }
     }
 
-    if let Some(plan) = restore_terms {
+    if let Some(plan) = restore_terms.or(credit_terms) {
         plan.save(tx, table_def.id, inserted_id).await?;
     }
 

@@ -276,6 +276,7 @@ pub(super) struct ExistingRow<'a> {
 
 pub(super) enum WriteTarget<'a> {
     Insert,
+    CreditNote(&'a copied_fields::Plan),
     Duplicate(Option<&'a record_duplicate::OriginalTerms>),
     Update(ExistingRow<'a>),
 }
@@ -372,11 +373,15 @@ impl<'a> ParsedWrite<'a> {
             _ => None,
         };
         let previous = existing.map(|row| row.data);
-        let mut links = link_projections::resolve_with_restore(
-            tx, schema.id, &self.data, previous, accepted, terms.filter(|_| previous.is_none()),
+        let credit = match target {
+            WriteTarget::CreditNote(plan) => Some(plan),
+            _ => None,
+        };
+        let mut links = link_projections::resolve_with_credit(
+            tx, schema.id, &self.data, previous, accepted, credit,
         )
         .await?;
-        if let Some(plan) = terms {
+        if let Some(plan) = terms.or(credit) {
             plan.prepare(&mut links, &self.data, previous.unwrap_or(&self.data))?;
             plan.supply_overrides(&mut self.data, &mut self.modes);
         }

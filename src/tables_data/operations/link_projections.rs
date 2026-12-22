@@ -164,16 +164,16 @@ pub(crate) async fn resolve_writes_with_versions(
     current_values: Option<&PhysicalRow<Cell>>,
     accepted_versions: &HashMap<String, i64>,
 ) -> Result<LinkWrites, Status> {
-    resolve_with_restore(tx, table_definition_id, data, current_values, accepted_versions, None).await
+    resolve_with_credit(tx, table_definition_id, data, current_values, accepted_versions, None).await
 }
 
-pub(super) async fn resolve_with_restore(
+pub(super) async fn resolve_with_credit(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
     data: &PhysicalRow<Cell>,
     current_values: Option<&PhysicalRow<Cell>>,
     accepted_versions: &HashMap<String, i64>,
-    restore: Option<&super::copied_fields::Plan>,
+    credit: Option<&super::copied_fields::Plan>,
 ) -> Result<LinkWrites, Status> {
     let links = load_links(tx, table_definition_id).await?;
     if links.is_empty() {
@@ -224,9 +224,9 @@ pub(super) async fn resolve_with_restore(
                 let source =
                     crate::catalog::shared::table_source::load(&mut **tx, link.target_table_id)
                         .await?;
-                // Only a verified restore may select an old generation directly.
+                // Only an issued credit source may select an old generation directly.
                 // A version from a public write is still a check against the live row.
-                let restored = restore.and_then(|plan| plan.restored_version(&link.physical_name, row_id));
+                let restored = credit.and_then(|plan| plan.restored_version(&link.physical_name, row_id));
                 if !unchanged && restored.is_none() && source.has_retirement_columns() {
                     // `retire_row` locks the target `FOR UPDATE` in `open_row`, which conflicts
                     // with `FOR KEY SHARE`, while keeping `FOR KEY SHARE` compatible with
