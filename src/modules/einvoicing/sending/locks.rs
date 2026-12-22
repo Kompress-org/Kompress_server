@@ -113,7 +113,14 @@ pub(in crate::modules::einvoicing) async fn reserve(
         locked_by: actor,
         reason: crate::i18n::text("server-invoice-dispatch-lock"),
     }).await?;
-    documents::autogenerate::require_issued_data(tx, &issued).await.map_err(documents::status)
+    require_issued_data(tx, &issued).await
+}
+
+async fn require_issued_data(tx: Tx<'_, '_>, issued: &documents::DocumentDataSnapshotRow) -> Result<(), Status> {
+    if let Some(problem) = documents::autogenerate::source_problem(tx, issued).await.map_err(documents::status)? {
+        return Err(problem);
+    }
+    Ok(())
 }
 
 #[derive(sqlx::FromRow)]
@@ -204,6 +211,11 @@ impl Dispatch {
             locked_by: self.sent_by,
             reason: crate::i18n::text("server-invoice-sent-lock"),
         }).await?;
+        // Send verified the issued input when it took this lock. Linked
+        // records may have changed during delivery.
+        if self.frozen {
+            return Ok(());
+        }
         let revision = DocumentRevisionRequest {
             profile_name: self.profile_name.clone(),
             document_id: self.document_run_id,
@@ -213,6 +225,6 @@ impl Dispatch {
         if xml.is_none() || issued.history.iter().any(|entry| entry.finalized && entry.last_revision > issued.version_number) {
             return Err(crate::i18n::status(Code::FailedPrecondition, "server-invoice-newer-issue"));
         }
-        documents::autogenerate::require_issued_data(tx, &issued).await.map_err(documents::status)
+        require_issued_data(tx, &issued).await
     }
 }

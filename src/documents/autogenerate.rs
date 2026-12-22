@@ -370,21 +370,20 @@ async fn held_since_issue(
         .fetch_one(&mut **tx).await?)
 }
 
-/// Restoring live LOOKUPs can change values before a draft is opened. Verify
-/// the locked input here, and always use the issued XML for the send.
-pub(crate) async fn require_issued_data(
+/// A continuous issue lock fixes the input. Otherwise use the same live
+/// comparison as Issue, without replacing the draft during review.
+pub(crate) async fn source_problem(
     tx: &mut Transaction<'_, Postgres>,
-    issued: &repo::DocumentDataSnapshotRow,
-) -> Result<()> {
-    if held_since_issue(tx, issued).await? {
-        return Ok(());
+    snapshot: &repo::DocumentDataSnapshotRow,
+) -> Result<Option<tonic::Status>> {
+    if held_since_issue(tx, snapshot).await? {
+        return Ok(None);
     }
-    let profile = repo::profile_context(tx, &issued.profile_name).await?;
-    let (data, sources) = current_data(tx, &profile, issued, issued.template_version_id).await?;
-    if !matches_input(issued, issued.template_version_id, &data, &sources) {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-invoice-source-changed").into());
-    }
-    Ok(())
+    let profile = repo::profile_context(tx, &snapshot.profile_name).await?;
+    let (data, sources) = current_data(tx, &profile, snapshot, snapshot.template_version_id).await?;
+    Ok((!matches_input(snapshot, snapshot.template_version_id, &data, &sources)).then(|| {
+        crate::i18n::status(tonic::Code::FailedPrecondition, "server-invoice-source-changed")
+    }))
 }
 
 #[derive(Clone, Copy)]

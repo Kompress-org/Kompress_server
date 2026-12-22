@@ -244,18 +244,13 @@ enum Operation {
 
 async fn prepare(
     tx: &mut Transaction<'_, Postgres>,
-    profile: &str,
     channel_name: &str,
     revision: &DocumentRevisionRequest,
+    (snapshot, saved): (documents::DocumentDataSnapshotRow, Option<review::FrozenInvoiceXml>),
     operation: Operation,
     today: Date,
 ) -> Result<Prepared, Status> {
-    if operation == Operation::Send {
-        let schema_id = require_enabled(tx, profile).await?;
-        storage::lock_for_send(tx, schema_id, channel_name, revision).await?;
-    }
-    let (snapshot, saved) = documents::invoice_revision_on(tx, revision)
-        .await.map_err(documents::status)?;
+    let profile = &revision.profile_name;
     let source = snapshot.source_records.first()
         .ok_or_else(|| crate::error::internal("missing invoice source"))?;
     let table_id = source.table_def_id;
@@ -326,6 +321,15 @@ async fn prepare(
                 message: crate::i18n::text("server-invoice-newer-draft"),
             });
         }
+        if operation == Operation::Check && sending.can_send
+            && let Some(problem) = documents::autogenerate::source_problem(tx, &snapshot).await.map_err(documents::status)?
+        {
+            checked.issues.push(Issue {
+                severity: Severity::Error,
+                path: String::new(),
+                message: problem.message().into(),
+            });
+        }
         if let Some(channel) = &channel {
             delivery_readiness(channel, &mut checked, Severity::Error);
         }
@@ -338,7 +342,6 @@ async fn prepare(
     if operation == Operation::Send {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-document-finalize-first"));
     }
-    require_enabled(tx, profile).await?;
     let channel = storage::load_channel(tx, schema_id, channel_name).await?.for_document(tx, &snapshot).await?;
     let (_, format) = storage::load_format(tx, &channel.format).await?;
     let mut preview = review::preview(tx, &snapshot, &channel, &format, today, Some(jiff::Timestamp::now())).await?;
@@ -363,8 +366,20 @@ pub(crate) async fn check_document(
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *tx).await.map_err(crate::error::internal)?;
-    let mut prepared = prepare(&mut tx, &request.profile_name, &request.channel,
-        revision(&request.profile_name, request.document_revision.as_ref())?, Operation::Check, today).await?;
+    let revision = revision(&request.profile_name, request.document_revision.as_ref())?;
+    let (snapshot, saved) = documents::invoice_revision_on(&mut tx, revision).await.map_err(documents::status)?;
+    if snapshot.state == documents::DocumentState::Draft {
+        require_enabled(&mut tx, &request.profile_name).await?;
+        if let Some(problem) = documents::autogenerate::source_problem(&mut tx, &snapshot).await.map_err(documents::status)? {
+            return Ok(api::CheckDocumentResponse {
+                issues: vec![api::Issue {
+                    severity: api::Severity::Error.into(), message: problem.message().into(), ..Default::default()
+                }],
+                ..Default::default()
+            });
+        }
+    }
+    let mut prepared = prepare(&mut tx, &request.channel, revision, (snapshot, saved), Operation::Check, today).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
     if prepared.checked.requires_provider && let Some(channel) = &prepared.channel {
         let validators = super::LocalValidators::load(db).await;
@@ -385,15 +400,11 @@ async fn prepare_send(
     today: Date,
 ) -> Result<(Transaction<'static, Postgres>, Prepared), Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let prepared = prepare(
-        &mut tx,
-        &request.profile_name,
-        &request.channel,
-        revision(&request.profile_name, request.document_revision.as_ref())?,
-        Operation::Send,
-        today,
-    )
-    .await?;
+    let revision = revision(&request.profile_name, request.document_revision.as_ref())?;
+    let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
+    storage::lock_for_send(&mut tx, schema_id, &request.channel, revision).await?;
+    let document = documents::invoice_revision_on(&mut tx, revision).await.map_err(documents::status)?;
+    let prepared = prepare(&mut tx, &request.channel, revision, document, Operation::Send, today).await?;
     Ok((tx, prepared))
 }
 
