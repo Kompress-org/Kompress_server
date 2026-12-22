@@ -197,8 +197,8 @@ pub(super) async fn conversion_inputs(
 pub(crate) async fn validate(tx: &mut Transaction<'_, Postgres>, table: i64) -> Result<(), Status> {
     // Serialize declarations across tables, including two concurrent halves of
     // a cycle. Readers use the previous complete classification until commit.
-    let schema = sqlx::query_scalar::<_, i64>(
-        "SELECT s.id FROM schemas s JOIN table_definitions t ON t.schema_id = s.id
+    let (schema, profile) = sqlx::query_as::<_, (i64, String)>(
+        "SELECT s.id, s.name FROM schemas s JOIN table_definitions t ON t.schema_id = s.id
          WHERE t.id = $1 FOR NO KEY UPDATE OF s",
     ).bind(table).fetch_one(&mut **tx).await.map_err(internal)?;
     let (tables, graph, flow) = load(tx, schema).await?;
@@ -209,10 +209,17 @@ pub(crate) async fn validate(tx: &mut Transaction<'_, Postgres>, table: i64) -> 
         format!("{}.{}", table, c.display_name)
     })?;
     let live = live.into_iter().collect::<Vec<_>>();
-    sqlx::query(
-        "DELETE FROM table_live_columns l USING table_definition_columns c
-         WHERE c.id = l.column_id AND c.table_definition_id = ANY($1) AND NOT (c.id = ANY($2))",
-    ).bind(&tables).bind(&live).execute(&mut **tx).await.map_err(internal)?;
+    let stored = sqlx::query_scalar::<_, i64>(
+        "WITH stored AS (
+             DELETE FROM table_live_columns l USING table_definition_columns c
+             WHERE c.id = l.column_id AND c.table_definition_id = ANY($1) AND NOT (c.id = ANY($2))
+             RETURNING c.table_definition_id, c.physical_name
+         )
+         SELECT DISTINCT stored.table_definition_id FROM stored
+         JOIN table_scripts s ON s.table_definitions_id = stored.table_definition_id
+             AND s.target_column = stored.physical_name
+         ORDER BY 1",
+    ).bind(&tables).bind(&live).fetch_all(&mut **tx).await.map_err(internal)?;
     sqlx::query("INSERT INTO table_live_columns SELECT unnest($1::BIGINT[]) ON CONFLICT DO NOTHING")
         .bind(&live).execute(&mut **tx).await.map_err(internal)?;
     let (columns, stages): (Vec<i64>, Vec<i32>) = stages.into_iter().filter(|(_, stage)| *stage > 0).unzip();
@@ -222,6 +229,10 @@ pub(crate) async fn validate(tx: &mut Transaction<'_, Postgres>, table: i64) -> 
     ).bind(&tables).execute(&mut **tx).await.map_err(internal)?;
     sqlx::query("INSERT INTO table_posting_stages SELECT * FROM unnest($1::BIGINT[], $2::INTEGER[])")
         .bind(&columns).bind(&stages).execute(&mut **tx).await.map_err(internal)?;
+    // These formulas were read live, so no row holds their value yet.
+    if !stored.is_empty() {
+        crate::tables_data::operations::dependents::fill(tx, &profile, &stored).await?;
+    }
     Ok(())
 }
 

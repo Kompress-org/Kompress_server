@@ -2824,6 +2824,7 @@ server-owner-in-use = Dokud tabulka obsahuje nesmazané řádky, odkaz na vlastn
 server-owner-remove-link = Před odstraněním tohoto sloupce zrušte nastavení vlastnictví.
 server-owner-refresh = Výpočet v účetní knize nemůže změnit vlastníka. Přesuňte záznam přímo.
 server-owner-locked = Tento záznam patří pod záznam { $table } č. { $row }, který je uzamčený.
+server-calculation-fill-locked = Tato změna by doplnila vypočítané hodnoty, ale záznam { $table } č. { $row } je uzamčený. Nic se nezměnilo. Odemkněte záznam a zkuste to znovu.
 server-owner-sealed = Tento záznam patří pod záznam { $table } č. { $row }, který je zapečetěný.
 server-owner-retired = Tento záznam patří pod záznam { $table } č. { $row }, který je vyřazený.
 server-owner-children = Tento záznam stále vlastní další záznamy. Nejprve je přesuňte nebo odstraňte.

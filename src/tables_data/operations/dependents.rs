@@ -22,7 +22,7 @@ use crate::catalog::shared::table_source::{self, quote};
 use crate::error::internal;
 use crate::ledgers::{ContributionOrigin, TouchedTarget};
 use crate::table_script::flow::{OwnedReader, owned_readers, owner_consumers, posting_stages};
-use crate::tables_data::row_locks::OwnerChain;
+use crate::tables_data::row_locks::{FreezeState, OwnerChain};
 
 type Record = (i64, i64);
 
@@ -36,6 +36,35 @@ pub(crate) async fn repost_pending(
     touched: &mut BTreeSet<TouchedTarget>,
 ) -> Result<(), Status> {
     Proposal::reconcile_pending(tx, table, id, effective, postings, waiting, touched).await
+}
+
+/// Store the formulas of existing rows that were only read live until now.
+/// A locked row must not change, so it rejects the whole definition change.
+pub(crate) async fn fill(
+    tx: &mut Transaction<'_, Postgres>,
+    profile: &str,
+    tables: &[i64],
+) -> Result<(), Status> {
+    let mut pending = Pending::default();
+    for &table in tables {
+        let source = table_source::load(&mut **tx, table).await?;
+        let state = if source.storage.is_none() { "freeze_state" } else { "'open'" };
+        let rows = sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!(
+            "SELECT id, {state} FROM {} WHERE NOT deleted AND ({}) ORDER BY id FOR UPDATE",
+            source.physical_relation(), source.scope_predicate(),
+        ))).fetch_all(&mut **tx).await.map_err(internal)?;
+        for (id, state) in rows {
+            if FreezeState::parse(&state)? != FreezeState::Open {
+                return Err(crate::i18n::status_args(
+                    tonic::Code::FailedPrecondition, "server-calculation-fill-locked",
+                    &[("table", source.relation.clone()), ("row", id.to_string())],
+                ));
+            }
+            pending.dirty.insert((table, id));
+        }
+    }
+    Box::pin(pending.finish(tx, profile, None, None)).await?;
+    Ok(())
 }
 
 #[derive(Default)]

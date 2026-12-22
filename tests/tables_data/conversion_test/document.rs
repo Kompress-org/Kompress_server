@@ -216,3 +216,39 @@ async fn a_formula_reads_its_owner_but_never_a_value_that_could_go_stale() {
     let refused = total_from("Paid").await.unwrap_err();
     assert_eq!(message_key(&refused), "server-calculation-live-input", "{refused:?}");
 }
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn turning_ownership_on_fills_in_totals_or_names_the_locked_record() {
+    let f = Fixture::new().await;
+    f.create("invoices", vec![column("Label", "text"), money("Total")]).await.unwrap();
+    f.create("items", vec![column("Invoice", "link(invoices)"), money("Net")]).await.unwrap();
+    formula(&f, "invoices", "Total", r#"(steel_related_aggregate "sum" "items" "Net" "items")"#).await;
+    let mut invoices = Vec::new();
+    for net in ["10.00", "20.00"] {
+        let (invoice, revision) = f.post("invoices", vec![("Label", text(net))]).await.unwrap();
+        f.post("items", vec![("Invoice", link(invoice)), ("Net", eur(net))]).await.unwrap();
+        assert_eq!(stored(&f, "invoices", invoice, "Total").await, None);
+        assert_eq!(read(&f, "invoices", invoice).await.data["Total"], net);
+        invoices.push((invoice, revision));
+    }
+    // No line refers to it, so only its own total would change.
+    let (locked, revision) = f.post("invoices", vec![("Label", text("Closed"))]).await.unwrap();
+    server::tables_data::freeze_row(&f.pool, &f.profile, "invoices", locked, revision, Some(f.actor), "Closed")
+        .await
+        .unwrap();
+    let refused = own(&f, "items", Some("Invoice")).await.unwrap_err();
+    assert_eq!(message_key(&refused), "server-calculation-fill-locked", "{refused:?}");
+    assert!(refused.message().contains(&format!("#{locked}")), "{refused:?}");
+    assert_eq!(stored(&f, "invoices", invoices[0].0, "Total").await, None);
+
+    let revision = read(&f, "invoices", locked).await.data["row_revision"].parse().unwrap();
+    server::tables_data::unfreeze_row(&f.pool, &f.profile, "invoices", locked, revision, Some(f.actor), "Reopen")
+        .await
+        .unwrap();
+    own(&f, "items", Some("Invoice")).await.unwrap();
+    for ((invoice, _), expected) in invoices.iter().zip(["10", "20"]) {
+        assert_eq!(stored(&f, "invoices", *invoice, "Total").await.as_deref(), Some(expected));
+    }
+    assert_eq!(stored(&f, "invoices", locked, "Total").await.as_deref(), Some("0"));
+}

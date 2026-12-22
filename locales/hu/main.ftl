@@ -2824,6 +2824,7 @@ server-owner-in-use = Amíg a táblában van töröletlen sor, a tulajdonosra mu
 server-owner-remove-link = Az oszlop eltávolítása előtt szüntesse meg a tulajdonosi kapcsolatot.
 server-owner-refresh = A főkönyvi számítás nem módosíthatja a tulajdonost. Helyezze át a rekordot közvetlenül.
 server-owner-locked = A szülőrekord ({ $table } #{ $row }) zárolva van.
+server-calculation-fill-locked = Ez a módosítás kitöltené a számított értékeket, de a(z) { $table } #{ $row } rekord zárolva van. Semmi sem változott. Oldja fel a rekordot, majd próbálja újra.
 server-owner-sealed = A szülőrekord ({ $table } #{ $row }) véglegesen le van zárva.
 server-owner-retired = A szülőrekord ({ $table } #{ $row }) ki van vonva a használatból.
 server-owner-children = Ehhez a rekordhoz még más rekordok tartoznak. Előbb helyezze át vagy törölje őket.
