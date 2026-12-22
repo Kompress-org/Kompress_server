@@ -377,3 +377,24 @@ async fn a_partial_copy_leaves_vat_out_and_says_so() {
     let quote = target.quote("2025-01-01").await;
     target.line(quote, "100", "99").await.unwrap();
 }
+
+#[tokio::test]
+async fn bundled_slovak_setup_can_be_planned_again() {
+    let f = Fixture::new().await;
+    let profile = support::unique_profile_name();
+    server::db::migrate(f.db.pool()).await.unwrap();
+    let setup = serde_json::from_str(include_str!("../../src/modules/einvoicing/presets/sk_efaktura_peppol_bis3.json")).unwrap();
+    f.import_blueprint(&profile, &setup).await;
+    let plan = f.plan(&profile, &setup).await;
+    assert!(plan.can_import, "{:?}", plan.actions);
+    assert!(plan.actions.iter().any(|action| action.resource == "vat/einvoices" && action.action == "reuse"));
+
+    // Trying a new binding on the existing tables must also leave the profile alone.
+    f.service.disable_vat(superadmin_request(vat::DisableRequest {
+        profile_name: profile.clone(), header: "einvoices".into(),
+    })).await.unwrap();
+    let plan = f.plan(&profile, &setup).await;
+    assert!(plan.can_import, "{:?}", plan.actions);
+    assert!(plan.actions.iter().any(|action| action.resource == "vat/einvoices" && action.action == "create"));
+    assert!(f.other(&profile).setup().await.documents.is_empty());
+}
