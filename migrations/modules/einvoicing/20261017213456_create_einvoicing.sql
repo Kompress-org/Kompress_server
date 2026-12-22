@@ -137,6 +137,7 @@ CREATE TABLE e_inbox (
     xml_sha256 TEXT NOT NULL,
     receiver TEXT NOT NULL,
     archive_requested BOOLEAN NOT NULL DEFAULT FALSE,
+    import_id BIGINT REFERENCES xml_imports(id) ON DELETE SET NULL,
     -- Immutable review evidence. Number and identity are lookup fields.
     invoice_snapshot BYTEA,
     invoice_number TEXT,

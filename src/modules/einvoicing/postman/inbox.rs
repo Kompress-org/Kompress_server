@@ -2,15 +2,17 @@
 //! a transient listing or checkpointing a provider's durable feed.
 
 use super::super::storage::{self, Channel, NewReceived, Progress};
-use super::super::{archive, incoming, provider_failed, service};
+use super::super::{archive, incoming, provider_failed, received, service};
 use super::{changed, routing};
 use crate::db::DatabaseContext;
-use crate::modules::legal_archive;
+use crate::modules::{legal_archive, xml};
+use crate::search::IndexCommand;
 use common::proto::kompress::einvoicing as api;
 use digital_postman::{Approval, Direction, InboxItem, Kind, Page, Provider};
 use jiff_sqlx::ToSqlx;
+use sqlx::{Postgres, Transaction};
+use tokio::sync::mpsc;
 use tonic::Status;
-use uuid::Uuid;
 
 fn approval(value: Option<Approval>) -> api::ProviderApproval {
     match value {
@@ -116,7 +118,8 @@ fn even_the_last_nonempty_page_requires_a_new_checkpoint() {
 
 pub(in crate::modules::einvoicing) async fn receive(
     db: &DatabaseContext,
-    actor: Uuid,
+    indexer: &mpsc::Sender<IndexCommand>,
+    writer: &xml::Writer,
     may_archive: bool,
     request: &api::ReceiveDocumentsRequest,
     schema_id: i64,
@@ -126,7 +129,8 @@ pub(in crate::modules::einvoicing) async fn receive(
     let (provider, sandbox) = super::connect(db, profile, schema_id, channel).await?;
     let inbox = Inbox {
         db,
-        actor,
+        indexer,
+        writer,
         profile,
         schema_id,
         channel,
@@ -258,7 +262,8 @@ enum Taken {
 /// One receive on a channel.
 struct Inbox<'a> {
     db: &'a DatabaseContext,
-    actor: Uuid,
+    indexer: &'a mpsc::Sender<IndexCommand>,
+    writer: &'a xml::Writer,
     profile: &'a str,
     schema_id: i64,
     channel: &'a Channel,
@@ -348,7 +353,7 @@ impl Inbox<'_> {
                 let received = NewReceived {
                     schema_id: self.schema_id,
                     channel_id: self.channel.id,
-                    actor: self.actor,
+                    actor: self.writer.actor,
                     receiver: &self.channel.participant_id,
                     provider_document_id: id,
                     metadata: &metadata,
@@ -378,10 +383,13 @@ impl Inbox<'_> {
         }
     }
 
-    /// Claim one receipt until review preparation and optional archival commit.
+    /// Claim one receipt until its rows, review preparation and optional archival commit.
     async fn finish(&self, id: i64) -> Result<Option<api::ReceivedDocument>, Status> {
         let channel = self.channel;
         let mut tx = self.db.begin().await.map_err(crate::error::internal)?;
+        // This transaction may insert owned rows while another writer deletes their owner.
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *tx).await.map_err(crate::error::internal)?;
         storage::lock_receiver(&mut tx, self.schema_id, channel).await?;
         let Some(claimed) =
             storage::claim_received(&mut tx, self.schema_id, channel.id, id, self.archive).await?
@@ -399,6 +407,7 @@ impl Inbox<'_> {
                 ));
             }
         }
+        let imported = self.import(&mut tx, &claimed).await?;
         let review = incoming::evaluate(&mut tx, self.schema_id, &claimed).await?;
         let archive_id = if claimed.archive {
             Some(
@@ -410,7 +419,7 @@ impl Inbox<'_> {
                     &claimed,
                     review.evidence.invoice_number.as_deref(),
                     &review.evidence.review_error,
-                    Some(self.actor),
+                    Some(self.writer.actor),
                 )
                 .await?,
             )
@@ -425,12 +434,37 @@ impl Inbox<'_> {
                 id,
                 xml_sha256: &claimed.xml_sha256,
                 review,
+                import_id: imported.as_ref().map(|imported| imported.import_id),
                 archive_id,
             },
         )
         .await?;
         let document = storage::received_summary(&mut tx, channel, id).await?;
-        tx.commit().await.map_err(crate::error::internal)?;
+        tx.commit().await.map_err(crate::error::database)?;
+        if let Some(pending) = imported.and_then(|imported| imported.pending) {
+            pending.notify(self.indexer, self.profile);
+        }
         Ok(Some(document))
+    }
+
+    /// Reads the document into the received tables through their mapping. One
+    /// they refuse stays in the XML import history with the reason. None: it
+    /// is addressed to someone else.
+    async fn import(
+        &self,
+        tx: &mut Transaction<'static, Postgres>,
+        claimed: &storage::Claimed,
+    ) -> Result<Option<xml::service::KeptImport>, Status> {
+        let receiver = xml::parse(&claimed.xml)
+            .ok()
+            .and_then(|document| routing::participant(&document, "AccountingCustomerParty").ok());
+        if !receiver.is_some_and(|receiver| receiver.eq_ignore_ascii_case(&claimed.receiver)) {
+            return Ok(None);
+        }
+        let template =
+            xml::service::template_for(&mut *tx, self.schema_id, received::INVOICE_MAPPING, &claimed.xml).await?;
+        xml::service::import_kept_on(self.db, tx, self.indexer, self.writer, self.profile, &template, &claimed.xml)
+            .await
+            .map(Some)
     }
 }

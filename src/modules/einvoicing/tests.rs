@@ -1680,7 +1680,7 @@ pub(super) mod database {
         assert_eq!(history.len(), 2);
         assert_eq!(history[0].provider_document_id, "27");
         assert!(history[1].retried);
-        let error = service::receive_documents(&db, writer.actor, false, &api::ReceiveDocumentsRequest {
+        let error = receive_documents(&db, writer.actor, false, &api::ReceiveDocumentsRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), archive: false,
         }).await.unwrap_err();
         assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-postman-disabled");
@@ -2080,7 +2080,7 @@ pub(super) mod database {
             storage::settle_received(&mut tx, storage::Settled {
                 schema_id, channel_id: channel.id, id, xml_sha256: &digest,
                 review: super::super::incoming_snapshot::Sealed::new(&digest, None, "Blocked on receipt", None).unwrap(),
-                archive_id: None,
+                import_id: None, archive_id: None,
             }).await.unwrap();
             receipts.push(id);
         }
@@ -2212,7 +2212,7 @@ pub(super) mod database {
             participant_id: "0245:2020654321".into(),
             ..Default::default()
         }).await.unwrap();
-        let received = service::receive_documents(&db, writer.actor, false, &api::ReceiveDocumentsRequest {
+        let received = receive_documents(&db, writer.actor, false, &api::ReceiveDocumentsRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), archive: false,
         }).await.unwrap();
         assert!(received.documents.is_empty());
@@ -2478,7 +2478,7 @@ pub(super) mod database {
             channel: CHANNEL.into(),
             archive: false,
         };
-        let received = service::receive_documents(
+        let received = receive_documents(
             &db,
             writer.actor,
             true,
@@ -2550,7 +2550,7 @@ pub(super) mod database {
         // receive by someone who may not archive leaves it unarchived,
         // unsettled and unacknowledged, and says why.
         other_receive.rollback().await.unwrap();
-        let refused = service::receive_documents(
+        let refused = receive_documents(
             &db,
             writer.actor,
             false,
@@ -2592,7 +2592,7 @@ pub(super) mod database {
         // The next receive by someone who may archive finishes in-1 from
         // what was kept, archive included, without fetching it again, though
         // it does not ask for the archive itself.
-        let resumed = service::receive_documents(
+        let resumed = receive_documents(
             &db,
             writer.actor,
             true,
@@ -2613,12 +2613,22 @@ pub(super) mod database {
         assert_eq!(invoice_in.xml_bytes, EXPECTED.len() as i64);
         assert_eq!(invoice_in.status(), api::ReceivedStatus::Pending, "{}", invoice_in.review_error);
         assert!(invoice_in.journal_id.is_none());
-        let writes: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM inbox_invoices WHERE schema_id = $1)
-                 OR EXISTS (SELECT 1 FROM xml_imports WHERE schema_id = $1)",
+        // The invoice and the credit note are rows in the received tables. The
+        // misdirected document is only kept.
+        let rows: Vec<(String, String, String, i64)> = sqlx::query_as(
+            "SELECT e.provider_document_id, i.number, k.error,
+                    (SELECT count(*) FROM invoice_lines l WHERE l.invoice_id = i.id)
+             FROM e_inbox e JOIN xml_imports k ON k.id = e.import_id JOIN inbox_invoices i ON i.id = k.record_id
+             WHERE e.schema_id = $1 ORDER BY e.provider_document_id",
         )
-        .bind(schema_id).fetch_one(&pool).await.unwrap();
-        assert!(!writes, "Receiving must not run a business mapping");
+        .bind(schema_id).fetch_all(&pool).await.unwrap();
+        assert_eq!(rows, [
+            ("in-1".into(), "FA-2027-0001".into(), String::new(), 2),
+            ("in-2".into(), "CN-7".into(), String::new(), 1),
+        ]);
+        let counts: (i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM inbox_invoices), (SELECT count(*) FROM xml_imports)")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(counts, (2, 2));
         assert!(
             !seen
                 .lock()
@@ -2652,7 +2662,7 @@ pub(super) mod database {
 
         // Listed again (an acknowledgement lost on the way), nothing is kept
         // twice. It is only acknowledged again.
-        let again = service::receive_documents(
+        let again = receive_documents(
             &db,
             writer.actor,
             true,
@@ -2861,13 +2871,21 @@ pub(super) mod database {
         }).await.unwrap();
     }
 
+    pub(in crate::modules::einvoicing) async fn receive_documents(
+        db: &DatabaseContext, actor: uuid::Uuid, may_archive: bool, request: &api::ReceiveDocumentsRequest,
+    ) -> Result<api::ReceiveDocumentsResponse, tonic::Status> {
+        let (indexer, _receiver) = mpsc::channel(64);
+        let writer = crate::modules::xml::Writer { actor, timezone: "Europe/Bratislava".into() };
+        service::receive_documents(db, &indexer, &writer, may_archive, request).await
+    }
+
     pub(in crate::modules::einvoicing) async fn receive_supplier_pair(
         db: &DatabaseContext, actor: uuid::Uuid, currency: &'static str, first: String, second: String,
     ) -> Vec<api::ReceivedDocument> {
         setup_accounts(db, currency).await;
         build_preset(db).await;
         configure_supplier_pair(db, first, second).await;
-        let received = service::receive_documents(db, actor, false, &api::ReceiveDocumentsRequest {
+        let received = receive_documents(db, actor, false, &api::ReceiveDocumentsRequest {
             profile_name: PROFILE.into(),
             channel: CHANNEL.into(),
             archive: false,
@@ -4150,7 +4168,7 @@ pub(super) mod database {
         assert_eq!(delivery.status, api::DeliveryStatus::Accepted as i32);
         assert!(!delivery.provider_document_id.is_empty());
 
-        let received = service::receive_documents(
+        let received = receive_documents(
             &db,
             writer.actor,
             true,
@@ -4607,7 +4625,7 @@ pub(super) mod database {
                 review: super::super::incoming_snapshot::Sealed::new(
                     &crate::digest::sha256_hex(EXPECTED.as_bytes()), Some(incoming_invoice::parse(EXPECTED).unwrap()), "", None,
                 ).unwrap(),
-                archive_id: None,
+                import_id: None, archive_id: None,
             },
         )
         .await

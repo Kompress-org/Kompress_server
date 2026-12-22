@@ -13,12 +13,12 @@ Invoices, credit notes and corrections share one review format in `invoice_snaps
 
 The server hashes the stored bytes and verifies the digest before decoding them for review. The list omits the review digest. Open the receipt to obtain its verified `snapshot_sha256`. An unsupported format or damaged evidence leaves the verified XML and recorded decision available for inspection and prevents further actions.
 
-Reception never runs a business mapping, script or posting rule. Standalone XML import remains a separate operation. An optional legal archive entry points to the receipt. Channels with receipts retain their endpoint, protocol and participant and cannot be deleted.
+Receiving also imports the document through the profile's **Peppol invoice (received)** or **Peppol credit note (received)** mapping. Its values become ordinary rows in `inbox_invoices` and the tables linked to it. A document the tables refuse, such as an invoice received twice, stays in the XML import history with the reason. A document addressed to another participant is not imported. An optional legal archive entry points to the receipt. Channels with receipts retain their endpoint, protocol and participant and cannot be deleted.
 
 | Action | Required profile grants |
 | --- | --- |
 | List and open receipts and their review history | `read` on `e_inbox` |
-| Receive | `read` and `import` on `e_inbox` |
+| Receive | `read` and `import` on `e_inbox`, `import` on the received tables |
 | Archive an original | Inbox `read` and legal archive `insert` |
 | Recheck, approve, reject or withdraw a decision | `read` and `update` on `e_inbox` |
 | Preview or create a journal, or close without posting | Inbox `read` and journal `insert` with accounting enabled |

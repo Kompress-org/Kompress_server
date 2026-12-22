@@ -1,7 +1,7 @@
 //! Use a fresh SQLx database and the shipped Slovak profile, including its
 //! table links, UBL mapping, local checks and delivery reservations.
 
-use super::{CHANNEL, FORMAT, MAPPING, import_blueprint, insert, setup};
+use super::{CHANNEL, FORMAT, MAPPING, import_blueprint, insert, receive_documents, setup};
 use crate::column_types::money::{money_text, read_money_proto_in};
 use crate::db::DatabaseContext;
 use crate::digest::sha256_hex;
@@ -290,7 +290,7 @@ async fn blueprint_chairs_xml(pool: sqlx::PgPool) {
         .await.unwrap().expect("Missing inbox entry");
     let snapshot = incoming::evaluate(&mut tx, schema_id, &claimed).await.unwrap();
     storage::settle_received(&mut tx, storage::Settled {
-        schema_id, channel_id, id, xml_sha256: &claimed.xml_sha256, review: snapshot, archive_id: None,
+        schema_id, channel_id, id, xml_sha256: &claimed.xml_sha256, review: snapshot, import_id: None, archive_id: None,
     }).await.unwrap();
     tx.commit().await.unwrap();
 
@@ -357,7 +357,7 @@ async fn receive(db: &DatabaseContext, actor: Uuid) -> Vec<api::ReceivedDocument
     for _ in 0..3 {
         let page = checked(
             "receive",
-            service::receive_documents(
+            receive_documents(
                 db,
                 actor,
                 false,

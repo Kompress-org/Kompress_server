@@ -1114,6 +1114,7 @@ pub(super) struct Settled<'a> {
     pub id: i64,
     pub xml_sha256: &'a str,
     pub review: Sealed,
+    pub import_id: Option<i64>,
     pub archive_id: Option<i64>,
 }
 
@@ -1127,7 +1128,7 @@ pub(super) async fn settle_received(
         "UPDATE e_inbox
          SET invoice_snapshot = $4, invoice_identity = $5, review_status = $6, review_error = $7,
              archive_id = $8, invoice_sha256 = $9, invoice_number = $11, has_vat_rounding = $12,
-             has_calculation_warning = $13, settled_at = CURRENT_TIMESTAMP
+             has_calculation_warning = $13, import_id = $14, settled_at = CURRENT_TIMESTAMP
          WHERE schema_id = $1 AND channel_id = $2 AND id = $3 AND xml_sha256 = $10 AND settled_at IS NULL",
     )
     .bind(settled.schema_id).bind(settled.channel_id).bind(settled.id)
@@ -1135,6 +1136,7 @@ pub(super) async fn settle_received(
     .bind(evidence.review_error).bind(settled.archive_id)
     .bind(evidence.invoice_sha256).bind(settled.xml_sha256).bind(evidence.invoice_number)
     .bind(evidence.has_vat_rounding).bind(evidence.has_calculation_warning)
+    .bind(settled.import_id)
     .execute(&mut **tx)
     .await
     .map_err(crate::error::internal)?;

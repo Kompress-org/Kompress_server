@@ -4,6 +4,7 @@ use common::proto::kompress::document_data::DocumentRevisionRequest;
 use common::proto::kompress::einvoicing as api;
 use jiff::civil::Date;
 use sqlx::{PgConnection, Postgres, Transaction};
+use tokio::sync::mpsc;
 use tonic::Status;
 use uuid::Uuid;
 
@@ -17,6 +18,7 @@ use super::{invalid_channel, postman, review, transport};
 use crate::db::DatabaseContext;
 use crate::documents::{self, DocumentState};
 use crate::modules::{legal_archive, xml};
+use crate::search::IndexCommand;
 
 /// The profile's schema id, if both this module and XML are enabled for it.
 pub(crate) async fn require_enabled(
@@ -744,10 +746,11 @@ pub(crate) async fn test_channel(
 }
 
 /// Keep the provider payload before parsing. Acknowledge it only after
-/// the review data or error and any requested original archive have committed.
+/// its rows, the review data or error and any requested original archive have committed.
 pub(crate) async fn receive_documents(
     db: &DatabaseContext,
-    actor: Uuid,
+    indexer: &mpsc::Sender<IndexCommand>,
+    writer: &xml::Writer,
     may_archive: bool,
     request: &api::ReceiveDocumentsRequest,
 ) -> Result<api::ReceiveDocumentsResponse, Status> {
@@ -768,7 +771,7 @@ pub(crate) async fn receive_documents(
             "receiving needs the channel's participant id",
         ));
     }
-    postman::inbox::receive(db, actor, may_archive, request, schema_id, &channel).await
+    postman::inbox::receive(db, indexer, writer, may_archive, request, schema_id, &channel).await
 }
 
 /// Documents in a page unless the request asks for fewer; never more than

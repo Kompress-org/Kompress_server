@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
-use super::{archive, incoming, local_validation, postman, presets, providers, service, storage};
+use super::{archive, incoming, local_validation, postman, presets, providers, received, service, storage};
 use crate::auth::rbac::{self, action};
 use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
@@ -303,7 +303,7 @@ impl Einvoicing for EinvoicingService {
         ))
     }
 
-    /// Receiving stores only inbox records, independently of business mappings.
+    /// Receiving keeps each original in the inbox and imports it into the received tables.
     async fn receive_documents(
         &self,
         request: Request<ReceiveDocumentsRequest>,
@@ -313,6 +313,13 @@ impl Einvoicing for EinvoicingService {
             .authorize_inbox(&request, &input.profile_name, action::IMPORT)
             .await?;
         self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
+        for template in crate::modules::xml::service::templates_for(
+            &self.db_pool, &input.profile_name, received::INVOICE_MAPPING,
+        ).await? {
+            for table in template.write_tables() {
+                authorize_table_action(&self.db_pool, &request, &input.profile_name, table, action::IMPORT).await?;
+            }
+        }
         // A document an earlier receive was asked to archive is archived when
         // it is finished, so whether the user may archive is known even when
         // this receive does not ask to.
@@ -337,8 +344,10 @@ impl Einvoicing for EinvoicingService {
             }
             Err(status) => return Err(status),
         };
+        let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
+        let writer = crate::modules::xml::Writer { actor, timezone: preferences.timezone };
         Ok(Response::new(
-            service::receive_documents(&self.db_pool, actor, may_archive, input).await?,
+            service::receive_documents(&self.db_pool, &self.indexer_tx, &writer, may_archive, input).await?,
         ))
     }
 

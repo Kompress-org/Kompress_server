@@ -16,7 +16,7 @@ use crate::capabilities::contracts::ModuleContext;
 use crate::catalog::module_tables::exposure::ExposedTable;
 
 const INVOICES: &str = "inbox_invoices";
-const INVOICE_MAPPING: &str = "Peppol invoice (received)";
+pub(super) const INVOICE_MAPPING: &str = "Peppol invoice (received)";
 const CREDIT_NOTE_MAPPING: &str = "Peppol credit note (received)";
 
 pub(super) const INVOICE: &str = "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2";

@@ -213,7 +213,7 @@ mod tests {
     use crate::db::DatabaseContext;
     use crate::digest::sha256_hex;
     use crate::modules::einvoicing::incoming_snapshot::Sealed;
-    use crate::modules::einvoicing::tests::database::{CHANNEL, EXPECTED, build_preset, listed};
+    use crate::modules::einvoicing::tests::database::{CHANNEL, EXPECTED, build_preset, listed, receive_documents};
     use crate::modules::einvoicing::{incoming, incoming_invoice, service, storage};
     use crate::modules::xml::tests::database::{PROFILE, setup};
 
@@ -283,7 +283,7 @@ mod tests {
                 id,
                 xml_sha256: &claimed.xml_sha256,
                 review,
-                archive_id: None,
+                import_id: None, archive_id: None,
             },
         )
         .await
@@ -358,7 +358,7 @@ mod tests {
         let original = receive(&db, writer.actor, schema, &channel, "original", EXPECTED).await;
         incoming::decide(&db, writer.actor, &approval(&original)).await.unwrap();
 
-        let received = service::receive_documents(&db, writer.actor, false, &api::ReceiveDocumentsRequest {
+        let received = receive_documents(&db, writer.actor, false, &api::ReceiveDocumentsRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), archive: false,
         }).await.unwrap();
         assert!(received.failures.is_empty(), "{:?}", received.failures);
