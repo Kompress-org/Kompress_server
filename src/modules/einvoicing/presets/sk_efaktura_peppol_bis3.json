@@ -883,24 +883,7 @@
               "severity": "error"
             },
             {
-              "allowed_values": [
-                "380",
-                "383",
-                "384",
-                "386",
-                "389"
-              ],
-              "path": "cbc:InvoiceTypeCode",
-              "required": false,
-              "severity": "warning"
-            },
-            {
               "path": "cbc:DocumentCurrencyCode",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty",
               "required": true,
               "severity": "error"
             },
@@ -925,11 +908,6 @@
               "severity": "error"
             },
             {
-              "path": "cac:AccountingCustomerParty",
-              "required": true,
-              "severity": "error"
-            },
-            {
               "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID",
               "required": true,
               "severity": "error"
@@ -947,123 +925,6 @@
             {
               "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
               "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal/cbc:TaxAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal/cac:TaxSubtotal",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:PayableAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cbc:ID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cbc:InvoicedQuantity",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cbc:InvoicedQuantity/@unitCode",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cbc:LineExtensionAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cac:Item/cbc:Name",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cac:Price/cbc:PriceAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "allowed_values": [
-                "S",
-                "Z",
-                "E",
-                "AE",
-                "K",
-                "G",
-                "O",
-                "L",
-                "M"
-              ],
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
-              "required": false,
-              "severity": "error"
-            },
-            {
-              "allowed_values": [
-                "S",
-                "Z",
-                "E",
-                "AE",
-                "K",
-                "G",
-                "O",
-                "L",
-                "M"
-              ],
-              "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
-              "required": false,
               "severity": "error"
             }
           ]
@@ -1118,20 +979,7 @@
               "severity": "error"
             },
             {
-              "allowed_values": [
-                "381"
-              ],
-              "path": "cbc:CreditNoteTypeCode",
-              "required": false,
-              "severity": "error"
-            },
-            {
               "path": "cbc:DocumentCurrencyCode",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty",
               "required": true,
               "severity": "error"
             },
@@ -1156,11 +1004,6 @@
               "severity": "error"
             },
             {
-              "path": "cac:AccountingCustomerParty",
-              "required": true,
-              "severity": "error"
-            },
-            {
               "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID",
               "required": true,
               "severity": "error"
@@ -1178,123 +1021,6 @@
             {
               "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
               "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal/cbc:TaxAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal/cac:TaxSubtotal",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:PayableAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:CreditNoteLine",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:CreditNoteLine/cbc:ID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:CreditNoteLine/cbc:CreditedQuantity",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:CreditNoteLine/cbc:CreditedQuantity/@unitCode",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:CreditNoteLine/cbc:LineExtensionAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:CreditNoteLine/cac:Item/cbc:Name",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:CreditNoteLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:CreditNoteLine/cac:Price/cbc:PriceAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "allowed_values": [
-                "S",
-                "Z",
-                "E",
-                "AE",
-                "K",
-                "G",
-                "O",
-                "L",
-                "M"
-              ],
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
-              "required": false,
-              "severity": "error"
-            },
-            {
-              "allowed_values": [
-                "S",
-                "Z",
-                "E",
-                "AE",
-                "K",
-                "G",
-                "O",
-                "L",
-                "M"
-              ],
-              "path": "cac:CreditNoteLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
-              "required": false,
               "severity": "error"
             },
             {

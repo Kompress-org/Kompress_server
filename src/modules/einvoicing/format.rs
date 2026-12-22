@@ -6,8 +6,19 @@ use tonic::Status;
 
 use super::invalid_format;
 use crate::modules::xml::XmlElement;
-use crate::modules::xml::path::{Name, Namespaces};
+use crate::modules::xml::path::{Name, Namespaces, Path};
+use crate::modules::xml::service::{Mapping, Source};
 use crate::modules::xml::query::Query;
+
+/// A currency, unit or identification scheme has no value without its UBL text.
+pub(crate) fn qualifies_text(namespace: Option<&str>, element: &str, attribute: &str) -> bool {
+    namespace == Some(super::received::CBC) && match attribute {
+        "currencyID" => element.ends_with("Amount"),
+        "unitCode" => element.ends_with("Quantity"),
+        "schemeID" => element.ends_with("ID"),
+        _ => false,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -91,7 +102,129 @@ impl Issue {
     }
 }
 
+/// Locations can include the provider and rule, an absolute XPath or
+/// a relative mapping path. Keep the original text for the detail view.
+fn location(mapping: &Mapping, path: &str) -> Option<Path> {
+    let path = path.split_ascii_whitespace().last()?.trim_start_matches('/');
+    if !path.contains([':', '/']) && !mapping.nodes.iter().any(|node| node.path.to_string() == path) {
+        return None;
+    }
+    let mut path = Path::parse(&path.replace("*:", "")).ok()?;
+    if path.elements.first().is_some_and(|step| step.name.local == mapping.root.local) {
+        path.elements.remove(0);
+    }
+    for step in &mut path.elements {
+        step.name.prefix.clear();
+    }
+    (!path.elements.is_empty()).then_some(path)
+}
+
+fn source<'a>(mapping: &'a Mapping, location: &Path) -> Option<(&'a str, &'a str)> {
+    let mut matches = mapping.nodes.iter().filter(|node| {
+        node.direction.exports() && node.path.attribute == location.attribute
+            && node.path.elements.len() == location.elements.len()
+            && node.path.elements.iter().zip(&location.elements).enumerate().all(|(depth, (expected, actual))| {
+                expected.name.local == actual.name.local && (expected.index == actual.index
+                    || mapping.nodes.iter().any(|repeat| matches!(repeat.source, Source::Repeat { .. })
+                        && repeat.path.elements == node.path.elements[..=depth]))
+            })
+    });
+    let node = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    match &node.source {
+        Source::Linked { via, column, .. } => Some((&via.links_to.as_ref()?.name, &column.name)),
+        Source::Column { column, .. } => {
+            let table = if mapping.table.id == column.table_id {
+                &mapping.table
+            } else {
+                mapping.nodes.iter().find_map(|node| match &node.source {
+                    Source::Repeat { table, .. } if table.id == column.table_id => Some(table),
+                    _ => None,
+                })?
+            };
+            Some((&table.name, &column.name))
+        }
+        Source::Constant(_) | Source::Repeat { .. } => None,
+    }
+}
+
+/// Keep the most specific path. Separate occurrences of a repeated line
+/// and unrelated messages without a field remain separate.
+pub(super) fn describe_issues(mapping: &Mapping, issues: &mut Vec<api::Issue>) {
+    let mut found: Vec<(Option<Path>, api::Issue)> = Vec::new();
+    for mut issue in issues.drain(..) {
+        let path = location(mapping, &issue.path);
+        if let Some((table, column)) = path.as_ref().and_then(|path| source(mapping, path)) {
+            issue.table_name = table.into();
+            issue.column_name = column.into();
+        }
+        if let Some((previous, kept)) = found.iter_mut().find(|(previous, kept)| {
+            match (previous, &path) {
+                (Some(a), Some(b)) => a == b
+                    || (a.attribute.is_none() && b.elements.starts_with(&a.elements))
+                    || (b.attribute.is_none() && a.elements.starts_with(&b.elements)),
+                _ => kept.path == issue.path && kept.message == issue.message,
+            }
+        }) {
+            let more_specific = path.as_ref().map(|p| p.elements.len()) > previous.as_ref().map(|p| p.elements.len())
+                || (kept.column_name.is_empty() && !issue.column_name.is_empty());
+            let severity = issue.severity();
+            if more_specific {
+                *previous = path;
+                kept.path = issue.path;
+                kept.table_name = issue.table_name;
+                kept.column_name = issue.column_name;
+            }
+            if (more_specific && issue.severity == kept.severity)
+                || (severity == api::Severity::Error && kept.severity() != api::Severity::Error)
+            {
+                kept.severity = issue.severity;
+                kept.message = issue.message;
+            }
+        } else {
+            found.push((path, issue));
+        }
+    }
+    issues.extend(found.into_iter().map(|(_, issue)| issue));
+}
+
+#[test]
+fn review_maps_links_repeats_and_positions_and_keeps_distinct_lines() {
+    let mapping = crate::modules::xml::tests::invoice_mapping();
+    let mut issues = [
+        "cac:Buyer", "cac:Buyer/cbc:Name", "SAPI BR-01 /Invoice[1]/cac:Buyer[1]/cbc:Name[1]",
+        "cac:Line[2]/cbc:ID", "cac:Line[3]/cbc:ID", "cac:TaxTotal[2]/cbc:TaxAmount", "cbc:CustomizationID",
+    ].map(|path| api::Issue { path: path.into(), message: path.into(), ..Default::default() }).to_vec();
+    issues[0].severity = api::Severity::Warning.into();
+    issues[2].severity = api::Severity::Error.into();
+    describe_issues(&mapping, &mut issues);
+    assert_eq!(issues[0].severity(), api::Severity::Error);
+    assert_eq!(issues.iter().map(|i| (i.table_name.as_str(), i.column_name.as_str())).collect::<Vec<_>>(), [
+        ("companies", "Name"), ("invoice_lines", "2"), ("invoice_lines", "2"), ("invoices", "5"), ("", ""),
+    ]);
+}
+
+#[tokio::test]
+async fn review_messages_follow_the_request_language_and_keep_the_provider_text() {
+    for (language, prefix) in [
+        ("en", "Provider message"), ("sk-SK", "Správa poskytovateľa"),
+        ("cs", "Zpráva poskytovatele"), ("hu", "A szolgáltató üzenete"),
+    ] {
+        let mut metadata = tonic::metadata::MetadataMap::new();
+        metadata.insert("accept-language", language.parse().unwrap());
+        let message = crate::i18n::localized(&metadata, async {
+            crate::i18n::text_args("server-invoice-provider-message", &[("message", "BR-01".into())])
+        }).await;
+        assert_eq!(message, format!("{prefix}: BR-01"));
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct Checked {
+    pub(super) provider_check: api::ProviderCheck,
+    pub(super) omitted: u32,
     pub issues: Vec<Issue>,
     pub due_date: Option<Date>,
     pub(super) requires_provider: bool,
@@ -100,9 +233,9 @@ pub(crate) struct Checked {
 
 impl Checked {
     pub(crate) fn can_send(&self) -> bool {
-        self.issues
-            .iter()
-            .all(|issue| issue.severity != Severity::Error)
+        self.provider_check != api::ProviderCheck::Failed
+            && self.issues.iter().all(|issue| issue.severity != Severity::Error)
+            && self.official.as_ref().is_none_or(|report| !report.has_errors())
     }
 }
 
@@ -211,16 +344,13 @@ impl Format {
             issues.push(Issue {
                 severity: Severity::Error,
                 path: String::new(),
-                message: format!(
-                    "the document is '{}', the format expects '{}'",
-                    document.name.local, self.root
-                ),
+                message: crate::i18n::text_args("server-invoice-root", &[
+                    ("actual", document.name.local.clone()), ("expected", self.root.to_string()),
+                ]),
             });
             return Checked {
                 issues,
-                due_date: None,
-                requires_provider: false,
-                official: None,
+                ..Default::default()
             };
         }
         for rule in &self.rules {
@@ -235,24 +365,19 @@ impl Format {
             };
             for found in rule.query.find(document) {
                 if rule.required && !found.present {
-                    issues.push(issue(format!("'{}' is required", rule.path)));
+                    issues.push(issue(crate::i18n::text("server-invoice-required")));
                 }
                 if rule.allowed_values.is_empty() {
                     continue;
                 }
                 for value in found.values.iter().filter(|value| !value.is_empty()) {
                     if !rule.allowed_values.contains(value) {
-                        issues.push(issue(format!(
-                            "'{value}' is not allowed in '{}'; allowed: {}",
-                            rule.path,
-                            rule.allowed_values.join(", ")
-                        )));
+                        issues.push(issue(crate::i18n::text_args("server-invoice-allowed", &[
+                            ("value", value.to_string()), ("allowed", rule.allowed_values.join(", ")),
+                        ])));
                     }
                 }
             }
-        }
-        if let Some(issue) = super::presets::peppol_reference_issue(document) {
-            issues.push(issue);
         }
         let due_date = self.deadline.as_ref().and_then(|deadline| {
             let value = deadline
@@ -267,7 +392,7 @@ impl Format {
                     issues.push(Issue {
                         severity: Severity::Warning,
                         path: self.deadline_path.clone(),
-                        message: format!("'{value}' is not a date; the deadline is unknown"),
+                        message: crate::i18n::text("server-invoice-deadline-date"),
                     });
                     None
                 }
@@ -279,9 +404,9 @@ impl Format {
             issues.push(Issue {
                 severity: Severity::Warning,
                 path: self.deadline_path.clone(),
-                message: format!("the sending deadline passed on {due}"),
+                message: crate::i18n::text_args("server-invoice-late", &[("due", due.to_string())]),
             });
         }
-        Checked { issues, due_date, requires_provider: false, official: None }
+        Checked { issues, due_date, ..Default::default() }
     }
 }

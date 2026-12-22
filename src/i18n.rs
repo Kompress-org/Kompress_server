@@ -9,6 +9,30 @@ static_loader! {
     };
 }
 
+tokio::task_local! {
+    static LANGUAGE: fluent_templates::LanguageIdentifier;
+}
+
+/// Inline review findings travel as text, outside the status metadata.
+pub(crate) async fn localized<T>(
+    metadata: &tonic::metadata::MetadataMap,
+    response: impl std::future::Future<Output = T>,
+) -> T {
+    let language = metadata.get("accept-language").and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(['-', ',', ';']).next()).unwrap_or_default();
+    let locale = match language.trim().to_ascii_lowercase().as_str() {
+        "sk" => langid!("sk"),
+        "cs" => langid!("cs"),
+        "hu" => langid!("hu"),
+        _ => langid!("en"),
+    };
+    LANGUAGE.scope(locale, response).await
+}
+
+fn language() -> fluent_templates::LanguageIdentifier {
+    LANGUAGE.try_with(Clone::clone).unwrap_or_else(|_| langid!("en"))
+}
+
 pub(crate) fn status(code: Code, key: &'static str) -> Status {
     let mut status = Status::new(code, text(key));
     if let Ok(value) = key.parse() {
@@ -18,7 +42,7 @@ pub(crate) fn status(code: Code, key: &'static str) -> Status {
 }
 
 pub(crate) fn text(key: &str) -> String {
-    LOCALES.lookup(&langid!("en"), key)
+    LOCALES.lookup(&language(), key)
 }
 
 pub fn text_args(key: &str, args: &[(&str, String)]) -> String {
@@ -31,7 +55,7 @@ pub fn text_args(key: &str, args: &[(&str, String)]) -> String {
             )
         })
         .collect();
-    LOCALES.lookup_with_args(&langid!("en"), key, &values)
+    LOCALES.lookup_with_args(&language(), key, &values)
 }
 
 pub(crate) fn status_args(code: Code, key: &'static str, args: &[(&str, String)]) -> Status {

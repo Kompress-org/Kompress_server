@@ -11,7 +11,8 @@ use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use tonic::Status;
 
-use super::incoming_invoice::{Node, date, party};
+use super::incoming_invoice::{Node, date};
+use super::postman::routing;
 use super::received::{CAC, CBC, CREDIT_NOTE, INVOICE};
 use crate::digest::sha256_hex;
 use crate::i18n;
@@ -94,17 +95,19 @@ pub(super) fn is_credit_note(document: &XmlElement) -> bool {
         && Node(document).value("CreditNoteTypeCode").ok() == Some("381")
 }
 
+fn slovak(root: Node<'_>, role: &'static str) -> bool {
+    root.one(CAC, role).and_then(|node| node.one(CAC, "Party"))
+        .and_then(|party| party.one(CAC, "PostalAddress"))
+        .and_then(|address| address.one(CAC, "Country"))
+        .and_then(|country| country.value("IdentificationCode"))
+        .is_ok_and(|code| code == "SK")
+}
+
 fn header(root: Node<'_>, domestic: bool) -> Result<Original, Status> {
-    let (_, supplier_id, supplier) = party(root, "AccountingSupplierParty")?;
-    let (_, customer_id, customer) = party(root, "AccountingCustomerParty")?;
-    if domestic
-        && [supplier, customer].iter().any(|party| {
-            party
-                .address
-                .as_ref()
-                .is_none_or(|address| address.country != "SK")
-        })
-    {
+    let participant = |role| routing::participant(root.0, role).map_err(|issue| invalid_document(issue.message));
+    let supplier_id = participant("AccountingSupplierParty")?;
+    let customer_id = participant("AccountingCustomerParty")?;
+    if domestic && (!slovak(root, "AccountingSupplierParty") || !slovak(root, "AccountingCustomerParty")) {
         return Err(invalid_document(i18n::text("server-correction-domestic")));
     }
     Ok(Original {
@@ -143,8 +146,7 @@ pub(super) fn credit_reference(document: &XmlElement) -> Result<Option<Reference
         return Ok(None);
     }
     let root = Node(document);
-    let (_, _, seller) = party(root, "AccountingSupplierParty")?;
-    if !seller.address.is_some_and(|address| address.country == "SK") {
+    if !slovak(root, "AccountingSupplierParty") {
         return Ok(None);
     }
     preceding_invoice(root, header(root, false)?).map(Some)
@@ -155,7 +157,8 @@ fn preceding_invoice(root: Node<'_>, correction: Original) -> Result<Reference, 
     let reference = root.one(CAC, "BillingReference").map_err(missing_number)?;
     let target = reference.one(CAC, "InvoiceDocumentReference").map_err(missing_number)?;
     let number = target.value("ID").map_err(missing_number)?;
-    let issue_date = target.optional_value("IssueDate")?.map(date).transpose()?;
+    let issue_date = target.optional_value("IssueDate").and_then(|value| value.map(date).transpose())
+        .map_err(|_| invalid_document(i18n::text("server-correction-reference")))?;
     // Only the preceding invoice ID and its optional date may be added in
     // this branch. Other UBL reference children must not escape comparison.
     if reference.0.children.len() != 1
@@ -751,7 +754,7 @@ mod tests {
             ("2020123456", "2020999999"),
             ("2020654321", "2020999011"),
             ("SK2020123456", "SK2020888888"),
-            ("12345678", "12340000"),
+            ("12345679", "12340000"),
             (">23<", ">20<"),
             (">10</cbc:InvoicedQuantity>", ">20</cbc:InvoicedQuantity>"),
             (">12.00<", ">12.000001<"),

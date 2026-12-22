@@ -3,6 +3,7 @@
 use common::proto::kompress::document_data::{DocumentRevisionRequest, InvoiceXmlReview};
 use jiff::civil::Date;
 use common::iso_money::IsoMoney;
+use common::proto::kompress::einvoicing::ProviderCheck;
 use jiff_sqlx::ToSqlx;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tonic::Status;
@@ -11,7 +12,7 @@ pub(super) use super::correction::posting::Records;
 use super::format::{Checked, Format, Issue, Severity};
 use super::protocol::Protocol;
 use super::storage::{self, Channel};
-use super::{LocalValidators, correction, incoming_invoice, postman::routing, service};
+use super::{LocalValidators, correction, incoming_invoice, postman::{self, routing}, service};
 use crate::digest::sha256_hex;
 use crate::documents::{self, DocumentDataSnapshotRow};
 use crate::modules::xml;
@@ -107,20 +108,6 @@ impl Evidence {
         self.correction.as_ref().map(|value| value.original_xml_sha256.as_str())
             .or(self.credited_invoice.as_deref())
     }
-
-    pub fn standalone_review(
-        &self, schema_id: i64, record_id: i64, channel: &Channel, format: &Format, xml: &str, checked: &Checked,
-    ) -> Result<String, Status> {
-        let Some(correction) = &self.correction else { return Ok(String::new()) };
-        if channel.protocol.postman().is_none() || !checked.can_send() {
-            return Ok(String::new());
-        }
-        let reviewed = serde_json::to_vec(&(
-            schema_id, record_id, routing_sha256(channel)?, format.to_proto(), sha256_hex(xml.as_bytes()),
-            correction,
-        )).map_err(crate::error::internal)?;
-        Ok(sha256_hex(&reviewed))
-    }
 }
 
 fn number_key(supplier: &str, customer: &str, number: &str) -> Result<String, Status> {
@@ -143,16 +130,18 @@ pub(super) enum NumberUse {
     IssuedCorrection,
 }
 
-fn block(checked: &mut Checked, message: impl Into<String>) {
+const REFERENCE: &str = "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID";
+
+fn block(checked: &mut Checked, path: &str, message: impl Into<String>) {
     checked.issues.push(Issue {
         severity: Severity::Error,
-        path: "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID".into(),
+        path: path.into(),
         message: message.into(),
     });
 }
 
 /// Fail closed on missing, inaccessible or ambiguous references. The only
-/// original used for comparison is a frozen issue or a saved accepted send.
+/// original used for comparison is a frozen issue.
 pub(super) async fn evidence(
     connection: &mut PgConnection,
     sources: Sources<'_>,
@@ -163,18 +152,17 @@ pub(super) async fn evidence(
     records: Records<'_>,
 ) -> Result<Evidence, Status> {
     let saved = issued.map(FrozenInvoiceXml::saved_correction).transpose()?.flatten();
-    let managed = matches!(&records, Records::Snapshot(..));
     if checked.can_send() && correction::is_correction(document)
-        && correction::posting::was_posted(connection, sources.schema_id, sources.record_id, records).await?
+        && correction::posting::was_posted(connection, sources.schema_id, records).await?
     {
-        block(checked, crate::i18n::text("server-correction-posted"));
+        block(checked, "cbc:InvoiceTypeCode", crate::i18n::text("server-correction-posted"));
     }
-    let mut evidence = current_evidence(connection, sources, document, content, checked, issued.is_some(), managed).await?;
+    let mut evidence = current_evidence(connection, sources, document, content, checked, issued.is_some()).await?;
     if let Some(issue) = issued
         && (evidence.correction != saved || evidence.original_sha256() != issue.corrects_xml_sha256.as_deref())
     {
         if checked.can_send() {
-            block(checked, crate::i18n::text("server-correction-original"));
+            block(checked, REFERENCE, crate::i18n::text("server-correction-original"));
         }
         // Even when the original cannot be resolved today, show the changes
         // frozen at issuance and never offer a different original for delivery.
@@ -190,27 +178,22 @@ async fn current_evidence(
     content: &str,
     checked: &mut Checked,
     issued: bool,
-    managed: bool,
 ) -> Result<Evidence, Status> {
     if !checked.requires_provider || !checked.can_send() {
         return Ok(Evidence::default());
     }
-    let credit = if managed {
-        match correction::credit_reference(document) {
-            Ok(value) => value,
-            Err(error) => {
-                block(checked, error.message());
-                return Ok(Evidence::default());
-            }
+    let credit = match correction::credit_reference(document) {
+        Ok(value) => value,
+        Err(error) => {
+            block(checked, REFERENCE, error.message());
+            return Ok(Evidence::default());
         }
-    } else {
-        None
     };
     if credit.is_none() && !correction::is_correction(document) {
         let Some(original) = correction::read_original(document)? else { return Ok(Evidence::default()) };
         let key = number_key(&original.supplier_id, &original.customer_id, &original.number)?;
         if storage::number_conflicts(connection, sources.schema_id, &key, None, NumberUse::Invoice).await? {
-            block(checked, crate::i18n::text("server-correction-number"));
+            block(checked, "cbc:ID", crate::i18n::text("server-correction-number"));
             return Ok(Evidence::default());
         }
         return Ok(Evidence {
@@ -223,7 +206,7 @@ async fn current_evidence(
     let reference = match credit.map_or_else(|| correction::read_reference(document), Ok) {
         Ok(reference) => reference,
         Err(error) => {
-            block(checked, error.message());
+            block(checked, REFERENCE, error.message());
             return Ok(Evidence::default());
         }
     };
@@ -231,22 +214,22 @@ async fn current_evidence(
     let own_key = number_key(&reference.supplier_id, &reference.customer_id, &reference.number)?;
     let kind = if issued { NumberUse::IssuedCorrection } else { NumberUse::NewCorrection };
     if storage::number_conflicts(connection, sources.schema_id, &own_key, Some(&key), kind).await? {
-        block(checked, crate::i18n::text("server-correction-number"));
+        block(checked, "cbc:ID", crate::i18n::text("server-correction-number"));
         return Ok(Evidence::default());
     }
     let Some(xml) = storage::original_invoice(connection, &sources, &key, reference.original_issue_date).await? else {
-        block(checked, crate::i18n::text("server-correction-original"));
+        block(checked, REFERENCE, crate::i18n::text("server-correction-original"));
         return Ok(Evidence::default());
     };
     if is_credit {
         let Some(original) = correction::read_original(&xml::parse(&xml)?)? else {
-            block(checked, crate::i18n::text("server-correction-original"));
+            block(checked, REFERENCE, crate::i18n::text("server-correction-original"));
             return Ok(Evidence::default());
         };
         if original.issue_date > reference.issue_date || original.number != reference.original_number
             || original.customer_id != reference.customer_id || original.supplier_id != reference.supplier_id
         {
-            block(checked, crate::i18n::text("server-correction-mismatch"));
+            block(checked, REFERENCE, crate::i18n::text("server-correction-mismatch"));
             return Ok(Evidence::default());
         }
         return Ok(Evidence {
@@ -259,7 +242,7 @@ async fn current_evidence(
     let correction = match correction::compare(&xml, content) {
         Ok(value) => value,
         Err(error) => {
-            block(checked, error.message());
+            block(checked, REFERENCE, error.message());
             return Ok(Evidence::default());
         }
     };
@@ -301,16 +284,10 @@ pub(super) fn validate(
     sending_at: Option<jiff::Timestamp>,
 ) -> Result<(Checked, xml::XmlElement), Status> {
     let (mut checked, document) = check_content(channel, format, content, today, sending_at)?;
-    if channel.protocol.postman().is_some() && checked.can_send() {
-        let routing =
-            routing::Metadata::for_sender(&document, jiff::Timestamp::now(), &channel.participant_id);
-        if let Err(message) = routing {
-            checked.issues.push(Issue {
-                severity: Severity::Error,
-                path: channel.name.clone(),
-                message,
-            });
-        }
+    if checked.requires_provider
+        && let Err(issue) = routing::Metadata::review(&document, jiff::Timestamp::now(), &channel.participant_id)
+    {
+        checked.issues.push(issue);
     }
     Ok((checked, document))
 }
@@ -438,7 +415,7 @@ pub(super) async fn preview(
     let tables = draft.source_records.iter().map(|source| source.table_def_id).collect::<Vec<_>>();
     let evidence = evidence(tx, Sources {
         schema_id: draft.schema_id, table_id: root.table_def_id, record_id: root.record_id, tables: &tables,
-    }, &document, &xml, &mut checked, None, Records::Snapshot(&channel.mapping, &draft.source_records)).await?;
+    }, &document, &xml, &mut checked, None, Records(&channel.mapping, &draft.source_records)).await?;
     if !correction::is_credit_note(&document) && !correction::is_correction(&document)
         && already_invoiced(tx, draft).await?
     {
@@ -500,6 +477,83 @@ fn stale_review() -> Status {
     crate::i18n::status(tonic::Code::Aborted, "server-eaf7a715ee6a")
 }
 
+/// Runs only after the snapshot transaction has been released. A provider
+/// connection is returned only for the payload it has just accepted.
+impl Checked {
+    pub(super) async fn validate_local(&mut self, content: &str, validators: LocalValidators) -> bool {
+        let configured = !validators.is_empty();
+        self.official = validators.validate(content).await;
+        if let Some(report) = &self.official {
+            self.issues.extend(report.findings());
+        } else if configured {
+            self.issues.push(Issue {
+                severity: Severity::Warning, path: String::new(),
+                message: crate::i18n::text("server-invoice-local-unavailable"),
+            });
+        }
+        configured && self.official.is_none()
+    }
+
+    pub(super) async fn validate_external<'a>(
+        &mut self,
+        db: &PgPool,
+        profile: &str,
+        schema: i64,
+        channel: &'a Channel,
+        content: &str,
+        validators: LocalValidators,
+    ) -> Option<(digital_postman::Provider<'a>, Option<bool>)> {
+        if !self.requires_provider {
+            return None;
+        }
+        let local_unavailable = self.validate_local(content, validators).await;
+        let local_failed = self.official.as_ref().is_some_and(|report| report.has_errors());
+        if channel.protocol.postman().is_none() {
+            self.provider_check = match &self.official {
+                Some(_) if local_failed => ProviderCheck::Failed,
+                Some(_) => ProviderCheck::Passed,
+                None if local_unavailable => ProviderCheck::Unavailable,
+                None => ProviderCheck::Unspecified,
+            };
+            return None;
+        }
+        self.provider_check = if local_failed { ProviderCheck::Failed } else { ProviderCheck::Unavailable };
+        if channel.disabled || service::ready(channel).is_err() {
+            return None;
+        }
+        let Ok(document) = xml::parse(content) else {
+            self.provider_check = ProviderCheck::Failed;
+            return None;
+        };
+        let Ok(metadata) = routing::Metadata::review(&document, jiff::Timestamp::now(), &channel.participant_id) else {
+            self.provider_check = ProviderCheck::Failed;
+            return None;
+        };
+        let result = async {
+            let (provider, sandbox) = postman::connect(db, profile, schema, channel).await?;
+            let report = routing::validate(&provider, &metadata.sender_participant_id, content).await?;
+            Ok::<_, Status>((provider, sandbox, report))
+        }.await;
+        let Ok((provider, sandbox, report)) = result else {
+            self.issues.push(Issue {
+                severity: Severity::Warning, path: String::new(),
+                message: crate::i18n::text("server-invoice-review-unavailable"),
+            });
+            return None;
+        };
+        self.omitted = report.omitted;
+        self.issues.extend(report.issues);
+        self.provider_check = if !report.accepted || local_failed {
+            ProviderCheck::Failed
+        } else if local_unavailable {
+            ProviderCheck::Unavailable
+        } else {
+            ProviderCheck::Passed
+        };
+        (self.provider_check == ProviderCheck::Passed).then_some((provider, sandbox))
+    }
+}
+
 enum ReviewPhase {
     Prepare,
     Issue,
@@ -510,7 +564,7 @@ async fn reviewed_preview(
     draft: &DocumentDataSnapshotRow,
     review: &InvoiceXmlReview,
     phase: ReviewPhase,
-) -> Result<Preview, Status> {
+) -> Result<(Preview, Channel), Status> {
     let schema = service::require_enabled(tx, &draft.profile_name).await?;
     if schema != draft.schema_id {
         return Err(stale_review());
@@ -525,7 +579,7 @@ async fn reviewed_preview(
     if review.review_sha256.is_empty() || result.review_sha256 != review.review_sha256 {
         return Err(stale_review());
     }
-    Ok(result)
+    Ok((result, channel))
 }
 
 /// Only the server can pair a helper response with its input.
@@ -549,24 +603,24 @@ impl InvoiceIssue {
         review: InvoiceXmlReview,
         validators: LocalValidators,
     ) -> Self {
-        let mut local = if validators.is_empty() {
-            None
+        let local = if let Some((mut result, channel, schema)) = Self::candidate(db, revision, &review).await {
+            result.checked.validate_external(
+                db, &revision.profile_name, schema, &channel, &result.invoice.xml, validators,
+            ).await;
+            Some(result)
         } else {
-            Self::candidate(db, revision, &review).await
+            None
         };
-        if let Some(result) = &mut local {
-            result.checked.official = validators.validate(&result.invoice.xml).await;
-        }
         Self { review, local }
     }
 
-    // This read is advisory. Leave all errors and stale-source refreshes to
-    // the locked issue transaction, which must also work without a helper.
+    // Leave stale-source refreshes to the locked transaction. A missing
+    // candidate can never authorize a Peppol issue.
     async fn candidate(
         db: &PgPool,
         revision: &DocumentRevisionRequest,
         review: &InvoiceXmlReview,
-    ) -> Option<Preview> {
+    ) -> Option<(Preview, Channel, i64)> {
         let mut tx = db.begin().await.ok()?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .execute(&mut *tx).await.ok()?;
@@ -574,9 +628,9 @@ impl InvoiceIssue {
         if draft.state != documents::DocumentState::Draft {
             return None;
         }
-        let result = reviewed_preview(&mut tx, &draft, review, ReviewPhase::Prepare).await.ok()?;
+        let (result, channel) = reviewed_preview(&mut tx, &draft, review, ReviewPhase::Prepare).await.ok()?;
         tx.rollback().await.ok()?;
-        result.checked.requires_provider.then_some(result)
+        result.checked.requires_provider.then_some((result, channel, draft.schema_id))
     }
 
     pub(crate) fn requires_reauthorization(&self) -> bool {
@@ -590,14 +644,17 @@ impl InvoiceIssue {
         tx: &mut Transaction<'_, Postgres>,
         draft: &DocumentDataSnapshotRow,
     ) -> Result<FrozenInvoiceXml, Status> {
-        let current = reviewed_preview(tx, draft, &self.review, ReviewPhase::Issue).await?;
+        let (current, _) = reviewed_preview(tx, draft, &self.review, ReviewPhase::Issue).await?;
         let Some(local) = self.local else {
-            return Ok(current.invoice);
+            return if current.checked.requires_provider { Err(stale_review()) } else { Ok(current.invoice) };
         };
         // The review covers the revision and format rules. Also compare the
         // exact UTF-8 bytes, digest, channel and route before adding evidence.
         if local.review_sha256 != current.review_sha256 || local.invoice != current.invoice {
             return Err(stale_review());
+        }
+        if !local.checked.can_send() {
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-invoice-review-failed"));
         }
         let mut invoice = current.invoice;
         if current.checked.requires_provider
@@ -772,6 +829,6 @@ fn balanced_peppol_xml_requires_a_provider_regardless_of_local_diagnostics() {
     let invalid = xml.replace(">12.00</cbc:PriceAmount>", ">15.00</cbc:PriceAmount>");
     let (checked, _) = validate(&channel, &format, &invalid, jiff::civil::date(2027, 1, 10), None).unwrap();
     assert!(checked.requires_provider);
-    assert!(!checked.can_send());
-    assert!(checked.issues.iter().any(|issue| issue.severity == Severity::Error));
+    assert!(checked.can_send());
+    assert!(checked.issues.is_empty());
 }

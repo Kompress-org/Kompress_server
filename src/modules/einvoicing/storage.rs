@@ -542,14 +542,12 @@ pub(super) async fn lock_for_send(
     connection: &mut PgConnection,
     schema_id: i64,
     name: &str,
-    revision: Option<&DocumentRevisionRequest>,
+    revision: &DocumentRevisionRequest,
 ) -> Result<(), Status> {
-    if let Some(revision) = revision {
-        sqlx::query("SELECT id FROM doc_runs WHERE schema_id = $1 AND id = $2 FOR UPDATE")
-            .bind(schema_id).bind(revision.document_id)
-            .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?
-            .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
-    }
+    sqlx::query("SELECT id FROM doc_runs WHERE schema_id = $1 AND id = $2 FOR UPDATE")
+        .bind(schema_id).bind(revision.document_id)
+        .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
     lock_channel(connection, schema_id, name).await
 }
 
@@ -571,71 +569,49 @@ pub(super) async fn lock_channel(
     Ok(())
 }
 
-/// Only one original may match. Count distinct source records and payloads
-/// before opening the XML, even if a candidate uses inaccessible tables.
-/// Multiple successful submissions of identical bytes are one original.
+/// Count every match, including inaccessible originals, before returning XML.
 pub(super) async fn original_invoice(
     connection: &mut PgConnection,
     sources: &review::Sources<'_>,
     number_key: &str,
     date: Option<jiff::civil::Date>,
 ) -> Result<Option<String>, Status> {
-    let rows = sqlx::query_as::<_, (i64, i64, String, bool, Option<i64>, Option<i32>, Option<i64>)>(
-        "WITH candidates AS (
-             SELECT (issued_sources->0->>'table_def_id')::BIGINT AS source_table_id,
-                    (issued_sources->0->>'record_id')::BIGINT AS record_id, invoice_xml_sha256 AS digest,
-                    NOT EXISTS (SELECT 1 FROM jsonb_array_elements(issued_sources) source
-                                WHERE ((source->>'table_def_id')::BIGINT = ANY($4)) IS NOT TRUE) AS readable,
-                    document_run_id, last_revision, NULL::BIGINT AS delivery_id
-             FROM doc_draft_cycles original
-             WHERE schema_id = $1 AND invoice_number_key = $2 AND ($3::DATE IS NULL OR invoice_issue_date = $3)
-               AND invoice_xml IS NOT NULL AND corrects_xml_sha256 IS NULL AND finalized_at IS NOT NULL AND discarded_at IS NULL
-               AND NOT EXISTS (
-                   SELECT 1 FROM doc_draft_cycles newer
-                   WHERE newer.schema_id = original.schema_id AND newer.document_run_id = original.document_run_id
-                     AND newer.last_revision > original.last_revision AND newer.invoice_xml IS NOT NULL
-                     AND newer.finalized_at IS NOT NULL AND newer.discarded_at IS NULL
-               )
-             UNION ALL
-             SELECT source_table_id, record_id, document_sha256, cardinality(source_table_ids) > 0 AND source_table_ids <@ $4,
-                    NULL, NULL, id
-             FROM einvoicing_deliveries
-             WHERE schema_id = $1 AND invoice_number_key = $2 AND ($3::DATE IS NULL OR invoice_issue_date = $3)
-               AND corrects_xml_sha256 IS NULL AND document_run_id IS NULL AND status = 'accepted'
-         )
-         SELECT DISTINCT ON (source_table_id, record_id, digest)
-                source_table_id, record_id, digest, readable, document_run_id, last_revision, delivery_id
-         FROM candidates
-         ORDER BY source_table_id, record_id, digest, readable DESC, document_run_id, last_revision, delivery_id
+    let rows = sqlx::query_as::<_, (i64, i64, String, bool, i64, i32)>(
+        "SELECT (issued_sources->0->>'table_def_id')::BIGINT, (issued_sources->0->>'record_id')::BIGINT,
+                invoice_xml_sha256,
+                NOT EXISTS (SELECT 1 FROM jsonb_array_elements(issued_sources) source
+                            WHERE ((source->>'table_def_id')::BIGINT = ANY($4)) IS NOT TRUE),
+                document_run_id, last_revision
+         FROM doc_draft_cycles original
+         WHERE schema_id = $1 AND invoice_number_key = $2 AND ($3::DATE IS NULL OR invoice_issue_date = $3)
+           AND invoice_xml IS NOT NULL AND corrects_xml_sha256 IS NULL AND finalized_at IS NOT NULL AND discarded_at IS NULL
+           AND NOT EXISTS (
+               SELECT 1 FROM doc_draft_cycles newer
+               WHERE newer.schema_id = original.schema_id AND newer.document_run_id = original.document_run_id
+                 AND newer.last_revision > original.last_revision AND newer.invoice_xml IS NOT NULL
+                 AND newer.finalized_at IS NOT NULL AND newer.discarded_at IS NULL
+           )
          LIMIT 2",
     )
     .bind(sources.schema_id).bind(number_key).bind(date.map(|date| date.to_sqlx())).bind(sources.tables)
     .fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
-    let [(table, record, digest, true, run, revision, delivery)] = rows.as_slice() else {
+    let [(table, record, digest, true, run, revision)] = rows.as_slice() else {
         return Ok(None);
     };
     if *table != sources.table_id || *record == sources.record_id {
         return Ok(None);
     }
-    let xml: Option<String> = match (run, revision, delivery) {
-        (Some(run), Some(revision), None) => sqlx::query_scalar(
-            "SELECT invoice_xml FROM doc_draft_cycles
-             WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3
-               AND finalized_at IS NOT NULL AND discarded_at IS NULL",
-        )
-        .bind(sources.schema_id).bind(run).bind(revision)
-        .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?,
-        (None, None, Some(id)) => sqlx::query_scalar(
-            "SELECT xml FROM einvoicing_deliveries WHERE schema_id = $1 AND id = $2 AND status = 'accepted'",
-        )
-        .bind(sources.schema_id).bind(id)
-        .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?,
-        _ => return Ok(None),
-    };
+    let xml: Option<String> = sqlx::query_scalar(
+        "SELECT invoice_xml FROM doc_draft_cycles
+         WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3
+           AND finalized_at IS NOT NULL AND discarded_at IS NULL",
+    )
+    .bind(sources.schema_id).bind(run).bind(revision)
+    .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
     Ok(xml.filter(|xml| crate::digest::sha256_hex(xml.as_bytes()) == *digest))
 }
 
-/// Serialize number assignment across issuance and standalone sends. Existing
+/// Serialize number assignment across issues. Existing
 /// invoice reissues retain their own policy, but cannot reuse a correction ID.
 pub(super) async fn number_conflicts(
     connection: &mut PgConnection,
@@ -675,12 +651,11 @@ pub(crate) struct BeginDelivery<'a> {
     pub table_id: i64,
     pub source_table_ids: &'a [i64],
     pub record_id: i64,
-    pub revision: Option<&'a DocumentRevisionRequest>,
+    pub revision: &'a DocumentRevisionRequest,
     pub xml: &'a str,
     pub document_sha256: &'a str,
     pub request_sha256: &'a str,
     pub(super) evidence: review::Evidence,
-    pub archive_requested: bool,
 }
 
 pub(crate) struct Reservation {
@@ -698,10 +673,9 @@ pub(crate) async fn begin_delivery(
 ) -> Result<Option<Reservation>, Status> {
     let mut tx = sqlx::Connection::begin(connection).await.map_err(crate::error::internal)?;
     super::postman::require_active(delivery.channel)?;
-    let replay = delivery.channel.protocol.postman()
-        .filter(|kind| delivery.revision.is_some() || *kind == digital_postman::Kind::Ipostar);
+    let replay = delivery.channel.protocol.postman();
     let previous = if replay.is_some() {
-        sqlx::query_as::<_, (uuid::Uuid, jiff_sqlx::Timestamp, bool)>(
+        sqlx::query_as::<_, (uuid::Uuid, jiff_sqlx::Timestamp)>(
             "UPDATE einvoicing_deliveries SET retried = TRUE
              WHERE schema_id = $1 AND source_table_id = $2 AND record_id = $3 AND channel_id = $4
                AND document_run_id IS NOT DISTINCT FROM $5 AND document_revision IS NOT DISTINCT FROM $6
@@ -709,11 +683,11 @@ pub(crate) async fn begin_delivery(
                AND lower(route->>'participant_id') = lower($11)
                AND request_sha256 = $8 AND status = 'failed' AND NOT retried
                AND retry_until > clock_timestamp() + INTERVAL '10 minutes'
-             RETURNING idempotency_key, retry_until, archive_requested",
+             RETURNING idempotency_key, retry_until",
         )
         .bind(delivery.schema_id).bind(delivery.table_id).bind(delivery.record_id)
-        .bind(delivery.channel.id).bind(delivery.revision.map(|revision| revision.document_id))
-        .bind(delivery.revision.map(|revision| revision.expected_version_number))
+        .bind(delivery.channel.id).bind(delivery.revision.document_id)
+        .bind(delivery.revision.expected_version_number)
         .bind(delivery.document_sha256).bind(delivery.request_sha256)
         .bind(delivery.channel.protocol.as_str()).bind(&delivery.channel.endpoint)
         .bind(&delivery.channel.participant_id)
@@ -722,13 +696,10 @@ pub(crate) async fn begin_delivery(
         None
     };
     let retry = previous.is_some();
-    let (key, deadline, archive) = match previous {
-        Some((key, deadline, archive)) => (key, Some(deadline), archive),
-        None => (uuid::Uuid::new_v4(), None, false),
+    let (key, deadline) = match previous {
+        Some((key, deadline)) => (key, Some(deadline)),
+        None => (uuid::Uuid::new_v4(), None),
     };
-    if archive && !delivery.archive_requested {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-postman-archive"));
-    }
     let id = sqlx::query_scalar(
         "INSERT INTO einvoicing_deliveries
              (channel_id, record_id, status, xml, document_sha256, archive_requested,
@@ -745,11 +716,11 @@ pub(crate) async fn begin_delivery(
     .bind(DeliveryStatus::Pending.as_str())
     .bind(delivery.xml)
     .bind(delivery.document_sha256)
-    .bind(delivery.archive_requested || archive)
+    .bind(true)
     .bind(delivery.schema_id)
     .bind(delivery.table_id)
-    .bind(delivery.revision.map(|revision| revision.document_id))
-    .bind(delivery.revision.map(|revision| revision.expected_version_number))
+    .bind(delivery.revision.document_id)
+    .bind(delivery.revision.expected_version_number)
     .bind(key)
     .bind(serde_json::json!({
         "channel": delivery.channel.name,
@@ -806,69 +777,6 @@ pub(crate) async fn finish_delivery(
     .map_err(crate::error::internal)?;
     if updated.rows_affected() == 0 {
         return Err(crate::error::internal("the pending delivery is missing"));
-    }
-    Ok(())
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum StandaloneDispatch {
-    Ready,
-    Accepted,
-    Unresolved,
-}
-
-/// An explicit resend applies only to confirmed acceptance. A standalone
-/// iPoštár retry uses the XML itself as the request body. The reservation
-/// checks the same route, digests and deadline again before claiming its key.
-pub(super) async fn standalone_dispatch(
-    connection: &mut PgConnection,
-    schema_id: i64,
-    channel: &Channel,
-    record_id: i64,
-    xml: &str,
-) -> Result<StandaloneDispatch, Status> {
-    let retry_digest = (channel.protocol == Protocol::Ipostar)
-        .then(|| crate::digest::sha256_hex(xml.as_bytes()));
-    let (accepted, unresolved) = sqlx::query_as::<_, (bool, bool)>(sqlx::AssertSqlSafe(format!(
-        "SELECT COALESCE(bool_or(status = 'accepted' OR ({CONTRADICTED})), FALSE),
-                COALESCE(bool_or(status IN ('pending', 'unconfirmed') OR
-                    (status = 'failed' AND (
-                        document_run_id IS NULL AND document_revision IS NULL
-                        AND document_sha256 = $5 AND request_sha256 = $5
-                        AND route->>'protocol' = $6 AND route->>'endpoint' = $7
-                        AND lower(route->>'participant_id') = lower($8)
-                        AND retry_until > clock_timestamp() + INTERVAL '10 minutes'
-                    ) IS NOT TRUE)), FALSE)
-         FROM einvoicing_deliveries delivery
-         WHERE schema_id = $1 AND channel_id = $2 AND source_table_id = $3 AND record_id = $4
-           AND NOT retried",
-    )))
-    .bind(schema_id).bind(channel.id).bind(channel.table_id).bind(record_id)
-    .bind(retry_digest).bind(channel.protocol.as_str()).bind(&channel.endpoint).bind(&channel.participant_id)
-    .fetch_one(connection).await.map_err(crate::error::internal)?;
-    Ok(if unresolved {
-        StandaloneDispatch::Unresolved
-    } else if accepted {
-        StandaloneDispatch::Accepted
-    } else {
-        StandaloneDispatch::Ready
-    })
-}
-
-/// Live records are only for standalone XML mappings. A document root
-/// must always select the revision the user reviewed.
-pub(super) async fn require_standalone(
-    connection: &mut PgConnection,
-    schema_id: i64,
-    table_id: i64,
-) -> Result<(), Status> {
-    let managed: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM active_templates WHERE schema_id = $1 AND root_table_definition_id = $2)",
-    )
-    .bind(schema_id).bind(table_id)
-    .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
-    if managed {
-        return Err(invalid_channel("select the document revision instead of a live record"));
     }
     Ok(())
 }

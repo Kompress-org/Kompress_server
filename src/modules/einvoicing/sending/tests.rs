@@ -79,8 +79,8 @@ impl Fixture {
         let digest = sha256_hex(xml.as_bytes());
         let id = storage::begin_delivery(&mut connection, BeginDelivery {
             channel, schema_id: self.schema, table_id: channel.table_id, source_table_ids: &[channel.table_id],
-            record_id: record, revision: Some(revision), xml, document_sha256: &digest, request_sha256: &digest,
-            evidence: Default::default(), archive_requested: false,
+            record_id: record, revision: revision, xml, document_sha256: &digest, request_sha256: &digest,
+            evidence: Default::default(),
         }).await.unwrap().expect("nothing else blocks the delivery").id;
         if status != DeliveryStatus::Pending {
             let provider_document_id = if channel.protocol == Protocol::Ipostar { format!("provider-{id}") } else { String::new() };
@@ -499,13 +499,6 @@ async fn a_late_report_against_a_release_is_kept_and_blocks_sending(pool: sqlx::
     let sending = fixture.of(&revision).await;
     assert_eq!((sending.state, sending.can_send, sending.needs_action), (State::Unconfirmed, false, true));
     assert_eq!(sending.delivery.unwrap().id, id);
-    let mut connection = fixture.db.acquire().await.unwrap();
-    let standalone = storage::standalone_dispatch(
-        &mut connection, fixture.schema, &fixture.ipostar, 1, "<Invoice>1</Invoice>",
-    ).await.unwrap();
-    assert_ne!(standalone, storage::StandaloneDispatch::Ready);
-    drop(connection);
-
     // The decision stays visible as contradicted and can only be taken back.
     let contradicted = fixture.uploads(1).await.remove(0);
     assert_eq!((contradicted.status(), contradicted.can_reconcile), (api::DeliveryStatus::Rejected, true));

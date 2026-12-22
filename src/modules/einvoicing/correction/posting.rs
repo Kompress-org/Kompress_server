@@ -210,7 +210,7 @@ async fn tree_matches(
     Ok(false)
 }
 
-// Do not turn the source of a finalized or potentially delivered correction
+// Do not turn the source of an issued correction
 // into an ordinary journal by changing its type or remapping its column.
 async fn issued_correction(
     connection: &mut PgConnection,
@@ -223,11 +223,7 @@ async fn issued_correction(
                         WHERE schema_id = $1 AND invoice_correction IS NOT NULL
                           AND finalized_at IS NOT NULL AND discarded_at IS NULL
                           AND (issued_sources->0->>'table_def_id')::BIGINT = $2
-                          AND (issued_sources->0->>'record_id')::BIGINT = $3)
-             OR EXISTS (SELECT 1 FROM einvoicing_deliveries
-                        WHERE schema_id = $1 AND source_table_id = $2 AND record_id = $3
-                          AND document_run_id IS NULL AND corrects_xml_sha256 IS NOT NULL AND NOT retried
-                          AND status IN ('pending', 'accepted', 'failed', 'unconfirmed'))",
+                          AND (issued_sources->0->>'record_id')::BIGINT = $3)",
     )
     .bind(schema_id)
     .bind(table_id)
@@ -343,17 +339,13 @@ pub(crate) async fn nonfinancial(
     Ok(treatment == Some(Treatment::Correction))
 }
 
-pub(in crate::modules::einvoicing) enum Records<'a> {
-    Live(&'a Template),
-    Snapshot(&'a str, &'a [SourceRecord]),
-}
+pub(in crate::modules::einvoicing) struct Records<'a>(pub &'a str, pub &'a [SourceRecord]);
 
 /// A channel might be set up after a row was posted. Check again at issue
 /// and submission, using the captured collection IDs for document revisions.
 pub(in crate::modules::einvoicing) async fn was_posted(
     connection: &mut PgConnection,
     schema_id: i64,
-    root_id: i64,
     records: Records<'_>,
 ) -> Result<bool, Status> {
     let installed: bool = sqlx::query_scalar("SELECT to_regclass('journal_lines') IS NOT NULL")
@@ -363,27 +355,23 @@ pub(in crate::modules::einvoicing) async fn was_posted(
     if !installed {
         return Ok(false);
     }
-    match records {
-        Records::Live(template) => tree_matches(connection, schema_id, template, 0, root_id, TreeCheck::Posted).await,
-        Records::Snapshot(mapping, sources) => {
-            let (_, template) = xml::service::mapping_on(connection, schema_id, mapping).await?;
-            for scope in template
-                .scopes
-                .iter()
-                .filter(|scope| scope.direction.exports())
-            {
-                let ids = sources
-                    .iter()
-                    .filter(|source| source.table_def_id == scope.table_id)
-                    .map(|source| source.record_id)
-                    .collect::<Vec<_>>();
-                if posted(connection, schema_id, scope.table_id, &ids).await? {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
+    let Records(mapping, sources) = records;
+    let (_, template) = xml::service::mapping_on(connection, schema_id, mapping).await?;
+    for scope in template
+        .scopes
+        .iter()
+        .filter(|scope| scope.direction.exports())
+    {
+        let ids = sources
+            .iter()
+            .filter(|source| source.table_def_id == scope.table_id)
+            .map(|source| source.record_id)
+            .collect::<Vec<_>>();
+        if posted(connection, schema_id, scope.table_id, &ids).await? {
+            return Ok(true);
         }
     }
+    Ok(false)
 }
 
 #[cfg(test)]

@@ -159,7 +159,6 @@ async fn mapped_invoice(
     let request = api::CheckDocumentRequest {
         profile_name: PROFILE.into(),
         channel: CHANNEL.into(),
-        record_id: 0,
         document_revision: Some(revision.clone()),
     };
     let review = checked("blueprint XML review", service::check_document(db, &request, date).await);
@@ -251,7 +250,6 @@ async fn blueprint_chairs_xml(pool: sqlx::PgPool) {
         && issue.severity() == api::Severity::Error && issue.message.contains("api_key")));
     let blocked = service::send_document(&db, &api::SendDocumentRequest {
         profile_name: PROFILE.into(), channel: CHANNEL.into(), document_revision: Some(revision),
-        resend: true, ..Default::default()
     }, None, date).await.unwrap();
     assert!(blocked.delivery.is_none());
     assert_eq!(blocked.check.unwrap().issues, check.issues);
@@ -540,8 +538,6 @@ async fn round_trip(
                 profile_name: PROFILE.into(),
                 channel: CHANNEL.into(),
                 document_revision: Some(revision),
-                resend: false,
-                archive: false,
                 ..Default::default()
             },
             Some(actor),
