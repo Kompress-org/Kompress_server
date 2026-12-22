@@ -3306,6 +3306,7 @@ server-invoice-newer-issue = A newer issue exists. Select the latest issued invo
 server-invoice-timeout = The submission timed out. Check the delivery status.
 server-invoice-receive-protocol = Select a channel that can receive documents.
 server-invoice-receive-id = Enter the channel's participant ID to receive documents.
+server-invoice-archive-disabled = The sent invoice will not be archived until you enable the legal archive module.
 server-invoice-review-unavailable = The provider could not validate the invoice. You can issue it. Sending requires a successful check.
 server-invoice-review-failed = Validation failed. Review the invoice and correct the errors before issuing it.
 server-invoice-provider-message = Provider message: { $message }

@@ -365,6 +365,15 @@ pub(crate) async fn check_document(
         .execute(&mut *tx).await.map_err(crate::error::internal)?;
     let mut prepared = prepare(&mut tx, &request.profile_name, &request.channel,
         revision(&request.profile_name, request.document_revision.as_ref())?, Operation::Check, today).await?;
+    if prepared.channel.is_some()
+        && !crate::capabilities::for_profile_on(&mut tx, &request.profile_name).await?.contains(legal_archive::ID)
+    {
+        prepared.checked.issues.push(Issue {
+            severity: Severity::Warning,
+            path: String::new(),
+            message: crate::i18n::text("server-invoice-archive-disabled"),
+        });
+    }
     tx.rollback().await.map_err(crate::error::internal)?;
     if prepared.checked.requires_provider && let Some(channel) = &prepared.channel {
         let validators = super::LocalValidators::load(db).await;

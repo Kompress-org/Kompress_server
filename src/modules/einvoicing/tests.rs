@@ -603,6 +603,7 @@ pub(super) mod database {
     fn credit_account_in_both_presets() {
         for preset in presets::all() {
             let json: serde_json::Value = serde_json::from_str(&preset.blueprint_json).unwrap();
+            assert!(json["modules"].as_array().unwrap().iter().any(|id| id == "legal_archive"));
             let channels = json["profile"]["einvoicing"]["channels"].as_array().unwrap();
             assert_eq!(channels.len(), 1);
             assert_eq!(channels[0]["mapping"], "Peppol invoice");

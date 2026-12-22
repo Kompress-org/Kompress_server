@@ -398,6 +398,8 @@ async fn review_issue_and_manually_send_a_correction_and_credit_note(pool: PgPoo
     mapping.nodes.retain(|node| node.path != "cbc:DueDate");
     xml::service::put_mapping(&db, mapping.clone()).await.unwrap();
     let reviewed = service::check_document(&db, &request, today).await.unwrap();
+    assert_eq!(reviewed.issues.iter().filter(|issue| issue.severity() == api::Severity::Warning
+        && issue.message == crate::i18n::text("server-invoice-archive-disabled")).count(), 1);
     assert!(reviewed.correction.is_none());
     assert_eq!(reviewed.provider_check(), ProviderCheck::Passed);
     *verdict.lock().unwrap() = ProviderCheck::Failed;

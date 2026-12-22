@@ -3306,6 +3306,7 @@ server-invoice-newer-issue = Van újabb verzió. Küldéshez válassza a legutó
 server-invoice-timeout = A küldési idő lejárt. Ellenőrizze a kézbesítés állapotát.
 server-invoice-receive-protocol = Válasszon dokumentumok fogadására alkalmas csatornát.
 server-invoice-receive-id = A dokumentumok fogadásához adja meg a csatorna résztvevői azonosítóját.
+server-invoice-archive-disabled = Az elküldött számla csak a jogszabály szerinti archiválási modul bekapcsolása után kerül az archívumba.
 server-invoice-review-unavailable = A szolgáltató nem tudta ellenőrizni a számlát. Kiállíthatja, de a küldéshez sikeres ellenőrzés szükséges.
 server-invoice-review-failed = Az ellenőrzés sikertelen. Kiállítás előtt ellenőrizze a számlát és javítsa a hibákat.
 server-invoice-provider-message = A szolgáltató üzenete: { $message }

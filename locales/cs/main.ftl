@@ -3306,6 +3306,7 @@ server-invoice-newer-issue = Existuje novější verze. K odeslání vyberte pos
 server-invoice-timeout = Čas pro odeslání vypršel. Zkontrolujte stav doručení.
 server-invoice-receive-protocol = Vyberte kanál, který umožňuje přijímat doklady.
 server-invoice-receive-id = Pro příjem dokladů zadejte ID účastníka kanálu.
+server-invoice-archive-disabled = Odeslaná faktura se neuloží do archivu, dokud nezapnete modul zákonného archivu.
 server-invoice-review-unavailable = Poskytovatel nemohl ověřit fakturu. Můžete ji vystavit. Odeslání vyžaduje úspěšné ověření.
 server-invoice-review-failed = Ověření selhalo. Před vystavením fakturu zkontrolujte a opravte chyby.
 server-invoice-provider-message = Zpráva poskytovatele: { $message }

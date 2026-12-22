@@ -4,6 +4,7 @@
   "modules": [
     "xml",
     "einvoicing",
+    "legal_archive",
     "vat",
     "documents_typst"
   ],
