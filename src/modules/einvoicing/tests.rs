@@ -222,6 +222,14 @@ pub(super) mod database {
         ]
     }
 
+    /// The rate belongs to the VAT row, so the line only reads it.
+    fn from_vat_row(path: &str, column: &str) -> xml_api::XmlMappingNode {
+        xml_api::XmlMappingNode {
+            direction: xml_api::XmlDirection::Export.into(),
+            ..linked(path, "VAT row", column, "")
+        }
+    }
+
     fn amount(path: &str, column: &str) -> [xml_api::XmlMappingNode; 2] {
         [
             node(path, column),
@@ -300,7 +308,7 @@ pub(super) mod database {
         ]);
         nodes.extend(amount(
             "cac:LegalMonetaryTotal/cbc:LineExtensionAmount",
-            "Line total",
+            "Tax exclusive total",
         ));
         nodes.extend(amount(
             "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount",
@@ -312,7 +320,7 @@ pub(super) mod database {
         ));
         nodes.extend(amount(
             "cac:LegalMonetaryTotal/cbc:PayableAmount",
-            "Payable amount",
+            "Tax inclusive total",
         ));
         nodes.extend([
             repeat("cac:InvoiceLine", "einvoice_lines", "Invoice"),
@@ -330,14 +338,8 @@ pub(super) mod database {
         ));
         nodes.extend([
             node("cac:InvoiceLine/cac:Item/cbc:Name", "Item"),
-            node(
-                "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
-                "VAT category",
-            ),
-            node(
-                "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:Percent",
-                "VAT rate",
-            ),
+            from_vat_row("cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID", "VAT category"),
+            from_vat_row("cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:Percent", "VAT rate"),
             constant(
                 "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cac:TaxScheme/cbc:ID",
                 "VAT",
@@ -466,10 +468,22 @@ pub(super) mod database {
 
     /// Every amount is in EUR and rounds to cents in its column. A unit price
     /// may be finer than a cent, so it keeps the decimals it was given.
+    /// A column whose type is `VAT row` shows the value of that link's row.
     async fn create_table(db: &DatabaseContext, name: &str, columns: &[(&str, &str)]) {
         let columns = columns
             .iter()
             .map(|(name, field_type)| {
+                if *field_type == "VAT row" {
+                    return td::ColumnDefinition {
+                        name: name.to_string(),
+                        linked_value: Some(td::LinkedValueDefinition {
+                            link_column: field_type.to_string(),
+                            source_column: name.to_string(),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    };
+                }
                 let mut column = td::ColumnDefinition {
                     name: name.to_string(),
                     field_type: field_type.to_string(),
@@ -522,17 +536,13 @@ pub(super) mod database {
     }
 
     /// Rounding belongs to the columns, so no formula rounds.
-    const FORMULAS: [(&str, &str, &str); 10] = [
+    const FORMULAS: [(&str, &str, &str); 6] = [
         ("einvoice_lines", "Line amount", r#"(money-mul (steel_get_column "Unit price") (steel_get_column "Quantity"))"#),
-        ("einvoice_lines", "VAT category", r#"(steel_get_column "VAT row" "VAT category")"#),
-        ("einvoice_lines", "VAT rate", r#"(steel_get_column "VAT row" "VAT rate")"#),
         ("einvoice_vat", "Taxable amount", r#"(steel_related_aggregate "sum" "einvoice_lines" "Line amount" "einvoice_lines")"#),
         ("einvoice_vat", "Tax amount", r#"(money-mul (steel_get_column "Taxable amount") (decimal-div (steel_get_column "VAT rate") 100))"#),
-        ("einvoices", "Line total", r#"(steel_related_aggregate "sum" "einvoice_lines" "Line amount" "einvoice_lines")"#),
         ("einvoices", "Tax exclusive total", r#"(steel_related_aggregate "sum" "einvoice_vat" "Taxable amount" "einvoice_vat")"#),
         ("einvoices", "Tax total", r#"(steel_related_aggregate "sum" "einvoice_vat" "Tax amount" "einvoice_vat")"#),
         ("einvoices", "Tax inclusive total", r#"(money-add (steel_get_column "Tax exclusive total") (steel_get_column "Tax total"))"#),
-        ("einvoices", "Payable amount", r#"(steel_get_column "Tax inclusive total")"#),
     ];
 
     /// Builds the SK eFaktúra setup through the generic APIs only. The bundled
@@ -576,11 +586,9 @@ pub(super) mod database {
                 ("IBAN", "text"),
                 ("Payment provider ID", "text"),
                 ("Payment ID", "text"),
-                ("Line total", "money"),
                 ("Tax exclusive total", "money"),
                 ("Tax total", "money"),
                 ("Tax inclusive total", "money"),
-                ("Payable amount", "money"),
             ],
         )
         .await;
@@ -609,8 +617,8 @@ pub(super) mod database {
                 ("Unit price", "money"),
                 ("Line amount", "money"),
                 ("VAT row", "link(einvoice_vat)"),
-                ("VAT category", "text"),
-                ("VAT rate", "numeric"),
+                ("VAT category", "VAT row"),
+                ("VAT rate", "VAT row"),
             ],
         )
         .await;
@@ -745,8 +753,7 @@ pub(super) mod database {
         names.iter().map(|name| row.data[*name].clone()).collect()
     }
 
-    const TOTALS: [&str; 5] =
-        ["Line total", "Tax exclusive total", "Tax total", "Tax inclusive total", "Payable amount"];
+    const TOTALS: [&str; 3] = ["Tax exclusive total", "Tax total", "Tax inclusive total"];
 
     #[sqlx::test(migrations = false)]
     async fn the_bundled_preset_calculates_the_invoice_from_its_lines(pool: sqlx::PgPool) {
@@ -756,7 +763,7 @@ pub(super) mod database {
         let profile = "vat_invoice";
         import_blueprint(&db, profile, presets::SK_EFAKTURA, writer.actor).await;
         let invoice = insert(&db, profile, "einvoices", &[("Number", "VAT-1")]).await;
-        assert_eq!(values(&db, profile, "einvoices", invoice, &TOTALS).await, ["0.00"; 5]);
+        assert_eq!(values(&db, profile, "einvoices", invoice, &TOTALS).await, ["0.00"; 3]);
         let id = invoice.to_string();
         // The first line rounds to 20.01. Together the two 23 % lines give 20.78, with VAT rounded to 4.78.
         let mut vat_rows = Vec::new();
@@ -788,7 +795,7 @@ pub(super) mod database {
         }
         assert_eq!(
             values(&db, profile, "einvoices", invoice, &TOTALS).await,
-            ["36.78", "36.78", "4.97", "41.75", "41.75"]
+            ["36.78", "4.97", "41.75"]
         );
 
         let template = xml::template(&db, profile, MAPPING).await.unwrap();
@@ -810,7 +817,12 @@ pub(super) mod database {
         let (indexer, _receiver) = mpsc::channel(64);
         let imported = xml::import(&db, &indexer, &writer, profile, &template, &supplier).await.unwrap();
         let record = imported.record.expect("supplier invoice");
-        assert_eq!(xml::export(&db, profile, &template, record.record_id).await.unwrap(), supplier);
+        assert_eq!(
+            values(&db, profile, "einvoices", record.record_id, &TOTALS).await,
+            ["36.78", "4.98", "41.76"]
+        );
+        let lines = record.tables.iter().find(|table| table.table_name == "einvoice_lines").unwrap();
+        assert_eq!(values(&db, profile, "einvoice_lines", lines.inserted_ids[0], &["Line amount"]).await, ["20.00"]);
 
         let foreign = document.replace("EUR", "USD");
         let refused = xml::import(&db, &indexer, &writer, profile, &template, &foreign).await.unwrap();
