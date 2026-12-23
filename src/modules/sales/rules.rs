@@ -307,6 +307,64 @@ async fn lines(
     Ok(lines)
 }
 
+async fn business_lock_columns(
+    tx: &mut Transaction<'_, Postgres>,
+    table: i64,
+    state_column: &str,
+) -> Result<Vec<String>, Status> {
+    // Ledger projections still reach their columns; the state column
+    // keeps its allowed transitions.
+    let ledger =
+        crate::table_definition::lifecycle_policy::declared_ledger_projection_columns_in_tx(
+            &mut **tx, table,
+        )
+        .await?;
+    let policy = crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(&mut **tx, table).await?;
+    Ok(crate::catalog::shared::column_mapping::load_table_column_mappings(
+        &mut **tx,
+        table,
+        &[],
+    )
+    .await
+    .map_err(crate::error::internal)?
+    .into_iter()
+    .map(|column| column.physical_name)
+    .filter(|name| {
+        name != state_column
+            && !common::system_column::is_system_column(name)
+            && !ledger.contains(name)
+            && !policy.live_when_locked.contains(name)
+    })
+    .collect::<std::collections::BTreeSet<_>>()
+    .into_iter()
+    .collect())
+}
+
+/// Keep the generated Sales lock in step with policy edits on issued documents.
+/// Locks set explicitly by other owners still take precedence.
+pub(crate) async fn refresh_document_locks(
+    tx: &mut Transaction<'_, Postgres>,
+    table: i64,
+) -> Result<(), Status> {
+    let Some(state) = sqlx::query_scalar(
+        "SELECT state_column_id FROM sales_rules WHERE table_id = $1 AND NOT deleted",
+    )
+    .bind(table)
+    .fetch_optional(&mut **tx).await.map_err(crate::error::internal)? else {
+        return Ok(());
+    };
+    let state = storage::state_column(&mut **tx, table, state).await?;
+    let business = business_lock_columns(tx, table, state.physical()).await?;
+    sqlx::query(
+        "UPDATE table_row_locks SET locked_columns = $4
+         WHERE table_definition_id = $1 AND owner_module = $2 AND owner_ref = $3 AND lock_level = $5",
+    )
+    .bind(table).bind(super::ID).bind(LOCK_REF).bind(business)
+    .bind(crate::tables_data::row_locks::RowLockLevel::Columns.as_str())
+    .execute(&mut **tx).await.map_err(crate::error::internal)?;
+    Ok(())
+}
+
 /// Mirrors a written document's state into its row lock, so every writer
 /// meets the same rule: a draft is open, a document on its way locks every
 /// business column but the state, and a terminal document is frozen.
@@ -362,30 +420,7 @@ pub(super) async fn hold_document_lock(
     } else if is_terminal(kind, state) {
         Some(spec(RowLockLevel::Frozen, Vec::new(), "sales_document_final"))
     } else {
-        // Ledger projections still reach their columns; the state column
-        // keeps its allowed transitions.
-        let ledger =
-            crate::table_definition::lifecycle_policy::declared_ledger_projection_columns_in_tx(
-                &mut **tx, table,
-            )
-            .await?;
-        let business = crate::catalog::shared::column_mapping::load_table_column_mappings(
-            &mut **tx,
-            table,
-            &[],
-        )
-        .await
-        .map_err(crate::error::internal)?
-        .into_iter()
-        .map(|column| column.physical_name)
-        .filter(|name| {
-            name != state_column.physical()
-                && !common::system_column::is_system_column(name)
-                && !ledger.contains(name)
-        })
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
+        let business = business_lock_columns(tx, table, state_column.physical()).await?;
         (!business.is_empty())
             .then(|| spec(RowLockLevel::Columns, business, "sales_document_issued"))
     };
