@@ -11,7 +11,7 @@ use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use tonic::Status;
 
-use super::incoming_invoice::{Node, date, party};
+use super::ubl::{Node, date, party};
 use super::received::{CAC, CBC, INVOICE};
 use crate::digest::sha256_hex;
 use crate::i18n;
@@ -414,7 +414,7 @@ pub(super) fn compare(original_xml: &str, correction_xml: &str) -> Result<Correc
 
 #[cfg(test)]
 mod tests {
-    use super::super::{incoming_invoice, protocol::Protocol, tests::database::EXPECTED};
+    use super::super::{protocol::Protocol, tests::database::EXPECTED, ubl};
     use super::*;
 
     const SOURCE: &str = "FA-2027-0001";
@@ -471,12 +471,6 @@ mod tests {
             .unwrap();
         assert!(postal.path.ends_with("/cbc:PostalZone"));
         assert_eq!((&*postal.before, &*postal.after), ("81101", "81102"));
-        let doc = xml::parse(&xml).unwrap();
-        assert!(
-            incoming_invoice::validate_outgoing(&doc, Protocol::HttpPost)
-                .unwrap()
-                .is_empty()
-        );
     }
 
     fn with_branch(xml: &str, branch: &str) -> String {
@@ -502,7 +496,6 @@ mod tests {
             assert_eq!(comparison.changes, [Change {
                 path: path.into(), before: before.into(), after: after.into(), payment_sensitive: true,
             }]);
-            assert!(incoming_invoice::validate_outgoing(&xml::parse(&new).unwrap(), Protocol::HttpPost).unwrap().is_empty());
         }
         let next = with_branch(&next, &clearing)
             .replace("SK3112000000198742637541", "SK8975000000000012345671")
@@ -626,7 +619,6 @@ mod tests {
         let balanced = corrected()
             .replace(">10</cbc:InvoicedQuantity>", ">20</cbc:InvoicedQuantity>")
             .replace(">12.00<", ">6.00<");
-        assert!(incoming_invoice::validate_outgoing(&xml::parse(&balanced).unwrap(), Protocol::HttpPost).unwrap().is_empty());
         assert!(compare(EXPECTED, &balanced).is_err());
         let foreign = |xml: &str| xml.replace(">SK<", ">DE<");
         assert!(compare(&foreign(EXPECTED), &foreign(&corrected())).is_err());
@@ -659,17 +651,11 @@ mod tests {
     }
 
     #[test]
-    fn a_correction_without_profile_ids_still_enters_http_validation() {
+    fn a_correction_without_profile_ids_still_requires_a_provider() {
         let xml = corrected()
             .replace("billing:3.0", "other")
             .replace("billing:01:1.0", "other");
         let doc = xml::parse(&xml).unwrap();
-        assert!(incoming_invoice::validate_outgoing(&doc, Protocol::HttpPost).is_some());
-        let invalid = xml::parse(&xml.replace(REFERENCE, "")).unwrap();
-        assert!(
-            !incoming_invoice::validate_outgoing(&invalid, Protocol::HttpPost)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(ubl::requires_provider(&doc, Protocol::HttpPost));
     }
 }

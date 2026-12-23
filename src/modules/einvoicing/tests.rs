@@ -883,23 +883,17 @@ pub(super) mod database {
     /// The invoice `EXPECTED` renders, in `profile`'s preset tables, sent by
     /// `seller` (its electronic address).
     async fn fill_invoice(db: &DatabaseContext, profile: &str, seller: &str) -> i64 {
-        fill_invoice_with_travel_price(db, profile, seller, "30.00").await
-    }
-
-    async fn fill_invoice_with_travel_price(
-        db: &DatabaseContext, profile: &str, seller: &str, price: &str,
-    ) -> i64 {
-        fill_document(db, profile, seller, price, "FA-2027-0001", None).await
+        fill_document(db, profile, seller, "FA-2027-0001", None).await
     }
 
     async fn fill_document(
-        db: &DatabaseContext, profile: &str, seller: &str, price: &str, number: &str, original: Option<&str>,
+        db: &DatabaseContext, profile: &str, seller: &str, number: &str, original: Option<&str>,
     ) -> i64 {
-        fill_document_with_provider(db, profile, seller, price, number, original, "").await
+        fill_document_with_provider(db, profile, seller, number, original, "").await
     }
 
     async fn fill_document_with_provider(
-        db: &DatabaseContext, profile: &str, seller: &str, price: &str, number: &str,
+        db: &DatabaseContext, profile: &str, seller: &str, number: &str,
         original: Option<&str>, provider_id: &str,
     ) -> i64 {
         let seller = insert_party(
@@ -963,7 +957,7 @@ pub(super) mod database {
         let invoice_id = invoice.to_string();
         for line in [
             ["1", "Consulting", "10", "HUR", "12.00", "120.00"],
-            ["2", "Travel", "1", "", price, "30.00"],
+            ["2", "Travel", "1", "", "30.00", "30.00"],
         ] {
             insert(
                 db,
@@ -1126,7 +1120,8 @@ pub(super) mod database {
         let blocked = blocked.check.unwrap();
         assert!(!blocked.can_send);
         assert!(!blocked.requires_provider_validation);
-        assert!(blocked.issues.iter().any(|issue| issue.path == CHANNEL && issue.severity() == api::Severity::Error));
+        assert!(blocked.issues.iter().any(|issue| issue.path == CHANNEL && issue.severity() == api::Severity::Error
+            && issue.message == crate::i18n::text("server-invoice-provider-required")));
         assert!(service::list_deliveries(&db, customer, CHANNEL, invoice).await.unwrap().is_empty());
         let expected = private_invoice_contract(&db, customer).await;
         let sent = service::send_document(&db, &send, None, date(2027, 1, 10))
@@ -2664,21 +2659,6 @@ pub(super) mod database {
         service::receive_documents(db, &indexer, &writer, may_archive, request).await
     }
 
-    #[sqlx::test(migrations = false)]
-    async fn a_line_discrepancy_blocks_outgoing_delivery(pool: sqlx::PgPool) {
-        let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
-        build_preset(&db).await;
-        let record_id = fill_invoice_with_travel_price(&db, PROFILE, "2020123456", "30.01").await;
-        let result = service::send_document(&db, &api::SendDocumentRequest {
-            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id, ..Default::default()
-        }, Some(writer.actor), date(2027, 1, 10)).await.unwrap();
-        assert!(result.delivery.is_none());
-        let check = result.check.unwrap();
-        assert!(!check.can_send);
-        assert!(check.issues.iter().any(|issue| issue.path == "cac:InvoiceLine[2]/cbc:LineExtensionAmount"
-            && issue.severity() == api::Severity::Error));
-    }
-
     /// An invoice with every element Peppol BIS Billing 3.0 allows, each
     /// repeating part twice.
     pub(in crate::modules::einvoicing) const FULL_INVOICE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -3377,7 +3357,7 @@ pub(super) mod database {
         service::put_channel(&db, outgoing_sapi_channel(endpoint)).await.unwrap();
         let today = date(2027, 1, 10);
         let original = fill_document_with_provider(
-            &db, PROFILE, "2020123456", "30.00", "FA-2027-0001", None, "SUBASKBX",
+            &db, PROFILE, "2020123456", "FA-2027-0001", None, "SUBASKBX",
         ).await;
         let sent = service::send_document(&db, &api::SendDocumentRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: original, ..Default::default()
@@ -3385,7 +3365,7 @@ pub(super) mod database {
         assert_eq!(sent.delivery.unwrap().status(), api::DeliveryStatus::Accepted);
 
         let correction = fill_document_with_provider(
-            &db, PROFILE, "2020123456", "30.00", "FIX-BANK", Some("FA-2027-0001"), "0200",
+            &db, PROFILE, "2020123456", "FIX-BANK", Some("FA-2027-0001"), "0200",
         ).await;
         let preview = service::check_document(&db, &api::CheckDocumentRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: correction, ..Default::default()
@@ -3403,6 +3383,20 @@ pub(super) mod database {
     }
 
     #[sqlx::test(migrations = false)]
+    async fn an_incomplete_invoice_is_reported_and_not_sent(pool: sqlx::PgPool) {
+        let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
+        build_preset(&db).await;
+        let (endpoint, _) = sapi_stub(Box::new(access_point)).await;
+        service::put_channel(&db, outgoing_sapi_channel(endpoint)).await.unwrap();
+        let record_id = fill_document(&db, PROFILE, "", "FA-2027-0001", None).await;
+        let check = service::check_document(&db, &api::CheckDocumentRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id, ..Default::default()
+        }, date(2027, 1, 10)).await.unwrap();
+        assert!(!check.can_send);
+        assert!(check.issues.iter().any(|issue| issue.severity() == api::Severity::Error));
+    }
+
+    #[sqlx::test(migrations = false)]
     async fn standalone_correction_requires_a_review_of_the_exact_original_and_changes(pool: sqlx::PgPool) {
         use super::super::review::Sources;
 
@@ -3412,7 +3406,7 @@ pub(super) mod database {
         service::put_channel(&db, outgoing_sapi_channel(endpoint)).await.unwrap();
         let today = date(2027, 1, 10);
         let original = fill_invoice(&db, PROFILE, "2020123456").await;
-        let correction = fill_document(&db, PROFILE, "2020123456", "30.00", "FIX-1", Some("FA-2027-0001")).await;
+        let correction = fill_document(&db, PROFILE, "2020123456", "FIX-1", Some("FA-2027-0001")).await;
         let check = |id| api::CheckDocumentRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: id, ..Default::default()
         };
@@ -3512,9 +3506,9 @@ pub(super) mod database {
         crate::modules::xml::service::put_mapping(&db, peppol_mapping(PROFILE)).await.unwrap();
 
         // An ordinary invoice cannot reuse the same pair's correction number.
-        let conflict = fill_document(&db, PROFILE, "2020123456", "30.00", "FIX-1", None).await;
+        let conflict = fill_document(&db, PROFILE, "2020123456", "FIX-1", None).await;
         assert!(!service::check_document(&db, &check(conflict), today).await.unwrap().can_send);
-        let unrelated = fill_document(&db, PROFILE, "2020123457", "30.00", "FIX-1", None).await;
+        let unrelated = fill_document(&db, PROFILE, "2020123457", "FIX-1", None).await;
         let wrong_sender = service::check_document(&db, &check(unrelated), today).await.unwrap();
         assert!(!wrong_sender.can_send);
         assert!(wrong_sender.issues.iter().any(|issue| issue.path == CHANNEL
@@ -3526,7 +3520,7 @@ pub(super) mod database {
         let other = service::put_channel(&db, other).await.unwrap();
         let matching = api::CheckDocumentRequest { channel: other.name, ..check(unrelated) };
         assert!(service::check_document(&db, &matching, today).await.unwrap().can_send);
-        let reused = fill_document(&db, PROFILE, "2020123456", "30.00", "FA-2027-0001", Some("OTHER")).await;
+        let reused = fill_document(&db, PROFILE, "2020123456", "FA-2027-0001", Some("OTHER")).await;
         let checked = service::check_document(&db, &check(reused), today).await.unwrap();
         assert!(checked.issues.iter().any(|issue| issue.message == crate::i18n::text("server-correction-number")));
 
@@ -3535,7 +3529,7 @@ pub(super) mod database {
         let second = fill_invoice(&db, PROFILE, "2020123456").await;
         let sent = service::send_document(&db, &send(second, ""), None, today).await.unwrap();
         assert_eq!(sent.delivery.unwrap().status(), api::DeliveryStatus::Accepted);
-        let ambiguous = fill_document(&db, PROFILE, "2020123456", "30.00", "FIX-2", Some("FA-2027-0001")).await;
+        let ambiguous = fill_document(&db, PROFILE, "2020123456", "FIX-2", Some("FA-2027-0001")).await;
         let checked = service::check_document(&db, &check(ambiguous), today).await.unwrap();
         assert!(!checked.can_send && checked.correction.is_none());
     }

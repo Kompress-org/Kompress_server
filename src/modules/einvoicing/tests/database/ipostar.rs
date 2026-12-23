@@ -4,7 +4,7 @@
 use super::{CHANNEL, FORMAT, MAPPING, import_blueprint, insert, receive_documents, setup};
 use crate::db::DatabaseContext;
 use crate::digest::sha256_hex;
-use crate::modules::einvoicing::{incoming_invoice, postman, presets, protocol::Protocol, received, service, storage};
+use crate::modules::einvoicing::{postman, presets, received, service, storage};
 use common::proto::kompress::einvoicing as api;
 use digital_postman::IPOSTAR_ENDPOINT;
 use futures::FutureExt;
@@ -193,7 +193,6 @@ async fn mapped_invoice(
             .all(|issue| issue.severity() != api::Severity::Error)
     );
     let doc = crate::modules::xml::parse(&check.xml).unwrap();
-    assert!(incoming_invoice::validate_outgoing(&doc, Protocol::Ipostar).unwrap().is_empty());
     for role in ["AccountingSupplierParty", "AccountingCustomerParty"] {
         assert!(postman::routing::participant(&doc, role).unwrap() == participant);
     }
