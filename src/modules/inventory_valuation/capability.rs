@@ -3,7 +3,7 @@ use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use crate::capabilities::contracts::{
-    Capability, IntrinsicOptions, ModuleContext, RowContext, RowInput, RowPhase,
+    Capability, IntrinsicOptions, ModuleContext, RowContext, RowInput, RowPhase, TableGroup,
 };
 use crate::catalog::module_tables::exposure::ExposedTable;
 use crate::column_types::registry::ColumnTypeSpec;
@@ -26,6 +26,14 @@ impl Capability for InventoryValuationCapability {
 
     fn id(&self) -> &'static str {
         "inventory_valuation"
+    }
+
+    fn table_group(&self) -> TableGroup {
+        TableGroup::new(
+            self.id(),
+            "Inventory valuation",
+            &[("sk", "Oceňovanie zásob"), ("cs", "Oceňování zásob"), ("hu", "Készletértékelés")],
+        )
     }
 
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {

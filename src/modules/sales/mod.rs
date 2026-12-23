@@ -10,7 +10,7 @@ mod tables;
 
 use crate::capabilities::contracts::{
     Capability, ColumnRestrictions, DefinitionContext, DefinitionPhase, IntrinsicOptions,
-    ModuleContext, RowContext, RowInput, RowMutation, RowPhase,
+    ModuleContext, RowContext, RowInput, RowMutation, RowPhase, TableGroup,
 };
 use crate::catalog::module_tables::exposure::ExposedTable;
 use crate::catalog::shared::cell::Cell;
@@ -35,6 +35,14 @@ impl Capability for SalesCapability {
 
     fn id(&self) -> &'static str {
         ID
+    }
+
+    fn table_group(&self) -> TableGroup {
+        TableGroup::new(
+            self.id(),
+            "Sales",
+            &[("sk", "Predaj"), ("cs", "Prodej"), ("hu", "Értékesítés")],
+        )
     }
     fn reserved_tables(&self) -> &'static [&'static str] {
         tables::ALL

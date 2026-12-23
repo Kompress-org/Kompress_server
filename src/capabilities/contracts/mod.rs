@@ -9,6 +9,7 @@ mod definition;
 mod index_projection;
 mod profile;
 mod public_projection;
+mod table_group;
 
 pub(crate) use bindings::{ImportBinding, ValueBinding};
 pub(crate) use blueprint::*;
@@ -21,3 +22,4 @@ pub(crate) use definition::*;
 pub(crate) use index_projection::{IndexProjection, IndexProjections};
 pub(crate) use profile::*;
 pub(crate) use public_projection::{PublicProjection, PublicProjectionContext, PublicProjections};
+pub(crate) use table_group::TableGroup;
