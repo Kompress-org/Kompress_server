@@ -19,7 +19,9 @@ hooks they need and use the existing defaults for unrelated hooks.
 `context.rs`, `definition.rs`, and `profile.rs` define lifecycle inputs and
 policies. `blueprint.rs` defines the portable profile interface;
 `blueprint_contract.rs` defines its serialized table and column declarations.
-Bindings and projections have their own interface files.
+Bindings and projections have their own interface files. `table_group.rs` defines
+the heading a module's tables are listed under, which every module states itself
+in every language.
 
 Contracts do not import runtime or concrete domain implementations. Row contexts
 and projection collections are generic. Runtime supplies the concrete module
