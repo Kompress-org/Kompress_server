@@ -10,7 +10,7 @@
 //! profiles.
 
 mod lookup;
-pub(crate) use lookup::{LookupHold, holds, lock_owned_children, lookup_columns, lookup_labels, release_lookups};
+pub(crate) use lookup::{LookupHold, lock_owned_children, lookup_columns, lookup_labels, release_lookups};
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -899,9 +899,6 @@ pub async fn guard_row_mutation(
                 LookupHold::Manual => continue,
                 LookupHold::Sales { .. } => crate::i18n::status(Code::FailedPrecondition, "server-bfa7fe33634d"),
                 LookupHold::Period(_) => crate::i18n::status(Code::FailedPrecondition, "server-bba6fefbd246"),
-                LookupHold::Journal(id) | LookupHold::JournalHeader(id) => crate::i18n::status_args(
-                    Code::FailedPrecondition, "server-template-591cdb409f97", &[("v0", id.to_string())],
-                ),
             };
             return Err(status);
         }

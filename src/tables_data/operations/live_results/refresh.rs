@@ -116,6 +116,46 @@ fn context<'a>(schema: &'a WriteSchema, read: &'a str) -> TableContext<'a> {
     }
 }
 
+/// Narrows the scan before `open` locks a row. `open` checks each of them again.
+pub(super) async fn waiting_rows(
+    tx: &mut Transaction<'_, Postgres>,
+    schema: &WriteSchema,
+) -> Result<BTreeSet<i64>, Status> {
+    use crate::catalog::shared::table_source::{self, quote};
+
+    let mut frozen = "EXISTS (SELECT 1 FROM table_row_locks WHERE schema_id = $1 AND table_definition_id = $2
+             AND row_id = live.id AND lock_level = 'frozen')".to_owned();
+    let mut joins = String::new();
+    let mut child = "live".to_owned();
+    let mut table = schema.id;
+    let mut seen = BTreeSet::new();
+    while let Some((parent, column)) = row_locks::owner_link(tx, table).await? {
+        if !seen.insert(table) {
+            return Err(crate::table_definition::lifecycle_policy::invalid_owner());
+        }
+        let source = table_source::load(&mut **tx, parent).await?;
+        let owner = format!("owner_{}", seen.len());
+        joins.push_str(&format!(
+            " LEFT JOIN {} {owner} ON {owner}.id = {child}.{}",
+            source.physical_relation(), quote(&column),
+        ));
+        frozen.push_str(&format!(" OR {owner}.freeze_state = 'frozen'"));
+        table = parent;
+        child = owner;
+    }
+    let read = schema.source.read_sql();
+    let rows: Vec<(i64, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT live.id, COALESCE({frozen}, FALSE) FROM {read} live{joins} WHERE NOT live.deleted",
+    )))
+    .bind(schema.table.schema_id)
+    .bind(schema.id)
+    .fetch_all(&mut **tx).await.map_err(internal)?;
+    let ids = rows.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+    let mut waiting = capabilities::registry().held_rows(tx, &context(schema, &read), &ids).await?;
+    waiting.extend(rows.into_iter().filter(|(_, frozen)| *frozen).map(|(id, _)| id));
+    Ok(waiting)
+}
+
 pub(super) async fn open(
     tx: &mut Transaction<'_, Postgres>,
     schema: &WriteSchema,
@@ -133,7 +173,7 @@ pub(super) async fn open(
         return Ok(None);
     };
     if matches!(scope, ResultColumns::Open) && !editing
-        && capabilities::registry().holds_row(tx, &context(schema, &source.read_sql()), id).await?
+        && !capabilities::registry().held_rows(tx, &context(schema, &source.read_sql()), &[id]).await?.is_empty()
     {
         scope = ResultColumns::Chosen(schema.lifecycle.live_when_locked.clone());
     }
@@ -198,10 +238,12 @@ impl Row {
                     table_definition_id: schema.id, source, names: &schema.names, record_id: id, actor,
                 };
                 let saved = saving.as_ref().map_or(self.saved.as_slice(), |save| save.before);
+                let editing = saving.is_some();
+                let explain = |status| if editing { status } else { refused(schema, id, status) };
                 let mut plan = conversion::plan_settlement(
                     tx, std::slice::from_ref(&schema.conversions[*index]), &self.currencies,
                     &context, saved.get(*index).map(std::slice::from_ref),
-                ).await?;
+                ).await.map_err(explain)?;
                 if let Some(save) = saving {
                     if let Some(history) = save.history {
                         history.before_settlement(tx, &mut plan, save.wrote_data).await?;
@@ -225,7 +267,7 @@ impl Row {
                 if !plan.changed_columns().is_empty() {
                     self.changed.extend(plan.changed_columns().iter().cloned());
                 }
-                conversion::apply_settlement(tx, plan, &context).await?;
+                conversion::apply_settlement(tx, plan, &context).await.map_err(explain)?;
                 return Ok(ledgers);
             }
             Output::Script(name) => name,
@@ -307,10 +349,11 @@ impl Row {
             super::hooks::run(
                 tx,
                 &RowContext {
+                    result_refresh: true,
                     table: context, mutation: RowMutation::Update, record_id: Some(id), revision,
                     actor_id: actor, previous: Some(&self.before), changes: Some(validated.changes()), options: None,
                 },
-            ).await?;
+            ).await.map_err(|status| refused(schema, id, status))?;
         } else {
             schema.validate_chosen(tx, original, &changes).await
                 .map_err(|status| refused(schema, id, status))?;

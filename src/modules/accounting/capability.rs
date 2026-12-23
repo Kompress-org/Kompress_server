@@ -3,7 +3,6 @@ use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tonic::Status;
 
 use crate::column_types::storage::Storage;
-use crate::tables_data::row_locks::{self, LookupHold};
 use crate::capabilities::contracts::{
     Capability, RowContext, RowInput, RowMutation, RowPhase, RowResponse, TableGroup,
 };
@@ -595,14 +594,15 @@ impl Capability for AccountingCapability {
         None
     }
 
-    async fn holds_row(
+    async fn posted_columns(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        table: &crate::capabilities::contracts::TableContext<'_>,
-        record_id: i64,
-    ) -> Result<bool, Status> {
-        Ok(row_locks::holds(tx, table.schema_id, table.table_definition_id, record_id)
-            .await?.iter().any(|hold| matches!(hold, LookupHold::Journal(_) | LookupHold::JournalHeader(_))))
+        table_id: i64,
+    ) -> Result<Vec<String>, Status> {
+        let Some(fields) = super::accounting_columns(tx, table_id).await? else {
+            return Ok(Vec::new());
+        };
+        Ok(vec![fields.name, fields.account, fields.tax_point_date, fields.debit, fields.credit])
     }
 
     async fn row(
@@ -612,17 +612,6 @@ impl Capability for AccountingCapability {
         context: &RowContext<'_, Self::RowOptions>,
     ) -> Result<Option<Self::WriteOutput>, Status> {
         let table = context.table;
-        if phase == RowPhase::BeforeWrite && let Some(id) = context.record_id {
-            for hold in row_locks::holds(tx, table.schema_id, table.table_definition_id, id).await? {
-                if let LookupHold::Journal(journal) = hold {
-                    return Err(crate::i18n::status_args(
-                        tonic::Code::FailedPrecondition,
-                        "server-template-591cdb409f97",
-                        &[("v0", journal.to_string())],
-                    ));
-                }
-            }
-        }
         if (phase, context.mutation) == (RowPhase::BeforeWrite, RowMutation::Insert) {
             super::periods::lifecycle::ensure_insert_allowed_after_approval(
                 tx,
@@ -711,25 +700,30 @@ impl Capability for AccountingCapability {
                         tx,
                         table.schema_id,
                         table.table_definition_id,
-                        table.table_name,
-                        table.qualified_table,
                         record_id()?,
                         context.revision,
                         context.actor_id,
                     )
                     .await?
                 } else {
+                    use super::posting::SourceChange;
+                    let changed = context.changes.is_some_and(|changes| changes.iter().any(|(column, value)|
+                        !value.same_value(context.previous.and_then(|previous| previous.get(column)).unwrap_or(&crate::catalog::shared::cell::Cell::Empty))));
+                    let change = if !changed {
+                        SourceChange::Unchanged
+                    } else if context.result_refresh {
+                        SourceChange::Refresh
+                    } else {
+                        SourceChange::Edit
+                    };
                     super::repost_after_update(
                         tx,
                         table.schema_id,
                         table.table_definition_id,
-                        table.table_name,
-                        table.qualified_table,
                         record_id()?,
                         context.revision,
                         context.previous,
-                        context.changes.is_some_and(|changes| changes.iter().any(|(column, value)|
-                            !value.same_value(context.previous.and_then(|previous| previous.get(column)).unwrap_or(&crate::catalog::shared::cell::Cell::Empty)))),
+                        change,
                         context.actor_id,
                     )
                     .await?
