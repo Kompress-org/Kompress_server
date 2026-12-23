@@ -3,12 +3,14 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque, btree_map::Entry};
 
+use common::alias::canonical_table_name;
 use common::proto::kompress::table_definition::LinkMode;
 use sqlx::{Postgres, Transaction};
 use tonic::{Code, Status};
 
 use super::dependencies::{DependencyKind, ScriptDependencyContext};
 use super::derived::{DependencyGraph, GraphScope};
+use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::error::internal;
 use crate::table_definition::models::{companion_role, parse_link_mode};
 
@@ -85,6 +87,10 @@ pub(crate) async fn validate(
     }
 
     let graph = DependencyGraph::load(tx, &tables, GraphScope::Owned).await?;
+    let visible = graph.tables.iter()
+        .filter(|table| table.schema_id == schema_id || table.profile == GLOBAL_SCHEMA_NAME)
+        .map(|table| (canonical_table_name(&table.table_name), table.id))
+        .collect::<HashMap<_, _>>();
     let ids = graph
         .metadata
         .iter()
@@ -134,6 +140,9 @@ pub(crate) async fn validate(
                     link: projection.link_column_id,
                 },
             );
+        } else {
+            // A different link selects a different copy.
+            sources.reads(projection.output_column_id, projection.link_column_id);
         }
     }
 
@@ -176,13 +185,22 @@ pub(crate) async fn validate(
                         .ok_or_else(|| internal("Missing script link mode"))?;
                     if *mode == LinkMode::Lookup {
                         sources.live.insert(output, Lookup { value, link });
+                    } else {
+                        sources.reads(output, link);
                     }
                 } else {
                     sources.reads(output, value);
                 }
             }
-            ScriptDependencyContext::RelatedAggregate { column, .. } => {
-                // The path selects rows by id. Only the aggregated value is read.
+            ScriptDependencyContext::RelatedAggregate { column, path, .. } => {
+                // Even a count changes when a link moves a row between groups.
+                for hop in path {
+                    if let Some(&table) = visible.get(&canonical_table_name(&hop.fk_source_table))
+                        && let Some(&link) = ids.get(&(table, hop.fk_column.as_str()))
+                    {
+                        sources.reads(output, link);
+                    }
+                }
                 if let Some(column) = column {
                     sources.reads(output, column_id(dependency.target_table_id, column)?);
                 }
