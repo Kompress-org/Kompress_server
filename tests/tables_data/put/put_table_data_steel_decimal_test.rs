@@ -208,16 +208,7 @@ async fn create_initial_record(
             ); // Fixed!
         }
         ("test_put_errors", "error_test") => {
-            // For error test: we don't want to trigger the script during creation
-            // so we create without scripts first, then add scripts later. The
-            // target column 'total' is left NULL so the "column already has data"
-            // guard allows attaching the script afterwards.
-            data.insert(
-                "price".to_string(),
-                ProtoValue {
-                    kind: Some(Kind::Decimal("10.00".to_string())),
-                },
-            );
+            // Leave price empty so the division runs on the PUT, not on formula save.
             data.insert(
                 "quantity".to_string(),
                 ProtoValue {

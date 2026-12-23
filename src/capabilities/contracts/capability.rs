@@ -30,6 +30,7 @@ pub(crate) trait Capability {
     type RowOptions;
 
     fn id(&self) -> &'static str;
+    fn table_group(&self) -> super::TableGroup;
     fn exclusive_roles(&self) -> &'static [common::proto::kompress::table_definition::ModuleRole] {
         &[]
     }
@@ -372,6 +373,17 @@ pub(crate) trait Capability {
         _context: &RowContext<'_, Self::RowOptions>,
     ) -> Result<Option<Self::WriteOutput>, Status> {
         Ok(None)
+    }
+
+    /// Whether the module holds a stored row as it is, so its results stop
+    /// following the values they read. [`Self::row`] still refuses an edit.
+    async fn holds_row(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        _table: &super::TableContext<'_>,
+        _record_id: i64,
+    ) -> Result<bool, Status> {
+        Ok(false)
     }
 
     /// Runs after every row hook and before the commit of record writes made

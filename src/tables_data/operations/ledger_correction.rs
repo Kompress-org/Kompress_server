@@ -28,6 +28,7 @@ use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use crate::table_definition::lifecycle_policy::load_table_lifecycle_policy;
 use crate::table_definition::managed_table::ManagedTableKind;
 use crate::tables_data::grpc::UserTablePreferences;
+use crate::tables_data::write_transaction;
 
 const PAGE: usize = 50;
 const MAX_MOVES: usize = 100;
@@ -305,6 +306,20 @@ pub(crate) async fn correct(
     role: &str,
     actor: Uuid,
     preferences: &UserTablePreferences,
+    request: LedgerCorrectionRequest,
+    apply: bool,
+) -> Result<LedgerCorrectionResponse, Status> {
+    write_transaction::retry(|| {
+        correct_attempt(pool, indexer, role, actor, preferences, request.clone(), apply)
+    }).await
+}
+
+async fn correct_attempt(
+    pool: &PgPool,
+    indexer: &mpsc::Sender<IndexCommand>,
+    role: &str,
+    actor: Uuid,
+    preferences: &UserTablePreferences,
     mut request: LedgerCorrectionRequest,
     apply: bool,
 ) -> Result<LedgerCorrectionResponse, Status> {
@@ -315,9 +330,7 @@ pub(crate) async fn correct(
     {
         return Err(stale());
     }
-    let mut tx = pool.begin().await.map_err(internal)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-        .execute(&mut *tx).await.map_err(internal)?;
+    let mut tx = write_transaction::begin(pool).await?;
     require_data_scope(&mut *tx, &request.profile_name).await?;
     let target = Table::load(&mut tx, role, &request.profile_name, &request.table_name).await?;
     let policy = load_table_lifecycle_policy(&mut *tx, target.id).await?;
@@ -395,6 +408,7 @@ pub(crate) async fn correct(
 
     // Read the final state after all scripts, copied terms and ledger postings
     // have settled. Intermediate balances are never used to reject the batch.
+    super::live_results::settle(&mut tx, Some(actor)).await?;
     for (selection, before) in planned.values() {
         let table = &tables[&selection.table_name];
         let after = table.read(&mut tx, selection.id).await?;
@@ -431,7 +445,7 @@ pub(crate) async fn correct(
         return Ok(result);
     }
     if blocked || digest != confirmation { return Err(stale()) }
-    tx.commit().await.map_err(crate::error::database)?;
+    write_transaction::commit(tx, Some(actor)).await?;
     for selection in request.selections {
         notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
             profile_name: request.profile_name.clone(), table_name: selection.table_name, row_id: selection.id,

@@ -198,6 +198,7 @@ async fn table_policy_round_trips_public_aliases_and_enforces_rbac() {
         owner_link_column: Some("Order link".into()),
         on_profile_approval: TableProfileApprovalPolicy::KeepOpen.into(),
         nonnegative_ledger_columns: vec![],
+        live_when_locked: Vec::new(),
     };
     let set = SetTableLifecyclePolicyRequest {
         profile_name: get.profile_name.clone(),
@@ -1694,14 +1695,18 @@ async fn review_price_change(hidden: bool) {
     f.define("products", vec![money("price")]).await;
     f.define("offers", vec![column("title", "text"), money("total"),
         ColumnDefinition { quantity_ledger: true, ..money("posted") }]).await;
-    let mut amount = money("amount");
-    amount.ledger_postings.push(LedgerPostingDefinition {
+    // A posting cannot depend on a LOOKUP. The same edit reaches the line
+    // through its live price and the posting through an independent sum.
+    let mut contribution = money("contribution");
+    contribution.ledger_postings.push(LedgerPostingDefinition {
         link_column: "offer".into(), target_column: "posted".into(),
         direction: LedgerPostingDirection::Add.into(), ..Default::default()
     });
-    f.define("lines", vec![column("offer", "link(offers)"), column("product", "link(products)"), amount]).await;
+    f.define("lines", vec![column("offer", "link(offers)"), column("product", "link(products)"),
+        money("amount"), contribution]).await;
     f.set_policy("lines", owned_by("offer")).await.unwrap();
     formula(&f, "lines", "amount", r#"(money-mul (steel_get_column "product" "price") 2)"#).await;
+    formula(&f, "lines", "contribution", r#"(money-mul (steel_related_aggregate "sum" "products" "price" "products") 2)"#).await;
     formula(&f, "offers", "total", r#"(steel_related_aggregate "sum" "lines" "amount" "lines")"#).await;
     let product = f.post("products", vec![("price", money_cell("5.00", "EUR"))]).await.unwrap();
     let offer = f.post("offers", vec![("title", text("Draft"))]).await.unwrap();
@@ -1739,7 +1744,10 @@ async fn review_price_change(hidden: bool) {
     } else {
         assert_eq!(preview.hidden_records, 0);
         assert_eq!(preview.records.len(), 2);
-        for (table, id, column) in [("lines", line, "amount"), ("offers", offer, "total"), ("offers", offer, "posted")] {
+        for (table, id, column) in [
+            ("lines", line, "amount"), ("lines", line, "contribution"),
+            ("offers", offer, "total"), ("offers", offer, "posted"),
+        ] {
             let row = preview.records.iter().find(|row| row.table_name == table && row.id == id).unwrap();
             assert!(row.changes.iter().any(|change| change.column == column
                 && change.before == Some(money_cell("10.00", "EUR")) && change.after == Some(money_cell("14.00", "EUR"))));

@@ -7,6 +7,7 @@ use super::{changed, routing};
 use crate::db::DatabaseContext;
 use crate::modules::{legal_archive, xml};
 use crate::search::IndexCommand;
+use crate::tables_data::write_transaction;
 use common::proto::kompress::einvoicing as api;
 use digital_postman::{Approval, Direction, InboxItem, Kind, Page, Provider};
 use jiff_sqlx::ToSqlx;
@@ -172,6 +173,7 @@ pub(in crate::modules::einvoicing) async fn receive(
         channel,
         cursor.as_deref(),
         &page,
+        writer.actor,
         &mut response,
     )
     .await?;
@@ -187,10 +189,44 @@ pub(in crate::modules::einvoicing) async fn checkpoint(
     channel: &Channel,
     current: Option<&str>,
     page: &Page<InboxItem>,
+    actor: uuid::Uuid,
     response: &mut api::ReceiveDocumentsResponse,
 ) -> Result<(), Status> {
     let next = next_cursor(page, current)?;
-    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    let finished = response.failures.is_empty();
+    let (complete, decisions) = write_transaction::retry(|| {
+        checkpoint_attempt(db, schema, channel, current, next, &page.items, finished, actor)
+    })
+    .await?;
+    for (id, approval, updated) in decisions {
+        if let Some(document) = response
+            .documents
+            .iter_mut()
+            .find(|row| row.provider_document_id == id)
+        {
+            document.provider_approval = approval;
+            document.provider_updated_at = updated.to_string();
+        }
+    }
+    response.has_more = !complete || page.has_more;
+    Ok(())
+}
+
+/// The provider's latest decision on a settled document.
+type Decision<'a> = (&'a str, i32, jiff::Timestamp);
+
+/// Whether the whole page is settled, and what the provider decided on it.
+async fn checkpoint_attempt<'a>(
+    db: &DatabaseContext,
+    schema: i64,
+    channel: &Channel,
+    current: Option<&str>,
+    next: Option<&str>,
+    items: &'a [InboxItem],
+    finished: bool,
+    actor: uuid::Uuid,
+) -> Result<(bool, Vec<Decision<'a>>), Status> {
+    let mut tx = write_transaction::begin(db).await?;
     sqlx::query(
         "SELECT id FROM einvoicing_channels
          WHERE schema_id = $1 AND id = $2 AND inbox_cursor IS NOT DISTINCT FROM $3 AND NOT disabled
@@ -204,8 +240,9 @@ pub(in crate::modules::einvoicing) async fn checkpoint(
     .map_err(crate::error::internal)?
     .ok_or_else(changed)?;
     storage::lock_receiver(&mut tx, schema, channel).await?;
-    let mut complete = response.failures.is_empty();
-    for item in &page.items {
+    let mut complete = finished;
+    let mut decisions = Vec::new();
+    for item in items {
         let at = item.updated_at.ok_or_else(changed)?;
         let state = sqlx::query_as::<_, (i32, jiff_sqlx::Timestamp)>(
             "UPDATE e_inbox
@@ -221,14 +258,7 @@ pub(in crate::modules::einvoicing) async fn checkpoint(
             complete = false;
             continue;
         };
-        if let Some(document) = response
-            .documents
-            .iter_mut()
-            .find(|row| row.provider_document_id == item.id)
-        {
-            document.provider_approval = approval;
-            document.provider_updated_at = updated.to_jiff().to_string();
-        }
+        decisions.push((item.id.as_str(), approval, updated.to_jiff()));
     }
     if complete
         && let Some(next) = next
@@ -244,9 +274,8 @@ pub(in crate::modules::einvoicing) async fn checkpoint(
         .await
         .map_err(crate::error::internal)?;
     }
-    tx.commit().await.map_err(crate::error::database)?;
-    response.has_more = !complete || page.has_more;
-    Ok(())
+    write_transaction::commit(tx, Some(actor)).await?;
+    Ok((complete, decisions))
 }
 
 /// What a receive did with one listed document.
@@ -332,40 +361,9 @@ impl Inbox<'_> {
                     .fetch(&self.channel.participant_id, id)
                     .await
                     .map_err(routing::receive_error)?;
-                let mut tx = self
-                    .db
-                    .begin()
-                    .await
-                    .map_err(|error| message(crate::error::internal(error)))?;
-                storage::lock_receiver(&mut tx, self.schema_id, self.channel)
+                write_transaction::retry(|| self.keep_attempt(id, &metadata, &xml))
                     .await
                     .map_err(message)?;
-                if self.provider.kind() == Kind::Ipostar {
-                    let pinned = sqlx::query_scalar::<_, Option<bool>>(
-                        "SELECT sandbox FROM einvoicing_channels WHERE schema_id = $1 AND id = $2",
-                    )
-                    .bind(self.schema_id).bind(self.channel.id)
-                    .fetch_one(&mut *tx).await.map_err(|error| message(crate::error::internal(error)))?;
-                    if pinned != self.sandbox || !matches_inbox_evidence(&metadata, id, pinned) {
-                        return Err(message(super::wrong_account()));
-                    }
-                }
-                let received = NewReceived {
-                    schema_id: self.schema_id,
-                    channel_id: self.channel.id,
-                    actor: self.writer.actor,
-                    receiver: &self.channel.participant_id,
-                    provider_document_id: id,
-                    metadata: &metadata,
-                    xml: &xml,
-                    archive: self.archive,
-                };
-                storage::keep_received(&mut tx, received)
-                    .await
-                    .map_err(message)?;
-                tx.commit()
-                    .await
-                    .map_err(|error| message(crate::error::internal(error)))?;
                 // A receive running at the same time may have kept it first.
                 match self.progress(id).await.map_err(message)? {
                     Progress::Kept(kept) => kept,
@@ -383,13 +381,56 @@ impl Inbox<'_> {
         }
     }
 
+    /// Stores a fetched document as it came.
+    async fn keep_attempt(
+        &self,
+        id: &str,
+        metadata: &serde_json::Value,
+        xml: &str,
+    ) -> Result<(), Status> {
+        let mut tx = write_transaction::begin(self.db).await?;
+        storage::lock_receiver(&mut tx, self.schema_id, self.channel).await?;
+        if self.provider.kind() == Kind::Ipostar {
+            let pinned = sqlx::query_scalar::<_, Option<bool>>(
+                "SELECT sandbox FROM einvoicing_channels WHERE schema_id = $1 AND id = $2",
+            )
+            .bind(self.schema_id).bind(self.channel.id)
+            .fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
+            if pinned != self.sandbox || !matches_inbox_evidence(metadata, id, pinned) {
+                return Err(super::wrong_account());
+            }
+        }
+        let received = NewReceived {
+            schema_id: self.schema_id,
+            channel_id: self.channel.id,
+            actor: self.writer.actor,
+            receiver: &self.channel.participant_id,
+            provider_document_id: id,
+            metadata,
+            xml,
+            archive: self.archive,
+        };
+        storage::keep_received(&mut tx, received).await?;
+        write_transaction::commit(tx, Some(self.writer.actor)).await
+    }
+
     /// Claim one receipt until its rows and optional archival commit.
     async fn finish(&self, id: i64) -> Result<Option<api::ReceivedDocument>, Status> {
+        let Some((document, pending)) = write_transaction::retry(|| self.finish_attempt(id)).await? else {
+            return Ok(None);
+        };
+        if let Some(pending) = pending {
+            pending.notify(self.indexer, self.profile);
+        }
+        Ok(Some(document))
+    }
+
+    async fn finish_attempt(
+        &self,
+        id: i64,
+    ) -> Result<Option<(api::ReceivedDocument, Option<xml::service::PendingImport>)>, Status> {
         let channel = self.channel;
-        let mut tx = self.db.begin().await.map_err(crate::error::internal)?;
-        // This transaction may insert owned rows while another writer deletes their owner.
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-            .execute(&mut *tx).await.map_err(crate::error::internal)?;
+        let mut tx = write_transaction::begin(self.db).await?;
         storage::lock_receiver(&mut tx, self.schema_id, channel).await?;
         let Some(claimed) =
             storage::claim_received(&mut tx, self.schema_id, channel.id, id, self.archive).await?
@@ -443,11 +484,8 @@ impl Inbox<'_> {
         )
         .await?;
         let document = storage::received_summary(&mut tx, channel, id).await?;
-        tx.commit().await.map_err(crate::error::database)?;
-        if let Some(pending) = pending {
-            pending.notify(self.indexer, self.profile);
-        }
-        Ok(Some(document))
+        write_transaction::commit(tx, Some(self.writer.actor)).await?;
+        Ok(Some((document, pending)))
     }
 
     async fn import(

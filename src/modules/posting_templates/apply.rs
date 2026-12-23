@@ -18,9 +18,7 @@ use crate::catalog::shared::link_paths::LinkDisplayCache;
 use crate::tables_data::operations::post_table_data::{
     IncomingRow, TransactionalInsert, insert_row_in_transaction,
 };
-use crate::tables_data::retry::{
-    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
-};
+use crate::tables_data::write_transaction;
 
 use super::evaluate::{Filled, Generated, generate};
 use super::model::{Template, side_to_proto};
@@ -123,20 +121,19 @@ pub(super) async fn apply(
     writer: &Writer,
     request: api::ApplyPostingTemplateRequest,
 ) -> Result<api::ApplyPostingTemplateResponse, Status> {
-    for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
-        match apply_attempt(db, indexer_tx, writer, &request).await {
-            Err(status)
-                if attempt < TRANSACTION_MAX_ATTEMPTS
-                    && is_retryable_transaction_failure(&status) =>
-            {
-                wait_before_transaction_retry(attempt).await;
-            }
-            result => return result,
-        }
+    let (response, target) =
+        write_transaction::retry(|| apply_attempt(db, indexer_tx, writer, &request)).await?;
+    if let Some(table_name) = target {
+        notify_indexer(
+            indexer_tx,
+            IndexCommand::BulkAddOrUpdate(BulkIndexCommandData {
+                profile_name: request.profile_name,
+                table_name,
+                row_ids: response.inserted_ids.clone(),
+            }),
+        );
     }
-    Err(crate::error::internal(
-        "Posting template transaction retry loop exhausted",
-    ))
+    Ok(response)
 }
 
 async fn apply_attempt(
@@ -144,11 +141,8 @@ async fn apply_attempt(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     writer: &Writer,
     request: &api::ApplyPostingTemplateRequest,
-) -> Result<api::ApplyPostingTemplateResponse, Status> {
-    let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    // This transaction may insert owned rows while another writer deletes their owner.
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-        .execute(&mut *tx).await.map_err(crate::error::internal)?;
+) -> Result<(api::ApplyPostingTemplateResponse, Option<String>), Status> {
+    let mut tx = write_transaction::begin(db).await?;
     let schema_id = crate::catalog::shared::table_resolution::require_data_scope(
         &mut *tx,
         &request.profile_name,
@@ -158,7 +152,7 @@ async fn apply_attempt(
     // has changed since.
     if let Some(response) = replay(&mut tx, schema_id, writer, request).await? {
         tx.rollback().await.map_err(crate::error::internal)?;
-        return Ok(response);
+        return Ok((response, None));
     }
     let (_, template) =
         active_template(&mut tx, &request.profile_name, request.template_id).await?;
@@ -170,7 +164,7 @@ async fn apply_attempt(
             .await?
             .ok_or_else(|| crate::error::internal("Posting template application vanished"))?;
         tx.rollback().await.map_err(crate::error::internal)?;
-        return Ok(response);
+        return Ok((response, None));
     };
 
     let filled = Filled::parse(&template, &request.document, &request.date, &request.inputs)?;
@@ -199,18 +193,9 @@ async fn apply_attempt(
         .execute(&mut *tx)
         .await
         .map_err(crate::error::internal)?;
-    tx.commit().await.map_err(crate::error::database)?;
-    if !response.inserted_ids.is_empty() {
-        notify_indexer(
-            indexer_tx,
-            IndexCommand::BulkAddOrUpdate(BulkIndexCommandData {
-                profile_name: request.profile_name.clone(),
-                table_name: template.target.name.clone(),
-                row_ids: response.inserted_ids.clone(),
-            }),
-        );
-    }
-    Ok(response)
+    write_transaction::commit(tx, Some(writer.actor)).await?;
+    let target = (!response.inserted_ids.is_empty()).then_some(template.target.name);
+    Ok((response, target))
 }
 
 /// Loads an applicable template and its profile's schema ID under the shared

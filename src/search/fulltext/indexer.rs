@@ -1,9 +1,5 @@
-mod writer_thread;
-
-use writer_thread::{WriterHandle, WriterThread};
-
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -20,28 +16,16 @@ use crate::column_types::temporal::{InstantText, TemporalType, read_temporal_tex
 pub use crate::search::commands::{
     BulkIndexCommandData, IndexCommand, IndexCommandData, RebuildResult,
 };
-use crate::search::fulltext::schema::{self as search_schema, SchemaFields};
 use crate::search::outbox::SearchIndexOperation;
-#[cfg(test)]
-use common::search::JOURNAL_TABLE_NAME;
-use common::search::{SAVED_VERSION_ROW_KEY_PREFIX, normalize_column_name, parse_saved_version_search_row_key, saved_version_search_row_key};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
-use tantivy::indexer::{IndexWriterOptions, LogMergePolicy};
-use tantivy::query::RegexQuery;
-use tantivy::schema::{OwnedValue, Term};
-use tantivy::{IndexWriter, TantivyDocument};
+use search::{ProfileIndexWriter, RowDocument, WriterHandle, WriterThread};
 use tokio::sync::mpsc::Receiver;
 use tokio::time::{Duration, MissedTickBehavior};
 use tracing::{debug, error, info, warn};
 
 const MAX_OUTBOX_BATCH_ROWS: i64 = 256;
 const INTERACTIVE_BATCHES_BEFORE_BACKGROUND: usize = 8;
-const INDEX_WRITER_MEMORY_BYTES: usize = 50_000_000;
-const INDEX_WRITER_THREADS: usize = 1;
-const INDEX_MERGE_THREADS: usize = 1;
-const MAX_ACTIVE_INDEX_WRITERS: usize = 8;
-const DELETED_DOCS_RATIO_BEFORE_MERGE: f32 = 0.25;
 const OUTBOX_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const OUTBOX_HEALTH_INTERVAL: Duration = Duration::from_secs(60);
 const OUTBOX_WORKER_LOCK_ID: i64 = 20_260_720_183_409;
@@ -70,16 +54,16 @@ async fn initialize_search_indexes_with_writer(
 
     for ProfileRef { id: profile_id, name: profile_name } in profiles {
         let index_path =
-            common::search::search_index_path(&common::search::search_index_root(), &profile_name);
+            search::search_index_path(&search::search_index_root(), &profile_name);
         let ready_marker = index_path.join("postgresql_snapshot_complete");
         let expected_marker = format!(
             "{}:resolved-links-v1:{database_oid}:{profile_id}\n",
-            common::search::SEARCH_INDEX_FORMAT_DIRECTORY,
+            search::SEARCH_INDEX_FORMAT_DIRECTORY,
         );
         let marker_path = ready_marker.clone();
         let marker_value = expected_marker.clone();
         if writers
-            .execute(move |_| {
+            .run_blocking(move || {
                 Ok(
                     std::fs::read_to_string(&marker_path)
                         .is_ok_and(|marker| marker == marker_value),
@@ -90,7 +74,7 @@ async fn initialize_search_indexes_with_writer(
             continue;
         }
         writers
-            .execute(move |_| {
+            .run_blocking(move || {
                 if index_path.exists() {
                     std::fs::remove_dir_all(&index_path)?;
                 }
@@ -152,7 +136,7 @@ async fn initialize_search_indexes_with_writer(
         }
         profile_writer.finish().await?;
         writers
-            .execute(move |_| {
+            .run_blocking(move || {
                 std::fs::write(ready_marker, expected_marker)?;
                 Ok(())
             })
@@ -160,134 +144,6 @@ async fn initialize_search_indexes_with_writer(
         info!(%profile_name, "Initialized search index from PostgreSQL");
     }
     Ok(())
-}
-
-struct ProfileIndexWriter {
-    writer: IndexWriter,
-    fields: SchemaFields,
-}
-
-impl ProfileIndexWriter {
-    fn open(profile_name: &str) -> anyhow::Result<Self> {
-        let index = search_schema::get_or_create_index(profile_name)?;
-        Self::from_index(index)
-    }
-
-    fn create_at(path: &Path) -> anyhow::Result<Self> {
-        std::fs::create_dir_all(path)?;
-        let index = tantivy::Index::create_in_dir(path, common::search::create_search_schema())?;
-        common::search::register_tokenizers(&index)?;
-        Self::from_index(index)
-    }
-
-    fn from_index(index: tantivy::Index) -> anyhow::Result<Self> {
-        let schema = index.schema();
-        let fields = SchemaFields::from(&schema).map_err(|e| {
-            anyhow::anyhow!("Search index schema mismatch. Reindex required: {}", e)
-        })?;
-        let options = IndexWriterOptions::builder()
-            .memory_budget_per_thread(INDEX_WRITER_MEMORY_BYTES)
-            .num_worker_threads(INDEX_WRITER_THREADS)
-            .num_merge_threads(INDEX_MERGE_THREADS)
-            .build();
-        let writer = index.writer_with_options(options)?;
-        Self::configure_merge_policy(&writer);
-        Ok(Self { writer, fields })
-    }
-
-    fn configure_merge_policy(writer: &IndexWriter) {
-        let mut merge_policy = LogMergePolicy::default();
-        merge_policy.set_del_docs_ratio_before_merge(DELETED_DOCS_RATIO_BEFORE_MERGE);
-        writer.set_merge_policy(Box::new(merge_policy));
-    }
-
-    fn commit(&mut self) -> anyhow::Result<()> {
-        self.writer.commit()?;
-        Ok(())
-    }
-
-    fn rollback(&mut self) -> anyhow::Result<()> {
-        self.writer.rollback()?;
-        Self::configure_merge_policy(&self.writer);
-        Ok(())
-    }
-
-    fn finish(self) -> anyhow::Result<()> {
-        self.writer.wait_merging_threads()?;
-        Ok(())
-    }
-}
-
-#[derive(Default)]
-struct IndexWriterRegistry {
-    writers: HashMap<String, (ProfileIndexWriter, u64)>,
-    usage_clock: u64,
-}
-
-impl IndexWriterRegistry {
-    fn get_or_open(&mut self, profile_name: &str) -> anyhow::Result<&mut ProfileIndexWriter> {
-        self.usage_clock = self.usage_clock.wrapping_add(1);
-        if !self.writers.contains_key(profile_name) {
-            if self.writers.len() >= MAX_ACTIVE_INDEX_WRITERS {
-                let least_recently_used = self
-                    .writers
-                    .iter()
-                    .min_by_key(|(_, (_, last_used))| *last_used)
-                    .map(|(name, _)| name.clone())
-                    .expect("a full writer registry cannot be empty");
-                if let Some((writer, _)) = self.writers.remove(&least_recently_used) {
-                    writer.finish()?;
-                }
-            }
-            self.writers.insert(
-                profile_name.to_string(),
-                (ProfileIndexWriter::open(profile_name)?, self.usage_clock),
-            );
-        }
-        let (writer, last_used) = self
-            .writers
-            .get_mut(profile_name)
-            .expect("writer was just inserted");
-        *last_used = self.usage_clock;
-        Ok(writer)
-    }
-
-    fn finish(self) -> anyhow::Result<()> {
-        let mut first_error = None;
-        for (_, (writer, _)) in self.writers {
-            if let Err(error) = writer.finish()
-                && first_error.is_none()
-            {
-                first_error = Some(error);
-            }
-        }
-        if let Some(error) = first_error {
-            return Err(error);
-        }
-        Ok(())
-    }
-
-    fn close(&mut self, profile_name: &str) -> anyhow::Result<()> {
-        if let Some((writer, _)) = self.writers.remove(profile_name) {
-            writer.finish()?;
-        }
-        Ok(())
-    }
-
-    fn rollback(&mut self, profile_name: &str) -> anyhow::Result<()> {
-        let Some((writer, _)) = self.writers.get_mut(profile_name) else {
-            return Ok(());
-        };
-        if let Err(error) = writer.rollback() {
-            if let Err(close_error) = self.close(profile_name) {
-                return Err(anyhow::anyhow!(
-                    "{error}; failed to close discarded search-index writer: {close_error}"
-                ));
-            }
-            return Err(error);
-        }
-        Ok(())
-    }
 }
 
 #[derive(Default)]
@@ -342,6 +198,17 @@ struct IndexedRow {
     /// Link ids by physical column: exact matches find rows by the id while
     /// text searches see the label.
     link_ids: HashMap<String, String>,
+}
+
+impl IndexedRow {
+    /// The document this row is indexed as, or `None` for a deleted row.
+    fn document(&self) -> Option<RowDocument<'_>> {
+        (!self.deleted).then(|| RowDocument {
+            row_revision: self.row_revision,
+            values: &self.values,
+            link_ids: &self.link_ids,
+        })
+    }
 }
 
 /// The catalog is the authority for what is searchable. This includes public
@@ -479,7 +346,7 @@ pub async fn indexer_task(
     pool: PgPool,
     mut receiver: Receiver<IndexCommand>,
     search_ready: Arc<AtomicBool>,
-    searcher: Arc<search::SearcherService>,
+    searcher: Arc<super::SearcherService>,
 ) {
     info!("Background indexer task started.");
     let mut writers = match WriterThread::start() {
@@ -690,10 +557,7 @@ async fn rebuild_table(
     let deleted_table_name = resolved_table_name.clone();
     writer
         .execute(move |writer| {
-            writer.writer.delete_term(Term::from_field_text(
-                writer.fields.table_name,
-                &deleted_table_name,
-            ));
+            writer.delete_table(&deleted_table_name);
             Ok(())
         })
         .await?;
@@ -728,10 +592,10 @@ async fn rebuild_table(
 }
 
 fn rebuild_paths(profile_name: &str) -> (PathBuf, PathBuf, PathBuf) {
-    let root = common::search::search_index_root();
+    let root = search::search_index_root();
     let nonce = jiff::Timestamp::now().as_nanosecond();
     (
-        common::search::search_index_path(&root, profile_name),
+        search::search_index_path(&root, profile_name),
         root.join(format!(
             ".{profile_name}.rebuild-{}-{nonce}",
             std::process::id()
@@ -747,7 +611,7 @@ async fn rebuild_profile(
     pool: &PgPool,
     writers: &mut WriterThread,
     search_ready: &Arc<AtomicBool>,
-    searcher: &Arc<search::SearcherService>,
+    searcher: &Arc<super::SearcherService>,
     profile_name: &str,
 ) -> anyhow::Result<RebuildResult> {
     let mut tx = pool.begin().await?;
@@ -764,7 +628,7 @@ async fn rebuild_profile(
         Ok(writer) => writer,
         Err(error) => {
             let _ = writers
-                .execute(move |_| {
+                .run_blocking(move || {
                     std::fs::remove_dir_all(rebuild_path)?;
                     Ok(())
                 })
@@ -795,7 +659,7 @@ async fn rebuild_profile(
         let _ = writer.rollback().await;
         let _ = writer.finish().await;
         let _ = writers
-            .execute(move |_| {
+            .run_blocking(move || {
                 std::fs::remove_dir_all(rebuild_path)?;
                 Ok(())
             })
@@ -814,12 +678,12 @@ async fn rebuild_profile(
     let swapped_profile = profile_name.to_string();
     let old_path = previous_path.clone();
     writers
-        .execute(move |_| {
+        .run_blocking(move || {
             std::fs::write(
                 rebuild_path.join("postgresql_snapshot_complete"),
                 format!(
                     "{}:resolved-links-v1:{database_oid}:{profile_id}\n",
-                    common::search::SEARCH_INDEX_FORMAT_DIRECTORY,
+                    search::SEARCH_INDEX_FORMAT_DIRECTORY,
                 ),
             )?;
             ready.store(false, Ordering::Release);
@@ -845,7 +709,7 @@ async fn rebuild_profile(
         .await?;
     tx.commit().await?;
     if let Err(error) = writers
-        .execute(move |_| {
+        .run_blocking(move || {
             if previous_path.exists() {
                 std::fs::remove_dir_all(previous_path)?;
             }
@@ -1298,33 +1162,25 @@ impl PreparedIndexBatch {
         let requested_rows = self.row_ids.len();
         let fetched_rows = self.rows.len();
         let mut indexed_rows = 0;
-        let writer = &mut index_writer.writer;
-        let fields = &index_writer.fields;
         for row_id in &self.row_ids {
-            delete_row_from_writer(writer, fields, &self.table_name, *row_id);
-            writer.delete_query(Box::new(RegexQuery::from_pattern(
-                &format!("{SAVED_VERSION_ROW_KEY_PREFIX}{}:{row_id}:.*", self.table_definition_id),
-                fields.row_key,
-            )?))?;
+            index_writer.delete_current(&self.table_name, *row_id);
+            index_writer.delete_saved_versions(self.table_definition_id, *row_id)?;
         }
         for (row_id, row) in self.rows {
             if self.retired_ids.contains(&row_id) {
                 continue;
             }
-            if add_row_to_writer(writer, fields, &self.table_name, row_id, &row)? {
+            if index_writer.replace_current(&self.table_name, row_id, row.document().as_ref())? {
                 indexed_rows += 1;
             }
         }
         for (row_id, version, saved_version) in self.saved_versions {
-            let row_key = saved_version_search_row_key(self.table_definition_id, row_id, version);
-            writer.delete_term(Term::from_field_text(fields.row_key, &row_key));
-            add_document_to_writer(
-                writer,
-                fields,
+            index_writer.replace_saved_version(
                 &self.table_name,
+                self.table_definition_id,
                 row_id,
-                &row_key,
-                &saved_version,
+                version,
+                saved_version.document().as_ref(),
             )?;
         }
         info!(
@@ -1350,68 +1206,9 @@ fn handle_bulk_delete(
         return Ok(());
     }
     for row_id in row_ids {
-        let row_key = search_schema::search_row_key(table_name, *row_id);
-        index_writer
-            .writer
-            .delete_term(Term::from_field_text(index_writer.fields.row_key, &row_key));
+        index_writer.delete_current(table_name, *row_id);
     }
     Ok(())
-}
-
-fn add_row_to_writer(
-    writer: &mut IndexWriter,
-    fields: &SchemaFields,
-    table_name: &str,
-    row_id: i64,
-    row: &IndexedRow,
-) -> anyhow::Result<bool> {
-    delete_row_from_writer(writer, fields, table_name, row_id);
-    let row_key = search_schema::search_row_key(table_name, row_id);
-
-    add_document_to_writer(writer, fields, table_name, row_id, &row_key, row)
-}
-
-fn add_document_to_writer(
-    writer: &mut IndexWriter,
-    fields: &SchemaFields,
-    table_name: &str,
-    row_id: i64,
-    row_key: &str,
-    row: &IndexedRow,
-) -> anyhow::Result<bool> {
-    if row.deleted {
-        return Ok(false);
-    }
-
-    let object = indexed_object(&row.values);
-    if object.is_empty() {
-        return Ok(false);
-    }
-
-    let mut document = TantivyDocument::default();
-    document.add_u64(fields.pg_id, row_id as u64);
-    document.add_u64(fields.row_revision, row.row_revision);
-    let saved_version = parse_saved_version_search_row_key(row_key);
-    document.add_u64(fields.is_saved_version, u64::from(saved_version.is_some()));
-    document.add_u64(
-        fields.table_definition_id,
-        saved_version.map(|item| item.0 as u64).unwrap_or_default(),
-    );
-    document.add_u64(
-        fields.version_number,
-        saved_version.map(|item| item.2 as u64).unwrap_or_default(),
-    );
-    document.add_text(fields.table_name, table_name);
-    document.add_text(fields.row_key, &row_key);
-    document.add_text(fields.all_text, aggregate_text(&object));
-    document.add_object(fields.data_word, object.clone());
-    document.add_object(fields.data_ngram, object.clone());
-    let mut exact = object;
-    exact.extend(row.link_ids.iter().map(|(key, id)| (normalize_column_name(key), OwnedValue::from(id.clone()))));
-    document.add_object(fields.data_exact, exact);
-
-    writer.add_document(document)?;
-    Ok(true)
 }
 
 async fn load_saved_version_rows(
@@ -1480,17 +1277,6 @@ async fn decode_labelled_rows(
     Ok(decoded)
 }
 
-fn delete_row_from_writer(
-    writer: &mut IndexWriter,
-    fields: &SchemaFields,
-    table_name: &str,
-    row_id: i64,
-) {
-    let row_key = search_schema::search_row_key(table_name, row_id);
-    writer.delete_term(Term::from_field_text(fields.row_key, &row_key));
-}
-
-/// Builds the indexable JSON view of a row.
 /// What dependents compare: the shown values plus link ids, so switching to
 /// another row with the same label still counts as a change.
 fn compared_values(row: &IndexedRow) -> HashMap<String, String> {
@@ -1502,34 +1288,11 @@ fn compared_values(row: &IndexedRow) -> HashMap<String, String> {
     values
 }
 
-fn indexed_object(values: &PhysicalRow<String>) -> BTreeMap<String, OwnedValue> {
-    values
-        .iter()
-        .filter_map(|(key, value)| {
-            let trimmed = value.trim();
-            (!trimmed.is_empty())
-                .then(|| (normalize_column_name(key), OwnedValue::from(trimmed.to_string())))
-        })
-        .collect()
-}
-
-fn aggregate_text(object: &BTreeMap<String, OwnedValue>) -> String {
-    object
-        .values()
-        .filter_map(|value| match value {
-            OwnedValue::Str(text) => Some(text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::modules::accounting::index_projection::project_account_number;
-    use common::search::{create_search_schema, json_path_term, register_tokenizers};
-    use tantivy::Term;
+    use search::{IndexedTerm, ProfileIndex};
 
     #[test]
     fn scheduler_prioritizes_one_background_batch_after_interactive_burst() {
@@ -1543,225 +1306,99 @@ mod tests {
         assert!(!scheduler.prefer_background());
     }
 
-    fn build_test_index() -> (tantivy::Index, SchemaFields) {
-        let schema = create_search_schema();
-        let index = tantivy::Index::create_in_ram(schema.clone());
-        register_tokenizers(&index).expect("test index tokenizers should register");
-        let fields = SchemaFields::from(&schema).expect("test schema should match search fields");
-        (index, fields)
-    }
-
-    fn indexed_row(values: &[(&str, &str)]) -> IndexedRow {
+    fn row(value: &str) -> IndexedRow {
         IndexedRow {
             row_revision: 1,
             deleted: false,
+            values: PhysicalRow::from_storage(HashMap::from([(
+                "name".to_string(),
+                value.to_string(),
+            )])),
             link_ids: HashMap::new(),
-            values: PhysicalRow::from_storage(
-                values
-                    .iter()
-                    .map(|(name, value)| (name.to_string(), value.to_string()))
-                    .collect(),
-            ),
         }
     }
 
-    fn index_rows_with_single_row_commits(
-        rows: &[(i64, IndexedRow)],
-    ) -> (tantivy::Index, SchemaFields) {
-        let (index, fields) = build_test_index();
-        for (row_id, row) in rows {
-            let mut writer = index.writer(50_000_000).expect("test writer should open");
-            add_row_to_writer(&mut writer, &fields, "table1", *row_id, row)
-                .expect("single row indexing should succeed");
-            writer.commit().expect("single row commit should succeed");
-        }
-        (index, fields)
-    }
-
-    fn index_rows_with_one_bulk_commit(rows: &[(i64, IndexedRow)]) -> (tantivy::Index, SchemaFields) {
-        let (index, fields) = build_test_index();
-        let mut writer = index.writer(50_000_000).expect("test writer should open");
-        for (row_id, row) in rows {
-            add_row_to_writer(&mut writer, &fields, "table1", *row_id, row)
-                .expect("bulk row indexing should succeed");
-        }
-        writer.commit().expect("bulk commit should succeed");
-        (index, fields)
-    }
-
-    fn doc_freq(index: &tantivy::Index, term: &Term) -> u64 {
-        let reader = index.reader().expect("test reader should open");
-        reader
-            .searcher()
-            .doc_freq(term)
-            .expect("doc frequency lookup should succeed")
-    }
-
-    #[test]
-    fn bulk_indexing_has_same_terms_as_single_row_indexing() {
-        let rows = vec![
-            (
-                1,
-                indexed_row(&[
-                    ("id", "1"),
-                    ("Name", "Alpha Beta"),
-                    ("Amount", "42"),
-                    ("Whitespace", "   "),
-                    ("Flag", "true"),
-                ]),
-            ),
-            (
-                2,
-                indexed_row(&[
-                    ("id", "2"),
-                    ("Name", "Cafe Delta"),
-                    ("Amount", "17"),
-                    ("Note", "Alpha again"),
-                ]),
-            ),
-        ];
-
-        let (single_index, single_fields) = index_rows_with_single_row_commits(&rows);
-        let (bulk_index, bulk_fields) = index_rows_with_one_bulk_commit(&rows);
-
-        let term_pairs = vec![
-            (
-                Term::from_field_text(single_fields.row_key, "table1:1"),
-                Term::from_field_text(bulk_fields.row_key, "table1:1"),
-            ),
-            (
-                Term::from_field_text(single_fields.row_key, "table1:2"),
-                Term::from_field_text(bulk_fields.row_key, "table1:2"),
-            ),
-            (
-                Term::from_field_text(single_fields.all_text, "alpha"),
-                Term::from_field_text(bulk_fields.all_text, "alpha"),
-            ),
-            (
-                Term::from_field_text(single_fields.all_text, "beta"),
-                Term::from_field_text(bulk_fields.all_text, "beta"),
-            ),
-            (
-                Term::from_field_text(single_fields.all_text, "42"),
-                Term::from_field_text(bulk_fields.all_text, "42"),
-            ),
-            (
-                json_path_term(single_fields.data_word, "name", "alpha"),
-                json_path_term(bulk_fields.data_word, "name", "alpha"),
-            ),
-            (
-                json_path_term(single_fields.data_word, "amount", "42"),
-                json_path_term(bulk_fields.data_word, "amount", "42"),
-            ),
-            (
-                json_path_term(single_fields.data_ngram, "name", "alp"),
-                json_path_term(bulk_fields.data_ngram, "name", "alp"),
-            ),
-            (
-                json_path_term(single_fields.data_exact, "name", "alpha beta"),
-                json_path_term(bulk_fields.data_exact, "name", "alpha beta"),
-            ),
-        ];
-
-        for (single_term, bulk_term) in term_pairs {
-            assert_eq!(
-                doc_freq(&single_index, &single_term),
-                doc_freq(&bulk_index, &bulk_term)
-            );
+    fn batch(value: &str) -> PreparedIndexBatch {
+        PreparedIndexBatch {
+            profile_name: "profile".to_string(),
+            table_name: "customers".to_string(),
+            table_definition_id: 40,
+            row_ids: vec![7],
+            rows: vec![(7, row(value))],
+            retired_ids: HashSet::new(),
+            saved_versions: vec![(7, 1, row("original"))],
+            started: Instant::now(),
         }
     }
 
+    fn apply(profile: &ProfileIndex, writer: &mut ProfileIndexWriter, batch: PreparedIndexBatch) {
+        batch.apply(writer).expect("batch should apply");
+        writer.commit().expect("batch should commit");
+        profile.reload().expect("reader should reload");
+    }
+
+    fn frequency(profile: &ProfileIndex, term: IndexedTerm<'_>) -> u64 {
+        profile
+            .document_frequency(term)
+            .expect("term lookup should succeed")
+    }
+
+    const CURRENT: IndexedTerm<'static> = IndexedTerm::CurrentRow {
+        table_name: "customers",
+        row_id: 7,
+    };
+    const SAVED: IndexedTerm<'static> = IndexedTerm::SavedVersion {
+        table_definition_id: 40,
+        row_id: 7,
+        version: 1,
+    };
+
     #[test]
-    fn deleted_row_removes_existing_document() {
-        let (index, fields) = build_test_index();
-        let mut writer = index.writer(50_000_000).expect("test writer should open");
-        add_row_to_writer(
-            &mut writer,
-            &fields,
-            "table1",
-            1,
-            &indexed_row(&[("Name", "Indexed")]),
-        )
-        .expect("active row should index");
-        writer.commit().expect("initial commit should succeed");
-        drop(writer);
+    fn replayed_batches_keep_one_document_per_row_and_missing_rows_are_removed() {
+        let profile = ProfileIndex::in_memory().expect("in-memory index should open");
+        let mut writer = profile.writer().expect("writer should open");
+        for _ in 0..2 {
+            apply(&profile, &mut writer, batch("current"));
+            assert_eq!(profile.num_docs(), 2);
+            assert_eq!(frequency(&profile, CURRENT), 1);
+            assert_eq!(frequency(&profile, SAVED), 1);
+        }
 
-        let row_key = Term::from_field_text(fields.row_key, "table1:1");
-        assert_eq!(doc_freq(&index, &row_key), 1);
+        let mut missing = batch("unused");
+        missing.rows.clear();
+        missing.saved_versions.clear();
+        apply(&profile, &mut writer, missing);
 
-        let mut writer = index.writer(50_000_000).expect("test writer should reopen");
-        let indexed = add_row_to_writer(
-            &mut writer,
-            &fields,
-            "table1",
-            1,
-            &IndexedRow {
-                deleted: true,
-                ..indexed_row(&[("Name", "Indexed")])
-            },
-        )
-        .expect("deleted row should synchronize");
-        writer.commit().expect("delete commit should succeed");
-
-        assert!(!indexed);
-        assert_eq!(doc_freq(&index, &row_key), 0);
+        assert_eq!(profile.num_docs(), 0);
     }
 
     #[test]
-    fn missing_bulk_row_removes_existing_document() {
-        let (index, fields) = build_test_index();
-        let mut writer = index.writer(50_000_000).expect("test writer should open");
-        add_row_to_writer(
-            &mut writer,
-            &fields,
-            "table1",
-            1,
-            &indexed_row(&[("Name", "Stale")]),
-        )
-        .expect("initial row should index");
-        writer.commit().expect("initial commit should succeed");
-        drop(writer);
+    fn retiring_a_row_removes_live_document_while_keeping_saved_versions() {
+        let profile = ProfileIndex::in_memory().expect("in-memory index should open");
+        let mut writer = profile.writer().expect("writer should open");
+        apply(&profile, &mut writer, batch("current"));
 
-        let row_key = Term::from_field_text(fields.row_key, "table1:1");
-        assert_eq!(doc_freq(&index, &row_key), 1);
+        let mut retired = batch("current");
+        retired.retired_ids.insert(7);
+        apply(&profile, &mut writer, retired);
 
-        let mut writer = index.writer(50_000_000).expect("test writer should reopen");
-        delete_row_from_writer(&mut writer, &fields, "table1", 1);
-        writer.commit().expect("missing-row cleanup should commit");
-
-        assert_eq!(doc_freq(&index, &row_key), 0);
+        assert_eq!(profile.num_docs(), 1);
+        assert_eq!(frequency(&profile, CURRENT), 0);
+        assert_eq!(frequency(&profile, SAVED), 1);
     }
 
     #[test]
-    fn journal_name_is_indexed_under_the_virtual_journal_table() {
-        let (index, fields) = build_test_index();
-        let mut writer = index.writer(50_000_000).expect("test writer should open");
-        add_row_to_writer(
-            &mut writer,
-            &fields,
-            JOURNAL_TABLE_NAME,
-            42,
-            &indexed_row(&[("journal_name", "Sales 2026"), ("currency", "EUR")]),
-        )
-        .expect("journal should index");
-        writer
-            .commit()
-            .expect("journal index commit should succeed");
+    fn deleted_rows_are_left_out() {
+        let profile = ProfileIndex::in_memory().expect("in-memory index should open");
+        let mut writer = profile.writer().expect("writer should open");
+        apply(&profile, &mut writer, batch("current"));
 
-        assert_eq!(
-            doc_freq(
-                &index,
-                &Term::from_field_text(fields.row_key, "journal_books:42")
-            ),
-            1
-        );
-        assert_eq!(
-            doc_freq(
-                &index,
-                &json_path_term(fields.data_word, "journal_name", "sales")
-            ),
-            1
-        );
+        let mut deleted = batch("current");
+        deleted.rows[0].1.deleted = true;
+        deleted.saved_versions.clear();
+        apply(&profile, &mut writer, deleted);
+
+        assert_eq!(profile.num_docs(), 0);
     }
 
     #[test]
@@ -1771,103 +1408,33 @@ mod tests {
                 (42, "221201".to_string()),
                 (43, "501201".to_string()),
             ]);
-            let rows = [(1, 42), (2, 43)].map(|(row_id, account_id)| {
+            let profile = ProfileIndex::in_memory().expect("in-memory index should open");
+            let mut writer = profile.writer().expect("writer should open");
+            for (row_id, account_id) in [(1, 42), (2, 43)] {
                 let values = HashMap::from([(column.to_string(), account_id.to_string())]);
-                (
-                    row_id,
-                    IndexedRow {
-                        row_revision: 1,
-                        deleted: false,
-                        values: project_account_number(values, Some(column), &paths).unwrap(),
-                        link_ids: HashMap::new(),
-                    },
-                )
-            });
-            let (index, fields) = index_rows_with_one_bulk_commit(&rows);
-            let searcher = index.reader().unwrap().searcher();
-            for (field, text, expected) in [
-                (fields.data_exact, "221201", 1),
-                (fields.data_word, "221201", 1),
-                (fields.data_ngram, "201", 2),
-                (fields.data_ngram, "221", 1),
-                (fields.data_exact, "42", 0),
-            ] {
-                let query = tantivy::query::TermQuery::new(
-                    json_path_term(field, column, text),
-                    tantivy::schema::IndexRecordOption::Basic,
-                );
-                assert_eq!(
-                    searcher.search(&query, &tantivy::collector::Count).unwrap(),
-                    expected
-                );
+                let row = IndexedRow {
+                    row_revision: 1,
+                    deleted: false,
+                    values: project_account_number(values, Some(column), &paths).unwrap(),
+                    link_ids: HashMap::new(),
+                };
+                writer
+                    .replace_current("table1", row_id, row.document().as_ref())
+                    .expect("row should index");
             }
-            let query = tantivy::query::TermQuery::new(
-                Term::from_field_text(fields.all_text, "221201"),
-                tantivy::schema::IndexRecordOption::Basic,
-            );
-            assert_eq!(
-                searcher.search(&query, &tantivy::collector::Count).unwrap(),
-                1
-            );
+            writer.commit().expect("rows should commit");
+            profile.reload().expect("reader should reload");
+
+            for (term, expected) in [
+                (IndexedTerm::Exact { column, value: "221201" }, 1),
+                (IndexedTerm::Word { column, token: "221201" }, 1),
+                (IndexedTerm::Ngram { column, token: "201" }, 2),
+                (IndexedTerm::Ngram { column, token: "221" }, 1),
+                (IndexedTerm::Exact { column, value: "42" }, 0),
+                (IndexedTerm::AllText("221201"), 1),
+            ] {
+                assert_eq!(frequency(&profile, term), expected, "{term:?}");
+            }
         }
-    }
-
-    #[test]
-    fn updating_current_document_preserves_a_saved_version() {
-        let (index, fields) = build_test_index();
-        let saved_version_key = saved_version_search_row_key(40, 7, 1);
-        let mut writer = index.writer(50_000_000).expect("test writer should open");
-        add_document_to_writer(
-            &mut writer,
-            &fields,
-            "customers",
-            7,
-            &saved_version_key,
-            &indexed_row(&[("1", "Old name")]),
-        )
-        .expect("saved version should index");
-        add_row_to_writer(
-            &mut writer,
-            &fields,
-            "customers",
-            7,
-            &indexed_row(&[("1", "Old name")]),
-        )
-        .expect("current row should index");
-        writer.commit().expect("initial documents should commit");
-        drop(writer);
-
-        let mut writer = index.writer(50_000_000).expect("test writer should reopen");
-        add_row_to_writer(
-            &mut writer,
-            &fields,
-            "customers",
-            7,
-            &indexed_row(&[("1", "New name")]),
-        )
-        .expect("current row should update");
-        writer
-            .commit()
-            .expect("updated current document should commit");
-
-        assert_eq!(
-            doc_freq(&index, &Term::from_field_text(fields.row_key, &saved_version_key)),
-            1
-        );
-        assert_eq!(
-            doc_freq(
-                &index,
-                &Term::from_field_text(fields.row_key, "customers:7")
-            ),
-            1
-        );
-        assert_eq!(
-            doc_freq(&index, &json_path_term(fields.data_exact, "1", "old name")),
-            1
-        );
-        assert_eq!(
-            doc_freq(&index, &json_path_term(fields.data_exact, "1", "new name")),
-            1
-        );
     }
 }

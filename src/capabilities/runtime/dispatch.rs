@@ -371,6 +371,30 @@ impl Module {
         }
     }
 
+    pub(crate) fn table_group(&self) -> TableGroup {
+        match self {
+            Self::Accounting(module) => module.table_group(),
+            Self::ExchangeRates(module) => module.table_group(),
+            Self::DocumentsTypst(module) => module.table_group(),
+            Self::DocumentsText(module) => module.table_group(),
+            Self::FinancialReports(module) => module.table_group(),
+            Self::PostingTemplates(module) => module.table_group(),
+            Self::CarryManual(module) => module.table_group(),
+            Self::CarryAccounts(module) => module.table_group(),
+            Self::LegalArchive(module) => module.table_group(),
+            Self::Xml(module) => module.table_group(),
+            Self::Einvoicing(module) => module.table_group(),
+            Self::Eshop(module) => module.table_group(),
+            Self::BankReconciliation(module) => module.table_group(),
+            Self::SingleEntryAccounting(module) => module.table_group(),
+            Self::Sales(module) => module.table_group(),
+            Self::Companies(module) => module.table_group(),
+            Self::CompanyDirectory(module) => module.table_group(),
+            Self::InventoryValuation(module) => module.table_group(),
+            Self::Pricing(module) => module.table_group(),
+        }
+    }
+
     pub(crate) fn exposed_data(&self) -> &'static [DataExport] {
         match self {
             Self::Accounting(module) => module.exposed_data(),
@@ -2510,6 +2534,55 @@ impl Module {
                 Capability::delete_profile(module, tx, schema_id).await
             }
             Self::Pricing(module) => Capability::delete_profile(module, tx, schema_id).await,
+        }
+    }
+
+    pub(crate) async fn holds_row(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table: &TableContext<'_>,
+        record_id: i64,
+    ) -> Result<bool, Status> {
+        match self {
+            Self::Accounting(module) => Capability::holds_row(module, tx, table, record_id).await,
+            Self::ExchangeRates(module) => {
+                Capability::holds_row(module, tx, table, record_id).await
+            }
+            Self::DocumentsTypst(module) => {
+                Capability::holds_row(module, tx, table, record_id).await
+            }
+            Self::DocumentsText(module) => {
+                Capability::holds_row(module, tx, table, record_id).await
+            }
+            Self::FinancialReports(module) => {
+                Capability::holds_row(module, tx, table, record_id).await
+            }
+            Self::PostingTemplates(module) => {
+                Capability::holds_row(module, tx, table, record_id).await
+            }
+            Self::CarryManual(module) => Capability::holds_row(module, tx, table, record_id).await,
+            Self::CarryAccounts(module) => {
+                Capability::holds_row(module, tx, table, record_id).await
+            }
+            Self::LegalArchive(module) => Capability::holds_row(module, tx, table, record_id).await,
+            Self::Xml(module) => Capability::holds_row(module, tx, table, record_id).await,
+            Self::Einvoicing(module) => Capability::holds_row(module, tx, table, record_id).await,
+            Self::Eshop(module) => Capability::holds_row(module, tx, table, record_id).await,
+            Self::BankReconciliation(module) => {
+                Capability::holds_row(module, tx, table, record_id).await
+            }
+            Self::SingleEntryAccounting(module) => {
+                Capability::holds_row(module, tx, table, record_id).await
+            }
+            Self::Sales(module) => Capability::holds_row(module, tx, table, record_id).await,
+            Self::Companies(module) => Capability::holds_row(module, tx, table, record_id).await,
+            Self::CompanyDirectory(module) => {
+                Capability::holds_row(module, tx, table, record_id).await
+            }
+            Self::InventoryValuation(module) => {
+                Capability::holds_row(module, tx, table, record_id).await
+            }
+            Self::Pricing(module) => Capability::holds_row(module, tx, table, record_id).await,
         }
     }
 

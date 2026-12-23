@@ -1076,7 +1076,7 @@ async fn only_the_last_full_lock_release_advances_a_pin_and_column_locks_remain(
     assert_eq!(f.unfreeze(&invoices, invoice, "resume").await.unwrap(), FreezeState::Frozen);
     assert_eq!(f.version(&invoices, invoice).await, 1);
     let mut tx = f.pool.begin().await.unwrap();
-    release_locks_by_owner_in_tx(&mut tx, target.schema_id, "tests", "period").await.unwrap();
+    release_locks_by_owner_in_tx(&mut tx, target.schema_id, "tests", "period", None).await.unwrap();
     tx.commit().await.unwrap();
     assert_eq!(f.version(&invoices, invoice).await, 2);
     assert_refused(f.put(&invoices, invoice, vec![("title", text("blocked"))]).await);

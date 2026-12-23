@@ -8,7 +8,9 @@ pub mod structured;
 
 pub use admin::{SearchAdminService, SearchAdminServiceServer};
 #[cfg(feature = "tantivy")]
-pub use fulltext::{AuthorizedSearchService, SearcherServer, indexer_task};
+pub use fulltext::{
+    AuthorizedSearchService, FoundRow, SearcherServer, SearcherService, indexer_task,
+};
 pub use fulltext::{
     BulkIndexCommandData, IndexCommand, IndexCommandData, RebuildResult, initialize_search_indexes,
     notify_indexer, synchronize_search_index,

@@ -8,6 +8,7 @@ use super::operation_model::{AppliedOperation, AppliedPool, OperationKind, Prepa
 use super::{calculation, operations, quantity_target, snapshot, tables};
 use crate::auth::rbac::{self, action};
 use crate::capabilities::contracts::OperationContext;
+use crate::tables_data::write_transaction;
 
 pub(super) async fn adopt(
     pool: &PgPool,
@@ -42,6 +43,14 @@ pub(super) async fn adopt(
             "server-e2672348be48",
         ));
     }
+    write_transaction::retry(|| adopt_attempt(pool, context, &input)).await
+}
+
+async fn adopt_attempt(
+    pool: &PgPool,
+    context: &OperationContext<'_>,
+    input: &api::AdoptLocationRequest,
+) -> Result<api::Pool, Status> {
     let key = contract::key(&input.request_key)?;
     let pool_id = contract::id(&input.pool_id)?;
     let record = input
@@ -59,7 +68,7 @@ pub(super) async fn adopt(
         input.quantity_type,
     )?;
     let fingerprint = snapshot::fingerprint(&serde_json::json!({ "location_setup": input }))?;
-    let mut tx = pool.begin().await.map_err(crate::error::internal)?;
+    let mut tx = write_transaction::begin(pool).await?;
     let schema = operations::scope(&mut tx, context.profile_name).await?;
     let description = super::api::pool_description(&mut tx, schema, context.role, pool_id).await?;
     rbac::authorize_catalogue_read_on(&mut *tx, context.role, identity.table_id).await?;
@@ -68,7 +77,7 @@ pub(super) async fn adopt(
         if previous != fingerprint { return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-f33f07f67c43")); }
         let applied: AppliedOperation = serde_json::from_value(row.result).map_err(crate::error::internal)?;
         if applied.pools.len() != 1 || applied.pools[0].pool_id != pool_id { return Err(crate::i18n::status(tonic::Code::DataLoss, "server-ec8a91448dd9")); }
-        tx.commit().await.map_err(crate::error::internal)?;
+        write_transaction::commit(tx, Some(context.actor_id)).await?;
         return Ok(description);
     }
     let operation: i64 = sqlx::query_scalar!("INSERT INTO stock_jobs (schema_id, actor_id, request_key, request_fingerprint, operation_kind, reason, state, result) VALUES ($1, $2, $3, $4, $5, $6, 'preparing', '{}') RETURNING id", schema, context.actor_id, key, fingerprint, OperationKind::AdoptPool.storage(), &input.reason).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
@@ -95,7 +104,7 @@ pub(super) async fn adopt(
     let prepared = PreparedOperation {
         format_version: 1,
         kind: OperationKind::AdoptPool,
-        reason: input.reason,
+        reason: input.reason.clone(),
         pools: vec![],
     };
     let applied = AppliedOperation {
@@ -115,6 +124,6 @@ pub(super) async fn adopt(
     };
     sqlx::query!("UPDATE stock_jobs SET state = 'applied', prepared = $1, result = $2, applied_at = now() WHERE schema_id = $3 AND id = $4", serde_json::to_value(prepared).map_err(crate::error::internal)?, serde_json::to_value(applied).map_err(crate::error::internal)?, schema, operation).execute(&mut *tx).await.map_err(crate::error::internal)?;
     let result = super::api::pool_description(&mut tx, schema, context.role, pool_id).await?;
-    tx.commit().await.map_err(crate::error::internal)?;
+    write_transaction::commit(tx, Some(context.actor_id)).await?;
     Ok(result)
 }

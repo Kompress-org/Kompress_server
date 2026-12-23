@@ -17,6 +17,7 @@ use crate::modules::accounting::data_exports::{
 use crate::modules::accounting::reports::{
     current_report_period_on, load_reporting_input_on, lock_report_period_on, report_catalogue,
 };
+use crate::tables_data::write_transaction;
 
 use super::statements::{ActivitySelection, calculate, require_finalizable};
 
@@ -80,14 +81,9 @@ impl FinancialReportsService {
         rbac::authorize_catalogue_read_on(&mut **tx, role, id).await
     }
 
-    async fn begin(&self, read_only: bool) -> Result<Transaction<'_, Postgres>, Status> {
+    async fn begin_read(&self) -> Result<Transaction<'_, Postgres>, Status> {
         let mut tx = self.db_pool.begin().await.map_err(crate::error::internal)?;
-        let sql = if read_only {
-            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
-        } else {
-            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"
-        };
-        sqlx::query(sql)
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .execute(&mut *tx)
             .await
             .map_err(crate::error::internal)?;
@@ -118,39 +114,16 @@ impl FinancialReportsService {
         .await?;
         calculate(input, selection)
     }
-}
 
-#[tonic::async_trait]
-impl FinancialReports for FinancialReportsService {
-    async fn preview_financial_reports(
+    async fn finalize_attempt(
         &self,
-        request: Request<FinancialReportRequest>,
-    ) -> Result<Response<FinancialReportBundle>, Status> {
-        let selection = ActivitySelection::parse(request.get_ref())?;
-        let role = self
-            .authorize(&request, &request.get_ref().profile_name)
-            .await?;
-        let mut tx = self.begin(true).await?;
-        let report = self.prepare(&request, &mut tx, &selection, &role).await?;
-        tx.commit().await.map_err(crate::error::internal)?;
-        Ok(Response::new(report))
-    }
-
-    async fn finalize_financial_reports(
-        &self,
-        request: Request<FinancialReportRequest>,
-    ) -> Result<Response<SavedFinancialReport>, Status> {
-        let selection = ActivitySelection::parse(request.get_ref())?;
+        request: &Request<FinancialReportRequest>,
+        selection: &ActivitySelection,
+        role: &str,
+        actor: uuid::Uuid,
+    ) -> Result<SavedFinancialReport, Status> {
         let body = request.get_ref();
-        if matches!(selection, ActivitySelection::IncludeOpen) {
-            return Err(crate::i18n::status(
-                tonic::Code::FailedPrecondition,
-                "server-390bfe799186",
-            ));
-        }
-        let role = self.authorize(&request, &body.profile_name).await?;
-        let actor = rbac::claims(&request)?.sub;
-        let mut tx = self.begin(false).await?;
+        let mut tx = write_transaction::begin(&self.db_pool).await?;
         lock_report_period_on(
             &mut tx,
             requester(),
@@ -159,7 +132,7 @@ impl FinancialReports for FinancialReportsService {
             body.first_period_id,
         )
         .await?;
-        let report = self.prepare(&request, &mut tx, &selection, &role).await?;
+        let report = self.prepare(request, &mut tx, selection, role).await?;
         require_finalizable(&report)?;
         let source = report
             .source
@@ -221,7 +194,45 @@ impl FinancialReports for FinancialReportsService {
             report: Some(report),
             period_state: FinancialReportPeriodState::SameClosedPeriod.into(),
         };
+        write_transaction::commit(tx, Some(actor)).await?;
+        Ok(saved)
+    }
+}
+
+#[tonic::async_trait]
+impl FinancialReports for FinancialReportsService {
+    async fn preview_financial_reports(
+        &self,
+        request: Request<FinancialReportRequest>,
+    ) -> Result<Response<FinancialReportBundle>, Status> {
+        let selection = ActivitySelection::parse(request.get_ref())?;
+        let role = self
+            .authorize(&request, &request.get_ref().profile_name)
+            .await?;
+        let mut tx = self.begin_read().await?;
+        let report = self.prepare(&request, &mut tx, &selection, &role).await?;
         tx.commit().await.map_err(crate::error::internal)?;
+        Ok(Response::new(report))
+    }
+
+    async fn finalize_financial_reports(
+        &self,
+        request: Request<FinancialReportRequest>,
+    ) -> Result<Response<SavedFinancialReport>, Status> {
+        let selection = ActivitySelection::parse(request.get_ref())?;
+        let body = request.get_ref();
+        if matches!(selection, ActivitySelection::IncludeOpen) {
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-390bfe799186",
+            ));
+        }
+        let role = self.authorize(&request, &body.profile_name).await?;
+        let actor = rbac::claims(&request)?.sub;
+        let saved = write_transaction::retry(|| {
+            self.finalize_attempt(&request, &selection, &role, actor)
+        })
+        .await?;
         Ok(Response::new(saved))
     }
 
@@ -237,7 +248,7 @@ impl FinancialReports for FinancialReportsService {
             ));
         }
         let role = self.authorize(&request, &body.profile_name).await?;
-        let mut tx = self.begin(true).await?;
+        let mut tx = self.begin_read().await?;
         require_source_access(&mut tx, &body.profile_name).await?;
         let (catalogue_id, bytes, digest, created_at, created_by):
             (i64, Vec<u8>, String, jiff_sqlx::Timestamp, uuid::Uuid) = sqlx::query_as(
@@ -322,7 +333,7 @@ impl FinancialReports for FinancialReportsService {
         }
         let limit = if body.limit == 0 { 25 } else { body.limit };
         let role = self.authorize(&request, &body.profile_name).await?;
-        let mut tx = self.begin(true).await?;
+        let mut tx = self.begin_read().await?;
         require_source_access(&mut tx, &body.profile_name).await?;
         let rows = sqlx::query!(
             r#"SELECT report.id, report.period_id, report.account_catalogue_id, report.period_start, report.period_end,

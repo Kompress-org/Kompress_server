@@ -673,6 +673,7 @@ pub(crate) fn lifecycle_policy_from_proto(
     let policy = TableLifecyclePolicy {
         owner_link_column: policy.owner_link_column,
         nonnegative_ledger_columns: policy.nonnegative_ledger_columns.into_iter().collect(),
+        live_when_locked: Default::default(),
         on_profile_approval,
     };
     policy.validate_invariants().map_err(invalid_policy)?;
@@ -687,6 +688,7 @@ pub(crate) fn lifecycle_policy_to_proto(policy: TableLifecyclePolicy) -> proto::
     proto::TableLifecyclePolicy {
         owner_link_column: policy.owner_link_column,
         nonnegative_ledger_columns: policy.nonnegative_ledger_columns.into_iter().collect(),
+        live_when_locked: Default::default(),
         on_profile_approval: on_profile_approval.into(),
     }
 }
@@ -706,6 +708,7 @@ mod tests {
         let policy = TableLifecyclePolicy {
             owner_link_column: Some("Order".into()),
             nonnegative_ledger_columns: BTreeSet::from(["Available".into()]),
+            live_when_locked: Default::default(),
             on_profile_approval: ProfileApprovalPolicy::KeepOpen,
         };
         let wire = lifecycle_policy_to_proto(policy.clone());

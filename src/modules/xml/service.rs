@@ -22,6 +22,7 @@ use crate::search::IndexCommand;
 use crate::table_definition::operations::post_table_definition::{
     execute_table_definition, prepare_table_definition,
 };
+use crate::tables_data::{operations::live_results, write_transaction};
 
 /// The profile's schema id, if the XML module is enabled for it.
 pub(crate) async fn require_enabled(
@@ -220,15 +221,16 @@ pub(crate) async fn import(
     template: &Template,
     xml: &str,
 ) -> Result<api::ImportXmlResponse, Status> {
-    let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    // This transaction may insert owned rows while another writer deletes their owner.
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-        .execute(&mut *tx).await.map_err(crate::error::internal)?;
-    let schema_id = require_enabled(&mut tx, profile).await?;
-    let kept = import_kept_on(db, &mut tx, indexer, writer, profile, template, xml).await?;
-    let import = imports::get(&mut tx, schema_id, kept.import_id).await?;
-    tx.commit().await.map_err(crate::error::database)?;
-    let record = kept.pending.map(|pending| {
+    let (import, pending) = write_transaction::retry(|| async {
+        let mut tx = write_transaction::begin(db).await?;
+        let schema_id = require_enabled(&mut tx, profile).await?;
+        let kept = import_kept_on(db, &mut tx, indexer, writer, profile, template, xml).await?;
+        let import = imports::get(&mut tx, schema_id, kept.import_id).await?;
+        write_transaction::commit(tx, Some(writer.actor)).await?;
+        Ok((import, kept.pending))
+    })
+    .await?;
+    let record = pending.map(|pending| {
         pending.notify(indexer, profile);
         imported(template, &pending.inserted)
     });
@@ -274,6 +276,14 @@ pub(crate) async fn import_kept_on(
                 &extracted.record,
             )
             .await;
+            // Results that read the new rows are calculated here, so one that
+            // refuses them rejects the document and the document is still kept.
+            let inserted = match inserted {
+                Ok(inserted) => live_results::settle(&mut *tx, Some(writer.actor))
+                    .await
+                    .map(|()| inserted),
+                rejected => rejected,
+            };
             match inserted {
                 Ok(inserted) => {
                     savepoint(&mut *tx, "RELEASE SAVEPOINT xml_import").await?;

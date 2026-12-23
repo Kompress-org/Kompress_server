@@ -370,7 +370,8 @@ fn compile_table(
                         format!("{captured} #>> '{{value,kind,{path}}}'")
                     };
                     resolved = format!(
-                        "CASE WHEN {captured} IS NOT NULL THEN ({scalar})::{sql_type} ELSE {resolved} END"
+                        "CASE WHEN {captured} IS NOT NULL THEN ({scalar})::{sql_type}
+                              WHEN NOT ({pin} -> 'versioned' ? '{key}') THEN NULL ELSE {resolved} END"
                     );
                 }
             }

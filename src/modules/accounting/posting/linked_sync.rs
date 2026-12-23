@@ -1,5 +1,5 @@
 //! Keeps open accounting journals in sync when a live-linked header row changes,
-//! and blocks header edits that would drift a closed journal or closed period.
+//! stopping at suspended LOOKUPs even on intermediate rows.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,6 +12,7 @@ use uuid::Uuid;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
+use crate::modules::accounting::periods::PeriodStatus;
 use crate::modules::accounting::periods::lifecycle::{
     ensure_journal_period_mutable, resolve_accounting_period,
 };
@@ -158,9 +159,11 @@ fn walk_live_dependents<'a, 'c: 'a>(
                 crate::catalog::shared::link_paths::load(&mut **tx, link.source_table_id, false, None)
                     .await?;
             let referencing: Vec<(i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                "SELECT id, row_revision FROM {} WHERE {} = ANY($1::BIGINT[]) AND NOT deleted ORDER BY id",
+                "SELECT id, row_revision FROM {} reader
+                 WHERE {} = ANY($1::BIGINT[]) AND NOT deleted AND {} IS NULL ORDER BY id",
                 source.read_sql(),
                 quote_identifier(&link.link_physical_name),
+                crate::catalog::shared::link_paths::suspension_sql(link.schema_id, link.source_table_id, "reader.id"),
             )))
             .bind(&row_ids)
             .fetch_all(&mut **tx)
@@ -278,10 +281,12 @@ async fn sync_affected_table(
 
     for (journal_id, journal_row_ids) in rows_by_journal {
         let journal = sqlx::query!(
-            r#"SELECT journal_name, accounting_period_id, closed_at IS NOT NULL AS "closed!"
-               FROM journal_books
-               WHERE schema_id = $1 AND id = $2
-               FOR UPDATE"#,
+            r#"SELECT journal.journal_name, journal.accounting_period_id, journal.closed_at IS NOT NULL AS "closed!",
+                      period.status AS "period_status: PeriodStatus"
+               FROM journal_books journal
+               JOIN periods period ON period.schema_id = journal.schema_id AND period.id = journal.accounting_period_id
+               WHERE journal.schema_id = $1 AND journal.id = $2
+               FOR UPDATE OF journal"#,
             relations.schema_id(),
             journal_id,
         )
@@ -290,14 +295,10 @@ async fn sync_affected_table(
         .map_err(|error| {
             crate::error::internal(format!("Failed to lock affected journal: {error}"))
         })?;
-        ensure_journal_period_mutable(tx, &relations, journal_id).await?;
-        if journal.closed {
-            return Err(crate::i18n::status_args(
-                tonic::Code::FailedPrecondition,
-                "server-template-591cdb409f97",
-                &[("v0", journal_id.to_string())],
-            ));
+        if journal.closed || journal.period_status != PeriodStatus::Open {
+            continue;
         }
+        ensure_journal_period_mutable(tx, &relations, journal_id).await?;
 
         let has_other_active_lines = sqlx::query_scalar!(
             r#"SELECT EXISTS (

@@ -1,5 +1,6 @@
 // src/tables_data/operations/delete_table_data.rs
 use crate::tables_data::audit_events::{RowAuditEventKind, RowAuditEventSpec, record_row_audit_event};
+use crate::tables_data::write_transaction;
 use crate::catalog::shared::system_table::reject_system_table_rows_by_id;
 use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
@@ -19,9 +20,12 @@ pub async fn delete_table_data(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     actor_id: Option<uuid::Uuid>,
 ) -> Result<DeleteTableDataResponse, Status> {
-    // A conflicting concurrent write fails closed as `Aborted`; the caller
-    // reloads the row and retries.
-    delete_table_data_attempt(db_pool, request, indexer_tx, actor_id).await
+    // When the conflicting write changed the row itself, the expected revision
+    // refuses the next attempt.
+    write_transaction::retry(|| {
+        delete_table_data_attempt(db_pool, request.clone(), indexer_tx, actor_id)
+    })
+    .await
 }
 
 /// Deletes inside a `RowBatch` transaction. The batch sets the isolation
@@ -107,19 +111,9 @@ async fn delete_table_data_attempt_with_transaction(
     let owns_transaction = external_transaction.is_none();
     let mut transaction = match external_transaction {
         Some(transaction) => TransactionScope::Borrowed(transaction),
-        None => TransactionScope::Owned(db_pool.begin().await.map_err(|error| {
-            crate::error::internal(format!("Failed to start delete transaction: {}", error))
-        })?),
+        None => TransactionScope::Owned(write_transaction::begin(db_pool).await?),
     };
     let mut tx = transaction.as_mut();
-    if owns_transaction {
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-            .execute(&mut **tx)
-            .await
-            .map_err(|error| {
-                crate::error::internal(format!("Failed to isolate delete transaction: {}", error))
-            })?;
-    }
     // Serialize row deletion with changes that re-post the table's rows.
     crate::catalog::repo::tables::lock_for_share(&mut **tx, resolved.table_definition_id)
         .await
@@ -282,26 +276,14 @@ async fn delete_table_data_attempt_with_transaction(
         .execute(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-    // Retain suspended values in any snapshot taken above, then release
-    // this live consumer's temporary pins as part of the same transaction.
-    sqlx::query(
-        "DELETE FROM table_row_lookup_suspensions
-         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3",
-    )
-    .bind(resolved.schema_id)
-    .bind(resolved.table_definition_id)
-    .bind(request.record_id)
-    .execute(&mut **tx)
-    .await
-    .map_err(crate::error::internal)?;
 
-    let mut touched_ledger_targets = std::collections::BTreeSet::new();
+    let mut balances = std::collections::BTreeSet::new();
     crate::ledgers::boolean::reverse_row_effects(
         &mut tx,
         &request.profile_name,
         resolved.table_definition_id,
         request.record_id,
-        &mut touched_ledger_targets,
+        &mut balances,
     )
     .await?;
     crate::ledgers::enumeration::reverse_row_effects(
@@ -309,7 +291,7 @@ async fn delete_table_data_attempt_with_transaction(
         &request.profile_name,
         resolved.table_definition_id,
         request.record_id,
-        &mut touched_ledger_targets,
+        &mut balances,
     )
     .await?;
 
@@ -395,34 +377,36 @@ async fn delete_table_data_attempt_with_transaction(
             resolved.table_definition_id,
             request.record_id,
             source_row_revision,
-            &mut touched_ledger_targets,
+            &mut balances,
         )
         .await?;
+        let mut touched_ledger_targets = super::live_results::follow(
+            tx,
+            Vec::new(),
+            &balances,
+            actor_id,
+            None,
+            &mut Default::default(),
+        )
+        .await?;
+        super::live_results::after_write(tx, &capability_context, &mut touched_ledger_targets, &mut Default::default()).await?;
         if matches!(purpose, DeletePurpose::Restore) && !touched_ledger_targets.is_empty() {
             return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-ledger"));
         }
-        crate::ledgers::refresh::recompute_targets(
-            &mut tx,
-            &request.profile_name,
-            &touched_ledger_targets,
-        )
-        .await?;
-
-        crate::capabilities::registry()
-            .row(
-                &mut tx,
-                crate::capabilities::RowPhase::AfterWrite,
-                &capability_context,
-            )
-            .await?;
-        super::live_results::follow(
-            tx,
-            vec![super::live_results::Change::whole(resolved.table_definition_id, request.record_id)],
-            &touched_ledger_targets,
-            actor_id,
-        )
-        .await?;
     }
+    // Retain suspended values in any snapshot taken above, and until the sums
+    // that counted the row under them have dropped it. Then release this live
+    // consumer's temporary pins as part of the same transaction.
+    sqlx::query(
+        "DELETE FROM table_row_lookup_suspensions
+         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3",
+    )
+    .bind(resolved.schema_id)
+    .bind(resolved.table_definition_id)
+    .bind(request.record_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
     if success && source.storage.is_none() {
         enqueue_search_index_job(
             &mut tx,
@@ -442,7 +426,7 @@ async fn delete_table_data_attempt_with_transaction(
         if let Some(options) = &capability_options {
             options.values().rows_written(&mut tx).await?;
         }
-        tx.commit().await.map_err(crate::error::database_with("Failed to commit delete transaction"))?;
+        write_transaction::commit(tx, actor_id).await?;
     }
     if success && owns_transaction {
         let command = IndexCommand::Delete(IndexCommandData {

@@ -20,12 +20,21 @@ pub mod xml;
 
 pub mod sales;
 
+/// Replaying a request cannot renew a revision or a review the user supplied.
+fn stale_change(mut status: tonic::Status) -> tonic::Status {
+    status.metadata_mut().insert(
+        common::grpc_error::ERROR_REASON_METADATA_KEY,
+        tonic::metadata::MetadataValue::from_static(common::grpc_error::ROW_STALE_REASON),
+    );
+    status
+}
+
 #[cfg(feature = "custom_eshop")]
 pub mod eshop;
 
 #[cfg(not(feature = "custom_eshop"))]
 pub mod eshop {
-    use crate::capabilities::contracts::Capability;
+    use crate::capabilities::contracts::{Capability, TableGroup};
 
     #[derive(Clone, Copy)]
     pub(crate) struct EshopCapability;
@@ -42,6 +51,10 @@ pub mod eshop {
 
         fn id(&self) -> &'static str {
             "eshop"
+        }
+
+        fn table_group(&self) -> TableGroup {
+            TableGroup::new(self.id(), "Eshop", &[])
         }
     }
 }

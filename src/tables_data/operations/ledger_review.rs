@@ -151,9 +151,8 @@ impl Effects {
     pub(super) async fn finish(
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
-        touched: &BTreeSet<TouchedTarget>,
     ) -> Result<(), Status> {
-        for &(target, id) in self.touched.union(touched) {
+        for &(target, id) in &self.touched {
             if self.edited == Some((target, id)) { continue }
             if let Some(&revision) = self.hidden.get(&(target, id)) {
                 self.references.push((target, id, revision));

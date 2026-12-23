@@ -12,8 +12,16 @@ pub(crate) use capability::CarryAccountsCapability;
 pub use engine::list_carry_accounts;
 pub(crate) use engine::{ensure_not_generated, post_close, reverse_on_reopen, touches_source};
 
+use crate::capabilities::contracts::TableGroup;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
+
+/// The ways to carry a year forward replace one another.
+pub(crate) const TABLE_GROUP: TableGroup = TableGroup::new(
+    "carry_accounts",
+    "Carry forward",
+    &[("sk", "Prenos zostatkov"), ("cs", "Přenos zůstatků"), ("hu", "Átvitel")],
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {

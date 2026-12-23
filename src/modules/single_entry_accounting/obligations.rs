@@ -85,10 +85,9 @@ pub(super) async fn save(
         if model::id(&input.revision, "revision")?
             != model::id(&previous.revision, "stored revision")?
         {
-            return Err(crate::i18n::status(
-                tonic::Code::Aborted,
-                "server-2b98aa7fadfa",
-            ));
+            return Err(crate::modules::stale_change(crate::i18n::status(
+                tonic::Code::Aborted, "server-2b98aa7fadfa",
+            )));
         }
         let used: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM se_posting_lines WHERE schema_id = $1 AND obligation_id = $2) AS "exists!""#, schema, id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         // The issue date places the obligation in the books of each period,
