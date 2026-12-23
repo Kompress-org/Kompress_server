@@ -11,7 +11,6 @@ use crate::modules::company_directory::is_company_link;
 use crate::tables_data::{
     grpc::{UserTablePreferences, authorize_table_action, load_user_table_preferences},
     operations::{
-        computed_value::ComputedValues,
         get_table_data::{load_link_rows_batch, load_table_read_plan, unavailable_link},
         owner_move,
         row_batch::RowBatch,
@@ -339,7 +338,7 @@ impl<'a> Writer<'a> {
         let (_, preview) = owner_move::run_locked(
             tx, &self.service.pool, &self.service.indexer, self.update(&offer)?, self.actor,
             &self.preferences.timezone, Some(&self.preferences.phone_country), !profiles.is_empty(),
-            profiles, None, ComputedValues::Server, review, confirmation.is_some(),
+            profiles, None, review, confirmation.is_some(),
         ).await?;
         Ok(preview)
     }
@@ -406,7 +405,6 @@ impl<'a> Writer<'a> {
                 Some(&self.preferences.phone_country),
                 !approval.expected_affected_profiles.is_empty(),
                 &approval.expected_affected_profiles,
-                ComputedValues::Server,
             )
             .await?;
         batch.commit().await?;

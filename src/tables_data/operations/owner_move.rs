@@ -12,7 +12,6 @@ use tokio::sync::mpsc;
 use tonic::{Code, Status};
 use uuid::Uuid;
 
-use super::computed_value::ComputedValues;
 use super::ledger_correction::Table;
 use super::ledger_review::Effects;
 use super::put_table_data::{UpdatePurpose, put_table_data_attempt_with_transaction};
@@ -138,7 +137,7 @@ pub(crate) async fn run(
 ) -> Result<(PutTableDataResponse, OwnerMovePreview), Status> {
     run_locked(
         begin_review(pool).await?, pool, indexer, request, actor, timezone, phone_country,
-        confirmed, affected, options, ComputedValues::Supplied, review, apply,
+        confirmed, affected, options, review, apply,
     ).await
 }
 
@@ -155,7 +154,6 @@ pub(crate) async fn run_locked(
     confirmed: bool,
     affected: &[String],
     options: Option<RowOptions>,
-    computed: ComputedValues,
     mut review: OwnerMoveReview,
     apply: bool,
 ) -> Result<(PutTableDataResponse, OwnerMovePreview), Status> {
@@ -179,7 +177,7 @@ pub(crate) async fn run_locked(
         Some((parent, old, destination.id, destination.revision))
     } else { None };
     let mut proof = serde_json::to_vec(&(
-        match computed { ComputedValues::Supplied => "move", ComputedValues::Server | ComputedValues::Refreshed => "computed-move" },
+        "move",
         actor, &profile, table.id, table.revision, id, request.expected_revision,
         owner,
         request.data.iter().collect::<BTreeMap<_, _>>(),
@@ -189,7 +187,7 @@ pub(crate) async fn run_locked(
     let mut effects = Effects::new(&role, &profile);
     let response = Box::pin(put_table_data_attempt_with_transaction(
         pool, request, indexer, timezone, phone_country, confirmed, affected,
-        options.clone(), Some(actor), computed, Some(&mut tx),
+        options.clone(), Some(actor), Some(&mut tx),
         UpdatePurpose::Edit, Some(review), Some(&mut effects),
     )).await?;
     if let Some(options) = options {

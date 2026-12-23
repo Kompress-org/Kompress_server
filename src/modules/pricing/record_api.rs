@@ -68,7 +68,6 @@ pub(super) async fn put(
         &expected_affected_profiles,
         Some(options),
         Some(actor),
-        crate::tables_data::operations::computed_value::ComputedValues::Supplied,
         review,
     )
     .await

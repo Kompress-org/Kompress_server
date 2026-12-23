@@ -941,15 +941,16 @@ async fn test_put_partial_update_with_validation(pool: sqlx::PgPool) {
         expected_revision: 1,
     };
 
-    // This should fail because script would change total value (Case B: implicit change detection)
-    let result = put_table_data(&pool, put_request, &indexer_tx).await;
-    assert!(result.is_err());
-    let error = result.unwrap_err();
-    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-    let msg = error.message();
-    assert!(msg.contains("Script for column 'total' was triggered"));
-    assert!(msg.contains("from '10.00' to '50.00'"));
-    assert!(msg.contains("include 'total' in your update request")); // Full change detection msg
+    let updated = put_table_data(&pool, put_request, &indexer_tx).await.unwrap();
+    let row = server::tables_data::get_table_data(
+        &pool,
+        common::proto::kompress::tables_data::GetTableDataRequest {
+            profile_name: "test_put_partial".into(),
+            table_name: "invoice".into(),
+            id: record_id,
+        },
+    ).await.unwrap();
+    assert_eq!(row.data["total"], "50.00");
 
     let mut failing_update_data = HashMap::new();
     failing_update_data.insert(
@@ -970,7 +971,7 @@ async fn test_put_partial_update_with_validation(pool: sqlx::PgPool) {
         table_name: "invoice".to_string(),
         id: record_id,
         data: value_writes(failing_update_data),
-        expected_revision: 1,
+        expected_revision: updated.row_revision,
     };
 
     let result = put_table_data(&pool, failing_put_request, &indexer_tx).await;

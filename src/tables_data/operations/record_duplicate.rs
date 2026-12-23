@@ -36,7 +36,6 @@ use crate::table_definition::models::{ColumnDeclaration, is_ledger_backed, parse
 use crate::tables_data::grpc::UserTablePreferences;
 use crate::tables_data::row_locks::owned_child_links;
 
-use super::computed_value::ComputedValues;
 use super::ledger_correction::{value_change, value_mode};
 use super::link_projections::{self, LinkWrites};
 use super::post_table_data::{IncomingRow, TransactionalInsert, insert_row_in_transaction};
@@ -199,7 +198,6 @@ impl Writer<'_> {
                 profile_name: self.request.profile_name.clone(),
                 table_name: item.table_name,
                 row,
-                computed: ComputedValues::Server,
                 actor: self.actor,
                 user_timezone: self.preferences.timezone.clone(),
                 phone_country: Some(self.preferences.phone_country.clone()),

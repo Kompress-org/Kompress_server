@@ -21,7 +21,6 @@ use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
 use crate::table_definition::post_table_definition;
 use crate::table_script::post_table_script;
-use crate::tables_data::operations::computed_value::ComputedValues;
 use crate::tables_data::operations::lookup_restore::{preview_lookup_restore, restore_lookups};
 use crate::tables_data::operations::post_table_data::{IncomingRow, TransactionalInsert};
 use crate::tables_data::operations::row_batch::RowBatch;
@@ -159,7 +158,6 @@ impl Fixture {
                 row: IncomingRow::Public(
                     data.into_iter().map(|(name, value)| (name.to_owned(), value)).collect(),
                 ),
-                computed: ComputedValues::Server,
                 actor: Uuid::nil(),
                 user_timezone: "UTC".into(),
                 phone_country: None,
@@ -192,7 +190,6 @@ impl Fixture {
                 None,
                 false,
                 &[],
-                ComputedValues::Server,
             )
             .await?;
         batch.commit().await
@@ -632,7 +629,11 @@ async fn locked_results_stay_until_the_lookups_are_restored(pool: sqlx::PgPool) 
 async fn a_manual_value_stays_and_an_automatic_one_follows(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     f.define("product", vec![column("price", "int")]).await;
-    f.define("offer", vec![column("product", "link(product)"), column("price", "int")]).await;
+    f.define(
+        "offer",
+        vec![column("product", "link(product)"), column("price", "int"), column("note", "text")],
+    )
+    .await;
     f.formula_with(
         "offer",
         "price",
@@ -646,6 +647,14 @@ async fn a_manual_value_stays_and_an_automatic_one_follows(pool: sqlx::PgPool) {
         operation: Some(Operation::Manual(CellValue { kind: Some(Kind::Integer(1)) })),
     };
     let manual = f.insert("offer", vec![("product", link(pen)), ("price", own)]).await;
+
+    // A missed refresh leaves a different stored price. An unrelated edit keeps it.
+    let price = f.physical("offer", "price").await;
+    f.lock("offer", automatic, RowLockLevel::Columns, vec![price]).await;
+    f.update("product", pen, vec![("price", int(4))]).await;
+    f.unlock("offer", automatic).await;
+    f.update("offer", automatic, vec![("note", text("draft"))]).await;
+    assert_eq!(f.read("offer", automatic, "price").await, "3");
 
     f.update("product", pen, vec![("price", int(5))]).await;
     assert_eq!(f.read("offer", automatic, "price").await, "5");

@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 use tonic::{Code, Status};
 use uuid::Uuid;
 
-use super::{computed_value::ComputedValues, put_table_data, row_history};
+use super::{put_table_data, row_history};
 use crate::auth::rbac::{self, action};
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
@@ -368,7 +368,7 @@ pub(crate) async fn correct(
         };
         Box::pin(put_table_data::put_table_data_attempt_with_transaction(
             pool, update, indexer, &preferences.timezone, Some(&preferences.phone_country),
-            false, &[], None, Some(actor), ComputedValues::Server, Some(&mut tx),
+            false, &[], None, Some(actor), Some(&mut tx),
             put_table_data::UpdatePurpose::CorrectLedgers([(target.id, ids[0]), (target.id, ids[1])]), None, None,
         )).await?;
     }

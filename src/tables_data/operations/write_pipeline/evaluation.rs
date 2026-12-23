@@ -1,9 +1,7 @@
 use common::proto::kompress::tables_data::ImportRowProblem;
 use common::steel::presence::DerivationDecision;
 
-use super::super::computed_value::{
-    ComparedValueSource, ComputedValues, request_value, values_match,
-};
+use super::super::computed_value::{ComparedValueSource, request_value, values_match};
 use super::super::computed_value_mismatch_status;
 use super::*;
 use crate::steel::{
@@ -22,7 +20,7 @@ impl<'a> ResolvedRow<'a> {
     pub async fn evaluate(
         mut self,
         tx: &mut Transaction<'_, Postgres>,
-        computed: ComputedValues,
+        evaluation: Evaluation,
     ) -> Result<EvaluatedRow<'a>, Status> {
         let schema = self.row.schema;
         if self.row.existing.is_some() {
@@ -32,7 +30,7 @@ impl<'a> ResolvedRow<'a> {
         // effective row and uses this cache throughout the evaluation.
         let mut linked = LinkedInputs::default();
         // A refresh that moves no result must not fail on a rule added later.
-        if computed != ComputedValues::Refreshed {
+        if evaluation == Evaluation::Save {
             schema
                 .derived
                 .check_presence(
@@ -46,7 +44,7 @@ impl<'a> ResolvedRow<'a> {
         }
         let mut timings = ScriptTimings::default();
         for script in &schema.scripts {
-            self.evaluate_one(tx, script, computed, &mut linked, &mut timings)
+            self.evaluate_one(tx, script, evaluation, &mut linked, &mut timings)
                 .await?;
         }
         Ok(EvaluatedRow {
@@ -59,7 +57,7 @@ impl<'a> ResolvedRow<'a> {
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
         script: &Script,
-        computed: ComputedValues,
+        evaluation: Evaluation,
         linked: &mut LinkedInputs,
         timings: &mut ScriptTimings,
     ) -> Result<(), Status> {
@@ -93,18 +91,6 @@ impl<'a> ResolvedRow<'a> {
                 })
             })
             .transpose()?;
-        if script.enforcement.is_strict()
-            && supplied.is_none()
-            && current.is_none()
-            && computed == ComputedValues::Supplied
-        {
-            return Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument,
-                "server-template-15659259e089",
-                &[("v0", label.to_owned())],
-            ));
-        }
-
         let decision = schema
             .derived
             .decision(tx, schema.id, name, &row.effective, linked)
@@ -146,29 +132,32 @@ impl<'a> ResolvedRow<'a> {
             }
         };
         row.effects.push((script.id, effects));
+        let stored_matches = || match current {
+            Some(value) => values_match(value, &automatic, mapping, ComparedValueSource::StoredRow),
+            None => Ok(false),
+        };
         let effective = match script.enforcement {
             ScriptEnforcement::Strict => {
-                match strict_result(computed, supplied, current, &automatic, mapping)? {
-                    StrictResult::Store => {
-                        row.changes.insert(name.clone(), automatic.clone());
-                        self.changed.insert(name.clone());
-                    }
-                    StrictResult::Unchanged => {}
-                    StrictResult::Mismatch(value, source) => {
-                        let (script, inputs) = snapshot::import_script_details(
-                            tx,
-                            script.id,
-                            &script.script,
-                            &table.schema_name,
-                            &table.table_name,
-                            id,
-                            &row.effective,
-                            decision,
-                            linked,
-                        )
-                        .await;
-                        return Err(mismatch(label, value, source, &automatic, script, inputs));
-                    }
+                if let Some(value) = supplied
+                    && !values_match(value, &automatic, mapping, ComparedValueSource::Request)?
+                {
+                    let (script, inputs) = snapshot::import_script_details(
+                        tx,
+                        script.id,
+                        &script.script,
+                        &table.schema_name,
+                        &table.table_name,
+                        id,
+                        &row.effective,
+                        decision,
+                        linked,
+                    )
+                    .await;
+                    return Err(mismatch(label, value, &automatic, script, inputs));
+                }
+                if supplied.is_some() || !stored_matches()? {
+                    row.changes.insert(name.clone(), automatic.clone());
+                    self.changed.insert(name.clone());
                 }
                 automatic
             }
@@ -177,7 +166,7 @@ impl<'a> ResolvedRow<'a> {
                 // Unrelated edits retain the stored result and its original evidence.
                 if let Some(stored) = row.existing
                     && mode.is_none()
-                    && computed != ComputedValues::Refreshed
+                    && evaluation == Evaluation::Save
                     && !mapping.row_currency.stored_currency_column().is_some_and(|key| self.changed.contains(key))
                     && !mapping.row_currency.amount_source().is_some_and(|source| self.changed.contains(&source.link_column))
                     && !schema.derived.own_row_inputs(name).iter().any(|key| {
@@ -205,14 +194,7 @@ impl<'a> ResolvedRow<'a> {
                     if previous.is_some() {
                         row.overrides.push((name.clone(), None));
                     }
-                    let same = computed == ComputedValues::Refreshed
-                        && match current {
-                            Some(value) => {
-                                values_match(value, &automatic, mapping, ComparedValueSource::StoredRow)?
-                            }
-                            None => false,
-                        };
-                    if !same {
+                    if evaluation == Evaluation::Save || !stored_matches()? {
                         row.changes.insert(name.clone(), automatic.clone());
                         self.changed.insert(name.clone());
                     }
@@ -250,74 +232,21 @@ impl<'a> ResolvedRow<'a> {
     }
 }
 
-enum StrictResult<'a> {
-    Store,
-    Unchanged,
-    Mismatch(&'a Cell, ComparedValueSource),
-}
-
-/// An explicit assertion is always binding, even for trusted internal writers.
-/// A partial public edit may omit an unchanged strict result only.
-fn strict_result<'a>(
-    policy: ComputedValues,
-    submitted: Option<&'a Cell>,
-    current: Option<&'a Cell>,
-    automatic: &Cell,
-    mapping: &TableColumnMapping,
-) -> Result<StrictResult<'a>, Status> {
-    if let Some(value) = submitted {
-        let source = ComparedValueSource::Request;
-        return Ok(if values_match(value, automatic, mapping, source)? {
-            StrictResult::Store
-        } else {
-            StrictResult::Mismatch(value, source)
-        });
-    }
-    if let Some(value) = current {
-        let source = ComparedValueSource::StoredRow;
-        if values_match(value, automatic, mapping, source)? {
-            return Ok(StrictResult::Unchanged);
-        }
-        if policy == ComputedValues::Supplied {
-            return Ok(StrictResult::Mismatch(value, source));
-        }
-    } else if policy == ComputedValues::Supplied {
-        return Err(crate::i18n::status_args(
-            tonic::Code::InvalidArgument,
-            "server-template-15659259e089",
-            &[("v0", mapping.display_name.clone())],
-        ));
-    }
-    Ok(StrictResult::Store)
-}
-
 fn mismatch(
     label: &str,
     value: &Cell,
-    source: ComparedValueSource,
     automatic: &Cell,
     script: String,
     script_inputs: Vec<common::proto::kompress::tables_data::ImportScriptInput>,
 ) -> Status {
-    let mismatch = match source {
-        ComparedValueSource::Request => computed_value_mismatch_status(
-            "server-detail-03b9bf6b9b80",
-            &[
-                ("v0", label.to_owned()),
-                ("v1", automatic.to_string()),
-                ("v2", value.to_string()),
-            ],
-        ),
-        ComparedValueSource::StoredRow => computed_value_mismatch_status(
-            "server-detail-75555d3e4e5c",
-            &[
-                ("v0", label.to_owned()),
-                ("v1", value.to_string()),
-                ("v2", automatic.to_string()),
-                ("v3", label.to_owned()),
-            ],
-        ),
-    };
+    let mismatch = computed_value_mismatch_status(
+        "server-detail-03b9bf6b9b80",
+        &[
+            ("v0", label.to_owned()),
+            ("v1", automatic.to_string()),
+            ("v2", value.to_string()),
+        ],
+    );
     common::grpc_error::with_import_row_problem(
         mismatch,
         &ImportRowProblem {

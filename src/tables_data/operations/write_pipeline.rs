@@ -490,6 +490,12 @@ pub(super) struct ResolvedRow<'a> {
     changed: HashSet<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Evaluation {
+    Save,
+    Refresh,
+}
+
 pub(super) struct EvaluatedRow<'a> {
     row: RowWrite<'a>,
     pub timings: evaluation::ScriptTimings,

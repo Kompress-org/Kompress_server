@@ -11,7 +11,6 @@ use crate::search::{
     with_search_index_priority,
 };
 use super::link_matching::ImportLinkResolver;
-use crate::tables_data::operations::computed_value::ComputedValues;
 use crate::catalog::shared::link_paths::LinkDisplayCache;
 use crate::tables_data::operations::post_table_data::{
     IncomingRow, TransactionalInsert, requires_serializable_insert, insert_row_in_transaction,
@@ -314,7 +313,6 @@ async fn apply_rows_in_transaction(
                     .map_err(|status| import_row_failure(status, row_index))?,
                 reference_match,
             },
-            computed: ComputedValues::Server,
             actor: actor_id,
             user_timezone: user_timezone.to_string(),
             phone_country: phone_country.map(str::to_string),

@@ -14,8 +14,7 @@ use crate::catalog::shared::table_resolution::{GLOBAL_SCHEMA_NAME, ResolvedTable
 use crate::column_types::conversion::{self, SaveContext};
 use crate::error::internal;
 use crate::ledgers::TouchedTarget;
-use crate::tables_data::operations::computed_value::ComputedValues;
-use crate::tables_data::operations::write_pipeline::{ExistingRow, WriteSchema, WriteTarget};
+use crate::tables_data::operations::write_pipeline::{Evaluation, ExistingRow, WriteSchema, WriteTarget};
 use crate::tables_data::operations::{link_positions, owned_history, put_table_data};
 use crate::tables_data::row_locks::{self, RowMutationKind};
 
@@ -118,7 +117,7 @@ pub(super) async fn row(
         .parse((PhysicalRow::from_storage(HashMap::new()), HashMap::new()))?
         .resolve(tx, target, &accepted, None)
         .await?
-        .evaluate(tx, ComputedValues::Refreshed)
+        .evaluate(tx, Evaluation::Refresh)
         .await
         .map_err(|status| refused(schema, id, status))?;
     let results = evaluated.changes().keys().cloned().collect::<Vec<_>>();

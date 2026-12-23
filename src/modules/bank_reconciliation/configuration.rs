@@ -15,7 +15,6 @@ use crate::catalog::shared::row_data::ColumnNames;
 use crate::column_types::money as amounts;
 use crate::search::IndexCommand;
 use crate::tables_data::grpc::UserTablePreferences;
-use crate::tables_data::operations::computed_value::ComputedValues;
 use crate::tables_data::operations::post_table_data::{IncomingRow, TransactionalInsert};
 use crate::tables_data::operations::row_batch::RowBatch;
 use crate::tables_data::retry::{
@@ -625,7 +624,6 @@ async fn save_batch_attempt(
             profile_name: profile.to_string(),
             table_name: tables::BINDINGS.to_string(),
             row: IncomingRow::Public(data),
-            computed: ComputedValues::Supplied,
             actor,
             user_timezone: preferences.timezone.clone(),
             phone_country: Some(preferences.phone_country.clone()),
@@ -640,7 +638,7 @@ async fn save_batch_attempt(
                 data,
                 expected_revision: model::id(&draft.revision)?,
             }, actor, &preferences.timezone, Some(&preferences.phone_country),
-            true, affected_profiles, ComputedValues::Supplied,
+            true, affected_profiles,
         ).await?;
         id
     };
@@ -664,7 +662,7 @@ async fn save_batch_attempt(
         if source.id.is_empty() {
             batch.insert(TransactionalInsert {
                 profile_name: profile.to_string(), table_name: tables::SOURCES.to_string(),
-                row: IncomingRow::Public(data), computed: ComputedValues::Supplied,
+                row: IncomingRow::Public(data),
                 actor, user_timezone: preferences.timezone.clone(),
                 phone_country: Some(preferences.phone_country.clone()),
             }).await?;
@@ -674,7 +672,7 @@ async fn save_batch_attempt(
                     profile_name: profile.to_string(), table_name: tables::SOURCES.to_string(),
                     id: model::id(&source.id)?, data, expected_revision: model::id(&source.revision)?,
                 }, actor, &preferences.timezone, Some(&preferences.phone_country),
-                false, &[], ComputedValues::Supplied,
+                false, &[],
             ).await?;
         }
     }
