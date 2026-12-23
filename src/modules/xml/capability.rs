@@ -3,6 +3,7 @@ use tonic::Status;
 
 use crate::capabilities::contracts::{
     Capability, ColumnRestrictions, DefinitionContext, DefinitionPhase, ModuleContext,
+    TableGroup,
 };
 use crate::table_definition::managed_table::ManagedColumnDefinition;
 
@@ -21,6 +22,14 @@ impl Capability for XmlCapability {
 
     fn id(&self) -> &'static str {
         super::ID
+    }
+
+    fn table_group(&self) -> TableGroup {
+        TableGroup::new(
+            self.id(),
+            "XML",
+            &[("sk", "XML"), ("cs", "XML"), ("hu", "XML")],
+        )
     }
 
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {

@@ -433,10 +433,10 @@ async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPoo
         td::ManagedTableKind::Dynamic as i32
     );
     assert!(!catalog.tables[0].global);
-    assert_eq!(
-        catalog.tables[0].group,
-        Some(td::profile_tree_response::table::Group::ModuleId("documents_text".into()))
-    );
+    assert!(matches!(
+        &catalog.tables[0].group,
+        Some(td::profile_tree_response::table::Group::Module(module)) if module.id == "documents"
+    ));
     let structure = server::table_structure::get_table_structure(
         &pool,
         table_structure::GetTableStructureRequest {

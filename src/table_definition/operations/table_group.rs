@@ -1,7 +1,7 @@
 //! What each table is listed with, so clients can keep related tables together.
 
 use super::get_table_catalog::CatalogTable;
-use crate::capabilities::runtime::TableOwner;
+use crate::capabilities::runtime::registry;
 use common::proto::kompress::table_definition::profile_tree_response::table::Group;
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
@@ -49,15 +49,16 @@ fn groups(origins: &[TableOrigin], tables: &[CatalogTable]) -> HashMap<i64, Grou
         .iter()
         .filter_map(|origin| origin.root_table_id)
         .collect::<HashSet<_>>();
+    let modules = registry();
     origins
         .iter()
         .filter_map(|origin| {
             let module = origin
                 .owner_module
                 .as_deref()
-                .filter(|owner| !matches!(TableOwner::try_from(*owner), Ok(TableOwner::Core)));
+                .and_then(|owner| modules.table_group(owner));
             let group = if let Some(module) = module {
-                Group::ModuleId(module.to_string())
+                Group::Module(module.to_proto())
             } else {
                 let root = origin
                     .root_table_id
@@ -105,6 +106,7 @@ mod tests {
             table(4, "adresar"),
             table(5, "quantity_ledger"),
             table(6, "doc_runs"),
+            table(7, "poznamky"),
         ];
         let origins = [
             origin(1, None, None),
@@ -113,16 +115,22 @@ mod tests {
             origin(4, None, None),
             origin(5, None, Some("core")),
             origin(6, None, Some("documents")),
+            origin(7, None, Some("documents_text")),
         ];
 
         let groups = groups(&origins, &tables);
 
         let invoice = Group::TemplateRootTable("Faktura".into());
+        let module = |table_id: i64| match groups.get(&table_id) {
+            Some(Group::Module(module)) => Some((module.id.as_str(), module.title.as_str())),
+            _ => None,
+        };
         assert_eq!(groups.get(&1), Some(&invoice));
         assert_eq!(groups.get(&2), Some(&invoice));
-        assert_eq!(groups.get(&3), Some(&Group::ModuleId("xml".into())));
+        assert_eq!(module(3), Some(("xml", "XML")));
         assert_eq!(groups.get(&4), None);
         assert_eq!(groups.get(&5), None);
-        assert_eq!(groups.get(&6), Some(&Group::ModuleId("documents".into())));
+        assert_eq!(module(6), Some(("documents", "Documents")));
+        assert_eq!(module(7), module(6));
     }
 }
