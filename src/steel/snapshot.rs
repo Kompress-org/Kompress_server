@@ -198,7 +198,7 @@ pub async fn prepare_script_context(
     Ok(SteelContext::new(
         column_values,
         aggregate_values,
-        row_data.keys().cloned().collect::<HashSet<_>>(),
+        row_data.iter().filter(|(_, value)| !value.is_empty()).map(|(name, _)| name.clone()).collect(),
         target_money_currency,
     )
     .with_own_column_values(own_column_values)
@@ -285,7 +285,7 @@ async fn explain_script_reads(
             let info = dependency.context_info.clone().ok_or_else(missing_dependency_context)?;
             let info: ScriptDependencyContext = serde_json::from_value(info).map_err(crate::error::internal)?;
             let (column, row, aggregate, aggregated_rows) = match (&read.aggregate, info) {
-                (None, ScriptDependencyContext::ColumnAccess { column, name_in_script })
+                (None, ScriptDependencyContext::ColumnAccess { column, name_in_script, .. })
                     if column == read.column
                         && if read.own_row {
                             dependency.link_column.is_none()

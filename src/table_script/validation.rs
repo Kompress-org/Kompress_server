@@ -317,7 +317,7 @@ pub(crate) fn validate_no_target_column_self_reference(
     for dependency in dependencies {
         let DependencyType::ColumnAccess {
             column,
-            origin: ColumnAccessOrigin::OwnRow,
+            origin: ColumnAccessOrigin::OwnRow | ColumnAccessOrigin::Presence,
         } = &dependency.dependency_type
         else {
             continue;
@@ -543,7 +543,7 @@ fn resolve_column_access(
     origin: ColumnAccessOrigin,
 ) -> Result<crate::script_support::link_resolution::ResolvedLink, Status> {
     match origin {
-        ColumnAccessOrigin::OwnRow => Ok(resolver.own_table()),
+        ColumnAccessOrigin::OwnRow | ColumnAccessOrigin::Presence => Ok(resolver.own_table()),
         ColumnAccessOrigin::Link => resolver
             .resolve_stored(name_in_script)
             .map_err(Status::from),

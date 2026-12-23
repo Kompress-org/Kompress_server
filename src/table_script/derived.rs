@@ -14,6 +14,8 @@ use crate::steel::snapshot::LinkedInputs;
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Input {
     SameRow(String),
+    // A presence test follows its input but must also run when it is empty.
+    Presence(String),
     LinkedRow { link_column: String, column: String },
 }
 
@@ -65,7 +67,7 @@ pub fn effective_requirements(
             };
             outputs.insert(derived.output.clone());
             for input in &derived.inputs {
-                if *input == Input::SameRow(derived.output.clone()) {
+                if matches!(input, Input::Presence(_)) || *input == Input::SameRow(derived.output.clone()) {
                     continue;
                 }
                 let was_present = requirements.contains_key(input);
@@ -156,7 +158,7 @@ fn script_inputs(
     link: Option<String>,
     own_table: bool,
 ) -> Result<Vec<Input>, Status> {
-    let ScriptDependencyContext::ColumnAccess { column, .. } = context else {
+    let ScriptDependencyContext::ColumnAccess { column, presence_only, .. } = context else {
         return Ok(Vec::new());
     };
     match link {
@@ -168,6 +170,7 @@ fn script_inputs(
             },
         ]),
         None if own_table && column == output => Ok(Vec::new()),
+        None if own_table && presence_only => Ok(vec![Input::Presence(column)]),
         None if own_table => Ok(vec![Input::SameRow(column)]),
         None => Err(crate::error::internal("Linked input has no link column")),
     }
@@ -380,7 +383,7 @@ impl DerivedModel {
                 .position(|column| {
                     column.inputs.iter().all(|input| {
                         let name = match input {
-                            Input::SameRow(name) => name,
+                            Input::SameRow(name) | Input::Presence(name) => name,
                             Input::LinkedRow { link_column, .. } => link_column,
                         };
                         name == &column.output || !pending.iter().any(|other| &other.output == name)
@@ -411,7 +414,7 @@ impl DerivedModel {
         self.columns.iter().flat_map(|column| {
             std::iter::once(column.output.as_str()).chain(column.inputs.iter().map(|input| {
                 match input {
-                    Input::SameRow(column) => column.as_str(),
+                    Input::SameRow(column) | Input::Presence(column) => column.as_str(),
                     Input::LinkedRow { link_column, .. } => link_column.as_str(),
                 }
             }))
@@ -428,7 +431,7 @@ impl DerivedModel {
                     .inputs
                     .iter()
                     .map(|input| match input {
-                        Input::SameRow(column) => column.as_str(),
+                        Input::SameRow(column) | Input::Presence(column) => column.as_str(),
                         Input::LinkedRow { link_column, .. } => link_column.as_str(),
                     })
                     .collect()
@@ -467,6 +470,7 @@ impl DerivedModel {
         linked: &mut LinkedInputs,
     ) -> Result<bool, Status> {
         match input {
+            Input::Presence(_) => Ok(true),
             Input::SameRow(column) => Ok(row.get(column).is_some_and(|value| !value.is_empty())),
             Input::LinkedRow {
                 link_column,
@@ -534,6 +538,7 @@ impl DerivedModel {
                 continue;
             }
             let (label, key, args) = match &input {
+                Input::Presence(_) => continue,
                 Input::SameRow(column) => {
                     let label = self.display(table_id, column)?.to_owned();
                     let output = outputs.iter().next().ok_or_else(|| {
@@ -618,7 +623,7 @@ mod tests {
             dependencies: vec![GraphDependency {
                 script_id: 1,
                 context: ScriptDependencyContext::ColumnAccess {
-                    column: "amount".into(), name_in_script: "orders".into(),
+                    column: "amount".into(), name_in_script: "orders".into(), presence_only: false,
                 },
                 link_column_id: None,
                 target_table_id: 10,
@@ -715,6 +720,7 @@ mod tests {
             ScriptDependencyContext::ColumnAccess {
                 column: "total".into(),
                 name_in_script: "orders".into(),
+                presence_only: false,
             },
         ] {
             assert!(
@@ -728,6 +734,7 @@ mod tests {
             ScriptDependencyContext::ColumnAccess {
                 column: "total".into(),
                 name_in_script: "parent".into(),
+                presence_only: false,
             },
             Some("parent".into()),
             true,
