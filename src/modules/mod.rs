@@ -25,7 +25,7 @@ pub mod eshop;
 
 #[cfg(not(feature = "custom_eshop"))]
 pub mod eshop {
-    use crate::capabilities::contracts::Capability;
+    use crate::capabilities::contracts::{Capability, TableGroup};
 
     #[derive(Clone, Copy)]
     pub(crate) struct EshopCapability;
@@ -42,6 +42,10 @@ pub mod eshop {
 
         fn id(&self) -> &'static str {
             "eshop"
+        }
+
+        fn table_group(&self) -> TableGroup {
+            TableGroup::new(self.id(), "Eshop", &[])
         }
     }
 }

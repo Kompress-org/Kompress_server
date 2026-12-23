@@ -3,7 +3,7 @@ pub mod template;
 
 use crate::capabilities::contracts::{
     Capability, DefinitionContext, DefinitionPhase, ModuleContext, ProfileCopyContext,
-    ProfileCopyPhase, RowContext, RowPhase,
+    ProfileCopyPhase, RowContext, RowPhase, TableGroup,
 };
 use crate::documents::{DocumentFormat, lifecycle};
 use sqlx::{Postgres, Transaction};
@@ -24,6 +24,10 @@ impl Capability for TextCapability {
 
     fn id(&self) -> &'static str {
         DocumentFormat::PlainText.module_id()
+    }
+
+    fn table_group(&self) -> TableGroup {
+        crate::documents::tables::TABLE_GROUP
     }
     fn tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> {
         tables::declarations()
