@@ -608,3 +608,40 @@ async fn locked_inputs_include_ledgers_and_conversions(pool: sqlx::PgPool) {
         },
     ]);
 }
+
+#[sqlx::test(migrations = false)]
+async fn recorded_conversion_names_the_line_blocking_a_price_edit(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    converted_line(&f).await;
+    f.set_up("rate_sources", vec![
+        ("foreign_currency", text("USD")),
+        ("source_id", text("ecb")),
+        ("is_default", cell(Kind::Boolean(true))),
+    ]).await;
+    let date = |day: &str| cell(Kind::Temporal(day.into()));
+    let usd = |amount: &str| cell(Kind::Money(Money { amount: amount.into(), currency: "USD".into() }));
+    let rate = f.insert("custom_rates", vec![
+        ("rate_date", date("2026-01-09")),
+        ("accounting_currency", text("EUR")),
+        ("accounting_units", cell(Kind::Decimal("1".into()))),
+        ("foreign_currency", text("USD")),
+        ("foreign_units", cell(Kind::Decimal("1.10".into()))),
+    ]).await;
+    let product = f.insert("product", vec![("price", usd("110"))]).await;
+    let line = f.insert("line", vec![
+        ("product", link(product)),
+        ("issued", date("2026-01-10")),
+        ("Cost in EUR rate mode", text("rate")),
+        ("Cost in EUR rate", link(rate)),
+    ]).await;
+    assert_eq!(f.read("line", line, "Cost in EUR").await, "100.00");
+    let direct = f.try_update("line", line, vec![("issued", date("2026-01-11"))]).await.unwrap_err();
+    assert_eq!(direct.metadata().get("kompress-message-key").unwrap(), "server-conversion-final");
+    let error = f.try_update("product", product, vec![("price", usd("220"))]).await.unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert_eq!(error.message(), crate::i18n::status_args(
+        error.code(), "server-live-result-refused",
+        &[("table", "line".into()), ("row", line.to_string()), ("reason", direct.message().into())],
+    ).message());
+    assert_eq!(f.read("product", product, "price").await, "110.00");
+}

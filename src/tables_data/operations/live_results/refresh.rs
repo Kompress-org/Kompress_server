@@ -191,10 +191,12 @@ impl Row {
                     table_definition_id: schema.id, source, names: &schema.names, record_id: id, actor,
                 };
                 let saved = saving.as_ref().map_or(self.saved.as_slice(), |save| save.before);
+                let editing = saving.is_some();
+                let explain = |status| if editing { status } else { refused(schema, id, status) };
                 let mut plan = conversion::plan_settlement(
                     tx, std::slice::from_ref(&schema.conversions[*index]), &self.currencies,
                     &context, saved.get(*index).map(std::slice::from_ref),
-                ).await?;
+                ).await.map_err(explain)?;
                 if let Some(save) = saving {
                     if let Some(history) = save.history {
                         history.before_settlement(tx, &mut plan, save.wrote_data).await?;
@@ -216,7 +218,7 @@ impl Row {
                     self.changed.extend(plan.changed_columns().iter().cloned());
                     changes.push(Change::inputs(schema.id, id, plan.changed_columns().clone(), &before));
                 }
-                conversion::apply_settlement(tx, plan, &context).await?;
+                conversion::apply_settlement(tx, plan, &context).await.map_err(explain)?;
                 return Ok((changes, ledgers));
             }
             Output::Script(name) => name,
