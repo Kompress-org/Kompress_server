@@ -16,8 +16,6 @@ mod capability;
 mod correction;
 mod format;
 pub mod grpc;
-mod incoming_invoice;
-mod invoice_validation;
 mod local_validation;
 mod postman;
 mod presets;
@@ -28,6 +26,7 @@ mod review;
 mod service;
 mod storage;
 mod transport;
+mod ubl;
 
 pub(crate) use capability::EinvoicingCapability;
 pub(crate) use correction::posting::{POSTING_MODULES, inserts_invoice_lines, nonfinancial as nonfinancial_correction};

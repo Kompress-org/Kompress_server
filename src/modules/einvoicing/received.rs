@@ -49,7 +49,7 @@ pub(super) const DOCUMENT_KEY: &str = "received_invoices_document_key";
 /// when the document could not be imported.
 pub(super) fn number(xml: &str) -> Option<String> {
     let document = crate::modules::xml::parse(xml).ok()?;
-    super::incoming_invoice::Node(&document).value("ID").ok().map(str::to_owned)
+    super::ubl::Node(&document).value("ID").ok().map(str::to_owned)
 }
 
 /// Words shown in capitals in the default column names.

@@ -127,7 +127,9 @@ The SAPI-SK test service fills public demo credentials. Use only sample data.
 
 ## Provider validation before sending
 
-Review and issuance use built-in and [optional local checks](peppol_validation.md).
+Table formulas calculate invoice amounts. Kompress checks the configured
+format and routing rules. Reviewers can also use [optional local checks](peppol_validation.md).
+The digital postman validates the exact XML before sending.
 `CheckDocument` indicates when a provider check is required. Only **Send**
 transmits the full XML to the provider, even if the validation result blocks
 submission. Validation uses the same credentials as submission, consumes no
