@@ -1007,8 +1007,21 @@ async fn portable_blueprint_round_trips_lifecycle_policies_and_accepts_legacy_bl
     set_table_lifecycle_policy(&source_pool, &source_profile, "orders", order_policy.clone(), 1)
         .await
         .expect("set orders policy");
+    let lines = server::catalog::shared::table_resolution::resolve_visible_table(
+        &*source_pool, &source_profile, "order_lines",
+    ).await.unwrap();
+    server::table_script::post_table_script(
+        &source_pool,
+        common::proto::kompress::table_script::PostTableScriptRequest {
+            table_definition_id: lines.table_definition_id,
+            target_column: "Note".into(),
+            script: r#"(string-append "Issued" "")"#.into(),
+            ..Default::default()
+        },
+    ).await.unwrap();
     let line_policy = TableLifecyclePolicy {
         owner_link_column: Some("Parent Order".into()),
+        live_when_locked: ["Note".into()].into_iter().collect(),
         ..TableLifecyclePolicy::default()
     };
     set_table_lifecycle_policy(&source_pool, &source_profile, "order_lines", line_policy, 1)
@@ -1033,6 +1046,20 @@ async fn portable_blueprint_round_trips_lifecycle_policies_and_accepts_legacy_bl
         .find(|table| table.name == "order_lines")
         .unwrap();
     assert_eq!(exported_lines.lifecycle_policy.owner_link_column.as_deref(), Some("Parent Order"));
+    assert!(exported_lines.lifecycle_policy.live_when_locked.contains("Note"));
+
+    let copy = unique_profile_name();
+    server::table_definition::copy_profile(&source_pool, common::proto::kompress::table_definition::CopyProfileRequest {
+        source_profile_name: source_profile.clone(), target_profile_name: copy.clone(),
+        table_names: vec!["orders".into(), "order_lines".into()],
+    }).await.unwrap();
+    let copied = server::catalog::shared::table_resolution::resolve_visible_table(
+        &*source_pool, &copy, "order_lines",
+    ).await.unwrap();
+    assert_eq!(
+        load_table_lifecycle_policy(&source_pool, copied.table_definition_id).await.unwrap(),
+        load_table_lifecycle_policy(&source_pool, lines.table_definition_id).await.unwrap(),
+    );
 
     let plan = plan_profile_blueprint_import(
         &target_pool,
@@ -1100,6 +1127,8 @@ async fn portable_blueprint_round_trips_lifecycle_policies_and_accepts_legacy_bl
     .await
     .unwrap();
     assert_eq!(imported_line_policy.owner_link_column.as_deref(), Some(parent_physical.as_str()));
+    let note = crate::common::resolve_db_column_name(&target_pool, &target_profile, "order_lines", "Note").await;
+    assert!(imported_line_policy.live_when_locked.contains(&note));
 
     // Legacy v5 blueprints without ownership use the default policy.
     let legacy_json = serde_json::json!({

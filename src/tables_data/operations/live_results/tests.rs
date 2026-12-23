@@ -26,7 +26,7 @@ use crate::tables_data::operations::lookup_restore::{preview_lookup_restore, res
 use crate::tables_data::operations::post_table_data::{IncomingRow, TransactionalInsert};
 use crate::tables_data::operations::row_batch::RowBatch;
 use crate::tables_data::row_locks::{self, RowLockLevel, RowLockSpec};
-use crate::tables_data::{delete_table_data, get_table_data};
+use crate::tables_data::{delete_table_data, get_table_data, write_transaction};
 
 const PROFILE: &str = "live_results";
 
@@ -254,7 +254,7 @@ impl Fixture {
         };
         let mut tx = self.pool.begin().await.unwrap();
         row_locks::acquire_row_lock(&mut tx, &source, schema, definition, id, spec).await.unwrap();
-        tx.commit().await.unwrap();
+        write_transaction::commit(tx, None).await.unwrap();
     }
 
     async fn unlock(&self, table: &str, id: i64) {
@@ -264,7 +264,7 @@ impl Fixture {
         row_locks::release_row_lock(&mut tx, &source, schema, definition, id, "test", "lock", None)
             .await
             .unwrap();
-        tx.commit().await.unwrap();
+        write_transaction::commit(tx, None).await.unwrap();
     }
 
     async fn physical(&self, table: &str, name: &str) -> String {
@@ -663,3 +663,75 @@ async fn formulas_that_never_settle_are_refused(pool: sqlx::PgPool) {
 
 mod holds;
 mod history;
+mod chosen;
+mod random;
+
+fn posted(name: &str, targets: &[(&str, &str)]) -> ColumnDefinition {
+    let posting = |&(link, target): &(&str, &str)| LedgerPostingDefinition {
+        link_column: link.into(),
+        target_column: target.into(),
+        ..Default::default()
+    };
+    ColumnDefinition { ledger_postings: targets.iter().map(posting).collect(), ..money(name) }
+}
+
+fn balance(name: &str) -> ColumnDefinition {
+    ColumnDefinition { quantity_ledger: true, ..money(name) }
+}
+
+/// The tax is calculated from a posted base and is itself posted onward.
+#[sqlx::test(migrations = false)]
+async fn a_result_calculated_from_a_posting_is_posted_onward(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("invoice", vec![column("number", "text"), balance("total")]).await;
+    f.define(
+        "vat",
+        vec![
+            column("invoice", "link(invoice)"),
+            column("rate", "int"),
+            balance("base"),
+            posted("tax", &[("invoice", "total")]),
+        ],
+    )
+    .await;
+    f.define(
+        "line",
+        vec![
+            column("invoice", "link(invoice)"),
+            column("vat", "link(vat)"),
+            posted("amount", &[("vat", "base"), ("invoice", "total")]),
+        ],
+    )
+    .await;
+    f.formula(
+        "vat",
+        "tax",
+        r#"(money-mul (steel_get_column "base") (decimal-div (steel_get_column "rate") 100))"#,
+    )
+    .await;
+    let invoice = f.insert("invoice", vec![("number", text("1"))]).await;
+    let vat = |rate| vec![("invoice", link(invoice)), ("rate", int(rate))];
+    let low = f.insert("vat", vat(5)).await;
+    let high = f.insert("vat", vat(23)).await;
+    let line = |vat, amount| {
+        vec![("invoice", link(invoice)), ("vat", link(vat)), ("amount", eur(amount))]
+    };
+
+    let first = f.insert("line", line(high, "10.00")).await;
+    assert_eq!(f.read("vat", high, "tax").await, "2.30");
+    assert_eq!(f.read("invoice", invoice, "total").await, "12.30");
+    let second = f.insert("line", line(high, "20.00")).await;
+    assert_eq!(f.read("invoice", invoice, "total").await, "36.90");
+    f.update("line", first, vec![("amount", eur("30.00"))]).await;
+    assert_eq!(f.read("invoice", invoice, "total").await, "61.50");
+    f.delete("line", second).await;
+    let second = f.insert("line", line(low, "20.00")).await;
+    assert_eq!(f.read("vat", high, "tax").await, "6.90");
+    assert_eq!(f.read("vat", low, "tax").await, "1.00");
+    assert_eq!(f.read("invoice", invoice, "total").await, "57.90");
+    f.update("vat", high, vec![("rate", int(19))]).await;
+    assert_eq!(f.read("invoice", invoice, "total").await, "56.70");
+    f.delete("line", first).await;
+    f.delete("line", second).await;
+    assert_eq!(f.read("invoice", invoice, "total").await, "0.00");
+}

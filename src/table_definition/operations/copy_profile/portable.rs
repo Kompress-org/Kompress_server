@@ -1405,11 +1405,13 @@ fn declare_from_recipe(
         })?;
         *physical = column.display_name.clone();
     }
-    for physical in std::mem::take(&mut lifecycle_policy.nonnegative_ledger_columns) {
-        let column = by_physical.get(physical.as_str()).ok_or_else(|| {
-            export_error(&contract.name, format!("unknown restricted ledger column {physical}"))
-        })?;
-        lifecycle_policy.nonnegative_ledger_columns.insert(column.display_name.clone());
+    for names in [&mut lifecycle_policy.nonnegative_ledger_columns, &mut lifecycle_policy.live_when_locked] {
+        for physical in std::mem::take(names) {
+            let column = by_physical.get(physical.as_str()).ok_or_else(|| {
+                export_error(&contract.name, format!("unknown lifecycle column {physical}"))
+            })?;
+            names.insert(column.display_name.clone());
+        }
     }
     let mut qr_input_config = contract.qr_input_config.clone();
     for mapping in &mut qr_input_config.field_mappings {
@@ -2794,6 +2796,11 @@ async fn apply_blueprint(
     for table in &created {
         let id = table_id(&ids, table.global, &table.name)?;
         store_scripts(tx, id, &table.scripts, &mut script_changes).await?;
+        if !table.lifecycle_policy.is_default() {
+            crate::table_definition::lifecycle_policy::restore_lifecycle_policy_in_tx(
+                tx, id, &table.lifecycle_policy,
+            ).await?;
+        }
     }
     // Rules name columns, so they are checked once every column exists.
     for table in &created {
@@ -3344,14 +3351,6 @@ async fn restore_declared_settings(
         let (_, physical) = physical_column(tx, table_id, &validation.column).await?;
         crate::catalog::module_tables::processing::restore_validation_changes(
             tx, table_id, &physical, validation,
-        )
-        .await?;
-    }
-    if !table.lifecycle_policy.is_default() {
-        crate::table_definition::lifecycle_policy::restore_lifecycle_policy_in_tx(
-            tx,
-            table_id,
-            &table.lifecycle_policy,
         )
         .await?;
     }
