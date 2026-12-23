@@ -122,6 +122,7 @@ async fn mapped_invoice(
         "einvoices",
         &[
             ("Number", reference),
+            ("Currency code", "EUR"),
             ("Type code", "380"),
             ("Issue date", &day),
             ("Due date", &day),

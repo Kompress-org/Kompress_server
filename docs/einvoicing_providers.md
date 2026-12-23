@@ -59,7 +59,7 @@ and invoice number in their own fields.
 |---|---|---|
 | 1. `einvoice_parties` | Create two rows with **Name**, **Street**, **City**, **Postal code**, **Country**. A is `Kompress Sandbox A`, `Testovacia 1`, `Bratislava`, `81101`, `SK`. B is `Kompress Sandbox B`, `Testovacia 2`, `Žilina`, `01001`, `SK`. | Supplier and customer names and addresses |
 | Both party rows | From your sandbox `0245:<DIČ>`, enter the ten digits in both **Tax ID** and **Electronic address**. Set **Electronic address scheme** to `0245`, **Registration ID** (test IČO) to `12345679` and **VAT ID** to `SK<DIČ>`. | `EndpointID` uses **Electronic address** and its `schemeID`. Legal and VAT identifiers map to separate `CompanyID` elements. |
-| 2. `einvoices` | Link **Seller** to A and **Buyer** to B. Use a fresh **Number** such as `KOMPRESS-CHAIRS-1`, today for **Issue date**, **Delivery date** and **Due date**, **Type code** `380`, **Buyer reference** `SANDBOX`, **Payment means** `10`. | Invoice `ID`, parties, dates and `PaymentMeansCode` |
+| 2. `einvoices` | Link **Seller** to A and **Buyer** to B. Set **Currency code** to EUR. Use a fresh **Number** such as `KOMPRESS-CHAIRS-1`, today for **Issue date**, **Delivery date** and **Due date**, **Type code** `380`, **Buyer reference** `SANDBOX`, **Payment means** `10`. | Invoice `ID`, parties, dates and `PaymentMeansCode` |
 | 3. `einvoice_vat` | Link **Invoice** to the saved invoice. **VAT category** `S`, **VAT rate** `23`. | One `TaxSubtotal` |
 | 4. `einvoice_lines` | Link **Invoice** to the same invoice and **VAT row** to the row from step 3. **Line ID** `1`, **Item** `Stolička`, **Quantity** `2`, **Unit** `H87`, **Unit price** `10.00`. | One `InvoiceLine` with VAT category `S` and rate `23` from the linked row |
 
@@ -71,9 +71,10 @@ Create one VAT row per combination of rate, category and reason on each
 invoice. Fill in **Exemption reason** for exemptions and reverse charge.
 Leave it blank for normal rates, including the chairs. There is no reason code.
 
-This blueprint uses EUR only. **Currency code** accepts nothing else, so an
-invoice in another currency is refused on import. Leave it empty to send
-EUR. Import keeps the supplier's amounts. Link each imported line to its
+Set **Currency code** on the seller in `einvoice_parties` to prefill new
+invoices. Choose or change it on `einvoices` before adding VAT rows and
+lines. Credit notes start in the original invoice's currency. Import keeps
+the document currency and amounts. Link each imported line to its
 VAT row before sending that invoice.
 
 In **E-invoicing → Check and send**, select **eFaktúra** and enter the

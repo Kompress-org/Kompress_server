@@ -591,8 +591,7 @@
           },
           {
             "column": "Currency code",
-            "path": "cbc:DocumentCurrencyCode",
-            "value": "EUR"
+            "path": "cbc:DocumentCurrencyCode"
           },
           {
             "column": "Buyer reference",
@@ -715,8 +714,9 @@
             "path": "cac:TaxTotal/cbc:TaxAmount"
           },
           {
-            "path": "cac:TaxTotal/cbc:TaxAmount/@currencyID",
-            "value": "EUR"
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:TaxTotal/cbc:TaxAmount/@currencyID"
           },
           {
             "column": "Credit note",
@@ -728,16 +728,20 @@
             "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount"
           },
           {
+            "column": "Currency code",
+            "direction": "export",
             "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount/@currencyID",
-            "value": "EUR"
+            "via_column": "Credit note"
           },
           {
             "column": "Tax amount",
             "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount"
           },
           {
+            "column": "Currency code",
+            "direction": "export",
             "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount/@currencyID",
-            "value": "EUR"
+            "via_column": "Credit note"
           },
           {
             "column": "VAT category",
@@ -760,32 +764,36 @@
             "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount"
           },
           {
-            "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount/@currencyID",
-            "value": "EUR"
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount/@currencyID"
           },
           {
             "column": "Tax exclusive total",
             "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount"
           },
           {
-            "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount/@currencyID",
-            "value": "EUR"
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount/@currencyID"
           },
           {
             "column": "Tax inclusive total",
             "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount"
           },
           {
-            "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount/@currencyID",
-            "value": "EUR"
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount/@currencyID"
           },
           {
             "column": "Tax inclusive total",
             "path": "cac:LegalMonetaryTotal/cbc:PayableAmount"
           },
           {
-            "path": "cac:LegalMonetaryTotal/cbc:PayableAmount/@currencyID",
-            "value": "EUR"
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:PayableAmount/@currencyID"
           },
           {
             "column": "Credit note",
@@ -810,8 +818,10 @@
             "path": "cac:CreditNoteLine/cbc:LineExtensionAmount"
           },
           {
+            "column": "Currency code",
+            "direction": "export",
             "path": "cac:CreditNoteLine/cbc:LineExtensionAmount/@currencyID",
-            "value": "EUR"
+            "via_column": "Credit note"
           },
           {
             "column": "Item",
@@ -838,8 +848,10 @@
             "path": "cac:CreditNoteLine/cac:Price/cbc:PriceAmount"
           },
           {
+            "column": "Currency code",
+            "direction": "export",
             "path": "cac:CreditNoteLine/cac:Price/cbc:PriceAmount/@currencyID",
-            "value": "EUR"
+            "via_column": "Credit note"
           }
         ],
         "root": "CreditNote",
@@ -893,8 +905,7 @@
           },
           {
             "column": "Currency code",
-            "path": "cbc:DocumentCurrencyCode",
-            "value": "EUR"
+            "path": "cbc:DocumentCurrencyCode"
           },
           {
             "column": "Buyer reference",
@@ -1038,8 +1049,9 @@
             "path": "cac:TaxTotal/cbc:TaxAmount"
           },
           {
-            "path": "cac:TaxTotal/cbc:TaxAmount/@currencyID",
-            "value": "EUR"
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:TaxTotal/cbc:TaxAmount/@currencyID"
           },
           {
             "column": "Invoice",
@@ -1051,16 +1063,20 @@
             "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount"
           },
           {
+            "column": "Currency code",
+            "direction": "export",
             "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount/@currencyID",
-            "value": "EUR"
+            "via_column": "Invoice"
           },
           {
             "column": "Tax amount",
             "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount"
           },
           {
+            "column": "Currency code",
+            "direction": "export",
             "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount/@currencyID",
-            "value": "EUR"
+            "via_column": "Invoice"
           },
           {
             "column": "VAT category",
@@ -1083,32 +1099,36 @@
             "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount"
           },
           {
-            "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount/@currencyID",
-            "value": "EUR"
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount/@currencyID"
           },
           {
             "column": "Tax exclusive total",
             "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount"
           },
           {
-            "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount/@currencyID",
-            "value": "EUR"
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount/@currencyID"
           },
           {
             "column": "Tax inclusive total",
             "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount"
           },
           {
-            "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount/@currencyID",
-            "value": "EUR"
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount/@currencyID"
           },
           {
             "column": "Tax inclusive total",
             "path": "cac:LegalMonetaryTotal/cbc:PayableAmount"
           },
           {
-            "path": "cac:LegalMonetaryTotal/cbc:PayableAmount/@currencyID",
-            "value": "EUR"
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:PayableAmount/@currencyID"
           },
           {
             "column": "Invoice",
@@ -1133,8 +1153,10 @@
             "path": "cac:InvoiceLine/cbc:LineExtensionAmount"
           },
           {
+            "column": "Currency code",
+            "direction": "export",
             "path": "cac:InvoiceLine/cbc:LineExtensionAmount/@currencyID",
-            "value": "EUR"
+            "via_column": "Invoice"
           },
           {
             "column": "Item",
@@ -1161,8 +1183,10 @@
             "path": "cac:InvoiceLine/cac:Price/cbc:PriceAmount"
           },
           {
+            "column": "Currency code",
+            "direction": "export",
             "path": "cac:InvoiceLine/cac:Price/cbc:PriceAmount/@currencyID",
-            "value": "EUR"
+            "via_column": "Invoice"
           }
         ],
         "root": "Invoice",
@@ -1189,10 +1213,19 @@
           "name": "Quantity"
         },
         {
-          "currency": "EUR",
           "field_type": "money",
           "name": "Line amount",
-          "rounding": "half_up"
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "locked_to_source",
+              "source": {
+                "link_column": "Credit note",
+                "source_column": "Currency code"
+              }
+            }
+          }
         },
         {
           "field_type": "link(einvoice_credit_note_vat)",
@@ -1232,7 +1265,17 @@
             "overridable": true,
             "source_column": "Unit price"
           },
-          "name": "Unit price"
+          "name": "Unit price",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "locked_to_source",
+              "source": {
+                "link_column": "Credit note",
+                "source_column": "Currency code"
+              }
+            }
+          }
         },
         {
           "linked_value": {
@@ -1271,16 +1314,34 @@
           "name": "Original VAT row"
         },
         {
-          "currency": "EUR",
           "field_type": "money",
           "name": "Taxable amount",
-          "rounding": "half_up"
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "locked_to_source",
+              "source": {
+                "link_column": "Credit note",
+                "source_column": "Currency code"
+              }
+            }
+          }
         },
         {
-          "currency": "EUR",
           "field_type": "money",
           "name": "Tax amount",
-          "rounding": "half_up"
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "locked_to_source",
+              "source": {
+                "link_column": "Credit note",
+                "source_column": "Currency code"
+              }
+            }
+          }
         },
         {
           "linked_value": {
@@ -1343,29 +1404,52 @@
         },
         {
           "field_type": "text",
-          "name": "Currency code"
-        },
-        {
-          "field_type": "text",
           "name": "Note"
         },
         {
-          "currency": "EUR",
           "field_type": "money",
           "name": "Tax exclusive total",
-          "rounding": "half_up"
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "default_from_source",
+              "source": {
+                "link_column": "Original invoice",
+                "source_column": "Currency code"
+              }
+            }
+          }
         },
         {
-          "currency": "EUR",
           "field_type": "money",
           "name": "Tax total",
-          "rounding": "half_up"
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "default_from_source",
+              "source": {
+                "link_column": "Original invoice",
+                "source_column": "Currency code"
+              }
+            }
+          }
         },
         {
-          "currency": "EUR",
           "field_type": "money",
           "name": "Tax inclusive total",
-          "rounding": "half_up"
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "default_from_source",
+              "source": {
+                "link_column": "Original invoice",
+                "source_column": "Currency code"
+              }
+            }
+          }
         },
         {
           "linked_value": {
@@ -1444,13 +1528,7 @@
       "validations": [
         {
           "changes": {
-            "allowed_values": {
-              "allow_empty": true,
-              "case_insensitive": false,
-              "values": [
-                "EUR"
-              ]
-            }
+            "required": true
           },
           "column": "Currency code"
         }
@@ -1479,15 +1557,33 @@
           "name": "Unit"
         },
         {
-          "currency": "EUR",
           "field_type": "money",
-          "name": "Unit price"
+          "name": "Unit price",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "locked_to_source",
+              "source": {
+                "link_column": "Invoice",
+                "source_column": "Currency code"
+              }
+            }
+          }
         },
         {
-          "currency": "EUR",
           "field_type": "money",
           "name": "Line amount",
-          "rounding": "half_up"
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "locked_to_source",
+              "source": {
+                "link_column": "Invoice",
+                "source_column": "Currency code"
+              }
+            }
+          }
         },
         {
           "field_type": "link(einvoice_vat)",
@@ -1523,6 +1619,10 @@
         {
           "field_type": "text",
           "name": "Name"
+        },
+        {
+          "field_type": "currency",
+          "name": "Currency code"
         },
         {
           "field_type": "text",
@@ -1570,16 +1670,34 @@
           "name": "Invoice"
         },
         {
-          "currency": "EUR",
           "field_type": "money",
           "name": "Taxable amount",
-          "rounding": "half_up"
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "locked_to_source",
+              "source": {
+                "link_column": "Invoice",
+                "source_column": "Currency code"
+              }
+            }
+          }
         },
         {
-          "currency": "EUR",
           "field_type": "money",
           "name": "Tax amount",
-          "rounding": "half_up"
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "locked_to_source",
+              "source": {
+                "link_column": "Invoice",
+                "source_column": "Currency code"
+              }
+            }
+          }
         },
         {
           "field_type": "text",
@@ -1634,10 +1752,6 @@
         },
         {
           "field_type": "text",
-          "name": "Currency code"
-        },
-        {
-          "field_type": "text",
           "name": "Buyer reference"
         },
         {
@@ -1681,22 +1795,49 @@
           "name": "Payment ID"
         },
         {
-          "currency": "EUR",
           "field_type": "money",
           "name": "Tax exclusive total",
-          "rounding": "half_up"
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "default_from_source",
+              "source": {
+                "link_column": "Seller",
+                "source_column": "Currency code"
+              }
+            }
+          }
         },
         {
-          "currency": "EUR",
           "field_type": "money",
           "name": "Tax total",
-          "rounding": "half_up"
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "default_from_source",
+              "source": {
+                "link_column": "Seller",
+                "source_column": "Currency code"
+              }
+            }
+          }
         },
         {
-          "currency": "EUR",
           "field_type": "money",
           "name": "Tax inclusive total",
-          "rounding": "half_up"
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "default_from_source",
+              "source": {
+                "link_column": "Seller",
+                "source_column": "Currency code"
+              }
+            }
+          }
         }
       ],
       "name": "einvoices",
@@ -1723,13 +1864,7 @@
       "validations": [
         {
           "changes": {
-            "allowed_values": {
-              "allow_empty": true,
-              "case_insensitive": false,
-              "values": [
-                "EUR"
-              ]
-            }
+            "required": true
           },
           "column": "Currency code"
         }
