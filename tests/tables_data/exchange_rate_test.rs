@@ -426,3 +426,23 @@ async fn invoice_posting_requires_the_binding_and_waits_for_an_empty_amount() {
     assert_eq!(lines[1].amount, crate::common::money("-147.60", "EUR"));
     assert_eq!(lines[1].original, crate::common::money("-184.50", "USD"));
 }
+
+#[tokio::test]
+async fn an_unposted_foreign_record_blocks_closing() {
+    let (f, id) = posting_fixture(true).await;
+    // The rate is known, only the voucher has nothing to post.
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.25").await;
+    let empty = f.post("invoices", vec![
+        ("issued", temporal_cell("2026-11-02")), ("currency", text("USD")),
+    ]).await.unwrap();
+    f.put("invoices", id, vec![("note", text("Ready"))]).await.unwrap();
+    let row = voucher(&f, empty).await.unwrap();
+    assert!(journal_lines(&f).await.is_empty());
+    let (period, actor): (i64, uuid::Uuid) = sqlx::query_as(
+        "SELECT p.id, u.id FROM periods p JOIN schemas s ON s.id = p.schema_id, users u
+         WHERE s.name = $1 AND p.period_end >= '2026-11-30' AND u.username = 'superadmin' ORDER BY p.period_start LIMIT 1",
+    ).bind(&f.profile).fetch_one(&f.pool).await.unwrap();
+    let error = close_balance_only_fixture(&f.pool,
+        CloseAccountingPeriodRequest { period_id: period, ..Default::default() }, actor).await.unwrap_err();
+    assert!(error.message().contains(&format!("vouchers #{row}")), "{error}");
+}

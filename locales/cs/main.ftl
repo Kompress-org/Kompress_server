@@ -3478,3 +3478,4 @@ server-correction-reclassified = Vystavenou nebo odeslanou opravnou fakturu nelz
 server-correction-unposted-lines = Po změně této opravné faktury na běžnou fakturu by stávající položky zůstaly nezaúčtované. Vytvořte samostatnou fakturu.
 server-postman-remote-evidence = Poskytovatel vrátil neplatný doklad o přenosu nebo potvrzení AS4, které se nepodařilo přiřadit k tomuto přenosu.
 server-accounting-amount-column = Chcete-li účtovat na účet v cizí měně, nastavte accounting_amount_column na sloupec MONEY v účetní měně.
+server-accounting-amount-missing = { $v0 } záznamů do konce období nemá částku v účetní měně a není zaúčtováno: { $v1 }. Před uzavřením částku doplňte.

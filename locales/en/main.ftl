@@ -3478,3 +3478,4 @@ server-correction-reclassified = An issued or submitted correction cannot be pos
 server-correction-unposted-lines = Changing this correction to an ordinary invoice would leave existing lines unposted. Create a separate invoice.
 server-postman-remote-evidence = The provider returned invalid transfer evidence or an AS4 receipt that could not be linked to this transmission.
 server-accounting-amount-column = Set accounting_amount_column to a MONEY column in the accounting currency to post to a foreign currency account.
+server-accounting-amount-missing = { $v0 } record(s) up to the period end have no amount in the accounting currency and are not posted: { $v1 }. Fill in the amount before closing.

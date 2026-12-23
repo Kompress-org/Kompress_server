@@ -523,6 +523,8 @@ async fn load_source_posting(
         definition.accounting_amount.as_ref()
             .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-accounting-amount-column"))?
             .read_from_row_in(&row, "accounting_amount", accounting_currency)?
+            // The row moves a foreign amount, so zero only means it is not known yet.
+            .filter(|amount| !amount.amount().is_zero())
     };
     Ok((journal_name, tax_point_date, account_id, posting, amount))
 }
@@ -853,4 +855,40 @@ pub async fn reverse_source_lines(
         append_storno(tx, &relations, table, record, old.source_row_revision, journal_id, old).await?;
     }
     Ok(())
+}
+
+/// A row on a foreign account without its accounting amount was saved but
+/// never posted, so its period must not close.
+pub(crate) async fn require_accounting_amounts_until(
+    tx: &mut Transaction<'_, Postgres>, schema_id: i64, until: Date,
+) -> Result<(), Status> {
+    let relations = resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
+    let currency = accounting_currency(tx, &relations).await?;
+    let accounts = resolve_account_tracking_relation(&mut **tx, relations.profile_name()).await?;
+    let tables = sqlx::query!(
+        r#"SELECT t.id, t.table_name, a.account_physical_column AS account,
+                  a.tax_point_date_physical_column AS date, a.accounting_amount_physical_column AS "amount!"
+           FROM table_accounting_definitions a JOIN table_definitions t ON t.id = a.table_definition_id
+           WHERE a.schema_id = $1 AND NOT t.deleted AND a.accounting_amount_physical_column IS NOT NULL ORDER BY t.id"#,
+        schema_id,
+    ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    let mut missing = Vec::new();
+    for table in tables {
+        let source = crate::catalog::shared::link_paths::load(&mut **tx, table.id, false, None).await?;
+        let sql = format!(
+            "SELECT source.id FROM {} source JOIN {} account_row ON account_row.id = source.{}
+             WHERE NOT source.deleted AND source.{} <= $1 AND COALESCE(source.{}, 0) = 0
+               AND account_row.denomination_currency <> $2 ORDER BY source.id",
+            source.read_sql(), accounts.table(), quote_identifier(&table.account),
+            quote_identifier(&table.date), quote_identifier(&table.amount),
+        );
+        let ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
+            .bind(until.to_sqlx()).bind(&currency).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        missing.extend(ids.into_iter().map(|id| format!("{} #{id}", table.table_name)));
+    }
+    if missing.is_empty() { return Ok(()) }
+    let count = missing.len().to_string();
+    missing.truncate(10);
+    Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-accounting-amount-missing",
+        &[("v0", count), ("v1", missing.join(", "))]))
 }
