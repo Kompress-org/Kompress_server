@@ -10,7 +10,7 @@
 //! profiles.
 
 mod lookup;
-pub(crate) use lookup::{lock_owned_children, lookup_columns, lookup_labels};
+pub(crate) use lookup::{LookupHold, holds, lock_owned_children, lookup_columns, lookup_labels, release_lookups};
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -307,7 +307,7 @@ async fn acquire_row_lock_changing(
     })?;
     let record = RowLockRecord::from_row(&row)?;
     if spec.lock_level != RowLockLevel::Columns {
-        apply_to_tree(tx, source, table_definition_id, &[row_id], TreeAction::SuspendLookups).await?;
+        apply_to_tree(tx, source, table_definition_id, &[row_id], TreeAction::SuspendLookups(LookupHold::Manual)).await?;
     }
     sync_freeze_state(
         tx,
@@ -344,6 +344,7 @@ pub async fn release_row_lock(
         owner_module,
         owner_ref,
         actor,
+        Vec::new(),
         None,
     )
     .await
@@ -371,12 +372,13 @@ pub async fn release_row_lock_with_retirement(
         owner_module,
         owner_ref,
         actor,
+        Vec::new(),
         Some(retirement),
     )
     .await
 }
 
-async fn release_row_lock_changing(
+pub(crate) async fn release_row_lock_changing(
     tx: &mut Transaction<'_, Postgres>,
     source: &TableSource,
     schema_id: i64,
@@ -385,6 +387,7 @@ async fn release_row_lock_changing(
     owner_module: &str,
     owner_ref: &str,
     actor: Option<Uuid>,
+    mut reconnected: TreeRows,
     retirement: Option<RetirementChange>,
 ) -> Result<(), Status> {
     require_table_schema(tx, schema_id, table_definition_id).await?;
@@ -426,7 +429,7 @@ async fn release_row_lock_changing(
         immutability_status(&error).unwrap_or_else(|| crate::error::internal(error))
     })?;
     if let Some(current_state) = current_state {
-        let mut released = sync_freeze_state(
+        reconnected.extend(sync_freeze_state(
             tx,
             source,
             schema_id,
@@ -435,9 +438,9 @@ async fn release_row_lock_changing(
             current_state,
             retirement,
         )
-        .await?;
-        released.push((table_definition_id, vec![row_id]));
-        live_results::catch_up(tx, released, actor).await?;
+        .await?);
+        reconnected.push((table_definition_id, vec![row_id]));
+        live_results::catch_up(tx, reconnected, actor).await?;
     }
     Ok(())
 }
@@ -475,6 +478,17 @@ pub async fn acquire_row_locks_batch_in_tx(
     row_ids: &[i64],
     spec: &RowLockSpec,
 ) -> Result<Vec<i64>, Status> {
+    acquire_with_lookups(tx, schema_id, table_definition_id, row_ids, spec, LookupHold::Manual).await
+}
+
+pub(crate) async fn acquire_with_lookups(
+    tx: &mut PgConnection,
+    schema_id: i64,
+    table_definition_id: i64,
+    row_ids: &[i64],
+    spec: &RowLockSpec,
+    hold: LookupHold,
+) -> Result<Vec<i64>, Status> {
     require_table_schema(tx, schema_id, table_definition_id).await?;
     let source = crate::catalog::shared::table_source::load(&mut *tx, table_definition_id).await?;
     if !supports_row_locks(tx, &source).await? {
@@ -511,15 +525,16 @@ pub async fn acquire_row_locks_batch_in_tx(
             "server-row-lock-sealed-permanent",
         ));
     }
-    // A column lock leaves `freeze_state` alone, so it only needs the row to
-    // exist, unless it replaces a stronger lock of the same owner.
+    // A column lock needs the row locked only when it captures LOOKUPs
+    // or replaces a stronger lock of the same owner.
     let changes_state = spec.lock_level != RowLockLevel::Columns
         || held.iter().any(|level| *level != RowLockLevel::Columns);
+    let suspend = spec.lock_level != RowLockLevel::Columns || hold != LookupHold::Manual;
     let live: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT id FROM {} WHERE id = ANY($1) AND deleted = FALSE AND {} ORDER BY id{}",
         source.physical_relation(),
         source.scope_predicate(),
-        if changes_state { " FOR UPDATE" } else { "" }
+        if changes_state || suspend { " FOR UPDATE" } else { "" }
     )))
     .bind(&row_ids)
     .fetch_all(&mut *tx)
@@ -557,8 +572,8 @@ pub async fn acquire_row_locks_batch_in_tx(
     .map_err(|error| {
         immutability_status(&error).unwrap_or_else(|| crate::error::internal(error))
     })?;
-    if spec.lock_level != RowLockLevel::Columns {
-        apply_to_tree(tx, &source, table_definition_id, &live, TreeAction::SuspendLookups).await?;
+    if suspend {
+        apply_to_tree(tx, &source, table_definition_id, &live, TreeAction::SuspendLookups(hold)).await?;
     }
     if changes_state {
         sync_freeze_states(tx, &source, schema_id, table_definition_id, &live).await?;
@@ -578,6 +593,19 @@ pub async fn freeze_rows_in_tx(
     locked_by: Option<Uuid>,
     reason: &str,
 ) -> Result<(), Status> {
+    freeze_with_lookups(tx, schema_id, rows, owner_module, owner_ref, locked_by, reason, LookupHold::Manual).await
+}
+
+pub(crate) async fn freeze_with_lookups(
+    tx: &mut PgConnection,
+    schema_id: i64,
+    rows: &[(i64, i64)],
+    owner_module: &str,
+    owner_ref: &str,
+    locked_by: Option<Uuid>,
+    reason: &str,
+    hold: LookupHold,
+) -> Result<(), Status> {
     let mut by_table = std::collections::BTreeMap::<i64, Vec<i64>>::new();
     for (table_definition_id, row_id) in rows {
         by_table
@@ -589,7 +617,7 @@ pub async fn freeze_rows_in_tx(
         if !table_in_schema(tx, schema_id, table_definition_id).await? {
             continue;
         }
-        acquire_row_locks_batch_in_tx(
+        acquire_with_lookups(
             tx,
             schema_id,
             table_definition_id,
@@ -602,6 +630,7 @@ pub async fn freeze_rows_in_tx(
                 locked_by,
                 reason: reason.into(),
             },
+            hold,
         )
         .await?;
     }
@@ -665,18 +694,31 @@ pub async fn release_locks_by_owner_in_tx(
     owner_ref: &str,
     actor: Option<Uuid>,
 ) -> Result<(), Status> {
-    release_owner_locks(tx, schema_id, None, owner_module, Some(owner_ref), false, actor).await
+    release_module_locks(tx, schema_id, owner_module, owner_ref, actor, Vec::new()).await
+}
+
+/// Reconnect the entire selection before recalculating any header or line.
+pub(crate) async fn release_module_locks(
+    tx: &mut PgConnection,
+    schema_id: i64,
+    owner_module: &str,
+    owner_ref: &str,
+    actor: Option<Uuid>,
+    reconnected: TreeRows,
+) -> Result<(), Status> {
+    release_owner_locks(tx, schema_id, None, owner_module, Some(owner_ref), false, actor, reconnected).await
 }
 
 /// Drops the module's locks on one table, whatever their reference, as when
 /// the module's setup for the table is removed. Sealed locks are permanent
 /// and stay.
-pub async fn release_locks_for_table_owner_in_tx(
+pub(crate) async fn release_locks_for_table_owner_in_tx(
     tx: &mut PgConnection,
     schema_id: i64,
     table_definition_id: i64,
     owner_module: &str,
     actor: Option<Uuid>,
+    reconnected: TreeRows,
 ) -> Result<(), Status> {
     release_owner_locks(
         tx,
@@ -686,6 +728,7 @@ pub async fn release_locks_for_table_owner_in_tx(
         None,
         true,
         actor,
+        reconnected,
     )
     .await
 }
@@ -698,8 +741,8 @@ async fn release_owner_locks(
     owner_ref: Option<&str>,
     keep_sealed: bool,
     actor: Option<Uuid>,
+    mut released: TreeRows,
 ) -> Result<(), Status> {
-    let mut released = Vec::new();
     let locks: Vec<(i64, i64, String)> = sqlx::query_as(
         "SELECT table_definition_id, row_id, lock_level FROM table_row_locks
          WHERE schema_id = $1 AND ($2::BIGINT IS NULL OR table_definition_id = $2)
@@ -850,6 +893,19 @@ pub async fn guard_row_mutation(
 ) -> Result<(), Status> {
     let locks = list_row_locks(tx, schema_id, table_definition_id, row_id).await?;
     reject_frozen(&locks)?;
+    if mutation_kind == RowMutationKind::RestoreLookups {
+        for hold in lookup::holds(tx, schema_id, table_definition_id, row_id).await? {
+            let status = match hold {
+                LookupHold::Manual => continue,
+                LookupHold::Sales { .. } => crate::i18n::status(Code::FailedPrecondition, "server-bfa7fe33634d"),
+                LookupHold::Period(_) => crate::i18n::status(Code::FailedPrecondition, "server-bba6fefbd246"),
+                LookupHold::Journal(id) | LookupHold::JournalHeader(id) => crate::i18n::status_args(
+                    Code::FailedPrecondition, "server-template-591cdb409f97", &[("v0", id.to_string())],
+                ),
+            };
+            return Err(status);
+        }
+    }
     for lock in &locks {
         if lock.lock_level != RowLockLevel::Columns {
             continue;
@@ -1447,12 +1503,33 @@ async fn sync_freeze_state(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TreeAction {
-    SuspendLookups,
+    SuspendLookups(LookupHold),
     Reopen,
 }
 
 /// The rows an action reached, by table.
 type TreeRows = Vec<(i64, Vec<i64>)>;
+
+/// A module can hold the answers on related rows even without a row lock.
+pub(crate) async fn hold_lookups(
+    tx: &mut PgConnection,
+    schema_id: i64,
+    table: i64,
+    rows: &[i64],
+    hold: LookupHold,
+) -> Result<(), Status> {
+    if rows.is_empty() || !table_in_schema(tx, schema_id, table).await? {
+        return Ok(());
+    }
+    let source = crate::catalog::shared::table_source::load(&mut *tx, table).await?;
+    let live: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM {} WHERE id = ANY($1) AND NOT deleted AND {} ORDER BY id FOR UPDATE",
+        source.physical_relation(), source.scope_predicate(),
+    )))
+    .bind(rows).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
+    apply_to_tree(tx, &source, table, &live, TreeAction::SuspendLookups(hold)).await?;
+    Ok(())
+}
 
 /// Traverse the same ownership edges on lock and release. A child's own
 /// protection keeps its whole subtree closed when an ancestor reopens.
@@ -1496,7 +1573,7 @@ async fn apply_to_tree(
             &child
         };
         match action {
-            TreeAction::SuspendLookups => lookup::capture(tx, id, table, &rows).await?,
+            TreeAction::SuspendLookups(hold) => lookup::capture(tx, id, table, &rows, hold).await?,
             TreeAction::Reopen => advance_pins(tx, id, table, &rows).await?,
         }
         if table.storage.is_none() {

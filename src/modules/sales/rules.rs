@@ -315,8 +315,7 @@ pub(super) async fn hold_document_lock(
     phase: RowPhase,
     context: &RowContext<'_, ()>,
 ) -> Result<(), Status> {
-    use crate::tables_data::operations::live_results;
-    use crate::tables_data::row_locks::{self, RowLockLevel, RowLockSpec};
+    use crate::tables_data::row_locks::{self, LookupHold, RowLockLevel, RowLockSpec};
     if phase != RowPhase::AfterWrite || context.mutation != RowMutation::Update {
         return Ok(());
     }
@@ -390,10 +389,14 @@ pub(super) async fn hold_document_lock(
         (!business.is_empty())
             .then(|| spec(RowLockLevel::Columns, business, "sales_document_issued"))
     };
+    let hold = LookupHold::Sales { table, document: record_id };
     match lock {
         Some(spec) => {
-            row_locks::acquire_row_locks_batch_in_tx(&mut **tx, schema, table, &[record_id], &spec)
-                .await?;
+            row_locks::acquire_with_lookups(tx, schema, table, &[record_id], &spec, hold).await?;
+            // Sales lines need not declare the document as their owner.
+            for (line_table, ids) in lines(tx, schema, table, record_id).await? {
+                row_locks::hold_lookups(tx, schema, line_table, &ids, hold).await?;
+            }
         }
         None => {
             let held = row_locks::list_row_locks(tx, schema, table, record_id)
@@ -402,20 +405,13 @@ pub(super) async fn hold_document_lock(
                 .any(|lock| lock.owner_module == super::ID && lock.owner_ref == LOCK_REF);
             if held {
                 let source = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
-                row_locks::release_row_lock(
-                    tx,
-                    &source,
-                    schema,
-                    table,
-                    record_id,
-                    super::ID,
-                    LOCK_REF,
-                    context.actor_id,
+                let mut released = row_locks::release_lookups(tx, schema, &[hold]).await?;
+                released.extend(lines(tx, schema, table, record_id).await?);
+                row_locks::release_row_lock_changing(
+                    tx, &source, schema, table, record_id, super::ID, LOCK_REF,
+                    context.actor_id, released, None,
                 )
                 .await?;
-                // The lines were held through the document, without a lock.
-                let lines = lines(tx, schema, table, record_id).await?;
-                live_results::catch_up(tx, lines, context.actor_id).await?;
             }
         }
     }

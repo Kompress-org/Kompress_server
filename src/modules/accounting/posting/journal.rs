@@ -376,6 +376,7 @@ pub(crate) async fn close_journal_in_transaction(
         .execute(&mut **tx)
         .await
         .map_err(|error| journal_mutation_error("close journal", error))?;
+        super::holds::close(tx, relations.schema_id(), request.journal_id, closed_by_user_id).await?;
     }
 
     enqueue_search_index_job(
@@ -400,7 +401,7 @@ pub async fn reopen_journal(
     let mut tx = db_pool.begin().await.map_err(|error| {
         crate::error::internal(format!("Failed to start journal transaction: {error}"))
     })?;
-    reopen_journal_in_transaction(&mut tx, &request).await?;
+    reopen_journal_in_transaction(&mut tx, &request, None).await?;
     tx.commit().await.map_err(|error| {
         crate::error::internal(format!("Failed to commit journal transaction: {error}"))
     })?;
@@ -410,6 +411,7 @@ pub async fn reopen_journal(
 pub(crate) async fn reopen_journal_in_transaction(
     tx: &mut Transaction<'_, Postgres>,
     request: &ReopenJournalRequest,
+    actor: Option<Uuid>,
 ) -> Result<(), Status> {
     validate_journal_id(request.journal_id)?;
     let relations = resolve_accounting_relations_in_transaction(tx, &request.profile_name).await?;
@@ -445,6 +447,7 @@ pub(crate) async fn reopen_journal_in_transaction(
         .execute(&mut **tx)
         .await
         .map_err(|error| journal_mutation_error("reopen journal", error))?;
+        super::holds::reopen(tx, relations.schema_id(), request.journal_id, actor).await?;
     }
 
     enqueue_search_index_job(

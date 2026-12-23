@@ -3,6 +3,7 @@ use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tonic::Status;
 
 use crate::column_types::storage::Storage;
+use crate::tables_data::row_locks::{self, LookupHold};
 use crate::capabilities::contracts::{
     Capability, RowContext, RowInput, RowMutation, RowPhase, RowResponse, TableGroup,
 };
@@ -594,6 +595,16 @@ impl Capability for AccountingCapability {
         None
     }
 
+    async fn holds_row(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table: &crate::capabilities::contracts::TableContext<'_>,
+        record_id: i64,
+    ) -> Result<bool, Status> {
+        Ok(row_locks::holds(tx, table.schema_id, table.table_definition_id, record_id)
+            .await?.iter().any(|hold| matches!(hold, LookupHold::Journal(_) | LookupHold::JournalHeader(_))))
+    }
+
     async fn row(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -601,6 +612,17 @@ impl Capability for AccountingCapability {
         context: &RowContext<'_, Self::RowOptions>,
     ) -> Result<Option<Self::WriteOutput>, Status> {
         let table = context.table;
+        if phase == RowPhase::BeforeWrite && let Some(id) = context.record_id {
+            for hold in row_locks::holds(tx, table.schema_id, table.table_definition_id, id).await? {
+                if let LookupHold::Journal(journal) = hold {
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::FailedPrecondition,
+                        "server-template-591cdb409f97",
+                        &[("v0", journal.to_string())],
+                    ));
+                }
+            }
+        }
         if (phase, context.mutation) == (RowPhase::BeforeWrite, RowMutation::Insert) {
             super::periods::lifecycle::ensure_insert_allowed_after_approval(
                 tx,

@@ -1,4 +1,5 @@
 mod double_entry;
+mod holds;
 mod journal;
 mod linked_sync;
 mod operations;

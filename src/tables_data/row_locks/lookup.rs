@@ -175,19 +175,46 @@ pub(crate) async fn lookup_labels(
     Ok(labels)
 }
 
+/// A manual suspension waits for review. Module holds leave together with
+/// their document, even when a line is linked without ownership.
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LookupHold {
+    Manual,
+    Sales { table: i64, document: i64 },
+    Journal(i64),
+    JournalHeader(i64),
+    Period(i64),
+}
+
 pub(super) async fn capture(
     tx: &mut PgConnection,
     table_id: i64,
     source: &TableSource,
     row_ids: &[i64],
+    hold: LookupHold,
 ) -> Result<(), Status> {
     let outputs = outputs(tx, table_id).await?.into_iter()
         .flat_map(|(name, version)| std::iter::once(name).chain(version))
         .collect::<Vec<_>>();
     let links = links(tx, table_id).await?;
-    if outputs.is_empty() && links.is_empty() {
+    // A journal also holds sources whose only live inputs are sums.
+    if outputs.is_empty() && links.is_empty()
+        && !matches!(hold, LookupHold::Journal(_) | LookupHold::JournalHeader(_))
+    {
         return Ok(());
     }
+    // Register the additional hold before reading uncaptured rows. A
+    // concurrent release then either leaves our hold or finishes first.
+    let holds = json!([hold]);
+    sqlx::query(
+        "UPDATE table_row_lookup_suspensions
+         SET lookup_values = jsonb_set(lookup_values, '{$holds}', (lookup_values -> '$holds') || $4)
+         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = ANY($3)
+           AND NOT (lookup_values -> '$holds' @> $4)",
+    )
+    .bind(source.schema_id).bind(table_id).bind(row_ids).bind(&holds)
+    .execute(&mut *tx).await.map_err(internal)?;
     let rows = read_rows(tx, table_id, source, row_ids, &outputs, &links, true).await?;
     if rows.is_empty() {
         return Ok(());
@@ -195,17 +222,71 @@ pub(super) async fn capture(
     let (ids, values): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
     sqlx::query(
         "INSERT INTO table_row_lookup_suspensions (schema_id, table_definition_id, row_id, lookup_values)
-         SELECT $1, $2, id, value FROM UNNEST($3::bigint[], $4::jsonb[]) AS batch(id, value)
+         SELECT $1, $2, id, value || jsonb_build_object('$holds', $5::jsonb)
+         FROM UNNEST($3::bigint[], $4::jsonb[]) AS batch(id, value)
          ON CONFLICT DO NOTHING",
     )
     .bind(source.schema_id)
     .bind(table_id)
     .bind(ids)
     .bind(values)
+    .bind(holds)
     .execute(tx)
     .await
     .map_err(internal)?;
     Ok(())
+}
+
+pub(crate) async fn release_lookups(
+    tx: &mut PgConnection,
+    schema_id: i64,
+    release: &[LookupHold],
+) -> Result<Vec<(i64, Vec<i64>)>, Status> {
+    if release.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Serialize overlapping releases on the suspension itself. No other
+    // transaction can see an empty list between the update and the delete.
+    sqlx::query(
+        "UPDATE table_row_lookup_suspensions
+         SET lookup_values = jsonb_set(lookup_values, '{$holds}', (
+             SELECT COALESCE(jsonb_agg(item), '[]'::jsonb)
+             FROM jsonb_array_elements(lookup_values -> '$holds') item
+             WHERE NOT ($2::jsonb @> jsonb_build_array(item))
+         ))
+         WHERE schema_id = $1 AND EXISTS (
+             SELECT 1 FROM jsonb_array_elements(lookup_values -> '$holds') item
+             WHERE $2::jsonb @> jsonb_build_array(item)
+         )",
+    )
+    .bind(schema_id).bind(json!(release))
+    .execute(&mut *tx).await.map_err(internal)?;
+    sqlx::query_as(
+        "WITH reconnected AS (
+             DELETE FROM table_row_lookup_suspensions
+             WHERE schema_id = $1 AND lookup_values -> '$holds' = '[]'::jsonb
+             RETURNING table_definition_id, row_id
+         )
+         SELECT table_definition_id, array_agg(row_id ORDER BY row_id)
+         FROM reconnected GROUP BY table_definition_id ORDER BY table_definition_id",
+    )
+    .bind(schema_id)
+    .fetch_all(tx).await.map_err(internal)
+}
+
+pub(crate) async fn holds(
+    tx: &mut PgConnection,
+    schema_id: i64,
+    table_id: i64,
+    row_id: i64,
+) -> Result<Vec<LookupHold>, Status> {
+    let holds: Option<sqlx::types::Json<Vec<LookupHold>>> = sqlx::query_scalar(
+        "SELECT lookup_values -> '$holds' FROM table_row_lookup_suspensions
+         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3",
+    )
+    .bind(schema_id).bind(table_id).bind(row_id)
+    .fetch_optional(tx).await.map_err(internal)?;
+    Ok(holds.map(|holds| holds.0).unwrap_or_default())
 }
 
 /// Batch per table, then per linked column, never per row. Filtering held
