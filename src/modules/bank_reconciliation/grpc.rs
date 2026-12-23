@@ -7,38 +7,28 @@ use uuid::Uuid;
 
 use super::{bindings, configuration, imports, matching, model, reconciliation, review, storage};
 use crate::auth::rbac::{self, action};
-use crate::tables_data::retry::{
-    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
-};
+use crate::tables_data::write_transaction;
 
-/// Runs `$body` in a serializable transaction of `$profile` and commits it,
+/// Runs `$body` in a transaction of `$profile` and commits it for `$actor`,
 /// starting over when PostgreSQL aborts it for a concurrent change. Row writes
-/// run serializable too, so a confirmation and an edit of the record it
+/// are isolated the same way, so a confirmation and an edit of the record it
 /// settles never both commit on what the other changed.
 macro_rules! serializable {
-    ($service:expr, $profile:expr, |$tx:ident, $schema:ident| $body:expr) => {{
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-            let result: Result<_, Status> = async {
-                let (mut $tx, $schema) = $service.begin($profile).await?;
-                let value = $body;
-                $tx.commit().await.map_err(crate::error::internal)?;
-                Ok(value)
-            }
-            .await;
-            match result {
-                Err(status)
-                    if attempt < TRANSACTION_MAX_ATTEMPTS
-                        && is_retryable_transaction_failure(&status) =>
-                {
-                    tracing::warn!(attempt, "Retrying bank reconciliation transaction");
-                    wait_before_transaction_retry(attempt).await;
-                }
-                result => break result,
-            }
-        }
-    }};
+    (@commit $tx:ident, read) => {
+        $tx.commit().await.map_err(crate::error::internal)?
+    };
+    (@commit $tx:ident, $actor:ident) => {
+        write_transaction::commit($tx, Some($actor)).await?
+    };
+    ($service:expr, $profile:expr, $actor:ident, |$tx:ident, $schema:ident| $body:expr) => {
+        write_transaction::retry(|| async {
+            let (mut $tx, $schema) = $service.begin($profile).await?;
+            let value = $body;
+            serializable!(@commit $tx, $actor);
+            Ok(value)
+        })
+        .await
+    };
 }
 
 #[derive(Clone)]
@@ -61,11 +51,7 @@ impl BankReconciliationService {
     }
 
     async fn begin(&self, profile: &str) -> Result<(Transaction<'_, Postgres>, i64), Status> {
-        let mut tx = self.db_pool.begin().await.map_err(crate::error::internal)?;
-        sqlx::query!("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-            .execute(&mut *tx)
-            .await
-            .map_err(crate::error::internal)?;
+        let mut tx = write_transaction::begin(&self.db_pool).await?;
         let schema = storage::profile(&mut tx, profile).await?;
         Ok((tx, schema))
     }
@@ -106,7 +92,7 @@ impl BankReconciliation for BankReconciliationService {
             .await?;
         }
         let input = request.into_inner();
-        let result = serializable!(self, &input.profile_name, |tx, schema| {
+        let result = serializable!(self, &input.profile_name, actor, |tx, schema| {
             review::account(&mut tx, schema, &role, actor, input.clone()).await?
         })?;
         Ok(Response::new(result))
@@ -122,7 +108,7 @@ impl BankReconciliation for BankReconciliationService {
             .await?;
         self.authorize_review(&role, profile).await?;
         let input = request.into_inner();
-        let result = serializable!(self, &input.profile_name, |tx, schema| {
+        let result = serializable!(self, &input.profile_name, actor, |tx, schema| {
             review::resolve(&mut tx, schema, &role, actor, input.clone()).await?
         })?;
         Ok(Response::new(result))
@@ -164,7 +150,7 @@ impl BankReconciliation for BankReconciliationService {
             rbac::authorize_table_for_role(&self.db_pool, &role, profile, table, action::READ)
                 .await?;
         }
-        let result = serializable!(self, profile, |tx, schema| {
+        let result = serializable!(self, profile, read, |tx, schema| {
         let ids: Vec<i64> = sqlx::query_scalar!(
             "SELECT id FROM bank_links WHERE schema_id = $1 AND deleted = FALSE ORDER BY name, id",
             schema,
@@ -257,7 +243,7 @@ impl BankReconciliation for BankReconciliationService {
             )
             .await?;
         let input = request.into_inner();
-        let preview = serializable!(self, &input.profile_name, |tx, schema| {
+        let preview = serializable!(self, &input.profile_name, actor, |tx, schema| {
             imports::preview(&mut tx, schema, &role, actor, input.clone()).await?
         })?;
         Ok(Response::new(preview))
@@ -276,7 +262,7 @@ impl BankReconciliation for BankReconciliationService {
             )
             .await?;
         let input = request.into_inner();
-        let result = serializable!(self, &input.profile_name, |tx, schema| {
+        let result = serializable!(self, &input.profile_name, actor, |tx, schema| {
             imports::commit(
                 &mut tx,
                 schema,
@@ -300,7 +286,7 @@ impl BankReconciliation for BankReconciliationService {
             .await?;
         rbac::authorize_table_for_role(&self.db_pool, &role, profile, "bank_matches", action::READ)
             .await?;
-        let result = serializable!(self, profile, |tx, schema| {
+        let result = serializable!(self, profile, read, |tx, schema| {
         let statement =
             storage::statement(&mut tx, schema, &request.get_ref().statement_id).await?;
         let binding = storage::binding(&mut tx, schema, &statement.binding_id).await?;
@@ -357,7 +343,7 @@ impl BankReconciliation for BankReconciliationService {
             )
             .await?;
         let input = request.into_inner();
-        let file = serializable!(self, &input.profile_name, |tx, schema| {
+        let file = serializable!(self, &input.profile_name, read, |tx, schema| {
         let row = sqlx::query!("SELECT binding_id, filename, contents, sha256 FROM bank_imports WHERE schema_id = $1 AND id = $2 AND committed = TRUE",
             schema, model::id(&input.import_id)?)
             .fetch_optional(&mut *tx).await.map_err(crate::error::internal)?
@@ -394,7 +380,7 @@ impl BankReconciliation for BankReconciliationService {
         self.authorize_review(&role, &request.get_ref().profile_name)
             .await?;
         let input = request.into_inner();
-        let result = serializable!(self, &input.profile_name, |tx, schema| {
+        let result = serializable!(self, &input.profile_name, read, |tx, schema| {
             matching::suggestions(
                 &mut tx,
                 schema,
@@ -423,7 +409,7 @@ impl BankReconciliation for BankReconciliationService {
         self.authorize_review(&role, &request.get_ref().profile_name)
             .await?;
         let input = request.into_inner();
-        let result = serializable!(self, &input.profile_name, |tx, schema| {
+        let result = serializable!(self, &input.profile_name, actor, |tx, schema| {
             matching::confirm(&mut tx, schema, &role, actor, input.clone()).await?
         })?;
         Ok(Response::new(result))
@@ -444,7 +430,7 @@ impl BankReconciliation for BankReconciliationService {
         self.authorize_review(&role, &request.get_ref().profile_name)
             .await?;
         let input = request.into_inner();
-        let result = serializable!(self, &input.profile_name, |tx, schema| {
+        let result = serializable!(self, &input.profile_name, actor, |tx, schema| {
             matching::undo(&mut tx, schema, &role, actor, input.clone()).await?
         })?;
         Ok(Response::new(result))
@@ -465,7 +451,7 @@ impl BankReconciliation for BankReconciliationService {
         self.authorize_review(&role, &request.get_ref().profile_name)
             .await?;
         let input = request.into_inner();
-        let result = serializable!(self, &input.profile_name, |tx, schema| {
+        let result = serializable!(self, &input.profile_name, actor, |tx, schema| {
             reconciliation::run(&mut tx, schema, &role, actor, input.clone()).await?
         })?;
         Ok(Response::new(result))

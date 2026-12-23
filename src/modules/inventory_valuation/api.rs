@@ -15,6 +15,8 @@ use crate::catalog::shared::typed_column::{self, ResolvedTable, RowVisibility};
 use crate::column_types::money::{format_decimal, money_text};
 use crate::ledgers::numeric::QuantityKind;
 use crate::table_definition::managed_table::ManagedTableKind;
+use crate::tables_data::retry::is_retryable_transaction_failure;
+use crate::tables_data::write_transaction;
 
 async fn readable(
     tx: &mut Transaction<'_, Postgres>,
@@ -331,6 +333,14 @@ pub(super) async fn create_pool(
         action::READ,
     )
     .await?;
+    write_transaction::retry(|| create_pool_attempt(pool, context, &input)).await
+}
+
+async fn create_pool_attempt(
+    pool: &PgPool,
+    context: &OperationContext<'_>,
+    input: &api::CreatePoolRequest,
+) -> Result<api::Pool, Status> {
     let request_key = contract::key(&input.request_key)?;
     if input.unit.trim() != input.unit
         || input.unit.is_empty()
@@ -360,8 +370,8 @@ pub(super) async fn create_pool(
         input.quantity_type,
     )?;
     let request_fingerprint =
-        snapshot::fingerprint(&serde_json::to_value(&input).map_err(crate::error::internal)?)?;
-    let mut tx = pool.begin().await.map_err(crate::error::internal)?;
+        snapshot::fingerprint(&serde_json::to_value(input).map_err(crate::error::internal)?)?;
+    let mut tx = write_transaction::begin(pool).await?;
     let schema = operations::scope(&mut tx, context.profile_name).await?;
     rbac::authorize_catalogue_read_on(&mut *tx, context.role, identity.table_id).await?;
     if let Some(row) = sqlx::query!("SELECT request_fingerprint, result FROM stock_jobs WHERE schema_id = $1 AND actor_id = $2 AND request_key = $3", schema, context.actor_id, request_key).fetch_optional(&mut *tx).await.map_err(crate::error::internal)? {
@@ -369,7 +379,7 @@ pub(super) async fn create_pool(
         let applied: AppliedOperation = serde_json::from_value(row.result).map_err(crate::error::internal)?;
         let first = applied.pools.first().ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-eb6ee50fb678"))?;
         let result = pool_description(&mut tx, schema, context.role, first.pool_id).await?;
-        tx.commit().await.map_err(crate::error::internal)?;
+        write_transaction::commit(tx, Some(context.actor_id)).await?;
         return Ok(result);
     }
     let settings = Settings::load(&mut *tx, schema).await?;
@@ -432,7 +442,7 @@ pub(super) async fn create_pool(
     let prepared = PreparedOperation {
         format_version: 1,
         kind: OperationKind::AdoptPool,
-        reason: input.reason,
+        reason: input.reason.clone(),
         pools: vec![],
     };
     let applied = AppliedOperation {
@@ -445,7 +455,7 @@ pub(super) async fn create_pool(
     };
     sqlx::query!("UPDATE stock_jobs SET state = 'applied', prepared = $1, result = $2, applied_at = now() WHERE schema_id = $3 AND id = $4", serde_json::to_value(prepared).map_err(crate::error::internal)?, serde_json::to_value(applied).map_err(crate::error::internal)?, schema, operation_id).execute(&mut *tx).await.map_err(crate::error::internal)?;
     let result = pool_description(&mut tx, schema, context.role, id).await?;
-    tx.commit().await.map_err(crate::error::internal)?;
+    write_transaction::commit(tx, Some(context.actor_id)).await?;
     Ok(result)
 }
 
@@ -891,11 +901,12 @@ pub(super) async fn refresh(
     context: &OperationContext<'_>,
 ) -> Result<api::Workspace, Status> {
     operations::authorize(pool, context, Some(OperationKind::CorrectMovements)).await?;
-    let mut tx = pool.begin().await.map_err(crate::error::internal)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *tx)
-        .await
-        .map_err(crate::error::internal)?;
+    write_transaction::retry(|| refresh_attempt(pool, context)).await?;
+    workspace(pool, context).await
+}
+
+async fn refresh_attempt(pool: &PgPool, context: &OperationContext<'_>) -> Result<(), Status> {
+    let mut tx = write_transaction::begin(pool).await?;
     let schema = operations::scope(&mut tx, context.profile_name).await?;
     let mut attempt = tx.begin().await.map_err(crate::error::internal)?;
     let result = async {
@@ -933,13 +944,14 @@ pub(super) async fn refresh(
             attempt.commit().await.map_err(crate::error::internal)?;
             sqlx::query!("UPDATE stock_settings SET refresh_snapshot = $1, refresh_reason = NULL, refresh_records = '[]', refreshed_at = CURRENT_TIMESTAMP WHERE schema_id = $2 AND deleted = FALSE", snapshot, schema).execute(&mut *tx).await.map_err(crate::error::internal)?;
         }
+        // A conflict says nothing about the documents, so it is not saved as a warning.
+        Err(error) if is_retryable_transaction_failure(&error.status) => return Err(error.status),
         Err(error) => {
             attempt.rollback().await.map_err(crate::error::internal)?;
             sqlx::query!("UPDATE stock_settings SET refresh_reason = $1, refresh_records = $3 WHERE schema_id = $2 AND deleted = FALSE", error.reason as _, schema, serde_json::to_value(&error.targets).map_err(crate::error::internal)?).execute(&mut *tx).await.map_err(crate::error::internal)?;
         }
     }
-    tx.commit().await.map_err(crate::error::internal)?;
-    workspace(pool, context).await
+    write_transaction::commit(tx, Some(context.actor_id)).await
 }
 
 pub(super) async fn quantity_warning_targets(

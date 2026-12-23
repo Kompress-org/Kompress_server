@@ -1,4 +1,5 @@
 use common::field_type::FieldType;
+use crate::tables_data::write_transaction;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::db::DatabaseContext;
 use crate::ledgers::numeric::provision_quantity_ledger_system_table;
@@ -85,6 +86,13 @@ pub async fn copy_profile(
     db_pool: &DatabaseContext,
     request: CopyProfileRequest,
 ) -> Result<CopyProfileResponse, Status> {
+    write_transaction::retry(|| copy_profile_attempt(db_pool, request.clone())).await
+}
+
+async fn copy_profile_attempt(
+    db_pool: &DatabaseContext,
+    request: CopyProfileRequest,
+) -> Result<CopyProfileResponse, Status> {
     let source_profile_name =
         validate_exact_identifier(&request.source_profile_name, "Source profile name")?;
     let target_profile_name =
@@ -106,10 +114,7 @@ pub async fn copy_profile(
     }
 
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|e| crate::error::internal(format!("Failed to start transaction: {}", e)))?;
+    let mut tx = write_transaction::begin(db_pool).await?;
 
     match execute_copy_profile(
         &mut tx,
@@ -120,9 +125,7 @@ pub async fn copy_profile(
     .await
     {
         Ok(stats) => {
-            schema_change.commit(tx).await.map_err(|e| {
-                crate::error::internal(format!("Failed to commit transaction: {}", e))
-            })?;
+            write_transaction::commit_schema(tx, None, schema_change).await?;
             Ok(CopyProfileResponse {
                 success: true,
                 message: success_message(
@@ -398,7 +401,7 @@ async fn execute_copy_profile(
             },
         )
         .await?;
-    let scripts_copied =
+    let (scripts_copied, script_changes) =
         copy_scripts(tx, source_schema_id, target_schema_id, &table_id_map).await?;
     crate::capabilities::registry()
         .profile_copy(
@@ -418,6 +421,7 @@ async fn execute_copy_profile(
         crate::catalog::shared::link_paths::validate_definition(tx, *target_table_id).await?;
     }
 
+    script_changes.follow(tx, None).await?;
     Ok(CopyStats {
         tables_copied: source_tables.len() as i32,
         scripts_copied,
@@ -1110,7 +1114,7 @@ async fn copy_scripts(
     source_schema_id: i64,
     target_schema_id: i64,
     table_id_map: &HashMap<i64, i64>,
-) -> Result<i32, Status> {
+) -> Result<(i32, crate::table_script::operations::post::ScriptChanges), Status> {
     let rows = sqlx::query!(
         r#"
         SELECT
@@ -1134,6 +1138,7 @@ async fn copy_scripts(
     .map_err(|e| crate::error::internal(format!("Failed to load scripts: {}", e)))?;
 
     let mut copied = 0;
+    let mut changes = crate::table_script::operations::post::ScriptChanges::default();
     for row in rows {
         let source_table_id = row.table_definitions_id;
         let Some(table_definition_id) = table_id_map.get(&source_table_id).copied() else {
@@ -1153,13 +1158,14 @@ async fn copy_scripts(
                 .map_err(crate::error::internal)?,
             },
             crate::table_script::operations::post::ScriptWritePolicy::RestoreMissing,
+            &mut changes,
         )
         .await?;
         copied += 1;
     }
-    let _ = target_schema_id;
+    crate::table_script::ledger_sources::validate(tx, target_schema_id).await?;
 
-    Ok(copied)
+    Ok((copied, changes))
 }
 
 fn mapped_table_id(table_id_map: &HashMap<i64, i64>, source_table_id: i64) -> Result<i64, Status> {

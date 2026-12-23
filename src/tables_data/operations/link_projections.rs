@@ -70,6 +70,7 @@ fn merge_link_writes(
 
 struct ProjectionMetadata {
     output_display: String,
+    mode: common::proto::kompress::table_definition::LinkMode,
     linked_table_id: Option<i64>,
     output_physical_name: String,
     source_physical_name: String,
@@ -241,10 +242,17 @@ pub(crate) async fn resolve_writes_with_versions(
                 }
                 let history = source.history()
                     == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions;
-                let inherited = inherited_versions
+                let position = if link.virtual_value {
+                    super::link_positions::projected_position(
+                        tx, table_definition_id, &link.physical_name, &effective_data, false,
+                    ).await?.filter(|pin| pin.id == row_id && pin.table == link.target_table_id)
+                } else {
+                    None
+                };
+                let inherited = position.as_ref().map(|pin| pin.version).or_else(|| inherited_versions
                     .get(&link.physical_name)
                     .copied()
-                    .flatten();
+                    .flatten());
                 if !history && inherited.is_some_and(|version| version != 1) {
                     return Err(crate::i18n::status(
                         tonic::Code::NotFound,
@@ -370,22 +378,33 @@ pub(crate) async fn resolve_writes_with_versions(
                     ));
                 }
                 for (index, mut projection) in link.projections.into_iter().enumerate() {
+                    let pin = position.as_ref().filter(|_| projection.mode
+                        == common::proto::kompress::table_definition::LinkMode::Copied);
                     if projection.output_version_column.take().is_some() {
-                        let version = row
-                            .try_get(format!("projection_version_{index}").as_str())
-                            .map_err(row_error)?;
+                        let version = pin.and_then(|pin| pin.links.get(projection.source_version_column.as_ref()?))
+                            .map(|child| child.version).or(row
+                                .try_get(format!("projection_version_{index}").as_str())
+                                .map_err(row_error)?);
                         inherited_versions.insert(projection.output_physical_name.clone(), version);
                     }
                     let alias = format!("projection_{index}");
                     let currency = if projection.field_type.is_money() && projection.row_currency.is_row_money() {
                         row.try_get::<Option<String>, _>(format!("projection_currency_{index}").as_str()).map_err(row_error)?
                     } else { projection.currency.clone() };
-                    let cell = Cell::read(
-                        &row,
-                        &alias,
-                        &projection.field_type,
-                        currency.as_deref(),
-                    )?;
+                    let name = &projection.source_physical_name;
+                    let cell = if let Some(captured) = pin.and_then(|pin| pin.cells.get(name)) {
+                        if projection.field_type == FieldType::Currency && projection.row_currency.is_row_money() {
+                            captured.currency().map_or(Cell::Empty, |code| Cell::Text(code.to_owned()))
+                        } else {
+                            let column = mappings.iter().find(|c| c.physical_name == *name)
+                                .ok_or_else(|| crate::error::data_loss("Missing copied input column"))?;
+                            captured.read(column)?
+                        }
+                    } else if pin.and_then(|pin| pin.versioned.as_ref()).is_some_and(|names| !names.contains(name)) {
+                        Cell::Empty
+                    } else {
+                        Cell::read(&row, &alias, &projection.field_type, currency.as_deref())?
+                    };
                     effective_data.insert(projection.output_physical_name.clone(), cell.clone());
                     projection_writes.push(ProjectionWrite {
                         target_row_id: Some(row_id),
@@ -565,7 +584,7 @@ async fn load_links(
                   source_link.version_column_name AS "source_version_column?",
                   source_link.linked_table_id AS "source_linked_table_id?",
                   output_link.version_column_name AS "output_version_column?",
-                  projection.overridable AS "overridable?"
+                  projection.overridable AS "overridable?", projection.mode AS "projection_mode?"
            FROM table_definition_links link
            JOIN table_definition_columns link_column ON link_column.id = link.column_id
            JOIN table_definitions target ON target.id = link.linked_table_id AND target.deleted = FALSE
@@ -616,6 +635,7 @@ async fn load_links(
                 .projections
                 .push(ProjectionMetadata {
                     output_display,
+                    mode: crate::table_definition::models::parse_link_mode(row.projection_mode.ok_or_else(incomplete)?)?,
                     linked_table_id: row.source_linked_table_id,
                     output_physical_name: row.output_physical.ok_or_else(incomplete)?,
                     source_physical_name: row.source_physical.ok_or_else(incomplete)?,

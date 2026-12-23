@@ -90,6 +90,22 @@ impl CapabilityRegistry {
         Ok(output)
     }
 
+    /// Whether a module of the profile holds the stored row as it is.
+    pub(crate) async fn holds_row(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table: &TableContext<'_>,
+        record_id: i64,
+    ) -> Result<bool, Status> {
+        let selected = super::selection::for_profile_on(&mut **tx, table.profile_name).await?;
+        for entry in &selected.entries {
+            if entry.holds_row(tx, table, record_id).await? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(crate) async fn prepare_write(
         &self,
         tx: &mut Transaction<'_, Postgres>,

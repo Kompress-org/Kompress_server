@@ -469,7 +469,7 @@ async fn test_indexer_failure_resilience(#[future] test_context: TestContext) {
         context.pool.pool().clone(),
         restart_rx,
         std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
-        std::sync::Arc::new(search::SearcherService::new(context.pool.pool().clone())),
+        std::sync::Arc::new(server::search::SearcherService::new(context.pool.pool().clone())),
     ));
     let drained = tokio::time::timeout(tokio::time::Duration::from_secs(3), async {
         loop {
@@ -495,10 +495,8 @@ async fn test_indexer_failure_resilience(#[future] test_context: TestContext) {
     worker.abort();
     let _ = worker.await;
 
-    let index_path = common::search::search_index_path(
-        &common::search::search_index_root(),
-        &context.profile_name,
-    );
+    let index_path =
+        search::search_index_path(&search::search_index_root(), &context.profile_name);
     let index_was_committed = index_path.join("meta.json").exists();
     let _ = std::fs::remove_dir_all(index_path);
 
@@ -528,7 +526,7 @@ async fn test_failed_index_job_remains_durable(#[future] test_context: TestConte
         context.pool.pool().clone(),
         indexer_rx,
         std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
-        std::sync::Arc::new(search::SearcherService::new(context.pool.pool().clone())),
+        std::sync::Arc::new(server::search::SearcherService::new(context.pool.pool().clone())),
     ));
     let retried = tokio::time::timeout(tokio::time::Duration::from_secs(3), async {
         loop {

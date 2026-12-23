@@ -19,6 +19,7 @@ pub(crate) mod record_sync;
 pub(crate) mod retry;
 pub mod row_locks;
 pub(crate) mod status;
+pub(crate) mod write_transaction;
 
 pub use operations::lookup_restore::{preview_lookup_restore, restore_lookups};
 pub use operations::row_versioning::{row_version_ledger_entry_ids, verify_row_version_digest};

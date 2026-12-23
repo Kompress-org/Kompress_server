@@ -20,10 +20,10 @@ use crate::auth::jwt::Claims;
 use crate::auth::rbac;
 use crate::modules::accounting::{
     approve_profile, archive_profile_approval, close_accounting_period,
-    configure_accounting_period, correct_journal, get_accounting_period, get_accounting_status,
+    correct_journal, get_accounting_period, get_accounting_status,
     get_journal, get_profile_approval, list_accounting_periods, list_carry_forward,
     list_period_balances, list_unbalanced_journals, post_journal_for_actor,
-    reopen_accounting_period, search_journals, soft_delete_journal_line,
+    reopen_accounting_period, search_journals,
 };
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use uuid::Uuid;
@@ -254,14 +254,16 @@ impl Accounting for AccountingServiceImpl {
         &self,
         request: Request<SoftDeleteJournalLineRequest>,
     ) -> Result<Response<Journal>, Status> {
-        authorize_journal(
+        let actor = authorize_journal(
             &self.db_pool,
             &request,
             &request.get_ref().profile_name,
             rbac::action::DELETE,
         )
         .await?;
-        let journal = soft_delete_journal_line(&self.db_pool, request.into_inner()).await?;
+        let journal = super::posting::soft_delete_journal_line_with_actor(
+            &self.db_pool, request.into_inner(), Some(actor),
+        ).await?;
         notify_journal_indexer(&self.indexer_tx, &journal);
         Ok(Response::new(journal))
     }
@@ -286,14 +288,16 @@ impl Accounting for AccountingServiceImpl {
         &self,
         request: Request<ConfigureAccountingPeriodRequest>,
     ) -> Result<Response<AccountingPeriod>, Status> {
-        authorize_accounting_setup(&self.db_pool, &request).await?;
+        let actor = authorize_accounting_setup(&self.db_pool, &request).await?;
         crate::capabilities::runtime::selection::require_enabled(
             &self.db_pool,
             &request.get_ref().profile_name,
             "accounting",
         )
         .await?;
-        let period = configure_accounting_period(&self.db_pool, request.into_inner()).await?;
+        let period = super::periods::lifecycle::configure_accounting_period_with_actor(
+            &self.db_pool, request.into_inner(), Some(actor),
+        ).await?;
         Ok(Response::new(period))
     }
 
@@ -301,7 +305,7 @@ impl Accounting for AccountingServiceImpl {
         &self,
         request: Request<ConfigureClosingPeriodRequest>,
     ) -> Result<Response<AccountingPeriod>, Status> {
-        authorize_accounting_setup(&self.db_pool, &request).await?;
+        let actor = authorize_accounting_setup(&self.db_pool, &request).await?;
         let id = request.get_ref().financial_year_id;
         let profile = profile_of_period(&self.db_pool, id)
             .await?
@@ -313,8 +317,9 @@ impl Accounting for AccountingServiceImpl {
         )
         .await?;
         Ok(Response::new(
-            super::periods::closing::configure_closing_period(&self.db_pool, request.into_inner())
-                .await?,
+            super::periods::closing::configure_closing_period_with_actor(
+                &self.db_pool, request.into_inner(), Some(actor),
+            ).await?,
         ))
     }
 

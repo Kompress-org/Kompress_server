@@ -132,7 +132,10 @@ pub async fn require_enabled_currency(
                 Some((key, args)) => {
                     crate::i18n::status_args(tonic::Code::FailedPrecondition, key, &args)
                 }
-                None => Status::failed_precondition(error.to_string()),
+                None => match error {
+                    ExchangeRateError::Internal(status) => status,
+                    error => Status::failed_precondition(error.to_string()),
+                },
             })?;
     if require_coverage {
         let complete = sqlx::query_scalar!(

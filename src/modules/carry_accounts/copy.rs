@@ -1,9 +1,11 @@
 use crate::catalog::shared::{cell::Cell, row_data::PhysicalRow};
+use crate::tables_data::grpc::UserTablePreferences;
 use crate::tables_data::operations::{
     computed_value::ComputedValues,
     post_table_data::{IncomingRow, TransactionalInsert},
     row_batch::RowBatch,
 };
+use crate::tables_data::write_transaction;
 use common::proto::kompress::{
     accounting::{CopyCarryAccountsClosingRulesRequest, CopyCarryAccountsClosingRulesResponse},
     common::{CellValue, cell_value::Kind},
@@ -21,6 +23,16 @@ pub async fn copy_closing_rules(
     indexer: &mpsc::Sender<crate::search::IndexCommand>,
 ) -> Result<CopyCarryAccountsClosingRulesResponse, Status> {
     let preferences = crate::tables_data::grpc::load_user_table_preferences(pool, actor).await?;
+    write_transaction::retry(|| copy_attempt(pool, &request, actor, indexer, &preferences)).await
+}
+
+async fn copy_attempt(
+    pool: &PgPool,
+    request: &CopyCarryAccountsClosingRulesRequest,
+    actor: Uuid,
+    indexer: &mpsc::Sender<crate::search::IndexCommand>,
+    preferences: &UserTablePreferences,
+) -> Result<CopyCarryAccountsClosingRulesResponse, Status> {
     let mut batch = RowBatch::begin(
         pool, indexer, crate::capabilities::RowOptions::new(Default::default(), Vec::new()),
     ).await?;

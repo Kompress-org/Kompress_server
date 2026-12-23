@@ -4,9 +4,11 @@ use std::time::Duration;
 use jiff::{ToSpan, civil::Date};
 use jiff_sqlx::ToSqlx;
 use reqwest::Client;
-use sqlx::{Acquire, PgConnection, PgPool, Postgres, QueryBuilder, Transaction};
+use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, Transaction};
+use tonic::Status;
 
 use crate::column_types::stored_decimal::StoredDecimal;
+use crate::tables_data::write_transaction;
 
 use super::{
     EcbImportOutcome, ExchangeRateError, ParsedEcbPayload, ecb_history_start,
@@ -68,9 +70,7 @@ impl EcbImporter {
         if !acquire_import_lock(&mut connection).await? {
             return Ok(EcbImportOutcome::SkippedBecauseAnotherImporterIsRunning);
         }
-        let result = self
-            .import_range_locked(&mut connection, from, through)
-            .await;
+        let result = self.import_range_locked(from, through).await;
         release_import_lock(&mut connection).await;
         result
     }
@@ -90,7 +90,7 @@ impl EcbImporter {
         .await?;
         if pending_currency {
             return self
-                .import_range_locked(connection, ecb_history_start(), through)
+                .import_range_locked(ecb_history_start(), through)
                 .await;
         }
         let verified_through = sqlx::query_scalar!(
@@ -112,19 +112,18 @@ impl EcbImporter {
             .checked_sub(CORRECTION_OVERLAP_DAYS.days())
             .map(|date| date.max(ecb_history_start()))
             .unwrap_or_else(|_| ecb_history_start());
-        self.import_range_locked(connection, from, through).await
+        self.import_range_locked(from, through).await
     }
 
     async fn import_range_locked(
         &self,
-        connection: &mut PgConnection,
         from: Date,
         through: Date,
     ) -> Result<EcbImportOutcome, ExchangeRateError> {
         let payload = match self.fetch_range(from, through).await {
             Ok(payload) => payload,
             Err(error) => {
-                record_failed_batch(connection, from, through, None, &error).await?;
+                record_failed_batch(&self.pool, from, through, None, &error).await?;
                 return Err(error);
             }
         };
@@ -132,15 +131,15 @@ impl EcbImporter {
         let parsed = match parse_ecb_csv(&payload, from, through) {
             Ok(parsed) => parsed,
             Err(error) => {
-                record_failed_batch(connection, from, through, Some(&payload_hash), &error).await?;
+                record_failed_batch(&self.pool, from, through, Some(&payload_hash), &error).await?;
                 return Err(error);
             }
         };
 
-        match persist_successful_batch(connection, from, through, &parsed).await {
+        match persist_successful_batch(&self.pool, from, through, &parsed).await {
             Ok(outcome) => Ok(outcome),
             Err(error) => {
-                record_failed_batch(connection, from, through, Some(&payload_hash), &error).await?;
+                record_failed_batch(&self.pool, from, through, Some(&payload_hash), &error).await?;
                 Err(error)
             }
         }
@@ -191,24 +190,69 @@ async fn release_import_lock(connection: &mut PgConnection) {
 }
 
 async fn persist_successful_batch(
-    connection: &mut PgConnection,
+    pool: &PgPool,
     from: Date,
     through: Date,
     payload: &ParsedEcbPayload,
 ) -> Result<EcbImportOutcome, ExchangeRateError> {
     validate_import_payload(from, through, payload)?;
-    let mut transaction = connection.begin().await?;
+    let (batch_id, inserted_observation_count, corrections) =
+        write_transaction::retry(|| persist_successful_batch_attempt(pool, from, through, payload))
+            .await??;
+    for row in &corrections {
+        tracing::warn!(
+            batch_id,
+            rate_date = %row.rate_date.to_jiff(),
+            currency = %row.currency,
+            previous_observation_id = row.previous_id,
+            new_observation_id = row.new_id,
+            previous_units_per_eur = %row.previous_units_per_eur.0,
+            new_units_per_eur = %row.new_units_per_eur.0,
+            previous_hash = %row.previous_hash,
+            new_hash = %row.new_hash,
+            "ECB reference-rate correction imported"
+        );
+    }
+    Ok(EcbImportOutcome::Imported {
+        batch_id,
+        requested_from: from,
+        requested_through: through,
+        observation_count: payload.observations.len(),
+        inserted_observation_count,
+        correction_count: corrections.len(),
+    })
+}
+
+struct Correction {
+    new_id: i64,
+    rate_date: jiff_sqlx::Date,
+    currency: String,
+    new_units_per_eur: StoredDecimal,
+    new_hash: String,
+    previous_id: i64,
+    previous_units_per_eur: StoredDecimal,
+    previous_hash: String,
+}
+
+type ImportedBatch = (i64, u64, Vec<Correction>);
+
+/// Pass conflicts to the retry loop and keep other import errors intact.
+async fn persist_successful_batch_attempt(
+    pool: &PgPool,
+    from: Date,
+    through: Date,
+    payload: &ParsedEcbPayload,
+) -> Result<Result<ImportedBatch, ExchangeRateError>, Status> {
+    let mut transaction = write_transaction::begin(pool).await?;
     let result =
         persist_successful_batch_in_transaction(&mut transaction, from, through, payload).await;
     let outcome = match result {
         Ok(outcome) => outcome,
-        Err(error) => {
-            transaction.rollback().await?;
-            return Err(error);
-        }
+        Err(ExchangeRateError::Internal(status)) => return Err(status),
+        Err(error) => return Ok(Err(error)),
     };
-    transaction.commit().await?;
-    Ok(outcome)
+    write_transaction::commit(transaction, None).await?;
+    Ok(Ok(outcome))
 }
 
 async fn persist_successful_batch_in_transaction(
@@ -216,7 +260,7 @@ async fn persist_successful_batch_in_transaction(
     from: Date,
     through: Date,
     payload: &ParsedEcbPayload,
-) -> Result<EcbImportOutcome, ExchangeRateError> {
+) -> Result<ImportedBatch, ExchangeRateError> {
     let batch_id = sqlx::query_scalar!(
         r#"INSERT INTO rate_imports
            (source_id, requested_from, requested_through, endpoint)
@@ -284,10 +328,10 @@ async fn persist_successful_batch_in_transaction(
             .rows_affected();
     }
 
-    let correction_count = if had_existing_observations && inserted_observation_count > 0 {
-        log_corrections(transaction, batch_id).await?
+    let corrections = if had_existing_observations && inserted_observation_count > 0 {
+        load_corrections(transaction, batch_id).await?
     } else {
-        0
+        Vec::new()
     };
     let observation_count = i32::try_from(payload.observations.len()).map_err(|_| {
         ExchangeRateError::ProviderData(crate::i18n::text("server-final-a8be288dbec3").to_string())
@@ -368,14 +412,7 @@ async fn persist_successful_batch_in_transaction(
         .await?;
     }
 
-    Ok(EcbImportOutcome::Imported {
-        batch_id,
-        requested_from: from,
-        requested_through: through,
-        observation_count: payload.observations.len(),
-        inserted_observation_count,
-        correction_count,
-    })
+    Ok((batch_id, inserted_observation_count, corrections))
 }
 
 fn validate_import_payload(
@@ -440,11 +477,12 @@ fn is_sha256_hex(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-async fn log_corrections(
+async fn load_corrections(
     transaction: &mut Transaction<'_, Postgres>,
     batch_id: i64,
-) -> Result<usize, ExchangeRateError> {
-    let rows = sqlx::query!(
+) -> Result<Vec<Correction>, ExchangeRateError> {
+    let rows = sqlx::query_as!(
+        Correction,
         r#"SELECT current_observation.id AS new_id,
                   current_observation.rate_date AS "rate_date: jiff_sqlx::Date",
                   current_observation.foreign_currency AS currency,
@@ -471,31 +509,20 @@ async fn log_corrections(
     )
     .fetch_all(&mut **transaction)
     .await?;
-    for row in &rows {
-        tracing::warn!(
-            batch_id,
-            rate_date = %row.rate_date.to_jiff(),
-            currency = %row.currency,
-            previous_observation_id = row.previous_id,
-            new_observation_id = row.new_id,
-            previous_units_per_eur = %row.previous_units_per_eur.0,
-            new_units_per_eur = %row.new_units_per_eur.0,
-            previous_hash = %row.previous_hash,
-            new_hash = %row.new_hash,
-            "ECB reference-rate correction imported"
-        );
-    }
-    Ok(rows.len())
+    Ok(rows)
 }
 
 async fn record_failed_batch(
-    connection: &mut PgConnection,
+    pool: &PgPool,
     from: Date,
     through: Date,
     payload_hash: Option<&str>,
     error: &ExchangeRateError,
 ) -> Result<(), ExchangeRateError> {
-    let mut message = error.to_string();
+    let mut message = match error {
+        ExchangeRateError::Internal(status) => status.message().to_string(),
+        _ => error.to_string(),
+    };
     if message.len() > 4_096 {
         let boundary = message
             .char_indices()
@@ -505,6 +532,19 @@ async fn record_failed_batch(
             .unwrap_or_default();
         message.truncate(boundary);
     }
+    write_transaction::retry(|| record_failed_batch_attempt(pool, from, through, payload_hash, &message))
+        .await?;
+    Ok(())
+}
+
+async fn record_failed_batch_attempt(
+    pool: &PgPool,
+    from: Date,
+    through: Date,
+    payload_hash: Option<&str>,
+    message: &str,
+) -> Result<(), Status> {
+    let mut transaction = write_transaction::begin(pool).await?;
     sqlx::query!(
         r#"INSERT INTO rate_imports (
                source_id, requested_from, requested_through, endpoint, status,
@@ -518,9 +558,10 @@ async fn record_failed_batch(
         payload_hash,
         message,
     )
-    .execute(connection)
-    .await?;
-    Ok(())
+    .execute(&mut *transaction)
+    .await
+    .map_err(crate::error::database)?;
+    write_transaction::commit(transaction, None).await
 }
 
 #[cfg(test)]

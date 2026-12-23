@@ -7,6 +7,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use tonic::Status;
 
 use crate::capabilities::contracts::OperationContext;
+use crate::tables_data::write_transaction;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -51,6 +52,7 @@ pub(super) async fn execute(
                     profile_name: context.profile_name.to_string(),
                     journal_id: input.journal_id,
                 },
+                Some(context.actor_id),
             )
             .await?
         }
@@ -70,21 +72,8 @@ pub(super) async fn journal_lifecycle(
     operation: &str,
     journal_id: i64,
 ) -> Result<Journal, Status> {
-    let mut tx = pool.begin().await.map_err(|error| {
-        crate::error::internal(format!("Failed to start journal transaction: {error}"))
-    })?;
-    crate::capabilities::registry()
-        .execute(
-            &mut tx,
-            context,
-            "accounting",
-            operation,
-            &json!({"journal_id": journal_id}),
-        )
+    write_transaction::retry(|| journal_lifecycle_attempt(pool, context, operation, journal_id))
         .await?;
-    tx.commit().await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit journal transaction: {error}"))
-    })?;
     super::get_journal(
         pool,
         GetJournalRequest {
@@ -94,6 +83,25 @@ pub(super) async fn journal_lifecycle(
         },
     )
     .await
+}
+
+async fn journal_lifecycle_attempt(
+    pool: &PgPool,
+    context: &OperationContext<'_>,
+    operation: &str,
+    journal_id: i64,
+) -> Result<(), Status> {
+    let mut tx = write_transaction::begin(pool).await?;
+    crate::capabilities::registry()
+        .execute(
+            &mut tx,
+            context,
+            "accounting",
+            operation,
+            &json!({"journal_id": journal_id}),
+        )
+        .await?;
+    write_transaction::commit(tx, Some(context.actor_id)).await
 }
 
 #[cfg(test)]

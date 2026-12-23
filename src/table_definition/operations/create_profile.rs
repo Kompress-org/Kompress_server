@@ -1,3 +1,4 @@
+use crate::tables_data::write_transaction;
 use crate::db::DatabaseContext;
 use crate::table_definition::operations::post_table_definition::validate_user_profile;
 use tonic::Status;
@@ -10,12 +11,20 @@ pub async fn create_profile(
     profile_name: &str,
     accounting_currency: Option<&str>,
 ) -> Result<i64, Status> {
+    write_transaction::retry(|| create_profile_attempt(db_pool, profile_name, accounting_currency)).await
+}
+
+async fn create_profile_attempt(
+    db_pool: &DatabaseContext,
+    profile_name: &str,
+    accounting_currency: Option<&str>,
+) -> Result<i64, Status> {
     let profile_name = validate_user_profile(profile_name)?;
     let accounting_currency = accounting_currency
         .map(crate::column_types::money::normalize_currency_code)
         .transpose()?;
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
-    let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
+    let mut tx = write_transaction::begin(db_pool).await?;
     crate::capabilities::runtime::configuration::lock_configuration(&mut tx).await?;
     let exists = crate::catalog::repo::profiles::exists_by_name(&mut *tx, &profile_name)
         .await
@@ -57,9 +66,6 @@ pub async fn create_profile(
         &profile_name,
     )
     .await?;
-    schema_change
-        .commit(tx)
-        .await
-        .map_err(crate::error::internal)?;
+    write_transaction::commit_schema(tx, None, schema_change).await?;
     Ok(schema_id)
 }

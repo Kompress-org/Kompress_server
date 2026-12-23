@@ -10,6 +10,7 @@ use crate::steel::{
     execution,
     snapshot::{self, LinkedInputs},
 };
+use crate::table_definition::managed_table::link_version_column_name;
 
 #[derive(Default, Clone, Copy)]
 pub(in crate::tables_data::operations) struct ScriptTimings {
@@ -25,14 +26,35 @@ impl<'a> ResolvedRow<'a> {
         computed: ComputedValues,
     ) -> Result<EvaluatedRow<'a>, Status> {
         let schema = self.row.schema;
-        if self.row.existing.is_some() {
+        for name in &schema.deferred {
+            if let Some(mode) = self.modes.get(name) {
+                // Store the choice with this write. The ordered evaluation
+                // replaces the baseline, retaining the user and timestamp.
+                let entry = match mode {
+                    OverrideWrite::Automatic => None,
+                    OverrideWrite::Manual => Some(ManualOverride::script(&Cell::Empty)),
+                };
+                self.row.overrides.push((name.clone(), entry));
+            }
+        }
+        self.evaluate_selected(tx, computed, None).await
+    }
+
+    pub async fn evaluate_selected(
+        mut self,
+        tx: &mut Transaction<'_, Postgres>,
+        computed: ComputedValues,
+        outputs: Option<&std::collections::BTreeSet<String>>,
+    ) -> Result<EvaluatedRow<'a>, Status> {
+        let schema = self.row.schema;
+        if self.row.existing.is_some() && computed != ComputedValues::Refreshed && schema.deferred.is_empty() {
             check_extensions(schema, &self.row.effective)?;
         }
         // Every entry point checks inherited requirements against the same
         // effective row and uses this cache throughout the evaluation.
-        let mut linked = LinkedInputs::default();
+        let mut linked = std::mem::take(&mut self.linked);
         // A refresh that moves no result must not fail on a rule added later.
-        if computed != ComputedValues::Refreshed {
+        if computed != ComputedValues::Refreshed && schema.deferred.is_empty() {
             schema
                 .derived
                 .check_presence(
@@ -45,7 +67,23 @@ impl<'a> ResolvedRow<'a> {
                 .await?;
         }
         let mut timings = ScriptTimings::default();
+        let held = match self.row.existing {
+            Some(stored) if !schema.scripts.is_empty() => {
+                row_locks::held_columns(tx, schema.table.schema_id, schema.id, stored.id).await?
+            }
+            _ => HashSet::new(),
+        };
         for script in &schema.scripts {
+            if schema.deferred.contains(&script.target_column)
+                || outputs.is_some_and(|names| !names.contains(&script.target_column))
+            {
+                continue;
+            }
+            if held.contains(&script.target_column)
+                && self.keeps_held_result(&script.target_column, computed)
+            {
+                continue;
+            }
             self.evaluate_one(tx, script, computed, &mut linked, &mut timings)
                 .await?;
         }
@@ -53,6 +91,26 @@ impl<'a> ResolvedRow<'a> {
             row: self.row,
             timings,
         })
+    }
+
+    /// A locked result may be behind the rows it reads. It stays that way until
+    /// it is unlocked, unless this write asks for another one. Evaluating it
+    /// then lets the lock refuse the write.
+    fn keeps_held_result(&self, name: &str, computed: ComputedValues) -> bool {
+        if computed == ComputedValues::Refreshed {
+            return true;
+        }
+        let Some(stored) = self.row.existing else { return false };
+        let same = |key: &str, new: &Cell| stored.data.get(key).is_some_and(|old| old.same_value(new));
+        let pinned = |key: &str| {
+            let version = link_version_column_name(key);
+            self.row.links.versions.iter().any(|(column, _)| *column == version)
+        };
+        self.modes.get(name).is_none()
+            && self.row.changes.get(name).is_none_or(|value| same(name, value))
+            && self.row.schema.derived.own_row_inputs(name).into_iter().all(|key| {
+                !pinned(key) && self.row.effective.get(key).is_none_or(|value| same(key, value))
+            })
     }
 
     async fn evaluate_one(
@@ -250,6 +308,26 @@ impl<'a> ResolvedRow<'a> {
     }
 }
 
+impl RowWrite<'_> {
+    pub(super) fn check_assertions(&self) -> Result<(), Status> {
+        for (name, value) in &self.assertions {
+            let mapping = self.schema.mappings.iter()
+                .find(|mapping| &mapping.physical_name == name)
+                .ok_or_else(|| internal("Missing script column"))?;
+            let automatic = &self.effective[name];
+            if !values_match(value, automatic, mapping, ComparedValueSource::Request)? {
+                let script = self.schema.scripts.iter().find(|script| &script.target_column == name)
+                    .ok_or_else(|| internal("Missing script"))?;
+                return Err(mismatch(
+                    self.schema.names.alias(name)?, value, ComparedValueSource::Request,
+                    automatic, script.script.clone(), Vec::new(),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 enum StrictResult<'a> {
     Store,
     Unchanged,
@@ -342,7 +420,7 @@ fn mismatch(
     )
 }
 
-fn check_extensions(schema: &WriteSchema, effective: &PhysicalRow<Cell>) -> Result<(), Status> {
+pub(super) fn check_extensions(schema: &WriteSchema, effective: &PhysicalRow<Cell>) -> Result<(), Status> {
     for (phone, kind) in &schema.logical_types {
         if *kind != FieldType::Phone {
             continue;

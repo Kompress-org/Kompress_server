@@ -11,6 +11,7 @@ use super::service::require_enabled;
 use super::storage;
 use crate::db::DatabaseContext;
 use crate::modules::legal_archive;
+use crate::tables_data::write_transaction;
 
 pub(super) fn delivery_not_found() -> Status {
     crate::i18n::status(tonic::Code::NotFound, "server-66739c16a360")
@@ -28,7 +29,16 @@ pub(crate) async fn archive_delivery(
     delivery_id: i64,
     actor: Option<Uuid>,
 ) -> Result<api::ArchiveDeliveryResponse, Status> {
-    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    write_transaction::retry(|| archive_delivery_attempt(db, profile, delivery_id, actor)).await
+}
+
+async fn archive_delivery_attempt(
+    db: &DatabaseContext,
+    profile: &str,
+    delivery_id: i64,
+    actor: Option<Uuid>,
+) -> Result<api::ArchiveDeliveryResponse, Status> {
+    let mut tx = write_transaction::begin(db).await?;
     let schema_id = require_enabled(&mut tx, profile).await?;
     legal_archive::service::require_enabled(&mut tx, profile).await?;
     let row = sqlx::query(
@@ -108,7 +118,7 @@ pub(crate) async fn archive_delivery(
         .execute(&mut *tx)
         .await
         .map_err(crate::error::internal)?;
-    tx.commit().await.map_err(crate::error::internal)?;
+    write_transaction::commit(tx, actor).await?;
     Ok(api::ArchiveDeliveryResponse {
         archive_id,
         already_archived: false,
@@ -123,7 +133,16 @@ pub(crate) async fn archive_inbox_entry(
     inbox_id: i64,
     actor: Option<Uuid>,
 ) -> Result<api::ArchiveInboxEntryResponse, Status> {
-    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    write_transaction::retry(|| archive_inbox_attempt(db, profile, inbox_id, actor)).await
+}
+
+async fn archive_inbox_attempt(
+    db: &DatabaseContext,
+    profile: &str,
+    inbox_id: i64,
+    actor: Option<Uuid>,
+) -> Result<api::ArchiveInboxEntryResponse, Status> {
+    let mut tx = write_transaction::begin(db).await?;
     let schema_id = require_enabled(&mut tx, profile).await?;
     legal_archive::service::require_enabled(&mut tx, profile).await?;
     let row = sqlx::query(
@@ -165,7 +184,7 @@ pub(crate) async fn archive_inbox_entry(
         .execute(&mut *tx)
         .await
         .map_err(crate::error::internal)?;
-    tx.commit().await.map_err(crate::error::internal)?;
+    write_transaction::commit(tx, actor).await?;
     Ok(api::ArchiveInboxEntryResponse {
         archive_id,
         already_archived: false,

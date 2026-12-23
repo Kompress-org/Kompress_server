@@ -4,6 +4,7 @@ pub(crate) mod dependencies;
 pub(crate) mod derived;
 pub mod dependency_graph;
 pub mod grpc;
+pub(crate) mod ledger_sources;
 pub(crate) mod operations;
 mod repo;
 pub(crate) mod usage;

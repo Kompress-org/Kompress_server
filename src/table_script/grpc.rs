@@ -1,7 +1,7 @@
 // src/table_script/grpc.rs
 use crate::auth::rbac;
 use crate::table_script::operations::{
-    get_table_scripts, hydrate_script_dependencies, post_table_script,
+    get_table_scripts, hydrate_script_dependencies, post::post_table_script_for_actor,
 };
 use common::proto::kompress::table_script::{
     GetTableScriptsRequest, GetTableScriptsResponse, HydrateScriptDependenciesRequest,
@@ -67,8 +67,8 @@ impl TableScript for TableScriptService {
         request: Request<PostTableScriptRequest>,
     ) -> Result<Response<TableScriptResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::SCRIPT).await?;
-        let request = request.into_inner();
-        let response = post_table_script(&self.db_pool, request).await?;
+        let actor = rbac::claims(&request)?.sub;
+        let response = post_table_script_for_actor(&self.db_pool, request.into_inner(), Some(actor)).await?;
         Ok(Response::new(response))
     }
 

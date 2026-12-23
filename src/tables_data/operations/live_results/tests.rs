@@ -261,7 +261,7 @@ impl Fixture {
         let (schema, definition) = self.ids(table).await;
         let source = table_source::load(self.pool.pool(), definition).await.unwrap();
         let mut tx = self.pool.begin().await.unwrap();
-        row_locks::release_row_lock(&mut tx, &source, schema, definition, id, "test", "lock")
+        row_locks::release_row_lock(&mut tx, &source, schema, definition, id, "test", "lock", None)
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -746,3 +746,6 @@ async fn formulas_that_never_settle_are_refused(pool: sqlx::PgPool) {
     assert_eq!(error.code(), Code::FailedPrecondition);
     assert_eq!(f.read("spoke", spoke, "start").await, "0.00");
 }
+
+mod holds;
+mod history;

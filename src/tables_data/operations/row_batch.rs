@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::capabilities::RowOptions;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
+use crate::tables_data::write_transaction;
 
 use super::computed_value::ComputedValues;
 use super::delete_table_data::delete_row_in_transaction;
@@ -22,6 +23,7 @@ pub(crate) struct RowBatch<'a> {
     pool: &'a PgPool,
     indexer: &'a mpsc::Sender<IndexCommand>,
     tx: Transaction<'static, Postgres>,
+    actor: Option<Uuid>,
     options: RowOptions,
     link_display: LinkDisplayCache,
     written: Vec<IndexCommand>,
@@ -37,15 +39,11 @@ impl<'a> RowBatch<'a> {
         indexer: &'a mpsc::Sender<IndexCommand>,
         options: RowOptions,
     ) -> Result<Self, Status> {
-        let mut tx = pool.begin().await.map_err(crate::error::internal)?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-            .execute(&mut *tx)
-            .await
-            .map_err(crate::error::internal)?;
         Ok(Self {
             pool,
             indexer,
-            tx,
+            tx: write_transaction::begin(pool).await?,
+            actor: None,
             options,
             link_display: LinkDisplayCache::default(),
             written: Vec::new(),
@@ -60,6 +58,7 @@ impl<'a> RowBatch<'a> {
     pub(crate) async fn insert(&mut self, insert: TransactionalInsert<'_>) -> Result<i64, Status> {
         let profile_name = insert.profile_name.clone();
         let table_name = insert.table_name.clone();
+        self.actor = Some(insert.actor);
         let inserted = insert_row_in_transaction_with_options(
             self.pool,
             &mut self.tx,
@@ -92,6 +91,7 @@ impl<'a> RowBatch<'a> {
             table_name: request.table_name.clone(),
             row_id: request.id,
         });
+        self.actor = Some(actor);
         update_row_in_transaction(
             self.pool,
             &mut self.tx,
@@ -120,6 +120,7 @@ impl<'a> RowBatch<'a> {
             table_name: request.table_name.clone(),
             row_id: request.record_id,
         });
+        self.actor = Some(actor);
         delete_row_in_transaction(
             self.pool,
             &mut self.tx,
@@ -135,7 +136,7 @@ impl<'a> RowBatch<'a> {
 
     pub(crate) async fn commit(mut self) -> Result<(), Status> {
         self.options.values().rows_written(&mut self.tx).await?;
-        self.tx.commit().await.map_err(crate::error::database)?;
+        write_transaction::commit(self.tx, self.actor).await?;
         for command in self.written {
             notify_indexer(self.indexer, command);
         }

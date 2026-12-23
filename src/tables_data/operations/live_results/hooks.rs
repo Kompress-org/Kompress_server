@@ -1,0 +1,46 @@
+//! A posting can write several journal lines and update the same balance
+//! after each one. Readers must see the result of the complete callback.
+use std::collections::BTreeSet;
+
+use sqlx::{Postgres, Transaction};
+use tonic::Status;
+
+use crate::capabilities::{self, ModuleWriteOutput, RowContext, RowMutation, RowPhase};
+use crate::ledgers::TouchedTarget;
+
+pub(super) async fn run(
+    tx: &mut Transaction<'_, Postgres>,
+    context: &RowContext<'_>,
+) -> Result<Vec<ModuleWriteOutput>, Status> {
+    let output = capabilities::registry()
+        .row(tx, RowPhase::AfterWrite, context)
+        .await?;
+    if let (RowMutation::Update, Some(id), Some(previous), Some(changes)) = (
+        context.mutation,
+        context.record_id,
+        context.previous,
+        context.changes,
+    ) {
+        crate::modules::accounting::posting::sync_after_parent_update(
+            tx,
+            context.table.table_definition_id,
+            id,
+            previous,
+            changes,
+            context.actor_id,
+        )
+        .await?;
+    }
+    Ok(output)
+}
+
+pub(in crate::tables_data::operations) async fn after_write(
+    tx: &mut Transaction<'_, Postgres>,
+    context: &RowContext<'_>,
+    touched: &mut BTreeSet<TouchedTarget>,
+) -> Result<Vec<ModuleWriteOutput>, Status> {
+    let output = run(tx, context).await?;
+    let source = context.record_id.map(|id| (context.table.table_definition_id, id));
+    touched.extend(super::follow(tx, Vec::new(), &BTreeSet::new(), context.actor_id, source).await?);
+    Ok(output)
+}
