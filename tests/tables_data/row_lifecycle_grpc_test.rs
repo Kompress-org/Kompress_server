@@ -166,7 +166,12 @@ async fn table_policy_round_trips_public_aliases_and_enforces_rbac() {
     fixture
         .define(
             "order_lines",
-            vec![column("Order link", "link(orders)"), column("memo", "text")],
+            vec![
+                column("Order link", "link(orders)"), column("memo", "text"),
+                common::proto::kompress::table_definition::ColumnDefinition {
+                    quantity_ledger: true, ..column("Paid", "int")
+                },
+            ],
         )
         .await;
     let admin = actor(&fixture, "policy_admin", rbac::ADMIN).await;
@@ -198,12 +203,14 @@ async fn table_policy_round_trips_public_aliases_and_enforces_rbac() {
         owner_link_column: Some("Order link".into()),
         on_profile_approval: TableProfileApprovalPolicy::KeepOpen.into(),
         nonnegative_ledger_columns: vec![],
+        live_when_locked: vec!["Paid".into()],
     };
     let set = SetTableLifecyclePolicyRequest {
         profile_name: get.profile_name.clone(),
         table_name: get.table_name.clone(),
         policy: Some(TableLifecyclePolicy {
             owner_link_column: Some("ORDER LINK".into()),
+            live_when_locked: vec!["PAID".into(), "paid".into()],
             ..policy.clone()
         }),
         expected_row_version: initial.table_revision,
@@ -336,6 +343,15 @@ async fn table_policy_round_trips_public_aliases_and_enforces_rbac() {
         .into_inner();
     assert_eq!(saved_again.policy, got.policy);
     assert_eq!(saved_again.table_revision, got.table_revision);
+
+    set_single_column_alias(&fixture.pool, SingleColumnAliasChange {
+        profile_name: fixture.profile.clone(), table_name: "order_lines".into(),
+        old_column_name: "Paid".into(), new_column_name: "col_4243".into(),
+    }).await.unwrap();
+    let got = service.get_table_lifecycle_policy(authenticated(reader, GetTableLifecyclePolicyRequest {
+        profile_name: fixture.profile.clone(), table_name: "order_lines".into(),
+    })).await.unwrap().into_inner();
+    assert_eq!(got.policy.unwrap().live_when_locked, ["col_4243"]);
 }
 
 fn assert_transition(

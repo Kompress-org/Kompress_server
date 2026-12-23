@@ -1,5 +1,7 @@
 server-ledger-negative-balance = Tato změna by způsobila záporný zůstatek v evidenci. Změny nebyly uloženy.
 server-ledger-negative-current = Před zakázáním záporných zůstatků vyrovnejte současné záporné zůstatky.
+server-live-locked-column = Sloupec, který se aktualizuje i v uzamčených záznamech, musí být sloupec evidence nebo pevný vzorec, který nezapisuje do evidence.
+server-live-locked-remove = Nejprve odeberte sloupec ze seznamu sloupců, které se aktualizují v uzamčených záznamech.
 server-ledger-numeric-only = Vyberte číselný nebo peněžní sloupec evidence.
 server-ledger-remove-restriction = Před odstraněním sloupce evidence povolte záporné zůstatky.
 server-f80387174977 = Plán Prodeje má chybějící nebo duplicitní vazby dokladů

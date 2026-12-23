@@ -16,7 +16,7 @@ use crate::error::internal;
 use crate::ledgers::TouchedTarget;
 use crate::tables_data::operations::write_pipeline::{Evaluation, ExistingRow, WriteSchema, WriteTarget};
 use crate::tables_data::operations::{link_positions, owned_history, put_table_data};
-use crate::tables_data::row_locks::{self, RowMutationKind};
+use crate::tables_data::row_locks::{self, ResultColumns};
 
 pub(super) struct Refreshed {
     pub(super) change: Change,
@@ -99,31 +99,25 @@ pub(super) async fn row(
     let before = read_stored_row(&stored, &columns, &schema.logical_types, &schema.mappings)?;
     let revision: i64 = stored.try_get("row_revision").map_err(internal)?;
 
-    // A frozen row, and a row whose owner is frozen, keeps every result.
-    let open = row_locks::guard_row_mutation(
-        tx, table.schema_id, schema.id, id, &[], RowMutationKind::Update,
-    )
-    .await;
-    if allowed(open)?.is_none() {
+    let Some(scope) = allowed(row_locks::result_columns(
+        tx, table.schema_id, schema.id, id, &schema.lifecycle,
+    ).await)? else {
         return Ok(None);
-    }
-    let owner = row_locks::guard_stored_owners(tx, source, schema.id, &schema.lifecycle, id).await;
-    if allowed(owner)?.is_none() {
-        return Ok(None);
-    }
-
-    let saved = conversion::read_saved(tx, &schema.conversions, &currencies, source, id).await?;
+    };
     let accepted = HashMap::new();
     let target = WriteTarget::Update(ExistingRow { id, revision, data: &before });
     let evaluated = schema
         .parse((PhysicalRow::from_storage(HashMap::new()), HashMap::new()))?
         .resolve(tx, target, &accepted, None)
         .await?
-        .evaluate(tx, Evaluation::Refresh)
+        .evaluate(tx, Evaluation::Refresh(&scope))
         .await
         .map_err(|status| refused(schema, id, status))?;
     let results = evaluated.changes().keys().cloned().collect::<Vec<_>>();
     if results.is_empty() {
+        if matches!(scope, ResultColumns::Frozen(_)) {
+            return Ok(None);
+        }
         let kept = evaluated.keep(tx).await?;
         if let Some(effects) = effects.as_deref_mut() {
             effects.capture(tx, table, id, kept.effective()).await?;
@@ -140,14 +134,33 @@ pub(super) async fn row(
         }
         return Ok(Some(Refreshed { change, amount_document: None, ledgers }));
     }
-    let guard = row_locks::guard_row_mutation(
-        tx, table.schema_id, schema.id, id, &results, RowMutationKind::Update,
-    )
-    .await;
+    let guard = scope.guard(tx, table.schema_id, schema.id, id, &results).await;
     if allowed(guard)?.is_none() {
         return Ok(None);
     }
 
+    let amounts = |changed: &[String]| changed.iter()
+        .any(|name| schema.logical_types.get(name).is_some_and(|ty| ty.is_numeric()));
+
+    if let ResultColumns::Frozen(_) = scope {
+        let bound = evaluated.validate_frozen(tx).await
+            .map_err(|status| refused(schema, id, status))?.bind("UTC", None)?;
+        let changed = bound.differences(tx).await?;
+        if changed.is_empty() {
+            return Ok(None);
+        }
+        let amount_document = amounts(&changed).then_some((schema.id, id));
+        if let Some(effects) = effects {
+            effects.followed(tx, table, id, revision, &before).await?;
+        }
+        let written = bound.persist(tx, &[]).await?;
+        written.save_temporal_inputs(tx).await?;
+        written.finish(tx, &table.schema_name).await?;
+        let change = Change::updated(schema.id, id, changed.into_iter().collect(), &before);
+        return Ok(Some(Refreshed { change, amount_document, ledgers: BTreeSet::new() }));
+    }
+
+    let saved = conversion::read_saved(tx, &schema.conversions, &currencies, source, id).await?;
     let context = TableContext {
         schema_id: table.schema_id,
         profile_name: &table.schema_name,
@@ -167,9 +180,7 @@ pub(super) async fn row(
     if changed.is_empty() {
         return Ok(None);
     }
-    let amount_document = changed.iter()
-        .any(|name| schema.logical_types.get(name).is_some_and(|ty| ty.is_numeric()))
-        .then(|| super::document(schema.id, id, owners.as_ref()));
+    let amount_document = amounts(&changed).then(|| super::document(schema.id, id, owners.as_ref()));
     if let Some(effects) = effects.as_deref_mut() {
         effects.followed(tx, table, id, revision, &before).await?;
     }

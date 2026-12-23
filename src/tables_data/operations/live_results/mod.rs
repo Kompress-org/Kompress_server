@@ -6,8 +6,8 @@
 //! write stages, and what changes there is followed in turn. All of it belongs
 //! to the transaction of the first change, so no reader sees a stale result.
 //!
-//! COPIED links keep the values they were given. A locked row or column keeps
-//! its result too.
+//! COPIED links keep the values they were given. Frozen rows refresh only
+//! the results selected in the table lifecycle policy.
 
 mod readers;
 mod refresh;

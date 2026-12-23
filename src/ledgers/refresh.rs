@@ -14,7 +14,6 @@ use sqlx::{Arguments, Postgres, Transaction, postgres::PgArguments};
 use tonic::Status;
 
 use super::TouchedTarget;
-use crate::tables_data::operations::owned_history;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::load_table_column_mappings;
 use crate::catalog::shared::row_data::{read_stored_row, stored_row_select};
@@ -114,19 +113,9 @@ async fn recompute_table_rows(
         .iter()
         .map(|column| (column.physical_name.clone(), column.field_type.clone()))
         .collect();
-    // A ledger refresh writes directly, without the row writer's move guards.
-    let owner = if scripts.iter().any(|script| {
-        logical_types.get(&script.target_column).is_some_and(|ty| ty.link_target().is_some())
-    }) {
-        crate::catalog::repo::tables::lock_for_share(&mut **tx, table_id)
-            .await
-            .map_err(crate::error::internal)?;
-        crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(&mut **tx, table_id)
-            .await?
-            .owner_link_column
-    } else {
-        None
-    };
+    let policy = crate::table_definition::lifecycle_policy::load_table_lifecycle_policy(
+        &mut **tx, table_id,
+    ).await?;
     let storage_types: HashMap<String, Storage> = column_mappings
         .iter()
         .filter_map(|column| {
@@ -195,6 +184,9 @@ async fn recompute_table_rows(
             continue;
         };
 
+        let results = crate::tables_data::row_locks::result_columns(
+            tx, source.schema_id, table_id, row_id, &policy,
+        ).await?;
         let mut row = read_stored_row(
             &stored_row,
             &required_columns,
@@ -211,7 +203,7 @@ async fn recompute_table_rows(
 
         for script in &scripts {
             let target_column = &script.target_column;
-            if !derived_model.applies_to(target_column, Some(row_id)) {
+            if !results.allows(target_column) || !derived_model.applies_to(target_column, Some(row_id)) {
                 continue;
             }
             let Some(&target_storage) = storage_types.get(target_column) else {
@@ -293,20 +285,11 @@ async fn recompute_table_rows(
         if updates.is_empty() || changed_targets.is_empty() {
             continue;
         }
-        if owner.as_ref().is_some_and(|column| changed_targets.contains(column)) {
+        if policy.owner_link_column.as_ref().is_some_and(|column| changed_targets.contains(column)) {
             return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-owner-refresh"));
         }
-        crate::tables_data::row_locks::guard_row_mutation(
-            tx,
-            source.schema_id,
-            table_id,
-            row_id,
-            &changed_targets,
-            crate::tables_data::row_locks::RowMutationKind::Update,
-        )
-        .await?;
+        results.guard(tx, source.schema_id, table_id, row_id, &changed_targets).await?;
 
-        owned_history::guard_projection(tx, table_id, row_id).await?;
         let mut params = PgArguments::default();
         let mut set_clauses = Vec::with_capacity(updates.len());
         for (index, (physical_column, cell)) in updates.into_iter().enumerate() {

@@ -36,7 +36,7 @@ pub async fn load_table_lifecycle_policy(
     read_lifecycle_policy(table_definition_id, value)
 }
 
-fn read_lifecycle_policy(table_id: i64, value: serde_json::Value) -> Result<TableLifecyclePolicy, Status> {
+pub(crate) fn read_lifecycle_policy(table_id: i64, value: serde_json::Value) -> Result<TableLifecyclePolicy, Status> {
     TableLifecyclePolicy::deserialize_stored(value).map_err(|error| {
         tracing::error!(table_id, %error, "Review stored lifecycle settings before editing this table");
         crate::i18n::status(Code::FailedPrecondition, "server-lifecycle-policy-review")
@@ -218,13 +218,17 @@ pub(crate) async fn get_table_lifecycle_policy_public(
     executor: impl PgExecutor<'_>,
     table: &ResolvedTable,
 ) -> Result<(TableLifecyclePolicy, i64), Status> {
-    let (value, row_revision, owner_alias, ledgers): (serde_json::Value, i64, Option<String>, Vec<String>) =
+    let (value, row_revision, owner_alias, ledgers, live): (serde_json::Value, i64, Option<String>, Vec<String>, Vec<String>) =
         sqlx::query_as(
             "SELECT definition.lifecycle_policy, definition.row_revision, owner_link.display_name,
                     ARRAY(SELECT col.display_name FROM table_definition_columns col
                           WHERE col.table_definition_id = definition.id
                             AND col.child_link_column_id IS NULL
-                            AND (definition.lifecycle_policy->'nonnegative_ledger_columns') ? col.physical_name)
+                            AND (definition.lifecycle_policy->'nonnegative_ledger_columns') ? col.physical_name),
+                    ARRAY(SELECT col.display_name FROM table_definition_columns col
+                          WHERE col.table_definition_id = definition.id
+                            AND col.child_link_column_id IS NULL
+                            AND (definition.lifecycle_policy->'live_when_locked') ? col.physical_name)
              FROM table_definitions definition
              LEFT JOIN table_definition_columns owner_link
                ON owner_link.table_definition_id = definition.id
@@ -245,6 +249,10 @@ pub(crate) async fn get_table_lifecycle_policy_public(
     if ledgers.len() != policy.nonnegative_ledger_columns.len() {
         return Err(crate::error::internal("Restricted ledger has no public alias mapping"));
     }
+    if live.len() != policy.live_when_locked.len() {
+        return Err(crate::error::internal("Calculated column has no public alias mapping"));
+    }
+    policy.live_when_locked = live.into_iter().collect();
     policy.nonnegative_ledger_columns = ledgers.into_iter().collect();
     policy.owner_link_column = owner_alias;
     Ok((policy, row_revision))
@@ -257,7 +265,9 @@ async fn resolve_policy_aliases(
 ) -> Result<TableLifecyclePolicy, Status> {
     let mut public = policy.clone();
     policy.validate_invariants().map_err(invalid_policy)?;
-    if policy.owner_link_column.is_some() || !policy.nonnegative_ledger_columns.is_empty() {
+    if policy.owner_link_column.is_some() || !policy.nonnegative_ledger_columns.is_empty()
+        || !policy.live_when_locked.is_empty()
+    {
         let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
             &mut **tx, table_id, &[],
         )
@@ -269,11 +279,16 @@ async fn resolve_policy_aliases(
             public.owner_link_column = Some(names.alias(physical)?.to_owned());
             *alias = physical.to_owned();
         }
-        public.nonnegative_ledger_columns.clear();
-        for alias in std::mem::take(&mut policy.nonnegative_ledger_columns) {
-            let physical = names.physical(&alias)?;
-            public.nonnegative_ledger_columns.insert(names.alias(physical)?.to_owned());
-            policy.nonnegative_ledger_columns.insert(physical.to_owned());
+        for (stored, aliases) in [
+            (&mut policy.nonnegative_ledger_columns, &mut public.nonnegative_ledger_columns),
+            (&mut policy.live_when_locked, &mut public.live_when_locked),
+        ] {
+            aliases.clear();
+            for alias in std::mem::take(stored) {
+                let physical = names.physical(&alias)?;
+                aliases.insert(names.alias(physical)?.to_owned());
+                stored.insert(physical.to_owned());
+            }
         }
     }
     Ok(public)
@@ -363,6 +378,9 @@ pub(crate) async fn guard_column_removal(
         return Ok(());
     }
     let policy = load_table_lifecycle_policy(&mut **tx, table_definition_id).await?;
+    if removed_physical_columns.iter().any(|name| policy.live_when_locked.contains(name)) {
+        return Err(crate::i18n::status(Code::FailedPrecondition, "server-live-locked-remove"));
+    }
     if removed_physical_columns.iter().any(|name| policy.nonnegative_ledger_columns.contains(name)) {
         return Err(crate::i18n::status(Code::FailedPrecondition, "server-ledger-remove-restriction"));
     }
@@ -580,6 +598,50 @@ pub(super) async fn restrict_added_ledgers(
     Ok(())
 }
 
+/// Run after a formula or a posting of the table changes.
+pub(crate) async fn check_live_when_locked(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+) -> Result<(), Status> {
+    let policy = load_table_lifecycle_policy(&mut **tx, table_id).await?;
+    validate_live_when_locked(tx, table_id, &policy.live_when_locked).await
+}
+
+/// A locked row posts nothing when it recalculates, so a chosen column must not post.
+async fn validate_live_when_locked(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    live: &BTreeSet<String>,
+) -> Result<(), Status> {
+    use crate::table_script::dependencies::DependencyKind;
+    use common::blueprint::ScriptEnforcement;
+
+    if live.is_empty() {
+        return Ok(());
+    }
+    let columns = sqlx::query_scalar("SELECT columns FROM table_definitions WHERE id = $1")
+        .bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let columns = crate::table_script::validation::physical_validation_columns(tx, table_id, columns).await?;
+    let mut eligible: Vec<String> = sqlx::query_scalar(
+        "SELECT script.target_column FROM table_scripts script
+         JOIN table_definition_columns col ON col.table_definition_id = script.table_definitions_id
+             AND col.physical_name = script.target_column
+         WHERE script.table_definitions_id = $1 AND script.enforcement = $2
+           AND NOT EXISTS (SELECT 1 FROM script_dependencies WHERE script_id = script.id AND dependency_type = $3)
+           AND NOT EXISTS (SELECT 1 FROM table_definition_ledger_postings WHERE source_column_id = col.id)",
+    )
+    .bind(table_id)
+    .bind(ScriptEnforcement::Strict.as_db())
+    .bind(DependencyKind::LedgerEffect)
+    .fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    eligible.extend(columns.into_iter().filter(crate::table_definition::models::is_ledger_backed)
+        .map(|column| column.name));
+    if live.iter().any(|name| !eligible.contains(name)) {
+        return Err(crate::i18n::status(Code::InvalidArgument, "server-live-locked-column"));
+    }
+    Ok(())
+}
+
 /// Stores a validated policy. Returns the definition's new revision, or
 /// `None` when the stored policy was already this one.
 async fn store_lifecycle_policy(
@@ -589,6 +651,7 @@ async fn store_lifecycle_policy(
 ) -> Result<Option<i64>, Status> {
     let previous = load_table_lifecycle_policy(&mut **tx, table_definition_id).await?;
     validate_ledger_restrictions(tx, table_definition_id, &previous, policy).await?;
+    validate_live_when_locked(tx, table_definition_id, &policy.live_when_locked).await?;
     if previous.owner_link_column != policy.owner_link_column {
         validate_owner_change(tx, table_definition_id, &previous, policy).await?;
     }
@@ -673,6 +736,7 @@ pub(crate) fn lifecycle_policy_from_proto(
     let policy = TableLifecyclePolicy {
         owner_link_column: policy.owner_link_column,
         nonnegative_ledger_columns: policy.nonnegative_ledger_columns.into_iter().collect(),
+        live_when_locked: policy.live_when_locked.into_iter().collect(),
         on_profile_approval,
     };
     policy.validate_invariants().map_err(invalid_policy)?;
@@ -687,6 +751,7 @@ pub(crate) fn lifecycle_policy_to_proto(policy: TableLifecyclePolicy) -> proto::
     proto::TableLifecyclePolicy {
         owner_link_column: policy.owner_link_column,
         nonnegative_ledger_columns: policy.nonnegative_ledger_columns.into_iter().collect(),
+        live_when_locked: policy.live_when_locked.into_iter().collect(),
         on_profile_approval: on_profile_approval.into(),
     }
 }
@@ -706,6 +771,7 @@ mod tests {
         let policy = TableLifecyclePolicy {
             owner_link_column: Some("Order".into()),
             nonnegative_ledger_columns: BTreeSet::from(["Available".into()]),
+            live_when_locked: BTreeSet::from(["Paid".into(), "Due".into()]),
             on_profile_approval: ProfileApprovalPolicy::KeepOpen,
         };
         let wire = lifecycle_policy_to_proto(policy.clone());
