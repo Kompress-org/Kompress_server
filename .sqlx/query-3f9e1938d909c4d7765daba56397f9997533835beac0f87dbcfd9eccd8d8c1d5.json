@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT definition.id AS \"table_id!\", definition.root_table_definition_id AS root_table_id,\n               binding.owner_module AS \"owner_module?\"\n        FROM table_definitions definition\n        LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id\n        WHERE definition.id = ANY($1)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "table_id!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "root_table_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "root_table_definition_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "owner_module?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_storage_bindings",
+            "name": "owner_module"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "3f9e1938d909c4d7765daba56397f9997533835beac0f87dbcfd9eccd8d8c1d5"
+}

@@ -16,7 +16,7 @@ mod tables;
 
 use crate::capabilities::contracts::{
     Capability, ColumnRestrictions, DefinitionContext, DefinitionPhase, IntrinsicOptions,
-    ModuleContext, RowContext, RowMutation, RowPhase,
+    ModuleContext, RowContext, RowMutation, RowPhase, TableGroup,
 };
 use crate::catalog::module_tables::exposure::ExposedTable;
 use crate::catalog::shared::cell::Cell;
@@ -165,6 +165,14 @@ impl Capability for BankReconciliationCapability {
 
     fn id(&self) -> &'static str {
         ID
+    }
+
+    fn table_group(&self) -> TableGroup {
+        TableGroup::new(
+            self.id(),
+            "Bank",
+            &[("sk", "Banka"), ("cs", "Banka"), ("hu", "Bank")],
+        )
     }
 
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {

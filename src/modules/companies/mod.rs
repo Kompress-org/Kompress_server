@@ -2,7 +2,7 @@ pub mod grpc;
 pub(crate) mod search;
 pub(crate) mod sync_state;
 
-use crate::capabilities::contracts::Capability;
+use crate::capabilities::contracts::{Capability, TableGroup};
 use crate::catalog::module_tables::exposure::ExposedTable;
 
 #[derive(Clone, Copy)]
@@ -41,6 +41,10 @@ impl Capability for CompaniesCapability {
             RegistryProvider::Cz => "companies_cz",
             RegistryProvider::Sk => "companies_sk",
         }
+    }
+
+    fn table_group(&self) -> TableGroup {
+        crate::modules::company_directory::TABLE_GROUP
     }
 
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
