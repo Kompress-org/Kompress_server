@@ -197,6 +197,40 @@ checks stored evidence digests on retrieval. It does not validate the
 provider's XML signature or certify retention. **Keep in legal archive**
 is a separate choice for the invoice XML.
 
+## Issuing a credit note (dobropis)
+
+Use a credit note when goods come back or the price of an issued invoice
+goes down. The SK preset has its own tables and its own channel,
+**eFaktúra dobropis**. Set the channel up once with the same provider,
+Peppol ID and credentials as **eFaktúra**. Use **Receive now** only on
+**eFaktúra**. With iPoštár, receiving on both channels would store every
+incoming document twice.
+
+| Table | Enter these values | Filled from the original |
+|---|---|---|
+| 1. `einvoice_credit_notes` | **Number**, **Issue date**, **Original invoice** | Original number and date, seller, buyer, buyer and order reference |
+| 2. `einvoice_credit_note_vat` | **Credit note**, **Original VAT row** | VAT category, VAT rate, exemption reason |
+| 3. `einvoice_credit_note_lines` | **Credit note**, **Original line**, **VAT row** (from step 2), **Quantity** | Line ID, item, unit, unit price |
+
+Enter the returned quantity as a positive number. One returned chair at
+20.00 EUR gives 20.00 EUR before VAT, 4.60 EUR in VAT and 24.60 EUR in total.
+Create one VAT row for each original VAT row that is affected. The rate is
+the one from the original invoice, as section 25(7) of the VAT Act requires.
+
+Later edits of the invoice do not change the credit note. You can type over
+any filled value except the seller and buyer. For a later discount, type
+the difference as the **Unit price**. For an invoice issued outside
+Kompress, first create its row in `einvoices` with the number, issue date,
+seller, buyer and buyer reference, and do not send it. Then type the line
+and VAT values by hand.
+
+Check and send it like an invoice, on the **eFaktúra dobropis** channel. The
+original invoice number is mandatory. Send the credit note within
+**15 days after the end of the calendar month** in which the reason arose.
+For goods returned on 3 February that is 15 March. Kompress does not
+know that day, so it does not warn about this deadline. It also does not
+check that you return no more than you sold.
+
 ## Sending a Slovak non-financial correction
 
 Create a separate invoice row with its own number and issue date. Set
