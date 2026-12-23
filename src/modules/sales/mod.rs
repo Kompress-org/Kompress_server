@@ -4,13 +4,14 @@ mod configuration;
 pub mod grpc;
 mod model;
 mod rules;
+pub(crate) use rules::refresh_document_locks;
 mod schema;
 mod storage;
 mod tables;
 
 use crate::capabilities::contracts::{
     Capability, ColumnRestrictions, DefinitionContext, DefinitionPhase, IntrinsicOptions,
-    ModuleContext, RowContext, RowInput, RowMutation, RowPhase, TableGroup,
+    ModuleContext, RowContext, RowInput, RowMutation, RowPhase, TableContext, TableGroup,
 };
 use crate::catalog::module_tables::exposure::ExposedTable;
 use crate::catalog::shared::cell::Cell;
@@ -117,6 +118,17 @@ impl Capability for SalesCapability {
             rules::hold_document_lock(tx, phase, context).await?;
         }
         Ok(None)
+    }
+    async fn holds_row(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table: &TableContext<'_>,
+        record_id: i64,
+    ) -> Result<bool, Status> {
+        if tables::ALL.contains(&table.table_name) {
+            return Ok(false);
+        }
+        rules::holds_row(tx, table, record_id).await
     }
     fn storage_error(&self, error: &sqlx::Error, _state: Option<&()>) -> Option<Status> {
         let key = match error.as_database_error()?.constraint()? {

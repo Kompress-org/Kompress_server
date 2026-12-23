@@ -14,6 +14,7 @@ use crate::{
     auth::rbac::{self, action},
     db::DatabaseContext,
     search::IndexCommand,
+    tables_data::{retry::is_retryable_transaction_failure, write_transaction},
 };
 use reqwest::Method;
 use serde_json::json;
@@ -131,7 +132,21 @@ pub(super) async fn receive(
         .shop
         .get("changes", &[("after", cursor.as_str()), ("limit", "200")])
         .await?;
-    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    write_transaction::retry(|| keep_page(db, connection, &page, actor)).await?;
+    Ok((
+        apply_pending(db, profile, role, actor, indexer, connection).await?,
+        page.has_more,
+    ))
+}
+
+/// Queue the page's changes and move the cursor behind them together.
+async fn keep_page(
+    db: &DatabaseContext,
+    connection: &Connection,
+    page: &Page,
+    actor: Uuid,
+) -> Result<(), Status> {
+    let mut tx = write_transaction::begin(db).await?;
     for change in &page.changes {
         let version = change
             .version
@@ -157,11 +172,7 @@ pub(super) async fn receive(
         .execute(&mut *tx)
         .await
         .map_err(crate::error::internal)?;
-    tx.commit().await.map_err(crate::error::internal)?;
-    Ok((
-        apply_pending(db, profile, role, actor, indexer, connection).await?,
-        page.has_more,
-    ))
+    write_transaction::commit(tx, Some(actor)).await
 }
 
 /// Apply received changes whose resource is bound, parents first. A change
@@ -285,6 +296,23 @@ pub(super) async fn resolve_fields(
     Ok(())
 }
 
+/// Forget which ERP row a shop record is.
+async fn forget(
+    db: &DatabaseContext,
+    schema: i64,
+    resource: &str,
+    key: &str,
+    actor: Option<Uuid>,
+) -> Result<(), Status> {
+    write_transaction::retry(|| async {
+        let mut tx = write_transaction::begin(db).await?;
+        sqlx::query("DELETE FROM shop_syncs WHERE schema_id = $1 AND resource = $2 AND shop_key = $3")
+            .bind(schema).bind(resource).bind(key).execute(&mut *tx).await.map_err(crate::error::internal)?;
+        write_transaction::commit(tx, actor).await
+    })
+    .await
+}
+
 /// The shop deleted a relationship record (a tag on a product, a profile on an
 /// account). Delete the ERP copy too, unless the ERP changed it since the last
 /// exchange; then a person decides. Returns false when review is needed.
@@ -303,18 +331,7 @@ async fn remove_link(
         return Ok(true);
     };
     let row_id: Option<i64> = record.try_get("row_id").map_err(crate::error::internal)?;
-    let unlink = || async {
-        sqlx::query(
-            "DELETE FROM shop_syncs WHERE schema_id = $1 AND resource = $2 AND shop_key = $3",
-        )
-        .bind(connection.schema)
-        .bind(&change.resource)
-        .bind(&change.key)
-        .execute(db)
-        .await
-        .map_err(crate::error::internal)
-        .map(|_| ())
-    };
+    let unlink = || forget(db, connection.schema, &change.resource, &change.key, Some(actor));
     let Some(row_id) = row_id else {
         unlink().await?;
         return Ok(true);
@@ -615,10 +632,6 @@ pub(super) async fn apply_event(
             ..received
         };
         if current == desired {
-            // No write hook runs here. Recheck the revision under the same
-            // lock as the sender before accepting a match.
-            let mut tx = lock_revision(db, table_id, id, current_revision).await?
-                .ok_or_else(|| crate::i18n::status(tonic::Code::Aborted, "server-0e113b8cb3df"))?;
             // A newer shop event can be identical on all mapped fields.
             // Keep the original reference in that case, even if an unmapped
             // ERP field was edited in the meantime.
@@ -629,11 +642,20 @@ pub(super) async fn apply_event(
             } else {
                 (!dirty).then_some(current_revision)
             };
-            received.apply(&mut tx, id, current_revision, shared).await?;
-            if dirty {
-                mark(&mut tx, connection.schema, table_id, id, &change.resource, None).await?;
-            }
-            tx.commit().await.map_err(crate::error::internal)?;
+            // No write hook runs here. Recheck the revision under the same
+            // lock as the sender before accepting a match.
+            write_transaction::retry(|| async {
+                let mut tx = lock_revision(db, table_id, id, current_revision).await?
+                    .ok_or_else(|| crate::modules::stale_change(crate::i18n::status(
+                        tonic::Code::Aborted, "server-0e113b8cb3df",
+                    )))?;
+                received.apply(&mut tx, id, current_revision, shared).await?;
+                if dirty {
+                    mark(&mut tx, connection.schema, table_id, id, &change.resource, None).await?;
+                }
+                write_transaction::commit(tx, Some(event_actor)).await
+            })
+            .await?;
         } else {
             let expected = if use_shop {
                 current_revision
@@ -761,7 +783,24 @@ pub(super) async fn store_record(
     row_id: i64,
     record: &Record,
     request: Uuid,
+    actor: Option<Uuid>,
 ) -> Result<(), Status> {
+    write_transaction::retry(|| {
+        store_record_attempt(db, connection, map, row_id, record, request, actor)
+    })
+    .await
+}
+
+async fn store_record_attempt(
+    db: &DatabaseContext,
+    connection: &Connection,
+    map: &Mapping,
+    row_id: i64,
+    record: &Record,
+    request: Uuid,
+    actor: Option<Uuid>,
+) -> Result<(), Status> {
+    let mut tx = write_transaction::begin(db).await?;
     // Transfer the saved request's reference atomically. A concurrent no-op
     // can advance its revision, but an edit never replaces the saved request.
     sqlx::query(
@@ -795,10 +834,10 @@ pub(super) async fn store_record(
     .bind(model::number(&record.version)?)
     .bind(serde_json::to_value(map.normalize(&record.data)?).map_err(crate::error::internal)?)
     .bind(request)
-    .fetch_one(db)
+    .fetch_one(&mut *tx)
     .await
     .map_err(crate::error::internal)?;
-    Ok(())
+    write_transaction::commit(tx, actor).await
 }
 
 /// The request for an outbox item, saved before sending so a lost response is
@@ -845,12 +884,12 @@ async fn send_row(
     for _ in 0..3 {
         let (key, body) = match saved_request(db, id).await? {
             Some(saved) => saved,
-            None => match prepare(db, profile, connection, &map, id, row_id).await {
+            None => match prepare(db, profile, connection, &map, id, row_id, actor).await {
                 Ok(Some(prepared)) => prepared,
                 Ok(None) => return Ok(changed),
                 // A concurrent edit won the serialization race. The item is
                 // still pending and the next pass will read the newer state.
-                Err(error) if error.code() == tonic::Code::Aborted => return Ok(changed),
+                Err(error) if is_retryable_transaction_failure(&error) => return Ok(changed),
                 Err(error) => return Err(error),
             },
         };
@@ -884,14 +923,15 @@ async fn send_row(
         match reply {
             Reply::Done(record) => {
                 changed = true;
+                // The shop accepted the request. A failure to persist the
+                // reply must keep the original request available for retry.
                 if method == Method::DELETE {
-                    sqlx::query("DELETE FROM shop_syncs WHERE schema_id = $1 AND resource = $2 AND shop_key = $3")
-                        .bind(connection.schema).bind(resource).bind(&record.key).execute(db).await.map_err(crate::error::internal)?;
+                    forget(db, connection.schema, resource, &record.key, actor)
+                        .await
+                        .map_err(crate::error::unavailable)?;
                     clear().await?;
                 } else {
-                    // The shop accepted the request. A failure to persist the
-                    // reply must keep the original request available for retry.
-                    store_record(db, connection, &map, row_id, &record, key)
+                    store_record(db, connection, &map, row_id, &record, key, actor)
                         .await
                         .map_err(crate::error::unavailable)?;
                 }
@@ -920,14 +960,12 @@ async fn lock_revision(
     table: i64,
     row: i64,
     revision: i64,
-) -> Result<Option<sqlx::Transaction<'_, sqlx::Postgres>>, Status> {
-    let source = crate::catalog::shared::table_source::load(db, table).await?;
-    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+) -> Result<Option<sqlx::Transaction<'static, sqlx::Postgres>>, Status> {
+    let mut tx = write_transaction::begin(db).await?;
+    let source = crate::catalog::shared::table_source::load(&mut *tx, table).await?;
     if source.history() == crate::catalog::module_tables::table_spec::HistoryPolicy::CurrentOnly {
         return Ok(Some(tx));
     }
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-        .execute(&mut *tx).await.map_err(crate::error::internal)?;
     let live: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT row_revision FROM {} WHERE id = $1 AND NOT deleted AND {} FOR NO KEY UPDATE",
         source.physical_relation(), source.scope_predicate(),
@@ -948,6 +986,7 @@ pub(super) async fn prepare(
     map: &Mapping,
     id: i64,
     row_id: i64,
+    actor: Option<Uuid>,
 ) -> Result<Option<(Uuid, serde_json::Value)>, Status> {
     let source = crate::catalog::shared::table_source::load(db, map.binding.table_id).await?;
     let state = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1003,7 +1042,10 @@ pub(super) async fn prepare(
                 if data.is_empty() {
                     // Nothing was shared. A purely local edit must not acquire
                     // a reference, nor may we drop a newer edit's notification.
-                    if let Some(mut tx) = lock_revision(db, map.binding.table_id, row_id, revision).await? {
+                    return write_transaction::retry(|| async {
+                        let Some(mut tx) = lock_revision(db, map.binding.table_id, row_id, revision).await? else {
+                            return Ok(None);
+                        };
                         sqlx::query(
                             "UPDATE shop_syncs SET erp_revision = $4
                              WHERE schema_id = $1 AND table_id = $2 AND row_id = $3",
@@ -1017,9 +1059,10 @@ pub(super) async fn prepare(
                         .map_err(crate::error::internal)?;
                         sqlx::query("DELETE FROM eshop_outbox WHERE id = $1")
                             .bind(id).execute(&mut *tx).await.map_err(crate::error::internal)?;
-                        tx.commit().await.map_err(crate::error::internal)?;
-                    }
-                    return Ok(None);
+                        write_transaction::commit(tx, actor).await?;
+                        Ok(None)
+                    })
+                    .await;
                 }
                 json!({ "method": "PUT", "path": format!("records/{}/{key}", map.resource.name), "version": version, "body": { "data": data }, "revision": revision })
             }
@@ -1040,6 +1083,7 @@ pub(super) async fn prepare(
     };
     let key = Uuid::new_v4();
     let revision = body["revision"].as_i64().unwrap_or(0);
+    // Only the outbox changes here, which no formula reads.
     let mut tx = if deleted {
         db.begin().await.map_err(crate::error::internal)?
     } else {

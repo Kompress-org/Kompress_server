@@ -24,6 +24,7 @@ use crate::catalog::shared::table_source;
 use crate::error::internal;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use crate::table_definition::models::companion_role;
+use crate::tables_data::write_transaction;
 
 pub(super) fn required() -> Status {
     let mut status = crate::i18n::status(Code::FailedPrecondition, "server-review-required");
@@ -47,28 +48,26 @@ pub(crate) fn stale() -> Status {
 pub(crate) struct ReviewLink {
     pub(crate) physical_name: String,
     linked_table_id: i64,
-    pub(crate) review_after: Option<i64>,
 }
 
 /// Plain links with no dependent values need no extra confirmation.
 pub(crate) async fn review_links(conn: &mut PgConnection, table: i64) -> Result<Vec<ReviewLink>, Status> {
     let priced = crate::modules::pricing::review_inputs(conn, table).await?;
     sqlx::query_as(
-        "SELECT c.physical_name, l.linked_table_id,
-                CASE WHEN (target.canonical_table_name <> $4 AND (l.mode = $2
-                        OR EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.link_column_id = c.id)))
-                    OR EXISTS (SELECT 1 FROM table_definition_ledger_postings posting WHERE posting.link_column_id = c.id)
-                    OR c.id = ANY($3)
-                THEN 0 ELSE (
-                    SELECT MIN(script.applies_after_id) FROM script_dependencies dep
-                    JOIN table_scripts script ON script.id = dep.script_id WHERE dep.link_column_id = c.id
-                ) END AS review_after
+        "SELECT c.physical_name, l.linked_table_id
          FROM table_definition_links l
          JOIN table_definition_columns c ON c.id = l.column_id
          JOIN table_definitions t ON t.id = l.source_table_id AND NOT t.deleted
          JOIN table_definitions target ON target.id = l.linked_table_id
          WHERE t.id = $1 AND t.table_kind = 'dynamic'
            AND NOT EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.output_column_id = c.id)
+           AND (
+               (target.canonical_table_name <> $4 AND (l.mode = $2
+                   OR EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.link_column_id = c.id)))
+               OR EXISTS (SELECT 1 FROM table_definition_ledger_postings posting WHERE posting.link_column_id = c.id)
+               OR EXISTS (SELECT 1 FROM script_dependencies dep WHERE dep.link_column_id = c.id)
+               OR c.id = ANY($3)
+           )
          ORDER BY c.id",
     ).bind(table).bind(LinkMode::Copied as i16).bind(priced)
         .bind(common::company_registry::DIRECTORY_TABLE).fetch_all(conn).await.map_err(internal)
@@ -79,7 +78,6 @@ pub(crate) async fn review_links(conn: &mut PgConnection, table: i64) -> Result<
 pub(super) async fn guard_replacements(
     conn: &mut PgConnection,
     table: i64,
-    row: i64,
     owner: Option<&str>,
     before: &PhysicalRow<Cell>,
     data: &PhysicalRow<Cell>,
@@ -98,7 +96,7 @@ pub(super) async fn guard_replacements(
     if data.iter().any(|(name, value)| changed(name, value)) {
         for link in review_links(conn, table).await? {
             let Some(value) = data.get(&link.physical_name) else { continue };
-            if link.review_after.is_none_or(|after| row <= after) || !changed(&link.physical_name, value) { continue }
+            if !changed(&link.physical_name, value) { continue }
             let effects = effects.as_deref_mut().ok_or_else(required)?;
             effects.required = true;
             let target = link.linked_table_id;
@@ -118,10 +116,7 @@ pub(super) async fn guard_replacements(
 }
 
 pub(crate) async fn begin_review(pool: &PgPool) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, Status> {
-    let mut tx = pool.begin().await.map_err(internal)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-        .execute(&mut *tx).await.map_err(internal)?;
-    Ok(tx)
+    write_transaction::begin(pool).await
 }
 
 pub(crate) async fn run(
@@ -137,10 +132,12 @@ pub(crate) async fn run(
     review: OwnerMoveReview,
     apply: bool,
 ) -> Result<(PutTableDataResponse, OwnerMovePreview), Status> {
-    run_locked(
-        begin_review(pool).await?, pool, indexer, request, actor, timezone, phone_country,
-        confirmed, affected, options, review, apply,
-    ).await
+    write_transaction::retry(|| async {
+        run_locked(
+            begin_review(pool).await?, pool, indexer, request.clone(), actor, timezone, phone_country,
+            confirmed, affected, options.clone(), review.clone(), apply,
+        ).await
+    }).await
 }
 
 /// A caller with additional preconditions can lock and verify them in the same
@@ -180,13 +177,10 @@ pub(crate) async fn run_locked(
     let mut effects = Effects::new(&role, Some((table.id, id)));
     let response = Box::pin(put_table_data_attempt_with_transaction(
         pool, request, indexer, timezone, phone_country, confirmed, affected,
-        options.clone(), Some(actor), Some(&mut tx),
+        options, Some(actor), Some(&mut tx),
         UpdatePurpose::Edit, Some(review), Some(&mut effects),
     )).await?;
     if !effects.required { return Err(stale()) }
-    if let Some(options) = options {
-        options.values().rows_written(&mut tx).await?;
-    }
     let after = table.read(&mut tx, id).await?;
     let positions = super::link_positions::stored(&mut tx, table.id, id).await?;
     let mut changes = table.changes(id, &before, &after, false).changes;
@@ -225,7 +219,7 @@ pub(crate) async fn run_locked(
         tx.rollback().await.map_err(internal)?;
     } else {
         if blocked || preview.preview_token != confirmation { return Err(stale()) }
-        tx.commit().await.map_err(crate::error::database)?;
+        write_transaction::commit(tx, Some(actor)).await?;
         notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
             profile_name: profile, table_name: table.name, row_id: id,
         }));

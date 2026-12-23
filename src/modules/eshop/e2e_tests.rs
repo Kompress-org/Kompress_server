@@ -983,7 +983,7 @@ async fn starter(pool: sqlx::PgPool) {
         ..
     } = connect(&pool).await;
     let connection = storage::connection(&db, PROFILE).await.unwrap();
-    super::grpc::starter_tables(&db, PROFILE, &connection)
+    super::grpc::starter_tables(&db, PROFILE, &connection, uuid::Uuid::nil())
         .await
         .unwrap();
 
@@ -1138,7 +1138,7 @@ impl Exchange {
                      VALUES ($1, 'http://127.0.0.1:1', $2, 'local', $3, 'EUR')")
             .bind(schema).bind("x".repeat(32)).bind(manifest).execute(pool).await.unwrap();
         let connection = storage::connection(&db, PROFILE).await.unwrap();
-        super::grpc::starter_tables(&db, PROFILE, &connection).await.unwrap();
+        super::grpc::starter_tables(&db, PROFILE, &connection, uuid::Uuid::nil()).await.unwrap();
         Self { db, indexer, connection }
     }
 
@@ -1201,7 +1201,7 @@ async fn history_tracks_the_saved_request_across_a_delayed_reply(pool: sqlx::PgP
     erp_edit(db, indexer, table, row, name, "Published").await;
     let outbox: i64 = sqlx::query_scalar("SELECT id FROM eshop_outbox WHERE table_id = $1 AND row_id = $2")
         .bind(map.binding.table_id).bind(row).fetch_one(db).await.unwrap();
-    let prepare = || sync::prepare(db, PROFILE, &shop.connection, &map, outbox, row);
+    let prepare = || sync::prepare(db, PROFILE, &shop.connection, &map, outbox, row, None);
     let (key, body) = prepare().await.unwrap().unwrap();
     assert_eq!(body["body"]["data"]["name"], "Published");
     erp_edit(db, indexer, table, other, name, "Another draft").await;
@@ -1217,13 +1217,13 @@ async fn history_tracks_the_saved_request_across_a_delayed_reply(pool: sqlx::PgP
         version: "1".into(),
         data: serde_json::from_value(body["body"]["data"].clone()).unwrap(),
     };
-    sync::store_record(db, &shop.connection, &map, row, &record, key).await.unwrap();
+    sync::store_record(db, &shop.connection, &map, row, &record, key, None).await.unwrap();
     erp_edit(db, indexer, table, row, name, "Final").await;
     assert_eq!(shop.saved(table, row, name).await, ["Published"]);
     let (key, body) = prepare().await.unwrap().unwrap();
     record.version = "2".into();
     record.data = serde_json::from_value(body["body"]["data"].clone()).unwrap();
-    sync::store_record(db, &shop.connection, &map, row, &record, key).await.unwrap();
+    sync::store_record(db, &shop.connection, &map, row, &record, key, None).await.unwrap();
     assert!(prepare().await.unwrap().is_none());
     erp_edit(db, indexer, table, row, name, "Final").await;
     erp_edit(db, indexer, table, row, name, "Local").await;
@@ -1256,7 +1256,7 @@ async fn history_ignores_local_columns_after_a_publish_with_nothing_to_send(pool
     ).await.unwrap();
     let outbox = sqlx::query_scalar("SELECT id FROM eshop_outbox WHERE schema_id = $1 AND table_id = $2 AND row_id = $3")
         .bind(schema).bind(map.binding.table_id).bind(row).fetch_one(&pool).await.unwrap();
-    assert!(sync::prepare(&shop.db, PROFILE, &shop.connection, &map, outbox, row).await.unwrap().is_none());
+    assert!(sync::prepare(&shop.db, PROFILE, &shop.connection, &map, outbox, row, None).await.unwrap().is_none());
     assert!(outbox_state(&shop.db, table, row).await.is_none());
     let (checked, shared): (i64, i64) = sqlx::query_as(
         "SELECT erp_revision, shared_revision FROM shop_syncs WHERE schema_id = $1 AND table_id = $2 AND row_id = $3",
@@ -1362,7 +1362,7 @@ async fn delayed_variant_reply_keeps_the_sent_ledger_position(pool: sqlx::PgPool
     ).await.unwrap();
     let outbox = sqlx::query_scalar("SELECT id FROM eshop_outbox WHERE schema_id = $1 AND table_id = $2 AND row_id = $3")
         .bind(schema).bind(map.binding.table_id).bind(row).fetch_one(&pool).await.unwrap();
-    let (key, body) = sync::prepare(&shop.db, PROFILE, &shop.connection, &map, outbox, row).await.unwrap().unwrap();
+    let (key, body) = sync::prepare(&shop.db, PROFILE, &shop.connection, &map, outbox, row, None).await.unwrap().unwrap();
     let sent = erp_version(&shop.db, table, row, 0).await;
     assert!(shop.incoming("stock_movements", "1", 1, json!({"variant_id": "10", "delta": "4"})).await);
     assert_eq!(erp_version(&shop.db, table, row, 0).await.row_version, sent.row_version);
@@ -1370,7 +1370,7 @@ async fn delayed_variant_reply_keeps_the_sent_ledger_position(pool: sqlx::PgPool
         resource: resource.into(), key: "10".into(), version: "2".into(),
         data: serde_json::from_value(body["body"]["data"].clone()).unwrap(),
     };
-    sync::store_record(&shop.db, &shop.connection, &map, row, &reply, key).await.unwrap();
+    sync::store_record(&shop.db, &shop.connection, &map, row, &reply, key, None).await.unwrap();
     let pinned: serde_json::Value = sqlx::query_scalar(
         "SELECT ledger_entry_ids FROM eshop_ledger_positions WHERE schema_id = $1 AND table_id = $2
          AND row_id = $3 AND resource = $4 AND shop_revision = 2",

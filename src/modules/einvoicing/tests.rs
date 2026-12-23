@@ -2336,17 +2336,17 @@ pub(super) mod database {
             next_cursor: Some("first".into()), has_more: false,
         };
         let mut result = api::ReceiveDocumentsResponse::default();
-        checkpoint(&db, schema, &channel, None, &page, &mut result).await.unwrap();
+        checkpoint(&db, schema, &channel, None, &page, uuid::Uuid::nil(), &mut result).await.unwrap();
         assert!(result.has_more);
         sqlx::query("UPDATE e_inbox SET settled_at = CURRENT_TIMESTAMP WHERE schema_id = $1 AND channel_id = $2")
             .bind(schema).bind(channel.id).execute(&pool).await.unwrap();
-        checkpoint(&db, schema, &channel, None, &page, &mut result).await.unwrap();
+        checkpoint(&db, schema, &channel, None, &page, uuid::Uuid::nil(), &mut result).await.unwrap();
         assert!(!result.has_more);
-        assert!(checkpoint(&db, schema, &channel, None, &page, &mut result).await.is_err());
+        assert!(checkpoint(&db, schema, &channel, None, &page, uuid::Uuid::nil(), &mut result).await.is_err());
         page.next_cursor = Some("second".into());
         page.items[0].updated_at = Some(jiff::Timestamp::UNIX_EPOCH);
         page.items[0].approval = Some(Approval::Pending);
-        checkpoint(&db, schema, &channel, Some("first"), &page, &mut result).await.unwrap();
+        checkpoint(&db, schema, &channel, Some("first"), &page, uuid::Uuid::nil(), &mut result).await.unwrap();
         let received = service::list_received(&db, &api::ListReceivedDocumentsRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), ..Default::default()
         }).await.unwrap();

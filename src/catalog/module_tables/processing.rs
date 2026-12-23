@@ -815,6 +815,9 @@ pub(super) async fn register(
                 common::proto::kompress::table_definition::LinkMode::Copied as i16,
             ).execute(&mut **tx).await.map_err(crate::error::internal)?;
         }
+        let schema_id = crate::catalog::repo::tables::schema_id_by_id(&mut **tx, table_id)
+            .await.and_then(crate::catalog::repo::required).map_err(crate::error::internal)?;
+        crate::table_script::ledger_sources::validate(tx, schema_id).await?;
     }
     if !desired_projections.is_empty() || !stored_projections.is_empty() {
         crate::catalog::shared::link_paths::validate_definition(tx, table_id).await?;
@@ -1202,6 +1205,7 @@ pub(crate) async fn store_customization_scripts(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
     customization: &ModuleTableCustomization,
+    changes: &mut crate::table_script::operations::post::ScriptChanges,
 ) -> Result<(), Status> {
     if customization.scripts.is_empty() {
         return Ok(());
@@ -1221,6 +1225,7 @@ pub(crate) async fn store_customization_scripts(
                 enforcement: script.enforcement,
             },
             crate::table_script::operations::post::ScriptWritePolicy::RestoreMissing,
+            changes,
         )
         .await?;
     }

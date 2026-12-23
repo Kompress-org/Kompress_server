@@ -232,7 +232,7 @@ pub(crate) fn column_type_catalog() -> Vec<&'static ColumnTypeSpec> {
 
 #[cfg(test)]
 mod tests {
-    use super::column_type_catalog;
+    use super::{ColumnTypeSpec, column_type_catalog};
     use crate::table_definition::models::{
         ColumnDeclaration, GeneratedAliases, expand_generated_columns,
         validate_ledger_configuration, validate_unique_configuration,

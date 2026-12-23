@@ -17,9 +17,7 @@ use crate::search::IndexCommand;
 use crate::tables_data::grpc::UserTablePreferences;
 use crate::tables_data::operations::post_table_data::{IncomingRow, TransactionalInsert};
 use crate::tables_data::operations::row_batch::RowBatch;
-use crate::tables_data::retry::{
-    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
-};
+use crate::tables_data::write_transaction;
 use tonic::Status;
 
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
@@ -424,16 +422,16 @@ fn optional(value: &str) -> Result<Cell, Status> {
 }
 
 async fn public_record<const N: usize>(
-    pool: &PgPool,
+    connection: &mut PgConnection,
     profile: &str,
     table: &str,
     fields: [(&str, Cell); N],
 ) -> Result<HashMap<String, CellWrite>, Status> {
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
-        pool, profile, table,
+        &mut *connection, profile, table,
     ).await?;
     let columns: serde_json::Value = crate::catalog::repo::tables::columns_by_id(
-        pool,
+        &mut *connection,
         resolved.table_definition_id,
     )
     .await
@@ -441,12 +439,12 @@ async fn public_record<const N: usize>(
     .map_err(crate::error::internal)?;
     let columns: Vec<common::proto::kompress::table_definition::ColumnDefinition> =
         serde_json::from_value(columns).map_err(crate::error::internal)?;
-    let mappings = load_table_column_mappings(pool, resolved.table_definition_id, &columns)
+    let mappings = load_table_column_mappings(&mut *connection, resolved.table_definition_id, &columns)
         .await
         .map_err(crate::error::internal)?;
     let names = ColumnNames::from_mappings(&mappings)?;
     let aliases = crate::catalog::shared::option_aliases::load_output_aliases(
-        pool, resolved.table_definition_id,
+        &mut *connection, resolved.table_definition_id,
     ).await?;
     public_record_data(fields, &names, &aliases)
 }
@@ -476,7 +474,7 @@ fn public_record_data<const N: usize>(
 }
 
 async fn binding_record(
-    pool: &PgPool,
+    connection: &mut PgConnection,
     profile: &str,
     binding: &api::Binding,
 ) -> Result<HashMap<String, CellWrite>, Status> {
@@ -496,7 +494,7 @@ async fn binding_record(
     // Stored as given; its currency is checked against the account's once the
     // account is recorded.
     let opening = amounts::read_money_proto(binding.ledger_opening_balance.as_ref())?;
-    public_record(pool, profile, tables::BINDINGS, [
+    public_record(connection, profile, tables::BINDINGS, [
         ("name", Cell::Text(binding.name.clone())),
         ("bank", Cell::Text(bank.to_string())),
         ("account_table_id", Cell::Integer(model::id(&binding.account_table_id)?)),
@@ -510,7 +508,7 @@ async fn binding_record(
 }
 
 async fn source_record(
-    pool: &PgPool,
+    connection: &mut PgConnection,
     profile: &str,
     binding_id: i64,
     source: &api::SourceBinding,
@@ -528,7 +526,7 @@ async fn source_record(
         api::Flow::DebitCredit => "debit_credit",
         api::Flow::Unspecified => unreachable!(),
     };
-    public_record(pool, profile, tables::SOURCES, [
+    public_record(connection, profile, tables::SOURCES, [
         ("binding_id", Cell::Link { id: binding_id, version: None }),
         ("kind", Cell::Text(kind.to_string())),
         ("table_id", Cell::Integer(model::id(&source.table_id)?)),
@@ -555,34 +553,17 @@ pub(super) async fn save_batch(
 ) -> Result<i64, Status> {
     validate_batch_sources(&draft)?;
     let preferences = crate::tables_data::grpc::load_user_table_preferences(pool, actor).await?;
-    for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
-        let result = async {
-            let mut batch = RowBatch::begin(pool, indexer, batch_options()).await?;
-            let id = save_batch_attempt(
-                pool, &mut batch, profile, role, actor, &draft, affected_profiles, &preferences,
-            ).await?;
-            batch.commit().await?;
-            Ok(id)
-        }.await;
-        match result {
-            Err(status)
-                if attempt < TRANSACTION_MAX_ATTEMPTS
-                    && is_retryable_transaction_failure(&status) =>
-            {
-                tracing::warn!(attempt, "Retrying bank configuration save");
-                wait_before_transaction_retry(attempt).await;
-            }
-            result => return result,
-        }
-    }
-    Err(crate::error::internal(
-        "Bank configuration save retry loop exhausted",
-    ))
+    write_transaction::retry(|| async {
+        let mut batch = RowBatch::begin(pool, indexer, batch_options()).await?;
+        let id = save_batch_attempt(
+            &mut batch, profile, role, actor, &draft, affected_profiles, &preferences,
+        ).await?;
+        batch.commit().await?;
+        Ok(id)
+    }).await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn save_batch_attempt(
-    pool: &PgPool,
     batch: &mut RowBatch<'_>,
     profile: &str,
     role: &str,
@@ -618,7 +599,7 @@ async fn save_batch_attempt(
         }
         Some(previous)
     };
-    let data = binding_record(pool, profile, draft).await?;
+    let data = binding_record(batch.connection(), profile, draft).await?;
     let id = if draft.id.is_empty() {
         batch.insert(TransactionalInsert {
             profile_name: profile.to_string(),
@@ -658,7 +639,7 @@ async fn save_batch_attempt(
         }) {
             continue;
         }
-        let data = source_record(pool, profile, id, source).await?;
+        let data = source_record(batch.connection(), profile, id, source).await?;
         if source.id.is_empty() {
             batch.insert(TransactionalInsert {
                 profile_name: profile.to_string(), table_name: tables::SOURCES.to_string(),

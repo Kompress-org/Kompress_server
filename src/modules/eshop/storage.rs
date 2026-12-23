@@ -1,9 +1,12 @@
 use super::{
-    model::{Binding, Conversion, FieldBinding, Manifest},
+    model::{self, Binding, Conversion, FieldBinding, Manifest},
     transport::Shop,
 };
+use crate::tables_data::write_transaction;
+use common::proto::kompress::eshop as api;
 use sqlx::{PgPool, Row};
 use tonic::Status;
+use uuid::Uuid;
 
 pub(super) async fn scope(pool: &PgPool, profile: &str) -> Result<i64, Status> {
     let mut tx = pool.begin().await.map_err(crate::error::internal)?;
@@ -61,6 +64,61 @@ pub(super) async fn connection(pool: &PgPool, profile: &str) -> Result<Connectio
         manifest,
         currency: currency(&row)?,
     })
+}
+
+/// Save the connection to a shop whose manifest was already read. One shop
+/// belongs to one profile.
+pub(super) async fn connect_attempt(
+    db: &PgPool,
+    schema: i64,
+    input: &api::ConnectRequest,
+    manifest: &Manifest,
+    currency: &rusty_money::iso::Currency,
+    actor: Uuid,
+) -> Result<(), Status> {
+    let mut tx = write_transaction::begin(db).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 486735))")
+        .bind(&manifest.instance_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(crate::error::internal)?;
+    let linked: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM shops WHERE instance_id = $1 AND schema_id <> $2)")
+        .bind(&manifest.instance_id).bind(schema).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
+    if linked {
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-3e08c4b0c5d3",
+        ));
+    }
+    let current = sqlx::query_as::<_, (String, i64)>(
+        "SELECT instance_id, row_revision FROM shops WHERE schema_id = $1",
+    )
+    .bind(schema)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(crate::error::internal)?;
+    let expected = model::number(&input.expected_revision)?;
+    if current.as_ref().map_or(0, |(_, revision)| *revision) != expected {
+        return Err(crate::modules::stale_change(crate::i18n::status(
+            tonic::Code::Aborted, "server-3a56786ef056",
+        )));
+    }
+    if let Some((instance, _)) = current {
+        if instance != manifest.instance_id {
+            return Err(crate::i18n::status(
+                tonic::Code::FailedPrecondition,
+                "server-9a95f691fd59",
+            ));
+        }
+        sqlx::query("UPDATE shops SET endpoint = $2, token = $3, manifest = $4, currency = $5, row_revision = row_revision + 1 WHERE schema_id = $1")
+            .bind(schema).bind(&input.endpoint).bind(&input.token).bind(serde_json::to_value(manifest).map_err(crate::error::internal)?).bind(currency.iso_alpha_code)
+            .execute(&mut *tx).await.map_err(crate::error::internal)?;
+    } else {
+        sqlx::query("INSERT INTO shops (schema_id, endpoint, token, instance_id, manifest, currency) VALUES ($1, $2, $3, $4, $5, $6)")
+            .bind(schema).bind(&input.endpoint).bind(&input.token).bind(&manifest.instance_id).bind(serde_json::to_value(manifest).map_err(crate::error::internal)?).bind(currency.iso_alpha_code)
+            .execute(&mut *tx).await.map_err(crate::error::internal)?;
+    }
+    write_transaction::commit(tx, Some(actor)).await
 }
 
 /// Live bindings of a profile with their live field rows, enabled or not.

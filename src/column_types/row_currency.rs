@@ -714,8 +714,7 @@ async fn recalculated(
     column: &str,
 ) -> Result<bool, Status> {
     sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = $1 AND target_column = $3
-                       AND ($2::bigint IS NULL OR applies_after_id < $2))
+        "SELECT EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = $1 AND target_column = $3)
             AND NOT EXISTS (SELECT 1 FROM table_row_value_overrides
                             WHERE table_definition_id = $1 AND row_id = $2 AND target_column = $3)",
     )

@@ -204,10 +204,9 @@ pub(super) async fn row(
         };
         if let Some(fingerprint) = choice.and_then(|choice| choice.choice.expected_fingerprint()) {
             if fingerprint != quote.evidence.fingerprint()? {
-                return Err(crate::i18n::status(
-                    tonic::Code::Aborted,
-                    "server-634b8702f1ed",
-                ));
+                return Err(crate::modules::stale_change(crate::i18n::status(
+                    tonic::Code::Aborted, "server-634b8702f1ed",
+                )));
             }
         }
         let acceptance = match choice.map(|choice| &choice.choice) {
@@ -267,10 +266,9 @@ pub(super) async fn row(
                 || quote.evidence.conversion.as_ref()
                     != Some(&ConversionEvidence::capture(&receipt.conversion))
             {
-                return Err(crate::i18n::status(
-                    tonic::Code::Aborted,
-                    "server-c2b4a9356574",
-                ));
+                return Err(crate::modules::stale_change(crate::i18n::status(
+                    tonic::Code::Aborted, "server-c2b4a9356574",
+                )));
             }
             Some(ConversionReference {
                 table_id: receipt.table_definition_id,

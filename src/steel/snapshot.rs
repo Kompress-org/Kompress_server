@@ -79,7 +79,6 @@ pub async fn prepare_script_context(
                   dependency.dependency_type AS "dependency_type: DependencyKind",
                   dependency.context_info,
                   column_meta.field_type AS "field_type?", column_meta.currency,
-                  input_script.applies_after_id AS "applies_after_id?",
                   link_column.physical_name AS "link_column?",
                   dependency.link_column_id, dependency.target_table_id
            FROM script_dependencies dependency
@@ -88,8 +87,6 @@ pub async fn prepare_script_context(
            LEFT JOIN table_definition_columns column_meta
              ON column_meta.table_definition_id = target.id
             AND column_meta.physical_name = dependency.context_info->>'column'
-           LEFT JOIN table_scripts input_script
-             ON input_script.table_definitions_id = target.id AND input_script.target_column = column_meta.physical_name
            LEFT JOIN table_definition_columns link_column
              ON link_column.id = dependency.link_column_id
            WHERE dependency.script_id = $1"#,
@@ -115,6 +112,7 @@ pub async fn prepare_script_context(
                 let ScriptDependencyContext::ColumnAccess {
                     column,
                     name_in_script,
+                    ..
                 } = serde_json::from_value(context).map_err(|error| {
                     crate::error::internal(format!("Invalid column dependency: {}", error))
                 })?
@@ -156,10 +154,7 @@ pub async fn prepare_script_context(
                             let link_column_id = dependency.link_column_id.ok_or_else(|| {
                                 crate::error::internal("Linked script input has no link column")
                             })?;
-                            let saved_version = saved_link_version(
-                                tx, link_column_id, row_data, current_row_id,
-                            ).await?;
-                            linked.get(tx, target_table_id, &column, row_id, saved_version).await?
+                            linked.get(tx, target_table_id, &column, row_id, link_column_id, row_data, current_row_id).await?
                                 .script_value(field_type.as_ref())?
                         }
                         None => ScriptValue::Empty,
@@ -199,7 +194,6 @@ pub async fn prepare_script_context(
                     field_type.as_ref(),
                     currency.as_deref(),
                     target_money_currency.as_deref(),
-                    dependency.applies_after_id,
                 )
                 .await?;
                 if operation == AggregateOperation::Sum && field_type.as_ref().is_some_and(FieldType::is_money)
@@ -219,7 +213,7 @@ pub async fn prepare_script_context(
     let mut context = SteelContext::new(
         column_values,
         aggregate_values,
-        row_data.keys().cloned().collect::<HashSet<_>>(),
+        row_data.iter().filter(|(_, value)| !value.is_empty()).map(|(name, _)| name.clone()).collect(),
         target_money_currency,
     )
     .with_own_column_values(own_column_values)
@@ -311,7 +305,7 @@ async fn explain_script_reads(
             let info = dependency.context_info.clone().ok_or_else(missing_dependency_context)?;
             let info: ScriptDependencyContext = serde_json::from_value(info).map_err(crate::error::internal)?;
             let (column, row, aggregate, aggregated_rows) = match (&read.aggregate, info) {
-                (None, ScriptDependencyContext::ColumnAccess { column, name_in_script })
+                (None, ScriptDependencyContext::ColumnAccess { column, name_in_script, .. })
                     if column == read.column
                         && if read.own_row {
                             dependency.link_column.is_none()
@@ -334,7 +328,7 @@ async fn explain_script_reads(
                 (Some((read_operation, anchor)), ScriptDependencyContext::RelatedAggregate { operation, column, via_table, path })
                     if table == read.table && operation == *read_operation && column.as_deref().unwrap_or_default() == read.column && via_table == *anchor => {
                     let count = aggregate_dependency_value(tx, schema_name, current_table, current_row_id, row_data,
-                        &table, AggregateOperation::CountRows, None, &path, None, None, None, None).await?;
+                        &table, AggregateOperation::CountRows, None, &path, None, None, None).await?;
                     let ScriptValue::Decimal(count) = count else {
                         return Err(crate::error::internal("Invalid aggregate row count"));
                     };
@@ -370,126 +364,122 @@ async fn explain_script_reads(
 /// decisions and script contexts load each linked value once.
 #[derive(Default)]
 pub(crate) struct LinkedInputs {
-    purpose: InputRead,
-    values: HashMap<(i64, String, i64, Option<i64>), Cell>,
+    // Two links to the same generation can have copied different results.
+    values: HashMap<(i64, Option<i64>, i64, String), Cell>,
+    pub(crate) refreshed: HashSet<String>,
+    pub(crate) original: Option<i64>,
+    pub(crate) restored: std::collections::BTreeMap<String, Option<crate::tables_data::operations::link_positions::LinkPosition>>,
+    /// A preview runs in a read only transaction, which cannot lock rows.
+    preview: bool,
 }
 
 impl LinkedInputs {
-    pub(crate) fn preview() -> Self {
-        Self { purpose: InputRead::Preview, ..Self::default() }
+    /// The inputs a save of `row_data` would read. A link sent with a version
+    /// accepts the present values of its record.
+    pub(crate) fn preview(row_data: &PhysicalRow<Cell>) -> Self {
+        let accepted = row_data.iter()
+            .filter(|(_, cell)| matches!(cell, Cell::Link { version: Some(_), .. }))
+            .map(|(name, _)| name.clone());
+        Self { refreshed: accepted.collect(), preview: true, ..Self::default() }
     }
 
-    /// `saved_version` is the target version a COPIED or suspended link pinned, from
-    /// [`saved_link_version`]; `None` reads the live target row.
     pub(crate) async fn get(
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
         table_id: i64,
         column: &str,
         row_id: i64,
-        saved_version: Option<i64>,
+        link_column_id: i64,
+        row_data: &PhysicalRow<Cell>,
+        current_row_id: Option<i64>,
     ) -> Result<Cell, Status> {
-        let key = (table_id, column.to_owned(), row_id, saved_version);
+        let current_row_id = current_row_id.or_else(|| match row_data.get("id") {
+            Some(Cell::Integer(id)) => Some(*id),
+            _ => None,
+        });
+        let key = (link_column_id, current_row_id, row_id, column.to_owned());
         if let Some(value) = self.values.get(&key) {
             return Ok(value.clone());
         }
-        let value = match saved_version {
-            Some(version) => load_linked_input_at(tx, table_id, column, row_id, version, self.purpose).await?,
-            None => load_linked_input(tx, table_id, column, row_id, self.purpose).await?,
-        };
+        let value = self.read(tx, table_id, column, row_id, link_column_id, row_data, current_row_id).await?;
         self.values.insert(key, value.clone());
         Ok(value)
     }
-}
 
-/// A suspended LOOKUP uses the version visible at capture. A COPIED link
-/// uses the version the write names, falling back to the stored version
-/// for an unchanged target. `None` reads the live target.
-pub(crate) async fn saved_link_version(
-    tx: &mut Transaction<'_, Postgres>,
-    link_column_id: i64,
-    row_data: &PhysicalRow<Cell>,
-    current_row_id: Option<i64>,
-) -> Result<Option<i64>, Status> {
-    let link = sqlx::query!(
-        r#"SELECT link.source_table_id, link.mode, link.version_column_name,
-                  link_column.physical_name AS link_name,
-                  EXISTS (SELECT 1 FROM table_definition_link_projections projection WHERE projection.output_column_id = link.column_id) AS "virtual_link!"
-           FROM table_definition_links link
-           JOIN table_definition_columns link_column ON link_column.id = link.column_id
-           WHERE link.column_id = $1"#,
-        link_column_id,
-    )
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(crate::error::internal)?;
-    let current_row_id = current_row_id.or_else(|| match row_data.get("id") {
-        Some(Cell::Integer(id)) => Some(*id),
-        _ => None,
-    });
-    if crate::table_definition::models::parse_link_mode(link.mode)?
-        == common::proto::kompress::table_definition::LinkMode::Lookup
-    {
-        let Some(id) = current_row_id else { return Ok(None); };
-        return sqlx::query_scalar::<_, Option<i64>>(
-            "SELECT (held.lookup_values -> '$links' ->> $3::text)::bigint
-             FROM table_row_lookup_suspensions held
-             JOIN active_table_definitions owner ON owner.id = held.table_definition_id AND owner.schema_id = held.schema_id
-             WHERE held.table_definition_id = $1 AND held.row_id = $2",
+    async fn read(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table_id: i64,
+        column: &str,
+        row_id: i64,
+        link_column_id: i64,
+        row_data: &PhysicalRow<Cell>,
+        current_row_id: Option<i64>,
+    ) -> Result<Cell, Status> {
+        let link = sqlx::query!(
+            r#"SELECT link.source_table_id, link.mode, link.version_column_name,
+                      link_column.physical_name AS link_name,
+                      EXISTS (SELECT 1 FROM table_definition_link_projections p
+                              WHERE p.output_column_id = link.column_id) AS "projected!"
+               FROM table_definition_links link
+               JOIN table_definition_columns link_column ON link_column.id = link.column_id
+               WHERE link.column_id = $1"#,
+            link_column_id,
         )
-        .bind(link.source_table_id)
-        .bind(id)
-        .bind(link.version_column_name)
-        .fetch_optional(&mut **tx)
+        .fetch_one(&mut **tx)
         .await
-        .map(Option::flatten)
-        .map_err(crate::error::internal);
+        .map_err(crate::error::internal)?;
+        let copied = crate::table_definition::models::parse_link_mode(link.mode)?
+            == common::proto::kompress::table_definition::LinkMode::Copied;
+        let version = match row_data.get(&link.link_name) {
+            Some(Cell::Link { version: Some(version), .. }) => Some(*version),
+            _ => match row_data.get(&link.version_column_name) {
+                Some(Cell::Integer(version)) => Some(*version),
+                _ => None,
+            },
+        };
+        let inherited = if copied && link.projected && self.original.is_none() {
+            crate::tables_data::operations::link_positions::projected_position(
+                tx, link.source_table_id, &link.link_name, row_data, current_row_id.is_some(),
+            ).await?
+        } else {
+            None
+        };
+        let position = if copied && let Some(restored) = self.restored.get(&link.version_column_name) {
+            restored.clone()
+        } else if inherited.is_some() {
+            inherited
+        } else if copied && self.refreshed.contains(&link.link_name) {
+            // Explicit acceptance also refreshes a copy within the same version.
+            None
+        } else if let Some(id) = current_row_id.or(self.original.filter(|_| copied)) {
+            crate::tables_data::operations::link_positions::referenced_position(
+                tx, link.source_table_id, id, 0, &link.version_column_name,
+            ).await?
+        } else {
+            None
+        };
+        if let Some(pin) = position.filter(|pin| pin.table == table_id && pin.id == row_id
+            && (!copied || version.is_none_or(|v| v == pin.version)))
+        {
+            if let Some(captured) = pin.cells.get(column) {
+                let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
+                    &mut **tx, table_id, &[],
+                ).await.map_err(crate::error::internal)?;
+                let mapping = mappings.iter().find(|c| c.physical_name == column)
+                    .ok_or_else(|| crate::error::data_loss("Missing copied input column"))?;
+                return captured.read(mapping);
+            }
+            if pin.versioned.as_ref().is_some_and(|names| !names.contains(column)) {
+                return Ok(Cell::Empty);
+            }
+            return load_linked_input_at(tx, table_id, column, row_id, pin.version, !self.preview).await;
+        }
+        if copied && let Some(version) = version {
+            return load_linked_input_at(tx, table_id, column, row_id, version, !self.preview).await;
+        }
+        load_linked_input(tx, table_id, column, row_id, !self.preview).await
     }
-    let Some(Cell::Link { id, version }) = row_data.get(&link.link_name) else {
-        return Ok(None);
-    };
-    if version.is_some() {
-        return Ok(*version);
-    }
-    if let Some(Cell::Integer(version)) = row_data.get(&link.version_column_name) {
-        return Ok(Some(*version));
-    }
-    // A projected link stores no version of its own.
-    if link.virtual_link {
-        return Ok(None);
-    }
-    let Some(current_row_id) = current_row_id else {
-        return Ok(None);
-    };
-    ensure_identifier(&link.link_name, "physical column")?;
-    ensure_identifier(&link.version_column_name, "physical column")?;
-    let source = crate::catalog::shared::table_source::load(&mut **tx, link.source_table_id).await?;
-    let stored = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT \"{}\"::BIGINT AS link, \"{}\"::BIGINT AS version FROM {} WHERE id = $1 AND {}",
-        link.link_name,
-        link.version_column_name,
-        source.physical_relation(),
-        source.scope_predicate(),
-    )))
-    .bind(current_row_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(crate::error::internal)?;
-    let Some(stored) = stored else {
-        return Ok(None);
-    };
-    let stored_link: Option<i64> = stored.try_get("link").map_err(crate::error::internal)?;
-    if stored_link != Some(*id) {
-        return Ok(None);
-    }
-    stored.try_get("version").map_err(crate::error::internal)
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum InputRead {
-    Preview,
-    #[default]
-    Write,
 }
 
 async fn load_linked_input(
@@ -497,7 +487,7 @@ async fn load_linked_input(
     table_id: i64,
     column: &str,
     row_id: i64,
-    purpose: InputRead,
+    lock: bool,
 ) -> Result<Cell, Status> {
     let metadata = sqlx::query!(
         r#"SELECT c.field_type, c.currency, t.table_name
@@ -512,7 +502,7 @@ async fn load_linked_input(
     // The script's result rests on this row, so it stays locked until the
     // write commits. The read source may be a subquery that cannot be locked;
     // the physical relation it reads is a table for every kind of table.
-    if purpose == InputRead::Write {
+    if lock {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT 1 FROM {} WHERE id = $1 AND {} FOR SHARE",
             source.physical_relation(),
@@ -554,14 +544,14 @@ async fn load_linked_input_at(
     column: &str,
     row_id: i64,
     version: i64,
-    purpose: InputRead,
+    lock: bool,
 ) -> Result<Cell, Status> {
     let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
     if source.history() != crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions
         && version == 1
     {
         // Without saved versions the first version is the live row.
-        return load_linked_input(tx, table_id, column, row_id, purpose).await;
+        return load_linked_input(tx, table_id, column, row_id, lock).await;
     }
     let metadata = sqlx::query!(
         r#"SELECT c.field_type, c.currency, t.table_name
@@ -583,12 +573,12 @@ async fn load_linked_input_at(
         let at_version = crate::catalog::shared::link_paths::join_at_version(
             &source, table_id, "current_row", "$2::BIGINT", "frozen_row",
         );
-        let lock = if purpose == InputRead::Write { "FOR SHARE OF current_row" } else { "" };
+        // Lock the row like a live read: the result rests on this version.
         let sql = format!(
             "SELECT frozen_row.\"{column}\"{cast} AS value{extra} FROM {physical} current_row {at_version} \
              WHERE current_row.id = $1{scope} AND frozen_row.id IS NOT NULL \
-               AND (current_row.deleted = FALSE OR frozen_row_saved_version.id IS NOT NULL) \
-             {lock}",
+               AND (current_row.deleted = FALSE OR frozen_row_saved_version.id IS NOT NULL){lock}",
+            lock = if lock { " FOR SHARE OF current_row" } else { "" },
             cast = read_cast(&field_type),
             physical = source.physical_relation(),
             scope = source.owner_column().map(|owner| format!(
@@ -636,7 +626,6 @@ pub(crate) async fn aggregate_dependency_value(
     field_type: Option<&FieldType>,
     currency: Option<&str>,
     result_currency: Option<&str>,
-    applies_after_id: Option<i64>,
 ) -> Result<ScriptValue, Status> {
     let is_money_aggregate = field_type
         .is_some_and(|field_type| field_type.is_money())
@@ -683,17 +672,11 @@ pub(crate) async fn aggregate_dependency_value(
 
     let money_currency = if is_money_aggregate { currency.or(result_currency) } else { None };
 
-    let money_sum = is_money_aggregate && operation == AggregateOperation::Sum;
     if path.is_empty()
         && (current_row_id.is_none()
             || column.is_none()
             || column.is_some_and(|column| row_data.contains_key(column)))
     {
-        if money_sum && current_row_id.zip(applies_after_id).is_some_and(|(id, after)| id <= after)
-            && column.and_then(|name| row_data.get(name)).is_some_and(Cell::is_empty)
-        {
-            return empty_aggregate_value(operation, money_currency);
-        }
         return pending_current_row_aggregate_value(operation, column, row_data, field_type);
     }
 
@@ -764,19 +747,17 @@ pub(crate) async fn aggregate_dependency_value(
         AggregateOperation::Min | AggregateOperation::Max => field_type.map_or("", read_cast),
         _ => "",
     };
+    let money_sum = is_money_aggregate && operation == AggregateOperation::Sum;
     let sql = if money_sum {
-        // An empty cell predating its formula is not a missing amount.
-        let filter = applies_after_id.filter(|after| *after > 0)
-            .map(|after| format!(" WHERE value IS NOT NULL OR id > {after}"))
-            .unwrap_or_default();
-        // Keep an incomplete group visible even when the currency check limits the result to two.
-        let (currency, group) = if dynamic.is_some() {
-            (", currency", " GROUP BY currency ORDER BY incomplete DESC LIMIT 2")
+        // A missing price has no currency to add. Still reject a mixture of
+        // currencies among the amounts that are present.
+        let currencies = if dynamic.is_some() {
+            ", MIN(currency) AS currency, COUNT(DISTINCT currency) FILTER (WHERE value IS NOT NULL) > 1 AS mixed"
         } else {
-            ("", "")
+            ""
         };
-        format!("SELECT {expression} AS value, COUNT(value) <> COUNT(*) AS incomplete{currency}
-                 FROM ({reachable}) reachable{filter}{group}")
+        format!("SELECT {expression} AS value, COUNT(value) <> COUNT(*) AS incomplete{currencies}
+                 FROM ({reachable}) reachable")
     } else if dynamic.is_some() {
         format!("SELECT {expression}{cast} AS value, currency FROM ({reachable}) reachable
                  WHERE value IS NOT NULL GROUP BY currency LIMIT 2")
@@ -791,17 +772,22 @@ pub(crate) async fn aggregate_dependency_value(
     let Some(row) = rows.first() else {
         return empty_aggregate_value(operation, money_currency);
     };
+    if let Some((_, name)) = &dynamic
+        && (rows.len() > 1 || (money_sum && row.try_get::<bool, _>("mixed").map_err(crate::error::internal)?))
+    {
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument, "server-script-mixed-currencies",
+            &[("v0", target_table.to_string()), ("v1", name.clone())],
+        ));
+    }
     if money_sum && row.try_get::<bool, _>("incomplete").map_err(crate::error::internal)? {
         return Ok(ScriptValue::Empty);
     }
-    let currency = if let Some((_, name)) = dynamic {
-        if rows.len() > 1 {
-            return Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument, "server-script-mixed-currencies",
-                &[("v0", target_table.to_string()), ("v1", name)],
-            ));
-        }
-        Some(row.try_get::<&str, _>("currency").map_err(crate::error::internal)?)
+    let currency = if dynamic.is_some() {
+        let Some(currency) = row.try_get::<Option<&str>, _>("currency").map_err(crate::error::internal)? else {
+            return empty_aggregate_value(operation, money_currency);
+        };
+        Some(currency)
     } else {
         currency
     };

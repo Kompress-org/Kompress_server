@@ -17,19 +17,19 @@ use crate::table_definition::lifecycle_policy::load_table_lifecycle_policy;
 use crate::tables_data::row_locks::linked_row_id;
 use super::ledger_correction::{Snapshot, Table, negative, unsupported};
 
-pub(super) async fn posts_after(
+pub(super) async fn can_post(
     tx: &mut Transaction<'_, Postgres>, table_id: i64,
-) -> Result<Option<i64>, Status> {
-    sqlx::query_scalar(
-        "SELECT CASE WHEN EXISTS (
+) -> Result<bool, Status> {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (
              SELECT 1 FROM table_definition_ledger_postings posting
              JOIN table_definition_columns source ON source.id = posting.source_column_id
              WHERE source.table_definition_id = $1
-         ) THEN 0 ELSE (
-             SELECT MIN(script.applies_after_id) FROM table_scripts script
+         ) OR EXISTS (
+             SELECT 1 FROM table_scripts script
              JOIN script_dependencies dependency ON dependency.script_id = script.id
              WHERE script.table_definitions_id = $1 AND dependency.dependency_type = $2
-         ) END",
+         )",
     ).bind(table_id).bind(crate::table_script::dependencies::DependencyKind::LedgerEffect.as_str())
         .fetch_one(&mut **tx).await.map_err(internal)
 }
@@ -164,12 +164,9 @@ impl Effects {
              JOIN table_definition_columns c ON c.id = l.column_id
              WHERE l.source_table_id = $1 AND (
                  EXISTS (SELECT 1 FROM table_definition_ledger_postings p WHERE p.link_column_id = c.id)
-                 OR EXISTS (
-                     SELECT 1 FROM script_dependencies d JOIN table_scripts s ON s.id = d.script_id
-                     WHERE d.link_column_id = c.id AND d.dependency_type = 'quantity_effect' AND s.applies_after_id < $2
-                 )
+                 OR EXISTS (SELECT 1 FROM script_dependencies d WHERE d.link_column_id = c.id AND d.dependency_type = 'quantity_effect')
              )",
-        ).bind(table_id).bind(row_id).fetch_all(&mut **tx).await.map_err(internal)?;
+        ).bind(table_id).fetch_all(&mut **tx).await.map_err(internal)?;
         for (target, link) in links {
             if let Some(id) = values.get(&link).and_then(linked_row_id) {
                 targets.insert((target, id));
@@ -184,9 +181,8 @@ impl Effects {
     pub(super) async fn finish(
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
-        touched: &BTreeSet<TouchedTarget>,
     ) -> Result<(), Status> {
-        for &(target, id) in self.touched.union(touched) {
+        for &(target, id) in &self.touched {
             if self.edited == Some((target, id)) { continue }
             if let Some(&revision) = self.hidden.get(&(target, id)) {
                 self.references.push((target, id, revision));

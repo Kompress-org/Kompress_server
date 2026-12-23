@@ -242,6 +242,8 @@ pub use common::script_operations::{AggregateOperation, LedgerEffectOperation};
 pub enum ColumnAccessOrigin {
     /// `(steel_get_column "<col>")` — always the script's own row.
     OwnRow,
+    /// `has-var?` reads the presence of an own-row value, including linked values.
+    Presence,
     /// `(steel_get_column "<link>" "<col>")` — always a declared link.
     Link,
 }
@@ -299,6 +301,8 @@ pub enum ScriptDependencyContext {
     },
     ColumnAccess {
         column: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        presence_only: bool,
         /// The first argument exactly as the script wrote it. The Steel runtime
         /// looks its inputs up by that text, so it is stored rather than
         /// reconstructed -- the alias naming the link is the only name the
@@ -321,8 +325,9 @@ impl DependencyType {
     /// Convert this dependency into its JSON context struct.
     pub fn to_context(&self, name_in_script: &str) -> ScriptDependencyContext {
         match self {
-            DependencyType::ColumnAccess { column, .. } => ScriptDependencyContext::ColumnAccess {
+            DependencyType::ColumnAccess { column, origin } => ScriptDependencyContext::ColumnAccess {
                 column: column.clone(),
+                presence_only: *origin == ColumnAccessOrigin::Presence,
                 name_in_script: name_in_script.to_string(),
             },
             DependencyType::LedgerEffect { operation, column } => {
@@ -426,7 +431,7 @@ impl DatabaseDependencyExtractor {
 
     fn extract_direct_call(&mut self, list: &List, function: &str) {
         let dependency = match function {
-            "steel_get_column" if list.args.len() == 2 => {
+            "steel_get_column" | "has-var?" if list.args.len() == 2 => {
                 let column = match Self::literal_argument(list, 1, function) {
                     Ok(value) => value,
                     Err(error) => return self.set_error(error),
@@ -435,7 +440,11 @@ impl DatabaseDependencyExtractor {
                     String::new(),
                     DependencyType::ColumnAccess {
                         column,
-                        origin: ColumnAccessOrigin::OwnRow,
+                        origin: if function == "has-var?" {
+                            ColumnAccessOrigin::Presence
+                        } else {
+                            ColumnAccessOrigin::OwnRow
+                        },
                     },
                 )
             }
@@ -741,7 +750,7 @@ impl DependencyAnalyzer {
 
             dependency.resolved = Some(match &dependency.dependency_type {
                 DependencyType::ColumnAccess {
-                    origin: ColumnAccessOrigin::OwnRow,
+                    origin: ColumnAccessOrigin::OwnRow | ColumnAccessOrigin::Presence,
                     ..
                 } => resolver.own_table(),
                 DependencyType::LedgerEffect { .. }

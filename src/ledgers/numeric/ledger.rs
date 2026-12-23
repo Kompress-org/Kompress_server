@@ -1,3 +1,4 @@
+use crate::tables_data::write_transaction;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::column_types::money::IsoMoney;
@@ -114,6 +115,7 @@ impl<A: Copy> LedgerChange<A> {
     }
 }
 
+#[derive(Clone)]
 struct LedgerPost<A> {
     corrects_entry_id: Option<i64>,
     source: Option<LedgerSource>,
@@ -244,12 +246,12 @@ async fn post<A: LedgerValue>(
     pool: &PgPool,
     entry: LedgerPost<A>,
 ) -> Result<LedgerRow<A>, Status> {
-    let mut tx = pool.begin().await.map_err(|error| {
-        crate::error::internal(format!("Failed to start quantity transaction: {error}"))
-    })?;
-    let posted = post_in_transaction(&mut tx, entry).await?;
-    tx.commit().await.map_err(crate::error::database_with("Failed to commit quantity entry"))?;
-    Ok(posted)
+    write_transaction::retry(|| async {
+        let mut tx = write_transaction::begin(pool).await?;
+        let posted = post_in_transaction(&mut tx, entry.clone()).await?;
+        write_transaction::commit(tx, None).await?;
+        Ok(posted)
+    }).await
 }
 
 async fn post_in_transaction<A: LedgerValue>(

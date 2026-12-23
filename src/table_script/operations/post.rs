@@ -1,11 +1,15 @@
 // src/table_script/operations/post.rs
 
+use std::collections::BTreeSet;
+
 use common::blueprint::ScriptEnforcement;
 use common::proto::kompress::table_script::{PostTableScriptRequest, TableScriptResponse};
 use sqlx::{Error as SqlxError, PgPool};
 use steel::parser::parser::Parser as SteelParser;
 use tonic::Status;
+use uuid::Uuid;
 
+use crate::tables_data::write_transaction;
 use crate::catalog::shared::table_data_state::table_column_has_data_in_tx;
 use crate::script_support::link_resolution::LinkResolver;
 use crate::script_support::naming::ScriptNaming;
@@ -24,11 +28,30 @@ pub async fn post_table_script(
     db_pool: &PgPool,
     request: PostTableScriptRequest,
 ) -> Result<TableScriptResponse, Status> {
+    post_table_script_for_actor(db_pool, request, None).await
+}
+
+pub(crate) async fn post_table_script_for_actor(
+    db_pool: &PgPool,
+    request: PostTableScriptRequest,
+    actor: Option<Uuid>,
+) -> Result<TableScriptResponse, Status> {
+    write_transaction::retry(|| post_table_script_for_actor_attempt(db_pool, request.clone(), actor)).await
+}
+
+async fn post_table_script_for_actor_attempt(
+    db_pool: &PgPool,
+    request: PostTableScriptRequest,
+    actor: Option<Uuid>,
+) -> Result<TableScriptResponse, Status> {
     let enforcement = ScriptEnforcement::from_proto(request.enforcement)
         .ok_or_else(|| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-script-enforcement-unknown")
         })?;
-    let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
+    // A row writer may hold FOR SHARE when we start. The scan after FOR UPDATE
+    // must see even an insert that committed while we waited for that lock.
+    let mut tx = write_transaction::begin_read_committed(db_pool).await?;
+    let mut changes = ScriptChanges::default();
     let response = store_table_script(
         &mut tx,
         ScriptDefinition {
@@ -39,17 +62,53 @@ pub async fn post_table_script(
             display_equation: Some(request.display_equation),
             enforcement,
         },
-        ScriptWritePolicy::EditEmptyTarget,
+        ScriptWritePolicy::Edit,
+        &mut changes,
     )
     .await?;
-    tx.commit().await.map_err(crate::error::internal)?;
+    changes.follow(&mut tx, actor).await?;
+    write_transaction::commit(tx, actor).await?;
     Ok(response)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScriptWritePolicy {
-    EditEmptyTarget,
+    Edit,
     RestoreMissing,
+}
+
+/// A blueprint can install several dependent formulas. Follow them together
+/// once every table has its final scripts and validation rules.
+#[derive(Default)]
+pub(crate) struct ScriptChanges {
+    tables: BTreeSet<i64>,
+}
+
+impl ScriptChanges {
+    pub(crate) async fn follow(
+        self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        actor: Option<Uuid>,
+    ) -> Result<(), Status> {
+        let mut rows = Vec::new();
+        for table in self.tables {
+            let source = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
+            let ids = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT id FROM {} current_rows WHERE NOT deleted ORDER BY id",
+                source.read_sql(),
+            )))
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?;
+            if !ids.is_empty() {
+                rows.push((table, ids));
+            }
+        }
+        if !rows.is_empty() {
+            crate::tables_data::operations::live_results::catch_up(tx, rows, actor).await?;
+        }
+        Ok(())
+    }
 }
 
 pub(crate) struct ScriptDefinition {
@@ -63,18 +122,11 @@ pub(crate) struct ScriptDefinition {
     pub enforcement: ScriptEnforcement,
 }
 
-async fn last_row_id(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, table: i64) -> Result<i64, Status> {
-    let source = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
-    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT COALESCE(MAX(id), 0) FROM {} WHERE {}",
-        source.physical_relation(), source.scope_predicate(),
-    ))).fetch_one(&mut **tx).await.map_err(crate::error::internal)
-}
-
 pub(crate) async fn store_table_script(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     mut request: ScriptDefinition,
     policy: ScriptWritePolicy,
+    changes: &mut ScriptChanges,
 ) -> Result<TableScriptResponse, Status> {
     validate_script_basic_syntax(&request.script)?;
     validate_script_is_read_only(&request.script).map_err(Status::invalid_argument)?;
@@ -110,7 +162,7 @@ pub(crate) async fn store_table_script(
     .await?;
 
     let naming = ScriptNaming::load(tx, table_def.schema_id, table_def.id).await?;
-    if policy == ScriptWritePolicy::EditEmptyTarget {
+    if policy == ScriptWritePolicy::Edit {
         request.target_column = naming.own_column_to_stored(&request.target_column)?;
         request.script = naming.to_stored(&request.script)?;
     }
@@ -204,7 +256,13 @@ pub(crate) async fn store_table_script(
         ));
     }
 
-    if policy == ScriptWritePolicy::EditEmptyTarget
+    let existing = sqlx::query!(
+        "SELECT id, script, target_column_type, description, display_equation, enforcement
+         FROM table_scripts WHERE table_definitions_id = $1 AND target_column = $2",
+        table_def.id,
+        &target_physical_column,
+    ).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    if existing.is_none()
         && table_column_has_data_in_tx(
             tx,
             &table_def.schema_name,
@@ -216,7 +274,7 @@ pub(crate) async fn store_table_script(
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
             "server-template-3e4de81f7f4b",
-            &[("v0", format!("{}", request.target_column))],
+            &[("v0", naming.own_column_to_alias(&target_physical_column)?)],
         ));
     }
 
@@ -307,11 +365,6 @@ pub(crate) async fn store_table_script(
     }
 
     if policy == ScriptWritePolicy::RestoreMissing {
-        let existing = sqlx::query!(
-            "SELECT id, script, target_column_type, description, display_equation, enforcement FROM table_scripts WHERE table_definitions_id = $1 AND target_column = $2",
-            table_def.id,
-            &stored_target_column,
-        ).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
         if let Some(existing) = existing {
             let kind = crate::table_definition::models::parse_field_type(&existing.target_column_type)?;
             let enforcement = ScriptEnforcement::from_db(&existing.enforcement)
@@ -334,13 +387,12 @@ pub(crate) async fn store_table_script(
         }
     }
 
-    // Inserts hold the definition FOR SHARE. Only the first definition sets the boundary.
-    let after = last_row_id(tx, table_def.id).await?;
+    // Insert or update the script
     let script_id = sqlx::query_scalar!(
         r#"INSERT INTO table_scripts
         (table_definitions_id, target_table, target_column,
-         target_column_type, script, description, schema_id, enforcement, display_equation, applies_after_id)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         target_column_type, script, description, schema_id, enforcement, display_equation)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
         ON CONFLICT (table_definitions_id, target_column)
         DO UPDATE SET
             script = EXCLUDED.script,
@@ -358,7 +410,6 @@ pub(crate) async fn store_table_script(
         table_def.schema_id,
         request.enforcement.as_db(),
         display_equation.as_deref(),
-        after,
     )
     .fetch_one(&mut **tx)
     .await
@@ -394,7 +445,12 @@ pub(crate) async fn store_table_script(
         )
         .await
         .map_err(Status::from)?;
+
     crate::table_definition::lifecycle_policy::check_live_when_locked(tx, table_def.id).await?;
+    if policy == ScriptWritePolicy::Edit {
+        crate::table_script::ledger_sources::validate(tx, table_def.schema_id).await?;
+    }
+    changes.tables.insert(table_def.id);
 
     // Generate warnings for potential issues
     let warnings = generate_warnings(&dependencies);

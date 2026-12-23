@@ -308,6 +308,7 @@ mod usage_tests {
     #[test]
     fn usage_decoding_validates_the_context_kind() {
         let read = ScriptDependencyContext::ColumnAccess {
+            presence_only: false,
             column: "amount".into(),
             name_in_script: "orders".into(),
         };

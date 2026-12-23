@@ -1,6 +1,6 @@
 server-ledger-negative-balance = This change would make a ledger balance negative. No changes were saved.
 server-ledger-negative-current = Resolve the current negative balances before disabling negative balances.
-server-live-locked-column = A column that keeps updating on locked records must be a ledger column or a strict formula that does not post to a ledger.
+server-live-locked-column = Choose a ledger column or a strict formula. A column that posts to a ledger or journal cannot update on locked records.
 server-live-locked-remove = Remove the column from the list of columns that keep updating on locked records first.
 server-ledger-numeric-only = Choose a numeric or money ledger column.
 server-ledger-remove-restriction = Allow negative balances before removing this ledger column.
@@ -1908,11 +1908,10 @@ server-template-b81de7f579aa = Script dependency '{ $v0 }.{ $v1 }' has no resolv
 server-template-cdcdd9a658d7 = Script dependency '{ $v0 }.{ $v1 }' has no physical column mapping
 server-template-68cae9cc5cd7 = Script dependency '{ $v0 }.{ $v1 }' has no field type
 server-template-056f531ca69d = A stored aggregate column in table '{ $v0 }' has no physical column mapping
-server-template-38fd602aecef = Related row '{ $v0 }:{ $v1 }' required by a script was not found
 server-template-4522195289f1 = Script parsing failed: { $detail0 }
 server-template-294fd4d93c2b = Column '{ $v0 }' is read-only
 server-template-9b6485ad9906 = Linked projection column '{ $v0 }' cannot have a Steel script
-server-template-3e4de81f7f4b = Changing table logic for column '{ $v0 }' is not allowed because it already contains data
+server-template-3e4de81f7f4b = Adding a formula to column '{ $v0 }' would overwrite existing values.
 server-template-e24bd9257cd1 = Self-reference detected: script for column '{ $v0 }' in table '{ $v1 }' cannot reference its own target column
 server-template-642549a3f733 = Cannot use column '{ $v0 }' of type '{ $v1 }' from table '{ $v2 }' in mathematical operations. Mathematical operations cannot use columns of type: { $v3 }
 server-template-3c6c94f795e7 = Script references column '{ $v0 }' in table '{ $v1 }' but this column does not exist
@@ -2631,7 +2630,7 @@ server-row-currency-fill = The per-row currency must say who fills it, and a fil
 server-row-currency-source = The currency source '{ $v0 }' cannot be used: it must be a link of this table and a currency column of the linked table.
 server-row-currency-or-fixed = Column '{ $v0 }' cannot have both a fixed currency and a currency per row.
 server-row-currency-shared = Money columns sharing the currency column '{ $v0 }' must agree on who fills it.
-server-copied-ledger-column = To use ledger column '{ $v0 }' in a script, add a COPIED linked value and read that value in the script.
+server-copied-ledger-column = To read ledger column '{ $v0 }' through a COPIED link, add a COPIED linked value and use it in the script.
 server-link-history-limit = The record has too many linked records to preserve safely.
 
 server-script-mixed-currencies = Cannot combine different currencies in '{ $v0 }.{ $v1 }'.
@@ -2674,6 +2673,7 @@ server-enum-ledger-row-missing = Enum ledger target row does not exist
 server-enum-ledger-row-deleted = Enum ledger target row is deleted
 server-ledger-posting-source = '{ $v0 }' cannot post to a ledger. Only number, money, yes/no and text columns that are not ledgers themselves can.
 server-ledger-posting-global = '{ $v0 }' cannot post to a ledger from a global table.
+server-ledger-lookup-source = The ledger posting from '{ $push }' depends on '{ $value }' through the LOOKUP link '{ $link }'. Use a COPIED link for this value.
 server-ledger-posting-link = '{ $v0 }' posts through '{ $v1 }', which must be a link column of this table.
 server-ledger-posting-target = '{ $v0 }' posts into '{ $v1 }', which must be a ledger column of '{ $v2 }'.
 server-ledger-posting-mismatch = '{ $v0 }' cannot post into '{ $v1 }'. Whole numbers go to a whole or decimal number ledger, decimals to a decimal ledger, money to a money ledger in the same currency, yes/no to a Boolean ledger and text to an enum ledger.
@@ -2741,7 +2741,6 @@ server-table-deletion-carried = table { $table } is carried from it
 server-table-deletion-document = an active document template uses the table
 server-table-deletion-shop = an online shop binding or synchronization record uses the table
 
-server-formula-new-records = You cannot edit { $column }. Its formula applies only to records created after it was added.
 server-derived-input-required = {$input} is required because {$output} needs it
 server-derived-linked-input-required = {$link} → {$table}:{$id} has no {$column}, and {$output} needs it
 

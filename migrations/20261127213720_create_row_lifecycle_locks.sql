@@ -102,3 +102,72 @@ BEGIN
     RETURN NEW;
 END;
 $$;
+
+-- The same physical row can show different values after a change of pins,
+-- manual intent or suspension. Ignore bookkeeping such as an additional hold.
+CREATE FUNCTION public.track_live_values()
+RETURNS TRIGGER LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+DECLARE
+    definition_id BIGINT := COALESCE(NEW.table_definition_id, OLD.table_definition_id);
+    record_id BIGINT := COALESCE(NEW.row_id, OLD.row_id);
+    changed TEXT[];
+    previous_values JSONB;
+    current_values JSONB;
+    resume BOOLEAN := FALSE;
+BEGIN
+    IF NOT public.has_live_readers(definition_id) THEN RETURN NULL; END IF;
+    IF TG_TABLE_NAME = 'table_row_value_overrides' THEN
+        IF TG_OP = 'UPDATE' AND NEW.target_column = OLD.target_column THEN RETURN NULL; END IF;
+        changed := ARRAY[COALESCE(NEW.target_column, OLD.target_column)];
+        resume := TG_OP = 'DELETE';
+    ELSIF TG_TABLE_NAME = 'table_row_lookup_suspensions' THEN
+        previous_values := OLD.lookup_values - '$holds';
+        current_values := NEW.lookup_values - '$holds';
+        IF previous_values IS NOT DISTINCT FROM current_values THEN RETURN NULL; END IF;
+        SELECT ARRAY(
+            SELECT output.physical_name FROM table_definition_link_projections projection
+            JOIN table_definition_columns output ON output.id = projection.output_column_id
+            WHERE output.table_definition_id = definition_id AND projection.mode = 0
+        ) INTO changed;
+        resume := TG_OP = 'DELETE';
+    ELSE
+        IF OLD.positions IS NOT DISTINCT FROM NEW.positions THEN RETURN NULL; END IF;
+        -- The shared pin belongs to the link. A selective refresh can
+        -- replace it for just one copied output, including a projected link.
+        SELECT array_agg(name), jsonb_object_agg(name, previous_id)
+        INTO changed, previous_values
+        FROM (
+            SELECT col.physical_name AS name, OLD.positions -> link.version_column_name -> 'id' AS previous_id
+            FROM table_definition_links link
+            JOIN table_definition_columns col ON col.id = link.column_id
+            WHERE link.source_table_id = definition_id
+              AND OLD.positions -> link.version_column_name IS DISTINCT FROM NEW.positions -> link.version_column_name
+            UNION ALL
+            SELECT output.physical_name, pin.before_pin -> 'links' -> source.version_column_name -> 'id'
+            FROM table_definition_links link
+            JOIN table_definition_link_projections projection ON projection.link_column_id = link.column_id
+            JOIN table_definition_columns output ON output.id = projection.output_column_id
+            LEFT JOIN table_definition_links source ON source.column_id = projection.source_column_id
+            CROSS JOIN LATERAL (SELECT '$field:' || link.version_column_name || ':' || output.physical_name AS key) field
+            CROSS JOIN LATERAL (
+                SELECT COALESCE(OLD.positions -> field.key, OLD.positions -> link.version_column_name) AS before_pin,
+                       COALESCE(NEW.positions -> field.key, NEW.positions -> link.version_column_name) AS after_pin
+            ) pin
+            WHERE link.source_table_id = definition_id AND projection.mode = 1
+              AND pin.before_pin IS DISTINCT FROM pin.after_pin
+        ) pins;
+        IF changed IS NULL THEN RETURN NULL; END IF;
+    END IF;
+    PERFORM public.note_live_change(definition_id, record_id, changed, previous_values, resume);
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER track_override_change AFTER INSERT OR UPDATE OR DELETE ON table_row_value_overrides
+FOR EACH ROW EXECUTE FUNCTION public.track_live_values();
+
+CREATE TRIGGER track_link_position_change AFTER INSERT OR UPDATE OR DELETE ON table_row_link_positions
+FOR EACH ROW EXECUTE FUNCTION public.track_live_values();
+
+CREATE TRIGGER track_lookup_change AFTER INSERT OR UPDATE OR DELETE ON table_row_lookup_suspensions
+FOR EACH ROW EXECUTE FUNCTION public.track_live_values();

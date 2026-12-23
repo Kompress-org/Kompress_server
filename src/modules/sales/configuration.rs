@@ -3,6 +3,7 @@ use tonic::Status;
 
 use crate::auth::rbac::{self, action};
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
+use crate::tables_data::row_locks::{self, LookupHold};
 
 use super::{model, storage, tables};
 
@@ -24,7 +25,10 @@ pub(super) async fn row(
     let schema = context.table.schema_id;
     if phase == RowPhase::BeforeWrite {
         lock(tx, schema).await?;
-        if context.mutation == RowMutation::Delete && context.table.table_name == tables::BINDINGS {
+        return Ok(());
+    }
+    if context.mutation == RowMutation::Delete {
+        if context.table.table_name == tables::BINDINGS {
             let id = context
                 .record_id
                 .ok_or_else(|| crate::error::internal("Missing Sales configuration identity"))?;
@@ -36,12 +40,9 @@ pub(super) async fn row(
                     .await
                     .map_err(crate::error::internal)?;
             if let Some(table) = table {
-                release_document_locks(tx, schema, table).await?;
+                release_document_locks(tx, schema, table, context.actor_id).await?;
             }
         }
-        return Ok(());
-    }
-    if context.mutation == RowMutation::Delete {
         return Ok(());
     }
     let id = context
@@ -103,7 +104,7 @@ pub(super) async fn row(
         .and_then(|value| value.to_string().parse::<i64>().ok())
         .filter(|table| *table != binding.table_id);
     if let Some(table) = previous_table {
-        release_document_locks(tx, schema, table).await?;
+        release_document_locks(tx, schema, table, context.actor_id).await?;
     }
     storage::validate_binding(&mut **tx, schema, &binding, workflow_changed).await
 }
@@ -114,7 +115,17 @@ async fn release_document_locks(
     tx: &mut Transaction<'_, Postgres>,
     schema: i64,
     table: i64,
+    actor: Option<uuid::Uuid>,
 ) -> Result<(), Status> {
-    crate::tables_data::row_locks::release_locks_for_table_owner_in_tx(&mut **tx, schema, table, super::ID)
-        .await
+    let documents: Vec<i64> = sqlx::query_scalar(
+        "SELECT row_id FROM table_row_locks
+         WHERE schema_id = $1 AND table_definition_id = $2 AND owner_module = $3",
+    )
+    .bind(schema).bind(table).bind(super::ID)
+    .fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    let holds = documents.into_iter()
+        .map(|document| LookupHold::Sales { table, document })
+        .collect::<Vec<_>>();
+    let released = row_locks::release_lookups(tx, schema, &holds).await?;
+    row_locks::release_locks_for_table_owner_in_tx(tx, schema, table, super::ID, actor, released).await
 }

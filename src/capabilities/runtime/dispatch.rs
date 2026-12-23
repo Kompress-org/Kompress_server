@@ -2537,6 +2537,55 @@ impl Module {
         }
     }
 
+    pub(crate) async fn holds_row(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table: &TableContext<'_>,
+        record_id: i64,
+    ) -> Result<bool, Status> {
+        match self {
+            Self::Accounting(module) => Capability::holds_row(module, tx, table, record_id).await,
+            Self::ExchangeRates(module) => {
+                Capability::holds_row(module, tx, table, record_id).await
+            }
+            Self::DocumentsTypst(module) => {
+                Capability::holds_row(module, tx, table, record_id).await
+            }
+            Self::DocumentsText(module) => {
+                Capability::holds_row(module, tx, table, record_id).await
+            }
+            Self::FinancialReports(module) => {
+                Capability::holds_row(module, tx, table, record_id).await
+            }
+            Self::PostingTemplates(module) => {
+                Capability::holds_row(module, tx, table, record_id).await
+            }
+            Self::CarryManual(module) => Capability::holds_row(module, tx, table, record_id).await,
+            Self::CarryAccounts(module) => {
+                Capability::holds_row(module, tx, table, record_id).await
+            }
+            Self::LegalArchive(module) => Capability::holds_row(module, tx, table, record_id).await,
+            Self::Xml(module) => Capability::holds_row(module, tx, table, record_id).await,
+            Self::Einvoicing(module) => Capability::holds_row(module, tx, table, record_id).await,
+            Self::Eshop(module) => Capability::holds_row(module, tx, table, record_id).await,
+            Self::BankReconciliation(module) => {
+                Capability::holds_row(module, tx, table, record_id).await
+            }
+            Self::SingleEntryAccounting(module) => {
+                Capability::holds_row(module, tx, table, record_id).await
+            }
+            Self::Sales(module) => Capability::holds_row(module, tx, table, record_id).await,
+            Self::Companies(module) => Capability::holds_row(module, tx, table, record_id).await,
+            Self::CompanyDirectory(module) => {
+                Capability::holds_row(module, tx, table, record_id).await
+            }
+            Self::InventoryValuation(module) => {
+                Capability::holds_row(module, tx, table, record_id).await
+            }
+            Self::Pricing(module) => Capability::holds_row(module, tx, table, record_id).await,
+        }
+    }
+
     pub(crate) async fn row_input(
         &self,
         connection: &mut PgConnection,

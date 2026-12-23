@@ -26,7 +26,7 @@ use crate::tables_data::operations::lookup_restore::{preview_lookup_restore, res
 use crate::tables_data::operations::post_table_data::{IncomingRow, TransactionalInsert};
 use crate::tables_data::operations::row_batch::RowBatch;
 use crate::tables_data::row_locks::{self, RowLockLevel, RowLockSpec};
-use crate::tables_data::{delete_table_data, get_table_data, import};
+use crate::tables_data::{delete_table_data, get_table_data, import, write_transaction};
 
 const PROFILE: &str = "live_results";
 
@@ -158,14 +158,10 @@ impl Fixture {
 
     /// Leaves the calculated columns to the server.
     async fn insert(&self, table: &str, data: Vec<(&str, CellWrite)>) -> i64 {
-        self.insert_in(PROFILE, table, data).await
-    }
-
-    async fn insert_in(&self, profile: &str, table: &str, data: Vec<(&str, CellWrite)>) -> i64 {
         let mut batch = self.batch().await;
         let id = batch
             .insert(TransactionalInsert {
-                profile_name: profile.into(),
+                profile_name: PROFILE.into(),
                 table_name: table.into(),
                 row: IncomingRow::Public(
                     data.into_iter().map(|(name, value)| (name.to_owned(), value)).collect(),
@@ -279,19 +275,19 @@ impl Fixture {
             locked_by: None,
             reason: String::new(),
         };
-        let mut tx = self.pool.begin().await.unwrap();
+        let mut tx = write_transaction::begin(&self.pool).await.unwrap();
         row_locks::acquire_row_lock(&mut tx, &source, schema, definition, id, spec).await.unwrap();
-        tx.commit().await.unwrap();
+        write_transaction::commit(tx, None).await.unwrap();
     }
 
     async fn unlock(&self, table: &str, id: i64) {
         let (schema, definition) = self.ids(table).await;
         let source = table_source::load(self.pool.pool(), definition).await.unwrap();
-        let mut tx = self.pool.begin().await.unwrap();
-        row_locks::release_row_lock(&mut tx, &source, schema, definition, id, "test", "lock")
+        let mut tx = write_transaction::begin(&self.pool).await.unwrap();
+        row_locks::release_row_lock(&mut tx, &source, schema, definition, id, "test", "lock", None)
             .await
             .unwrap();
-        tx.commit().await.unwrap();
+        write_transaction::commit(tx, None).await.unwrap();
     }
 
     async fn physical(&self, table: &str, name: &str) -> String {
@@ -409,6 +405,36 @@ async fn import_recalculates_an_invoice_once_for_all_its_lines(pool: sqlx::PgPoo
 }
 
 #[sqlx::test(migrations = false)]
+async fn imported_lines_check_their_own_results_against_the_complete_invoice(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("invoice", vec![column("number", "text"), column("total", "int")]).await;
+    f.define("line", vec![column("invoice", "link(invoice)"), column("amount", "int"), column("others", "int")]).await;
+    f.formula("invoice", "total", r#"(steel_related_aggregate "sum" "line" "amount" "line")"#).await;
+    f.formula("line", "others", r#"(decimal-sub (steel_get_column "invoice" "total") (steel_get_column "amount"))"#).await;
+    let invoice = f.invoice("A").await;
+    let lines = |others| vec![
+        import_row([("invoice", link(invoice)), ("amount", int(3)), ("others", int(others))]),
+        import_row([("invoice", link(invoice)), ("amount", int(4))]),
+    ];
+    let error = f.import(vec![("line", lines(0))]).await.unwrap_err();
+    assert_eq!(error.metadata().get(common::grpc_error::IMPORT_FAILED_ROW_INDEX_METADATA_KEY).unwrap(), "0");
+    assert_eq!(f.revision("invoice", invoice).await, 1);
+
+    f.import(vec![("line", lines(4))]).await.unwrap();
+    assert_eq!(f.read("invoice", invoice, "total").await, "7");
+    assert_eq!(f.revision("invoice", invoice).await, 2);
+    // The failed transaction may have consumed sequence values.
+    let (_, table) = f.ids("line").await;
+    let source = table_source::load(f.pool.pool(), table).await.unwrap();
+    let ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM {} lines ORDER BY id", source.read_sql(),
+    ))).fetch_all(f.pool.pool()).await.unwrap();
+    assert_eq!(ids.len(), 2);
+    assert_eq!(f.read("line", ids[0], "others").await, "4");
+    assert_eq!(f.read("line", ids[1], "others").await, "3");
+}
+
+#[sqlx::test(migrations = false)]
 async fn imported_rows_read_and_copy_totals_of_lines_imported_before_them(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     f.priced_lines().await;
@@ -436,15 +462,19 @@ async fn import_rolls_back_a_failed_sum_without_blaming_the_last_row(pool: sqlx:
     f.define("item", vec![column("basket", "link(basket)"), row_money("price")]).await;
     f.formula("basket", "total", r#"(steel_related_aggregate "sum" "item" "price" "item")"#).await;
     let basket = f.insert("basket", vec![("denomination", text("EUR"))]).await;
-    let rows = vec![
-        import_row([("basket", link(basket)), ("denomination", text("EUR")), ("price", eur("2"))]),
-        import_row([("basket", link(basket)), ("denomination", text("JPY")), ("price", yen("1"))]),
-    ];
-    let error = f.import(vec![("item", rows)]).await.unwrap_err();
-
-    assert!(error.message().contains("item") && error.message().contains("price"), "{error}");
-    assert!(error.metadata().get(common::grpc_error::IMPORT_FAILED_ROW_INDEX_METADATA_KEY).is_none());
-    assert_eq!(f.read("basket", basket, "total").await, "0.00");
+    for incomplete in [false, true] {
+        let mut rows = vec![
+            import_row([("basket", link(basket)), ("denomination", text("EUR")), ("price", eur("2"))]),
+            import_row([("basket", link(basket)), ("denomination", text("JPY")), ("price", yen("1"))]),
+        ];
+        if incomplete {
+            rows.push(import_row([("basket", link(basket)), ("denomination", text("EUR"))]));
+        }
+        let error = f.import(vec![("item", rows)]).await.unwrap_err();
+        assert!(error.message().contains("item") && error.message().contains("price"), "{error}");
+        assert!(error.metadata().get(common::grpc_error::IMPORT_FAILED_ROW_INDEX_METADATA_KEY).is_none());
+        assert_eq!(f.read("basket", basket, "total").await, "0.00");
+    }
 }
 
 #[sqlx::test(migrations = false)]
@@ -784,13 +814,14 @@ async fn a_manual_value_stays_and_an_automatic_one_follows(pool: sqlx::PgPool) {
     };
     let manual = f.insert("offer", vec![("product", link(pen)), ("price", own)]).await;
 
-    // A missed refresh leaves a different stored price. An unrelated edit keeps it.
+    // An unrelated edit keeps a held price. Releasing the lock catches it up.
     let price = f.physical("offer", "price").await;
     f.lock("offer", automatic, RowLockLevel::Columns, vec![price]).await;
     f.update("product", pen, vec![("price", int(4))]).await;
-    f.unlock("offer", automatic).await;
     f.update("offer", automatic, vec![("note", text("draft"))]).await;
     assert_eq!(f.read("offer", automatic, "price").await, "3");
+    f.unlock("offer", automatic).await;
+    assert_eq!(f.read("offer", automatic, "price").await, "4");
 
     f.update("product", pen, vec![("price", int(5))]).await;
     assert_eq!(f.read("offer", automatic, "price").await, "5");
@@ -892,189 +923,77 @@ async fn formulas_that_never_settle_are_refused(pool: sqlx::PgPool) {
     assert_eq!(f.read("spoke", spoke, "start").await, "0.00");
 }
 
-#[sqlx::test(migrations = false)]
-async fn formula_boundary_keeps_old_lines_out_of_calculations(pool: sqlx::PgPool) {
-    let f = Fixture::new(pool).await;
-    f.define("product", vec![money("price")]).await;
-    f.define("invoice", vec![column("number", "text"), money("total")]).await;
-    f.define("line", vec![
-        column("invoice", "link(invoice)"), column("product", "link(product)"),
-        column("note", "text"), money("amount"),
-    ]).await;
-    f.formula("invoice", "total", r#"(steel_related_aggregate "sum" "line" "amount" "line")"#).await;
-    let invoice = f.insert("invoice", vec![("number", text("A"))]).await;
-    let product = f.insert("product", vec![("price", eur("7"))]).await;
-    let inputs = || vec![("invoice", link(invoice)), ("product", link(product))];
-    let old = f.insert("line", inputs()).await;
-    let deleted = f.insert("line", inputs()).await;
-    f.delete("line", deleted).await;
-    f.formula("line", "amount", r#"(steel_get_column "product" "price")"#).await;
+mod holds;
+mod history;
+mod chosen;
+mod random;
 
-    f.update("line", old, vec![("note", text("done"))]).await;
-    assert_eq!(f.read("line", old, "amount").await, "");
-    let err = f.try_update("line", old, vec![("amount", eur("7"))]).await.unwrap_err();
-    assert_eq!(err.code(), Code::FailedPrecondition);
-    assert!(err.message().contains("records created after"), "{err}");
-    f.update("line", old, vec![("amount", cell(Kind::Empty(Default::default()))), ("note", text("sent"))]).await;
-    for row_id in [old, deleted] {
-        let hydrated = crate::table_script::hydrate_script_dependencies(
-            f.pool.pool(),
-            common::proto::kompress::table_script::HydrateScriptDependenciesRequest {
-                profile_name: PROFILE.into(), table_name: "line".into(), row_id,
-                row_data: std::collections::HashMap::from([("product".into(), CellValue {
-                    kind: Some(Kind::Link(LinkValue { id: product, version: None })),
-                })]),
-            },
-        ).await.unwrap();
-        assert!(hydrated.columns.is_empty());
-    }
-
-    let new = f.insert("line", inputs()).await;
-    assert_eq!(f.read("line", new, "amount").await, "7.00");
-    assert_eq!(f.read("invoice", invoice, "total").await, "7.00");
-    f.update("product", product, vec![("price", eur("8"))]).await;
-    assert_eq!(f.read("line", old, "amount").await, "");
-    assert_eq!(f.read("line", new, "amount").await, "8.00");
-    assert_eq!(f.read("invoice", invoice, "total").await, "8.00");
-    let replacement = f.insert("product", vec![("price", eur("9"))]).await;
-    f.update("line", old, vec![("product", link(replacement))]).await;
-    assert_eq!(f.read("line", old, "amount").await, "");
-    let missing = f.insert("line", vec![("invoice", link(invoice))]).await;
-    assert_eq!(f.read("invoice", invoice, "total").await, "");
-    f.delete("line", missing).await;
-    f.delete("line", new).await;
-    assert_eq!(f.read("invoice", invoice, "total").await, "0.00");
-}
-
-#[sqlx::test(migrations = false)]
-async fn formula_boundary_survives_edits_and_starts_fresh_in_a_copy(pool: sqlx::PgPool) {
-    let f = Fixture::new(pool).await;
-    f.define("item", vec![column("quantity", "int"), column("note", "text"), column("total", "int")]).await;
-    let old = f.insert("item", vec![("note", text("old"))]).await;
-    f.formula("item", "total", r#"(steel_get_column "quantity")"#).await;
-    let new = f.insert("item", vec![("note", text("new"))]).await;
-    f.formula_with("item", "total", r#"(decimal-mul (steel_get_column "quantity") 2)"#, ScriptEnforcement::Overridable).await;
-    let manual = CellWrite::manual(CellValue { kind: Some(Kind::Integer(1)) });
-    let err = f.try_update("item", old, vec![("total", manual)]).await.unwrap_err();
-    assert!(err.message().contains("records created after"), "{err}");
-    f.update("item", new, vec![("quantity", int(3))]).await;
-    assert_eq!(f.read("item", new, "total").await, "6");
-
-    let physical = f.physical("item", "total").await;
-    let mut rule = crate::table_validation::config::empty_field_validation(physical.clone());
-    rule.required = true;
-    let mut tx = f.pool.begin().await.unwrap();
-    crate::table_validation::repo::store_field_validation(
-        &mut tx, f.ids("item").await.1, &physical, rule,
-        crate::table_validation::repo::RequiredSettingSource::User, None,
-    ).await.unwrap();
-    tx.commit().await.unwrap();
-    f.update("item", old, vec![("note", text("still old"))]).await;
-    assert_eq!(f.read("item", old, "total").await, "");
-    assert!(f.try_update("item", new, vec![("quantity", cell(Kind::Empty(Default::default())))]).await.is_err());
-
-    crate::table_definition::copy_profile(
-        &f.pool,
-        common::proto::kompress::table_definition::CopyProfileRequest {
-            source_profile_name: PROFILE.into(), target_profile_name: "copied".into(), table_names: vec![],
-        },
-    ).await.unwrap();
-    use common::proto::kompress::table_definition::{
-        ExportProfileBlueprintRequest, ImportProfileBlueprintRequest, PlanProfileBlueprintImportRequest,
+fn posted(name: &str, targets: &[(&str, &str)]) -> ColumnDefinition {
+    let posting = |&(link, target): &(&str, &str)| LedgerPostingDefinition {
+        link_column: link.into(),
+        target_column: target.into(),
+        ..Default::default()
     };
-    let export = crate::table_definition::export_profile_blueprint(&f.pool, ExportProfileBlueprintRequest {
-        profile_name: PROFILE.into(), table_names: vec!["item".into()],
-    }).await.unwrap();
-    let plan = crate::table_definition::plan_profile_blueprint_import(&f.pool, PlanProfileBlueprintImportRequest {
-        target_profile_name: "imported".into(), blueprint_json: export.blueprint_json.clone(), ..Default::default()
-    }).await.unwrap();
-    crate::table_definition::import_profile_blueprint(&f.pool, ImportProfileBlueprintRequest {
-        target_profile_name: "imported".into(), blueprint_json: export.blueprint_json,
-        expected_plan_sha256: plan.plan_sha256, ..Default::default()
-    }, Uuid::nil()).await.unwrap();
-    for profile in ["copied", "imported"] {
-        let id = f.insert_in(profile, "item", vec![("quantity", int(4))]).await;
-        let row = get_table_data(&f.pool, GetTableDataRequest {
-            profile_name: profile.into(), table_name: "item".into(), id,
-        }).await.unwrap();
-        assert_eq!(row.data["total"], "8");
-    }
+    ColumnDefinition { ledger_postings: targets.iter().map(posting).collect(), ..money(name) }
 }
 
-#[sqlx::test(migrations = false)]
-#[serial_test::serial]
-async fn formula_boundary_prevents_old_postings_and_ledger_refreshes(pool: sqlx::PgPool) {
-    use crate::auth::rbac;
-
-    let f = Fixture::new(pool).await;
-    f.define("product", vec![
-        column("price", "int"), ColumnDefinition { quantity_ledger: true, ..column("stock", "int") },
-        column("worth", "int"),
-    ]).await;
-    f.define("movement", vec![
-        column("product", "link(product)"), column("quantity", "int"), column("processed", "int"),
-    ]).await;
-    let product = f.insert("product", vec![("price", int(3))]).await;
-    let old = f.insert("movement", vec![("product", link(product)), ("quantity", int(2))]).await;
-    let saved = crate::tables_data::operations::row_versioning::save_row_version(
-        f.pool.pool(), common::proto::kompress::tables_data::SaveRowVersionRequest {
-            profile_name: PROFILE.into(), table_name: "movement".into(), id: old,
-            expected_revision: f.revision("movement", old).await,
-        }, Uuid::nil(),
-    ).await.unwrap();
-    f.formula("product", "worth", r#"(decimal-mul (steel_get_column "price") (steel_get_column "stock"))"#).await;
-    f.formula("movement", "processed", r#"(quantity-add "product" "stock" (steel_get_column "quantity"))"#).await;
-    f.update("movement", old, vec![("quantity", int(4))]).await;
-    let table = f.ids("movement").await.1;
-    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, $2)")
-        .bind(rbac::table_object(PROFILE, "movement")).bind(rbac::action::UPDATE)
-        .execute(f.pool.pool()).await.unwrap();
-    let _ = rbac::init_rbac(f.pool.pool()).await;
-    rbac::reload(f.pool.pool()).await.unwrap();
-    let restore = |preview_token, apply| crate::tables_data::operations::row_restore::run(
-        f.pool.pool(), common::proto::kompress::tables_data::RowRestoreRequest {
-            profile_name: PROFILE.into(), table_name: "movement".into(), id: old,
-            version: saved.saved_version, preview_token, ..Default::default()
-        }, table, Uuid::nil(), "accountant", "SK", &f.indexer, apply,
-    );
-    let preview = restore(String::new(), false).await.unwrap();
-    assert_eq!(preview.changes.len(), 1);
-    restore(preview.preview_token, true).await.unwrap();
-    assert_eq!(f.read("movement", old, "quantity").await, "2");
-    assert_eq!(f.read("movement", old, "processed").await, "");
-    f.insert("movement", vec![("product", link(product)), ("quantity", int(5))]).await;
-    assert_eq!(f.read("product", product, "stock").await, "5");
-    assert_eq!(f.read("product", product, "worth").await, "");
+fn balance(name: &str) -> ColumnDefinition {
+    ColumnDefinition { quantity_ledger: true, ..money(name) }
 }
 
+/// The tax is calculated from a posted base and is itself posted onward.
 #[sqlx::test(migrations = false)]
-async fn formula_boundary_preserves_stored_amounts_and_their_currency(pool: sqlx::PgPool) {
-    use crate::table_script::operations::post::{ScriptDefinition, ScriptWritePolicy, store_table_script};
-
+async fn a_result_calculated_from_a_posting_is_posted_onward(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
-    f.define("basket", vec![row_money("total")]).await;
-    f.define("item", vec![column("basket", "link(basket)"), row_money("price"), row_money("amount")]).await;
-    f.formula("basket", "total", r#"(steel_related_aggregate "sum" "item" "amount" "item")"#).await;
-    let basket = f.insert("basket", vec![("denomination", text("EUR"))]).await;
-    let old = f.insert("item", vec![("basket", link(basket)), ("denomination", text("EUR")), ("amount", eur("7"))]).await;
-    f.insert("item", vec![("basket", link(basket)), ("denomination", text("JPY"))]).await;
+    f.define("invoice", vec![column("number", "text"), balance("total")]).await;
+    f.define(
+        "vat",
+        vec![
+            column("invoice", "link(invoice)"),
+            column("rate", "int"),
+            balance("base"),
+            posted("tax", &[("invoice", "total")]),
+        ],
+    )
+    .await;
+    f.define(
+        "line",
+        vec![
+            column("invoice", "link(invoice)"),
+            column("vat", "link(vat)"),
+            posted("amount", &[("vat", "base"), ("invoice", "total")]),
+        ],
+    )
+    .await;
+    f.formula(
+        "vat",
+        "tax",
+        r#"(money-mul (steel_get_column "base") (decimal-div (steel_get_column "rate") 100))"#,
+    )
+    .await;
+    let invoice = f.insert("invoice", vec![("number", text("1"))]).await;
+    let vat = |rate| vec![("invoice", link(invoice)), ("rate", int(rate))];
+    let low = f.insert("vat", vat(5)).await;
+    let high = f.insert("vat", vat(23)).await;
+    let line = |vat, amount| {
+        vec![("invoice", link(invoice)), ("vat", link(vat)), ("amount", eur(amount))]
+    };
 
-    // A blueprint can supply a missing formula on an existing table.
-    let mut tx = f.pool.begin().await.unwrap();
-    store_table_script(&mut tx, ScriptDefinition {
-        table_definition_id: f.ids("item").await.1,
-        target_column: f.physical("item", "amount").await,
-        script: format!(r#"(steel_get_column "{}")"#, f.physical("item", "price").await),
-        description: None,
-        display_equation: None,
-        enforcement: common::blueprint::ScriptEnforcement::Strict,
-    }, ScriptWritePolicy::RestoreMissing).await.unwrap();
-    tx.commit().await.unwrap();
-
-    f.insert("item", vec![("basket", link(basket)), ("denomination", text("EUR")), ("price", eur("3"))]).await;
-    assert_eq!(f.read("basket", basket, "total").await, "10.00");
-    let err = f.try_update("item", old, vec![("denomination", text("JPY"))]).await.unwrap_err();
-    assert_eq!(err.code(), Code::FailedPrecondition);
-    f.update("item", old, vec![("price", eur("11")), ("amount", eur("7"))]).await;
-    assert_eq!(f.read("item", old, "amount").await, "7.00");
+    let first = f.insert("line", line(high, "10.00")).await;
+    assert_eq!(f.read("vat", high, "tax").await, "2.30");
+    assert_eq!(f.read("invoice", invoice, "total").await, "12.30");
+    let second = f.insert("line", line(high, "20.00")).await;
+    assert_eq!(f.read("invoice", invoice, "total").await, "36.90");
+    f.update("line", first, vec![("amount", eur("30.00"))]).await;
+    assert_eq!(f.read("invoice", invoice, "total").await, "61.50");
+    f.delete("line", second).await;
+    let second = f.insert("line", line(low, "20.00")).await;
+    assert_eq!(f.read("vat", high, "tax").await, "6.90");
+    assert_eq!(f.read("vat", low, "tax").await, "1.00");
+    assert_eq!(f.read("invoice", invoice, "total").await, "57.90");
+    f.update("vat", high, vec![("rate", int(19))]).await;
+    assert_eq!(f.read("invoice", invoice, "total").await, "56.70");
+    f.delete("line", first).await;
+    f.delete("line", second).await;
+    assert_eq!(f.read("invoice", invoice, "total").await, "0.00");
 }

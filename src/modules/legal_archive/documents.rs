@@ -14,6 +14,7 @@ use super::service::{
 use super::{EntryKind, text};
 use crate::db::DatabaseContext;
 use crate::documents::DocumentFormat;
+use crate::tables_data::write_transaction;
 
 /// Archives the selected issued document version.
 /// Retrying an archived revision returns its entry; different content for it
@@ -23,7 +24,15 @@ pub async fn store_document(
     request: api::StoreDocumentRequest,
     actor: Option<Uuid>,
 ) -> Result<api::Entry, Status> {
-    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    write_transaction::retry(|| store_document_attempt(db, &request, actor)).await
+}
+
+async fn store_document_attempt(
+    db: &DatabaseContext,
+    request: &api::StoreDocumentRequest,
+    actor: Option<Uuid>,
+) -> Result<api::Entry, Status> {
+    let mut tx = write_transaction::begin(db).await?;
     let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
     let (retain_until, archived_at) = resolve_retention(&mut tx, &request.retain_until).await?;
     let issued = crate::documents::issued_document_for_archive(
@@ -108,7 +117,7 @@ pub async fn store_document(
     )
     .await?;
     let entry = stored(&mut tx, schema_id, &request.profile_name, id).await?;
-    tx.commit().await.map_err(crate::error::internal)?;
+    write_transaction::commit(tx, actor).await?;
     Ok(entry)
 }
 

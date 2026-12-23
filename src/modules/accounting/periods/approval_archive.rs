@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::modules::legal_archive::{self, EntryKind};
 use crate::tables_data::audit_events::RowAuditEventKind;
+use crate::tables_data::write_transaction;
 
 const CERTIFICATE_KIND: &str = "accounting_profile_approval";
 
@@ -87,11 +88,16 @@ pub async fn archive_profile_approval(
     profile_name: &str,
     archived_by: Uuid,
 ) -> Result<(i64, bool), Status> {
-    let mut tx = db_pool.begin().await.map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to start approval archive transaction: {error}"
-        ))
-    })?;
+    write_transaction::retry(|| archive_profile_approval_attempt(db_pool, profile_name, archived_by))
+        .await
+}
+
+async fn archive_profile_approval_attempt(
+    db_pool: &PgPool,
+    profile_name: &str,
+    archived_by: Uuid,
+) -> Result<(i64, bool), Status> {
+    let mut tx = write_transaction::begin(db_pool).await?;
     let schema_id = legal_archive::service::require_enabled(&mut tx, profile_name).await?;
     // Approval takes the same lock, so a concurrent approval or backfill
     // cannot archive a second certificate.
@@ -140,9 +146,7 @@ pub async fn archive_profile_approval(
         archived_by,
     )
     .await?;
-    tx.commit().await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit approval archive: {error}"))
-    })?;
+    write_transaction::commit(tx, Some(archived_by)).await?;
     Ok((archive_id, false))
 }
 

@@ -1,6 +1,5 @@
-//! A record generation and a ledger movement are independent coordinates.
-//! Keep the movement at the edge that copied it, so two references to the
-//! same generation can resolve to different balances. Row history embeds the
+//! Two copies of the same version can see different balances and script
+//! results. Keep those values on the edge that copied them. Row history embeds the
 //! edge data, including any LOOKUPs suspended when that history was captured.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -85,6 +84,10 @@ pub(crate) struct LinkPosition {
     pub version: i64,
     pub ledger_entry_ids: BTreeMap<String, Option<i64>>,
     pub cells: BTreeMap<String, CapturedCell>,
+    // Only populated facts can fall back to the version. An empty field
+    // may acquire its first formula later, and a new field had no value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub versioned: Option<BTreeSet<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<Vec<String>>,
     pub links: Positions,
@@ -132,18 +135,20 @@ pub(super) struct Edge {
     pub(super) mode: LinkMode,
     pub(super) copied_values: bool,
     projected_from: Option<String>,
+    source_key: Option<String>,
 }
 
 pub(super) async fn edges(conn: &mut PgConnection, table: i64) -> Result<Vec<Edge>, Status> {
-    let rows: Vec<(String, String, i64, i16, bool, Option<String>)> = sqlx::query_as(
+    let rows: Vec<(String, String, i64, i16, bool, Option<String>, Option<String>)> = sqlx::query_as(
         "SELECT col.physical_name, link.version_column_name, link.linked_table_id, link.mode,
                 EXISTS (SELECT 1 FROM table_definition_link_projections p
                         WHERE p.link_column_id = link.column_id AND p.mode = $2),
-                parent.physical_name
+                parent.physical_name, origin.version_column_name
          FROM table_definition_links link
          JOIN table_definition_columns col ON col.id = link.column_id
          LEFT JOIN table_definition_link_projections projected ON projected.output_column_id = link.column_id
          LEFT JOIN table_definition_columns parent ON parent.id = projected.link_column_id
+         LEFT JOIN table_definition_links origin ON origin.column_id = projected.source_column_id
          WHERE link.source_table_id = $1 ORDER BY link.linked_table_id, col.id",
     )
     .bind(table)
@@ -151,9 +156,48 @@ pub(super) async fn edges(conn: &mut PgConnection, table: i64) -> Result<Vec<Edg
     .fetch_all(conn)
     .await
     .map_err(internal)?;
-    rows.into_iter().map(|(column, key, target, mode, copied_values, projected_from)| Ok(Edge {
-        column, key, target, mode: crate::table_definition::models::parse_link_mode(mode)?, copied_values, projected_from,
+    rows.into_iter().map(|(column, key, target, mode, copied_values, projected_from, source_key)| Ok(Edge {
+        column, key, target, mode: crate::table_definition::models::parse_link_mode(mode)?, copied_values, projected_from, source_key,
     })).collect()
+}
+
+/// Before the owner is written, follow the selected parent's own copies.
+/// A row id and version alone cannot identify the result it saw.
+pub(crate) async fn projected_position(
+    conn: &mut PgConnection,
+    table: i64,
+    column: &str,
+    data: &crate::catalog::shared::row_data::PhysicalRow<crate::catalog::shared::cell::Cell>,
+    only_new: bool,
+) -> Result<Option<LinkPosition>, Status> {
+    use crate::catalog::shared::cell::Cell;
+    let edges = edges(conn, table).await?;
+    let mut path = Vec::new();
+    let mut name = column;
+    while let Some(edge) = edges.iter().find(|edge| edge.column == name) {
+        let (Some(parent), Some(key)) = (&edge.projected_from, &edge.source_key) else { break };
+        let parent = edges.iter().find(|edge| edge.column == *parent)
+            .ok_or_else(|| internal("Missing parent link"))?;
+        path.push((parent, key));
+        if path.len() > edges.len() { return Err(internal("Circular link projection")) }
+        name = &parent.column;
+    }
+    let mut position: Option<LinkPosition> = None;
+    for (parent, key) in path.into_iter().rev() {
+        let Some(cell) = data.get(&parent.column) else { return Ok(None) };
+        let Some(id) = cell.link_id() else { return Ok(None) };
+        if let Some(mut pin) = position {
+            position = pin.links.remove(key);
+        } else {
+            if only_new && !data.contains_key(&parent.key)
+                && !matches!(cell, Cell::Link { version: Some(_), .. })
+            {
+                return Ok(None);
+            }
+            position = referenced_position(conn, parent.target, id, 0, key).await?;
+        }
+    }
+    Ok(position)
 }
 
 /// Only actual COPIED links participate in frozen row navigation. A live
@@ -241,12 +285,12 @@ pub(super) async fn include_refreshed_links(
     table: i64,
     row: i64,
     before: &crate::catalog::shared::row_data::PhysicalRow<crate::catalog::shared::cell::Cell>,
-    reviewed_link_ids: &std::collections::HashMap<&str, i64>,
+    accepted_link_ids: &std::collections::HashMap<&str, i64>,
     changed: &mut Vec<String>,
 ) -> Result<(), Status> {
     let positions = stored(conn, table, row).await?;
     for edge in edges(conn, table).await? {
-        let Some(&id) = reviewed_link_ids.get(edge.column.as_str()) else { continue };
+        let Some(&id) = accepted_link_ids.get(edge.column.as_str()) else { continue };
         if changed.contains(&edge.column) || changed.contains(&edge.key)
             || !(edge.mode == LinkMode::Copied || edge.copied_values)
         {
@@ -290,6 +334,8 @@ pub(super) async fn after_write(
         }
         edges.retain(|edge| affected.contains(&edge.column));
     }
+    let parent_keys = edges.iter().map(|edge| (edge.column.clone(), edge.key.clone()))
+        .collect::<BTreeMap<_, _>>();
     edges.retain(|edge| edge.mode == LinkMode::Copied || edge.copied_values);
     if edges.is_empty() { return Ok(()) }
     let mut positions = stored(conn, table, row).await?;
@@ -302,10 +348,21 @@ pub(super) async fn after_write(
         // Re-evaluate virtual target ids without the old source's pins.
         store(conn, table, row, positions.clone()).await?;
     }
-    let ids = targets(conn, source, row, &edges).await?;
+    let mut ids = targets(conn, source, row, &edges).await?;
     let mut path = Traversal::new(table, row);
-    for (edge, (id, version)) in edges.into_iter().zip(ids) {
-        if let Some(id) = id
+    while !edges.is_empty() {
+        let ready = edges.iter().position(|edge| !edges.iter().any(|parent| {
+            edge.projected_from.as_ref() == Some(&parent.column)
+        })).ok_or_else(|| internal("Circular link projection"))?;
+        let edge = edges.remove(ready);
+        let (id, version) = ids.remove(ready);
+        let inherited = edge.projected_from.as_ref().and_then(|name| parent_keys.get(name))
+            .and_then(|key| positions.get(key))
+            .and_then(|parent| parent.links.get(edge.source_key.as_ref()?));
+        if let Some(mut pin) = inherited.cloned() {
+            pin.trim_cycles(&mut path)?;
+            positions.insert(edge.key, pin);
+        } else if let Some(id) = id
             && let Some(position) = capture(conn, edge.target, id, version, &mut path).await?
         {
             positions.insert(edge.key, position);
@@ -372,15 +429,20 @@ async fn capture(
 ) -> Result<Option<LinkPosition>, Status> {
     path.visit()?;
     let source = table_source::load(&mut *conn, table).await?;
-    if source.history() != HistoryPolicy::ManagedVersions {
-        return Ok(None);
-    }
-    let version = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        "SELECT version FROM {} WHERE id = $1 AND NOT deleted AND {} FOR SHARE",
-        source.physical_relation(), source.scope_predicate(),
-    )))
+    let managed = source.history() == HistoryPolicy::ManagedVersions;
+    // Current-only module tables expose a synthetic version and deletion
+    // flag through their scoped read source.
+    let version_sql = if managed {
+        format!("SELECT version FROM {} WHERE id = $1 AND NOT deleted AND {} FOR SHARE",
+            source.physical_relation(), source.scope_predicate())
+    } else {
+        format!("SELECT version FROM {} src WHERE id = $1 AND NOT deleted FOR SHARE OF src",
+            source.read_sql())
+    };
+    let version = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(version_sql))
     .bind(id).fetch_optional(&mut *conn).await.map_err(internal)?;
     if let Some(requested) = requested.filter(|v| Some(*v) != version) {
+        if !managed { return Ok(None) }
         // A duplicate or an inherited projection can name a saved version.
         // Never capture the live balance of a different generation.
         let saved = sqlx::query_scalar::<_, Value>(
@@ -395,29 +457,22 @@ async fn capture(
             .map(serde_json::from_value).transpose().map_err(internal)?.unwrap_or_default();
         return Ok(Some(LinkPosition {
             table, id, version: requested, ledger_entry_ids, links, label: None,
-            cells: BTreeMap::new(),
+            cells: BTreeMap::new(), versioned: None,
         }));
     }
     let Some(version) = version else { return Ok(None) };
     let mut position = LinkPosition {
         table, id, version, ledger_entry_ids: BTreeMap::new(), label: None,
-        cells: BTreeMap::new(), links: BTreeMap::new(),
+        cells: BTreeMap::new(), versioned: None, links: BTreeMap::new(),
     };
-    if !path.ancestors.insert((table, id)) {
-        return Ok(Some(position));
-    }
-    // A ledger update can affect computed columns too. A nested LOOKUP
-    // projection can also drift while its owner stays on the same version.
-    let mut fields = declared_ledger_projection_columns_in_tx(conn, table).await?;
-    let projections: Vec<String> = sqlx::query_scalar(
-        "SELECT col.physical_name FROM table_definition_link_projections p
-         JOIN table_definition_columns col ON col.id = p.output_column_id
-         WHERE col.table_definition_id = $1",
-    )
-    .bind(table).fetch_all(&mut *conn).await.map_err(internal)?;
-    fields.extend(projections);
-    if !fields.is_empty() {
-        let mappings = load_table_column_mappings(&mut *conn, table, &[]).await.map_err(internal)?;
+    let recurse = path.ancestors.insert((table, id));
+    let mappings = load_table_column_mappings(&mut *conn, table, &[]).await.map_err(internal)?;
+    let fields = if managed {
+        captured_fields(conn, table, &mappings).await?
+    } else {
+        mappings.iter().map(|column| column.physical_name.clone()).collect()
+    };
+    {
         use crate::catalog::shared::{
             cell::Cell, row_data::{read_stored_row, stored_row_select},
         };
@@ -425,11 +480,23 @@ async fn capture(
             .map(|column| (column.physical_name.clone(), column.field_type.clone()))
             .collect::<std::collections::HashMap<_, _>>();
         let required = types.keys().cloned().collect();
-        let selection = stored_row_select(conn, table, &required, &types, &mappings, "src.").await?;
+        let facts = mappings.iter().filter(|column| !fields.contains(&column.physical_name))
+            .map(|column| &column.physical_name).collect::<Vec<_>>();
+        let present = facts.iter().map(|name| format!("src.{} IS NOT NULL", quote(name)))
+            .collect::<Vec<_>>().join(", ");
+        let selection = if types.is_empty() {
+            String::new()
+        } else {
+            let columns = stored_row_select(conn, table, &required, &types, &mappings, "src.").await?;
+            format!(", {columns}")
+        };
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT {selection} FROM {} src WHERE src.id = $1", source.read_sql(),
+            "SELECT ARRAY[{present}]::boolean[]{selection} FROM {} src WHERE src.id = $1", source.read_sql(),
         )))
         .bind(id).fetch_one(&mut *conn).await.map_err(internal)?;
+        let present: Vec<bool> = row.try_get(0).map_err(internal)?;
+        position.versioned = Some(facts.into_iter().zip(present)
+            .filter_map(|(name, present)| present.then(|| name.clone())).collect());
         let mut balances = read_stored_row(&row, &required, &types, &mappings)?;
         for column in &mappings {
             let name = &column.physical_name;
@@ -453,6 +520,9 @@ async fn capture(
             ).await?;
         }
     }
+    if !recurse {
+        return Ok(Some(position));
+    }
     position.links = Box::pin(capture_links(conn, table, &source, id, path)).await?;
     if !position.links.is_empty() || !position.cells.is_empty() {
         use crate::catalog::shared::link_paths::{MAX_DEPTH, label_rows};
@@ -462,6 +532,35 @@ async fn capture(
     }
     path.ancestors.remove(&(table, id));
     Ok(Some(position))
+}
+
+async fn captured_fields(
+    conn: &mut PgConnection,
+    table: i64,
+    mappings: &[crate::catalog::shared::column_mapping::TableColumnMapping],
+) -> Result<BTreeSet<String>, Status> {
+    let ledger = declared_ledger_projection_columns_in_tx(conn, table).await?;
+    let mut fields = crate::table_script::derived::followed_script_outputs(conn, table, &ledger).await?;
+    fields.extend(ledger);
+    // A formula can become live after a change to its inputs or link mode.
+    // Keep its original result even when it only reads facts today.
+    let derived: Vec<String> = sqlx::query_scalar(
+        "SELECT target_column FROM table_scripts WHERE table_definitions_id = $1
+         UNION ALL
+         SELECT col.physical_name FROM table_definition_link_projections p
+         JOIN table_definition_columns col ON col.id = p.output_column_id
+         WHERE col.table_definition_id = $1",
+    )
+    .bind(table).fetch_all(&mut *conn).await.map_err(internal)?;
+    fields.extend(derived);
+    fields.extend(mappings.iter().filter(|c| crate::column_types::exchange_rate::is_output(c.generated_role.as_deref()))
+        .map(|c| c.physical_name.clone()));
+    // Even an empty amount carries a currency. A missing fact would suppress
+    // both the amount and its currency when a copied value is read.
+    fields.extend(mappings.iter().filter(|c| c.row_currency.is_row_money())
+        .map(|c| c.physical_name.clone()));
+    crate::catalog::shared::link_reads::with_generated(conn, table, fields)
+        .await.map_err(internal)
 }
 
 async fn capture_links(

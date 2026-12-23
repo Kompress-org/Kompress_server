@@ -2,38 +2,42 @@
 //!
 //! A script's result is stored with its row, so a change in another row has to
 //! be followed to it: through LOOKUP links, linked values and the paths of
-//! related aggregates. Every row reached is evaluated again with the ordinary
-//! write stages, and what changes there is followed in turn. All of it belongs
+//! related aggregates. Each result waits for its inputs and each row is
+//! validated once all its results are known. All of it belongs
 //! to the transaction of the first change, so no reader sees a stale result.
 //!
-//! COPIED links keep the values they were given. Frozen rows refresh only
-//! the results selected in the table lifecycle policy.
+//! COPIED links keep the values they were given. A locked row or column keeps
+//! its result too, except for columns chosen to stay live on a locked row.
 
+mod hooks;
+mod order;
 mod readers;
 mod refresh;
 
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
 
 use sqlx::{Postgres, Transaction};
-use tonic::{Code, Status};
+use tonic::Status;
 use uuid::Uuid;
 
-use super::ledger_review::Effects;
-use super::write_pipeline::WriteSchema;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::ledgers::TouchedTarget;
-use crate::tables_data::row_locks::OwnerChain;
-use readers::Readers;
+pub(super) use hooks::{after_write, run as run_callbacks};
+use order::{Output, Work};
+pub(super) use readers::Readers;
 
-/// One row's result may settle in a few steps when formulas share inputs. A
-/// row that keeps changing depends on its own result.
-const MAX_CHANGES_PER_ROW: usize = 25;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Local {
+    Done,
+    Inputs,
+    All,
+}
 
 /// What a write did to its rows, in physical column names.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -52,8 +56,7 @@ pub(crate) struct Change {
     /// Rows the links pointed to before the write, by link column. A sum has
     /// to drop a row that moved elsewhere.
     previous: BTreeMap<String, BTreeSet<i64>>,
-    /// The rows' own scripts have not seen the change yet.
-    unsettled: bool,
+    local: Local,
     lookup_only: bool,
 }
 
@@ -65,8 +68,8 @@ impl Change {
             rows: BTreeSet::from([row]),
             changed: Changed::Whole,
             previous: BTreeMap::new(),
-            unsettled: false,
             lookup_only: false,
+            local: Local::Done,
         }
     }
 
@@ -85,127 +88,212 @@ impl Change {
             rows: BTreeSet::from([row]),
             changed: Changed::Columns(columns),
             previous,
-            unsettled: false,
             lookup_only: false,
+            local: Local::Done,
         }
     }
 
-    /// Rows whose linked values read their targets again.
-    pub(super) fn reconnected(table: i64, rows: &[i64], outputs: BTreeSet<String>) -> Self {
+    /// The save has already evaluated its local inputs. Keep its virtual
+    /// columns and old links, and let the database tell us about restores
+    /// and other rows written in the same step. Postings come afterwards.
+    pub(super) async fn saved(mut self, tx: &mut Transaction<'_, Postgres>, lookup_only: bool) -> Result<Vec<Self>, Status> {
+        self.lookup_only = lookup_only;
+        let mut changes = Vec::new();
+        let mut recorded = false;
+        for change in take(tx).await? {
+            if change.table != self.table || change.rows != self.rows {
+                changes.push(change);
+                continue;
+            }
+            recorded = true;
+            match (&mut self.changed, change.changed) {
+                (_, Changed::Whole) => self.changed = Changed::Whole,
+                (Changed::Columns(columns), Changed::Columns(more)) => columns.extend(more),
+                _ => {}
+            }
+            for (name, ids) in change.previous {
+                self.previous.entry(name).or_default().extend(ids);
+            }
+        }
+        if recorded {
+            changes.push(self);
+        }
+        Ok(changes)
+    }
+
+    fn inputs(table: i64, row: i64, columns: BTreeSet<String>, before: &PhysicalRow<Cell>) -> Self {
+        Self { local: Local::Inputs, ..Self::updated(table, row, columns, before) }
+    }
+
+    fn balance((table, row, column): (i64, i64, String)) -> Self {
         Self {
             table,
-            rows: rows.iter().copied().collect(),
-            changed: Changed::Columns(outputs),
+            rows: BTreeSet::from([row]),
+            changed: Changed::Columns(BTreeSet::from([column])),
             previous: BTreeMap::new(),
-            unsettled: true,
             lookup_only: false,
+            local: Local::Inputs,
         }
     }
 }
 
-/// What the imported rows changed since the last recalculation.
-#[derive(Default)]
-pub(crate) struct ImportChanges {
-    pub(super) rows: Vec<Change>,
-    pub(super) ledgers: BTreeSet<TouchedTarget>,
-}
-
-impl ImportChanges {
-    pub(crate) async fn follow(
-        &mut self,
-        tx: &mut Transaction<'_, Postgres>,
-        actor: Uuid,
-    ) -> Result<(), Status> {
-        let Self { rows, ledgers } = std::mem::take(self);
-        follow(tx, rows, &ledgers, Some(actor)).await
-    }
-}
-
-/// Recalculates everything that reads the changed rows or the `ledgers` rows a
-/// posting touched. The ledger refresh has already settled the latter's own
-/// scripts.
-pub(crate) fn follow<'a, 'c: 'a>(
-    tx: &'a mut Transaction<'c, Postgres>,
-    changes: Vec<Change>,
-    ledgers: &'a BTreeSet<TouchedTarget>,
+/// Calculates rows again that a lock kept from following their inputs. What is
+/// still held by something else keeps its result.
+pub(crate) async fn catch_up(
+    tx: &mut Transaction<'_, Postgres>,
+    released: Vec<(i64, Vec<i64>)>,
     actor: Option<Uuid>,
+) -> Result<(), Status> {
+    let tables = released.iter().map(|(table, _)| *table).collect::<Vec<_>>();
+    let active: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM active_table_definitions WHERE id = ANY($1)",
+    )
+    .bind(&tables)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    let mut changes = Vec::new();
+    for (table, rows) in released {
+        if rows.is_empty() || !active.contains(&table) {
+            continue;
+        }
+        // A new formula or a released column lock needs evaluation even
+        // without a row write. The suspension trigger supplies moved links.
+        changes.push(Change {
+            table,
+            rows: rows.into_iter().collect(),
+            changed: Changed::Columns(BTreeSet::new()),
+            previous: BTreeMap::new(),
+            lookup_only: false,
+            local: Local::All,
+        });
+    }
+    follow(tx, changes, &BTreeSet::new(), actor, None, &mut Review::default()).await.map(|_| ())
+}
+
+/// Drain exactly the writes made since the last step, including trigger and
+/// module writes. A NULL column list means the row entered or left the table.
+async fn take(tx: &mut Transaction<'_, Postgres>) -> Result<Vec<Change>, Status> {
+    type Previous = sqlx::types::Json<BTreeMap<String, i64>>;
+    let rows = sqlx::query_as::<_, (i64, i64, Option<Vec<String>>, Option<Previous>, bool)>(
+        "SELECT * FROM public.take_live_changes()",
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    Ok(rows.into_iter().map(|(table, row, columns, previous, all)| Change {
+        table,
+        rows: BTreeSet::from([row]),
+        changed: columns.map_or(Changed::Whole, |names| Changed::Columns(names.into_iter().collect())),
+        previous: previous.into_iter().flat_map(|ids| ids.0)
+            .map(|(name, id)| (name, BTreeSet::from([id]))).collect(),
+        lookup_only: false,
+        local: if all { Local::All } else { Local::Inputs },
+    }).collect())
+}
+
+pub(crate) fn newly_live<'a, 'c: 'a>(
+    tx: &'a mut Transaction<'c, Postgres>,
+    table: i64,
+    added: BTreeSet<String>,
 ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + Send + 'a>> {
-    follow_edit(tx, changes, ledgers, actor, Review::default())
+    Box::pin(order::newly_live(tx, table, added))
 }
 
-#[derive(Default)]
-pub(super) struct Review<'a> {
-    pub document: Option<TouchedTarget>,
-    pub effects: Option<&'a mut Effects>,
-    pub rate_changes: Option<Vec<crate::modules::accounting::posting::AmountChange>>,
+pub(crate) async fn settle(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: Option<Uuid>,
+) -> Result<(), Status> {
+    follow(tx, Vec::new(), &BTreeSet::new(), actor, None, &mut Review::default()).await.map(|_| ())
 }
 
-pub(super) fn document(table: i64, row: i64, owners: Option<&OwnerChain>) -> TouchedTarget {
+pub(super) fn document(table: i64, row: i64, owners: Option<&crate::tables_data::row_locks::OwnerChain>) -> TouchedTarget {
     match owners.and_then(|owners| owners.levels.last()) {
         Some(root) => (root.table_id, root.rows[0].id),
         None => (table, row),
     }
 }
 
-pub(super) fn follow_edit<'a, 'c: 'a>(
+/// One edit may run the graph again after a callback. Keep its decision and
+/// first snapshots through the last round.
+#[derive(Default)]
+pub(super) struct Review<'a> {
+    pub document: Option<TouchedTarget>,
+    pub effects: Option<&'a mut super::ledger_review::Effects>,
+    pub required: bool,
+    pub rate_changes: Option<Vec<crate::modules::accounting::posting::AmountChange>>,
+}
+
+/// Keep the same engine through the last callback so its cycle check spans
+/// every batch. Box the call because callbacks can themselves release locks.
+pub(super) fn follow<'a, 'c: 'a>(
     tx: &'a mut Transaction<'c, Postgres>,
     mut changes: Vec<Change>,
     ledgers: &'a BTreeSet<TouchedTarget>,
     actor: Option<Uuid>,
-    mut review: Review<'a>,
-) -> Pin<Box<dyn Future<Output = Result<(), Status>> + Send + 'a>> {
+    source: Option<TouchedTarget>,
+    review: &'a mut Review<'_>,
+) -> Pin<Box<dyn Future<Output = Result<BTreeSet<TouchedTarget>, Status>> + Send + 'a>> {
     Box::pin(async move {
-        let mut required = false;
-        // A copied-field refresh reviews only its direct ledger targets.
-        let mut effects = review.effects.as_deref_mut().filter(|_| review.document.is_some());
-        for change in &mut changes {
-            change.lookup_only = review.document.is_some();
+        changes.extend(take(tx).await?);
+        if changes.is_empty() {
+            return Ok(ledgers.clone());
         }
-        let mut readers = Readers::default();
-        let mut schemas = HashMap::<i64, WriteSchema>::new();
-        let mut counts = HashMap::<TouchedTarget, usize>::new();
-        let mut pending = changes;
-        pending.extend(readers.ledger_changes(tx, ledgers).await?);
-        while !pending.is_empty() {
-            let stale = readers.stale_rows(tx, pending).await?;
-            pending = Vec::new();
-            for ((table, row), lookup_only) in stale {
-                if !schemas.contains_key(&table) {
-                    schemas.insert(table, refresh::load_schema(tx, table).await?);
-                }
-                let schema = &schemas[&table];
-                let Some(mut refreshed) = refresh::row(tx, schema, row, actor, effects.as_deref_mut(), review.rate_changes.as_mut()).await? else {
-                    continue;
-                };
-                let count = counts.entry((table, row)).or_default();
-                *count += 1;
-                if *count > MAX_CHANGES_PER_ROW {
-                    return Err(crate::i18n::status_args(
-                        Code::FailedPrecondition,
-                        "server-live-result-cycle",
-                        &[("table", schema.table.table_name.clone()), ("row", row.to_string())],
-                    ));
-                }
-                if lookup_only && refreshed.amount_document.is_some_and(|root| Some(root) != review.document) {
-                    required = true;
-                }
-                if let Some(effects) = effects.as_deref_mut() {
-                    effects.touched.extend(&refreshed.ledgers);
-                }
-                refreshed.change.lookup_only = lookup_only;
-                pending.push(refreshed.change);
-                pending.extend(readers.ledger_changes(tx, &refreshed.ledgers).await?);
-            }
-        }
-        let amounts = review.rate_changes.unwrap_or_default();
-        required |= !amounts.is_empty();
-        if let Some(effects) = review.effects {
-            effects.posted(tx, amounts).await?;
-            effects.required |= required;
-            effects.finish(tx, ledgers).await?;
-        } else if required {
-            return Err(super::owner_move::required());
-        }
-        Ok(())
+        order::run(tx, changes, ledgers, actor, source, &mut BTreeMap::new(), review).await
     })
+}
+
+/// Keep the original write's final callbacks while its
+/// deferred results and their readers are calculated in dependency order.
+pub(super) struct Saving<'a> {
+    row: TouchedTarget,
+    outputs: BTreeSet<Output>,
+    readers: &'a Readers,
+    rate_supplied: bool,
+    pub(super) changed: BTreeSet<String>,
+    pub(super) effects: Vec<(i64, crate::steel::builtins::functions::ScriptLedgerEffects)>,
+    pub(super) projections: Vec<super::link_projections::ProjectionWrite>,
+}
+
+impl<'a> Saving<'a> {
+    pub(super) fn new(
+        schema: &'a super::write_pipeline::WriteSchema,
+        id: i64,
+        changes: &PhysicalRow<Cell>,
+    ) -> Self {
+        let mut outputs = schema.deferred.iter().cloned().map(Output::Script).collect::<BTreeSet<_>>();
+        if !schema.deferred.is_empty() {
+            outputs.extend(schema.postings.iter().map(|posting| Output::Posting(posting.source.clone())));
+        }
+        Self {
+            row: (schema.id, id), outputs, readers: &schema.readers,
+            rate_supplied: schema.rate.as_ref().is_some_and(|rate| changes.contains_key(&rate.rate)),
+            changed: BTreeSet::new(), effects: Vec::new(), projections: Vec::new(),
+        }
+    }
+
+    pub(super) fn follow<'b, 'c: 'b>(
+        saves: &'b mut BTreeMap<TouchedTarget, Self>,
+        tx: &'b mut Transaction<'c, Postgres>,
+        mut changes: Vec<Change>,
+        ledgers: &'b BTreeSet<TouchedTarget>,
+        actor: Option<Uuid>,
+        review: &'b mut Review<'_>,
+    ) -> Pin<Box<dyn Future<Output = Result<BTreeSet<TouchedTarget>, Status>> + Send + 'b>> {
+        Box::pin(async move {
+            if !ledgers.is_empty() {
+                changes.extend(take(tx).await?);
+            }
+            order::run(tx, changes, ledgers, actor, None, saves, review).await
+        })
+    }
+}
+
+pub(super) async fn current_values(
+    tx: &mut Transaction<'_, Postgres>,
+    schema: &super::write_pipeline::WriteSchema,
+    id: i64,
+) -> Result<PhysicalRow<Cell>, Status> {
+    refresh::read(tx, schema, id).await?.map(|(values, _)| values)
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-60de363f3674"))
 }

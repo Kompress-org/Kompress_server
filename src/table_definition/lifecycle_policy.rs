@@ -14,6 +14,7 @@ use crate::db::DatabaseContext;
 use crate::table_definition::operations::post_table_definition::{
     TableIdentifierKind, is_reserved_schema, validate_profile_scope, validate_table_identifier,
 };
+use crate::tables_data::write_transaction;
 
 /// The table targeted by a stored owner link.
 #[derive(Clone, Debug)]
@@ -298,6 +299,19 @@ async fn save_lifecycle_policy(
     db_pool: &DatabaseContext,
     profile_name: &str,
     table_name: &str,
+    policy: TableLifecyclePolicy,
+    expected_row_version: i64,
+) -> Result<(TableLifecyclePolicy, i64, TableLifecyclePolicy), Status> {
+    write_transaction::retry(|| {
+        save_lifecycle_policy_attempt(db_pool, profile_name, table_name, policy.clone(), expected_row_version)
+    })
+    .await
+}
+
+async fn save_lifecycle_policy_attempt(
+    db_pool: &DatabaseContext,
+    profile_name: &str,
+    table_name: &str,
     mut policy: TableLifecyclePolicy,
     expected_row_version: i64,
 ) -> Result<(TableLifecyclePolicy, i64, TableLifecyclePolicy), Status> {
@@ -309,10 +323,8 @@ async fn save_lifecycle_policy(
     }
 
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
+    // Newly chosen columns calculate rows that committed while the definition lock was waiting.
+    let mut tx = write_transaction::begin_read_committed(db_pool).await?;
     let resolved = resolve_lifecycle_policy_table(&mut *tx, profile_name, table_name).await?;
     // Serialize competing ownership edges before locking individual definitions.
     // Creation already locks its schema and only adds new tables.
@@ -362,9 +374,7 @@ async fn save_lifecycle_policy(
     let row_version = store_lifecycle_policy(&mut tx, resolved.table_definition_id, &policy)
         .await?
         .unwrap_or(row_revision);
-    schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
-    })?;
+    write_transaction::commit_schema(tx, None, schema_change).await?;
     Ok((policy, row_version, public))
 }
 
@@ -636,6 +646,12 @@ async fn validate_live_when_locked(
     .fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     eligible.extend(columns.into_iter().filter(crate::table_definition::models::is_ledger_backed)
         .map(|column| column.name));
+    if crate::capabilities::for_table_on(tx, table_id).await?.contains("accounting")
+        && let Some(fields) = crate::modules::accounting::accounting_columns(tx, table_id).await?
+    {
+        let posted = [fields.name, fields.account, fields.tax_point_date, fields.debit, fields.credit];
+        eligible.retain(|name| !posted.contains(name) && fields.accounting_amount.as_ref() != Some(name));
+    }
     if live.iter().any(|name| !eligible.contains(name)) {
         return Err(crate::i18n::status(Code::InvalidArgument, "server-live-locked-column"));
     }
@@ -667,6 +683,13 @@ async fn store_lifecycle_policy(
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
+    if previous.live_when_locked != policy.live_when_locked {
+        if crate::capabilities::for_table_on(tx, table_definition_id).await?.contains(crate::modules::sales::ID) {
+            crate::modules::sales::refresh_document_locks(tx, table_definition_id).await?;
+        }
+        let added = policy.live_when_locked.difference(&previous.live_when_locked).cloned().collect();
+        crate::tables_data::operations::live_results::newly_live(tx, table_definition_id, added).await?;
+    }
     Ok(Some(row_revision))
 }
 

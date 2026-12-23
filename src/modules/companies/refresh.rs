@@ -15,7 +15,8 @@ use crate::tables_data::{
         owner_move,
         row_batch::RowBatch,
     },
-    retry::{TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry},
+    retry::is_retryable_transaction_failure,
+    write_transaction,
 };
 use common::proto::kompress::tables_data::{OwnerMovePreview, OwnerMoveReview, PutTableDataRequest, ResolvedTableLinkStatus};
 use std::collections::{BTreeSet, HashSet};
@@ -132,7 +133,7 @@ async fn offers(
                 script.id IS NOT NULL AS manual_link
          FROM {} r JOIN company_directory d ON d.schema_id = $1 AND d.id = r.{}
          LEFT JOIN table_scripts script ON script.table_definitions_id = $5
-              AND script.target_column = $6 AND script.enforcement = $8 AND r.id > script.applies_after_id
+              AND script.target_column = $6 AND script.enforcement = $8
          WHERE NOT r.deleted AND NOT d.deleted AND r.id > $2 AND ($3::bigint IS NULL OR r.id = $3)
            AND (d.registry_missing OR (
                d.version > r.{version}
@@ -211,11 +212,9 @@ pub(super) async fn list(
         return Err(Status::aborted("The company table changed"));
     }
     let mut page = offers(&mut tx, &link, input.after_row_id, limit + 1, None).await?;
-    let review_after = if !page.is_empty() && link.supports_review {
-        owner_move::review_links(&mut tx, link.table_id).await?.into_iter()
-            .find(|candidate| candidate.physical_name == link.column)
-            .and_then(|candidate| candidate.review_after)
-    } else { None };
+    let requires_impact_review = !page.is_empty() && link.supports_review
+        && owner_move::review_links(&mut tx, link.table_id).await?.iter()
+            .any(|candidate| candidate.physical_name == link.column);
     tx.commit().await.map_err(db)?;
     let mut response = ListCompanyUpdatesResponse::default();
     if page.is_empty() { return Ok(response) }
@@ -244,7 +243,6 @@ pub(super) async fn list(
         let missing = offer.outcome == CompanyCheckOutcome::NotFound;
         let available = resolved.status() == ResolvedTableLinkStatus::Superseded
             && resolved.newer.as_ref().is_some_and(|newer| newer.version == proposal.proposed_version);
-        let requires_impact_review = review_after.is_some_and(|after| proposal.row_id > after);
         response.updates.push(CompanyUpdate {
             row_id: proposal.row_id,
             source: offer.source.into(),
@@ -273,7 +271,8 @@ pub(super) async fn preview(
     let target = input.target.as_ref().ok_or_else(|| Status::invalid_argument("Missing company link target"))?;
     let proposal = input.proposal.as_ref().ok_or_else(|| Status::invalid_argument("Missing company update proposal"))?;
     let writer = Writer::new(service, &request, target).await?;
-    writer.review(proposal, &input.expected_affected_profiles, None).await
+    write_transaction::retry(|| writer.review(proposal, &input.expected_affected_profiles, None))
+        .await
 }
 
 impl<'a> Writer<'a> {
@@ -351,16 +350,7 @@ impl<'a> Writer<'a> {
         approval: &CompanyUpdateApproval,
         proposal: &CompanyUpdateProposal,
     ) -> Result<CompanyApplyOutcome, Status> {
-        let mut attempt = 1;
-        loop {
-            match self.save_attempt(approval, proposal).await {
-                Err(error) if attempt < TRANSACTION_MAX_ATTEMPTS && save_failure(&error) == CompanyApplyOutcome::Unavailable => {
-                    wait_before_transaction_retry(attempt).await;
-                    attempt += 1;
-                }
-                result => return result,
-            }
-        }
+        write_transaction::retry(|| self.save_attempt(approval, proposal)).await
     }
 
     // Reopen the transaction and recheck the link and revision on every attempt.

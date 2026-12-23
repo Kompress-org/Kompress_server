@@ -64,26 +64,18 @@ pub(crate) fn physical_write_cells(
 pub(crate) async fn targets(
     executor: impl PgExecutor<'_>, table_id: i64,
 ) -> Result<HashMap<String, OverrideSource>, Status> {
-    targets_for(executor, table_id, None).await
-}
-
-async fn targets_for(
-    executor: impl PgExecutor<'_>, table_id: i64, row_id: Option<i64>,
-) -> Result<HashMap<String, OverrideSource>, Status> {
     let names = sqlx::query_as::<_, (String, i32)>(
-        r#"SELECT target_column, $4::int FROM table_scripts WHERE table_definitions_id = $1 AND enforcement = $2
-             AND ($3::bigint IS NULL OR applies_after_id < $3)
+        r#"SELECT target_column, $3::int FROM table_scripts WHERE table_definitions_id = $1 AND enforcement = $2
            UNION ALL
-           SELECT target.physical_name, $5 FROM table_definition_link_projections projection
+           SELECT target.physical_name, $4 FROM table_definition_link_projections projection
            JOIN table_definition_columns target ON target.id = projection.output_column_id
            WHERE target.table_definition_id = $1 AND projection.overridable
            UNION ALL
-           SELECT physical_name, $6 FROM table_definition_columns
-           WHERE table_definition_id = $1 AND generated_role IN ($7, $8)"#,
+           SELECT physical_name, $5 FROM table_definition_columns
+           WHERE table_definition_id = $1 AND generated_role IN ($6, $7)"#,
     )
     .bind(table_id)
     .bind(common::blueprint::ScriptEnforcement::Overridable.as_db())
-    .bind(row_id)
     .bind(OverrideSource::Script as i32)
     .bind(OverrideSource::CopiedLinkedValue as i32)
     .bind(OverrideSource::ExchangeRate as i32)
@@ -208,7 +200,7 @@ pub(crate) async fn delete_row(
 pub(super) async fn manual_modes(
     conn: &mut PgConnection, table_id: i64, row_id: i64,
 ) -> Result<BTreeMap<String, bool>, Status> {
-    let targets = targets_for(&mut *conn, table_id, Some(row_id)).await?;
+    let targets = targets(&mut *conn, table_id).await?;
     if targets.is_empty() { return Ok(BTreeMap::new()) }
     let manual: HashSet<_> = overridden_columns(conn, table_id, row_id).await?.into_iter().collect();
     Ok(targets.into_keys().map(|name| {

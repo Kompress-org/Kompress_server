@@ -1,3 +1,4 @@
+use crate::tables_data::write_transaction;
 use crate::db::DatabaseContext;
 use common::alias::{canonical_alias, canonical_table_name};
 use common::proto::kompress::table_definition::{
@@ -37,6 +38,7 @@ struct ProjectionDefinition {
     /// A COPIED value stored in a nullable column the row may override.
     overridable: bool,
     locked_currency: Option<common::proto::kompress::table_definition::RowCurrencyDefinition>,
+    ledger_postings: Vec<common::proto::kompress::table_definition::LedgerPostingDefinition>,
 }
 
 pub(crate) fn has_linked_value(column: &ColumnDefinition) -> bool {
@@ -127,6 +129,7 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
         locked_currency: column.row_currency.filter(|currency| {
             currency.fill == common::proto::kompress::common::CurrencyFill::LockedToSource as i32
         }),
+        ledger_postings: column.ledger_postings,
     })
 }
 
@@ -135,17 +138,20 @@ pub(crate) async fn post_table_definition(
     definition: PostTableDefinitionRequest,
     policy: Option<common::lifecycle_policy::TableLifecyclePolicy>,
 ) -> Result<TableDefinitionResponse, Status> {
+    write_transaction::retry(|| post_table_definition_attempt(db_pool, definition.clone(), policy.clone())).await
+}
+
+async fn post_table_definition_attempt(
+    db_pool: &DatabaseContext,
+    definition: PostTableDefinitionRequest,
+    policy: Option<common::lifecycle_policy::TableLifecyclePolicy>,
+) -> Result<TableDefinitionResponse, Status> {
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
+    let mut tx = write_transaction::begin(db_pool).await?;
     let response = execute_post_table_definition_with_projections(
         &mut tx, definition, policy,
     ).await?;
-    schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
-    })?;
+    write_transaction::commit_schema(tx, None, schema_change).await?;
     Ok(response)
 }
 
@@ -210,6 +216,9 @@ pub(crate) async fn execute_post_table_definition_with_projections(
     }
     crate::table_definition::recipe::record_reordered(tx, source_table.table_definition_id).await?;
     crate::catalog::shared::link_paths::validate_definition(tx, source_table.table_definition_id).await?;
+    if !resolved.is_empty() {
+        crate::table_script::ledger_sources::validate(tx, source_table.schema_id).await?;
+    }
     if let Some(policy) = policy {
         crate::table_definition::lifecycle_policy::restore_lifecycle_policy_in_tx(
             tx,
@@ -224,18 +233,20 @@ pub(crate) async fn add_table_columns(
     db_pool: &DatabaseContext,
     request: AddTableColumnsRequest,
 ) -> Result<TableDefinitionResponse, Status> {
+    write_transaction::retry(|| add_table_columns_attempt(db_pool, request.clone())).await
+}
+
+async fn add_table_columns_attempt(
+    db_pool: &DatabaseContext,
+    request: AddTableColumnsRequest,
+) -> Result<TableDefinitionResponse, Status> {
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
+    let mut tx = write_transaction::begin(db_pool).await?;
     let response = execute_add_table_columns_with_projections(
         &mut tx, request, ChildReferenceCreation::Immediate,
     )
     .await?;
-    schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
-    })?;
+    write_transaction::commit_schema(tx, None, schema_change).await?;
     Ok(response)
 }
 
@@ -290,6 +301,7 @@ pub(crate) async fn execute_add_table_columns_with_projections(
     }
     let mut prepared = prepare_typed_add_columns(request)?;
     prepared.recipe_columns = recipe_columns;
+    let immediate = matches!(child_reference_creation, ChildReferenceCreation::Immediate);
     prepared.child_reference_creation = child_reference_creation;
     prepared.nonnegative_ledger_columns = nonnegative_ledger_columns;
     let response = execute_add_columns(tx, prepared).await?;
@@ -298,6 +310,9 @@ pub(crate) async fn execute_add_table_columns_with_projections(
     }
     crate::table_definition::recipe::record_reordered(tx, source.table_definition_id).await?;
     crate::catalog::shared::link_paths::validate_definition(tx, source.table_definition_id).await?;
+    if immediate && !resolved.is_empty() {
+        crate::table_script::ledger_sources::validate(tx, source.schema_id).await?;
+    }
     Ok(response)
 }
 
@@ -561,7 +576,7 @@ async fn resolve_source_column(
                     ..Default::default()
                 }
             })),
-            ledger_postings: Vec::new(),
+            ledger_postings: projection.ledger_postings,
             accounting: None,
             exchange_rate: None,
         },
@@ -624,7 +639,7 @@ async fn register_projection(
             AND source.generated_from_physical_column = $4
             AND source.generated_role = output.generated_role
            WHERE parent.table_definition_id = $1 AND parent.display_name = $2
-             AND output.generated_role <> 'currency'"#,
+             AND output.generated_role NOT IN ('currency', 'exchange_rate', 'exchange_rate_date')"#,
         source_table_id,
         &projection.definition.name,
         projection.source_table_id,
@@ -724,11 +739,15 @@ fn row_error(error: sqlx::Error) -> Status {
 
 pub(crate) async fn reject_direct_ledger_input(
     connection: &mut sqlx::PgConnection,
-    column_id: i64,
+    link_column_id: i64,
+    column: &str,
 ) -> Result<(), Status> {
+    // A COPIED link needs a named linked value to pin a ledger balance.
     let dependencies: Vec<(String, serde_json::Value)> = sqlx::query_as(
         "WITH RECURSIVE dependencies(id) AS (
-             SELECT $1::BIGINT
+             SELECT target.id FROM table_definition_links link
+             JOIN table_definition_columns target ON target.table_definition_id = link.linked_table_id
+             WHERE link.column_id = $1 AND target.physical_name = $2 AND link.mode = $3
              UNION
              SELECT dependency.id FROM dependencies parent
              JOIN table_definition_link_projections projection ON projection.output_column_id = parent.id
@@ -737,7 +756,13 @@ pub(crate) async fn reject_direct_ledger_input(
          SELECT col.display_name, owner.columns FROM dependencies
          JOIN table_definition_columns col ON col.id = dependencies.id
          JOIN table_definitions owner ON owner.id = col.table_definition_id",
-    ).bind(column_id).fetch_all(connection).await.map_err(crate::error::internal)?;
+    )
+    .bind(link_column_id)
+    .bind(column)
+    .bind(common::proto::kompress::table_definition::LinkMode::Copied as i16)
+    .fetch_all(connection)
+    .await
+    .map_err(crate::error::internal)?;
     for (name, columns) in dependencies {
         let declarations = crate::table_script::validation::read_columns(columns)?;
         let column = declarations.iter().find(|column| column.name == name)

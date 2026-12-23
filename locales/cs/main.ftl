@@ -1,6 +1,6 @@
 server-ledger-negative-balance = Tato změna by způsobila záporný zůstatek v evidenci. Změny nebyly uloženy.
 server-ledger-negative-current = Před zakázáním záporných zůstatků vyrovnejte současné záporné zůstatky.
-server-live-locked-column = Sloupec, který se aktualizuje i v uzamčených záznamech, musí být sloupec evidence nebo pevný vzorec, který nezapisuje do evidence.
+server-live-locked-column = Vyberte sloupec evidence nebo pevný vzorec. Sloupec, který zapisuje do evidence nebo účetního deníku, nelze aktualizovat v uzamčených záznamech.
 server-live-locked-remove = Nejprve odeberte sloupec ze seznamu sloupců, které se aktualizují v uzamčených záznamech.
 server-ledger-numeric-only = Vyberte číselný nebo peněžní sloupec evidence.
 server-ledger-remove-restriction = Před odstraněním sloupce evidence povolte záporné zůstatky.
@@ -1908,11 +1908,10 @@ server-template-b81de7f579aa = Závislost skriptu „{ $v0 }.{ $v1 }“ nemá vy
 server-template-cdcdd9a658d7 = Závislost skriptu „{ $v0 }.{ $v1 }“ nemá mapování na fyzický sloupec
 server-template-68cae9cc5cd7 = Závislost skriptu „{ $v0 }.{ $v1 }“ nemá typ pole
 server-template-056f531ca69d = Uložený agregační sloupec tabulky „{ $v0 }“ nemá mapování na fyzický sloupec
-server-template-38fd602aecef = Související řádek „{ $v0 }:{ $v1 }“ požadovaný skriptem nebyl nalezen
 server-template-4522195289f1 = Zpracování skriptu selhalo: { $detail0 }
 server-template-294fd4d93c2b = Sloupec „{ $v0 }“ je jen pro čtení
 server-template-9b6485ad9906 = Propojený projekční sloupec „{ $v0 }“ nemůže mít skript Steel
-server-template-3e4de81f7f4b = Logiku sloupce „{ $v0 }“ nelze změnit, protože již obsahuje data
+server-template-3e4de81f7f4b = Přidání vzorce do sloupce „{ $v0 }“ by přepsalo stávající hodnoty.
 server-template-e24bd9257cd1 = Zjištěn odkaz na sebe: skript sloupce „{ $v0 }“ v tabulce „{ $v1 }“ nesmí odkazovat na vlastní cílový sloupec
 server-template-642549a3f733 = Sloupec „{ $v0 }“ typu „{ $v1 }“ z tabulky „{ $v2 }“ nelze použít v matematických operacích. Nepovolené typy sloupců: { $v3 }
 server-template-3c6c94f795e7 = Skript odkazuje na sloupec „{ $v0 }“ tabulky „{ $v1 }“, ale tento sloupec neexistuje
@@ -2631,7 +2630,7 @@ server-row-currency-fill = Měna na řádek musí určovat, kdo ji vyplňuje, a 
 server-row-currency-source = Zdroj měny „{ $v0 }“ nelze použít: musí to být odkaz této tabulky a měnový sloupec propojené tabulky.
 server-row-currency-or-fixed = Sloupec „{ $v0 }“ nemůže mít pevnou měnu i měnu na řádek.
 server-row-currency-shared = Peněžní sloupce se společným sloupcem měny „{ $v0 }“ musí mít stejný způsob vyplňování.
-server-copied-ledger-column = Chcete-li ve skriptu použít sloupec deníku „{ $v0 }“, přidejte propojenou hodnotu COPIED a čtěte ji ve skriptu.
+server-copied-ledger-column = Chcete-li číst sloupec deníku „{ $v0 }“ přes propojení COPIED, přidejte propojenou hodnotu COPIED a použijte ji ve skriptu.
 server-link-history-limit = Záznam má příliš mnoho propojených záznamů pro bezpečné uložení historie.
 
 server-script-mixed-currencies = Ve sloupci '{ $v0 }.{ $v1 }' nelze kombinovat různé měny.
@@ -2674,6 +2673,7 @@ server-enum-ledger-row-missing = Cílový řádek enum ledgeru neexistuje
 server-enum-ledger-row-deleted = Cílový řádek enum ledgeru je smazán
 server-ledger-posting-source = „{ $v0 }“ nemůže zapisovat do knihy. Mohou jen číselné, peněžní, ano/ne a textové sloupce, které samy nejsou knihou.
 server-ledger-posting-global = „{ $v0 }“ nemůže zapisovat do knihy z globální tabulky.
+server-ledger-lookup-source = Zápis do deníku ze sloupce „{ $push }“ závisí na hodnotě „{ $value }“ přes odkaz „{ $link }“ v režimu LOOKUP. Pro tuto hodnotu použijte odkaz v režimu COPIED.
 server-ledger-posting-link = „{ $v0 }“ zapisuje přes „{ $v1 }“, což musí být propojovací sloupec této tabulky.
 server-ledger-posting-target = „{ $v0 }“ zapisuje do „{ $v1 }“, což musí být sloupec knihy v tabulce „{ $v2 }“.
 server-ledger-posting-mismatch = „{ $v0 }“ nemůže zapisovat do „{ $v1 }“. Celá čísla jdou do knihy celých nebo desetinných čísel, desetinná čísla do knihy desetinných čísel, peníze do peněžní knihy ve stejné měně, ano/ne do knihy ano/ne a text do enum knihy.
@@ -2741,7 +2741,6 @@ server-table-deletion-carried = tabulka { $table } je z ní přenesena
 server-table-deletion-document = tabulku používá aktivní šablona dokumentu
 server-table-deletion-shop = tabulku používá propojení internetového obchodu nebo záznam synchronizace
 
-server-formula-new-records = Sloupec { $column } nemůžete upravit. Vzorec platí pouze pro záznamy vytvořené po jeho přidání.
 server-derived-input-required = {$input} je povinné, protože ho potřebuje {$output}
 server-derived-linked-input-required = {$link} → {$table}:{$id} nemá {$column}, které potřebuje {$output}
 

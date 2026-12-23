@@ -1,6 +1,6 @@
 server-ledger-negative-balance = A módosítás negatív egyenleget okozna. A változtatások nem lettek mentve.
 server-ledger-negative-current = A negatív egyenlegek letiltása előtt rendezze a jelenlegi negatív egyenlegeket.
-server-live-locked-column = A zárolt rekordokban is frissülő oszlop csak főkönyvi oszlop vagy olyan nem felülírható képlet lehet, amely nem könyvel a főkönyvbe.
+server-live-locked-column = Válasszon főkönyvi oszlopot vagy nem felülírható képletet. A főkönyvbe vagy a naplóba könyvelő oszlop nem frissülhet zárolt rekordokban.
 server-live-locked-remove = Először távolítsa el az oszlopot a zárolt rekordokban is frissülő oszlopok listájáról.
 server-ledger-numeric-only = Válasszon számokat vagy pénzösszegeket tartalmazó főkönyvi oszlopot.
 server-ledger-remove-restriction = Az oszlop eltávolítása előtt engedélyezze a negatív egyenlegeket.
@@ -1908,11 +1908,10 @@ server-template-b81de7f579aa = A(z) „{ $v0 }.{ $v1 }” szkriptfüggőség hiv
 server-template-cdcdd9a658d7 = A(z) „{ $v0 }.{ $v1 }” szkriptfüggőséghez nincs fizikai oszlop-megfeleltetés
 server-template-68cae9cc5cd7 = A(z) „{ $v0 }.{ $v1 }” szkriptfüggőségnek nincs mezőtípusa
 server-template-056f531ca69d = A(z) „{ $v0 }” tábla tárolt összesítő oszlopához nincs fizikai oszlop-megfeleltetés
-server-template-38fd602aecef = A szkripthez szükséges „{ $v0 }:{ $v1 }” kapcsolódó sor nem található
 server-template-4522195289f1 = A szkript értelmezése sikertelen: { $detail0 }
 server-template-294fd4d93c2b = A(z) „{ $v0 }” oszlop csak olvasható
 server-template-9b6485ad9906 = A(z) „{ $v0 }” kapcsolt vetített oszlophoz nem rendelhető Steel-szkript
-server-template-3e4de81f7f4b = A(z) „{ $v0 }” oszlop logikája nem módosítható, mert már tartalmaz adatokat
+server-template-3e4de81f7f4b = A képlet hozzáadása felülírná a(z) „{ $v0 }” oszlop meglévő értékeit.
 server-template-e24bd9257cd1 = Önhivatkozás: a(z) „{ $v1 }” tábla „{ $v0 }” oszlopának szkriptje nem hivatkozhat a saját céloszlopára
 server-template-642549a3f733 = A(z) „{ $v2 }” tábla „{ $v1 }” típusú „{ $v0 }” oszlopa nem használható matematikai műveletekben. Tiltott oszloptípusok: { $v3 }
 server-template-3c6c94f795e7 = A szkript a(z) „{ $v1 }” tábla „{ $v0 }” oszlopára hivatkozik, de az oszlop nem létezik
@@ -2631,7 +2630,7 @@ server-row-currency-fill = A soronkénti pénznemnél meg kell adni, ki tölti k
 server-row-currency-source = A(z) „{ $v0 }” pénznemforrás nem használható: ennek a táblának egy hivatkozása és a hivatkozott tábla pénznem oszlopa kell legyen.
 server-row-currency-or-fixed = A(z) „{ $v0 }” oszlopnak nem lehet egyszerre rögzített és soronkénti pénzneme.
 server-row-currency-shared = A(z) „{ $v0 }” közös pénznemoszlopot használó pénzoszlopoknak egyformán kell kitöltődniük.
-server-copied-ledger-column = A(z) „{ $v0 }” naplóoszlop használatához adjon hozzá egy COPIED kapcsolt értéket, és ezt olvassa be a szkriptben.
+server-copied-ledger-column = Ha a(z) „{ $v0 }” naplóoszlopot COPIED kapcsolaton keresztül szeretné olvasni, adjon hozzá egy COPIED kapcsolt értéket, és használja a szkriptben.
 server-link-history-limit = A rekordhoz túl sok más rekord kapcsolódik az előzmények biztonságos mentéséhez.
 
 server-script-mixed-currencies = A(z) '{ $v0 }.{ $v1 }' oszlopban nem vonhatók össze különböző pénznemek.
@@ -2674,6 +2673,7 @@ server-enum-ledger-row-missing = Az enum ledger célsora nem létezik
 server-enum-ledger-row-deleted = Az enum ledger célsora törölve van
 server-ledger-posting-source = A(z) „{ $v0 }” nem könyvelhet naplóba. Csak szám, pénz, igen/nem és szöveg oszlop könyvelhet, amely maga nem napló.
 server-ledger-posting-global = A(z) „{ $v0 }” globális táblából nem könyvelhet naplóba.
+server-ledger-lookup-source = A(z) „{ $push }” oszlop naplóbejegyzése a(z) „{ $link }” LOOKUP típusú hivatkozáson keresztül a(z) „{ $value }” értéktől függ. Ehhez az értékhez használjon COPIED típusú hivatkozást.
 server-ledger-posting-link = A(z) „{ $v0 }” a(z) „{ $v1 }” oszlopon keresztül könyvel, amelynek a tábla kapcsolat oszlopának kell lennie.
 server-ledger-posting-target = A(z) „{ $v0 }” a(z) „{ $v1 }” oszlopba könyvel, amelynek a(z) „{ $v2 }” tábla napló oszlopának kell lennie.
 server-ledger-posting-mismatch = A(z) „{ $v0 }” nem könyvelhet a(z) „{ $v1 }” oszlopba. Egész szám egész vagy tizedes naplóba, tizedes szám tizedes naplóba, pénz azonos pénznemű pénznaplóba, igen/nem logikai naplóba, szöveg enum naplóba kerül.
@@ -2741,7 +2741,6 @@ server-table-deletion-carried = a(z) { $table } tábla ebből lett átvive
 server-table-deletion-document = egy aktív dokumentumsablon használja a táblát
 server-table-deletion-shop = egy webáruház-kapcsolat vagy szinkronizálási rekord használja a táblát
 
-server-formula-new-records = A(z) { $column } oszlop nem szerkeszthető. A képlet csak a hozzáadása után létrehozott rekordokra vonatkozik.
 server-derived-input-required = {$input} kötelező, mert {$output} igényli
 server-derived-linked-input-required = {$link} → {$table}:{$id} sorban hiányzik {$column}, amelyet {$output} igényel
 

@@ -73,7 +73,7 @@ pub async fn register_accounting_definition(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to save accounting definition: {error}")))?;
 
-    Ok(())
+    crate::table_definition::lifecycle_policy::check_live_when_locked(tx, table_definition_id).await
 }
 
 /// The physical columns an accounting source table reserves for posting, and

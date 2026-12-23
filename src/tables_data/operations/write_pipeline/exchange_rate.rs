@@ -4,11 +4,30 @@ use crate::column_types::{
 };
 use rust_decimal::Decimal;
 
-impl ResolvedRow<'_> {
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::tables_data::operations) enum RateInput {
+    #[default]
+    Unchanged,
+    Refresh,
+    Currency,
+}
+
+impl<'a> ResolvedRow<'a> {
+    pub(in crate::tables_data::operations) async fn evaluate_rate(
+        mut self,
+        tx: &mut Transaction<'_, Postgres>,
+        input: RateInput,
+    ) -> Result<EvaluatedRow<'a>, Status> {
+        let columns = self.row.schema.rate.as_ref().ok_or_else(|| internal("Missing exchange rate definition"))?;
+        self.fill_exchange_rate(tx, columns, input).await?;
+        Ok(EvaluatedRow { row: self.row, timings: Default::default() })
+    }
+
     pub(super) async fn fill_exchange_rate(
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
         columns: &RateColumns,
+        input: RateInput,
     ) -> Result<(), Status> {
         let row = &mut self.row;
         let schema = row.schema;
@@ -23,12 +42,13 @@ impl ResolvedRow<'_> {
         };
         let date = manual(&columns.date)?;
         let changed = |key: &str| old(key).is_none_or(|value| !value.same_value(current(key)));
+        let currency_changed = input == RateInput::Currency || changed(&columns.currency);
         // A typed rate belongs to the currency it was typed for.
         let rate = manual(&columns.rate)?
-            .filter(|_| row.changes.contains_key(&columns.rate) || !changed(&columns.currency));
+            .filter(|_| row.changes.contains_key(&columns.rate) || !currency_changed);
         let mode_changed =
             |key: &str, value: &Option<Cell>| row.stored_manual.contains(key) != value.is_some();
-        if !changed(&columns.currency)
+        if input == RateInput::Unchanged && !currency_changed
             && !changed(&columns.basis)
             && !changed(&columns.date)
             && !changed(&columns.rate)

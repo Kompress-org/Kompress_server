@@ -359,6 +359,7 @@ fn builtin_async_dispatch_futures_are_send() {
         require_send(registry.prepare_write(tx, input));
         require_send(registry.row(tx, super::RowPhase::BeforeWrite, context));
         require_send(registry.row(tx, super::RowPhase::AfterWrite, context));
+        require_send(registry.holds_row(tx, &context.table, 1));
     }
     let _ = (transaction_futures, pool_futures, row_futures);
 }
