@@ -148,7 +148,7 @@ async fn recompute_table_rows(
         }
     }
 
-    let (columns_clause, _) = stored_row_select(
+    let columns_clause = stored_row_select(
         &mut **tx,
         table_id,
         &required_columns,

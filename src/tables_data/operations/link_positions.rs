@@ -425,7 +425,7 @@ async fn capture(
             .map(|column| (column.physical_name.clone(), column.field_type.clone()))
             .collect::<std::collections::HashMap<_, _>>();
         let required = types.keys().cloned().collect();
-        let (selection, _) = stored_row_select(conn, table, &required, &types, &mappings, "src.").await?;
+        let selection = stored_row_select(conn, table, &required, &types, &mappings, "src.").await?;
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {selection} FROM {} src WHERE src.id = $1", source.read_sql(),
         )))

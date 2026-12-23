@@ -47,7 +47,7 @@ impl Capability for ExchangeRatesCapability {
 
     fn uses_definition(&self, request: &crate::table_definition::models::TableDefinitionRequest) -> bool {
         request.columns.iter().any(|column| {
-            column.conversion.is_some() || column.exchange_rate.is_some()
+            column.exchange_rate.is_some()
                 || self
                     .column_types()
                     .iter()
@@ -61,11 +61,6 @@ impl Capability for ExchangeRatesCapability {
 
     fn validation_type(&self, field_type: &FieldType) -> Option<Storage> {
         super::currency_sources::storage_type(field_type)
-    }
-
-    fn intrinsic_options(&self, field_type: &FieldType) -> Option<crate::capabilities::contracts::IntrinsicOptions> {
-        if *field_type != FieldType::ExchangeRates(common::field_type::ExchangeRatesField::RateMode) { return None; }
-        Some(crate::capabilities::contracts::IntrinsicOptions { values: &["none", "date", "rate", "date_and_rate"], case_insensitive: false })
     }
 
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {

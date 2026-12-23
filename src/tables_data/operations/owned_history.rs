@@ -131,7 +131,7 @@ pub(crate) async fn before_change(
     tx: &mut Transaction<'_, Postgres>,
     owners: &OwnerChain,
     actor: Uuid,
-) -> Result<bool, Status> {
+) -> Result<(), Status> {
     before_changes(tx, owners, actor, &std::collections::BTreeMap::new()).await
 }
 
@@ -142,8 +142,7 @@ pub(super) async fn before_changes(
     owners: &OwnerChain,
     actor: Uuid,
     columns: &std::collections::BTreeMap<(i64, i64), BTreeSet<String>>,
-) -> Result<bool, Status> {
-    let mut saved = false;
+) -> Result<(), Status> {
     for level in &owners.levels {
         let table_id = level.table_id;
         let target = dynamic_table(&level.source, table_id)?;
@@ -161,9 +160,8 @@ pub(super) async fn before_changes(
                 row_versioning::preserve(
                     tx, &target, &level.source, row.id, actor, SnapshotPurpose::BeforeChange,
                 ).await?;
-                saved = true;
             }
         }
     }
-    Ok(saved)
+    Ok(())
 }

@@ -167,7 +167,7 @@ impl<'a> BoundWrite<'a> {
         let relation = source.physical_relation();
         let update = row.existing.is_some();
         let sql = if update {
-            // Rate-only, mode-only and source pin changes require a revision,
+            // Mode-only and source pin changes require a revision,
             // even when the displayed values stay identical.
             let assignments = if self.assignments.is_empty() {
                 "\"row_revision\" = \"row_revision\"".to_string()
@@ -302,8 +302,8 @@ fn storage_error(
     }
 }
 
-/// This revision identifies the source of ledger effects. Settlement and
-/// module callbacks can still advance it before the response is produced.
+/// This revision identifies the source of ledger effects. Module
+/// callbacks can still advance it before the response is produced.
 pub(in crate::tables_data::operations) struct StoredRow<'a> {
     pub id: i64,
     pub revision: i64,

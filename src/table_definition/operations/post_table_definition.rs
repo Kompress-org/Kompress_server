@@ -40,7 +40,6 @@ pub(crate) struct PreparedTableDefinition {
     capability_state: Vec<crate::capabilities::ModuleDefinition>,
     required_modules: Vec<&'static str>,
     prepared_modules: Vec<&'static str>,
-    conversions: Vec<crate::column_types::conversion::DeclaredConversion>,
     ledger_postings: Vec<crate::ledgers::posting::DeclaredPosting>,
     table_kind: ManagedTableKind,
     pub(super) recipe_columns: Vec<common::proto::kompress::table_definition::ColumnDefinition>,
@@ -421,7 +420,6 @@ fn prepare_table_definition_with_scope(
         .map(|column| column.name.clone())
         .collect::<HashSet<_>>();
     modules.definition_column_names(&capability_state, &mut requested_column_names);
-    let conversions = crate::column_types::conversion::declared(&request.columns, global)?;
     let ledger_postings = crate::ledgers::posting::declared(&request.columns, global)?;
     let virtual_names = request.columns.iter().filter(|column| column.linked_value.as_ref().is_some_and(|linked| !linked.overridable))
         .map(|column| column.name.clone()).collect::<HashSet<_>>();
@@ -543,7 +541,6 @@ fn prepare_table_definition_with_scope(
             boolean_ledger: col_def.boolean_ledger,
             linked_value: None,
             row_currency: None,
-            conversion: None,
             ledger_postings: Vec::new(),
             accounting: None,
             exchange_rate: None,
@@ -647,7 +644,6 @@ fn prepare_table_definition_with_scope(
         capability_state,
         required_modules,
         prepared_modules: modules.ids(),
-        conversions,
         ledger_postings,
         table_kind: ManagedTableKind::Dynamic,
         recipe_columns,
@@ -737,7 +733,6 @@ pub(crate) async fn execute_table_definition(
         capability_state,
         required_modules,
         prepared_modules,
-        conversions,
         ledger_postings,
         table_kind,
         recipe_columns,
@@ -919,14 +914,6 @@ pub(crate) async fn execute_table_definition(
         )
         .await?;
     }
-    crate::column_types::conversion::record_declared(
-        tx,
-        created_table.table_definition_id,
-        schema_id,
-        &conversions,
-        &managed_table.stored_columns,
-    )
-    .await?;
     crate::ledgers::posting::record_declared(
         tx,
         created_table.table_definition_id,
@@ -1037,7 +1024,6 @@ mod tests {
                 unique: false,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 accounting: None,
                 exchange_rate: None,
@@ -1075,7 +1061,6 @@ mod tests {
                 unique: false,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 accounting: None,
                 exchange_rate: None,
@@ -1245,7 +1230,6 @@ mod tests {
                 unique: false,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 accounting: None,
                 exchange_rate: None,
@@ -1275,7 +1259,6 @@ mod tests {
                 unique: false,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 accounting: None,
                 exchange_rate: None,
@@ -1516,7 +1499,6 @@ mod tests {
                 unique: false,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 accounting: None,
                 exchange_rate: None,
@@ -1586,7 +1568,6 @@ mod tests {
                 unique: false,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 accounting: None,
                 exchange_rate: None,
@@ -1630,8 +1611,6 @@ mod tests {
             prepared.links,
             vec![
                 (LEDGER_ACCOUNTS_TABLE_NAME.to_string(), "ucet".to_string()),
-                ("conversions".to_string(), "conversion".to_string()),
-                ("custom_rates".to_string(), "rate".to_string()),
             ]
         );
         let account = prepared
@@ -1672,7 +1651,6 @@ mod tests {
                 unique: false,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 accounting: None,
                 exchange_rate: None,
@@ -1711,7 +1689,6 @@ mod tests {
                 unique: false,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 accounting: None,
                 exchange_rate: None,
@@ -1728,8 +1705,6 @@ mod tests {
                     LEDGER_ACCOUNTS_TABLE_NAME.to_string(),
                     ACCOUNT_API_COLUMN.to_string()
                 ),
-                ("conversions".to_string(), "conversion".to_string()),
-                ("custom_rates".to_string(), "rate".to_string()),
             ]
         );
         let account = prepared
@@ -1767,7 +1742,6 @@ mod tests {
                     unique: false,
                     linked_value: None,
                     row_currency: None,
-                    conversion: None,
                     ledger_postings: Vec::new(),
                     accounting: None,
                     exchange_rate: None,
@@ -1803,7 +1777,6 @@ mod tests {
                     unique: false,
                     linked_value: None,
                     row_currency: None,
-                    conversion: None,
                     ledger_postings: Vec::new(),
                     accounting: None,
                     exchange_rate: None,
@@ -1820,7 +1793,6 @@ mod tests {
                     unique: false,
                     linked_value: None,
                     row_currency: None,
-                    conversion: None,
                     ledger_postings: Vec::new(),
                     accounting: None,
                     exchange_rate: None,
@@ -1854,7 +1826,6 @@ mod tests {
                 unique: false,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 accounting: None,
                 exchange_rate: None,
@@ -1885,7 +1856,6 @@ mod tests {
                     unique: false,
                     linked_value: None,
                     row_currency: None,
-                    conversion: None,
                     ledger_postings: Vec::new(),
                     accounting: None,
                     exchange_rate: None,
@@ -1902,7 +1872,6 @@ mod tests {
                     unique: false,
                     linked_value: None,
                     row_currency: None,
-                    conversion: None,
                     ledger_postings: Vec::new(),
                     accounting: None,
                     exchange_rate: None,
@@ -1934,7 +1903,6 @@ mod tests {
                 unique: false,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 accounting: None,
                 exchange_rate: None,
@@ -1964,7 +1932,6 @@ mod tests {
                 unique: false,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 accounting: None,
                 exchange_rate: None,
@@ -1997,7 +1964,6 @@ mod tests {
                 unique: false,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 accounting: None,
                 exchange_rate: None,
@@ -2041,7 +2007,6 @@ mod tests {
                 unique: false,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 accounting: None,
                 exchange_rate: None,
@@ -2069,7 +2034,6 @@ mod tests {
             unique: false,
             linked_value: None,
             row_currency: None,
-            conversion: None,
             ledger_postings: Vec::new(),
             accounting: None,
             exchange_rate: None,

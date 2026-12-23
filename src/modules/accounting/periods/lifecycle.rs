@@ -339,7 +339,6 @@ pub(super) async fn close_period_in_transaction(
     }
     crate::column_types::exchange_rate::require_rates_until(&mut **tx, schema_id, period_end).await?;
     crate::modules::accounting::posting::require_accounting_amounts_until(tx, schema_id, period_end).await?;
-    crate::column_types::conversion::require_converted_until(&mut **tx, schema_id, period_end).await?;
 
     sqlx::query!(
         r#"DELETE FROM period_balances

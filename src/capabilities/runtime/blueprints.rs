@@ -506,7 +506,6 @@ impl CapabilityRegistry {
             "columns",
             "links",
             "projections",
-            "conversions",
             "validations",
             "scripts",
         ]);

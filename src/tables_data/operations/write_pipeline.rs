@@ -29,14 +29,14 @@ use crate::catalog::shared::system_table::validate_user_maintained_system_table_
 use crate::catalog::shared::table_resolution::ResolvedTable;
 use crate::catalog::shared::table_source::{self, TableSource};
 use crate::column_types::storage::Storage;
-use crate::column_types::{conversion, row_currency};
+use crate::column_types::row_currency;
 use crate::error::internal;
 use crate::ledgers::posting::{self, LedgerPosting};
 use crate::steel::builtins::functions::ScriptLedgerEffects;
 use crate::table_definition::lifecycle_policy::{
     TableLifecyclePolicy, load_table_lifecycle_policy,
 };
-use crate::table_definition::models::{ColumnDeclaration, is_ledger_backed};
+use crate::table_definition::models::{ColumnDeclaration, companion_role, is_ledger_backed};
 use crate::table_script::derived::DerivedModel;
 use crate::table_validation::runtime::{load_runtime_validations, validate_post_input};
 use crate::tables_data::row_locks::{self, OwnerChain};
@@ -64,7 +64,6 @@ pub(super) struct WriteSchema {
     pub mappings: Vec<TableColumnMapping>,
     pub logical_types: HashMap<String, FieldType>,
     pub companions: CompanionColumns,
-    pub conversions: Vec<conversion::ConversionColumn>,
     pub(super) rate: Option<crate::column_types::exchange_rate::RateColumns>,
     pub postings: Vec<LedgerPosting>,
     pub script_fetch_ms: u128,
@@ -122,7 +121,6 @@ impl WriteSchema {
         }
         let companions = CompanionColumns::from_mappings(&mappings);
         let source = table_source::load(&mut **tx, id).await?;
-        let conversions = conversion::load(&mut **tx, id, &mappings).await?;
         let validations = load_runtime_validations(&mut **tx, id).await?;
         let copies = link_projections::overridable_values(&mut **tx, id).await?;
         let postings = posting::load(&mut **tx, id).await?;
@@ -169,7 +167,6 @@ impl WriteSchema {
             mappings,
             logical_types,
             companions,
-            conversions,
             postings,
             script_fetch_ms,
             storage,
@@ -291,8 +288,16 @@ impl<'a> ParsedWrite<'a> {
             ));
         }
         link_projections::reject_user_writes(&mut **tx, schema.id, data).await?;
-        conversion::prepare_modes(&schema.mappings, data, insert, &schema.names)?;
-        conversion::reject_user_writes(&schema.mappings, data, &schema.names)?;
+        if let Some(link) = schema.mappings.iter().find(|column| {
+            column.generated_role.as_deref() == Some(companion_role::CONVERSION)
+                && data.contains_key(&column.physical_name)
+        }) {
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-conversion-generated",
+                &[("v0", link.display_name.clone())],
+            ));
+        }
         crate::column_types::phone_number::enrich_phone_values(
             data,
             &schema.logical_types,

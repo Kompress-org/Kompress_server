@@ -11,7 +11,7 @@ use common::alias::canonical_alias;
 use common::field_type::{FieldType, ParseFieldTypeError, ParseFieldTypeErrorKind};
 use common::proto::kompress::table_definition::{
     AccountingDefinition, BooleanLedgerOperator, ColumnDefinition, ExchangeRateDefinition, GeneratedColumnAlias,
-    LinkedValueDefinition, ConversionDefinition, LedgerPostingDefinition, MoneyRounding,
+    LinkedValueDefinition, LedgerPostingDefinition, MoneyRounding,
     PostTableDefinitionRequest, RowCurrencyDefinition, LinkMode,
 };
 
@@ -135,9 +135,6 @@ pub struct ColumnDeclaration {
     /// relationship lives on the column rows, by physical name.
     pub row_currency: Option<RowCurrencyDefinition>,
     /// What a request asks for. A stored declaration leaves this out: the
-    /// conversion lives in `table_definition_conversions`.
-    pub conversion: Option<ConversionDefinition>,
-    /// What a request asks for. A stored declaration leaves this out: the
     /// postings live in `table_definition_ledger_postings`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ledger_postings: Vec<LedgerPostingDefinition>,
@@ -165,7 +162,6 @@ impl ColumnDeclaration {
             boolean_ledger: 0,
             linked_value: None,
             row_currency: None,
-            conversion: None,
             ledger_postings: Vec::new(),
             accounting: None,
             exchange_rate: None,
@@ -205,7 +201,6 @@ impl ColumnDeclaration {
             boolean_ledger: column.boolean_ledger,
             linked_value: column.linked_value,
             row_currency: column.row_currency,
-            conversion: column.conversion,
             ledger_postings: column.ledger_postings,
             accounting: column.accounting,
             exchange_rate: column.exchange_rate,
@@ -226,7 +221,6 @@ impl ColumnDeclaration {
             boolean_ledger: self.boolean_ledger,
             linked_value: self.linked_value.clone(),
             row_currency: self.row_currency.clone(),
-            conversion: self.conversion.clone(),
             ledger_postings: self.ledger_postings.clone(),
             child_reference: None,
             accounting: self.accounting.clone(),
@@ -369,9 +363,7 @@ pub(crate) fn ledger_default_clause(
     quantity_ledger: bool,
     boolean_ledger: i32,
 ) -> String {
-    if *field_type == FieldType::ExchangeRates(common::field_type::ExchangeRatesField::RateMode) {
-        " NOT NULL DEFAULT 'none'".to_string()
-    } else if quantity_ledger {
+    if quantity_ledger {
         " NOT NULL DEFAULT 0".to_string()
     } else if boolean_ledger != 0 {
         " NOT NULL DEFAULT FALSE".to_string()
@@ -426,13 +418,8 @@ pub mod companion_role {
     pub const BBAN: &str = "bban";
     pub const BANK_IDENTIFIER: &str = "bank_identifier";
     pub const BRANCH_IDENTIFIER: &str = "branch_identifier";
-    /// A money column's amount in the currency it converts to.
-    pub const CONVERTED: &str = "converted";
-    /// The link to the conversion proving that amount.
+    /// The link to a pricing conversion.
     pub const CONVERSION: &str = "conversion";
-    pub const RATE_MODE: &str = "rate_mode";
-    pub const RATE_DATE: &str = "rate_date";
-    pub const RATE: &str = "rate";
     pub const EXCHANGE_RATE: &str = "exchange_rate";
     pub const EXCHANGE_RATE_DATE: &str = "exchange_rate_date";
 }
@@ -661,19 +648,7 @@ pub(crate) fn expand_generated_columns_with_modules(
             expanded.extend(domain_columns);
             continue;
         }
-        let conversion = column.conversion.clone();
         expanded.push(ExpandedColumn::declared(column));
-        if let Some(conversion) = conversion {
-            expanded.extend(crate::column_types::conversion::expand(
-                &source_name,
-                &field_type,
-                &conversion,
-                aliases,
-                &requested_names,
-                &mut generated_names,
-                &mut claimed,
-            )?);
-        }
         let companions = match field_type {
             FieldType::Phone => Some(phone_companion_fields(&source_name).to_vec()),
             FieldType::Iban => Some(iban_companion_fields(&source_name).to_vec()),
@@ -965,10 +940,6 @@ mod tests {
                 "md",
                 "dal",
                 "ucet",
-                "conversion",
-                "rate mode",
-                "rate date",
-                "rate",
             ]
         );
         // What a column *is* does not move with its name: the account link is
@@ -1332,13 +1303,6 @@ mod tests {
                 ("debit", &FieldType::Money),
                 ("credit", &FieldType::Money),
                 ("account", &FieldType::Link("ledger_accounts".into())),
-                ("conversion", &FieldType::Link("conversions".into())),
-                (
-                    "rate mode",
-                    &FieldType::ExchangeRates(common::field_type::ExchangeRatesField::RateMode),
-                ),
-                ("rate date", &FieldType::Date),
-                ("rate", &FieldType::Link("custom_rates".into())),
             ]
         );
     }
@@ -1544,12 +1508,6 @@ mod tests {
         let without_rates = expand(&["accounting".into()]);
         assert_eq!(names(&without_rates), ["C.dokladu", "Datum", "debit", "credit", "account"]);
         let with_rates = expand(&["accounting".into(), "exchange_rates".into()]);
-        assert_eq!(
-            names(&with_rates),
-            [
-                "C.dokladu", "Datum", "debit", "credit", "account",
-                "conversion", "rate mode", "rate date", "rate",
-            ]
-        );
+        assert_eq!(names(&with_rates), names(&without_rates));
     }
 }

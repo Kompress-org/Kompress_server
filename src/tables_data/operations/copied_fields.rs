@@ -276,7 +276,7 @@ async fn read(
     snapshot: &Value,
 ) -> Result<PhysicalRow<Cell>, Status> {
     let types = columns.iter().map(|c| (c.physical_name.clone(), c.field_type.clone())).collect();
-    let (select, _) = stored_row_select(conn, table, required, &types, columns, "record.").await?;
+    let select = stored_row_select(conn, table, required, &types, columns, "record.").await?;
     let relation = source.snapshot_sql("$1::jsonb");
     let row = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT {select} FROM {relation} record")))
         .bind(snapshot).fetch_one(conn).await.map_err(internal)?;

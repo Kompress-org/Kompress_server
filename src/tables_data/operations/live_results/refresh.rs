@@ -8,10 +8,8 @@ use uuid::Uuid;
 
 use super::Change;
 use crate::capabilities::{self, RowContext, RowMutation, RowPhase, TableContext};
-use crate::catalog::module_tables::table_spec::HistoryPolicy;
 use crate::catalog::shared::row_data::{PhysicalRow, read_stored_row, stored_row_select};
 use crate::catalog::shared::table_resolution::{GLOBAL_SCHEMA_NAME, ResolvedTable};
-use crate::column_types::conversion::{self, SaveContext};
 use crate::error::internal;
 use crate::ledgers::TouchedTarget;
 use crate::tables_data::operations::write_pipeline::{Evaluation, ExistingRow, WriteSchema, WriteTarget};
@@ -82,7 +80,7 @@ pub(super) async fn row(
     let table = &schema.table;
     let source = &schema.source;
     let columns = schema.read_columns();
-    let (selection, currencies) = stored_row_select(
+    let selection = stored_row_select(
         &mut **tx, schema.id, &columns, &schema.logical_types, &schema.mappings, "current_source.",
     )
     .await?;
@@ -161,7 +159,6 @@ pub(super) async fn row(
         return Ok(Some(Refreshed { change, amount_document, ledgers: BTreeSet::new() }));
     }
 
-    let saved = conversion::read_saved(tx, &schema.conversions, &currencies, source, id).await?;
     let context = TableContext {
         schema_id: table.schema_id,
         profile_name: &table.schema_name,
@@ -185,10 +182,7 @@ pub(super) async fn row(
     if let Some(effects) = effects.as_deref_mut() {
         effects.followed(tx, table, id, revision, &before).await?;
     }
-    let mut columns = changed.iter().cloned().collect::<BTreeSet<_>>();
-    columns.extend(conversion::outputs_reached(
-        &schema.conversions, &saved, &columns, source.history() == HistoryPolicy::ManagedVersions,
-    ));
+    let columns = changed.iter().cloned().collect::<BTreeSet<_>>();
     let author = actor.unwrap_or_else(Uuid::nil);
     put_table_data::before_server_edit(tx, table, source, id, columns.clone(), author).await?;
     if let Some(owners) = &owners {
@@ -205,21 +199,6 @@ pub(super) async fn row(
     let ledgers = written.reconcile(tx, &table.schema_name).await?;
     crate::ledgers::refresh::recompute_targets(tx, &table.schema_name, &ledgers).await?;
     written.save_temporal_inputs(tx).await?;
-    conversion::settle(
-        tx,
-        &schema.conversions,
-        &currencies,
-        SaveContext {
-            profile_name: &table.schema_name,
-            table_definition_id: schema.id,
-            source,
-            names: &schema.names,
-            record_id: id,
-            actor,
-        },
-        Some(saved),
-    )
-    .await?;
     let revision = written.revision(tx).await?;
     let mut output = capabilities::registry()
         .row(

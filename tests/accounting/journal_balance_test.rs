@@ -182,7 +182,6 @@ async fn create_accounting_table(pool: &DatabaseContext, profile_name: &str, tab
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
@@ -215,7 +214,7 @@ async fn create_accounting_table(pool: &DatabaseContext, profile_name: &str, tab
     .fetch_one(pool)
     .await
     .expect("generic link metadata must be readable");
-    assert_eq!(generic_link_count, 3);
+    assert_eq!(generic_link_count, 1);
 
     let account_target = sqlx::query_scalar::<_, String>(
         r#"SELECT constraint_usage.table_name
@@ -695,7 +694,6 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: Some(common::proto::kompress::table_definition::AccountingDefinition {
@@ -832,7 +830,6 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
@@ -986,7 +983,6 @@ async fn account_catalog_provisions_books_before_accounting_uses_them() {
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
@@ -1041,7 +1037,7 @@ async fn account_catalog_provisions_books_before_accounting_uses_them() {
     .fetch_one(&pool)
     .await
     .expect("generic links must be readable");
-    assert_eq!(generic_link_count, 3);
+    assert_eq!(generic_link_count, 1);
 
     let account_target = sqlx::query_scalar::<_, String>(
         r#"SELECT constraint_usage.table_name

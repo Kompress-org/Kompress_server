@@ -158,7 +158,7 @@ impl Table {
         let types: HashMap<_, _> = columns.iter()
             .map(|column| (column.physical_name.clone(), column.field_type.clone())).collect();
         let required = types.keys().cloned().chain(["row_revision".to_owned()]).collect();
-        let (select, _) = stored_row_select(tx, id, &required, &types, &columns, "live.").await?;
+        let select = stored_row_select(tx, id, &required, &types, &columns, "live.").await?;
         Ok(Self {
             id, name: table.table_name, schema: table.schema_id, revision, source,
             columns, types, required, select, ledgers, local_dynamic,

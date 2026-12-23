@@ -1707,7 +1707,11 @@ fn journal_conversion_request(
     }
     // The server never picks a rate for the ledger on its own.
     let Some(conversion_options) = conversion_options else {
-        return Err(rate_selection_required(money.currency().iso_alpha_code));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-c5f60a2e91d8",
+            &[("v0", money.currency().iso_alpha_code.to_string())],
+        ));
     };
     Ok(Some(ConversionRequest {
         profile_name: relations.profile_name().to_string(),
@@ -1760,21 +1764,6 @@ async fn prepare_journal_amount(
         conversion_evidence_id: Some(conversion.evidence_id),
         conversion_table_definition_id: Some(conversion.table_definition_id),
     })
-}
-
-fn rate_selection_required(currency: &str) -> Status {
-    let mut status = crate::i18n::status_args(
-        tonic::Code::FailedPrecondition,
-        "server-template-c5f60a2e91d8",
-        &[("v0", currency.to_string())],
-    );
-    status.metadata_mut().insert(
-        common::grpc_error::ERROR_REASON_METADATA_KEY,
-        tonic::metadata::MetadataValue::from_static(
-            common::grpc_error::RATE_SELECTION_REQUIRED_REASON,
-        ),
-    );
-    status
 }
 
 /// Claim the identifier of the line before inserting it, so its conversion evidence

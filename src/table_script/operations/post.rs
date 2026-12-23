@@ -155,15 +155,14 @@ pub(crate) async fn store_table_script(
             &[("v0", format!("{}", request.target_column))],
         ));
     }
-    let target_is_conversion = sqlx::query_scalar!(
+    let target_is_rate_or_proof = sqlx::query_scalar!(
         r#"SELECT EXISTS (
              SELECT 1 FROM table_definition_columns target
              WHERE target.table_definition_id = $1 AND target.physical_name = $2
-               AND target.generated_role IN ($3, $4, $5, $6)
+               AND target.generated_role IN ($3, $4, $5)
          ) AS "exists!""#,
         table_def.id,
         &request.target_column,
-        crate::table_definition::models::companion_role::CONVERTED,
         crate::table_definition::models::companion_role::CONVERSION,
         crate::table_definition::models::companion_role::EXCHANGE_RATE,
         crate::table_definition::models::companion_role::EXCHANGE_RATE_DATE,
@@ -171,7 +170,7 @@ pub(crate) async fn store_table_script(
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    if target_is_conversion {
+    if target_is_rate_or_proof {
         return Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-294fd4d93c2b",

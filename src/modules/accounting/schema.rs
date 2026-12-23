@@ -11,7 +11,7 @@ use crate::catalog::shared::typed_column::{
 };
 use crate::column_types::registry::ColumnTypeSpec;
 use crate::table_definition::models::{
-    ColumnDeclaration, DEFAULT_CURRENCY_COLUMN, ExpandedColumn, companion_role,
+    ColumnDeclaration, DEFAULT_CURRENCY_COLUMN, ExpandedColumn,
 };
 
 /// The column of `ledger_accounts` holding an account's currency.
@@ -34,11 +34,7 @@ pub const ACCOUNTING_NAME_COLUMN: &str = ACCOUNTING_NAME_SPEC.name();
 pub const ACCOUNTING_TAX_POINT_DATE_COLUMN: &str = ACCOUNTING_TAX_POINT_DATE_SPEC.name();
 pub const ACCOUNTING_DEBIT_COLUMN: &str = ACCOUNTING_DEBIT_SPEC.name();
 pub const ACCOUNTING_CREDIT_COLUMN: &str = ACCOUNTING_CREDIT_SPEC.name();
-/// The link to the conversion behind the row's posted amount.
-pub const ACCOUNTING_CONVERSION_COLUMN: &str = "conversion";
-pub const ACCOUNTING_RATE_MODE_COLUMN: &str = "rate mode";
-pub const ACCOUNTING_RATE_DATE_COLUMN: &str = "rate date";
-pub const ACCOUNTING_RATE_COLUMN: &str = "rate";
+
 pub fn has_accounting_column(columns: &[ColumnDeclaration]) -> bool {
     columns.iter().any(|column| {
         column.field_type == FieldType::Accounting(AccountingField::Accounting)
@@ -186,51 +182,6 @@ pub(crate) fn expand_column(
             });
             declaration.required = generated_name == ACCOUNT_API_COLUMN;
             expanded.push(ExpandedColumn::declared(declaration));
-        }
-        // Only a profile with exchange rates can post through a conversion.
-        if context.selected_modules.contains(&"exchange_rates") {
-            claimed.insert(ACCOUNTING_CONVERSION_COLUMN.to_string());
-            let name = aliases.of(ACCOUNTING_CONVERSION_COLUMN);
-            if requested_names.contains(&canonical_alias(name))
-                || !generated_names.insert(canonical_alias(name))
-            {
-                return Err(crate::i18n::status_args(
-                    tonic::Code::InvalidArgument,
-                    "server-template-34c320955266",
-                    &[("v0", format!("{}", name))],
-                ));
-            }
-            let mut conversion = ColumnDeclaration::new(
-                name,
-                FieldType::Link(crate::column_types::conversion::CONVERSIONS_TABLE.into()),
-            );
-            conversion.link_mode = common::proto::kompress::table_definition::LinkMode::Copied;
-            expanded.push(ExpandedColumn {
-                definition: conversion,
-                generated_from: Some(aliases.of(ACCOUNTING_DEBIT_COLUMN).to_string()),
-                generated_role: Some(companion_role::CONVERSION),
-            });
-            for (default_name, field_type, role) in [
-                (ACCOUNTING_RATE_MODE_COLUMN, FieldType::ExchangeRates(common::field_type::ExchangeRatesField::RateMode), companion_role::RATE_MODE),
-                (ACCOUNTING_RATE_DATE_COLUMN, FieldType::Date, companion_role::RATE_DATE),
-                (ACCOUNTING_RATE_COLUMN, FieldType::Link(crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME.into()), companion_role::RATE),
-            ] {
-                claimed.insert(default_name.to_string());
-                let name = aliases.of(default_name);
-                if requested_names.contains(&canonical_alias(name)) || !generated_names.insert(canonical_alias(name)) {
-                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-34c320955266", &[("v0", name.to_string())]));
-                }
-                let mut definition = ColumnDeclaration::new(name, field_type);
-                if matches!(definition.field_type, FieldType::Link(_)) {
-                    definition.link_mode = common::proto::kompress::table_definition::LinkMode::Copied;
-                }
-                definition.required = role == companion_role::RATE_MODE;
-                expanded.push(ExpandedColumn {
-                    definition,
-                    generated_from: Some(aliases.of(ACCOUNTING_DEBIT_COLUMN).to_string()),
-                    generated_role: Some(role),
-                });
-            }
         }
         return Ok(Some(expanded));
     }

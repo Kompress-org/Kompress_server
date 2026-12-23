@@ -779,7 +779,6 @@ server-58499f9e8286 = Pri vytváraní zápisu sa vyžaduje názov
 server-f7d4cb894b48 = Identifikátor zápisu musí byť kladný
 server-25e03c45c4b1 = Hodnota page_token je neplatná
 server-e246419892b9 = Pole conversion_options je povolené iba vtedy, keď riadok vyžaduje menový prevod
-server-30a56175b207 = Pole conversion_options je povolené iba pre tabuľku s povoleným ACCOUNTING
 server-d9d3478376df = Vložený účtovný riadok nie je dostupný
 server-0bbc41a123e2 = Účtovný názov nesmie byť prázdny ani mať medzery na začiatku či konci
 server-51c4bc11fac5 = Dátum dodania je povinný
@@ -1316,7 +1315,6 @@ server-f3280b1a34bd = Operácia je staršia než povolených 24 hodín
 server-0085437c4245 = Čas vytvorenia operácie je viac než hodinu v budúcnosti
 server-eef4a543bd2b = Prihlásený používateľ sa nenašiel
 server-4c80be225b13 = Účtovný zdrojový riadok je povinný
-server-626549e9da69 = Pole conversion_options je povinné
 server-2a721fbefb6f = Import neobsahuje pripravené riadky
 server-f474cd7e646b = Aktualizácia účtovného zdroja je povinná
 server-b1aac18444bd = Potvrdená aktualizácia je povinná
@@ -2642,26 +2640,15 @@ server-row-currency-invalid = Stĺpec '{ $v0 }' má neplatné nastavenie meny.
 
 server-row-currency-other-column = Stĺpec '{ $v0 }' má menu v každom riadku, môže teda používať iba vlastný stĺpec meny.
 
-server-conversion-not-money = Prepočítať sa dajú iba peňažné stĺpce: '{ $v0 }'.
-server-conversion-global = Globálne tabuľky nemôžu prepočítavať peniaze: '{ $v0 }'.
-server-conversion-date = '{ $v0 }' sa prepočítava podľa dátumu v '{ $v1 }', čo musí byť povinný dátumový stĺpec tejto tabuľky.
-server-conversion-target = '{ $v0 }' sa nedá prepočítať na { $v2 }: suma alebo cieľ musí byť v účtovnej mene { $v1 }.
 server-conversion-no-rate-pair = { $v0 } sa nedá prepočítať na { $v1 }: jedna z mien musí byť účtovná mena { $v2 }.
 server-conversion-generated = '{ $v0 }' vypĺňa server pri uložení riadka.
-server-conversion-no-date = '{ $v0 }' potrebuje na prepočet dátum v '{ $v1 }'.
-server-conversion-removal = '{ $v0 }' sa nedá odstrániť: závisí od neho prepočet stĺpca '{ $v1 }'.
-server-conversion-final = { $v0 } už má svoj výmenný kurz (doklad č. { $v1 }). Zapísaný prepočet nemožno zmeniť; zadajte nový riadok.
 server-exchange-rate-definition = V tabuľke profilu použite najviac jeden EXCHANGE_RATE. Priraďte mu stĺpec meny riadka a povinný stĺpec dátumu.
 server-conversion-close-without-rate = { $v0 } riadkov do konca obdobia stále nemá kurz: { $v1 }. Pred uzavretím im zvoľte kurz.
 
-server-conversion-rate-mode = Stĺpec { $v0 } obsahuje neplatný režim kurzu.
-server-conversion-choice-required = Stĺpec { $v0 } je povinný pre režim v stĺpci { $v1 }.
-server-conversion-choice-empty = Stĺpec { $v0 } musí byť prázdny pre režim v stĺpci { $v1 }.
 server-conversion-choice-future = Dátum kurzu v stĺpci { $v0 } nesmie byť neskorší než rozhodný dátum riadka.
 server-conversion-choice-rate = Stĺpec { $v0 } musí odkazovať na existujúci uložený kurz.
 server-conversion-choice-pair = Uložený kurz v stĺpci { $v0 } má iný menový pár.
 server-conversion-choice-date-mismatch = Dátum v stĺpci { $v0 } sa musí zhodovať s dátumom uloženého kurzu v stĺpci { $v1 }.
-server-conversion-choice-publication = Stĺpec { $v0 } musí obsahovať skutočný deň zverejnenia kurzu.
 
 server-quantity-ledger-invalid-correction = Oprava musí odkazovať na pôvodný záznam v rovnakom profile a množstevnom toku.
 

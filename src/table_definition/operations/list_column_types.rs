@@ -188,7 +188,7 @@ mod tests {
     #[tokio::test]
     async fn compound_types_are_creation_only_and_have_no_sql_type() {
         let types = column_types().await;
-        for name in ["accounting"] {
+        for name in ["accounting", "exchange_rate"] {
             let entry = find(&types, name);
             assert!(entry.compound, "`{name}` should be compound");
             assert!(entry.creation_only, "`{name}` should be creation-only");
@@ -245,10 +245,6 @@ mod tests {
                 ("debit", "money", false),
                 ("credit", "money", false),
                 ("account", "link(ledger_accounts)", false),
-                ("conversion", "link(conversions)", false),
-                ("rate mode", "exchange_rate_mode", false),
-                ("rate date", "date", false),
-                ("rate", "link(custom_rates)", false),
             ]
         );
     }

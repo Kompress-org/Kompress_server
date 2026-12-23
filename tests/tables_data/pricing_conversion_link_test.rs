@@ -623,7 +623,7 @@ async fn same_currency_acceptance_keeps_empty_link_and_original_revision() {
 
 #[tokio::test]
 #[serial(db)]
-async fn blueprint_round_trip_preserves_pricing_and_accounting_companion_roles() {
+async fn blueprint_round_trip_preserves_conversion_links_only_for_pricing() {
     let f = Fixture::new(true, false, "EUR").await;
     f.binding().await.unwrap();
     crate::common::provision_accounting(&f.db, &f.profile).await;
@@ -696,10 +696,10 @@ async fn blueprint_round_trip_preserves_pricing_and_accounting_companion_roles()
         }))
         .await
         .unwrap();
-    for table in ["sales", "invoices"] {
+    for (table, expected) in [("sales", 1), ("invoices", 0)] {
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM table_definition_columns c JOIN table_definitions d ON d.id = c.table_definition_id JOIN schemas s ON s.id = d.schema_id WHERE s.name = $1 AND d.table_name = $2 AND c.generated_role = 'conversion' AND c.generated_from_physical_column IS NOT NULL")
             .bind(&target).bind(table).fetch_one(&f.db).await.unwrap();
-        assert_eq!(count, 1, "{table}");
+        assert_eq!(count, expected, "{table}");
     }
 }
 

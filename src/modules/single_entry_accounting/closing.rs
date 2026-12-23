@@ -536,7 +536,6 @@ pub(super) async fn close(
     }
     require_checklist(&checklist(connection, schema, period.id).await?)?;
     crate::column_types::exchange_rate::require_rates_until(connection, schema, period.ends_on).await?;
-    crate::column_types::conversion::require_converted_until(connection, schema, period.ends_on).await?;
     let mut result = statements::preview(connection, schema, period.id).await?;
     preview_matches(&request.expected_fingerprint, &result.fingerprint)?;
     let closed_at: jiff_sqlx::Timestamp = sqlx::query_scalar!(r#"SELECT CURRENT_TIMESTAMP AS "closed_at!: jiff_sqlx::Timestamp""#)

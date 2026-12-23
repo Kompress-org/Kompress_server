@@ -2,7 +2,7 @@ use super::*;
 use crate::capabilities::contracts::{BlueprintActionKind, BlueprintOperation, BlueprintStep};
 use crate::capabilities::runtime::ModuleImportPlan;
 use crate::capabilities::{
-    CapabilityRegistry, ColumnContract, ConversionContract, CreatedColumn, CreatedTables,
+    CapabilityRegistry, ColumnContract, CreatedColumn, CreatedTables,
     LinkContract, ProjectionContract, ScriptContract, TableContract, ValidationContract,
 };
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
@@ -794,7 +794,7 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
         {
             selected.require_modules(&[common::company_registry::DIRECTORY_MODULE])?;
         }
-        if table.columns.iter().any(|column| column.conversion.is_some() || column.exchange_rate.is_some()) {
+        if table.columns.iter().any(|column| column.exchange_rate.is_some()) {
             selected.require_modules(&["exchange_rates"])?;
         }
     }
@@ -1666,24 +1666,6 @@ async fn load_table_contract(
             overridable: row.overridable,
         })).collect::<Result<Vec<_>, Status>>()?;
     projections.sort();
-    let mut conversions = sqlx::query!(
-        "SELECT amount.physical_name AS amount, converted.physical_name AS converted,
-                link.physical_name AS link, date_column.physical_name AS date
-         FROM table_definition_conversions conversion
-         JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
-         JOIN table_definition_columns converted ON converted.id = conversion.converted_column_id
-         JOIN table_definition_columns link ON link.id = conversion.link_column_id
-         JOIN table_definition_columns date_column ON date_column.id = conversion.date_column_id
-         WHERE amount.table_definition_id = $1",
-        id,
-    ).fetch_all(&mut **tx).await.map_err(internal("Failed to load blueprint conversions"))?
-        .into_iter().map(|row| ConversionContract {
-            amount_physical_column: row.amount,
-            converted_physical_column: row.converted,
-            link_physical_column: row.link,
-            date_physical_column: row.date,
-        }).collect::<Vec<_>>();
-    conversions.sort();
     let validations = sqlx::query!("SELECT data_key, config, locked FROM table_validation_rules WHERE table_def_id = $1 ORDER BY data_key", id)
         .fetch_all(&mut **tx).await.map_err(internal("Failed to load blueprint validations"))?
         .into_iter().map(|row| ValidationContract { data_key: row.data_key, config: row.config, locked: row.locked }).collect();
@@ -1723,7 +1705,6 @@ async fn load_table_contract(
         columns,
         links,
         projections,
-        conversions,
         ledger_postings: crate::ledgers::posting::export(tx, id).await?,
         validations,
         scripts,
@@ -1949,35 +1930,6 @@ async fn plan_in_tx(
     let accounting_currency = prospective
         .plan_accounting_currency(tx, target_schema_id, &blueprint.profile.settings)
         .await?;
-    for table in &blueprint.tables {
-        let own_columns = table
-            .columns
-            .iter()
-            .filter(|column| column.linked_value.is_none())
-            .map(|column| models::ColumnDeclaration::from_request(column.to_definition()))
-            .collect::<Result<Vec<_>, _>>()?;
-        let declared = crate::column_types::conversion::declared(&own_columns, table.global)?;
-        if declared.is_empty() {
-            continue;
-        }
-        let aliases = models::GeneratedAliases::new(&creation_aliases(
-            table,
-            &own_columns,
-            &prospective,
-        )?)?;
-        let expanded =
-            models::expand_generated_columns_with_modules(own_columns, &aliases, &prospective)?
-                .into_iter()
-                .map(|column| column.definition)
-                .collect::<Vec<_>>();
-        for conversion in &declared {
-            crate::column_types::conversion::validate_declared(
-                conversion,
-                &expanded,
-                accounting_currency.map(|currency| currency.iso_alpha_code),
-            )?;
-        }
-    }
     let modules = prospective
         .plan_profile_blueprint(
             tx,
@@ -2466,7 +2418,6 @@ fn copy_scalar(column: &ColumnDeclaration) -> Option<&FieldType> {
     // A copy inherits a single stored value, without domain behaviour or ledger effects.
     (column.linked_value.is_none()
         && column.row_currency.is_none()
-        && column.conversion.is_none()
         && column.accounting.is_none()
         && column.exchange_rate.is_none()
         && !column.quantity_ledger
@@ -3886,7 +3837,6 @@ mod tests {
             columns,
             links: Vec::new(),
             projections: Vec::new(),
-            conversions: Vec::new(),
             ledger_postings: Vec::new(),
             validations: Vec::new(),
             scripts: Vec::new(),

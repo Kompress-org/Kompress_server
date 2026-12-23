@@ -25,7 +25,6 @@ const ACTIVE_DEFAULT_INDEX: &str = "currency_rate_sources_active_default";
 pub(super) const COLUMN_TYPES: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::compound(FieldType::ExchangeRates(ExchangeRatesField::ExchangeRate)),
     ColumnTypeSpec::generated(FieldType::ExchangeRates(ExchangeRatesField::Source)),
-    ColumnTypeSpec::generated(FieldType::ExchangeRates(ExchangeRatesField::RateMode)),
     ColumnTypeSpec::generated(FieldType::ExchangeRates(ExchangeRatesField::Currency)),
 ];
 
@@ -35,7 +34,7 @@ pub(super) fn storage_type(field_type: &FieldType) -> Option<Storage> {
     };
     match kind {
         ExchangeRatesField::ExchangeRate => None,
-        ExchangeRatesField::Source | ExchangeRatesField::Currency | ExchangeRatesField::RateMode => Some(Storage::Text),
+        ExchangeRatesField::Source | ExchangeRatesField::Currency => Some(Storage::Text),
     }
 }
 

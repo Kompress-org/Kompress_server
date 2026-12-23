@@ -779,7 +779,6 @@ server-58499f9e8286 = Journal name is required when creating a journal
 server-f7d4cb894b48 = Journal ID must be positive
 server-25e03c45c4b1 = page_token is invalid
 server-e246419892b9 = conversion_options is allowed only when the line requires currency conversion
-server-30a56175b207 = conversion_options is allowed only for an ACCOUNTING-enabled table
 server-d9d3478376df = Inserted accounting row is unavailable
 server-0bbc41a123e2 = Accounting name must be non-empty and cannot have surrounding whitespace
 server-51c4bc11fac5 = Tax point date is required
@@ -1316,7 +1315,6 @@ server-f3280b1a34bd = Operation is older than the maximum age of 24 hours
 server-0085437c4245 = Operation creation time is more than one hour in the future
 server-eef4a543bd2b = Authenticated user not found
 server-4c80be225b13 = Accounting source row is required
-server-626549e9da69 = conversion_options is required
 server-2a721fbefb6f = Import contains no staged rows
 server-f474cd7e646b = Accounting source update is required
 server-b1aac18444bd = Confirmed update is required
@@ -2642,26 +2640,15 @@ server-row-currency-invalid = Column '{ $v0 }' has an invalid currency setup.
 
 server-row-currency-other-column = Column '{ $v0 }' has its currency per row, so it can only use its own currency column.
 
-server-conversion-not-money = Only money columns can be converted: '{ $v0 }'.
-server-conversion-global = Global tables cannot convert money: '{ $v0 }'.
-server-conversion-date = '{ $v0 }' converts using the date in '{ $v1 }', which must be a required date column of this table.
-server-conversion-target = '{ $v0 }' cannot convert to { $v2 }: the amount or the target must be in the accounting currency { $v1 }.
 server-conversion-no-rate-pair = { $v0 } cannot convert to { $v1 }: one of them must be the accounting currency { $v2 }.
 server-conversion-generated = '{ $v0 }' is filled by the server when the row is saved.
-server-conversion-no-date = '{ $v0 }' needs a date in '{ $v1 }' to convert.
-server-conversion-removal = Cannot remove '{ $v0 }': the conversion of '{ $v1 }' depends on it.
-server-conversion-final = { $v0 } already has its exchange rate (proof #{ $v1 }). A written conversion cannot be changed; enter a new row instead.
 server-exchange-rate-definition = Use at most one EXCHANGE_RATE in a profile table. Bind it to a row currency column and a required date column.
 server-conversion-close-without-rate = { $v0 } row(s) up to the period end still have no exchange rate: { $v1 }. Choose a rate for them before closing.
 
-server-conversion-rate-mode = Column { $v0 } has an invalid rate mode.
-server-conversion-choice-required = Column { $v0 } is required for the mode in { $v1 }.
-server-conversion-choice-empty = Column { $v0 } must be empty for the mode in { $v1 }.
 server-conversion-choice-future = The rate in column { $v0 } cannot be dated after the row basis date.
 server-conversion-choice-rate = Column { $v0 } must link to an existing saved exchange rate.
 server-conversion-choice-pair = The saved rate in column { $v0 } has a different currency pair.
 server-conversion-choice-date-mismatch = The date in { $v0 } must equal the saved rate date in { $v1 }.
-server-conversion-choice-publication = Column { $v0 } must contain a real publication day.
 
 server-quantity-ledger-invalid-correction = A correction must reference an original entry in the same profile and quantity stream.
 

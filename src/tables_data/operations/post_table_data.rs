@@ -532,10 +532,6 @@ async fn post_table_data_attempt(
     )
     .await?;
 
-    let currency_sources = crate::column_types::row_currency::CurrencySources::load(
-        &mut **tx, table_def.id, &table_def.mappings,
-    ).await?;
-
     crate::column_types::row_currency::settle_row_currencies(
         &mut *tx,
         table_def.id,
@@ -692,21 +688,6 @@ async fn post_table_data_attempt(
     let quantity_reconciliation_ms = quantity_reconciliation_started.elapsed().as_millis();
 
     stored.save_temporal_inputs(tx).await?;
-    crate::column_types::conversion::settle(
-        &mut *tx,
-        &table_def.conversions,
-        &currency_sources,
-        crate::column_types::conversion::SaveContext {
-            profile_name: &profile_name,
-            table_definition_id: table_def.id,
-            source: &table_def.source,
-            names: &table_def.names,
-            record_id: inserted_id,
-            actor: selected_by_user_id,
-        },
-        None,
-    )
-    .await?;
 
     let row_revision = stored.revision(tx).await?;
     let capability_output = crate::capabilities::registry()

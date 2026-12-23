@@ -60,7 +60,6 @@ pub(crate) fn typed_linked_value(
             fill: common::proto::kompress::common::CurrencyFill::Manual as i32,
             ..Default::default()
         })),
-        conversion: None,
         ledger_postings: Vec::new(),
         accounting: None,
         exchange_rate: None,
@@ -301,9 +300,6 @@ fn rename(
                     replace(date, old, new);
                 }
             }
-            if let Some(conversion) = &mut column.conversion {
-                replace(&mut conversion.date_column, old, new);
-            }
             if let Some(currency) = &mut column.row_currency {
                 replace(&mut currency.column, old, new);
             }
@@ -486,7 +482,7 @@ pub(crate) async fn record_unique(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common::blueprint::{ConversionDeclaration, LedgerPostingDeclaration, LinkedValueDeclaration, RowCurrencyDeclaration};
+    use common::blueprint::{LedgerPostingDeclaration, LinkedValueDeclaration, RowCurrencyDeclaration};
     use common::proto::kompress::table_definition::LinkMode;
     use common::row_currency::CurrencySource;
 
@@ -509,9 +505,6 @@ mod tests {
                 source: CurrencySource { link_column: "Date".into(), source_column: "Date".into() },
             },
         });
-        amount.conversion = Some(ConversionDeclaration {
-            column: String::new(), target_currency: "EUR".into(), date_column: "Date".into(),
-        });
         amount.ledger_postings.push(LedgerPostingDeclaration {
             link_column: "Date".into(), target_column: "Date".into(), date_column: Some("Date".into()),
             direction: Default::default(),
@@ -524,7 +517,6 @@ mod tests {
         let amount = &recipe.columns[1];
         assert_eq!(recipe.columns[0].name, "Changed");
         assert_eq!(amount.row_currency.as_ref().unwrap().column, "Changed");
-        assert_eq!(amount.conversion.as_ref().unwrap().date_column, "Changed");
         assert_eq!(amount.ledger_postings[0].link_column, "Changed");
         assert_eq!(amount.ledger_postings[0].date_column.as_deref(), Some("Changed"));
         assert_eq!(amount.ledger_postings[0].target_column, "Date");

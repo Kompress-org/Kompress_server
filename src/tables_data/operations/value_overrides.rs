@@ -300,7 +300,7 @@ pub(super) async fn records(
     let columns = load_table_column_mappings(&mut *connection, table_definition_id, &[]).await.map_err(internal)?;
     let names = ColumnNames::from_mappings(&columns)?;
     let types = columns.iter().map(|c| (c.physical_name.clone(), c.field_type.clone())).collect();
-    let (select, _) = stored_row_select(connection, table_definition_id, &required, &types, &columns, "live.").await?;
+    let select = stored_row_select(connection, table_definition_id, &required, &types, &columns, "live.").await?;
     let source = crate::catalog::shared::table_source::load(&mut *connection, table_definition_id).await?;
     let relation = source.overrides_sql().map(str::to_owned).unwrap_or_else(|| source.read_sql());
     let copies = by_row.values().flatten().filter(|e| e.source_column.is_some())

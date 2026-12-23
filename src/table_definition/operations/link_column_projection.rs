@@ -561,7 +561,6 @@ async fn resolve_source_column(
                     ..Default::default()
                 }
             })),
-            conversion: None,
             ledger_postings: Vec::new(),
             accounting: None,
             exchange_rate: None,
@@ -802,7 +801,6 @@ mod tests {
                 ..Default::default()
             }),
             row_currency: None,
-            conversion: None,
             ledger_postings: Vec::new(),
             ..Default::default()
         })
@@ -842,7 +840,6 @@ mod tests {
                 ..Default::default()
             }),
             row_currency: None,
-            conversion: None,
             ledger_postings: Vec::new(),
             ..Default::default()
         };
@@ -871,14 +868,12 @@ mod tests {
                 ..Default::default()
             }),
             row_currency: None,
-            conversion: None,
             ledger_postings: Vec::new(),
             ..Default::default()
         };
         let mut invalid = vec![ColumnDefinition {
             linked_value: None,
             row_currency: None,
-            conversion: None,
             ledger_postings: Vec::new(),
             ..valid.clone()
         }];
@@ -918,7 +913,6 @@ mod tests {
                     ..Default::default()
                 }),
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 ..valid.clone()
             });

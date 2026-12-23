@@ -658,7 +658,7 @@ async fn guard_locked_row(
     let mut required_columns: std::collections::HashSet<String> =
         logical_types.keys().cloned().collect();
     required_columns.extend(["id", "deleted", "row_revision"].map(str::to_string));
-    let (columns_clause, _) = crate::catalog::shared::row_data::stored_row_select(
+    let columns_clause = crate::catalog::shared::row_data::stored_row_select(
         &mut **tx,
         target.table_definition_id,
         &required_columns,

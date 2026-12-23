@@ -4534,7 +4534,6 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
                     ..Default::default()
                 }),
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 ..Default::default()
             }],

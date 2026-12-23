@@ -628,7 +628,7 @@ pub(crate) async fn repost_column(
         .iter()
         .map(|column| (column.physical_name.clone(), column.field_type.clone()))
         .collect();
-    let (columns_clause, _) = stored_row_select(
+    let columns_clause = stored_row_select(
         &mut **tx,
         table_definition_id,
         &required_columns,
