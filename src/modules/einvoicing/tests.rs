@@ -121,6 +121,7 @@ pub(super) mod database {
 
     use common::proto::kompress::einvoicing as api;
     use common::proto::kompress::table_definition as td;
+    use common::proto::kompress::table_script::{PostTableScriptRequest, ScriptEnforcement};
     use common::proto::kompress::tables_data::PostTableDataRequest;
     use common::proto::kompress::xml as xml_api;
     use jiff::civil::date;
@@ -129,7 +130,7 @@ pub(super) mod database {
 
     use crate::db::DatabaseContext;
     use crate::modules::einvoicing::{archive, incoming, incoming_invoice, presets, service, storage};
-    use crate::modules::xml::tests::database::{PROFILE, create_table, setup};
+    use crate::modules::xml::tests::database::{PROFILE, setup};
 
     const UBL: &str = "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2";
     const CAC: &str = "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2";
@@ -224,19 +225,7 @@ pub(super) mod database {
     fn amount(path: &str, column: &str) -> [xml_api::XmlMappingNode; 2] {
         [
             node(path, column),
-            with_default(&format!("{path}/@currencyID"), "Currency code", "EUR"),
-        ]
-    }
-
-    fn line_amount(path: &str, column: &str) -> [xml_api::XmlMappingNode; 2] {
-        [
-            node(path, column),
-            linked(
-                &format!("{path}/@currencyID"),
-                "Invoice",
-                "Currency code",
-                "EUR",
-            ),
+            constant(&format!("{path}/@currencyID"), "EUR"),
         ]
     }
 
@@ -283,11 +272,11 @@ pub(super) mod database {
             "einvoice_vat",
             "Invoice",
         ));
-        nodes.extend(line_amount(
+        nodes.extend(amount(
             "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount",
             "Taxable amount",
         ));
-        nodes.extend(line_amount(
+        nodes.extend(amount(
             "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount",
             "Tax amount",
         ));
@@ -299,6 +288,10 @@ pub(super) mod database {
             node(
                 "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:Percent",
                 "VAT rate",
+            ),
+            node(
+                "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:TaxExemptionReason",
+                "Exemption reason",
             ),
             constant(
                 "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cac:TaxScheme/cbc:ID",
@@ -331,7 +324,7 @@ pub(super) mod database {
                 "C62",
             ),
         ]);
-        nodes.extend(line_amount(
+        nodes.extend(amount(
             "cac:InvoiceLine/cbc:LineExtensionAmount",
             "Line amount",
         ));
@@ -350,7 +343,7 @@ pub(super) mod database {
                 "VAT",
             ),
         ]);
-        nodes.extend(line_amount(
+        nodes.extend(amount(
             "cac:InvoiceLine/cac:Price/cbc:PriceAmount",
             "Unit price",
         ));
@@ -471,6 +464,77 @@ pub(super) mod database {
     const RECEIVED_INVOICE: &str = "Peppol invoice (received)";
     const RECEIVED_CREDIT_NOTE: &str = "Peppol credit note (received)";
 
+    /// Every amount is in EUR and rounds to cents in its column. A unit price
+    /// may be finer than a cent, so it keeps the decimals it was given.
+    async fn create_table(db: &DatabaseContext, name: &str, columns: &[(&str, &str)]) {
+        let columns = columns
+            .iter()
+            .map(|(name, field_type)| {
+                let mut column = td::ColumnDefinition {
+                    name: name.to_string(),
+                    field_type: field_type.to_string(),
+                    ..Default::default()
+                };
+                if *field_type == "money" {
+                    column.currency = "EUR".into();
+                }
+                if *field_type == "money" && *name != "Unit price" {
+                    column.rounding = td::MoneyRounding::HalfUp.into();
+                }
+                column
+            })
+            .collect();
+        crate::table_definition::post_table_definition(
+            db,
+            td::PostTableDefinitionRequest {
+                profile_name: PROFILE.into(),
+                table_name: name.into(),
+                columns,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    /// The amount columns are in EUR, so an invoice in another currency must
+    /// not be saved as if it were.
+    async fn only_in_eur(db: &DatabaseContext) {
+        use crate::table_validation::repo;
+        use common::proto::kompress::table_validation::{AllowedValues, FieldValidation};
+
+        let mut tx = db.begin().await.unwrap();
+        let table = repo::get_table_def_id(&mut *tx, PROFILE, "einvoices").await.unwrap();
+        let column = repo::resolve_column_alias(&mut *tx, table, "Currency code").await.unwrap().unwrap();
+        let rule = FieldValidation {
+            data_key: column.clone(),
+            allowed_values: Some(AllowedValues {
+                values: vec!["EUR".into()],
+                allow_empty: true,
+                case_insensitive: false,
+            }),
+            ..Default::default()
+        };
+        repo::store_field_validation(&mut tx, table, &column, rule, repo::RequiredSettingSource::Unchanged, None)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    /// Rounding belongs to the columns, so no formula rounds.
+    const FORMULAS: [(&str, &str, &str); 10] = [
+        ("einvoice_lines", "Line amount", r#"(money-mul (steel_get_column "Unit price") (steel_get_column "Quantity"))"#),
+        ("einvoice_lines", "VAT category", r#"(steel_get_column "VAT row" "VAT category")"#),
+        ("einvoice_lines", "VAT rate", r#"(steel_get_column "VAT row" "VAT rate")"#),
+        ("einvoice_vat", "Taxable amount", r#"(steel_related_aggregate "sum" "einvoice_lines" "Line amount" "einvoice_lines")"#),
+        ("einvoice_vat", "Tax amount", r#"(money-mul (steel_get_column "Taxable amount") (decimal-div (steel_get_column "VAT rate") 100))"#),
+        ("einvoices", "Line total", r#"(steel_related_aggregate "sum" "einvoice_lines" "Line amount" "einvoice_lines")"#),
+        ("einvoices", "Tax exclusive total", r#"(steel_related_aggregate "sum" "einvoice_vat" "Taxable amount" "einvoice_vat")"#),
+        ("einvoices", "Tax total", r#"(steel_related_aggregate "sum" "einvoice_vat" "Tax amount" "einvoice_vat")"#),
+        ("einvoices", "Tax inclusive total", r#"(money-add (steel_get_column "Tax exclusive total") (steel_get_column "Tax total"))"#),
+        ("einvoices", "Payable amount", r#"(steel_get_column "Tax inclusive total")"#),
+    ];
+
     /// Builds the SK eFaktúra setup through the generic APIs only. The bundled
     /// preset is this profile's blueprint.
     pub(in crate::modules::einvoicing) async fn build_preset(db: &DatabaseContext) {
@@ -512,11 +576,24 @@ pub(super) mod database {
                 ("IBAN", "text"),
                 ("Payment provider ID", "text"),
                 ("Payment ID", "text"),
-                ("Line total", "numeric"),
-                ("Tax exclusive total", "numeric"),
-                ("Tax total", "numeric"),
-                ("Tax inclusive total", "numeric"),
-                ("Payable amount", "numeric"),
+                ("Line total", "money"),
+                ("Tax exclusive total", "money"),
+                ("Tax total", "money"),
+                ("Tax inclusive total", "money"),
+                ("Payable amount", "money"),
+            ],
+        )
+        .await;
+        create_table(
+            db,
+            "einvoice_vat",
+            &[
+                ("Invoice", "link(einvoices)"),
+                ("Taxable amount", "money"),
+                ("Tax amount", "money"),
+                ("VAT category", "text"),
+                ("VAT rate", "numeric"),
+                ("Exemption reason", "text"),
             ],
         )
         .await;
@@ -529,25 +606,33 @@ pub(super) mod database {
                 ("Item", "text"),
                 ("Quantity", "numeric"),
                 ("Unit", "text"),
-                ("Unit price", "numeric"),
-                ("Line amount", "numeric"),
+                ("Unit price", "money"),
+                ("Line amount", "money"),
+                ("VAT row", "link(einvoice_vat)"),
                 ("VAT category", "text"),
                 ("VAT rate", "numeric"),
             ],
         )
         .await;
-        create_table(
-            db,
-            "einvoice_vat",
-            &[
-                ("Invoice", "link(einvoices)"),
-                ("Taxable amount", "numeric"),
-                ("Tax amount", "numeric"),
-                ("VAT category", "text"),
-                ("VAT rate", "numeric"),
-            ],
-        )
-        .await;
+        only_in_eur(db).await;
+        for (table, column, script) in FORMULAS {
+            let table = crate::catalog::shared::table_resolution::resolve_visible_table(db, PROFILE, table)
+                .await
+                .unwrap();
+            crate::table_script::post_table_script(
+                db,
+                PostTableScriptRequest {
+                    table_definition_id: table.table_definition_id,
+                    target_column: column.into(),
+                    script: script.into(),
+                    // An imported invoice keeps the supplier's own amounts.
+                    enforcement: ScriptEnforcement::Overridable.into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
         crate::modules::xml::service::put_mapping(db, peppol_mapping(PROFILE))
             .await
             .unwrap();
@@ -646,6 +731,111 @@ pub(super) mod database {
         assert_eq!(exported, bundled);
     }
 
+    async fn values(db: &DatabaseContext, profile: &str, table: &str, id: i64, names: &[&str]) -> Vec<String> {
+        let row = crate::tables_data::operations::get_table_data(
+            db,
+            common::proto::kompress::tables_data::GetTableDataRequest {
+                profile_name: profile.into(),
+                table_name: table.into(),
+                id,
+            },
+        )
+        .await
+        .unwrap();
+        names.iter().map(|name| row.data[*name].clone()).collect()
+    }
+
+    const TOTALS: [&str; 5] =
+        ["Line total", "Tax exclusive total", "Tax total", "Tax inclusive total", "Payable amount"];
+
+    #[sqlx::test(migrations = false)]
+    async fn the_bundled_preset_calculates_the_invoice_from_its_lines(pool: sqlx::PgPool) {
+        use crate::modules::xml::service as xml;
+
+        let (db, writer) = setup(&pool, &[]).await;
+        let profile = "vat_invoice";
+        import_blueprint(&db, profile, presets::SK_EFAKTURA, writer.actor).await;
+        let invoice = insert(&db, profile, "einvoices", &[("Number", "VAT-1")]).await;
+        assert_eq!(values(&db, profile, "einvoices", invoice, &TOTALS).await, ["0.00"; 5]);
+        let id = invoice.to_string();
+        // The first line rounds to 20.01. Together the two 23 % lines give 20.78, with VAT rounded to 4.78.
+        let mut vat_rows = Vec::new();
+        for (category, rate, reason) in [("S", "23", ""), ("S", "19", ""), ("AE", "0", "Prenesenie daňovej povinnosti")] {
+            vat_rows.push(insert(&db, profile, "einvoice_vat", &[
+                ("Invoice", &id), ("VAT category", category), ("VAT rate", rate), ("Exemption reason", reason),
+            ]).await);
+        }
+        let mut lines = Vec::new();
+        for (number, vat, quantity, price) in
+            [("1", 0, "2", "10.004"), ("2", 0, "1", "0.77"), ("3", 1, "1", "1.00"), ("4", 2, "3", "5.00")]
+        {
+            lines.push(insert(&db, profile, "einvoice_lines", &[
+                ("Invoice", &id), ("VAT row", &vat_rows[vat].to_string()), ("Line ID", number),
+                ("Item", "Stolička"), ("Quantity", quantity), ("Unit price", price),
+            ]).await);
+        }
+        for (line, expected) in lines.iter().zip([
+            ["10.004", "20.01", "S", "23"],
+            ["0.77", "0.77", "S", "23"],
+            ["1.00", "1.00", "S", "19"],
+            ["5.00", "15.00", "AE", "0"],
+        ]) {
+            let names = ["Unit price", "Line amount", "VAT category", "VAT rate"];
+            assert_eq!(values(&db, profile, "einvoice_lines", *line, &names).await, expected);
+        }
+        for (vat, expected) in vat_rows.iter().zip([["20.78", "4.78"], ["1.00", "0.19"], ["15.00", "0.00"]]) {
+            assert_eq!(values(&db, profile, "einvoice_vat", *vat, &["Taxable amount", "Tax amount"]).await, expected);
+        }
+        assert_eq!(
+            values(&db, profile, "einvoices", invoice, &TOTALS).await,
+            ["36.78", "36.78", "4.97", "41.75", "41.75"]
+        );
+
+        let template = xml::template(&db, profile, MAPPING).await.unwrap();
+        let document = xml::export(&db, profile, &template, invoice).await.unwrap();
+        for part in [
+            r#"<cbc:TaxAmount currencyID="EUR">4.97</cbc:TaxAmount>"#,
+            r#"<cbc:PayableAmount currencyID="EUR">41.75</cbc:PayableAmount>"#,
+            r#"<cbc:PriceAmount currencyID="EUR">10.004</cbc:PriceAmount>"#,
+        ] {
+            assert!(document.contains(part), "{part} is missing in {document}");
+        }
+        // Only the reverse charge has a reason, the other rows leave it out.
+        assert_eq!(document.matches("TaxExemptionReason").count(), 2);
+        assert!(document.contains("<cbc:TaxExemptionReason>Prenesenie daňovej povinnosti</cbc:TaxExemptionReason>"));
+        assert!(!document.contains(r#"currencyID="EUR"/>"#));
+
+        // The supplier rounded differently, and those amounts stay.
+        let supplier = document.replace("4.97", "4.98").replace("41.75", "41.76").replace("20.01", "20.00");
+        let (indexer, _receiver) = mpsc::channel(64);
+        let imported = xml::import(&db, &indexer, &writer, profile, &template, &supplier).await.unwrap();
+        let record = imported.record.expect("supplier invoice");
+        assert_eq!(xml::export(&db, profile, &template, record.record_id).await.unwrap(), supplier);
+
+        let foreign = document.replace("EUR", "USD");
+        let refused = xml::import(&db, &indexer, &writer, profile, &template, &foreign).await.unwrap();
+        assert!(refused.record.is_none());
+    }
+
+    /// An amount without its inputs is left out, because Peppol refuses an
+    /// empty element even when it has a currency.
+    #[sqlx::test(migrations = false)]
+    async fn the_bundled_preset_never_writes_an_empty_amount(pool: sqlx::PgPool) {
+        use crate::modules::xml::service as xml;
+
+        let (db, writer) = setup(&pool, &[]).await;
+        let profile = "empty_amounts";
+        import_blueprint(&db, profile, presets::SK_EFAKTURA, writer.actor).await;
+        let invoice = insert(&db, profile, "einvoices", &[("Number", "VAT-2")]).await;
+        insert(&db, profile, "einvoice_lines", &[
+            ("Invoice", &invoice.to_string()), ("Line ID", "1"), ("Item", "Stolička"),
+        ]).await;
+        let template = xml::template(&db, profile, MAPPING).await.unwrap();
+        let document = xml::export(&db, profile, &template, invoice).await.unwrap();
+        assert!(!document.contains("PriceAmount"));
+        assert_eq!(document.matches("LineExtensionAmount").count(), 2);
+    }
+
     async fn insert(
         db: &DatabaseContext,
         profile: &str,
@@ -666,13 +856,15 @@ pub(super) mod database {
                     .iter()
                     .filter(|(_, value)| !value.is_empty())
                     .map(|(name, value)| {
-                        (
-                            name.to_string(),
-                            {
-                                let column = columns.iter().find(|column| column.display_name == *name).unwrap();
-                                crate::catalog::shared::cell::Cell::parse(value, &column.field_type, column.currency.as_deref(), name).unwrap().to_proto()
-                            }.into(),
-                        )
+                        let column = columns.iter().find(|column| column.display_name == *name).unwrap();
+                        let cell = crate::catalog::shared::cell::Cell::parse(value, &column.field_type, column.currency.as_deref(), name).unwrap().to_proto();
+                        // Warning fixtures deliberately keep the line amount when the price changes.
+                        let write = if table == "einvoice_lines" && *name == "Line amount" {
+                            common::proto::kompress::common::CellWrite::manual(cell)
+                        } else {
+                            cell.into()
+                        };
+                        (name.to_string(), write)
                     })
                     .collect(),
             },
@@ -952,15 +1144,21 @@ pub(super) mod database {
                 ("IBAN", "SK3112000000198742637541"),
                 ("Payment provider ID", provider_id),
                 ("Payment ID", "20270001"),
-                ("Line total", "150.00"),
-                ("Tax exclusive total", "150.00"),
-                ("Tax total", "34.50"),
-                ("Tax inclusive total", "184.50"),
-                ("Payable amount", "184.50"),
             ],
         )
         .await;
         let invoice_id = invoice.to_string();
+        let vat = insert(
+            db,
+            profile,
+            "einvoice_vat",
+            &[
+                ("Invoice", &invoice_id),
+                ("VAT category", "S"),
+                ("VAT rate", "23"),
+            ],
+        )
+        .await;
         for line in [
             ["1", "Consulting", "10", "HUR", "12.00", "120.00"],
             ["2", "Travel", "1", "", price, "30.00"],
@@ -977,25 +1175,11 @@ pub(super) mod database {
                     ("Unit", line[3]),
                     ("Unit price", line[4]),
                     ("Line amount", line[5]),
-                    ("VAT category", "S"),
-                    ("VAT rate", "23"),
+                    ("VAT row", &vat.to_string()),
                 ],
             )
             .await;
         }
-        insert(
-            db,
-            profile,
-            "einvoice_vat",
-            &[
-                ("Invoice", &invoice_id),
-                ("Taxable amount", "150.00"),
-                ("Tax amount", "34.50"),
-                ("VAT category", "S"),
-                ("VAT rate", "23"),
-            ],
-        )
-        .await;
         invoice
     }
 

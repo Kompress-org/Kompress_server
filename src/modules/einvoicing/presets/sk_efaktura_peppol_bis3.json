@@ -10,6 +10,7 @@
     "einvoicing": {
       "channels": [
         {
+          "disabled": false,
           "endpoint": "",
           "format": "Peppol BIS Billing 3.0 (SK eFaktúra)",
           "headers": [],
@@ -470,7 +471,6 @@
             "path": "cac:TaxTotal/cbc:TaxAmount"
           },
           {
-            "column": "Currency code",
             "path": "cac:TaxTotal/cbc:TaxAmount/@currencyID",
             "value": "EUR"
           },
@@ -484,20 +484,16 @@
             "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount"
           },
           {
-            "column": "Currency code",
             "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount/@currencyID",
-            "value": "EUR",
-            "via_column": "Invoice"
+            "value": "EUR"
           },
           {
             "column": "Tax amount",
             "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount"
           },
           {
-            "column": "Currency code",
             "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount/@currencyID",
-            "value": "EUR",
-            "via_column": "Invoice"
+            "value": "EUR"
           },
           {
             "column": "VAT category",
@@ -508,6 +504,10 @@
             "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:Percent"
           },
           {
+            "column": "Exemption reason",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:TaxExemptionReason"
+          },
+          {
             "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cac:TaxScheme/cbc:ID",
             "value": "VAT"
           },
@@ -516,7 +516,6 @@
             "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount"
           },
           {
-            "column": "Currency code",
             "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount/@currencyID",
             "value": "EUR"
           },
@@ -525,7 +524,6 @@
             "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount"
           },
           {
-            "column": "Currency code",
             "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount/@currencyID",
             "value": "EUR"
           },
@@ -534,7 +532,6 @@
             "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount"
           },
           {
-            "column": "Currency code",
             "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount/@currencyID",
             "value": "EUR"
           },
@@ -543,7 +540,6 @@
             "path": "cac:LegalMonetaryTotal/cbc:PayableAmount"
           },
           {
-            "column": "Currency code",
             "path": "cac:LegalMonetaryTotal/cbc:PayableAmount/@currencyID",
             "value": "EUR"
           },
@@ -570,10 +566,8 @@
             "path": "cac:InvoiceLine/cbc:LineExtensionAmount"
           },
           {
-            "column": "Currency code",
             "path": "cac:InvoiceLine/cbc:LineExtensionAmount/@currencyID",
-            "value": "EUR",
-            "via_column": "Invoice"
+            "value": "EUR"
           },
           {
             "column": "Item",
@@ -596,10 +590,8 @@
             "path": "cac:InvoiceLine/cac:Price/cbc:PriceAmount"
           },
           {
-            "column": "Currency code",
             "path": "cac:InvoiceLine/cac:Price/cbc:PriceAmount/@currencyID",
-            "value": "EUR",
-            "via_column": "Invoice"
+            "value": "EUR"
           }
         ],
         "root": "Invoice",
@@ -633,12 +625,19 @@
           "name": "Unit"
         },
         {
-          "field_type": "numeric",
+          "currency": "EUR",
+          "field_type": "money",
           "name": "Unit price"
         },
         {
-          "field_type": "numeric",
-          "name": "Line amount"
+          "currency": "EUR",
+          "field_type": "money",
+          "name": "Line amount",
+          "rounding": "half_up"
+        },
+        {
+          "field_type": "link(einvoice_vat)",
+          "name": "VAT row"
         },
         {
           "field_type": "text",
@@ -649,7 +648,27 @@
           "name": "VAT rate"
         }
       ],
-      "name": "einvoice_lines"
+      "name": "einvoice_lines",
+      "scripts": [
+        {
+          "column": "Line amount",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(money-mul (steel_get_column \"Unit price\") (steel_get_column \"Quantity\"))"
+        },
+        {
+          "column": "VAT category",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(steel_get_column \"VAT row\" \"VAT category\")"
+        },
+        {
+          "column": "VAT rate",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(steel_get_column \"VAT row\" \"VAT rate\")"
+        }
+      ]
     },
     {
       "columns": [
@@ -703,12 +722,16 @@
           "name": "Invoice"
         },
         {
-          "field_type": "numeric",
-          "name": "Taxable amount"
+          "currency": "EUR",
+          "field_type": "money",
+          "name": "Taxable amount",
+          "rounding": "half_up"
         },
         {
-          "field_type": "numeric",
-          "name": "Tax amount"
+          "currency": "EUR",
+          "field_type": "money",
+          "name": "Tax amount",
+          "rounding": "half_up"
         },
         {
           "field_type": "text",
@@ -717,9 +740,27 @@
         {
           "field_type": "numeric",
           "name": "VAT rate"
+        },
+        {
+          "field_type": "text",
+          "name": "Exemption reason"
         }
       ],
-      "name": "einvoice_vat"
+      "name": "einvoice_vat",
+      "scripts": [
+        {
+          "column": "Tax amount",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(money-mul (steel_get_column \"Taxable amount\") (decimal-div (steel_get_column \"VAT rate\") 100))"
+        },
+        {
+          "column": "Taxable amount",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(steel_related_aggregate \"sum\" \"einvoice_lines\" \"Line amount\" \"einvoice_lines\")"
+        }
+      ]
     },
     {
       "columns": [
@@ -792,27 +833,83 @@
           "name": "Payment ID"
         },
         {
-          "field_type": "numeric",
-          "name": "Line total"
+          "currency": "EUR",
+          "field_type": "money",
+          "name": "Line total",
+          "rounding": "half_up"
         },
         {
-          "field_type": "numeric",
-          "name": "Tax exclusive total"
+          "currency": "EUR",
+          "field_type": "money",
+          "name": "Tax exclusive total",
+          "rounding": "half_up"
         },
         {
-          "field_type": "numeric",
-          "name": "Tax total"
+          "currency": "EUR",
+          "field_type": "money",
+          "name": "Tax total",
+          "rounding": "half_up"
         },
         {
-          "field_type": "numeric",
-          "name": "Tax inclusive total"
+          "currency": "EUR",
+          "field_type": "money",
+          "name": "Tax inclusive total",
+          "rounding": "half_up"
         },
         {
-          "field_type": "numeric",
-          "name": "Payable amount"
+          "currency": "EUR",
+          "field_type": "money",
+          "name": "Payable amount",
+          "rounding": "half_up"
         }
       ],
-      "name": "einvoices"
+      "name": "einvoices",
+      "scripts": [
+        {
+          "column": "Line total",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(steel_related_aggregate \"sum\" \"einvoice_lines\" \"Line amount\" \"einvoice_lines\")"
+        },
+        {
+          "column": "Payable amount",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(steel_get_column \"Tax inclusive total\")"
+        },
+        {
+          "column": "Tax exclusive total",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(steel_related_aggregate \"sum\" \"einvoice_vat\" \"Taxable amount\" \"einvoice_vat\")"
+        },
+        {
+          "column": "Tax inclusive total",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(money-add (steel_get_column \"Tax exclusive total\") (steel_get_column \"Tax total\"))"
+        },
+        {
+          "column": "Tax total",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(steel_related_aggregate \"sum\" \"einvoice_vat\" \"Tax amount\" \"einvoice_vat\")"
+        }
+      ],
+      "validations": [
+        {
+          "changes": {
+            "allowed_values": {
+              "allow_empty": true,
+              "case_insensitive": false,
+              "values": [
+                "EUR"
+              ]
+            }
+          },
+          "column": "Currency code"
+        }
+      ]
     }
   ],
   "version": 5

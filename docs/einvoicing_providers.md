@@ -52,17 +52,28 @@ Under **E-invoicing → Ready-made setups**, select **Apply** for
 [`sk-efaktura-peppol-bis3`](../src/modules/einvoicing/presets/sk_efaktura_peppol_bis3.json)
 once. Configure **eFaktúra** as above and confirm **Sandbox (simulated)**.
 Use **Record → New row** and **Save** in this order. The link picker uses
-saved record IDs for **Seller**, **Buyer** and **Invoice**. Keep the IČO
+saved record IDs for **Seller**, **Buyer**, **Invoice** and **VAT row**. Keep the IČO
 and invoice number in their own fields.
 
 | Table | Enter these values | UBL result |
 |---|---|---|
 | 1. `einvoice_parties` | Create two rows with **Name**, **Street**, **City**, **Postal code**, **Country**. A is `Kompress Sandbox A`, `Testovacia 1`, `Bratislava`, `81101`, `SK`. B is `Kompress Sandbox B`, `Testovacia 2`, `Žilina`, `01001`, `SK`. | Supplier and customer names and addresses |
 | Both party rows | From your sandbox `0245:<DIČ>`, enter the ten digits in both **Tax ID** and **Electronic address**. Set **Electronic address scheme** to `0245`, **Registration ID** (test IČO) to `12345679` and **VAT ID** to `SK<DIČ>`. | `EndpointID` uses **Electronic address** and its `schemeID`. Legal and VAT identifiers map to separate `CompanyID` elements. |
-| 2. `einvoices` | Link **Seller** to A and **Buyer** to B. Use a fresh **Number** such as `KOMPRESS-CHAIRS-1`, today for **Issue date**, **Delivery date** and **Due date**, **Type code** `380`, **Currency code** `EUR`, **Buyer reference** `SANDBOX`, **Payment means** `10`. | Invoice `ID`, parties, dates and `PaymentMeansCode` |
-| Same invoice row | **Line total** and **Tax exclusive total** `20.00`, **Tax total** `4.60`, **Tax inclusive total** and **Payable amount** `24.60`. | `TaxTotal` and `LegalMonetaryTotal` |
-| 3. `einvoice_lines` | Link **Invoice** to the saved invoice. **Line ID** `1`, **Item** `Stolička`, **Quantity** `2`, **Unit** `H87`, **Unit price** `10.00`, **Line amount** `20.00`, **VAT category** `S`, **VAT rate** `23`. | One `InvoiceLine` |
-| 4. `einvoice_vat` | Link **Invoice** to the same invoice. **Taxable amount** `20.00`, **VAT category** `S`, **VAT rate** `23`, **Tax amount** `4.60`. | One `TaxSubtotal` |
+| 2. `einvoices` | Link **Seller** to A and **Buyer** to B. Use a fresh **Number** such as `KOMPRESS-CHAIRS-1`, today for **Issue date**, **Delivery date** and **Due date**, **Type code** `380`, **Buyer reference** `SANDBOX`, **Payment means** `10`. | Invoice `ID`, parties, dates and `PaymentMeansCode` |
+| 3. `einvoice_vat` | Link **Invoice** to the saved invoice. **VAT category** `S`, **VAT rate** `23`. | One `TaxSubtotal` |
+| 4. `einvoice_lines` | Link **Invoice** to the same invoice and **VAT row** to the row from step 3. **Line ID** `1`, **Item** `Stolička`, **Quantity** `2`, **Unit** `H87`, **Unit price** `10.00`. | One `InvoiceLine` with VAT category `S` and rate `23` from the linked row |
+
+Each line takes its VAT category and rate from its **VAT row**. The blueprint
+calculates line amounts, VAT and invoice totals. For the chairs, that gives
+20.00 EUR before VAT, 4.60 EUR in VAT and 24.60 EUR payable.
+
+Create one VAT row per combination of rate, category and reason on each
+invoice. Fill in **Exemption reason** for exemptions and reverse charge.
+Leave it blank for normal rates, including the chairs. There is no reason code.
+
+This blueprint uses EUR only. **Currency code** accepts nothing else, so an
+invoice in another currency is refused on import. Leave it empty to send
+EUR. Import keeps the supplier's amounts.
 
 In **E-invoicing → Check and send**, select **eFaktúra** and enter the
 `einvoices` row's **Record ID**. **Check** builds and displays the XML
