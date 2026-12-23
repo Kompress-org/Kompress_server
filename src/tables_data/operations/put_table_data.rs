@@ -480,7 +480,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     reject_system_table_rows_by_name(&mut **tx, schema_id, &table_name).await?;
 
     let table_def = WriteSchema::load(tx, &resolved).await?;
-    let mut parsed = table_def.parse(super::value_overrides::write_cells(
+    let mut parsed = table_def.parse_for(Some(record_id), super::value_overrides::write_cells(
         request.data, &table_def.names,
     )?)?;
     let mut accepted_link_versions =
@@ -645,7 +645,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             evaluated.changes().get(&name).cloned().map(|value| (name, value))
         }).collect());
         super::owner_move::guard_replacements(
-            tx, table_def.id, table_def.lifecycle.owner_link_column.as_deref(), &current_row_data, &links,
+            tx, table_def.id, record_id, table_def.lifecycle.owner_link_column.as_deref(), &current_row_data, &links,
             &accepted_link_versions, review.as_ref(), effects_review.as_deref_mut(),
         ).await?;
     }

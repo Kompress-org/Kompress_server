@@ -2751,6 +2751,7 @@ server-table-deletion-carried = a(z) { $table } tábla ebből lett átvive
 server-table-deletion-document = egy aktív dokumentumsablon használja a táblát
 server-table-deletion-shop = egy webáruház-kapcsolat vagy szinkronizálási rekord használja a táblát
 
+server-formula-new-records = A(z) { $column } oszlop nem szerkeszthető. A képlet csak a hozzáadása után létrehozott rekordokra vonatkozik.
 server-derived-input-required = {$input} kötelező, mert {$output} igényli
 server-derived-linked-input-required = {$link} → {$table}:{$id} sorban hiányzik {$column}, amelyet {$output} igényel
 

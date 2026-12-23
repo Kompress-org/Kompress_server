@@ -2751,6 +2751,7 @@ server-table-deletion-carried = table { $table } is carried from it
 server-table-deletion-document = an active document template uses the table
 server-table-deletion-shop = an online shop binding or synchronization record uses the table
 
+server-formula-new-records = You cannot edit { $column }. Its formula applies only to records created after it was added.
 server-derived-input-required = {$input} is required because {$output} needs it
 server-derived-linked-input-required = {$link} → {$table}:{$id} has no {$column}, and {$output} needs it
 

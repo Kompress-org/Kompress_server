@@ -63,6 +63,14 @@ pub(crate) struct ScriptDefinition {
     pub enforcement: ScriptEnforcement,
 }
 
+async fn last_row_id(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, table: i64) -> Result<i64, Status> {
+    let source = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT COALESCE(MAX(id), 0) FROM {} WHERE {}",
+        source.physical_relation(), source.scope_predicate(),
+    ))).fetch_one(&mut **tx).await.map_err(crate::error::internal)
+}
+
 pub(crate) async fn store_table_script(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     mut request: ScriptDefinition,
@@ -325,12 +333,13 @@ pub(crate) async fn store_table_script(
         }
     }
 
-    // Insert or update the script
+    // Inserts hold the definition FOR SHARE. Only the first definition sets the boundary.
+    let after = last_row_id(tx, table_def.id).await?;
     let script_id = sqlx::query_scalar!(
         r#"INSERT INTO table_scripts
         (table_definitions_id, target_table, target_column,
-         target_column_type, script, description, schema_id, enforcement, display_equation)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         target_column_type, script, description, schema_id, enforcement, display_equation, applies_after_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
         ON CONFLICT (table_definitions_id, target_column)
         DO UPDATE SET
             script = EXCLUDED.script,
@@ -348,6 +357,7 @@ pub(crate) async fn store_table_script(
         table_def.schema_id,
         request.enforcement.as_db(),
         display_equation.as_deref(),
+        after,
     )
     .fetch_one(&mut **tx)
     .await

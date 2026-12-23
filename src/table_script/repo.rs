@@ -13,6 +13,7 @@ pub struct TableScriptRecord {
     pub description: Option<String>,
     pub display_equation: Option<String>,
     pub enforcement: common::blueprint::ScriptEnforcement,
+    pub applies_after_id: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -83,7 +84,7 @@ pub async fn get_scripts_for_table(
     let rows = sqlx::query!(
         r#"
         SELECT id, target_column, target_column_type, script, description, display_equation,
-               enforcement
+               enforcement, applies_after_id
         FROM table_scripts
         WHERE schema_id = $1 AND target_table = $2
         ORDER BY target_column
@@ -103,6 +104,7 @@ pub async fn get_scripts_for_table(
                 description: row.description,
                 display_equation: row.display_equation,
                 enforcement: row.enforcement.try_into()?,
+                applies_after_id: row.applies_after_id,
             })
         })
         .collect()

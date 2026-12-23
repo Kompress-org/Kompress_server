@@ -40,6 +40,7 @@ pub(crate) struct ReviewLink {
     pub(crate) physical_name: String,
     pub(crate) display_name: String,
     linked_table_id: i64,
+    pub(crate) review_after: Option<i64>,
 }
 
 /// Both the editor and the writer use this list. Plain links with no dependent
@@ -47,20 +48,21 @@ pub(crate) struct ReviewLink {
 pub(crate) async fn review_links(conn: &mut PgConnection, table: i64) -> Result<Vec<ReviewLink>, Status> {
     let priced = crate::modules::pricing::review_inputs(conn, table).await?;
     sqlx::query_as(
-        "SELECT c.physical_name, c.display_name, l.linked_table_id
+        "SELECT c.physical_name, c.display_name, l.linked_table_id,
+                CASE WHEN (target.canonical_table_name <> $4 AND (l.mode = $2
+                        OR EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.link_column_id = c.id)))
+                    OR EXISTS (SELECT 1 FROM table_definition_ledger_postings posting WHERE posting.link_column_id = c.id)
+                    OR c.id = ANY($3)
+                THEN 0 ELSE (
+                    SELECT MIN(script.applies_after_id) FROM script_dependencies dep
+                    JOIN table_scripts script ON script.id = dep.script_id WHERE dep.link_column_id = c.id
+                ) END AS review_after
          FROM table_definition_links l
          JOIN table_definition_columns c ON c.id = l.column_id
          JOIN table_definitions t ON t.id = l.source_table_id AND NOT t.deleted
          JOIN table_definitions target ON target.id = l.linked_table_id
          WHERE t.id = $1 AND t.table_kind = 'dynamic'
            AND NOT EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.output_column_id = c.id)
-           AND (
-               (target.canonical_table_name <> $4 AND (l.mode = $2
-                   OR EXISTS (SELECT 1 FROM table_definition_link_projections p WHERE p.link_column_id = c.id)))
-               OR EXISTS (SELECT 1 FROM table_definition_ledger_postings posting WHERE posting.link_column_id = c.id)
-               OR EXISTS (SELECT 1 FROM script_dependencies dep WHERE dep.link_column_id = c.id)
-               OR c.id = ANY($3)
-           )
          ORDER BY c.id",
     ).bind(table).bind(LinkMode::Copied as i16).bind(priced)
         .bind(common::company_registry::DIRECTORY_TABLE).fetch_all(conn).await.map_err(internal)
@@ -71,6 +73,7 @@ pub(crate) async fn review_links(conn: &mut PgConnection, table: i64) -> Result<
 pub(super) async fn guard_replacements(
     conn: &mut PgConnection,
     table: i64,
+    row: i64,
     owner: Option<&str>,
     before: &PhysicalRow<Cell>,
     data: &PhysicalRow<Cell>,
@@ -91,7 +94,7 @@ pub(super) async fn guard_replacements(
     if data.iter().any(|(name, value)| changed(name, value)) {
         for link in review_links(conn, table).await? {
             let Some(value) = data.get(&link.physical_name) else { continue };
-            if !changed(&link.physical_name, value) { continue }
+            if link.review_after.is_none_or(|after| row <= after) || !changed(&link.physical_name, value) { continue }
             let (Some(_), Some(effects)) = (review, effects.as_deref_mut()) else {
                 return Err(crate::i18n::status(Code::FailedPrecondition, "server-link-review-required"));
             };

@@ -339,7 +339,7 @@ async fn plan(
         }
         digest.update(serde_json::to_vec(&membership).map_err(internal)?);
 
-        let can_post = super::ledger_review::can_post(tx, table_id).await?;
+        let can_post = super::ledger_review::posts_after(tx, table_id).await?.is_some();
         // Skip active contributions before preparing any copied inputs. An
         // omitted receipt may reference retired data or require permissions
         // that are irrelevant when creating just the card.

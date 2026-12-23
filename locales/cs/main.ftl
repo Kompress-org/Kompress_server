@@ -2751,6 +2751,7 @@ server-table-deletion-carried = tabulka { $table } je z ní přenesena
 server-table-deletion-document = tabulku používá aktivní šablona dokumentu
 server-table-deletion-shop = tabulku používá propojení internetového obchodu nebo záznam synchronizace
 
+server-formula-new-records = Sloupec { $column } nemůžete upravit. Vzorec platí pouze pro záznamy vytvořené po jeho přidání.
 server-derived-input-required = {$input} je povinné, protože ho potřebuje {$output}
 server-derived-linked-input-required = {$link} → {$table}:{$id} nemá {$column}, které potřebuje {$output}
 

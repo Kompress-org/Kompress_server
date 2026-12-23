@@ -2751,6 +2751,7 @@ server-table-deletion-carried = tabuľka { $table } je z nej prenesená
 server-table-deletion-document = tabuľku používa aktívna šablóna dokumentu
 server-table-deletion-shop = tabuľku používa prepojenie internetového obchodu alebo záznam synchronizácie
 
+server-formula-new-records = Stĺpec { $column } nemôžete upraviť. Vzorec platí iba pre záznamy vytvorené po jeho pridaní.
 server-derived-input-required = {$input} je povinné, pretože ho potrebuje {$output}
 server-derived-linked-input-required = {$link} → {$table}:{$id} nemá {$column}, ktoré potrebuje {$output}
 

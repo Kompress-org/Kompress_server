@@ -106,7 +106,7 @@ struct Table {
     visibility: crate::capabilities::ColumnVisibility,
     ignored: HashSet<String>,
     posting_inputs: HashSet<String>,
-    posts: bool,
+    posts_after: Option<i64>,
 }
 
 impl Table {
@@ -139,7 +139,7 @@ impl Table {
         Ok(Arc::new(Self {
             target, source, schema_revision, policy, columns, copies, dependencies,
             aliases, visibility, ignored, posting_inputs,
-            posts: super::ledger_review::can_post(tx, id).await?,
+            posts_after: super::ledger_review::posts_after(tx, id).await?,
         }))
     }
 
@@ -410,7 +410,7 @@ async fn children(
             };
             let item = &mut response.items[slot];
             item.current_owner = Some(old_owner);
-            let allowed = if table.posts {
+            let allowed = if table.posts_after.is_some_and(|after| row.id > after) {
                 item.issue = RowRestoreIssue::Ledger.into();
                 None
             } else if !permitted(tx, role, table_id, action::UPDATE).await?
@@ -436,7 +436,7 @@ async fn children(
             let slot = add_item(response, &table.target.table_name, id, 0, RowRestoreIssue::Extra)?;
             let item = &mut response.items[slot];
             item.current_owner = Some(member.id);
-            let allowed = if table.posts {
+            let allowed = if table.posts_after.is_some_and(|after| id > after) {
                 item.issue = RowRestoreIssue::Ledger.into();
                 None
             } else if permitted(tx, role, table_id, action::DELETE).await?
@@ -508,7 +508,7 @@ async fn plan_recreation(
         let table_id = table.target.table_definition_id;
         let id = member.id;
         if !seen.insert((table_id, id)) { return Err(incomplete()) }
-        if table.posts { return Ok(BranchPlan::Blocked(RowRestoreIssue::Ledger)) }
+        if table.posts_after.is_some() { return Ok(BranchPlan::Blocked(RowRestoreIssue::Ledger)) }
         if !permitted(tx, role, table_id, action::INSERT).await? {
             return Ok(BranchPlan::Blocked(RowRestoreIssue::Restricted));
         }

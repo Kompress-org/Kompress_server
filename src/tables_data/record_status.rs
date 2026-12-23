@@ -120,7 +120,8 @@ pub(super) async fn get_record_status(
             ).bind(table_id).fetch_one(&mut *tx).await.map_err(internal)?;
             if result.dynamic && !target.is_global {
                 result.review_link_columns = super::operations::owner_move::review_links(&mut tx, table_id)
-                    .await?.into_iter().map(|link| link.display_name).collect();
+                    .await?.into_iter().filter(|link| link.review_after.is_some_and(|after| id > after))
+                    .map(|link| link.display_name).collect();
             }
             result.row_revision = row.0;
             result.freeze_state = state_code(state).into();

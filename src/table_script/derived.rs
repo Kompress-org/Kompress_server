@@ -38,6 +38,7 @@ struct Link {
 
 pub struct DerivedModel {
     pub columns: Vec<DerivedColumn>,
+    applies_after: HashMap<String, i64>,
     metadata: Vec<Column>,
     links: Vec<Link>,
     projection_outputs: BTreeSet<String>,
@@ -45,8 +46,8 @@ pub struct DerivedModel {
 
 /// Includes direct requirements; each set identifies the derived outputs needing that input.
 /// Traversing only SameRow edges keeps requirements local to the row being written.
-pub fn effective_requirements(
-    columns: &[DerivedColumn],
+pub fn effective_requirements<'a>(
+    columns: impl IntoIterator<Item = &'a DerivedColumn> + Clone,
     required: impl IntoIterator<Item = String>,
 ) -> BTreeMap<Input, BTreeSet<String>> {
     let mut requirements = BTreeMap::<Input, BTreeSet<String>>::new();
@@ -55,7 +56,7 @@ pub fn effective_requirements(
     }
     loop {
         let mut changed = false;
-        for derived in columns {
+        for derived in columns.clone() {
             let Some(mut outputs) = requirements
                 .get(&Input::SameRow(derived.output.clone()))
                 .cloned()
@@ -129,6 +130,7 @@ pub(crate) struct GraphScript {
     pub(crate) table_id: i64,
     pub(crate) schema_id: i64,
     pub(crate) target_column: String,
+    applies_after_id: i64,
 }
 
 pub(crate) struct GraphDependency {
@@ -169,12 +171,12 @@ impl DependencyGraph {
         let scripts = match scope {
             GraphScope::Owned => sqlx::query_as!(
                 GraphScript,
-                "SELECT id, table_definitions_id AS table_id, schema_id, target_column FROM table_scripts WHERE table_definitions_id = ANY($1) ORDER BY id",
+                "SELECT id, table_definitions_id AS table_id, schema_id, target_column, applies_after_id FROM table_scripts WHERE table_definitions_id = ANY($1) ORDER BY id",
                 table_ids,
             ).fetch_all(&mut **tx).await,
             GraphScope::UsedBy => sqlx::query_as!(
                 GraphScript,
-                "SELECT script.id, script.table_definitions_id AS table_id, script.schema_id, script.target_column
+                "SELECT script.id, script.table_definitions_id AS table_id, script.schema_id, script.target_column, script.applies_after_id
              FROM table_scripts script
              WHERE script.schema_id IN (SELECT schema_id FROM table_definitions WHERE deleted = FALSE AND id = ANY($1))
                 OR EXISTS (SELECT 1 FROM script_dependencies dependency WHERE dependency.script_id = script.id AND dependency.target_table_id = ANY($1))
@@ -257,8 +259,12 @@ impl DependencyGraph {
                 .ok_or_else(|| crate::error::internal("Derived input column is missing"))
         };
         let mut columns = Vec::new();
+        let mut applies_after = HashMap::new();
         for script in self.scripts.iter().filter(|script| script.table_id == table_id) {
             let output = &script.target_column;
+            if script.applies_after_id > 0 {
+                applies_after.insert(output.clone(), script.applies_after_id);
+            }
             let mut inputs = BTreeSet::new();
             for dependency in self.dependencies.iter().filter(|dependency| dependency.script_id == script.id) {
                 inputs.extend(script_inputs(
@@ -293,6 +299,7 @@ impl DependencyGraph {
         }
         Ok(DerivedModel {
             columns,
+            applies_after,
             metadata,
             links,
             projection_outputs,
@@ -301,6 +308,10 @@ impl DependencyGraph {
 }
 
 impl DerivedModel {
+    pub(crate) fn applies_to(&self, output: &str, row: Option<i64>) -> bool {
+        row.is_none_or(|id| self.applies_after.get(output).is_none_or(|after| id > *after))
+    }
+
     pub fn ordered_outputs(&self) -> Result<Vec<String>, Status> {
         let mut pending = self.columns.iter().collect::<Vec<_>>();
         let mut ordered = Vec::new();
@@ -441,12 +452,13 @@ impl DerivedModel {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         table_id: i64,
+        row_id: Option<i64>,
         validations: &HashMap<String, FieldValidation>,
         row: &PhysicalRow<Cell>,
         linked: &mut LinkedInputs,
     ) -> Result<(), Status> {
         let requirements = effective_requirements(
-            &self.columns,
+            self.columns.iter().filter(|column| self.applies_to(&column.output, row_id)),
             validations
                 .iter()
                 .filter(|(_, validation)| validation.required)
@@ -544,8 +556,8 @@ mod tests {
         let graph = DependencyGraph {
             tables: vec![],
             scripts: vec![
-                GraphScript { id: 1, table_id: 10, schema_id: 1, target_column: "total".into() },
-                GraphScript { id: 2, table_id: 20, schema_id: 1, target_column: "other".into() },
+                GraphScript { id: 1, table_id: 10, schema_id: 1, applies_after_id: 0, target_column: "total".into() },
+                GraphScript { id: 2, table_id: 20, schema_id: 1, applies_after_id: 0, target_column: "other".into() },
             ],
             dependencies: vec![GraphDependency {
                 script_id: 1,
@@ -578,6 +590,7 @@ mod tests {
     #[test]
     fn derived_presence_calculated_link_is_a_script_target_link_column() {
         let model = DerivedModel {
+            applies_after: HashMap::new(),
             columns: vec![],
             metadata: vec![
                 Column { id: 1, table_definition_id: 10, physical_name: "customer".into(), display_name: "Customer".into() },
@@ -680,6 +693,7 @@ mod tests {
     #[test]
     fn derived_presence_orders_chains_and_rejects_cycles() {
         let mut model = DerivedModel {
+            applies_after: HashMap::new(),
             columns: vec![
                 derived("total", &["subtotal"]),
                 derived("subtotal", &["amount"]),
