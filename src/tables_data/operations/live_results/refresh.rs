@@ -230,10 +230,12 @@ impl Row {
                     table_definition_id: schema.id, source, names: &schema.names, record_id: id, actor,
                 };
                 let saved = saving.as_ref().map_or(self.saved.as_slice(), |save| save.before);
+                let editing = saving.is_some();
+                let explain = |status| if editing { status } else { refused(schema, id, status) };
                 let mut plan = conversion::plan_settlement(
                     tx, std::slice::from_ref(&schema.conversions[*index]), &self.currencies,
                     &context, saved.get(*index).map(std::slice::from_ref),
-                ).await?;
+                ).await.map_err(explain)?;
                 if let Some(save) = saving {
                     if let Some(history) = save.history {
                         history.before_settlement(tx, &mut plan, save.wrote_data).await?;
@@ -254,7 +256,7 @@ impl Row {
                 if !plan.changed_columns().is_empty() {
                     self.changed.extend(plan.changed_columns().iter().cloned());
                 }
-                conversion::apply_settlement(tx, plan, &context).await?;
+                conversion::apply_settlement(tx, plan, &context).await.map_err(explain)?;
                 return Ok(ledgers);
             }
             Output::Script(name) => name,
@@ -327,10 +329,11 @@ impl Row {
             super::hooks::run(
                 tx,
                 &RowContext {
+                    result_refresh: true,
                     table: context, mutation: RowMutation::Update, record_id: Some(id), revision,
                     actor_id: actor, previous: Some(&self.before), changes: Some(validated.changes()), options: None,
                 },
-            ).await?;
+            ).await.map_err(|status| refused(schema, id, status))?;
         } else {
             schema.validate_chosen(tx, original, &changes).await
                 .map_err(|status| refused(schema, id, status))?;

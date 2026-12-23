@@ -181,8 +181,6 @@ pub(crate) async fn lookup_labels(
 pub(crate) enum LookupHold {
     Manual,
     Sales { table: i64, document: i64 },
-    Journal(i64),
-    JournalHeader(i64),
     Period(i64),
 }
 
@@ -197,10 +195,7 @@ pub(super) async fn capture(
         .flat_map(|(name, version)| std::iter::once(name).chain(version))
         .collect::<Vec<_>>();
     let links = links(tx, table_id).await?;
-    // A journal also holds sources whose only live inputs are sums.
-    if outputs.is_empty() && links.is_empty()
-        && !matches!(hold, LookupHold::Journal(_) | LookupHold::JournalHeader(_))
-    {
+    if outputs.is_empty() && links.is_empty() {
         return Ok(());
     }
     // Register the additional hold before reading uncaptured rows. A
@@ -273,28 +268,19 @@ pub(crate) async fn release_lookups(
     .fetch_all(tx).await.map_err(internal)
 }
 
-pub(crate) async fn holds(
+pub(super) async fn holds(
     tx: &mut PgConnection,
     schema_id: i64,
     table_id: i64,
     row_id: i64,
 ) -> Result<Vec<LookupHold>, Status> {
-    Ok(holds_of(tx, schema_id, table_id, &[row_id]).await?.pop().map(|(_, holds)| holds).unwrap_or_default())
-}
-
-pub(crate) async fn holds_of(
-    tx: &mut PgConnection,
-    schema_id: i64,
-    table_id: i64,
-    row_ids: &[i64],
-) -> Result<Vec<(i64, Vec<LookupHold>)>, Status> {
-    let rows: Vec<(i64, Option<sqlx::types::Json<Vec<LookupHold>>>)> = sqlx::query_as(
-        "SELECT row_id, lookup_values -> '$holds' FROM table_row_lookup_suspensions
-         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = ANY($3)",
+    let holds: Option<sqlx::types::Json<Vec<LookupHold>>> = sqlx::query_scalar(
+        "SELECT lookup_values -> '$holds' FROM table_row_lookup_suspensions
+         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3",
     )
-    .bind(schema_id).bind(table_id).bind(row_ids)
-    .fetch_all(tx).await.map_err(internal)?;
-    Ok(rows.into_iter().map(|(id, holds)| (id, holds.map(|holds| holds.0).unwrap_or_default())).collect())
+    .bind(schema_id).bind(table_id).bind(row_id)
+    .fetch_optional(tx).await.map_err(internal)?;
+    Ok(holds.map(|holds| holds.0).unwrap_or_default())
 }
 
 /// Batch per table, then per linked column, never per row. Filtering held

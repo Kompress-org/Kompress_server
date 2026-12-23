@@ -192,6 +192,13 @@ impl Books {
         Self::posted(f, id).await
     }
 
+    async fn post_debit_from(f: &Fixture, column: &str) {
+        sqlx::query("UPDATE table_accounting_definitions SET debit_physical_column = $2 WHERE table_definition_id = $1")
+            .bind(f.ids("invoice").await.1)
+            .bind(f.physical("invoice", column).await)
+            .execute(f.pool.pool()).await.unwrap();
+    }
+
     /// The journal and the line that an invoice was posted to.
     async fn posted(f: &Fixture, id: i64) -> (i64, i64) {
         let (schema, table) = f.ids("invoice").await;
@@ -235,10 +242,7 @@ impl Books {
         f.define("invoice", columns).await;
         // Formulas require a fixed currency. Use the EUR total as the debit
         // instead of the generated amount whose currency follows the account.
-        sqlx::query("UPDATE table_accounting_definitions SET debit_physical_column = $2 WHERE table_definition_id = $1")
-            .bind(f.ids("invoice").await.1)
-            .bind(f.physical("invoice", "total").await)
-            .execute(f.pool.pool()).await.unwrap();
+        Self::post_debit_from(f, "total").await;
         f.define(
             "line",
             vec![column("invoice", "link(invoice)"), money("amount")],
@@ -481,6 +485,9 @@ async fn a_conversion_follows_an_amount_that_changes_twice(pool: sqlx::PgPool) {
 }
 
 async fn feedback(f: &Fixture, b: &Books) {
+    // A posted column may not read a journal, so save the formula before it posts.
+    // The engine must stop such a circle on its own.
+    Books::post_debit_from(f, "debit").await;
     f.formula(
         "invoice",
         "total",
@@ -491,6 +498,7 @@ async fn feedback(f: &Fixture, b: &Books) {
         ),
     )
     .await;
+    Books::post_debit_from(f, "total").await;
     let error = f
         .try_update("line", b.line, vec![("amount", eur("8"))])
         .await

@@ -454,6 +454,7 @@ async fn an_edit_never_commits_over_a_confirmation_it_did_not_see(pool: PgPool) 
                 qualified_table: &relation,
             },
             mutation,
+            result_refresh: false,
             record_id: Some(invoice),
             revision,
             actor_id: Some(bank.actor),
