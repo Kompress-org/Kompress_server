@@ -13,7 +13,7 @@ pub mod worker;
 
 use crate::capabilities::contracts::{
     Capability, ColumnRestrictions, DefinitionContext, DefinitionPhase, IntrinsicOptions,
-    ModuleContext, RowContext, RowPhase,
+    ModuleContext, RowContext, RowPhase, TableGroup,
 };
 use crate::catalog::module_tables::exposure::ExposedTable;
 use crate::column_types::registry::ColumnTypeSpec;
@@ -257,6 +257,14 @@ impl Capability for EshopCapability {
 
     fn id(&self) -> &'static str {
         ID
+    }
+
+    fn table_group(&self) -> TableGroup {
+        TableGroup::new(
+            self.id(),
+            "Eshop",
+            &[("sk", "E-shop"), ("cs", "E-shop"), ("hu", "Webáruház")],
+        )
     }
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
         Some(sqlx::migrate!("./migrations/modules/eshop"))

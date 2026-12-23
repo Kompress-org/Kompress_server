@@ -12,7 +12,7 @@ use common::proto::kompress::tables_data::{
 };
 use common::proto::kompress::common::{CellValue as Value, cell_value::Kind};
 #[cfg(feature = "tantivy")]
-use search::SearcherService;
+use server::search::{FoundRow, SearcherService};
 #[cfg(feature = "tantivy")]
 use server::search::fulltext::grpc::AuthorizedSearchService;
 use server::search::synchronize_search_index;
@@ -564,7 +564,7 @@ async fn fuzzy_versioned_search(
     column_name: Option<&str>,
     query: &str,
     version_scope: SearchVersionScope,
-) -> Vec<search::FoundRow> {
+) -> Vec<FoundRow> {
     let (free_query, must) = match column_name {
         Some(column) => (
             String::new(),
@@ -597,21 +597,13 @@ async fn fuzzy_versioned_search(
 /// field, read straight from the profile's Tantivy index.
 #[cfg(feature = "tantivy")]
 fn exact_term_documents(profile_name: &str, physical_name: &str, value: &str) -> u64 {
-    let path =
-        common::search::search_index_path(&common::search::search_index_root(), profile_name);
-    let index = tantivy::Index::open_in_dir(path).expect("profile index should open");
-    let fields = common::search::SchemaFields::from(&index.schema())
-        .expect("profile index schema should match");
-    let term = common::search::json_path_term(
-        fields.data_exact,
-        &common::search::normalize_column_name(physical_name),
-        &common::search::normalize_exact(value),
-    );
-    index
-        .reader()
-        .expect("profile index reader should open")
-        .searcher()
-        .doc_freq(&term)
+    let path = search::search_index_path(&search::search_index_root(), profile_name);
+    search::ProfileIndex::open(&path)
+        .expect("profile index should open")
+        .document_frequency(search::IndexedTerm::Exact {
+            column: physical_name,
+            value,
+        })
         .expect("term lookup should succeed")
 }
 
@@ -620,7 +612,7 @@ fn exact_term_documents(profile_name: &str, physical_name: &str, value: &str) ->
 async fn tantivy_paginates_after_rejecting_stale_revisions() {
     let pool = setup_isolated_db().await;
     let profile = test_profile_name(&pool).await;
-    let table_name = format!("search_page_{}", &Uuid::new_v4().simple().to_string()[..8]);
+    let table_name = format!("2026-Sales_{}", &Uuid::new_v4().simple().to_string()[..8]);
     let (indexer_tx, _indexer_rx) = mpsc::channel(32);
 
     post_table_definition(
@@ -955,7 +947,7 @@ async fn exact_versioned_search(
     column_name: &str,
     query: &str,
     version_scope: SearchVersionScope,
-) -> Vec<search::FoundRow> {
+) -> Vec<FoundRow> {
     service
         .find(SearchRequest {
             profile_name: profile_name.to_string(),

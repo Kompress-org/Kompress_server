@@ -5,7 +5,7 @@ use tonic::Status;
 use super::posting::PostingOutput;
 use crate::column_types::storage::Storage;
 use crate::capabilities::contracts::{
-    Capability, RowContext, RowInput, RowMutation, RowPhase, RowResponse,
+    Capability, RowContext, RowInput, RowMutation, RowPhase, RowResponse, TableGroup,
 };
 
 #[derive(Clone, Copy)]
@@ -67,6 +67,14 @@ impl Capability for AccountingCapability {
 
     fn id(&self) -> &'static str {
         "accounting"
+    }
+
+    fn table_group(&self) -> TableGroup {
+        TableGroup::new(
+            self.id(),
+            "Accounting",
+            &[("sk", "Účtovníctvo"), ("cs", "Účetnictví"), ("hu", "Könyvelés")],
+        )
     }
 
     fn exclusive_roles(&self) -> &'static [common::proto::kompress::table_definition::ModuleRole] {
