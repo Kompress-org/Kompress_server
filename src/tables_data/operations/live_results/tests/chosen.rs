@@ -6,7 +6,8 @@ use common::proto::kompress::accounting::{
     ConfigureAccountingPeriodRequest,
 };
 use common::proto::kompress::table_definition::{
-    AccountingDefinition, CreateCustomExchangeRatesTableRequest, ModuleScope,
+    AccountingDefinition, ConversionDefinition, CreateCustomExchangeRatesTableRequest,
+    LiveWhenLockedWarning, ModuleScope, SetTableLifecyclePolicyRequest,
     SetModuleConfigurationRequest, module_scope,
 };
 
@@ -516,4 +517,94 @@ async fn adding_a_ledger_effect_to_a_chosen_formula_is_refused(pool: sqlx::PgPoo
         error.message(),
         crate::i18n::status(Code::InvalidArgument, "server-live-locked-column").message()
     );
+}
+
+async fn save_choice(f: &Fixture, table: &str, names: &[&str]) -> Vec<LiveWhenLockedWarning> {
+    use crate::auth::{jwt::Claims, middleware::AuthenticatedUser, rbac};
+    use crate::table_definition::{grpc::TableDefinitionService, lifecycle_policy::lifecycle_policy_to_proto};
+    use common::proto::kompress::table_definition::table_definition_server::TableDefinition;
+
+    let _ = rbac::init_rbac(f.pool.pool()).await;
+    let revision = sqlx::query_scalar("SELECT row_revision FROM table_definitions WHERE id = $1")
+        .bind(f.ids(table).await.1)
+        .fetch_one(f.pool.pool()).await.unwrap();
+    let mut request = tonic::Request::new(SetTableLifecyclePolicyRequest {
+        profile_name: PROFILE.into(),
+        table_name: table.into(),
+        policy: Some(lifecycle_policy_to_proto(TableLifecyclePolicy {
+            live_when_locked: names.iter().map(|name| name.to_string()).collect(),
+            ..Default::default()
+        })),
+        expected_row_version: revision,
+    });
+    request.extensions_mut().insert(Claims { sub: Uuid::nil(), exp: i64::MAX, iat: 0, epoch: 0 });
+    request.extensions_mut().insert(AuthenticatedUser { id: Uuid::nil(), role: rbac::SUPERADMIN.into() });
+    TableDefinitionService::new(f.pool.clone())
+        .set_table_lifecycle_policy(request).await.unwrap().into_inner().warnings
+}
+
+#[sqlx::test(migrations = false)]
+async fn locked_inputs_are_reported_on_save_and_resave(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("invoice", vec![money("Price"), money("Total"), money("Paid"), money("Unpaid")]).await;
+    f.define("payment", vec![column("invoice", "link(invoice)"), money("amount")]).await;
+    f.formula("invoice", "Total", r#"(steel_get_column "Price")"#).await;
+    f.formula("invoice", "Paid", r#"(steel_related_aggregate "sum" "payment" "amount" "payment")"#).await;
+    f.formula("invoice", "Unpaid", r#"(money-sub (steel_get_column "Total") (steel_get_column "Paid"))"#).await;
+    let warnings = save_choice(&f, "invoice", &["Unpaid"]).await;
+    let id = f.insert("invoice", vec![("Price", eur("100"))]).await;
+    let pay = |amount| vec![("invoice", link(id)), ("amount", eur(amount))];
+    f.insert("payment", pay("0")).await;
+    f.lock("invoice", id, RowLockLevel::Frozen, vec![]).await;
+    f.insert("payment", pay("100")).await;
+    assert_eq!(f.read("invoice", id, "Paid").await, "0.00");
+    assert_eq!(f.read("invoice", id, "Unpaid").await, "100.00");
+    assert_eq!(warnings, [LiveWhenLockedWarning {
+        column: "Unpaid".into(),
+        locked_inputs: vec!["Paid".into(), "Total".into()],
+        locked_conversion: None,
+    }]);
+    assert_eq!(save_choice(&f, "invoice", &["Unpaid"]).await, warnings);
+    assert!(save_choice(&f, "invoice", &["Total", "Paid", "Unpaid"]).await.is_empty());
+    assert!(save_choice(&f, "invoice", &[]).await.is_empty());
+}
+
+async fn converted_line(f: &Fixture) {
+    f.january().await;
+    f.define("product", vec![ColumnDefinition { currency: "USD".into(), ..money("price") }]).await;
+    f.define("line", vec![
+        column("product", "link(product)"),
+        ColumnDefinition { required: true, ..column("issued", "date") },
+        ColumnDefinition {
+            currency: "USD".into(),
+            conversion: Some(ConversionDefinition {
+                column: String::new(),
+                target_currency: "EUR".into(),
+                date_column: "issued".into(),
+            }),
+            ..money("Cost")
+        },
+        balance("Paid"),
+        money("Due"),
+    ]).await;
+    f.formula("line", "Cost", r#"(steel_get_column "product" "price")"#).await;
+    f.formula("line", "Due", r#"(money-sub (steel_get_column "Cost in EUR") (steel_get_column "Paid"))"#).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn locked_inputs_include_ledgers_and_conversions(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    converted_line(&f).await;
+    assert_eq!(save_choice(&f, "line", &["Due", "Cost"]).await, [
+        LiveWhenLockedWarning {
+            column: "Cost".into(),
+            locked_inputs: vec![],
+            locked_conversion: Some("Cost in EUR".into()),
+        },
+        LiveWhenLockedWarning {
+            column: "Due".into(),
+            locked_inputs: vec!["Cost in EUR".into(), "Paid".into()],
+            locked_conversion: None,
+        },
+    ]);
 }

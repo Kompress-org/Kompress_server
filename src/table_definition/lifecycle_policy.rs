@@ -88,6 +88,34 @@ pub(crate) async fn declared_ledger_projection_columns_in_tx(
 
     // Same-row reads only: a derived column reading a linked row does not
     // change when this row's ledger columns do.
+    let inputs_by_output = same_row_inputs(tx, table_definition_id).await?;
+    loop {
+        let reached = inputs_by_output
+            .iter()
+            .filter(|(output, inputs)| {
+                !projected.contains(*output) && inputs.iter().any(|input| projected.contains(input))
+            })
+            .map(|(output, _)| output.clone())
+            .collect::<Vec<_>>();
+        if reached.is_empty() {
+            break;
+        }
+        projected.extend(reached);
+    }
+    let physical = mappings
+        .iter()
+        .map(|mapping| mapping.physical_name.as_str())
+        .collect::<BTreeSet<_>>();
+    Ok(projected
+        .into_iter()
+        .filter(|column| physical.contains(column.as_str()))
+        .collect())
+}
+
+async fn same_row_inputs(
+    tx: &mut sqlx::PgConnection,
+    table_definition_id: i64,
+) -> Result<BTreeMap<String, BTreeSet<String>>, Status> {
     let reads: Vec<(String, serde_json::Value)> = sqlx::query_as(
         "SELECT script.target_column, dependency.context_info
          FROM table_scripts script
@@ -115,27 +143,7 @@ pub(crate) async fn declared_ledger_projection_columns_in_tx(
             inputs_by_output.entry(output).or_default().insert(column);
         }
     }
-    loop {
-        let reached = inputs_by_output
-            .iter()
-            .filter(|(output, inputs)| {
-                !projected.contains(*output) && inputs.iter().any(|input| projected.contains(input))
-            })
-            .map(|(output, _)| output.clone())
-            .collect::<Vec<_>>();
-        if reached.is_empty() {
-            break;
-        }
-        projected.extend(reached);
-    }
-    let physical = mappings
-        .iter()
-        .map(|mapping| mapping.physical_name.as_str())
-        .collect::<BTreeSet<_>>();
-    Ok(projected
-        .into_iter()
-        .filter(|column| physical.contains(column.as_str()))
-        .collect())
+    Ok(inputs_by_output)
 }
 
 /// The link `physical` declares on the table, when it is a stored link.
@@ -179,10 +187,10 @@ pub async fn set_table_lifecycle_policy(
     policy: TableLifecyclePolicy,
     expected_row_version: i64,
 ) -> Result<(TableLifecyclePolicy, i64), Status> {
-    let (policy, row_revision, _) =
+    let saved =
         save_lifecycle_policy(db_pool, profile_name, table_name, policy, expected_row_version)
             .await?;
-    Ok((policy, row_revision))
+    Ok((saved.stored, saved.revision))
 }
 
 pub(crate) async fn set_table_lifecycle_policy_public(
@@ -191,11 +199,11 @@ pub(crate) async fn set_table_lifecycle_policy_public(
     table_name: &str,
     policy: TableLifecyclePolicy,
     expected_row_version: i64,
-) -> Result<(TableLifecyclePolicy, i64), Status> {
-    let (_, row_revision, policy) =
+) -> Result<(TableLifecyclePolicy, i64, Vec<proto::LiveWhenLockedWarning>), Status> {
+    let saved =
         save_lifecycle_policy(db_pool, profile_name, table_name, policy, expected_row_version)
             .await?;
-    Ok((policy, row_revision))
+    Ok((saved.public, saved.revision, saved.warnings))
 }
 
 pub(crate) async fn resolve_lifecycle_policy_table(
@@ -294,13 +302,20 @@ async fn resolve_policy_aliases(
     Ok(public)
 }
 
+struct SavedLifecyclePolicy {
+    stored: TableLifecyclePolicy,
+    public: TableLifecyclePolicy,
+    revision: i64,
+    warnings: Vec<proto::LiveWhenLockedWarning>,
+}
+
 async fn save_lifecycle_policy(
     db_pool: &DatabaseContext,
     profile_name: &str,
     table_name: &str,
     mut policy: TableLifecyclePolicy,
     expected_row_version: i64,
-) -> Result<(TableLifecyclePolicy, i64, TableLifecyclePolicy), Status> {
+) -> Result<SavedLifecyclePolicy, Status> {
     if expected_row_version < 1 {
         return Err(crate::i18n::status(
             Code::InvalidArgument,
@@ -362,10 +377,12 @@ async fn save_lifecycle_policy(
     let row_version = store_lifecycle_policy(&mut tx, resolved.table_definition_id, &policy)
         .await?
         .unwrap_or(row_revision);
+    let warnings =
+        live_when_locked_warnings(&mut tx, resolved.table_definition_id, &policy.live_when_locked).await?;
     schema_change.commit(tx).await.map_err(|error| {
         crate::error::internal(format!("Failed to commit transaction: {error}"))
     })?;
-    Ok((policy, row_version, public))
+    Ok(SavedLifecyclePolicy { stored: policy, public, revision: row_version, warnings })
 }
 
 /// Column restrictions must be removed before their columns can be removed.
@@ -646,6 +663,80 @@ async fn validate_live_when_locked(
         return Err(crate::i18n::status(Code::InvalidArgument, "server-live-locked-column"));
     }
     Ok(())
+}
+
+async fn live_when_locked_warnings(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    live: &BTreeSet<String>,
+) -> Result<Vec<proto::LiveWhenLockedWarning>, Status> {
+    use crate::catalog::shared::column_mapping::load_table_column_mappings;
+    use crate::error::internal;
+    use crate::table_definition::models::{column_semantics, companion_role, is_ledger_backed};
+
+    if live.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mappings = load_table_column_mappings(&mut **tx, table_id, &[]).await.map_err(internal)?;
+    let names = ColumnNames::from_mappings(&mappings)?;
+    let columns = sqlx::query_scalar("SELECT columns FROM table_definitions WHERE id = $1")
+        .bind(table_id).fetch_one(&mut **tx).await.map_err(internal)?;
+    let declarations = crate::table_script::validation::read_columns(columns)?;
+    let mut calculated = BTreeSet::new();
+    for column in declarations.iter().filter(|column| is_ledger_backed(column)) {
+        calculated.insert(names.physical(&column.name)?.to_owned());
+    }
+    let formulas: Vec<String> = sqlx::query_scalar(
+        "SELECT target_column FROM table_scripts WHERE table_definitions_id = $1",
+    )
+    .bind(table_id).fetch_all(&mut **tx).await.map_err(internal)?;
+    calculated.extend(formulas);
+    let conversions: Vec<(String, String)> = sqlx::query_as(
+        "SELECT amount.physical_name, converted.physical_name FROM table_definition_conversions conversion
+         JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
+         JOIN table_definition_columns converted ON converted.id = conversion.converted_column_id
+         WHERE amount.table_definition_id = $1",
+    )
+    .bind(table_id).fetch_all(&mut **tx).await.map_err(internal)?;
+    let conversions = conversions.into_iter().collect::<HashMap<_, _>>();
+    let linked = crate::catalog::shared::link_paths::virtual_columns(tx, table_id).await?;
+    for column in &mappings {
+        let name = &column.physical_name;
+        let parent = column.generated_from_physical_column.as_deref();
+        if column.field_type.link_target().is_some() || linked.contains(name) {
+            calculated.remove(name);
+        } else if column_semantics(&column.field_type, parent).read_only
+            || matches!(
+                column.generated_role.as_deref(),
+                Some(companion_role::CONVERTED | companion_role::RATE_DATE)
+            )
+        {
+            calculated.insert(name.clone());
+        }
+    }
+
+    let inputs = same_row_inputs(tx, table_id).await?;
+    let mut warnings = Vec::new();
+    for output in live {
+        let mut locked_inputs = Vec::new();
+        for input in inputs.get(output).into_iter().flatten() {
+            if calculated.contains(input) && !live.contains(input) {
+                locked_inputs.push(names.alias(input)?.to_owned());
+            }
+        }
+        let locked_conversion = conversions.get(output)
+            .map(|name| names.alias(name).map(str::to_owned)).transpose()?;
+        if !locked_inputs.is_empty() || locked_conversion.is_some() {
+            locked_inputs.sort();
+            warnings.push(proto::LiveWhenLockedWarning {
+                column: names.alias(output)?.to_owned(),
+                locked_inputs,
+                locked_conversion,
+            });
+        }
+    }
+    warnings.sort_by(|a, b| a.column.cmp(&b.column));
+    Ok(warnings)
 }
 
 /// Stores a validated policy. Returns the definition's new revision, or
