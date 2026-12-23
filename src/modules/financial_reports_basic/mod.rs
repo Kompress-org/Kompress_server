@@ -4,7 +4,7 @@ mod trial_balance;
 
 pub use trial_balance::get_trial_balance;
 
-use crate::capabilities::contracts::{Capability, DataExportId, ModuleContext};
+use crate::capabilities::contracts::{Capability, DataExportId, ModuleContext, TableGroup};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
@@ -29,6 +29,14 @@ impl Capability for ReportsCapability {
 
     fn id(&self) -> &'static str {
         "financial_reports_basic"
+    }
+
+    fn table_group(&self) -> TableGroup {
+        TableGroup::new(
+            self.id(),
+            "Financial reports",
+            &[("sk", "Finančné výkazy"), ("cs", "Finanční výkazy"), ("hu", "Pénzügyi jelentések")],
+        )
     }
 
     fn requested_data(&self) -> &'static [DataExportId] {

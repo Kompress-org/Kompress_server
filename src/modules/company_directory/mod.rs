@@ -1,4 +1,6 @@
-use crate::capabilities::contracts::{Capability, RowContext, RowInput, RowMutation, RowPhase};
+use crate::capabilities::contracts::{
+    Capability, RowContext, RowInput, RowMutation, RowPhase, TableGroup,
+};
 use crate::catalog::module_tables::exposure::ExposedTable;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
@@ -6,6 +8,13 @@ use common::company_registry::{DIRECTORY_MODULE, DIRECTORY_TABLE};
 use common::proto::kompress::companies::{CompanyDirectory, CompanySource, CompanyStatus};
 use common::field_type::FieldType;
 use tonic::Status;
+
+/// The directory and the registers it is filled from.
+pub(crate) const TABLE_GROUP: TableGroup = TableGroup::new(
+    DIRECTORY_MODULE,
+    "Company directory",
+    &[("sk", "Adresár firiem"), ("cs", "Adresář firem"), ("hu", "Cégjegyzék")],
+);
 
 #[derive(Clone, Copy)]
 pub(crate) struct CompanyDirectoryCapability;
@@ -22,6 +31,10 @@ impl Capability for CompanyDirectoryCapability {
 
     fn id(&self) -> &'static str {
         DIRECTORY_MODULE
+    }
+
+    fn table_group(&self) -> TableGroup {
+        TABLE_GROUP
     }
 
     fn uses_definition(&self, request: &crate::table_definition::models::TableDefinitionRequest) -> bool {

@@ -3,7 +3,7 @@ use tonic::Status;
 
 use crate::capabilities::contracts::{
     Capability, DefinitionContext, DefinitionPhase, ModuleContext, RowContext, RowMutation,
-    RowPhase, SystemAccess, SystemTablePolicy,
+    RowPhase, SystemAccess, SystemTablePolicy, TableGroup,
 };
 use crate::catalog::module_tables::exposure::ExposedTable;
 
@@ -99,6 +99,14 @@ impl Capability for SingleEntryAccountingCapability {
 
     fn id(&self) -> &'static str {
         super::ID
+    }
+
+    fn table_group(&self) -> TableGroup {
+        TableGroup::new(
+            self.id(),
+            "Single-entry accounting",
+            &[("sk", "Jednoduché účtovníctvo"), ("cs", "Jednoduché účetnictví"), ("hu", "Egyszeres könyvvitel")],
+        )
     }
 
     fn exclusive_roles(&self) -> &'static [common::proto::kompress::table_definition::ModuleRole] {

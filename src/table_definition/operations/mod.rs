@@ -23,6 +23,7 @@ pub mod set_column_required;
 pub mod set_column_unique;
 pub mod set_row_display_columns;
 pub mod set_table_indexes;
+mod table_group;
 
 pub use crate::documents::table_definition::{
     apply_invoice_template_table, create_invoice_template_table,
