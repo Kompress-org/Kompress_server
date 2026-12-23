@@ -337,7 +337,7 @@ pub(super) async fn preview(
 }
 
 fn stale_review() -> Status {
-    crate::i18n::status(tonic::Code::Aborted, "server-eaf7a715ee6a")
+    crate::modules::stale_change(crate::i18n::status(tonic::Code::Aborted, "server-eaf7a715ee6a"))
 }
 
 enum ReviewPhase {

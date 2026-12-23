@@ -11,6 +11,7 @@ use super::storage::{self, Filter, NewEntry};
 use super::{EntryKind, invalid_entry, retention, text};
 use crate::db::DatabaseContext;
 use crate::modules::xml;
+use crate::tables_data::write_transaction;
 
 pub use super::documents::store_document;
 
@@ -144,7 +145,15 @@ pub async fn store_file(
     request: api::StoreFileRequest,
     actor: Option<Uuid>,
 ) -> Result<api::Entry, Status> {
-    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    write_transaction::retry(|| store_file_attempt(db, &request, actor)).await
+}
+
+async fn store_file_attempt(
+    db: &DatabaseContext,
+    request: &api::StoreFileRequest,
+    actor: Option<Uuid>,
+) -> Result<api::Entry, Status> {
+    let mut tx = write_transaction::begin(db).await?;
     let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
     let source = resolve_source(&mut tx, &request.profile_name, request.source.as_ref()).await?;
     let (retain_until, archived_at) = resolve_retention(&mut tx, &request.retain_until).await?;
@@ -153,10 +162,10 @@ pub async fn store_file(
         schema_id,
         Store {
             kind: EntryKind::File,
-            title: request.title,
-            media_type: request.media_type,
-            content: request.content,
-            search_text: request.search_text,
+            title: request.title.clone(),
+            media_type: request.media_type.clone(),
+            content: request.content.clone(),
+            search_text: request.search_text.clone(),
             source,
             metadata: metadata(&request.metadata_json)?,
             archived_by: actor,
@@ -166,7 +175,7 @@ pub async fn store_file(
     )
     .await?;
     let entry = stored(&mut tx, schema_id, &request.profile_name, id).await?;
-    tx.commit().await.map_err(crate::error::internal)?;
+    write_transaction::commit(tx, actor).await?;
     Ok(entry)
 }
 
@@ -187,7 +196,16 @@ pub(crate) async fn store_xml_with_template(
     template: &xml::service::Template,
     actor: Option<Uuid>,
 ) -> Result<api::Entry, Status> {
-    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    write_transaction::retry(|| store_xml_attempt(db, &request, template, actor)).await
+}
+
+async fn store_xml_attempt(
+    db: &DatabaseContext,
+    request: &api::StoreXmlRequest,
+    template: &xml::service::Template,
+    actor: Option<Uuid>,
+) -> Result<api::Entry, Status> {
+    let mut tx = write_transaction::begin(db).await?;
     let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
     xml::service::require_enabled(&mut tx, &request.profile_name).await?;
     let (retain_until, archived_at) = resolve_retention(&mut tx, &request.retain_until).await?;
@@ -215,7 +233,7 @@ pub(crate) async fn store_xml_with_template(
     )
     .await?;
     let entry = stored(&mut tx, schema_id, &request.profile_name, id).await?;
-    tx.commit().await.map_err(crate::error::internal)?;
+    write_transaction::commit(tx, actor).await?;
     Ok(entry)
 }
 

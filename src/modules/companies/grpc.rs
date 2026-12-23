@@ -18,6 +18,7 @@ use crate::auth::rbac::{
     self,
     objects::{action, table_object},
 };
+use crate::tables_data::write_transaction;
 
 #[path = "refresh.rs"]
 mod refresh;
@@ -376,7 +377,45 @@ impl Companies for CompaniesService {
         {
             return Err(crate::i18n::status(tonic::Code::Unavailable, "server-company-register-unavailable"));
         }
-        let mut tx = self.pool.begin().await.map_err(db)?;
+        let selection = Selection {
+            input,
+            directory,
+            key,
+            source,
+            actor: rbac::claims(&request)?.sub,
+            previous,
+            remote,
+            national: slovak.or(czech),
+            searched,
+        };
+        let response = write_transaction::retry(|| self.select_attempt(&selection)).await?;
+        if !response.get_ref().preview_changed && source != CompanySource::Manual
+            && let Some(saved) = &selection.previous
+            && (saved.missing || response.get_ref().details.as_ref() != Some(&saved.details))
+        {
+            self.review_wake.notify_one();
+        }
+        Ok(response)
+    }
+}
+
+/// A company to select, with what its register answered before the transaction.
+struct Selection<'a> {
+    input: &'a SelectCompanyRequest,
+    directory: CompanyDirectory,
+    key: &'a CompanyKey,
+    source: CompanySource,
+    actor: uuid::Uuid,
+    previous: Option<DirectoryRecord>,
+    remote: Option<RegistryRecord>,
+    national: Option<CompanyDetails>,
+    searched: Option<CompanyDetails>,
+}
+
+impl CompaniesService {
+    async fn select_attempt(&self, selection: &Selection<'_>) -> Result<Response<SelectCompanyResponse>, Status> {
+        let &Selection { input, directory, key, source, actor, ref previous, ref remote, ref national, ref searched } = selection;
+        let mut tx = write_transaction::begin(&self.pool).await?;
         crate::capabilities::runtime::selection::for_profile_on(&mut tx, &input.profile_name)
             .await?
             .require_modules(required_modules(directory))?;
@@ -384,10 +423,10 @@ impl Companies for CompaniesService {
             .await
             .and_then(crate::catalog::repo::required)
             .map_err(db)?;
-        let company = if let Some(record) = &remote {
+        let company = if let Some(record) = remote {
             record.details.clone()
-        } else if let Some(company) = slovak.or(czech) {
-            company
+        } else if let Some(company) = national {
+            company.clone()
         } else {
             let row = sqlx::query!(
                 r#"SELECT name, registration_number, country_code, address,
@@ -460,16 +499,13 @@ impl Companies for CompaniesService {
             ))).bind(source as i32).bind(&record.key.id).bind(&company.name).bind(&company.registration_number).bind(&company.country_code)
                 .bind(&company.address).bind(&company.street).bind(&company.postal_code).bind(&company.city).bind(&company.vat_id)
                 .bind(&company.legal_form).bind(status).bind(established_on).bind(terminated_on)
-                .bind(&company.headquarters_address).bind(&company.registration_authority).bind(record.payload)
+                .bind(&company.headquarters_address).bind(&company.registration_authority).bind(&record.payload)
                 .execute(&mut *tx).await.map_err(db)?;
         }
         let (id, version) = store_company(
             &mut tx, &input.profile_name, schema_id, key, &company, previous.as_ref().map(|saved| saved.revision),
         ).await?;
-        tx.commit().await.map_err(db)?;
-        if previous.is_some_and(|saved| saved.missing || saved.details != company) {
-            self.review_wake.notify_one();
-        }
+        write_transaction::commit(tx, Some(actor)).await?;
         Ok(Response::new(SelectCompanyResponse {
             id, version,
             details: Some(company),
@@ -593,10 +629,14 @@ impl CompaniesService {
             for record in &records {
                 let Some(entry) = found.remove(&record.key.id) else {
                     if !record.missing {
-                        sqlx::query(
-                            "UPDATE company_directory SET registry_missing = TRUE
-                             WHERE schema_id = $1 AND id = $2 AND row_revision = $3 AND NOT deleted",
-                        ).bind(schema).bind(record.id).bind(record.revision).execute(&self.pool).await.map_err(db)?;
+                        write_transaction::retry(|| async {
+                            let mut tx = write_transaction::begin(&self.pool).await?;
+                            sqlx::query(
+                                "UPDATE company_directory SET registry_missing = TRUE
+                                 WHERE schema_id = $1 AND id = $2 AND row_revision = $3 AND NOT deleted",
+                            ).bind(schema).bind(record.id).bind(record.revision).execute(&mut *tx).await.map_err(db)?;
+                            write_transaction::commit(tx, None).await
+                        }).await?;
                         changed = true;
                     }
                     continue;
@@ -619,14 +659,17 @@ impl CompaniesService {
                     }
                 };
                 if company == record.details && !record.missing { continue }
-                let mut tx = self.pool.begin().await.map_err(db)?;
-                if let Err(error) = store_company(
-                    &mut tx, profile, schema, &record.key, &company, Some(record.revision),
-                ).await {
+                // A result that cannot follow this company must not stop the others.
+                if let Err(error) = write_transaction::retry(|| async {
+                    let mut tx = write_transaction::begin(&self.pool).await?;
+                    store_company(
+                        &mut tx, profile, schema, &record.key, &company, Some(record.revision),
+                    ).await?;
+                    write_transaction::commit(tx, None).await
+                }).await {
                     tracing::warn!(company_id = record.id, %error, "Company synchronization deferred");
                     continue;
                 }
-                tx.commit().await.map_err(db)?;
                 changed = true;
             }
             if changed { self.review_wake.notify_one() }
@@ -678,7 +721,7 @@ async fn store_company(
         return Ok((id, version));
     }
     if observed_revision != Some(current.revision) {
-        return Err(Status::aborted("The company changed during verification"));
+        return Err(crate::modules::stale_change(Status::aborted("The company changed during verification")));
     }
     if current.details == *company {
         sqlx::query("UPDATE company_directory SET registry_missing = FALSE WHERE schema_id = $1 AND id = $2")
@@ -687,7 +730,7 @@ async fn store_company(
     }
     let target = resolve_visible_table(&mut **tx, profile, DIRECTORY_TABLE).await?;
     if target.schema_id != schema_id {
-        return Err(Status::aborted("The company directory changed"));
+        return Err(crate::modules::stale_change(Status::aborted("The company directory changed")));
     }
     let table = target.table_definition_id;
     let storage = table_source::load(&mut **tx, table).await?;

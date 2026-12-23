@@ -29,7 +29,7 @@ mod transport;
 mod ubl;
 
 pub(crate) use capability::EinvoicingCapability;
-pub(crate) use correction::posting::{POSTING_MODULES, inserts_invoice_lines, nonfinancial as nonfinancial_correction};
+pub(crate) use correction::posting::nonfinancial as nonfinancial_correction;
 use local_validation::LocalValidators;
 pub(crate) use review::{FrozenInvoiceXml, InvoiceIssue};
 

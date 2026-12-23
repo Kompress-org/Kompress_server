@@ -104,15 +104,18 @@ impl Dependencies {
                     "server-c8f673d6191b",
                 ));
             }
-            let revision = crate::tables_data::read_source_record(
+            let revision = match crate::tables_data::read_source_record(
                 &mut *connection,
                 dependency.source.table_id,
                 dependency.source.row_id,
                 &[],
             )
             .await
-            .map(|row| (row.revision, row.deleted))
-            .ok();
+            {
+                Ok(row) => Some((row.revision, row.deleted)),
+                Err(error) if error.code() == tonic::Code::NotFound => None,
+                Err(error) => return Err(error),
+            };
             if revision != Some((dependency.revision, dependency.deleted)) {
                 return Err(stale("A source row changed or was deleted"));
             }

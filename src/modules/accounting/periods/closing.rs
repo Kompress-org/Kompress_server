@@ -1,8 +1,8 @@
 //! Backend-only closing ranges inside a profile's financial-year workspace.
 
 use common::proto::kompress::accounting::{
-    AccountingPeriod, CloseAccountingPeriodRequest, ConfigureClosingPeriodRequest,
-    ListAccountingPeriodsResponse,
+    AccountingPeriod, AccountingPeriodType, CloseAccountingPeriodRequest,
+    ConfigureClosingPeriodRequest, ListAccountingPeriodsResponse,
 };
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
@@ -11,6 +11,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::{PeriodStatus, lifecycle};
+use crate::tables_data::write_transaction;
 
 fn db(error: sqlx::Error) -> Status {
     crate::error::internal(error)
@@ -20,10 +21,33 @@ pub async fn configure_closing_period(
     pool: &PgPool,
     request: ConfigureClosingPeriodRequest,
 ) -> Result<AccountingPeriod, Status> {
+    configure_closing_period_with_actor(pool, request, None).await
+}
+
+pub(crate) async fn configure_closing_period_with_actor(
+    pool: &PgPool,
+    request: ConfigureClosingPeriodRequest,
+    actor: Option<Uuid>,
+) -> Result<AccountingPeriod, Status> {
     let start = lifecycle::parse_accounting_date(&request.period_start, "period_start")?;
     let kind = lifecycle::resolve_period_type(request.period_type)?;
     let end = lifecycle::period_span_end(start, kind, &request.period_end)?;
-    let mut tx = pool.begin().await.map_err(db)?;
+    let id = write_transaction::retry(|| {
+        configure_closing_period_attempt(pool, &request, actor, start, kind, end)
+    })
+    .await?;
+    lifecycle::load_period(pool, id).await
+}
+
+async fn configure_closing_period_attempt(
+    pool: &PgPool,
+    request: &ConfigureClosingPeriodRequest,
+    actor: Option<Uuid>,
+    start: Date,
+    kind: AccountingPeriodType,
+    end: Date,
+) -> Result<i64, Status> {
+    let mut tx = write_transaction::begin(pool).await?;
     let schema_id: i64 = sqlx::query_scalar!(
         "SELECT schema_id FROM periods WHERE id = $1 AND financial_year_id IS NULL",
         request.financial_year_id,
@@ -57,7 +81,7 @@ pub async fn configure_closing_period(
     if let Some(period) = existing.iter().find(|period| {
         period.period_start.to_jiff() == start && period.period_end.to_jiff() == end && period.period_type == lifecycle::period_type_code(kind)
     }) {
-        return lifecycle::load_period(&mut *tx, period.id).await;
+        return Ok(period.id);
     }
     let has_parent_journals: bool = sqlx::query_scalar!(
         r#"SELECT EXISTS (SELECT 1 FROM journal_books WHERE schema_id = $1 AND accounting_period_id = $2) AS "exists!""#,
@@ -90,8 +114,8 @@ pub async fn configure_closing_period(
         lifecycle::period_type_code(kind),
     )
     .await?;
-    tx.commit().await.map_err(db)?;
-    lifecycle::load_period(pool, id).await
+    write_transaction::commit(tx, actor).await?;
+    Ok(id)
 }
 
 fn validate_range(

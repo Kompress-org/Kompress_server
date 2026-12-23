@@ -271,10 +271,9 @@ pub(super) async fn revalue(
 
 fn preview_matches(expected: &str, current: &str) -> Result<(), Status> {
     if expected.is_empty() || expected != current {
-        return Err(crate::i18n::status(
-            tonic::Code::Aborted,
-            "server-9bc288379f59",
-        ));
+        return Err(crate::modules::stale_change(crate::i18n::status(
+            tonic::Code::Aborted, "server-9bc288379f59",
+        )));
     }
     Ok(())
 }
