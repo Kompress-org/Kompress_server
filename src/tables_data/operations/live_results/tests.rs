@@ -396,6 +396,35 @@ async fn invoice_totals_follow_their_lines_and_product_prices(pool: sqlx::PgPool
 }
 
 #[sqlx::test(migrations = false)]
+async fn incomplete_money_sum_clears_the_total_and_expressions_using_it(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("invoice", vec![money("budget"), money("total"), money("remaining")]).await;
+    f.define("line", vec![column("invoice", "link(invoice)"), money("amount")]).await;
+    let sum = r#"(steel_related_aggregate "sum" "line" "amount" "line")"#;
+    f.formula("invoice", "total", sum).await;
+    f.formula("invoice", "remaining", &format!(r#"(money-sub (steel_get_column "budget") {sum})"#)).await;
+
+    let invoice = f.insert("invoice", vec![("budget", eur("20"))]).await;
+    assert_eq!(f.read("invoice", invoice, "total").await, "0.00");
+    assert_eq!(f.read("invoice", invoice, "remaining").await, "20.00");
+    f.insert("line", vec![("invoice", link(invoice)), ("amount", eur("7"))]).await;
+    let missing = f.insert("line", vec![("invoice", link(invoice))]).await;
+    f.insert("line", vec![("invoice", link(invoice)), ("amount", eur("2.50"))]).await;
+    assert_eq!(f.read("invoice", invoice, "total").await, "");
+    assert_eq!(f.read("invoice", invoice, "remaining").await, "");
+
+    f.update("line", missing, vec![("amount", eur("3"))]).await;
+    assert_eq!(f.read("invoice", invoice, "total").await, "12.50");
+    assert_eq!(f.read("invoice", invoice, "remaining").await, "7.50");
+
+    let missing = f.insert("line", vec![("invoice", link(invoice))]).await;
+    assert_eq!(f.read("invoice", invoice, "total").await, "");
+    f.delete("line", missing).await;
+    assert_eq!(f.read("invoice", invoice, "total").await, "12.50");
+    assert_eq!(f.read("invoice", invoice, "remaining").await, "7.50");
+}
+
+#[sqlx::test(migrations = false)]
 async fn a_change_nothing_reads_leaves_other_rows_alone(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     f.invoices().await;
@@ -489,6 +518,22 @@ fn row_money(name: &str) -> ColumnDefinition {
 
 fn yen(amount: &str) -> CellWrite {
     cell(Kind::Money(Money { amount: amount.into(), currency: "JPY".into() }))
+}
+
+#[sqlx::test(migrations = false)]
+async fn incomplete_money_sum_includes_rows_in_another_currency(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("basket", vec![row_money("total"), row_money("low")]).await;
+    f.define("item", vec![column("basket", "link(basket)"), row_money("price")]).await;
+    f.formula("basket", "total", r#"(steel_related_aggregate "sum" "item" "price" "item")"#).await;
+    f.formula("basket", "low", r#"(steel_related_aggregate "min" "item" "price" "item")"#).await;
+    let basket = f.insert("basket", vec![("denomination", text("JPY"))]).await;
+    f.insert("item", vec![("basket", link(basket)), ("denomination", text("JPY")), ("price", yen("7"))]).await;
+    let missing = f.insert("item", vec![("basket", link(basket)), ("denomination", text("EUR"))]).await;
+    assert_eq!(f.read("basket", basket, "total").await, "");
+    assert_eq!(f.read("basket", basket, "low").await, "7");
+    f.delete("item", missing).await;
+    assert_eq!(f.read("basket", basket, "total").await, "7");
 }
 
 #[sqlx::test(migrations = false)]

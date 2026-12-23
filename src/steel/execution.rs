@@ -173,6 +173,9 @@ pub(crate) async fn execute_script_with_reused_engine(
     script: String,
     context: SteelContext,
 ) -> Result<Value, ExecutionError> {
+    if context.missing_money_sum {
+        return Ok(Value { values: vec![ScriptValue::Empty], effects: ScriptLedgerEffects::default() });
+    }
     tokio::task::spawn_blocking(move || {
         let pool = engine_pool();
         let checked_out = pool_lock(pool)?.pop();
