@@ -1,10 +1,10 @@
 //! Shared record write stages. The adapters keep their own authorization,
-//! transaction ownership and history policy. Only a validated row can bind
-//! storage parameters, and only that bound write can persist its overrides.
+//! transaction ownership and history policy. Followed outputs are staged in
+//! the transaction and validated together once the row is complete.
 mod evaluation;
 mod storage;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Instant;
 
 use common::blueprint::ScriptEnforcement;
@@ -78,6 +78,20 @@ impl WriteSchema {
         tx: &mut Transaction<'_, Postgres>,
         table: &ResolvedTable,
     ) -> Result<Self, Status> {
+        let mut schema = Self::load_for_refresh(tx, table).await?;
+        let order = schema.derived.ordered_outputs()?;
+        schema.scripts.sort_by_key(|script| {
+            order.iter().position(|output| output == &script.target_column)
+        });
+        Ok(schema)
+    }
+
+    /// The live graph orders individual outputs, including cycles broken
+    /// by a held or manually supplied value.
+    pub async fn load_for_refresh(
+        tx: &mut Transaction<'_, Postgres>,
+        table: &ResolvedTable,
+    ) -> Result<Self, Status> {
         let definition = sqlx::query!(
             "SELECT id, columns FROM table_definitions WHERE id = $1 AND deleted = FALSE",
             table.table_definition_id,
@@ -126,7 +140,7 @@ impl WriteSchema {
         let postings = posting::load(&mut **tx, id).await?;
         let derived = DerivedModel::load(tx, id).await?;
         let start = Instant::now();
-        let mut scripts = sqlx::query!(
+        let scripts = sqlx::query!(
             r#"SELECT script.id, target_column.physical_name AS target_column, script.script,
                   script.enforcement
            FROM table_scripts script
@@ -150,12 +164,6 @@ impl WriteSchema {
         })
         .collect::<Result<Vec<_>, Status>>()?;
         let script_fetch_ms = start.elapsed().as_millis();
-        let order = derived.ordered_outputs()?;
-        scripts.sort_by_key(|script| {
-            order
-                .iter()
-                .position(|output| output == &script.target_column)
-        });
         Ok(Self {
             id,
             table: table.clone(),
@@ -174,6 +182,34 @@ impl WriteSchema {
             scripts,
             derived,
             copies,
+        })
+    }
+
+    pub async fn settled<'a>(
+        &'a self,
+        tx: &mut Transaction<'_, Postgres>,
+        original: ExistingRow<'a>,
+        effective: PhysicalRow<Cell>,
+        changes: PhysicalRow<Cell>,
+    ) -> Result<EvaluatedRow<'a>, Status> {
+        evaluation::check_extensions(self, &effective)?;
+        self.derived.check_presence(
+            tx, self.id, &self.validations, &effective, &mut Default::default(),
+        ).await?;
+        Ok(EvaluatedRow {
+            row: RowWrite {
+                schema: self,
+                existing: Some(original),
+                changes,
+                effective,
+                links: LinkWrites { versions: Vec::new(), projections: Vec::new() },
+                overrides: Vec::new(),
+                stored_manual: HashSet::new(),
+                effects: Vec::new(),
+                deferred: BTreeSet::new(),
+                assertions: HashMap::new(),
+            },
+            timings: Default::default(),
         })
     }
 
@@ -439,6 +475,8 @@ impl<'a> ParsedWrite<'a> {
             overrides,
             stored_manual,
             effects: Vec::new(),
+            deferred: BTreeSet::new(),
+            assertions: HashMap::new(),
         };
         Ok(ResolvedRow {
             row,
@@ -472,6 +510,8 @@ struct RowWrite<'a> {
     overrides: Vec<(String, Option<ManualOverride>)>,
     stored_manual: HashSet<String>,
     effects: Vec<(i64, ScriptLedgerEffects)>,
+    deferred: BTreeSet<String>,
+    assertions: HashMap<String, Cell>,
 }
 
 pub(super) struct ResolvedRow<'a> {
@@ -508,7 +548,52 @@ impl<'a> EvaluatedRow<'a> {
         tx: &mut Transaction<'_, Postgres>,
         review: record_duplicate::LedgerReview<'_>,
     ) -> Result<bool, Status> {
-        let row = &self.row;
+        self.row.review_duplicate(tx, review).await
+    }
+
+    pub async fn validate(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+        table: TableContext<'_>,
+        actor: Option<Uuid>,
+        options: Option<&ModuleRowOptions>,
+    ) -> Result<(ValidatedRow<'a>, Option<OwnerChain>), Status> {
+        let row = self.row;
+        let schema = row.schema;
+        let previous = row.existing.map(|stored| stored.data);
+        if row.deferred.is_empty() {
+            row.validate_rules(tx, table, actor, options).await?;
+        }
+        let owners =
+            row_locks::guard_write_owners(tx, schema.id, &schema.lifecycle, previous, &row.changes)
+                .await?;
+        let owner_version = link_positions::owner_version(
+            tx,
+            schema.id,
+            schema.lifecycle.owner_link_column.as_deref(),
+            owners.as_ref(),
+            &row.changes,
+            previous,
+        )
+        .await?;
+        Ok((
+            ValidatedRow {
+                row,
+                actor,
+                owner_version,
+            },
+            owners,
+        ))
+    }
+}
+
+impl RowWrite<'_> {
+    async fn review_duplicate(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        review: record_duplicate::LedgerReview<'_>,
+    ) -> Result<bool, Status> {
+        let row = self;
         let declared = posting::effects(&row.effective, &row.schema.postings)?;
         let effects = row
             .effects
@@ -520,14 +605,14 @@ impl<'a> EvaluatedRow<'a> {
             .await
     }
 
-    pub async fn validate(
-        self,
+    async fn validate_rules(
+        &self,
         tx: &mut Transaction<'_, Postgres>,
         table: TableContext<'_>,
         actor: Option<Uuid>,
         options: Option<&ModuleRowOptions>,
-    ) -> Result<(ValidatedRow<'a>, Option<OwnerChain>), Status> {
-        let row = self.row;
+    ) -> Result<(), Status> {
+        let row = self;
         let schema = row.schema;
         let previous = row.existing.map(|stored| stored.data);
         if row.existing.is_none() {
@@ -600,26 +685,7 @@ impl<'a> EvaluatedRow<'a> {
             .await?;
         }
 
-        let owners =
-            row_locks::guard_write_owners(tx, schema.id, &schema.lifecycle, previous, &row.changes)
-                .await?;
-        let owner_version = link_positions::owner_version(
-            tx,
-            schema.id,
-            schema.lifecycle.owner_link_column.as_deref(),
-            owners.as_ref(),
-            &row.changes,
-            previous,
-        )
-        .await?;
-        Ok((
-            ValidatedRow {
-                row,
-                actor,
-                owner_version,
-            },
-            owners,
-        ))
+        Ok(())
     }
 }
 

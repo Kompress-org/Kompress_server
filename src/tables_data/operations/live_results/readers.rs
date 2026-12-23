@@ -6,15 +6,15 @@ use common::proto::kompress::table_definition::LinkMode;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use super::{Change, Changed};
+use super::{Change, Changed, Local, Output, Work};
 use crate::catalog::shared::link_reads::{self, LinkReads};
 use crate::catalog::shared::schema_qualifier::{qualify_table_name_for_data, quote_identifier};
 use crate::catalog::shared::{link_paths, table_source};
 use crate::error::internal;
-use crate::ledgers::TouchedTarget;
+use crate::ledgers::ContributionOrigin;
 use crate::table_definition::lifecycle_policy::declared_ledger_projection_columns_in_tx;
 use crate::table_script::dependencies::{RelationshipHop, ScriptDependencyContext};
-use crate::table_script::derived::{DerivedModel, Input};
+use crate::table_script::derived::{DependencyGraph, DerivedModel, GraphScope, Input};
 
 /// A LOOKUP link to the changed table.
 struct LinkReader {
@@ -23,12 +23,13 @@ struct LinkReader {
     /// The linking table has scripts, so a changed linked value matters to it.
     scripted: bool,
     /// Target columns its scripts read through the link.
-    script_reads: Vec<String>,
+    script_reads: Vec<(String, String)>,
     values: LinkReads,
 }
 
 /// A related aggregate that travels through the changed table.
 struct SumReader {
+    output: String,
     owner: i64,
     owner_schema: String,
     column: Option<String>,
@@ -40,6 +41,16 @@ struct TableReaders {
     links: Vec<LinkReader>,
     sums: Vec<SumReader>,
     model: DerivedModel,
+    converted: BTreeSet<String>,
+    local: BTreeMap<String, BTreeSet<Output>>,
+    postings: BTreeMap<Output, Vec<Posting>>,
+}
+
+struct Posting {
+    origin: ContributionOrigin,
+    link: String,
+    table: i64,
+    column: String,
 }
 
 /// The readers of each table met so far, loaded once per change.
@@ -60,42 +71,57 @@ impl Readers {
         Ok(&self.tables[&table])
     }
 
-    /// The balances a posting moved, with the results already derived from
-    /// them in the same row.
-    pub(super) async fn ledger_changes(
+    /// Both the old contribution and today's link can affect a balance.
+    pub(super) async fn targets(
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
-        touched: &BTreeSet<TouchedTarget>,
+        work: &Work,
     ) -> Result<Vec<Change>, Status> {
-        let mut rows = BTreeMap::<i64, BTreeSet<i64>>::new();
-        for &(table, row) in touched {
-            rows.entry(table).or_default().insert(row);
+        let (table, row) = work.row;
+        let readers = self.of(tx, table).await?;
+        let Some(postings) = readers.postings.get(&work.output) else {
+            return Ok(Vec::new());
+        };
+        let origin = postings[0].origin;
+        let mut balances: Vec<(i64, i64, String)> = sqlx::query_as(
+            "SELECT target_table_definition_id, target_row_id, target_physical_column
+             FROM quantity_ledger_contributions
+             WHERE source_table_definition_id = $1 AND source_row_id = $2
+               AND (script_id = $3 OR posting_column_id = $4)
+             UNION
+             SELECT target_table_definition_id, target_row_id, target_physical_column
+             FROM boolean_ledger_contributions
+             WHERE source_table_definition_id = $1 AND source_row_id = $2
+               AND (script_id = $3 OR posting_column_id = $4)
+             UNION
+             SELECT target_table_definition_id, target_row_id, target_physical_column
+             FROM enum_ledger_contributions
+             WHERE source_table_definition_id = $1 AND source_row_id = $2
+               AND (script_id = $3 OR posting_column_id = $4)",
+        )
+        .bind(table).bind(row).bind(origin.script_id()).bind(origin.posting_column_id())
+        .fetch_all(&mut **tx).await.map_err(internal)?;
+        let source = table_source::load(&mut **tx, table).await?;
+        for posting in postings {
+            let target: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT {} FROM {} WHERE id = $1 AND NOT deleted",
+                quote_identifier(&posting.link), source.read_sql(),
+            )))
+            .bind(row).fetch_optional(&mut **tx).await.map_err(internal)?.flatten();
+            if let Some(id) = target {
+                balances.push((posting.table, id, posting.column.clone()));
+            }
         }
-        let mut changes = Vec::new();
-        for (table, rows) in rows {
-            let columns = declared_ledger_projection_columns_in_tx(tx, table)
-                .await?
-                .into_iter()
-                .collect();
-            let columns = with_derived(&self.of(tx, table).await?.model, columns, true);
-            changes.push(Change {
-                table,
-                rows,
-                changed: Changed::Columns(columns),
-                previous: BTreeMap::new(),
-                unsettled: false,
-            });
-        }
-        Ok(changes)
+        Ok(balances.into_iter().map(Change::balance).collect())
     }
 
     /// Rows with scripts that read any of the changes, directly or through
     /// linked values of rows in between.
-    pub(super) async fn stale_rows(
+    pub(super) async fn stale(
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
         changes: Vec<Change>,
-    ) -> Result<BTreeSet<TouchedTarget>, Status> {
+    ) -> Result<BTreeSet<Work>, Status> {
         let mut stale = BTreeSet::new();
         let mut seen = BTreeSet::<(i64, i64, Changed)>::new();
         let mut pending = merged(changes);
@@ -104,8 +130,25 @@ impl Readers {
             if let Changed::Columns(columns) = change.changed {
                 change.changed = Changed::Columns(readers.with_linked(tx, change.table, columns).await?);
             }
-            if change.unsettled {
-                stale.extend(change.rows.iter().map(|row| (change.table, *row)));
+            if let Changed::Columns(columns) = &change.changed {
+                let mut outputs = BTreeSet::new();
+                if change.local == Local::All {
+                    outputs.extend(readers.model.columns.iter()
+                        .filter(|item| !readers.model.projection_outputs().contains(&item.output))
+                        .map(|item| Output::Script(item.output.clone())));
+                }
+                if change.local != Local::Done {
+                    for name in columns {
+                        if let Some(local) = readers.local.get(name) {
+                            outputs.extend(local.iter().cloned());
+                        }
+                    }
+                }
+                for output in outputs {
+                    stale.extend(change.rows.iter().map(|&row| Work {
+                        row: (change.table, row), output: output.clone(),
+                    }));
+                }
             }
             change.rows.retain(|row| seen.insert((change.table, *row, change.changed.clone())));
             if change.rows.is_empty() {
@@ -114,7 +157,9 @@ impl Readers {
             for sum in &readers.sums {
                 for position in sum.positions(&readers.name, &change.changed) {
                     let owners = sum.owners(tx, position, &change).await?;
-                    stale.extend(owners.into_iter().map(|row| (sum.owner, row)));
+                    stale.extend(owners.into_iter().map(|row| Work {
+                        row: (sum.owner, row), output: Output::Script(sum.output.clone()),
+                    }));
                 }
             }
             // A row that comes or goes has no LOOKUP pointing to it.
@@ -125,8 +170,12 @@ impl Readers {
                     continue;
                 }
                 let rows = link.rows(tx, &change.rows).await?;
-                if link.scripted {
-                    stale.extend(rows.iter().map(|row| (link.table, *row)));
+                for (input, output) in &link.script_reads {
+                    if columns.contains(input) {
+                        stale.extend(rows.iter().map(|&row| Work {
+                            row: (link.table, row), output: Output::Script(output.clone()),
+                        }));
+                    }
                 }
                 if rows.is_empty() || values.is_empty() {
                     continue;
@@ -144,14 +193,14 @@ impl Readers {
                         values.into_iter().map(|(_, output)| output.to_owned()).collect(),
                     ),
                     previous,
-                    unsettled: false,
+                    local: Local::Inputs,
                 });
             }
         }
         Ok(stale)
     }
 
-    /// [`Self::ledger_changes`] and [`Self::stale_rows`] without rows: whether
+    /// [`Self::stale`] without rows: whether
     /// any table reads what a posting into `targets` changes.
     pub(super) async fn follow_postings(
         &mut self,
@@ -172,6 +221,12 @@ impl Readers {
             let columns = readers.with_linked(tx, table, columns).await?;
             if !seen.insert((table, columns.clone())) {
                 continue;
+            }
+            // Posting and conversion nodes can take another path to a reader.
+            if columns.iter().filter_map(|column| readers.local.get(column)).flatten()
+                .any(|output| !matches!(output, Output::Script(_)))
+            {
+                return Ok(true);
             }
             let changed = Changed::Columns(columns.clone());
             if readers.sums.iter().any(|sum| !sum.positions(&readers.name, &changed).is_empty()) {
@@ -203,17 +258,19 @@ impl TableReaders {
         table: i64,
         columns: BTreeSet<String>,
     ) -> Result<BTreeSet<String>, Status> {
-        let columns =
-            link_reads::with_generated(&mut **tx, table, columns).await.map_err(internal)?;
-        Ok(with_derived(&self.model, columns, false))
+        let mut generated =
+            link_reads::with_generated(&mut **tx, table, columns.clone()).await.map_err(internal)?;
+        // Conversion companions are stored by a separate graph node.
+        generated.retain(|name| columns.contains(name) || !self.converted.contains(name));
+        Ok(with_derived(&self.model, generated, false))
     }
 }
 
 /// Rows refreshed one by one usually changed the same columns.
 fn merged(changes: Vec<Change>) -> Vec<Change> {
-    let mut groups = BTreeMap::<(i64, Changed, bool), Change>::new();
+    let mut groups = BTreeMap::<(i64, Changed, Local), Change>::new();
     for change in changes {
-        match groups.entry((change.table, change.changed.clone(), change.unsettled)) {
+        match groups.entry((change.table, change.changed.clone(), change.local)) {
             std::collections::btree_map::Entry::Vacant(slot) => {
                 slot.insert(change);
             }
@@ -231,7 +288,7 @@ fn merged(changes: Vec<Change>) -> Vec<Change> {
 
 /// Adds the linked values that follow `columns` in the same row and, with
 /// `scripts`, the results calculated from them.
-fn with_derived(model: &DerivedModel, mut columns: BTreeSet<String>, scripts: bool) -> BTreeSet<String> {
+pub(in crate::tables_data::operations) fn with_derived(model: &DerivedModel, mut columns: BTreeSet<String>, scripts: bool) -> BTreeSet<String> {
     loop {
         let found = model
             .columns
@@ -254,18 +311,23 @@ fn with_derived(model: &DerivedModel, mut columns: BTreeSet<String>, scripts: bo
 }
 
 async fn load(tx: &mut Transaction<'_, Postgres>, table: i64) -> Result<TableReaders, Status> {
-    let name = crate::catalog::repo::tables::name_by_id(&mut **tx, table)
-        .await
-        .and_then(crate::catalog::repo::required)
-        .map_err(internal)?;
-    let rows: Vec<(i64, i64, String, bool, Vec<String>)> = sqlx::query_as(
+    let (name, converts): (String, bool) = sqlx::query_as(
+        "SELECT table_name, EXISTS (
+             SELECT 1 FROM table_definition_conversions conversion
+             JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
+             WHERE amount.table_definition_id = $1
+         ) FROM active_table_definitions WHERE id = $1",
+    ).bind(table).fetch_one(&mut **tx).await.map_err(internal)?;
+    let rows: Vec<(i64, i64, String, bool, Option<String>, Option<String>)> = sqlx::query_as(
         "SELECT link.column_id, reader.id, link_column.physical_name,
                 EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = reader.id),
-                ARRAY(SELECT DISTINCT dependency.context_info ->> 'column' FROM script_dependencies dependency
-                      WHERE dependency.link_column_id = link.column_id AND dependency.dependency_type = 'column_access')
+                dependency.context_info ->> 'column', script.target_column
          FROM table_definition_links link
          JOIN active_table_definitions reader ON reader.id = link.source_table_id
          JOIN table_definition_columns link_column ON link_column.id = link.column_id
+         LEFT JOIN script_dependencies dependency
+           ON dependency.link_column_id = link.column_id AND dependency.dependency_type = 'column_access'
+         LEFT JOIN table_scripts script ON script.id = dependency.script_id
          WHERE link.linked_table_id = $1 AND link.mode = $2
          ORDER BY link.column_id",
     )
@@ -274,15 +336,22 @@ async fn load(tx: &mut Transaction<'_, Postgres>, table: i64) -> Result<TableRea
     .fetch_all(&mut **tx)
     .await
     .map_err(internal)?;
-    let mut links = Vec::with_capacity(rows.len());
-    for (column, reader, link, scripted, script_reads) in rows {
-        let values = link_reads::load(&mut **tx, column).await.map_err(internal)?;
-        links.push(LinkReader { table: reader, link, scripted, script_reads, values });
+    let mut links = Vec::new();
+    for group in rows.chunk_by(|a, b| a.0 == b.0) {
+        let (column, reader, link, scripted, _, _) = &group[0];
+        let script_reads = group.iter()
+            .filter_map(|(_, _, _, _, input, output)| input.clone().zip(output.clone()))
+            .collect();
+        let values = link_reads::load(&mut **tx, *column).await.map_err(internal)?;
+        links.push(LinkReader {
+            table: *reader, link: link.clone(), scripted: *scripted, script_reads, values,
+        });
     }
     // A path names its tables, and names resolve in the owner's profile.
-    let rows: Vec<(i64, String, serde_json::Value)> = sqlx::query_as(
-        "SELECT owner.id, owner_schema.name, dependency.context_info
+    let rows: Vec<(i64, String, String, serde_json::Value)> = sqlx::query_as(
+        "SELECT owner.id, owner_schema.name, script.target_column, dependency.context_info
          FROM script_dependencies dependency
+         JOIN table_scripts script ON script.id = dependency.script_id
          JOIN active_table_definitions owner ON owner.id = dependency.source_table_id
          JOIN schemas owner_schema ON owner_schema.id = owner.schema_id
          JOIN active_table_definitions written ON written.id = $1
@@ -297,21 +366,75 @@ async fn load(tx: &mut Transaction<'_, Postgres>, table: i64) -> Result<TableRea
     .await
     .map_err(internal)?;
     let mut sums = Vec::with_capacity(rows.len());
-    for (owner, owner_schema, context) in rows {
+    for (owner, owner_schema, output, context) in rows {
         let ScriptDependencyContext::RelatedAggregate { column, path, .. } =
             serde_json::from_value(context).map_err(internal)?
         else {
             return Err(internal("Aggregate dependency has column context"));
         };
-        sums.push(SumReader { owner, owner_schema, column, path });
+        sums.push(SumReader { output, owner, owner_schema, column, path });
     }
-    let model = DerivedModel::load(tx, table).await?;
-    Ok(TableReaders { name, links, sums, model })
+    let graph = DependencyGraph::load(tx, &[table], GraphScope::Owned).await?;
+    let model = graph.model(table)?;
+    let mut local = BTreeMap::<String, BTreeSet<Output>>::new();
+    let mut converted = BTreeSet::new();
+    if converts {
+        let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
+            &mut **tx, table, &[],
+        ).await.map_err(internal)?;
+        let conversions = crate::column_types::conversion::load(&mut **tx, table, &mappings).await?;
+        for (index, conversion) in conversions.iter().enumerate() {
+            let outputs = conversion.outputs();
+            converted.extend(outputs.map(str::to_owned));
+            // The chosen date is also the date settlement records. Writing
+            // the actual rate date must not start another conversion.
+            for input in conversion.inputs().filter(|input| !outputs.contains(input)) {
+                local.entry(input.to_owned()).or_default().insert(Output::Convert(index));
+            }
+        }
+    }
+    let mut postings = BTreeMap::<Output, Vec<Posting>>::new();
+    for script in &graph.scripts {
+        let output = Output::Script(script.target_column.clone());
+        for input in model.own_row_inputs(&script.target_column) {
+            local.entry(input.to_owned()).or_default().insert(output.clone());
+        }
+        for dependency in graph.dependencies.iter().filter(|d| d.script_id == script.id) {
+            let input = match &dependency.context {
+                ScriptDependencyContext::RelatedAggregate { path, column, .. } => match path.first() {
+                    Some(first) if leaves_by_link(first) => Some(&first.fk_column),
+                    None => column.as_ref(),
+                    _ => None,
+                },
+                ScriptDependencyContext::LedgerEffect { column, name_in_script, .. } => {
+                    postings.entry(output.clone()).or_default().push(Posting {
+                        origin: ContributionOrigin::Script(script.id),
+                        link: name_in_script.clone(), table: dependency.target_table_id, column: column.clone(),
+                    });
+                    Some(name_in_script)
+                }
+                ScriptDependencyContext::ColumnAccess { .. } => None,
+            };
+            if let Some(input) = input {
+                local.entry(input.clone()).or_default().insert(output.clone());
+            }
+        }
+    }
+    for posting in crate::ledgers::posting::load(&mut **tx, table).await? {
+        let output = Output::Posting(posting.source.clone());
+        for input in posting.row_columns() {
+            local.entry(input.to_owned()).or_default().insert(output.clone());
+        }
+        postings.entry(output).or_default().push(Posting {
+            origin: posting.origin, link: posting.link, table: posting.target_table, column: posting.target,
+        });
+    }
+    Ok(TableReaders { name, links, sums, model, converted, local, postings })
 }
 
 impl LinkReader {
     fn read_by_script(&self, columns: &BTreeSet<String>) -> bool {
-        self.scripted && self.script_reads.iter().any(|name| columns.contains(name))
+        self.scripted && self.script_reads.iter().any(|(name, _)| columns.contains(name))
     }
 
     /// A row with suspended LOOKUPs keeps the values it was locked with.

@@ -2,36 +2,45 @@
 //!
 //! A script's result is stored with its row, so a change in another row has to
 //! be followed to it: through LOOKUP links, linked values and the paths of
-//! related aggregates. Every row reached is evaluated again with the ordinary
-//! write stages, and what changes there is followed in turn. All of it belongs
+//! related aggregates. Each result waits for its inputs and each row is
+//! validated once all its results are known. All of it belongs
 //! to the transaction of the first change, so no reader sees a stale result.
 //!
 //! COPIED links keep the values they were given. A locked row or column keeps
 //! its result too, until it is unlocked.
 
+mod hooks;
+mod order;
 mod readers;
 mod refresh;
 
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
 
 use sqlx::{Postgres, Transaction};
-use tonic::{Code, Status};
+use tonic::Status;
 use uuid::Uuid;
 
-use super::write_pipeline::WriteSchema;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
-use crate::ledgers::TouchedTarget;
+use crate::ledgers::{Balance, TouchedTarget};
+pub(super) use hooks::after_write;
+pub(crate) use hooks::{changed as module_changed, journal_line};
+use order::{Output, Work};
+use super::put_table_data::EditHistory;
 use readers::Readers;
+pub(super) use readers::with_derived;
 
-/// One row's result may settle in a few steps when formulas share inputs. A
-/// row that keeps changing depends on its own result.
-const MAX_CHANGES_PER_ROW: usize = 25;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Local {
+    Done,
+    Inputs,
+    All,
+}
 
 /// What a write did to its rows, in physical column names.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -50,8 +59,7 @@ pub(crate) struct Change {
     /// Rows the links pointed to before the write, by link column. A sum has
     /// to drop a row that moved elsewhere.
     previous: BTreeMap<String, BTreeSet<i64>>,
-    /// The rows' own scripts have not seen the change yet.
-    unsettled: bool,
+    local: Local,
 }
 
 impl Change {
@@ -62,7 +70,7 @@ impl Change {
             rows: BTreeSet::from([row]),
             changed: Changed::Whole,
             previous: BTreeMap::new(),
-            unsettled: false,
+            local: Local::Done,
         }
     }
 
@@ -81,7 +89,21 @@ impl Change {
             rows: BTreeSet::from([row]),
             changed: Changed::Columns(columns),
             previous,
-            unsettled: false,
+            local: Local::Done,
+        }
+    }
+
+    fn inputs(table: i64, row: i64, columns: BTreeSet<String>, before: &PhysicalRow<Cell>) -> Self {
+        Self { local: Local::Inputs, ..Self::updated(table, row, columns, before) }
+    }
+
+    fn balance((table, row, column): (i64, i64, String)) -> Self {
+        Self {
+            table,
+            rows: BTreeSet::from([row]),
+            changed: Changed::Columns(BTreeSet::from([column])),
+            previous: BTreeMap::new(),
+            local: Local::Inputs,
         }
     }
 
@@ -98,7 +120,7 @@ impl Change {
             rows: rows.iter().copied().collect(),
             changed: Changed::Columns(outputs),
             previous,
-            unsettled: true,
+            local: Local::All,
         }
     }
 }
@@ -111,26 +133,25 @@ pub(crate) async fn catch_up(
     actor: Option<Uuid>,
 ) -> Result<(), Status> {
     let tables = released.iter().map(|(table, _)| *table).collect::<Vec<_>>();
-    let scripted: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM active_table_definitions definition
-         WHERE id = ANY($1) AND EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = definition.id)",
+    let active: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM active_table_definitions WHERE id = ANY($1)",
     )
     .bind(&tables)
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    let changes = released
-        .into_iter()
-        .filter(|(table, _)| scripted.contains(table))
-        .map(|(table, rows)| Change {
-            table,
-            rows: rows.into_iter().collect(),
-            changed: Changed::Columns(BTreeSet::new()),
-            previous: BTreeMap::new(),
-            unsettled: true,
-        })
-        .collect();
-    follow(tx, changes, &BTreeSet::new(), actor).await
+    let mut changes = Vec::new();
+    for (table, rows) in released {
+        if rows.is_empty() || !active.contains(&table) {
+            continue;
+        }
+        // A sum may read a resumed LOOKUP on a line with no scripts at all.
+        let lookups = crate::tables_data::row_locks::lookup_columns(&mut **tx, table).await?;
+        changes.push(Change::reconnected(
+            table, &rows, lookups.into_iter().collect(), BTreeMap::new(),
+        ));
+    }
+    follow(tx, changes, &BTreeSet::new(), actor).await.map(|_| ())
 }
 
 /// Whether a posting into `targets` can change a result stored in another row.
@@ -141,45 +162,76 @@ pub(super) async fn postings_are_followed(
     Readers::default().follow_postings(tx, targets).await
 }
 
-/// Recalculates everything that reads the changed rows or the `ledgers` rows a
-/// posting touched. The ledger refresh has already settled the latter's own
-/// scripts.
+/// Return every balance row touched, including postings by followed results.
 pub(crate) fn follow<'a, 'c: 'a>(
     tx: &'a mut Transaction<'c, Postgres>,
     changes: Vec<Change>,
-    ledgers: &'a BTreeSet<TouchedTarget>,
+    ledgers: &'a BTreeSet<Balance>,
     actor: Option<Uuid>,
-) -> Pin<Box<dyn Future<Output = Result<(), Status>> + Send + 'a>> {
-    Box::pin(async move {
-        let mut readers = Readers::default();
-        let mut schemas = HashMap::<i64, WriteSchema>::new();
-        let mut counts = HashMap::<TouchedTarget, usize>::new();
-        let mut pending = changes;
-        pending.extend(readers.ledger_changes(tx, ledgers).await?);
-        while !pending.is_empty() {
-            let stale = readers.stale_rows(tx, pending).await?;
-            pending = Vec::new();
-            for (table, row) in stale {
-                if !schemas.contains_key(&table) {
-                    schemas.insert(table, refresh::load_schema(tx, table).await?);
-                }
-                let schema = &schemas[&table];
-                let Some(refreshed) = refresh::row(tx, schema, row, actor).await? else {
-                    continue;
-                };
-                let count = counts.entry((table, row)).or_default();
-                *count += 1;
-                if *count > MAX_CHANGES_PER_ROW {
-                    return Err(crate::i18n::status_args(
-                        Code::FailedPrecondition,
-                        "server-live-result-cycle",
-                        &[("table", schema.table.table_name.clone()), ("row", row.to_string())],
-                    ));
-                }
-                pending.push(refreshed.change);
-                pending.extend(readers.ledger_changes(tx, &refreshed.ledgers).await?);
-            }
+) -> Pin<Box<dyn Future<Output = Result<BTreeSet<TouchedTarget>, Status>> + Send + 'a>> {
+    follow_from(tx, changes, ledgers, actor, None)
+}
+
+fn follow_from<'a, 'c: 'a>(
+    tx: &'a mut Transaction<'c, Postgres>,
+    changes: Vec<Change>,
+    ledgers: &'a BTreeSet<Balance>,
+    actor: Option<Uuid>,
+    source: Option<TouchedTarget>,
+) -> Pin<Box<dyn Future<Output = Result<BTreeSet<TouchedTarget>, Status>> + Send + 'a>> {
+    Box::pin(order::run(tx, changes, ledgers, actor, source, None))
+}
+
+/// Keep the original write's history check and final callbacks while its
+/// conversion proofs and their readers are calculated in dependency order.
+pub(super) struct Saving<'a> {
+    row: TouchedTarget,
+    outputs: BTreeSet<Output>,
+    before: &'a [crate::column_types::conversion::SavedConversion],
+    history: Option<&'a EditHistory<'a>>,
+    wrote_data: bool,
+    pub(super) settled: bool,
+    pub(super) changed: BTreeSet<String>,
+    pub(super) effects: Vec<(i64, crate::steel::builtins::functions::ScriptLedgerEffects)>,
+    pub(super) projections: Vec<super::link_projections::ProjectionWrite>,
+}
+
+impl<'a> Saving<'a> {
+    pub(super) fn new(
+        schema: &super::write_pipeline::WriteSchema,
+        id: i64,
+        scripts: &BTreeSet<String>,
+        before: &'a [crate::column_types::conversion::SavedConversion],
+        history: Option<&'a EditHistory<'a>>,
+        wrote_data: bool,
+    ) -> Self {
+        let mut outputs = scripts.iter().cloned().map(Output::Script).collect::<BTreeSet<_>>();
+        if !schema.conversions.is_empty() {
+            outputs.extend((0..schema.conversions.len()).map(Output::Convert));
+            outputs.extend(schema.postings.iter().map(|posting| Output::Posting(posting.source.clone())));
         }
-        Ok(())
-    })
+        Self {
+            row: (schema.id, id), outputs, before, history, wrote_data,
+            settled: false, changed: BTreeSet::new(), effects: Vec::new(), projections: Vec::new(),
+        }
+    }
+
+    pub(super) fn follow<'b, 'c: 'b>(
+        &'b mut self,
+        tx: &'b mut Transaction<'c, Postgres>,
+        change: Change,
+        ledgers: &'b BTreeSet<Balance>,
+        actor: Option<Uuid>,
+    ) -> Pin<Box<dyn Future<Output = Result<BTreeSet<TouchedTarget>, Status>> + Send + 'b>> {
+        Box::pin(order::run(tx, vec![change], ledgers, actor, None, Some(self)))
+    }
+}
+
+pub(super) async fn current_values(
+    tx: &mut Transaction<'_, Postgres>,
+    schema: &super::write_pipeline::WriteSchema,
+    id: i64,
+) -> Result<PhysicalRow<Cell>, Status> {
+    refresh::read(tx, schema, id).await?.map(|(values, _, _)| values)
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-60de363f3674"))
 }

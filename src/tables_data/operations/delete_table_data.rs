@@ -283,13 +283,13 @@ async fn delete_table_data_attempt_with_transaction(
         .await
         .map_err(crate::error::internal)?;
 
-    let mut touched_ledger_targets = std::collections::BTreeSet::new();
+    let mut balances = std::collections::BTreeSet::new();
     crate::ledgers::boolean::reverse_row_effects(
         &mut tx,
         &request.profile_name,
         resolved.table_definition_id,
         request.record_id,
-        &mut touched_ledger_targets,
+        &mut balances,
     )
     .await?;
     crate::ledgers::enumeration::reverse_row_effects(
@@ -297,7 +297,7 @@ async fn delete_table_data_attempt_with_transaction(
         &request.profile_name,
         resolved.table_definition_id,
         request.record_id,
-        &mut touched_ledger_targets,
+        &mut balances,
     )
     .await?;
 
@@ -383,33 +383,20 @@ async fn delete_table_data_attempt_with_transaction(
             resolved.table_definition_id,
             request.record_id,
             source_row_revision,
-            &mut touched_ledger_targets,
+            &mut balances,
         )
         .await?;
-        if matches!(purpose, DeletePurpose::Restore) && !touched_ledger_targets.is_empty() {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-ledger"));
-        }
-        crate::ledgers::refresh::recompute_targets(
-            &mut tx,
-            &request.profile_name,
-            &touched_ledger_targets,
-        )
-        .await?;
-
-        crate::capabilities::registry()
-            .row(
-                &mut tx,
-                crate::capabilities::RowPhase::AfterWrite,
-                &capability_context,
-            )
-            .await?;
-        super::live_results::follow(
+        let mut touched_ledger_targets = super::live_results::follow(
             tx,
             vec![super::live_results::Change::whole(resolved.table_definition_id, request.record_id)],
-            &touched_ledger_targets,
+            &balances,
             actor_id,
         )
         .await?;
+        super::live_results::after_write(tx, &capability_context, &mut touched_ledger_targets).await?;
+        if matches!(purpose, DeletePurpose::Restore) && !touched_ledger_targets.is_empty() {
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-ledger"));
+        }
     }
     // Retain suspended values in any snapshot taken above, and until the sums
     // that counted the row under them have dropped it. Then release this live

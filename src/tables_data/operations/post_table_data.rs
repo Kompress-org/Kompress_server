@@ -534,7 +534,7 @@ async fn post_table_data_attempt(
         }
         IncomingRow::MappedInputs(data) => table_def.mapped_inputs(data)?,
     };
-    let import_assertions = if import_links.is_some() {
+    let mut import_assertions = if import_links.is_some() {
         if owns_transaction {
             return Err(crate::error::internal("Import requires a transaction"));
         }
@@ -587,10 +587,6 @@ async fn post_table_data_attempt(
         link_display_cache,
     )
     .await?;
-
-    let currency_sources = crate::column_types::row_currency::CurrencySources::load(
-        &mut **tx, table_def.id, &table_def.mappings,
-    ).await?;
 
     crate::column_types::row_currency::settle_row_currencies(
         &mut *tx,
@@ -697,15 +693,20 @@ async fn post_table_data_attempt(
     }
     let evaluated = resolved_row.evaluate(tx, computed).await?;
     let timings = evaluated.timings;
-    if let Some(assertions) = import_assertions {
-        evaluated.verify_import_assertions(tx, assertions).await?;
-    }
-    // Both passes use the calculated row, including script outputs and the
-    // selected COPIED terms. Omitted posting branches stop before insertion.
-    if let Some(review) = duplicate_review
-        && evaluated.review_duplicate(tx, review).await?
-    {
-        return Ok(PostTableDataResponse::default());
+    if table_def.conversions.is_empty() {
+        if let Some(assertions) = import_assertions.take() {
+            evaluated.verify_import_assertions(tx, assertions).await?;
+        }
+        if let Some(review) = duplicate_review.take()
+            && evaluated.review_duplicate(tx, review).await?
+        {
+            return Ok(PostTableDataResponse::default());
+        }
+    } else if duplicate_review.is_some() {
+        // A posting can use a conversion that needs the new row id. An
+        // omitted child must leave neither its row nor any of its effects.
+        sqlx::query("SAVEPOINT duplicate_conversion")
+            .execute(&mut **tx).await.map_err(crate::error::internal)?;
     }
     let (validated, owners) = evaluated.validate(
         tx, capability_table, selected_by_user_id, capability_values,
@@ -718,7 +719,7 @@ async fn post_table_data_attempt(
 
     let bound = validated.bind(user_timezone, Some(&inherited_instants))?;
     let phase_start = Instant::now();
-    let stored = bound.persist(tx, &capability_state).await?;
+    let mut stored = bound.persist(tx, &capability_state).await?;
     let insert_ms = phase_start.elapsed().as_millis();
     let inserted_id = stored.id;
     if stored.writes_links() {
@@ -732,62 +733,55 @@ async fn post_table_data_attempt(
         plan.save(tx, table_def.id, inserted_id).await?;
     }
 
-    let quantity_reconciliation_started = Instant::now();
     #[cfg(feature = "custom_eshop")]
     let stock = crate::modules::eshop::StockTarget::lock(&mut **tx, capability_values).await?;
-    let touched_ledger_targets = stored.reconcile(tx, &profile_name).await?;
+    stored.save_temporal_inputs(tx).await?;
+    let quantity_reconciliation_started = Instant::now();
+    let (mut touched_ledger_targets, _) = stored.settle_and_follow(
+        tx, super::live_results::Change::whole(table_def.id, inserted_id),
+        capability_table, selected_by_user_id, capability_values, &[], None, true,
+    ).await?;
+    if let Some(assertions) = import_assertions {
+        stored.verify_import_assertions(tx, assertions).await?;
+    }
+    if let Some(review) = duplicate_review {
+        let omit = stored.review_duplicate(tx, review).await?;
+        if omit {
+            sqlx::query("ROLLBACK TO SAVEPOINT duplicate_conversion")
+                .execute(&mut **tx).await.map_err(crate::error::internal)?;
+        }
+        sqlx::query("RELEASE SAVEPOINT duplicate_conversion")
+            .execute(&mut **tx).await.map_err(crate::error::internal)?;
+        if omit {
+            return Ok(PostTableDataResponse::default());
+        }
+    }
+    let row_revision = stored.revision(tx).await?;
+    let capability_output = super::live_results::after_write(
+        tx,
+        &crate::capabilities::RowContext {
+            table: capability_table,
+            mutation: crate::capabilities::RowMutation::Insert,
+            record_id: Some(inserted_id),
+            revision: row_revision,
+            actor_id: selected_by_user_id,
+            previous: None,
+            changes: None,
+            options: capability_values,
+        },
+        &mut touched_ledger_targets,
+    )
+    .await?;
+
     if restore_terms.is_some() && !touched_ledger_targets.is_empty() {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-ledger"));
     }
-    crate::ledgers::refresh::recompute_targets(&mut *tx, &profile_name, &touched_ledger_targets)
-        .await?;
     #[cfg(feature = "custom_eshop")]
     if let Some(stock) = stock {
         stock.finish(&mut **tx, &touched_ledger_targets).await?;
     }
     let quantity_reconciliation_ms = quantity_reconciliation_started.elapsed().as_millis();
 
-    stored.save_temporal_inputs(tx).await?;
-    crate::column_types::conversion::settle(
-        &mut *tx,
-        &table_def.conversions,
-        &currency_sources,
-        crate::column_types::conversion::SaveContext {
-            profile_name: &profile_name,
-            table_definition_id: table_def.id,
-            source: &table_def.source,
-            names: &table_def.names,
-            record_id: inserted_id,
-            actor: selected_by_user_id,
-        },
-        None,
-    )
-    .await?;
-
-    let row_revision = stored.revision(tx).await?;
-    let capability_output = crate::capabilities::registry()
-        .row(
-            &mut *tx,
-            crate::capabilities::RowPhase::AfterWrite,
-            &crate::capabilities::RowContext {
-                table: capability_table,
-                mutation: crate::capabilities::RowMutation::Insert,
-                record_id: Some(inserted_id),
-                revision: row_revision,
-                actor_id: selected_by_user_id,
-                previous: None,
-                changes: None,
-                options: capability_values,
-            },
-        )
-        .await?;
-    super::live_results::follow(
-        tx,
-        vec![super::live_results::Change::whole(table_def.id, inserted_id)],
-        &touched_ledger_targets,
-        selected_by_user_id,
-    )
-    .await?;
     let committed = stored.finish(tx, &profile_name).await?;
     let row_revision = committed.revision;
     if let Some(idempotency) = &idempotency {

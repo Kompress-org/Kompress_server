@@ -18,7 +18,7 @@ use crate::steel::builtins::functions::{
     QuantityLedgerEffect, QuantityLedgerOperation, ScriptLedgerAmount,
 };
 
-use super::super::{ContributionOrigin, TouchedTarget};
+use super::super::{Balance, ContributionOrigin};
 use super::ledger::{post_money_entry_in_transaction, post_quantity_entry_in_transaction};
 use super::model::{LedgerSource, QuantityType};
 use super::{MoneyChange, MoneyEntry, QuantityChange, QuantityEntry, QuantityKind};
@@ -104,7 +104,7 @@ pub(crate) async fn reconcile_effects(
     origin: ContributionOrigin,
     row_data: &PhysicalRow<Cell>,
     effects: &[QuantityLedgerEffect],
-    touched: &mut BTreeSet<TouchedTarget>,
+    touched: &mut BTreeSet<Balance>,
 ) -> Result<(), Status> {
     let existing_rows = sqlx::query_as!(
         StoredContributionRow,
@@ -313,7 +313,7 @@ pub(crate) async fn reverse_row_effects(
     source_table_definition_id: i64,
     source_row_id: i64,
     source_row_revision: i64,
-    touched: &mut BTreeSet<TouchedTarget>,
+    touched: &mut BTreeSet<Balance>,
 ) -> Result<(), Status> {
     let rows = sqlx::query_as!(
         StoredContributionRow,
@@ -659,7 +659,7 @@ async fn apply_delta(
     delta: Contribution,
     corrects_entry_id: Option<i64>,
     source: &LedgerSource,
-    touched: &mut BTreeSet<TouchedTarget>,
+    touched: &mut BTreeSet<Balance>,
 ) -> Result<Option<i64>, Status> {
     if delta.is_zero() {
         return Ok(None);
@@ -673,7 +673,10 @@ async fn apply_delta(
     )
     .await?;
     owned_history::guard_projection(tx, target.table_definition_id, target.row_id).await?;
-    touched.insert((target.table_definition_id, target.row_id));
+    touched.insert(Balance {
+        target: (target.table_definition_id, target.row_id),
+        changed: Some(target.physical_column.clone()),
+    });
     let name = super::column_ledger_name(
         target.table_definition_id, target.row_id, &target.physical_column,
     );

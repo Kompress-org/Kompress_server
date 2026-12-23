@@ -5,19 +5,20 @@ use sqlx::{Arguments, postgres::PgArguments};
 
 use super::super::{
     cell_binding::{BoundColumn, RawTemporal, bind_cell},
-    row_id_conflict_status,
+    live_results, put_table_data::EditHistory, row_id_conflict_status,
 };
 use super::*;
 use crate::capabilities::ModuleWriteState;
 use crate::catalog::shared::column_mapping::{dangling_link_status, duplicate_value_status};
 use crate::catalog::shared::table_source::quote;
-use crate::ledgers::{self, ContributionOrigin, TouchedTarget};
+use crate::ledgers::{self, Balance, ContributionOrigin};
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 
 /// The SQL and the comparison before an edit use the very same parameters.
 /// No caller may add columns between validation and persistence.
 pub(in crate::tables_data::operations) struct BoundWrite<'a> {
-    validated: ValidatedRow<'a>,
+    row: RowWrite<'a>,
+    actor: Option<Uuid>,
     params: PgArguments,
     assignments: Vec<(String, String)>,
     temporal: Vec<(String, Option<RawTemporal>)>,
@@ -29,7 +30,26 @@ impl<'a> ValidatedRow<'a> {
         timezone: &str,
         inherited_instants: Option<&HashSet<String>>,
     ) -> Result<BoundWrite<'a>, Status> {
-        let row = &self.row;
+        BoundWrite::bind(self.row, self.actor, self.owner_version.as_ref(), timezone, inherited_instants)
+    }
+}
+
+impl<'a> EvaluatedRow<'a> {
+    /// Downstream scripts read through SQL. Stage just this result so they
+    /// can see it before the complete row goes through validation.
+    pub fn bind_result(self) -> Result<BoundWrite<'a>, Status> {
+        BoundWrite::bind(self.row, None, None, "UTC", None)
+    }
+}
+
+impl<'a> BoundWrite<'a> {
+    fn bind(
+        row: RowWrite<'a>,
+        actor: Option<Uuid>,
+        owner_version: Option<&link_positions::OwnerVersion>,
+        timezone: &str,
+        inherited_instants: Option<&HashSet<String>>,
+    ) -> Result<Self, Status> {
         let schema = row.schema;
         let mut params = PgArguments::default();
         let mut assignments = Vec::new();
@@ -69,7 +89,7 @@ impl<'a> ValidatedRow<'a> {
         for (key, version) in &row.links.versions {
             params.add(*version).map_err(internal)?;
             let value = link_positions::version_parameter(
-                self.owner_version.as_ref(),
+                owner_version,
                 key,
                 *version,
                 assignments.len() + 1,
@@ -83,7 +103,8 @@ impl<'a> ValidatedRow<'a> {
             assignments.push((owner.to_owned(), format!("${}", assignments.len() + 1)));
         }
         Ok(BoundWrite {
-            validated: self,
+            row,
+            actor,
             params,
             assignments,
             temporal,
@@ -107,12 +128,23 @@ fn include_mode_changes(
 
 impl<'a> BoundWrite<'a> {
     pub fn is_empty(&self) -> bool {
-        self.assignments.is_empty() && self.validated.row.overrides.is_empty()
+        self.assignments.is_empty() && self.row.overrides.is_empty()
+    }
+
+    /// A waiting conversion can acquire its rate on an otherwise empty
+    /// save. Leave the revision alone until a value actually moves.
+    pub fn unchanged(self) -> Result<StoredRow<'a>, Status> {
+        let stored = self.row.existing.ok_or_else(|| internal("Missing row for update"))?;
+        Ok(StoredRow {
+            id: stored.id,
+            revision: stored.revision,
+            row: self.row,
+            temporal: Vec::new(),
+        })
     }
 
     pub fn projection_names(&self) -> impl Iterator<Item = &String> {
-        self.validated
-            .row
+        self.row
             .links
             .projections
             .iter()
@@ -123,7 +155,7 @@ impl<'a> BoundWrite<'a> {
         &self,
         tx: &mut Transaction<'_, Postgres>,
     ) -> Result<Vec<String>, Status> {
-        let row = &self.validated.row;
+        let row = &self.row;
         let source = &row.schema.source;
         let mut changed = Vec::new();
         if !self.assignments.is_empty() {
@@ -161,7 +193,7 @@ impl<'a> BoundWrite<'a> {
         tx: &mut Transaction<'_, Postgres>,
         module_state: &[ModuleWriteState],
     ) -> Result<StoredRow<'a>, Status> {
-        let row = self.validated.row;
+        let row = self.row;
         let schema = row.schema;
         let source = &schema.source;
         let relation = source.physical_relation();
@@ -220,7 +252,7 @@ impl<'a> BoundWrite<'a> {
             schema.id,
             id,
             &row.overrides,
-            self.validated.actor,
+            self.actor,
         )
         .await?;
         Ok(StoredRow {
@@ -332,11 +364,89 @@ impl StoredRow<'_> {
         !self.row.links.versions.is_empty()
     }
 
+    pub fn collect_review(mut self, save: &mut live_results::Saving<'_>) {
+        save.effects.append(&mut self.row.effects);
+        save.projections.append(&mut self.row.links.projections);
+    }
+
+    pub async fn verify_import_assertions(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        assertions: link_projections::ImportAssertions,
+    ) -> Result<(), Status> {
+        link_projections::verify_import_assertions(tx, &self.row.links.projections, assertions).await
+    }
+
+    pub async fn review_duplicate(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        review: record_duplicate::LedgerReview<'_>,
+    ) -> Result<bool, Status> {
+        self.row.review_duplicate(tx, review).await
+    }
+
+    pub async fn settle_and_follow(
+        &mut self,
+        tx: &mut Transaction<'_, Postgres>,
+        change: live_results::Change,
+        table: TableContext<'_>,
+        actor: Option<Uuid>,
+        options: Option<&ModuleRowOptions>,
+        before: &[conversion::SavedConversion],
+        history: Option<&EditHistory<'_>>,
+        wrote_data: bool,
+    ) -> Result<(BTreeSet<ledgers::TouchedTarget>, bool), Status> {
+        let schema = self.row.schema;
+        let balances = if schema.conversions.is_empty() {
+            self.reconcile(tx, table.profile_name).await?
+        } else {
+            self.reconcile_scripts(tx, table.profile_name).await?
+        };
+        let mut save = live_results::Saving::new(
+            schema, self.id, &self.row.deferred, before, history, wrote_data,
+        );
+        let touched = save.follow(tx, change, &balances, actor).await?;
+        self.row.links.projections.extend(save.projections);
+        for (id, effect) in save.effects {
+            self.row.effects.retain(|(script, _)| *script != id);
+            self.row.effects.push((id, effect));
+        }
+        if !self.row.deferred.is_empty() || !save.changed.is_empty() {
+            self.row.effective = live_results::current_values(tx, schema, self.id).await?;
+            for name in save.changed {
+                self.row.changes.insert(name.clone(), self.row.effective[&name].clone());
+            }
+        }
+        if !self.row.deferred.is_empty() {
+            self.row.check_assertions()?;
+            evaluation::check_extensions(schema, &self.row.effective)?;
+            schema.derived.check_presence(
+                tx, schema.id, &schema.validations, &self.row.effective, &mut Default::default(),
+            ).await?;
+            self.row.validate_rules(tx, table, actor, options).await?;
+        }
+        Ok((touched, save.settled))
+    }
+
     pub async fn reconcile(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         profile: &str,
-    ) -> Result<BTreeSet<TouchedTarget>, Status> {
+    ) -> Result<BTreeSet<Balance>, Status> {
+        let mut touched = self.reconcile_scripts(tx, profile).await?;
+        posting::reconcile(
+            tx, profile, self.row.schema.id, self.id, self.revision,
+            &self.row.effective, &self.row.schema.postings, &mut touched,
+        )
+        .await?;
+        Ok(touched)
+    }
+
+    pub async fn reconcile_scripts(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        profile: &str,
+    ) -> Result<BTreeSet<Balance>, Status> {
         let mut touched = BTreeSet::new();
         let table = self.row.schema.id;
         let effective = &self.row.effective;
@@ -377,17 +487,6 @@ impl StoredRow<'_> {
             )
             .await?;
         }
-        posting::reconcile(
-            tx,
-            profile,
-            table,
-            self.id,
-            self.revision,
-            effective,
-            &self.row.schema.postings,
-            &mut touched,
-        )
-        .await?;
         Ok(touched)
     }
 

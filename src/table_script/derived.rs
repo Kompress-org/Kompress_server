@@ -316,7 +316,7 @@ impl DependencyGraph {
         Ok(Self { tables, scripts, dependencies, projections, metadata, links, rules })
     }
 
-    fn model(&self, table_id: i64) -> Result<DerivedModel, Status> {
+    pub(crate) fn model(&self, table_id: i64) -> Result<DerivedModel, Status> {
         let metadata = self.metadata.clone();
         let links = self.links.clone();
         let name = |id| {
