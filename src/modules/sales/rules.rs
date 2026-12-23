@@ -342,7 +342,7 @@ async fn business_lock_columns(
 
 /// Keep the generated Sales lock in step with policy edits on issued documents.
 /// Locks set explicitly by other owners still take precedence.
-pub(crate) async fn refresh_document_locks(
+pub(super) async fn refresh_document_locks(
     tx: &mut Transaction<'_, Postgres>,
     table: i64,
 ) -> Result<(), Status> {

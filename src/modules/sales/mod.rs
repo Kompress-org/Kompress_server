@@ -4,7 +4,6 @@ mod configuration;
 pub mod grpc;
 mod model;
 mod rules;
-pub(crate) use rules::refresh_document_locks;
 mod schema;
 mod storage;
 mod tables;
@@ -118,6 +117,13 @@ impl Capability for SalesCapability {
             rules::hold_document_lock(tx, phase, context).await?;
         }
         Ok(None)
+    }
+    async fn live_when_locked_changed(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table_id: i64,
+    ) -> Result<(), Status> {
+        rules::refresh_document_locks(tx, table_id).await
     }
     async fn holds_row(
         &self,

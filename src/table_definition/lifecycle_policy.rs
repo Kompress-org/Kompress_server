@@ -653,12 +653,9 @@ async fn validate_live_when_locked(
     .fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     eligible.extend(columns.into_iter().filter(crate::table_definition::models::is_ledger_backed)
         .map(|column| column.name));
-    if crate::capabilities::for_table_on(tx, table_id).await?.contains("accounting")
-        && let Some(fields) = crate::modules::accounting::accounting_columns(tx, table_id).await?
-    {
-        let posted = [fields.name, fields.account, fields.tax_point_date, fields.debit, fields.credit];
-        eligible.retain(|name| !posted.contains(name));
-    }
+    let modules = crate::capabilities::for_table_on(tx, table_id).await?;
+    let posted = modules.posted_columns(tx, table_id).await?;
+    eligible.retain(|name| !posted.contains(name));
     if live.iter().any(|name| !eligible.contains(name)) {
         return Err(crate::i18n::status(Code::InvalidArgument, "server-live-locked-column"));
     }
@@ -765,9 +762,8 @@ async fn store_lifecycle_policy(
     .await
     .map_err(crate::error::internal)?;
     if previous.live_when_locked != policy.live_when_locked {
-        if crate::capabilities::for_table_on(tx, table_definition_id).await?.contains(crate::modules::sales::ID) {
-            crate::modules::sales::refresh_document_locks(tx, table_definition_id).await?;
-        }
+        let modules = crate::capabilities::for_table_on(tx, table_definition_id).await?;
+        modules.live_when_locked_changed(tx, table_definition_id).await?;
         let added = policy.live_when_locked.difference(&previous.live_when_locked).cloned().collect();
         crate::tables_data::operations::live_results::newly_live(tx, table_definition_id, added).await?;
     }
