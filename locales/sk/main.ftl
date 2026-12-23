@@ -1910,7 +1910,6 @@ server-template-b81de7f579aa = Závislosť skriptu „{ $v0 }.{ $v1 }“ nemá v
 server-template-cdcdd9a658d7 = Závislosť skriptu „{ $v0 }.{ $v1 }“ nemá mapovanie na fyzický stĺpec
 server-template-68cae9cc5cd7 = Závislosť skriptu „{ $v0 }.{ $v1 }“ nemá typ poľa
 server-template-056f531ca69d = Uložený agregačný stĺpec tabuľky „{ $v0 }“ nemá mapovanie na fyzický stĺpec
-server-template-38fd602aecef = Súvisiaci riadok „{ $v0 }:{ $v1 }“ požadovaný skriptom sa nenašiel
 server-template-c2889b96fb8c = Peňažná závislosť „{ $v0 }.{ $v1 }“ nemá základnú menu
 server-template-4522195289f1 = Spracovanie skriptu zlyhalo: { $detail0 }
 server-template-294fd4d93c2b = Stĺpec „{ $v0 }“ je iba na čítanie

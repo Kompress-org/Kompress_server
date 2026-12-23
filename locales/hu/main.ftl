@@ -1910,7 +1910,6 @@ server-template-b81de7f579aa = A(z) „{ $v0 }.{ $v1 }” szkriptfüggőség hiv
 server-template-cdcdd9a658d7 = A(z) „{ $v0 }.{ $v1 }” szkriptfüggőséghez nincs fizikai oszlop-megfeleltetés
 server-template-68cae9cc5cd7 = A(z) „{ $v0 }.{ $v1 }” szkriptfüggőségnek nincs mezőtípusa
 server-template-056f531ca69d = A(z) „{ $v0 }” tábla tárolt összesítő oszlopához nincs fizikai oszlop-megfeleltetés
-server-template-38fd602aecef = A szkripthez szükséges „{ $v0 }:{ $v1 }” kapcsolódó sor nem található
 server-template-c2889b96fb8c = A(z) „{ $v0 }.{ $v1 }” pénzfüggőségnek nincs alappénzneme
 server-template-4522195289f1 = A szkript értelmezése sikertelen: { $detail0 }
 server-template-294fd4d93c2b = A(z) „{ $v0 }” oszlop csak olvasható

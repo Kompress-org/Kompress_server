@@ -349,9 +349,20 @@ pub(crate) struct LinkedInputs {
     pub(crate) refreshed: HashSet<String>,
     pub(crate) original: Option<i64>,
     pub(crate) restored: std::collections::BTreeMap<String, Option<crate::tables_data::operations::link_positions::LinkPosition>>,
+    /// A preview runs in a read only transaction, which cannot lock rows.
+    preview: bool,
 }
 
 impl LinkedInputs {
+    /// The inputs a save of `row_data` would read. A link sent with a version
+    /// accepts the present values of its record.
+    pub(crate) fn preview(row_data: &PhysicalRow<Cell>) -> Self {
+        let accepted = row_data.iter()
+            .filter(|(_, cell)| matches!(cell, Cell::Link { version: Some(_), .. }))
+            .map(|(name, _)| name.clone());
+        Self { refreshed: accepted.collect(), preview: true, ..Self::default() }
+    }
+
     pub(crate) async fn get(
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
@@ -431,12 +442,12 @@ impl LinkedInputs {
             if pin.versioned.as_ref().is_some_and(|names| !names.contains(column)) {
                 return Ok(Cell::Empty);
             }
-            return load_linked_input_at(tx, table_id, column, row_id, pin.version).await;
+            return load_linked_input_at(tx, table_id, column, row_id, pin.version, !self.preview).await;
         }
         if copied && let Some(version) = version {
-            return load_linked_input_at(tx, table_id, column, row_id, version).await;
+            return load_linked_input_at(tx, table_id, column, row_id, version, !self.preview).await;
         }
-        load_linked_input(tx, table_id, column, row_id).await
+        load_linked_input(tx, table_id, column, row_id, !self.preview).await
     }
 }
 
@@ -445,6 +456,7 @@ async fn load_linked_input(
     table_id: i64,
     column: &str,
     row_id: i64,
+    lock: bool,
 ) -> Result<Cell, Status> {
     let metadata = sqlx::query!(
         r#"SELECT c.field_type, c.currency, t.table_name
@@ -459,15 +471,17 @@ async fn load_linked_input(
     // The script's result rests on this row, so it stays locked until the
     // write commits. The read source may be a subquery that cannot be locked;
     // the physical relation it reads is a table for every kind of table.
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT 1 FROM {} WHERE id = $1 AND {} FOR SHARE",
-        source.physical_relation(),
-        source.scope_predicate(),
-    )))
-    .bind(row_id)
-    .execute(&mut **tx)
-    .await
-    .map_err(crate::error::internal)?;
+    if lock {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT 1 FROM {} WHERE id = $1 AND {} FOR SHARE",
+            source.physical_relation(),
+            source.scope_predicate(),
+        )))
+        .bind(row_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+    }
     let sql = dependency_column_sql(&source.read_sql(), column, read_cast(&field_type))?;
     let row = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(row_id).fetch_optional(&mut **tx)
         .await.map_err(crate::error::internal)?;
@@ -490,13 +504,14 @@ async fn load_linked_input_at(
     column: &str,
     row_id: i64,
     version: i64,
+    lock: bool,
 ) -> Result<Cell, Status> {
     let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
     if source.history() != crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions
         && version == 1
     {
         // Without saved versions the first version is the live row.
-        return load_linked_input(tx, table_id, column, row_id).await;
+        return load_linked_input(tx, table_id, column, row_id, lock).await;
     }
     let metadata = sqlx::query!(
         r#"SELECT c.field_type, c.currency, t.table_name
@@ -516,8 +531,8 @@ async fn load_linked_input_at(
         let sql = format!(
             "SELECT frozen_row.\"{column}\"{cast} AS value FROM {physical} current_row {at_version} \
              WHERE current_row.id = $1{scope} AND frozen_row.id IS NOT NULL \
-               AND (current_row.deleted = FALSE OR frozen_row_saved_version.id IS NOT NULL) \
-             FOR SHARE OF current_row",
+               AND (current_row.deleted = FALSE OR frozen_row_saved_version.id IS NOT NULL){lock}",
+            lock = if lock { " FOR SHARE OF current_row" } else { "" },
             cast = read_cast(&field_type),
             physical = source.physical_relation(),
             scope = source.owner_column().map(|owner| format!(

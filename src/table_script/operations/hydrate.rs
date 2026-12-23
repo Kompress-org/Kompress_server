@@ -1,8 +1,8 @@
 use common::field_type::FieldType;
-use crate::catalog::shared::cell::{Cell, read_cast, request_cells};
+use crate::catalog::shared::cell::{Cell, request_cells};
 use crate::catalog::shared::row_data::PhysicalRow;
-use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::steel::{ScriptValue, aggregate_dependency_value};
+use crate::steel::snapshot::LinkedInputs;
 use crate::table_script::dependencies::{
     AggregateOperation, DependencyKind, RelationshipHop, ScriptDependencyContext,
 };
@@ -11,7 +11,7 @@ use common::proto::kompress::table_script::{
     HydratedColumnValue,
 };
 use sqlx::{PgPool, Postgres, Transaction};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use tonic::Status;
 
 struct RequestedAggregate {
@@ -26,9 +26,11 @@ struct RequestedAggregate {
 
 struct RequestedColumnDependency {
     target_table: String,
+    target_table_id: i64,
     /// The link travelled to reach the target row, resolved when the script was
     /// saved. This is the field of the current row holding that row's id.
     link_column: String,
+    link_column_id: i64,
     column: String,
     physical_name: String,
     field_type: FieldType,
@@ -87,7 +89,8 @@ pub async fn hydrate_script_dependencies(
                   dependency.context_info, column_meta.physical_name AS "physical_name?",
                   column_meta.field_type AS "field_type?", column_meta.currency,
                   column_meta.physical_name AS "physical_column?",
-                  link_column.physical_name AS "link_column?"
+                  link_column.physical_name AS "link_column?", dependency.target_table_id,
+                  link_column.id AS "link_column_id?"
            FROM table_scripts script
            JOIN script_dependencies dependency ON dependency.script_id = script.id
            JOIN table_definitions target ON target.id = dependency.target_table_id AND target.deleted = FALSE
@@ -175,7 +178,11 @@ pub async fn hydrate_script_dependencies(
                     })?;
                     requested_columns.push(RequestedColumnDependency {
                         target_table,
+                        target_table_id: row.target_table_id,
                         link_column,
+                        link_column_id: row.link_column_id.ok_or_else(|| {
+                            crate::error::internal("Linked script input has no link column")
+                        })?,
                         column,
                         physical_name,
                         field_type,
@@ -285,103 +292,56 @@ pub async fn hydrate_script_dependencies(
     })
 }
 
+/// Reads every linked value the way the save does, so a copied link shows what
+/// it copied and the save calculates the same result.
 async fn hydrate_column_values(
     transaction: &mut Transaction<'_, Postgres>,
     request: &HydrateScriptDependenciesRequest,
     row_data: &PhysicalRow<Cell>,
     requested: Vec<RequestedColumnDependency>,
 ) -> Result<Vec<HydratedColumnValue>, Status> {
-    let mut grouped = HashMap::<(String, i64), Vec<RequestedColumnDependency>>::new();
+    let mut linked = LinkedInputs::preview(row_data);
+    let current_row_id = (request.row_id > 0).then_some(request.row_id);
+    let mut hydrated = Vec::with_capacity(requested.len());
     for column in requested {
-        let foreign_key = column.link_column.clone();
-        let Some(value) = row_data.get(&foreign_key).filter(|value| !value.is_empty()) else {
+        let Some(value) = row_data.get(&column.link_column).filter(|value| !value.is_empty()) else {
             continue;
         };
         let row_id = value.link_id().ok_or_else(|| {
             crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-extra-9dadf83d7e18",
-                &[("v0", format!("{}", foreign_key))],
+                &[("v0", format!("{}", column.link_column))],
             )
         })?;
-        grouped
-            .entry((column.target_table.clone(), row_id))
-            .or_default()
-            .push(column);
-    }
-
-    let mut hydrated = Vec::new();
-    for ((target_table, row_id), columns) in grouped {
-        let selections = columns
-            .iter()
-            .enumerate()
-            .map(|(index, column)| {
-                format!(
-                    "{}{} AS {}",
-                    quote_identifier(&column.physical_name),
-                    read_cast(&column.field_type),
-                    quote_identifier(&format!("value_{}", index))
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        let source = crate::catalog::shared::schema_qualifier::qualify_table_name_for_data(
-            &mut **transaction,
-            &request.profile_name,
-            &target_table,
-        )
-        .await?;
-        let sql = format!(
-            "SELECT {} FROM {} dependency WHERE id = $1 AND deleted = FALSE",
-            selections, source,
-        );
-        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(row_id)
-            .fetch_optional(&mut **transaction)
-            .await
-            .map_err(|error| {
-                crate::error::internal(format!(
-                    "Failed to hydrate script dependencies from '{}': {}",
-                    target_table, error
-                ))
-            })?
-            .ok_or_else(|| {
-                crate::i18n::status_args(
-                    tonic::Code::NotFound,
-                    "server-template-38fd602aecef",
-                    &[
-                        ("v0", format!("{}", target_table)),
-                        ("v1", format!("{}", row_id)),
-                    ],
-                )
-            })?;
-
-        for (index, column) in columns.into_iter().enumerate() {
-            let value_name = format!("value_{}", index);
-            if column.field_type.is_money() && column.currency.is_none() {
-                return Err(crate::i18n::status_args(
-                    tonic::Code::FailedPrecondition,
-                    "server-template-c2889b96fb8c",
-                    &[
-                        ("v0", format!("{}", column.target_table)),
-                        ("v1", format!("{}", column.column)),
-                    ],
-                ));
-            }
-            let value = Cell::read(
-                &row,
-                value_name.as_str(),
-                &column.field_type,
-                column.currency.as_deref(),
-            )?;
-            hydrated.push(HydratedColumnValue {
-                target_table: column.target_table,
-                row_id,
-                column: column.column,
-                value: Some(value.to_proto()),
-                field_type: column.field_type.to_string(),
-            });
+        if column.field_type.is_money() && column.currency.is_none() {
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-c2889b96fb8c",
+                &[
+                    ("v0", format!("{}", column.target_table)),
+                    ("v1", format!("{}", column.column)),
+                ],
+            ));
         }
+        let value = linked
+            .get(
+                transaction,
+                column.target_table_id,
+                &column.physical_name,
+                row_id,
+                column.link_column_id,
+                row_data,
+                current_row_id,
+            )
+            .await?;
+        hydrated.push(HydratedColumnValue {
+            target_table: column.target_table,
+            row_id,
+            column: column.column,
+            value: Some(value.to_proto()),
+            field_type: column.field_type.to_string(),
+        });
     }
     Ok(hydrated)
 }
