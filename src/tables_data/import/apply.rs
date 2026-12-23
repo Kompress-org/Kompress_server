@@ -1,5 +1,4 @@
-use common::proto::kompress::tables_data::CommitTableDataImportResponse;
-use common::proto::kompress::tables_data::{PostTableDataResponse, TableDataImportRow};
+use common::proto::kompress::tables_data::{CommitTableDataImportResponse, TableDataImportRow};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::{HashMap, HashSet};
 use tokio::sync::mpsc;
@@ -12,6 +11,7 @@ use crate::search::{
 };
 use super::link_matching::ImportLinkResolver;
 use crate::catalog::shared::link_paths::LinkDisplayCache;
+use crate::tables_data::operations::live_results;
 use crate::tables_data::operations::post_table_data::{
     IncomingRow, TransactionalInsert, requires_serializable_insert, insert_row_in_transaction,
 };
@@ -217,7 +217,7 @@ async fn commit_attempt(
         .execute(&mut *transaction)
         .await
         .map_err(crate::error::internal)?;
-    let responses = with_search_index_priority(
+    let inserted = with_search_index_priority(
         SearchIndexPriority::Import,
         apply_rows_in_transaction(
             pool,
@@ -232,7 +232,7 @@ async fn commit_attempt(
         ),
     )
     .await?;
-    let inserted_rows = i64::try_from(responses.len())
+    let inserted_rows = i64::try_from(inserted.len())
         .map_err(|_| crate::error::internal("Committed import row count overflowed"))?;
 
     sqlx::query!("DELETE FROM table_data_import_staged_rows WHERE import_id = $1", import_id)
@@ -257,7 +257,7 @@ async fn commit_attempt(
     .map_err(|error| crate::error::internal(format!("Failed to finalize import: {error}")))?;
 
     transaction.commit().await.map_err(crate::error::database_with("Failed to commit complete import"))?;
-    notify_committed_rows(indexer_tx, &profile_name, &responses).await;
+    notify_committed_rows(indexer_tx, &profile_name, &inserted).await;
     Ok(CommitTableDataImportResponse {
         success: true,
         inserted_rows,
@@ -287,12 +287,17 @@ async fn apply_rows_in_transaction(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     user_timezone: &str,
     phone_country: Option<&str>,
-) -> Result<Vec<(String, PostTableDataResponse)>, Status> {
+) -> Result<Vec<(String, i64)>, Status> {
     let mut link_resolver = ImportLinkResolver::new(readable_link_targets);
-    let mut responses = Vec::with_capacity(rows.len());
+    let mut inserted = Vec::with_capacity(rows.len());
     let mut link_display_cache = LinkDisplayCache::new();
+    let mut changes = live_results::ImportChanges::default();
 
     for (row_index, (table_name, row)) in rows.iter().enumerate() {
+        // The next table can copy results of the previous one, such as an invoice total.
+        if row_index > 0 && rows[row_index - 1].0 != *table_name {
+            changes.follow(transaction, actor_id).await?;
+        }
         let reference_match = common::proto::kompress::tables_data::ImportReferenceMatch::try_from(
             row.reference_match,
         )
@@ -312,6 +317,7 @@ async fn apply_rows_in_transaction(
                     .row_links(row)
                     .map_err(|status| import_row_failure(status, row_index))?,
                 reference_match,
+                changes: &mut changes,
             },
             actor: actor_id,
             user_timezone: user_timezone.to_string(),
@@ -326,23 +332,24 @@ async fn apply_rows_in_transaction(
         )
         .await
         .map_err(|status| import_row_failure(status, row_index))?;
-        responses.push((table_name.clone(), response));
+        inserted.push((table_name.clone(), response.inserted_id));
     }
 
-    Ok(responses)
+    changes.follow(transaction, actor_id).await?;
+    Ok(inserted)
 }
 
 async fn notify_committed_rows(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     profile_name: &str,
-    responses: &[(String, PostTableDataResponse)],
+    inserted: &[(String, i64)],
 ) {
     let mut ids_by_table: HashMap<String, Vec<i64>> = HashMap::new();
-    for (table_name, response) in responses {
+    for (table_name, id) in inserted {
         ids_by_table
             .entry(table_name.clone())
             .or_default()
-            .push(response.inserted_id);
+            .push(*id);
     }
     for (table_name, row_ids) in ids_by_table {
         if row_ids.is_empty() {

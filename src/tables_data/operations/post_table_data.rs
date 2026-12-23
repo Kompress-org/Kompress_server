@@ -233,6 +233,7 @@ pub(crate) enum IncomingRow<'a> {
         data: crate::catalog::shared::row_data::PhysicalRow<CellWrite>,
         links: crate::tables_data::import::link_matching::ImportRowLinks<'a>,
         reference_match: common::proto::kompress::tables_data::ImportReferenceMatch,
+        changes: &'a mut super::live_results::ImportChanges,
     },
     /// Editable data and trusted COPIED values read by the duplication planner.
     Duplicate {
@@ -453,11 +454,13 @@ async fn post_table_data_attempt(
     let mut inherited_instants = std::collections::HashSet::new();
     let mut duplicate_review = None;
     let mut import_links = None;
+    let mut import_changes = None;
     let mut reference_match = common::proto::kompress::tables_data::ImportReferenceMatch::Key;
     let mut parsed = match input {
-        IncomingRow::Import { data, links, reference_match: mode } => {
+        IncomingRow::Import { data, links, reference_match: mode, changes } => {
             reference_match = mode;
             import_links = Some(links);
+            import_changes = Some(changes);
             table_def.parse(super::value_overrides::physical_write_cells(data, &table_def.names)?)?
         }
         IncomingRow::Public(data) => {
@@ -722,13 +725,14 @@ async fn post_table_data_attempt(
             },
         )
         .await?;
-    super::live_results::follow(
-        tx,
-        vec![super::live_results::Change::whole(table_def.id, inserted_id)],
-        &touched_ledger_targets,
-        selected_by_user_id,
-    )
-    .await?;
+    let change = super::live_results::Change::whole(table_def.id, inserted_id);
+    if let Some(changes) = import_changes {
+        changes.rows.push(change);
+        changes.ledgers.extend(touched_ledger_targets);
+    } else {
+        super::live_results::follow(tx, vec![change], &touched_ledger_targets, selected_by_user_id)
+            .await?;
+    }
     let committed = stored.finish(tx, &profile_name).await?;
     let row_revision = committed.revision;
     if let Some(idempotency) = &idempotency {

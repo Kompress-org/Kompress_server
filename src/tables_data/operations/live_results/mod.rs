@@ -97,6 +97,24 @@ impl Change {
     }
 }
 
+/// What the imported rows changed since the last recalculation.
+#[derive(Default)]
+pub(crate) struct ImportChanges {
+    pub(super) rows: Vec<Change>,
+    pub(super) ledgers: BTreeSet<TouchedTarget>,
+}
+
+impl ImportChanges {
+    pub(crate) async fn follow(
+        &mut self,
+        tx: &mut Transaction<'_, Postgres>,
+        actor: Uuid,
+    ) -> Result<(), Status> {
+        let Self { rows, ledgers } = std::mem::take(self);
+        follow(tx, rows, &ledgers, Some(actor)).await
+    }
+}
+
 /// Recalculates everything that reads the changed rows or the `ledgers` rows a
 /// posting touched. The ledger refresh has already settled the latter's own
 /// scripts.
