@@ -11,7 +11,7 @@ use super::format::{Checked, Format, Issue, Severity};
 #[cfg(test)]
 use super::protocol::Protocol;
 use super::storage::{self, Channel};
-use super::{LocalValidators, correction, incoming_invoice, postman::routing, service};
+use super::{LocalValidators, correction, postman::routing, service, ubl};
 use crate::digest::sha256_hex;
 use crate::documents::{self, DocumentDataSnapshotRow};
 use crate::modules::xml;
@@ -185,7 +185,14 @@ async fn current_evidence(
         return Ok(Evidence::default());
     }
     if !correction::is_correction(document) {
-        let Some(original) = correction::read_original(document)? else { return Ok(Evidence::default()) };
+        let original = match correction::read_original(document) {
+            Ok(Some(original)) => original,
+            Ok(None) => return Ok(Evidence::default()),
+            Err(error) => {
+                block(checked, error.message());
+                return Ok(Evidence::default());
+            }
+        };
         let key = number_key(&original.supplier_id, &original.customer_id, &original.number)?;
         if storage::number_conflicts(connection, sources.schema_id, &key, None, NumberUse::Invoice).await? {
             block(checked, crate::i18n::text("server-correction-number"));
@@ -237,10 +244,7 @@ pub(super) fn check_content(
 ) -> Result<(Checked, xml::XmlElement), Status> {
     let document = xml::parse(content)?;
     let mut checked = format.check(&document, today);
-    if let Some(issues) = incoming_invoice::validate_outgoing(&document, channel.protocol) {
-        checked.issues.extend(issues);
-        checked.requires_provider = true;
-    }
+    checked.requires_provider = ubl::requires_provider(&document, channel.protocol);
     Ok((checked, document))
 }
 
@@ -537,7 +541,7 @@ fn an_issued_route_allows_credentials_to_rotate_but_pins_the_destination() {
 }
 
 #[test]
-fn balanced_peppol_xml_requires_a_provider_regardless_of_local_diagnostics() {
+fn peppol_xml_requires_a_provider_regardless_of_local_diagnostics() {
     use common::proto::kompress::einvoicing as api;
     use super::received::INVOICE;
     use super::tests::database::EXPECTED;
@@ -566,10 +570,4 @@ fn balanced_peppol_xml_requires_a_provider_regardless_of_local_diagnostics() {
     assert!(checked.issues.is_empty(), "{:?}", checked.issues);
     assert!(checked.can_send());
     assert!(checked.requires_provider);
-
-    let invalid = xml.replace(">12.00</cbc:PriceAmount>", ">15.00</cbc:PriceAmount>");
-    let (checked, _) = validate(&channel, &format, &invalid, jiff::civil::date(2027, 1, 10)).unwrap();
-    assert!(checked.requires_provider);
-    assert!(!checked.can_send());
-    assert!(checked.issues.iter().any(|issue| issue.severity == Severity::Error));
 }

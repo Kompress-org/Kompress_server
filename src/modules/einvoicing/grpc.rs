@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
-use super::{archive, incoming, local_validation, postman, presets, providers, service, storage};
+use super::{archive, local_validation, postman, presets, providers, received, service, storage};
 use crate::auth::rbac::{self, action};
 use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
@@ -303,7 +303,7 @@ impl Einvoicing for EinvoicingService {
         ))
     }
 
-    /// Receiving stores only inbox records, independently of business mappings.
+    /// Receiving keeps each original in the inbox and imports it into the received tables.
     async fn receive_documents(
         &self,
         request: Request<ReceiveDocumentsRequest>,
@@ -313,6 +313,13 @@ impl Einvoicing for EinvoicingService {
             .authorize_inbox(&request, &input.profile_name, action::IMPORT)
             .await?;
         self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
+        for template in crate::modules::xml::service::templates_for(
+            &self.db_pool, &input.profile_name, received::INVOICE_MAPPING,
+        ).await? {
+            for table in template.write_tables() {
+                authorize_table_action(&self.db_pool, &request, &input.profile_name, table, action::IMPORT).await?;
+            }
+        }
         // A document an earlier receive was asked to archive is archived when
         // it is finished, so whether the user may archive is known even when
         // this receive does not ask to.
@@ -337,8 +344,10 @@ impl Einvoicing for EinvoicingService {
             }
             Err(status) => return Err(status),
         };
+        let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
+        let writer = crate::modules::xml::Writer { actor, timezone: preferences.timezone };
         Ok(Response::new(
-            service::receive_documents(&self.db_pool, actor, may_archive, input).await?,
+            service::receive_documents(&self.db_pool, &self.indexer_tx, &writer, may_archive, input).await?,
         ))
     }
 
@@ -363,77 +372,6 @@ impl Einvoicing for EinvoicingService {
             .await?;
         Ok(Response::new(
             service::get_received(&self.db_pool, input).await?,
-        ))
-    }
-
-    async fn list_received_history(
-        &self,
-        request: Request<ListReceivedHistoryRequest>,
-    ) -> Result<Response<ListReceivedHistoryResponse>, Status> {
-        let input = request.get_ref();
-        self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
-        Ok(Response::new(service::list_received_history(&self.db_pool, input).await?))
-    }
-
-    async fn recheck_received_document(
-        &self,
-        request: Request<RecheckReceivedDocumentRequest>,
-    ) -> Result<Response<ReceivedDocument>, Status> {
-        let input = request.get_ref();
-        self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
-        let actor = self.authorize_inbox(&request, &input.profile_name, action::UPDATE).await?;
-        Ok(Response::new(incoming::recheck(&self.db_pool, actor, input).await?))
-    }
-
-    async fn decide_received_document(
-        &self,
-        request: Request<DecideReceivedDocumentRequest>,
-    ) -> Result<Response<ReceivedDocument>, Status> {
-        let input = request.get_ref();
-        self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
-        let actor = self.authorize_inbox(&request, &input.profile_name, action::UPDATE).await?;
-        Ok(Response::new(incoming::decide(&self.db_pool, actor, input).await?))
-    }
-
-    async fn withdraw_received_decision(
-        &self,
-        request: Request<WithdrawReceivedDecisionRequest>,
-    ) -> Result<Response<ReceivedDocument>, Status> {
-        let input = request.get_ref();
-        self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
-        let actor = self.authorize_inbox(&request, &input.profile_name, action::UPDATE).await?;
-        Ok(Response::new(incoming::withdraw(&self.db_pool, actor, input).await?))
-    }
-
-    async fn close_received_without_posting(
-        &self,
-        request: Request<CloseReceivedWithoutPostingRequest>,
-    ) -> Result<Response<ReceivedDocument>, Status> {
-        let input = request.get_ref();
-        let actor = self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
-        rbac::authorize_journal(&self.db_pool, &request, &input.profile_name, action::INSERT).await?;
-        Ok(Response::new(incoming::close_without_posting(&self.db_pool, actor, input).await?))
-    }
-
-    async fn preview_received_journal(
-        &self,
-        request: Request<CreateReceivedJournalRequest>,
-    ) -> Result<Response<ReceivedJournalPreview>, Status> {
-        let input = request.get_ref();
-        self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
-        rbac::authorize_journal(&self.db_pool, &request, &input.profile_name, action::INSERT).await?;
-        Ok(Response::new(incoming::preview_journal(&self.db_pool, input).await?))
-    }
-
-    async fn create_received_journal(
-        &self,
-        request: Request<CreateReceivedJournalRequest>,
-    ) -> Result<Response<ReceivedDocument>, Status> {
-        let input = request.get_ref();
-        let actor = self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
-        rbac::authorize_journal(&self.db_pool, &request, &input.profile_name, action::INSERT).await?;
-        Ok(Response::new(
-            incoming::create_journal(&self.db_pool, &self.indexer_tx, actor, input).await?,
         ))
     }
 

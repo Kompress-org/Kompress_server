@@ -512,7 +512,7 @@
             "value": "VAT"
           },
           {
-            "column": "Line total",
+            "column": "Tax exclusive total",
             "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount"
           },
           {
@@ -536,7 +536,7 @@
             "value": "EUR"
           },
           {
-            "column": "Payable amount",
+            "column": "Tax inclusive total",
             "path": "cac:LegalMonetaryTotal/cbc:PayableAmount"
           },
           {
@@ -575,11 +575,15 @@
           },
           {
             "column": "VAT category",
-            "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID"
+            "direction": "export",
+            "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
+            "via_column": "VAT row"
           },
           {
             "column": "VAT rate",
-            "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:Percent"
+            "direction": "export",
+            "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:Percent",
+            "via_column": "VAT row"
           },
           {
             "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cac:TaxScheme/cbc:ID",
@@ -640,11 +644,17 @@
           "name": "VAT row"
         },
         {
-          "field_type": "text",
+          "linked_value": {
+            "link_column": "VAT row",
+            "source_column": "VAT category"
+          },
           "name": "VAT category"
         },
         {
-          "field_type": "numeric",
+          "linked_value": {
+            "link_column": "VAT row",
+            "source_column": "VAT rate"
+          },
           "name": "VAT rate"
         }
       ],
@@ -655,18 +665,6 @@
           "description": "",
           "enforcement": "overridable",
           "script": "(money-mul (steel_get_column \"Unit price\") (steel_get_column \"Quantity\"))"
-        },
-        {
-          "column": "VAT category",
-          "description": "",
-          "enforcement": "overridable",
-          "script": "(steel_get_column \"VAT row\" \"VAT category\")"
-        },
-        {
-          "column": "VAT rate",
-          "description": "",
-          "enforcement": "overridable",
-          "script": "(steel_get_column \"VAT row\" \"VAT rate\")"
         }
       ]
     },
@@ -835,12 +833,6 @@
         {
           "currency": "EUR",
           "field_type": "money",
-          "name": "Line total",
-          "rounding": "half_up"
-        },
-        {
-          "currency": "EUR",
-          "field_type": "money",
           "name": "Tax exclusive total",
           "rounding": "half_up"
         },
@@ -855,28 +847,10 @@
           "field_type": "money",
           "name": "Tax inclusive total",
           "rounding": "half_up"
-        },
-        {
-          "currency": "EUR",
-          "field_type": "money",
-          "name": "Payable amount",
-          "rounding": "half_up"
         }
       ],
       "name": "einvoices",
       "scripts": [
-        {
-          "column": "Line total",
-          "description": "",
-          "enforcement": "overridable",
-          "script": "(steel_related_aggregate \"sum\" \"einvoice_lines\" \"Line amount\" \"einvoice_lines\")"
-        },
-        {
-          "column": "Payable amount",
-          "description": "",
-          "enforcement": "overridable",
-          "script": "(steel_get_column \"Tax inclusive total\")"
-        },
         {
           "column": "Tax exclusive total",
           "description": "",

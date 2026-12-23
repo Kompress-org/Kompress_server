@@ -123,8 +123,7 @@ CREATE TABLE einvoicing_tracking (
 CREATE INDEX einvoicing_tracking_history ON einvoicing_tracking (delivery_id, id DESC);
 
 -- Documents received on a channel, kept as received. A document is settled
--- once its review data or error and any requested archive are durable.
--- Provider acknowledgement is independent of the later human decision.
+-- once its rows or import error and any requested archive are durable.
 CREATE TABLE e_inbox (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
@@ -135,33 +134,12 @@ CREATE TABLE e_inbox (
     metadata JSONB NOT NULL,
     xml TEXT NOT NULL,
     xml_sha256 TEXT NOT NULL,
+    invoice_number TEXT,
     receiver TEXT NOT NULL,
     archive_requested BOOLEAN NOT NULL DEFAULT FALSE,
-    -- Immutable review evidence. Number and identity are lookup fields.
-    invoice_snapshot BYTEA,
-    invoice_number TEXT,
-    invoice_identity TEXT,
-    invoice_sha256 TEXT,
-    has_vat_rounding BOOLEAN NOT NULL DEFAULT FALSE,
-    has_calculation_warning BOOLEAN NOT NULL DEFAULT FALSE,
-    review_status TEXT NOT NULL DEFAULT 'pending',
-    review_revision BIGINT NOT NULL DEFAULT 1,
-    review_error TEXT NOT NULL DEFAULT '',
-    decided_by UUID,
-    decided_at TIMESTAMPTZ,
-    decided_snapshot_sha256 TEXT,
-    vat_acknowledged BOOLEAN NOT NULL DEFAULT FALSE,
-    calculation_acknowledged BOOLEAN NOT NULL DEFAULT FALSE,
-    correction_original_id BIGINT REFERENCES e_inbox(id),
-    replaces_payment_correction_id BIGINT REFERENCES e_inbox(id),
-    payment_change_acknowledged BOOLEAN NOT NULL DEFAULT FALSE,
-    rejection_reason TEXT NOT NULL DEFAULT '',
-    journal_id BIGINT,
-    journal_request_sha256 TEXT,
-    journal_vat_acknowledged BOOLEAN NOT NULL DEFAULT FALSE,
-    journal_calculation_acknowledged BOOLEAN NOT NULL DEFAULT FALSE,
-    journaled_by UUID,
-    journaled_at TIMESTAMPTZ,
+    import_id BIGINT REFERENCES xml_imports(id) ON DELETE SET NULL,
+    -- Why it was not imported. Its rows are found through import_id.
+    import_error TEXT NOT NULL DEFAULT '',
     archive_id BIGINT,
     received_by UUID NOT NULL,
     received_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -170,36 +148,5 @@ CREATE TABLE e_inbox (
 
 -- Two receives running at once must not keep a document twice.
 CREATE UNIQUE INDEX einvoicing_received_document_key ON e_inbox (channel_id, provider_document_id);
--- Preserve every provider receipt. Only one can be approved for this supplier document.
-CREATE UNIQUE INDEX einvoicing_approved_invoice_key ON e_inbox (schema_id, invoice_identity)
-    WHERE review_status IN ('approved', 'journaled', 'closed_without_posting', 'correction_accepted');
-CREATE INDEX einvoicing_original_number_idx ON e_inbox USING HASH (invoice_number)
-    WHERE review_status IN ('approved', 'journaled', 'closed_without_posting');
-CREATE INDEX einvoicing_accepted_correction_idx ON e_inbox (schema_id, correction_original_id)
-    WHERE review_status = 'correction_accepted';
 CREATE INDEX einvoicing_received_channel_idx ON e_inbox (channel_id, id DESC);
 CREATE INDEX einvoicing_received_schema_idx ON e_inbox (schema_id, id DESC);
-
--- One event per committed review revision. A re-check may yield the same digest.
-CREATE TABLE e_inbox_review_history (
-    inbox_id BIGINT NOT NULL REFERENCES e_inbox(id) ON DELETE CASCADE,
-    revision BIGINT NOT NULL,
-    kind INTEGER NOT NULL,
-    review_status TEXT NOT NULL,
-    validation INTEGER NOT NULL,
-    actor UUID NOT NULL,
-    occurred_at TIMESTAMPTZ NOT NULL,
-    reason TEXT NOT NULL,
-    review_error TEXT NOT NULL,
-    vat_acknowledged BOOLEAN NOT NULL,
-    calculation_acknowledged BOOLEAN NOT NULL,
-    payment_change_acknowledged BOOLEAN NOT NULL,
-    replaces_payment_correction_id BIGINT,
-    journal_id BIGINT,
-    source_xml_sha256 TEXT NOT NULL,
-    -- Preserve the superseded bytes on recheck. Other events refer to their digest.
-    prior_snapshot BYTEA,
-    prior_sha256 TEXT,
-    replacement_sha256 TEXT NOT NULL,
-    PRIMARY KEY (inbox_id, revision)
-);
