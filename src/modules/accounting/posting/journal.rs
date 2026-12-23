@@ -391,7 +391,6 @@ pub(crate) async fn close_journal_in_transaction(
         .execute(&mut **tx)
         .await
         .map_err(|error| journal_mutation_error("close journal", error))?;
-        super::holds::close(tx, relations.schema_id(), request.journal_id, closed_by_user_id).await?;
     }
 
     enqueue_search_index_job(
@@ -422,14 +421,13 @@ async fn reopen_journal_attempt(
     request: &ReopenJournalRequest,
 ) -> Result<(), Status> {
     let mut tx = write_transaction::begin(db_pool).await?;
-    reopen_journal_in_transaction(&mut tx, request, None).await?;
+    reopen_journal_in_transaction(&mut tx, request).await?;
     write_transaction::commit(tx, None).await
 }
 
 pub(crate) async fn reopen_journal_in_transaction(
     tx: &mut Transaction<'_, Postgres>,
     request: &ReopenJournalRequest,
-    actor: Option<Uuid>,
 ) -> Result<(), Status> {
     validate_journal_id(request.journal_id)?;
     let relations = resolve_accounting_relations_in_transaction(tx, &request.profile_name).await?;
@@ -465,7 +463,6 @@ pub(crate) async fn reopen_journal_in_transaction(
         .execute(&mut **tx)
         .await
         .map_err(|error| journal_mutation_error("reopen journal", error))?;
-        super::holds::reopen(tx, relations.schema_id(), request.journal_id, actor).await?;
     }
 
     enqueue_search_index_job(

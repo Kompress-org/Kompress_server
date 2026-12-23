@@ -14,7 +14,7 @@ use crate::table_definition::lifecycle_policy::TableLifecyclePolicy;
 use crate::table_definition::set_table_lifecycle_policy;
 use crate::tables_data::operations::post_table_data::insert_row_in_transaction;
 
-fn row<'a>(table: &str, data: Vec<(&str, CellWrite)>) -> TransactionalInsert<'a> {
+pub(super) fn row<'a>(table: &str, data: Vec<(&str, CellWrite)>) -> TransactionalInsert<'a> {
     TransactionalInsert {
         profile_name: PROFILE.into(),
         table_name: table.into(),

@@ -622,6 +622,7 @@ async fn post_table_data_attempt(
         &crate::capabilities::RowContext {
             table: capability_table,
             mutation: crate::capabilities::RowMutation::Insert,
+            result_refresh: false,
             record_id: Some(inserted_id),
             revision: row_revision,
             actor_id: selected_by_user_id,

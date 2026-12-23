@@ -48,9 +48,9 @@ async fn post_table_script_for_actor_attempt(
         .ok_or_else(|| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-script-enforcement-unknown")
         })?;
-    // A row writer may hold FOR SHARE when we start. The scan after FOR UPDATE
-    // must see even an insert that committed while we waited for that lock.
-    let mut tx = write_transaction::begin_read_committed(db_pool).await?;
+    // A source edit can miss the new formula while its scan misses the edit.
+    // Retry either writer on conflict, including an insert ahead of FOR UPDATE.
+    let mut tx = write_transaction::begin(db_pool).await?;
     let mut changes = ScriptChanges::default();
     let response = store_table_script(
         &mut tx,

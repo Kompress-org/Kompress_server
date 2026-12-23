@@ -1,10 +1,11 @@
+use std::collections::BTreeSet;
+
 use common::field_type::FieldType;
 mod blueprint;
 mod configuration;
 pub mod grpc;
 mod model;
 mod rules;
-pub(crate) use rules::refresh_document_locks;
 mod schema;
 mod storage;
 mod tables;
@@ -119,16 +120,23 @@ impl Capability for SalesCapability {
         }
         Ok(None)
     }
-    async fn holds_row(
+    async fn live_when_locked_changed(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table_id: i64,
+    ) -> Result<(), Status> {
+        rules::refresh_document_locks(tx, table_id).await
+    }
+    async fn held_rows(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         table: &TableContext<'_>,
-        record_id: i64,
-    ) -> Result<bool, Status> {
+        ids: &[i64],
+    ) -> Result<BTreeSet<i64>, Status> {
         if tables::ALL.contains(&table.table_name) {
-            return Ok(false);
+            return Ok(BTreeSet::new());
         }
-        rules::holds_row(tx, table, record_id).await
+        rules::held_rows(tx, table, ids).await
     }
     fn storage_error(&self, error: &sqlx::Error, _state: Option<&()>) -> Option<Status> {
         let key = match error.as_database_error()?.constraint()? {

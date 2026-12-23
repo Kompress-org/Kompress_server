@@ -29,6 +29,74 @@ pub(super) struct Work {
 struct Plan {
     inputs: BTreeMap<Work, BTreeSet<Work>>,
     links: BTreeSet<Work>,
+    priority: BTreeSet<Work>,
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Cause {
+    Output(Work),
+    Posted(TouchedTarget),
+}
+
+#[derive(Default)]
+struct Causes {
+    // Index each run separately: a later run can have entirely different inputs.
+    runs: Vec<(Cause, BTreeSet<usize>)>,
+    seen: BTreeSet<Cause>,
+    pending: BTreeMap<Work, BTreeSet<usize>>,
+    changed: BTreeMap<TouchedTarget, BTreeSet<usize>>,
+}
+
+impl Causes {
+    fn record(&mut self, cause: Cause, inputs: BTreeSet<usize>) -> usize {
+        self.seen.insert(cause.clone());
+        self.runs.push((cause, inputs));
+        self.runs.len() - 1
+    }
+
+    fn any(&self, inputs: &BTreeSet<usize>, matches: impl Fn(&Cause) -> bool) -> bool {
+        let mut pending = inputs.clone();
+        let mut visited = BTreeSet::new();
+        while let Some(index) = pending.pop_last() {
+            if visited.insert(index) {
+                let (cause, parents) = &self.runs[index];
+                if matches(cause) {
+                    return true;
+                }
+                pending.extend(parents);
+            }
+        }
+        false
+    }
+
+    fn start(&mut self, work: &Work) -> Option<usize> {
+        let inputs = self.pending.remove(work).unwrap_or_default();
+        let output = Cause::Output(work.clone());
+        let posted = Cause::Posted(work.row);
+        // No chain repeats a cause, so even a sequence of postings must end.
+        if (self.seen.contains(&output) || self.seen.contains(&posted))
+            && self.any(&inputs, |cause| *cause == output || *cause == posted)
+        {
+            return None;
+        }
+        Some(self.record(output, inputs))
+    }
+
+    fn posted(&mut self, row: TouchedTarget, inputs: BTreeSet<usize>, readers: &BTreeSet<Work>) {
+        let run = self.record(Cause::Posted(row), inputs);
+        for reader in readers {
+            self.pending.entry(reader.clone()).or_default().insert(run);
+        }
+    }
+
+    fn next_row(&self) -> Option<TouchedTarget> {
+        self.changed.iter().find_map(|(&row, inputs)| {
+            let waiting = self.any(inputs, |cause| matches!(cause,
+                Cause::Output(work) if work.row != row && self.changed.contains_key(&work.row)
+            ));
+            (!waiting).then_some(row)
+        }).or_else(|| self.changed.keys().next().copied())
+    }
 }
 
 #[derive(Default)]
@@ -38,8 +106,7 @@ struct Engine {
     schemas: HashMap<i64, WriteSchema>,
     rows: BTreeMap<TouchedTarget, Option<refresh::Row>>,
     dirty: BTreeSet<Work>,
-    completed: BTreeSet<Work>,
-    finished: BTreeSet<TouchedTarget>,
+    causes: Causes,
     touched: BTreeSet<TouchedTarget>,
 }
 
@@ -133,6 +200,7 @@ impl Engine {
                 }
             }
         }
+        plan.prioritize_links();
         Ok(plan)
     }
 
@@ -143,23 +211,22 @@ impl Engine {
         actor: Option<Uuid>,
         saving: Option<&mut Saving<'_>>,
     ) -> Result<bool, Status> {
-        if self.finished.contains(&work.row) || !self.completed.insert(work.clone()) {
-            return Err(self.cycle(work));
-        }
+        let run = self.causes.start(work).ok_or_else(|| self.cycle(work))?;
         let (table, id) = work.row;
         let schema = &self.schemas[&table];
         let row = self.rows.get_mut(&work.row).unwrap().as_mut().unwrap();
         let edit = saving.filter(|save| save.row == work.row);
+        let previous = std::mem::take(&mut row.changed);
         self.touched.extend(row.apply(tx, schema, id, &work.output, actor, edit).await?);
-        // Only readers of the written columns become dirty. The output
-        // itself is complete, and reaching it through an input is a cycle.
+        if !row.changed.is_empty() && self.editing != Some(work.row) {
+            self.causes.changed.entry(work.row).or_default().insert(run);
+        }
+        row.changed.extend(previous);
         let changes = super::take(tx).await?;
         let changed = !changes.is_empty();
         for reader in self.readers.stale(tx, changes).await? {
             if self.open(tx, &reader).await? {
-                if self.completed.contains(&reader) {
-                    return Err(self.cycle(&reader));
-                }
+                self.causes.pending.entry(reader.clone()).or_default().insert(run);
                 self.dirty.insert(reader);
             }
         }
@@ -170,21 +237,31 @@ impl Engine {
 impl Plan {
     /// Settle calculated links and their prerequisites first. A move can
     /// introduce a reader under a different parent or remove an old edge.
-    fn ready(&self) -> Option<Work> {
-        let mut priority = self.links.clone();
+    fn prioritize_links(&mut self) {
+        self.priority = self.links.clone();
         let mut pending = self.links.clone();
         while let Some(work) = pending.pop_first() {
             for input in &self.inputs[&work] {
-                if priority.insert(input.clone()) {
+                if self.priority.insert(input.clone()) {
                     pending.insert(input.clone());
                 }
             }
         }
-        self.inputs
-            .iter()
-            .filter(|(_, inputs)| inputs.is_empty())
-            .min_by_key(|(work, _)| !priority.contains(*work))
-            .map(|(work, _)| work.clone())
+    }
+
+    fn ready(&self, links_only: bool) -> Option<Work> {
+        let mut other = None;
+        for (work, inputs) in &self.inputs {
+            if inputs.is_empty() {
+                if self.priority.contains(work) {
+                    return Some(work.clone());
+                }
+                if !links_only && other.is_none() {
+                    other = Some(work.clone());
+                }
+            }
+        }
+        other
     }
 
     /// A new contribution can be zero. If its only missing inputs are
@@ -227,9 +304,11 @@ pub(super) async fn run(
         readers: saving.as_ref().map(|save| save.readers.clone()).unwrap_or_default(),
         ..Default::default()
     };
-    engine.finished.extend(source);
     engine.touched.extend(balances);
     engine.dirty = engine.readers.stale(tx, changes).await?;
+    if let Some(row) = source {
+        engine.causes.posted(row, BTreeSet::new(), &engine.dirty);
+    }
     settle(tx, engine, membership, actor, saving).await
 }
 
@@ -248,10 +327,7 @@ pub(super) async fn newly_live(
     if added.is_empty() {
         return Ok(());
     }
-    let ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT id FROM {} current_rows WHERE NOT deleted ORDER BY id", schema.source.read_sql(),
-    )))
-    .fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    let ids = refresh::waiting_rows(tx, &schema).await?;
     let mut engine = Engine::default();
     let written = super::take(tx).await?;
     engine.dirty = engine.readers.stale(tx, written).await?;
@@ -292,14 +368,17 @@ async fn settle(
     }
 
     loop {
-        // Each pass consumes a node or rejects a loop. A link move can rebuild
-        // the remaining edges, but never runs a completed output twice. The rows,
-        // declared outputs and posting origins in this transaction are finite.
         while !engine.dirty.is_empty() {
             let mut plan = engine.collect(tx).await?;
             engine.dirty.retain(|work| plan.inputs.contains_key(work));
+            let mut replan = false;
             while !engine.dirty.is_empty() {
-                let Some(work) = plan.ready().or_else(|| plan.new_contribution(&engine, &sums)) else {
+                // Finish the ready link moves together before looking up their new readers.
+                let ready = plan.ready(replan);
+                if replan && ready.is_none() {
+                    break;
+                }
+                let Some(work) = ready.or_else(|| plan.new_contribution(&engine, &sums)) else {
                     let work = engine.dirty.pop_first().unwrap();
                     // Adding an empty contribution can leave a recursive sum
                     // exactly as it was. No input changed around that loop.
@@ -320,36 +399,30 @@ async fn settle(
                     && engine
                         .apply(tx, &work, actor, saving.as_deref_mut())
                         .await?
-                    && (link || engine.dirty.iter().any(|reader| !plan.inputs.contains_key(reader)))
                 {
-                    break;
+                    replan = replan || link
+                        || engine.dirty.iter().any(|reader| !plan.inputs.contains_key(reader));
                 }
             }
         }
-        // A callback can start another set of changes. Finish each row
-        // once. A posting reaching its own input would revisit a finished
-        // row and is refused, so callbacks cannot keep each other running.
-        let finished = engine.finished.len();
-        for (key @ (table, id), row) in std::mem::take(&mut engine.rows) {
-            if let Some(row) = row
-                && !row.changed.is_empty()
+        let Some(key @ (table, id)) = engine.causes.next_row() else {
+            if let Some(save) = saving
+                && let Some(Some(row)) = engine.rows.remove(&save.row)
             {
-                if let Some(save) = saving.as_deref_mut().filter(|save| save.row == key) {
-                    save.changed.extend(row.changed);
-                    continue;
-                }
-                engine.finished.insert(key);
-                row.finish(tx, &engine.schemas[&table], id, actor).await?;
+                save.changed.extend(row.changed);
             }
-        }
-        if engine.finished.len() == finished {
             return Ok(engine.touched);
-        }
+        };
+        let row = engine.rows.remove(&key).unwrap().unwrap();
+        let inputs = engine.causes.changed.remove(&key).unwrap();
+        row.finish(tx, &engine.schemas[&table], id, actor).await?;
         let posted = super::take(tx).await?;
-        if posted.is_empty() {
-            return Ok(engine.touched);
+        if !posted.is_empty() {
+            sums.clear();
+            // The hooks may have written or locked a row that was only looked at.
+            engine.rows.retain(|_, row| row.as_ref().is_some_and(|row| !row.changed.is_empty()));
+            engine.dirty = engine.readers.stale(tx, posted).await?;
+            engine.causes.posted(key, inputs, &engine.dirty);
         }
-        sums.clear();
-        engine.dirty = engine.readers.stale(tx, posted).await?;
     }
 }
