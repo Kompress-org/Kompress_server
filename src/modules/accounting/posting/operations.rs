@@ -119,8 +119,6 @@ pub async fn post_after_insert(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
     table_definition_id: i64,
-    table_name: &str,
-    qualified_table: &str,
     source_record_id: i64,
     source_row_revision: i64,
     selected_by_user_id: Option<Uuid>,
@@ -129,8 +127,7 @@ pub async fn post_after_insert(
         tx,
         schema_id,
         table_definition_id,
-        table_name,
-        qualified_table,
+        SourceChange::Edit,
         source_record_id,
         source_row_revision,
         selected_by_user_id,
@@ -240,10 +237,9 @@ async fn plan_source(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
     table_definition_id: i64,
-    _table_name: &str,
-    _qualified_table: &str,
     source_record_id: i64,
     original_journal_id: Option<i64>,
+    change: SourceChange,
     previous: Option<&PhysicalRow<Cell>>,
 ) -> Result<Option<SourcePlan>, Status> {
     let definition = sqlx::query_as!(
@@ -301,15 +297,27 @@ async fn plan_source(
     let accounting_currency = accounting_currency(tx, &relations).await?;
     let conversion_options = row_conversion_options(tx, table_definition_id, source_record_id,
         resolved.debit.physical(), tax_point_date, &currency, &accounting_currency).await?;
-    let journal_id = resolve_mutable_journal(
-        tx,
-        &relations,
-        &journal_name,
-        &accounting_currency,
-        tax_point_date,
-        original_journal_id,
-    )
-    .await?;
+    // A result refresh may leave every posted value intact. Compare the
+    // complete plan, including rounding and conversion, before allowing it.
+    let closed = if change == SourceChange::Refresh && let Some(id) = original_journal_id {
+        sqlx::query_as::<_, (i64, String)>(
+            "SELECT id, journal_name FROM journal_books WHERE schema_id = $1 AND id = $2 AND closed FOR UPDATE",
+        )
+        .bind(relations.schema_id()).bind(id)
+        .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
+    } else {
+        None
+    };
+    let journal_id = if let Some((id, name)) = &closed {
+        if *name != journal_name {
+            return Err(closed_source(*id));
+        }
+        *id
+    } else {
+        resolve_mutable_journal(
+            tx, &relations, &journal_name, &accounting_currency, tax_point_date, original_journal_id,
+        ).await?
+    };
 
     let rounding = cash_rounding::prepare(
         tx,
@@ -334,7 +342,7 @@ async fn plan_source(
             &line.posting.lines()[0].money(), &accounting_currency, tax_point_date,
             line.conversion_options.clone()).await?;
     }
-    Ok(Some(SourcePlan { journal_id, accounting_currency, posting_date: tax_point_date, lines }))
+    Ok(Some(SourcePlan { journal_id, closed: closed.is_some(), accounting_currency, posting_date: tax_point_date, lines }))
 }
 
 struct PlannedLine {
@@ -347,6 +355,7 @@ struct PlannedLine {
 
 struct SourcePlan {
     journal_id: i64,
+    closed: bool,
     accounting_currency: String,
     posting_date: Date,
     lines: Vec<PlannedLine>,
@@ -354,12 +363,12 @@ struct SourcePlan {
 
 async fn post_source(
     tx: &mut Transaction<'_, Postgres>, schema_id: i64, table_definition_id: i64,
-    table_name: &str, qualified_table: &str, source_record_id: i64,
+    change: SourceChange, source_record_id: i64,
     source_row_revision: i64, selected_by_user_id: Option<Uuid>, original_journal_id: Option<i64>,
     previous: Option<&PhysicalRow<Cell>>,
 ) -> Result<Option<i64>, Status> {
-    let Some(plan) = plan_source(tx, schema_id, table_definition_id, table_name, qualified_table,
-        source_record_id, original_journal_id, previous).await? else {
+    let Some(plan) = plan_source(tx, schema_id, table_definition_id, source_record_id,
+        original_journal_id, change, previous).await? else {
         return Ok(None);
     };
     apply_source_plan(tx, schema_id, table_definition_id, source_record_id, source_row_revision,
@@ -367,16 +376,21 @@ async fn post_source(
     Ok(Some(plan.journal_id))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SourceChange {
+    Unchanged,
+    Edit,
+    Refresh,
+}
+
 pub async fn repost_after_update(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
     table_definition_id: i64,
-    table_name: &str,
-    qualified_table: &str,
     source_record_id: i64,
     source_row_revision: i64,
     previous: Option<&PhysicalRow<Cell>>,
-    row_changed: bool,
+    change: SourceChange,
     selected_by_user_id: Option<Uuid>,
 ) -> Result<Option<i64>, Status> {
     let accounting_enabled = sqlx::query_scalar!(
@@ -396,7 +410,7 @@ pub async fn repost_after_update(
     if !accounting_enabled {
         // A header without its own posting rule can still change the
         // accounting treatment of its lines.
-        if row_changed {
+        if change != SourceChange::Unchanged {
             crate::modules::einvoicing::nonfinancial_correction(
                 tx, schema_id, table_definition_id, source_record_id, previous,
             ).await?;
@@ -413,13 +427,12 @@ pub async fn repost_after_update(
         relations.schema_id(), table_definition_id, source_record_id,
     )
     .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
-    if !row_changed { return Ok(original_journal_id); }
+    if change == SourceChange::Unchanged { return Ok(original_journal_id); }
     let posted_journal_id = post_source(
         tx,
         schema_id,
         table_definition_id,
-        table_name,
-        qualified_table,
+        change,
         source_record_id,
         source_row_revision,
         selected_by_user_id,
@@ -690,6 +703,11 @@ async fn load_source_posting(
     Ok((journal_name, tax_point_date, account_id, currency.to_string(), posting))
 }
 
+pub(super) fn closed_source(id: i64) -> Status {
+    crate::i18n::status_args(tonic::Code::FailedPrecondition,
+        "server-template-591cdb409f97", &[("v0", id.to_string())])
+}
+
 async fn resolve_mutable_journal(
     tx: &mut Transaction<'_, Postgres>,
     relations: &crate::modules::accounting::relations::AccountingRelations,
@@ -706,8 +724,7 @@ async fn resolve_mutable_journal(
         ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         ensure_journal_period_mutable(tx, relations, id).await?;
         if closed {
-            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition,
-                "server-template-591cdb409f97", &[("v0", id.to_string())]));
+            return Err(closed_source(id));
         }
     }
     let inserted_id = sqlx::query_scalar!(
@@ -1022,13 +1039,21 @@ async fn apply_source_plan(
 ) -> Result<(), Status> {
     let relations = resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
     let mut old_lines = effective_source_lines(tx, &relations, table, record).await?;
+    if plan.closed && old_lines.len() != plan.lines.len() {
+        return Err(closed_source(plan.journal_id));
+    }
     for new in &plan.lines {
         let side = new.posting.lines()[0].side().as_str();
         let old = old_lines.iter().position(|old| old.source_component == new.component.storage() && old.side == side)
             .map(|index| old_lines.remove(index));
+        if let Some(old) = &old && unchanged_line(tx, &relations, old, new, plan).await? {
+            continue;
+        }
+        if plan.closed {
+            return Err(closed_source(plan.journal_id));
+        }
         let mut root = None;
         if let Some(old) = old {
-            if unchanged_line(tx, &relations, &old, new, plan).await? { continue; }
             if old.account_ref == new.account_id && old.journal_book_id == plan.journal_id {
                 root = Some(old.corrects_line_id.unwrap_or(old.id));
             }

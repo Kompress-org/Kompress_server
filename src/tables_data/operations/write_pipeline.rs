@@ -696,6 +696,7 @@ impl RowWrite<'_> {
                     } else {
                         RowMutation::Insert
                     },
+                    result_refresh: false,
                     record_id: row.existing.map(|stored| stored.id),
                     revision: row.existing.map_or(0, |stored| stored.revision),
                     actor_id: actor,

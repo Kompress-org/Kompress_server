@@ -51,7 +51,6 @@ pub(super) async fn execute(
                     profile_name: context.profile_name.to_string(),
                     journal_id: input.journal_id,
                 },
-                Some(context.actor_id),
             )
             .await?
         }

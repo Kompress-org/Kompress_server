@@ -293,10 +293,11 @@ impl Row {
             let (_, changes) = super::hooks::run(
                 tx,
                 &RowContext {
+                    result_refresh: true,
                     table: context, mutation: RowMutation::Update, record_id: Some(id), revision,
                     actor_id: actor, previous: Some(&self.before), changes: Some(validated.changes()), options: None,
                 },
-            ).await?;
+            ).await.map_err(|status| refused(schema, id, status))?;
             changes
         } else {
             schema.validate_chosen(tx, original, &changes).await

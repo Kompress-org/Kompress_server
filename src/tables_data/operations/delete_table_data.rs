@@ -244,6 +244,7 @@ async fn delete_table_data_attempt_with_transaction(
             qualified_table: &qualified_table,
         },
         mutation: crate::capabilities::RowMutation::Delete,
+        result_refresh: false,
         record_id: Some(request.record_id),
         revision: current_revision,
         actor_id,

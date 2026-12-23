@@ -1,5 +1,323 @@
 use super::*;
 use crate::modules::accounting;
+use common::proto::kompress::accounting::{CloseJournalRequest, ReopenJournalRequest};
+use common::proto::kompress::table_definition::AccountingDefinition;
+use rust_decimal::Decimal;
+
+#[derive(Clone, Copy)]
+enum NumberSource {
+    Direct,
+    Header,
+    Formula,
+}
+
+struct Closed {
+    f: Fixture,
+    schema: i64,
+    book: i64,
+    debit: i64,
+    customer: i64,
+    product: i64,
+    header: Option<i64>,
+}
+
+fn date(value: &str) -> CellWrite {
+    cell(Kind::Temporal(value.into()))
+}
+
+impl Closed {
+    async fn post(pool: sqlx::PgPool, number: NumberSource) -> Self {
+        let f = Fixture::new(pool).await;
+        f.january().await;
+        f.define(
+            "customer",
+            vec![column("name", "text"), column("code", "text")],
+        )
+        .await;
+        f.define("product", vec![money("price")]).await;
+        let customer = f
+            .insert(
+                "customer",
+                vec![("name", text("Alice")), ("code", text("I1"))],
+            )
+            .await;
+        let product = f.insert("product", vec![("price", eur("100"))]).await;
+        let mut columns = vec![
+            column("customer", "link(customer)"),
+            linked_value("buyer", "customer", "name"),
+            column("product", "link(product)"),
+            money("estimate"),
+            column("note", "text"),
+            ColumnDefinition {
+                accounting: Some(AccountingDefinition {
+                    name_column: "number".into(),
+                    tax_point_date_column: "issued".into(),
+                }),
+                ..column("accounting", "accounting")
+            },
+        ];
+        let header = if matches!(number, NumberSource::Header) {
+            post_table_definition(
+                &f.pool,
+                PostTableDefinitionRequest {
+                    profile_name: PROFILE.into(),
+                    table_name: "header".into(),
+                    columns: vec![
+                        column("number", "text"),
+                        column("issued", "date"),
+                        column("note", "text"),
+                    ],
+                    row_display_columns: vec!["number".into()],
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            columns.extend([
+                column("number", "link(header)"),
+                linked_value("issued", "number", "issued"),
+            ]);
+            Some(
+                f.insert(
+                    "header",
+                    vec![("number", text("I1")), ("issued", date("2026-01-10"))],
+                )
+                .await,
+            )
+        } else {
+            columns.extend([column("number", "text"), column("issued", "date")]);
+            None
+        };
+        f.define("document", columns).await;
+        f.formula("document", "estimate", PRICE).await;
+        if matches!(number, NumberSource::Formula) {
+            f.formula(
+                "document",
+                "number",
+                r#"(steel_get_column "customer" "code")"#,
+            )
+            .await;
+        }
+        let line = |account, side| {
+            let mut data = vec![
+                ("customer", link(customer)),
+                ("product", link(product)),
+                ("account", text(account)),
+                (side, eur("100")),
+            ];
+            if let Some(id) = header {
+                data.push(("number", link(id)));
+            } else {
+                data.push(("issued", date("2026-01-10")));
+                if matches!(number, NumberSource::Direct) {
+                    data.push(("number", text("I1")));
+                }
+            }
+            data
+        };
+        let debit = f.insert("document", line("311", "debit")).await;
+        f.insert("document", line("221", "credit")).await;
+        let schema = f.ids("document").await.0;
+        let book = sqlx::query_scalar(
+            "SELECT id FROM journal_books WHERE schema_id = $1 AND journal_name = 'I1'",
+        )
+        .bind(schema)
+        .fetch_one(f.pool.pool())
+        .await
+        .unwrap();
+        accounting::close_journal(
+            &f.pool,
+            CloseJournalRequest {
+                profile_name: PROFILE.into(),
+                journal_id: book,
+            },
+            Uuid::nil(),
+        )
+        .await
+        .unwrap();
+        let closed = Self {
+            f,
+            schema,
+            book,
+            debit,
+            customer,
+            product,
+            header,
+        };
+        assert_eq!(closed.snapshot().await.1.len(), 2);
+        closed
+    }
+
+    async fn snapshot(&self) -> (serde_json::Value, Vec<serde_json::Value>) {
+        let book = sqlx::query_scalar(
+            "SELECT to_jsonb(b) FROM journal_books b WHERE schema_id = $1 AND id = $2 AND closed",
+        )
+        .bind(self.schema)
+        .bind(self.book)
+        .fetch_one(self.f.pool.pool())
+        .await
+        .unwrap();
+        let lines = sqlx::query_scalar(
+            "SELECT to_jsonb(l) FROM journal_lines l WHERE schema_id = $1 ORDER BY id",
+        )
+        .bind(self.schema)
+        .fetch_all(self.f.pool.pool())
+        .await
+        .unwrap();
+        (book, lines)
+    }
+
+    async fn refused(&self, table: &str, id: i64, name: &str, value: CellWrite) -> Status {
+        let before = self.snapshot().await;
+        let revision = self.f.revision(table, id).await;
+        let error = self
+            .f
+            .try_update(table, id, vec![(name, value)])
+            .await
+            .expect_err(name);
+        assert_eq!(error.code(), Code::FailedPrecondition, "{name}: {error}");
+        assert_eq!(self.f.revision(table, id).await, revision);
+        assert_eq!(self.snapshot().await, before);
+        error
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn unposted_results_follow_their_sources(pool: sqlx::PgPool) {
+    let c = Closed::post(pool, NumberSource::Header).await;
+    let f = &c.f;
+    let before = c.snapshot().await;
+    assert_eq!(f.read("document", c.debit, "buyer").await, "Alice");
+    assert_eq!(f.read("document", c.debit, "estimate").await, "100.00");
+    f.update("product", c.product, vec![("price", eur("150"))])
+        .await;
+    assert_eq!(f.read("product", c.product, "price").await, "150.00");
+    assert_eq!(c.snapshot().await, before);
+    f.update("customer", c.customer, vec![("name", text("Bob"))])
+        .await;
+    assert_eq!(f.read("customer", c.customer, "name").await, "Bob");
+    assert_eq!(c.snapshot().await, before);
+    assert_eq!(
+        (
+            f.read("document", c.debit, "buyer").await,
+            f.read("document", c.debit, "estimate").await
+        ),
+        ("Bob".into(), "150.00".into())
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn closed_document_refuses_direct_edits(pool: sqlx::PgPool) {
+    let c = Closed::post(pool, NumberSource::Direct).await;
+    for (name, value) in [
+        ("debit", eur("120")),
+        ("account", text("221")),
+        ("number", text("I2")),
+        ("issued", date("2026-01-11")),
+        ("note", text("changed")),
+    ] {
+        c.refused("document", c.debit, name, value).await;
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn only_posted_header_fields_are_protected(pool: sqlx::PgPool) {
+    let c = Closed::post(pool, NumberSource::Header).await;
+    let header = c.header.unwrap();
+    let before = c.snapshot().await;
+    c.f.update("header", header, vec![("note", text("changed"))])
+        .await;
+    assert_eq!(c.f.read("header", header, "note").await, "changed");
+    assert_eq!(c.snapshot().await, before);
+    c.refused("header", header, "number", text("I2")).await;
+    c.refused("header", header, "issued", date("2026-01-11"))
+        .await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn calculated_number_refuses_the_source_change_and_names_the_document(pool: sqlx::PgPool) {
+    let c = Closed::post(pool, NumberSource::Formula).await;
+    let error = c.refused("customer", c.customer, "code", text("I2")).await;
+    assert_eq!(c.f.read("customer", c.customer, "code").await, "I1");
+    assert_eq!(c.f.read("document", c.debit, "number").await, "I1");
+    let reason = crate::i18n::status_args(
+        error.code(),
+        "server-template-591cdb409f97",
+        &[("v0", c.book.to_string())],
+    );
+    assert_eq!(
+        error.message(),
+        crate::i18n::status_args(
+            error.code(),
+            "server-live-result-refused",
+            &[
+                ("table", "document".into()),
+                ("row", c.debit.to_string()),
+                ("reason", reason.message().into())
+            ]
+        )
+        .message()
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn reopening_allows_reversal_and_reposting(pool: sqlx::PgPool) {
+    let c = Closed::post(pool, NumberSource::Direct).await;
+    accounting::reopen_journal(
+        &c.f.pool,
+        ReopenJournalRequest {
+            profile_name: PROFILE.into(),
+            journal_id: c.book,
+        },
+    )
+    .await
+    .unwrap();
+    c.f.update("document", c.debit, vec![("debit", eur("120"))])
+        .await;
+    let correct: bool = sqlx::query_scalar(
+        "SELECT NOT closed AND currency = 'EUR' AND total_debit = 120 AND total_credit = 100
+            AND balance = -20 AND active_line_count = 2
+         FROM journal_books WHERE schema_id = $1 AND id = $2",
+    )
+    .bind(c.schema)
+    .bind(c.book)
+    .fetch_one(c.f.pool.pool())
+    .await
+    .unwrap();
+    assert!(correct);
+    let lines: Vec<(i64, String, Decimal, Option<i64>, Option<i64>)> = sqlx::query_as(
+        "SELECT id, side, amount, reverses_line_id, corrects_line_id
+         FROM journal_lines WHERE schema_id = $1 AND journal_book_id = $2 ORDER BY id",
+    )
+    .bind(c.schema)
+    .bind(c.book)
+    .fetch_all(c.f.pool.pool())
+    .await
+    .unwrap();
+    assert_eq!(lines.len(), 4);
+    let first = lines[0].0;
+    assert_eq!(
+        lines,
+        [
+            (first, "debit".into(), Decimal::from(100), None, None),
+            (lines[1].0, "credit".into(), Decimal::from(100), None, None),
+            (
+                lines[2].0,
+                "debit".into(),
+                Decimal::from(-100),
+                Some(first),
+                Some(first)
+            ),
+            (
+                lines[3].0,
+                "debit".into(),
+                Decimal::from(120),
+                None,
+                Some(first)
+            ),
+        ]
+    );
+}
 
 const PRICE: &str = r#"(steel_get_column "product" "price")"#;
 
