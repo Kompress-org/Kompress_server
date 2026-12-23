@@ -1,7 +1,7 @@
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use crate::capabilities::contracts::{Capability, ModuleContext};
+use crate::capabilities::contracts::{Capability, ModuleContext, TableGroup};
 use crate::catalog::module_tables::exposure::ExposedTable;
 
 #[derive(Clone, Copy)]
@@ -21,6 +21,14 @@ impl Capability for EinvoicingCapability {
         super::ID
     }
 
+    fn table_group(&self) -> TableGroup {
+        TableGroup::new(
+            self.id(),
+            "E-invoicing",
+            &[("sk", "eFaktúra"), ("cs", "E-faktura"), ("hu", "E-számla")],
+        )
+    }
+
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
         Some(sqlx::migrate!("./migrations/modules/einvoicing"))
     }
@@ -33,12 +41,7 @@ impl Capability for EinvoicingCapability {
                     "channel_id",
                     "provider_document_id",
                     "xml_sha256",
-                    "review_status",
-                    "review_error",
-                    "rejection_reason",
-                    "decided_at",
-                    "journal_id",
-                    "journaled_at",
+                    "import_error",
                     "archive_id",
                     "received_at",
                     "settled_at",

@@ -16,10 +16,6 @@ mod capability;
 mod correction;
 mod format;
 pub mod grpc;
-mod incoming;
-mod incoming_invoice;
-mod incoming_snapshot;
-mod invoice_validation;
 mod local_validation;
 mod postman;
 mod presets;
@@ -30,6 +26,7 @@ mod review;
 mod service;
 mod storage;
 mod transport;
+mod ubl;
 
 pub(crate) use capability::EinvoicingCapability;
 pub(crate) use correction::posting::{POSTING_MODULES, inserts_invoice_lines, nonfinancial as nonfinancial_correction};
@@ -39,7 +36,7 @@ pub(crate) use review::{FrozenInvoiceXml, InvoiceIssue};
 pub(crate) const ID: &str = "einvoicing";
 
 /// Received documents, readable like a table. Its grants decide who reads
-/// the inbox (`read`), receives into it (`import`) and decides (`update`).
+/// the inbox (`read`) and receives into it (`import`).
 pub(crate) const RECEIVED_TABLE: &str = "e_inbox";
 
 // Validation reports require named fields. Serde structs also accept positional

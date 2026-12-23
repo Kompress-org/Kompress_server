@@ -3,7 +3,9 @@ use crate::table_definition::models::TableDefinitionRequest;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use crate::capabilities::contracts::{Capability, RowContext, RowInput, RowMutation, RowPhase};
+use crate::capabilities::contracts::{
+    Capability, RowContext, RowInput, RowMutation, RowPhase, TableGroup,
+};
 use crate::column_types::registry::ColumnTypeSpec;
 use crate::column_types::storage::Storage;
 
@@ -101,6 +103,14 @@ impl Capability for ExchangeRatesCapability {
 
     fn id(&self) -> &'static str {
         "exchange_rates"
+    }
+
+    fn table_group(&self) -> TableGroup {
+        TableGroup::new(
+            self.id(),
+            "Exchange rates",
+            &[("sk", "Výmenné kurzy"), ("cs", "Směnné kurzy"), ("hu", "Árfolyamok")],
+        )
     }
 
     fn profile_blueprint(&self) -> Option<Self::ProfileBlueprint> {

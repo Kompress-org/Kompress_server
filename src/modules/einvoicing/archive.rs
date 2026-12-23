@@ -127,9 +127,9 @@ pub(crate) async fn archive_inbox_entry(
     let schema_id = require_enabled(&mut tx, profile).await?;
     legal_archive::service::require_enabled(&mut tx, profile).await?;
     let row = sqlx::query(
-        "SELECT channel.name AS channel, inbox.provider_document_id, inbox.metadata, inbox.xml,
+        "SELECT channel.name AS channel, inbox.provider_document_id, inbox.invoice_number, inbox.metadata, inbox.xml,
                 inbox.xml_sha256, inbox.receiver, inbox.archive_requested AS archive,
-                inbox.invoice_number, inbox.review_error, inbox.archive_id,
+                inbox.archive_id,
                 inbox.settled_at IS NOT NULL AS settled
          FROM e_inbox inbox
          JOIN einvoicing_channels channel ON channel.id = inbox.channel_id AND channel.schema_id = inbox.schema_id
@@ -157,10 +157,7 @@ pub(crate) async fn archive_inbox_entry(
     }
     let channel = storage::load_channel(&mut tx, schema_id, row.get("channel")).await?;
     let claimed = storage::Claimed::from_row(&row).map_err(crate::error::internal)?;
-    let archive_id = store_received(
-        &mut tx, schema_id, &channel, inbox_id, &claimed, row.get("invoice_number"), row.get("review_error"), actor,
-    )
-    .await?;
+    let archive_id = store_received(&mut tx, schema_id, &channel, inbox_id, &claimed, actor).await?;
     sqlx::query("UPDATE e_inbox SET archive_id = $2 WHERE id = $1 AND schema_id = $3")
         .bind(inbox_id)
         .bind(archive_id)
@@ -182,15 +179,14 @@ pub(super) async fn store_received(
     channel: &storage::Channel,
     inbox_id: i64,
     claimed: &storage::Claimed,
-    number: Option<&str>,
-    review_error: &str,
     actor: Option<Uuid>,
 ) -> Result<i64, Status> {
-    super::incoming::verify_xml(&claimed.xml, &claimed.xml_sha256)?;
+    storage::verify_xml(&claimed.xml, &claimed.xml_sha256)?;
     let table_id = crate::catalog::repo::tables::id_in_schema(&mut **tx, schema_id, super::RECEIVED_TABLE)
         .await.map_err(crate::error::internal)?
         .ok_or_else(inbox_entry_not_found)?;
-    let document_id = number.or_else(|| claimed.metadata["documentId"].as_str())
+    let document_id = claimed.invoice_number.as_deref()
+        .or_else(|| claimed.metadata["documentId"].as_str())
         .unwrap_or(&claimed.provider_document_id);
     legal_archive::service::store_on(
         tx,
@@ -210,7 +206,6 @@ pub(super) async fn store_received(
                 "provider_document_id": claimed.provider_document_id,
                 "routing": claimed.metadata,
                 "receiver": claimed.receiver,
-                "review_error": review_error,
             }),
             archived_by: actor,
         },

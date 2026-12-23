@@ -9,8 +9,6 @@ use sqlx::{PgConnection, Postgres, Row, Transaction};
 use tonic::Status;
 
 use super::format::{Format, Severity};
-use super::incoming::State;
-use super::incoming_snapshot::Sealed;
 use super::protocol::Protocol;
 use super::review;
 use super::{channel_not_found, format_not_found, invalid_channel};
@@ -1022,8 +1020,8 @@ pub(crate) async fn keep_received(
 ) -> Result<(), Status> {
     sqlx::query(
         "INSERT INTO e_inbox (schema_id, channel_id, provider_document_id, metadata, xml, xml_sha256,
-                              archive_requested, receiver, received_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                              archive_requested, receiver, received_by, invoice_number)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          ON CONFLICT (channel_id, provider_document_id) DO NOTHING",
     )
     .bind(received.schema_id)
@@ -1035,6 +1033,7 @@ pub(crate) async fn keep_received(
     .bind(received.archive)
     .bind(received.receiver)
     .bind(received.actor)
+    .bind(super::received::number(received.xml))
     .execute(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
@@ -1046,7 +1045,7 @@ pub(crate) async fn keep_received(
 pub(crate) enum Progress {
     /// Never kept: it has to be fetched.
     New,
-    /// Kept, but the review projection or the archiving is still to be done.
+    /// Kept, but the import or the archiving is still to be done.
     Kept(i64),
     /// Done; only the acknowledgement may be missing.
     Settled,
@@ -1076,6 +1075,7 @@ pub(crate) async fn received_progress(
 #[derive(sqlx::FromRow)]
 pub(crate) struct Claimed {
     pub provider_document_id: String,
+    pub invoice_number: Option<String>,
     pub metadata: serde_json::Value,
     pub xml: String,
     pub xml_sha256: String,
@@ -1094,7 +1094,7 @@ pub(crate) async fn claim_received(
     archive: bool,
 ) -> Result<Option<Claimed>, Status> {
     let row = sqlx::query_as::<_, Claimed>(
-        "SELECT provider_document_id, metadata, xml, xml_sha256, receiver, archive_requested AS archive FROM e_inbox
+        "SELECT provider_document_id, invoice_number, metadata, xml, xml_sha256, receiver, archive_requested AS archive FROM e_inbox
          WHERE id = $1 AND schema_id = $2 AND channel_id = $3 AND settled_at IS NULL FOR UPDATE SKIP LOCKED",
     )
     .bind(id).bind(schema_id).bind(channel_id)
@@ -1112,8 +1112,8 @@ pub(super) struct Settled<'a> {
     pub schema_id: i64,
     pub channel_id: i64,
     pub id: i64,
-    pub xml_sha256: &'a str,
-    pub review: Sealed,
+    pub import_id: Option<i64>,
+    pub import_error: &'a str,
     pub archive_id: Option<i64>,
 }
 
@@ -1122,161 +1122,39 @@ pub(super) async fn settle_received(
     tx: &mut Transaction<'_, Postgres>,
     settled: Settled<'_>,
 ) -> Result<(), Status> {
-    let Sealed { state, validation, evidence } = settled.review;
     let result = sqlx::query(
-        "UPDATE e_inbox
-         SET invoice_snapshot = $4, invoice_identity = $5, review_status = $6, review_error = $7,
-             archive_id = $8, invoice_sha256 = $9, invoice_number = $11, has_vat_rounding = $12,
-             has_calculation_warning = $13, settled_at = CURRENT_TIMESTAMP
-         WHERE schema_id = $1 AND channel_id = $2 AND id = $3 AND xml_sha256 = $10 AND settled_at IS NULL",
+        "UPDATE e_inbox SET import_id = $4, import_error = $5, archive_id = $6, settled_at = CURRENT_TIMESTAMP
+         WHERE schema_id = $1 AND channel_id = $2 AND id = $3 AND settled_at IS NULL",
     )
     .bind(settled.schema_id).bind(settled.channel_id).bind(settled.id)
-    .bind(evidence.invoice_snapshot).bind(evidence.invoice_identity).bind(state)
-    .bind(evidence.review_error).bind(settled.archive_id)
-    .bind(evidence.invoice_sha256).bind(settled.xml_sha256).bind(evidence.invoice_number)
-    .bind(evidence.has_vat_rounding).bind(evidence.has_calculation_warning)
+    .bind(settled.import_id).bind(settled.import_error).bind(settled.archive_id)
     .execute(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
     if result.rows_affected() != 1 {
         return Err(crate::error::internal("Inbox settlement lost its claim"));
     }
-    append_history(
-        tx, settled.schema_id, settled.channel_id, settled.id,
-        api::ReceivedHistoryKind::Received, None, "", None, validation,
-    ).await
+    Ok(())
 }
 
-/// Called once after the locked receipt changes, in the same transaction.
-/// A re-check that reproduces the same bytes only needs the digest. A later
-/// replacement saves those bytes before committing the new snapshot.
-pub(super) async fn append_history(
-    tx: &mut Transaction<'_, Postgres>,
-    schema_id: i64,
-    channel_id: i64,
-    id: i64,
-    kind: api::ReceivedHistoryKind,
-    actor: Option<uuid::Uuid>,
-    reason: &str,
-    prior_snapshot: Option<&[u8]>,
-    validation: api::ReceivedValidation,
-) -> Result<(), Status> {
-    use api::ReceivedHistoryKind as Kind;
-    let result = sqlx::query(
-        "INSERT INTO e_inbox_review_history
-             (inbox_id, revision, kind, review_status, validation, actor, occurred_at, reason, review_error,
-              vat_acknowledged, calculation_acknowledged, payment_change_acknowledged, replaces_payment_correction_id,
-              journal_id, source_xml_sha256,
-              prior_snapshot, prior_sha256, replacement_sha256)
-         SELECT id, review_revision, $4, review_status, $5, CASE WHEN $10 THEN received_by ELSE $6 END,
-                CASE WHEN $10 THEN received_at
-                     WHEN $11 THEN decided_at
-                     WHEN journal_id IS NOT NULL THEN journaled_at
-                     ELSE statement_timestamp() END,
-                $7, review_error,
-                CASE WHEN journal_id IS NULL THEN vat_acknowledged ELSE journal_vat_acknowledged END,
-                CASE WHEN journal_id IS NULL THEN calculation_acknowledged ELSE journal_calculation_acknowledged END,
-                payment_change_acknowledged, replaces_payment_correction_id,
-                journal_id, xml_sha256, CASE WHEN $8 <> invoice_sha256 THEN $9::bytea END, $8, invoice_sha256
-         FROM e_inbox WHERE schema_id = $1 AND channel_id = $2 AND id = $3 AND settled_at IS NOT NULL",
-    )
-    .bind(schema_id).bind(channel_id).bind(id)
-    .bind(kind as i32).bind(validation as i32).bind(actor).bind(reason)
-    .bind(prior_snapshot.map(crate::digest::sha256_hex)).bind(prior_snapshot)
-    .bind(kind == Kind::Received).bind(matches!(kind, Kind::Approved | Kind::Rejected | Kind::CorrectionAccepted))
-    .execute(&mut **tx).await.map_err(crate::error::database)?;
-    if result.rows_affected() != 1 {
-        return Err(crate::error::internal("Inbox review history lost its receipt"));
+/// The kept XML is still exactly what was received.
+pub(super) fn verify_xml(xml: &str, digest: &str) -> Result<(), Status> {
+    if crate::digest::sha256_hex(xml.as_bytes()) != digest {
+        return Err(crate::error::data_loss("Received invoice XML digest mismatch"));
     }
     Ok(())
 }
 
-pub(super) async fn received_history_page(
-    connection: &mut PgConnection,
-    schema_id: i64,
-    channel_id: i64,
-    id: i64,
-    before: Option<i64>,
-    limit: i64,
-) -> Result<Vec<api::ReceivedHistoryEvent>, Status> {
-    // Keep diagnostics bounded on the timeline. Full evidence stays in storage.
-    let rows = sqlx::query(
-        "SELECT h.revision, h.kind, h.review_status, h.validation, h.actor, h.occurred_at, h.reason,
-                h.replacement_sha256, h.vat_acknowledged, h.calculation_acknowledged, h.journal_id,
-                h.payment_change_acknowledged, h.replaces_payment_correction_id,
-                LEFT(h.review_error, 4096) AS review_error
-         FROM e_inbox i JOIN e_inbox_review_history h ON h.inbox_id = i.id
-         WHERE i.schema_id = $1 AND i.channel_id = $2 AND i.id = $3
-           AND ($4::BIGINT IS NULL OR h.revision < $4)
-         ORDER BY h.revision DESC LIMIT $5",
-    )
-    .bind(schema_id).bind(channel_id).bind(id).bind(before).bind(limit)
-    .fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
-    if rows.is_empty() {
-        sqlx::query("SELECT id FROM e_inbox WHERE schema_id = $1 AND channel_id = $2 AND id = $3")
-            .bind(schema_id).bind(channel_id).bind(id)
-            .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?
-            .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-5e2a9c7d1b84"))?;
-    }
-    rows.iter().map(history_event).collect()
-}
-
-fn history_event(row: &sqlx::postgres::PgRow) -> Result<api::ReceivedHistoryEvent, Status> {
-    let kind = api::ReceivedHistoryKind::try_from(row.get::<i32, _>("kind"))
-        .map_err(crate::error::data_loss)?;
-    let validation = api::ReceivedValidation::try_from(row.get::<i32, _>("validation"))
-        .map_err(crate::error::data_loss)?;
-    if kind == api::ReceivedHistoryKind::Unspecified || validation == api::ReceivedValidation::Unspecified {
-        return Err(crate::error::data_loss("Incomplete inbox review history"));
-    }
-    let status: State = row.try_get("review_status").map_err(crate::error::data_loss)?;
-    let occurred_at: jiff_sqlx::Timestamp = row.get("occurred_at");
-    Ok(api::ReceivedHistoryEvent {
-        revision: row.get("revision"),
-        kind: kind.into(),
-        status: status.proto().into(),
-        validation: validation.into(),
-        actor: row.get::<uuid::Uuid, _>("actor").to_string(),
-        occurred_at: occurred_at.to_jiff().to_string(),
-        reason: row.get("reason"),
-        review_error: row.get("review_error"),
-        snapshot_sha256: row.get("replacement_sha256"),
-        vat_acknowledged: row.get("vat_acknowledged"),
-        calculation_acknowledged: row.get("calculation_acknowledged"),
-        payment_change_acknowledged: row.get("payment_change_acknowledged"),
-        replaces_payment_correction_id: row.get("replaces_payment_correction_id"),
-        journal_id: row.get("journal_id"),
-    })
-}
-
 const RECEIVED_COLUMNS: &str =
     "id, provider_document_id, provider_approval, provider_updated_at, metadata, invoice_number, xml_sha256, octet_length(xml)::BIGINT AS xml_bytes,
-     archive_id, received_at, settled_at IS NOT NULL AS settled,
-     review_revision, review_status, review_error, decided_by, decided_at, rejection_reason, journal_id, journaled_by, journaled_at,
-     has_vat_rounding, vat_acknowledged, journal_vat_acknowledged,
-     has_calculation_warning, calculation_acknowledged, journal_calculation_acknowledged, rechecked_by, rechecked_at";
-
-const RECEIVED_FROM: &str =
-    "FROM e_inbox
-     LEFT JOIN LATERAL (
-         SELECT actor AS rechecked_by, occurred_at AS rechecked_at
-         FROM e_inbox_review_history
-         WHERE inbox_id = e_inbox.id AND replacement_sha256 = invoice_sha256 AND prior_sha256 IS NOT NULL
-         ORDER BY revision DESC LIMIT 1
-     ) rechecked ON TRUE";
+     (SELECT record_id FROM xml_imports WHERE xml_imports.id = import_id) AS record_id, import_error,
+     archive_id, received_at, settled_at IS NOT NULL AS settled";
 
 fn received_document(channel: &Channel, row: &sqlx::postgres::PgRow) -> Result<api::ReceivedDocument, Status> {
     let metadata: serde_json::Value = row.get("metadata");
     let field = |name: &str| metadata[name].as_str().unwrap_or_default().to_string();
     let received_at: jiff_sqlx::Timestamp = row.get("received_at");
-    let actor = |name: &str| row.get::<Option<uuid::Uuid>, _>(name)
-        .map(|value| value.to_string()).unwrap_or_default();
-    let timestamp = |name: &str| row.get::<Option<jiff_sqlx::Timestamp>, _>(name)
-        .map(|value| value.to_jiff().to_string()).unwrap_or_default();
-    let state: State = row.try_get("review_status").map_err(crate::error::internal)?;
-    let settled: bool = row.get("settled");
-    let acknowledged = row.get::<bool, _>("vat_acknowledged");
-    let calculation_acknowledged = row.get::<bool, _>("calculation_acknowledged");
+    let provider_updated_at: Option<jiff_sqlx::Timestamp> = row.get("provider_updated_at");
     Ok(api::ReceivedDocument {
         id: row.get("id"),
         channel: channel.name.clone(),
@@ -1284,7 +1162,7 @@ fn received_document(channel: &Channel, row: &sqlx::postgres::PgRow) -> Result<a
         provider_approval: row.get::<Option<i32>, _>("provider_approval")
             .map(api::ProviderApproval::try_from).transpose().map_err(crate::error::internal)?
             .unwrap_or(api::ProviderApproval::Unspecified).into(),
-        provider_updated_at: timestamp("provider_updated_at"),
+        provider_updated_at: provider_updated_at.map(|at| at.to_jiff().to_string()).unwrap_or_default(),
         document_id: row.get::<Option<String>, _>("invoice_number").unwrap_or_else(|| field("documentId")),
         document_type_id: field("documentTypeId"),
         process_id: field("processId"),
@@ -1294,49 +1172,20 @@ fn received_document(channel: &Channel, row: &sqlx::postgres::PgRow) -> Result<a
         xml_bytes: row.get("xml_bytes"),
         archive_id: row.get("archive_id"),
         received_at: received_at.to_jiff().to_string(),
-        settled,
-        review_revision: if settled { row.get("review_revision") } else { 0 },
-        accounting: api::ReceivedAccounting::Unspecified.into(),
-        status: state.proto().into(),
-        review_error: row.get("review_error"),
-        snapshot_sha256: String::new(),
-        validation: api::ReceivedValidation::Unspecified.into(),
-        official_validation: None,
-        correction: None,
-        correction_original_id: None,
-        payment_change_acknowledged: false,
-        active_payment_correction_id: None,
-        replaces_payment_correction_id: None,
-        has_accepted_correction: false,
-        active_payment_correction: None,
-        has_vat_rounding: row.get("has_vat_rounding"),
-        vat_differences: Vec::new(),
-        vat_acknowledged_by: if acknowledged { actor("decided_by") } else { String::new() },
-        vat_acknowledged_at: if acknowledged { timestamp("decided_at") } else { String::new() },
-        has_calculation_warning: row.get("has_calculation_warning"),
-        discrepancies: Vec::new(),
-        calculation_acknowledged_by: if calculation_acknowledged { actor("decided_by") } else { String::new() },
-        calculation_acknowledged_at: if calculation_acknowledged { timestamp("decided_at") } else { String::new() },
-        rechecked_by: actor("rechecked_by"),
-        rechecked_at: timestamp("rechecked_at"),
-        decided_by: actor("decided_by"),
-        decided_at: timestamp("decided_at"),
-        rejection_reason: row.get("rejection_reason"),
-        journal_id: row.get("journal_id"),
-        journaled_by: actor("journaled_by"),
-        journaled_at: timestamp("journaled_at"),
+        settled: row.get("settled"),
+        record_id: row.get("record_id"),
+        import_error: row.get("import_error"),
     })
 }
 
-/// Return the same summary on settlement as on a list read. Only a verified
-/// detail read can supply the snapshot and comparison for a decision.
+/// The same summary on settlement as on a list read.
 pub(super) async fn received_summary(
     connection: &mut PgConnection,
     channel: &Channel,
     id: i64,
 ) -> Result<api::ReceivedDocument, Status> {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {RECEIVED_COLUMNS} {RECEIVED_FROM} WHERE channel_id = $1 AND id = $2"
+        "SELECT {RECEIVED_COLUMNS} FROM e_inbox WHERE channel_id = $1 AND id = $2"
     )))
     .bind(channel.id)
     .bind(id)
@@ -1355,7 +1204,7 @@ pub(crate) async fn received_page(
     limit: i64,
 ) -> Result<Vec<api::ReceivedDocument>, Status> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {RECEIVED_COLUMNS} {RECEIVED_FROM}
+        "SELECT {RECEIVED_COLUMNS} FROM e_inbox
          WHERE channel_id = $1 AND ($2::BIGINT IS NULL OR id < $2)
          ORDER BY id DESC LIMIT $3"
     )))
@@ -1375,11 +1224,7 @@ pub(crate) async fn received_with_xml(
     id: i64,
 ) -> Result<Option<api::GetReceivedDocumentResponse>, Status> {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {RECEIVED_COLUMNS}, xml, invoice_snapshot, invoice_identity, invoice_sha256,
-                decided_snapshot_sha256, journal_request_sha256, schema_id, correction_original_id,
-                payment_change_acknowledged, replaces_payment_correction_id
-         {RECEIVED_FROM}
-         WHERE channel_id = $1 AND id = $2"
+        "SELECT {RECEIVED_COLUMNS}, xml FROM e_inbox WHERE channel_id = $1 AND id = $2"
     )))
     .bind(channel.id)
     .bind(id)
@@ -1387,69 +1232,14 @@ pub(crate) async fn received_with_xml(
     .await
     .map_err(crate::error::internal)?;
     let Some(row) = row else { return Ok(None) };
-    let mut document = received_document(channel, &row)?;
+    let document = received_document(channel, &row)?;
     let xml: String = row.get("xml");
-    super::incoming::verify_xml(&xml, &document.xml_sha256)?;
-    let mut invoice = None;
-    if document.settled {
-        use super::incoming_snapshot::{Stored, Unreadable};
-        use api::ReceivedValidation;
-        use sqlx::FromRow;
-
-        let evidence = Stored::from_row(&row).map_err(crate::error::internal)?;
-        let state = row.try_get("review_status").map_err(crate::error::internal)?;
-        let mut verified = super::incoming::verify_review(&row, &evidence, &document.xml_sha256, state);
-        if let Ok(review) = &verified
-            && (review.original().is_some() || matches!(state, State::Approved | State::Journaled | State::ClosedWithoutPosting))
-            && let Err(error) = super::incoming::apply_context(
-                connection, row.get("schema_id"), &mut document, review.original(),
-            ).await
-        {
-            // A damaged payment correction must not hide the original XML or
-            // make the original payment instructions appear current.
-            verified = Err(match error.code() {
-                tonic::Code::DataLoss => Unreadable::Damaged,
-                tonic::Code::FailedPrecondition => Unreadable::UnsupportedFormat,
-                _ => return Err(error),
-            });
-        }
-        match verified {
-            Ok(review) => {
-                if state == State::Approved && let Some(invoice) = &review.invoice {
-                    document.accounting = super::incoming::accounting(invoice, review.validation).into();
-                }
-                document.snapshot_sha256 = evidence.invoice_sha256.unwrap_or_default();
-                document.validation = review.validation.into();
-                if let Some(link) = review.original() {
-                    document.correction = Some(link.comparison.to_proto());
-                    document.correction_original_id = Some(link.id);
-                    document.payment_change_acknowledged = row.get("payment_change_acknowledged");
-                    document.replaces_payment_correction_id = row.get("replaces_payment_correction_id");
-                }
-                document.vat_differences = review.vat_differences;
-                document.discrepancies = review.discrepancies;
-                invoice = review.invoice;
-            }
-            Err(error) => {
-                // Keep the original and the recorded decision visible. No action
-                // can proceed without a verified review, including a retry.
-                document.validation = match error {
-                    Unreadable::UnsupportedFormat => ReceivedValidation::UnsupportedFormat,
-                    Unreadable::Damaged => ReceivedValidation::Damaged,
-                }.into();
-                document.review_error = crate::i18n::text(error.message_key());
-                document.vat_acknowledged_by.clear();
-                document.vat_acknowledged_at.clear();
-                document.calculation_acknowledged_by.clear();
-                document.calculation_acknowledged_at.clear();
-            }
-        }
-    }
+    verify_xml(&xml, &document.xml_sha256)?;
     let evidence_json = if channel.protocol == Protocol::Ipostar {
         row.get::<serde_json::Value, _>("metadata").get("evidence")
             .filter(|evidence| evidence.is_object()).map(ToString::to_string).unwrap_or_default()
     } else {
         String::new()
     };
-    Ok(Some(api::GetReceivedDocumentResponse { document: Some(document), xml, invoice, evidence_json }))
+    Ok(Some(api::GetReceivedDocumentResponse { document: Some(document), xml, evidence_json }))
 }

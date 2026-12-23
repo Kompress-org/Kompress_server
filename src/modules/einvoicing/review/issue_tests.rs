@@ -338,17 +338,23 @@ async fn issue_a_reviewed_correction_without_a_local_validator(pool: PgPool) {
     let buyer = node("cbc:BuyerReference");
     mapping.nodes[code].value = "384".into();
     mapping.nodes[buyer].value = "Order-43".into();
-    mapping.nodes.insert(buyer + 1, XmlMappingNode {
-        path: "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID".into(),
-        value: "FA-17".into(),
-        ..Default::default()
-    });
     xml::service::put_mapping(&db, mapping.clone()).await.unwrap();
     let record = invoice_record(&db, "COR-18").await;
     let corrected = documents::list_documents(&db, PROFILE, Some("invoice"), None, None, Some(record), 1)
         .await.unwrap().pop().unwrap();
     assert_ne!(original.document_run_id, corrected.document_run_id);
     let request = check(&corrected);
+    let missing = service::check_document(&db, &request, today).await.unwrap();
+    assert!(!missing.can_send && missing.review_sha256.is_empty());
+    assert!(missing.issues.iter().any(|issue| issue.severity() == api::Severity::Error
+        && issue.path == "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID"));
+
+    mapping.nodes.insert(buyer + 1, XmlMappingNode {
+        path: "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID".into(),
+        value: "FA-17".into(),
+        ..Default::default()
+    });
+    xml::service::put_mapping(&db, mapping.clone()).await.unwrap();
     let stale = service::check_document(&db, &request, today).await.unwrap();
     assert!(!stale.review_sha256.is_empty(), "{:?}", stale.issues);
     assert_eq!(stale.correction.unwrap().changes[0].after, "Order-43");
