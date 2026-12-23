@@ -31,6 +31,7 @@ async fn copying_an_accounting_table_copies_its_system_infrastructure() {
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
+                exchange_rate: None,
                 required: false,
                 unique: false,
                 name: "accounting".to_string(),

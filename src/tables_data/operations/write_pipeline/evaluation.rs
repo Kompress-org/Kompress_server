@@ -32,6 +32,9 @@ impl<'a> ResolvedRow<'a> {
         let mut linked = LinkedInputs::default();
         // A refresh that moves no result must not fail on a rule added later.
         if matches!(evaluation, Evaluation::Save) {
+            if let Some(rate) = &schema.rate {
+                self.fill_exchange_rate(tx, rate).await?;
+            }
             schema
                 .derived
                 .check_presence(

@@ -20,7 +20,7 @@ use common::proto::kompress::tables_data::{
 use server::db::DatabaseContext;
 use server::table_definition::{post_table_definition, put_table_definition};
 use server::tables_data::grpc::TablesDataService;
-use jiff_sqlx::ToSqlx;
+use crate::common::publish_ecb_rate;
 use sqlx::Row;
 use tonic::{Code, Request};
 use uuid::Uuid;
@@ -226,48 +226,6 @@ fn quote_row(price: &str) -> Vec<(&'static str, CellValue)> {
         ("Quote date", temporal_cell("2026-11-02")),
         ("Price", money_cell(price, "USD")),
     ]
-}
-
-async fn publish_ecb_rate(pool: &DatabaseContext, date: &str, currency: &str, units_per_eur: &str) {
-    let payload_hash = "a".repeat(64);
-    let date = date.parse::<jiff::civil::Date>().unwrap().to_sqlx();
-    let batch: i64 = sqlx::query_scalar(
-        "INSERT INTO rate_imports (source_id, requested_from, requested_through, endpoint)
-         VALUES ('ecb', $1, $1, 'test') RETURNING id",
-    )
-    .bind(date)
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO official_rates (
-             source_id, rate_date, accounting_currency, accounting_units,
-             foreign_currency, foreign_units, source_record_key,
-             source_payload_hash, observation_hash, import_batch_id
-         )
-         VALUES ('ecb', $1, 'EUR', 1, $2, $3::NUMERIC, $1::TEXT || ':' || $2, $4, $5, $6)",
-    )
-    .bind(date)
-    .bind(currency)
-    .bind(units_per_eur)
-    .bind(&payload_hash)
-    .bind(format!("{batch:064x}"))
-    .bind(batch)
-    .execute(pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "UPDATE rate_imports
-         SET status = 'succeeded', completed_at = CURRENT_TIMESTAMP,
-             verified_through_date = requested_through, source_payload_hash = $2,
-             observation_count = 1, inserted_observation_count = 1
-         WHERE id = $1",
-    )
-    .bind(batch)
-    .bind(payload_hash)
-    .execute(pool)
-    .await
-    .unwrap();
 }
 
 fn link(id: i64) -> CellValue {

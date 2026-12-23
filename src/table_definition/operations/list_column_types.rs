@@ -88,7 +88,9 @@ fn generated_columns(spec: &ColumnTypeSpec) -> Result<Vec<GeneratedColumn>, Stat
 
     // Ask without a fixed currency; amounts taking their currency from a row
     // or a linked source do not inherit one or need a generated currency column.
-    let definition_row = ColumnDeclaration::new(spec.kind.name(), spec.kind.clone());
+    let mut definition_row = ColumnDeclaration::new(spec.kind.name(), spec.kind.clone());
+    // Only the names are asked for, so the bindings may stay empty here.
+    definition_row.exchange_rate = (spec.kind == crate::column_types::exchange_rate::KIND).then(Default::default);
     // The default names, which is what this catalog reports: an alias is the
     // declaring client's choice, made per table rather than per type.
     let expanded = expand_generated_columns(vec![definition_row], &GeneratedAliases::default())

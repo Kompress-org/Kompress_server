@@ -535,6 +535,7 @@ pub(super) async fn close(
         return statements::preview(connection, schema, period.id).await;
     }
     require_checklist(&checklist(connection, schema, period.id).await?)?;
+    crate::column_types::exchange_rate::require_rates_until(connection, schema, period.ends_on).await?;
     crate::column_types::conversion::require_converted_until(connection, schema, period.ends_on).await?;
     let mut result = statements::preview(connection, schema, period.id).await?;
     preview_matches(&request.expected_fingerprint, &result.fingerprint)?;

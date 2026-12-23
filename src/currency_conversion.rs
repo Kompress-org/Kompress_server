@@ -144,6 +144,19 @@ pub async fn preview(
     quote_with_provider(&mut **tx, request, module_id, &provider).await
 }
 
+pub(crate) async fn record_rate(
+    connection: &mut PgConnection,
+    profile: &str,
+    accounting: &'static iso::Currency,
+    foreign: &'static iso::Currency,
+    basis: Date,
+    publication: Option<Date>,
+) -> Result<Option<(Date, Decimal)>, Status> {
+    let selected = crate::capabilities::for_profile_on(connection, profile).await?;
+    let (_, provider) = selected.currency_conversion()?;
+    provider.record_rate(connection, profile, accounting, foreign, basis, publication).await
+}
+
 pub(crate) async fn quote_row(
     tx: &mut Transaction<'_, Postgres>,
     request: &ConversionRequest,

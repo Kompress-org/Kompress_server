@@ -935,6 +935,7 @@ mod tests {
             ledger_postings: Vec::new(),
             child_reference: None,
             accounting: None,
+            exchange_rate: None,
         }
     }
 

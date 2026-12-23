@@ -94,6 +94,7 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
         || !column.currency.trim().is_empty()
         || column.boolean_ledger != 0
         || column.accounting.is_some()
+        || column.exchange_rate.is_some()
     {
         return Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
@@ -563,6 +564,7 @@ async fn resolve_source_column(
             conversion: None,
             ledger_postings: Vec::new(),
             accounting: None,
+            exchange_rate: None,
         },
     })
 }

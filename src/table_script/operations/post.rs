@@ -159,12 +159,14 @@ pub(crate) async fn store_table_script(
         r#"SELECT EXISTS (
              SELECT 1 FROM table_definition_columns target
              WHERE target.table_definition_id = $1 AND target.physical_name = $2
-               AND target.generated_role IN ($3, $4)
+               AND target.generated_role IN ($3, $4, $5, $6)
          ) AS "exists!""#,
         table_def.id,
         &request.target_column,
         crate::table_definition::models::companion_role::CONVERTED,
         crate::table_definition::models::companion_role::CONVERSION,
+        crate::table_definition::models::companion_role::EXCHANGE_RATE,
+        crate::table_definition::models::companion_role::EXCHANGE_RATE_DATE,
     )
     .fetch_one(&mut **tx)
     .await

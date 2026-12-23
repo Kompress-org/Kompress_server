@@ -1679,7 +1679,7 @@ async fn movement_navigation_is_bound_to_the_selected_receipt_and_saved_stream()
     assert_ne!(entries[0], entries[1]);
 }
 
-async fn formula(f: &Fixture, table: &str, target: &str, script: &str) {
+pub(super) async fn formula(f: &Fixture, table: &str, target: &str, script: &str) {
     let table = server::catalog::shared::table_resolution::resolve_visible_table(&*f.pool, &f.profile, table).await.unwrap();
     server::table_script::post_table_script(&f.pool, common::proto::kompress::table_script::PostTableScriptRequest {
         table_definition_id: table.table_definition_id, target_column: target.into(), script: script.into(),

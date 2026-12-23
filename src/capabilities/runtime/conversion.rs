@@ -9,6 +9,22 @@ pub(crate) enum ModuleConversion {
     ExchangeRates(ExchangeRatesCapability),
 }
 
+impl ModuleConversion {
+    pub(crate) async fn record_rate(
+        &self,
+        connection: &mut PgConnection,
+        profile: &str,
+        accounting: &'static rusty_money::iso::Currency,
+        foreign: &'static rusty_money::iso::Currency,
+        basis: jiff::civil::Date,
+        publication: Option<jiff::civil::Date>,
+    ) -> Result<Option<(jiff::civil::Date, rust_decimal::Decimal)>, Status> {
+        match self {
+            Self::ExchangeRates(module) => module.record_rate(connection, profile, accounting, foreign, basis, publication).await,
+        }
+    }
+}
+
 impl crate::currency_conversion::CurrencyConversion for ModuleConversion {
     async fn record(
         &self,

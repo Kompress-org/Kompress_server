@@ -38,6 +38,7 @@ async fn linked_tables() -> LinkedTables {
         ledger_postings: Vec::new(),
         child_reference: None,
         accounting: None,
+        exchange_rate: None,
         required: false,
         unique: false,
         name: name.to_string(),

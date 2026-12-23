@@ -63,6 +63,7 @@ pub(crate) fn typed_linked_value(
         conversion: None,
         ledger_postings: Vec::new(),
         accounting: None,
+        exchange_rate: None,
     }
 }
 
@@ -276,8 +277,14 @@ fn rename(
     modules: &CapabilityRegistry,
     linked: Option<&LinkedSource>,
 ) -> Result<(), Status> {
+    for column in &mut recipe.columns {
+        if let Some(rate) = &mut column.exchange_rate {
+            replace(&mut rate.currency_column, old, new);
+            replace(&mut rate.basis_date_column, old, new);
+        }
+    }
     if let Some(index) = recipe.columns.iter().position(|column| {
-        canonical_alias(&column.name) == canonical_alias(old)
+        column.exchange_rate.is_none() && canonical_alias(&column.name) == canonical_alias(old)
     }) {
         let before = recipe.columns[index].clone();
         recipe.columns[index].name = new.to_owned();

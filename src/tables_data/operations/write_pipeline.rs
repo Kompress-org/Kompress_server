@@ -2,6 +2,7 @@
 //! transaction ownership and history policy. Only a validated row can bind
 //! storage parameters, and only that bound write can persist its overrides.
 mod evaluation;
+mod exchange_rate;
 mod storage;
 
 use std::collections::{HashMap, HashSet};
@@ -64,6 +65,7 @@ pub(super) struct WriteSchema {
     pub logical_types: HashMap<String, FieldType>,
     pub companions: CompanionColumns,
     pub conversions: Vec<conversion::ConversionColumn>,
+    rate: Option<crate::column_types::exchange_rate::RateColumns>,
     pub postings: Vec<LedgerPosting>,
     pub script_fetch_ms: u128,
     storage: HashMap<String, Storage>,
@@ -163,6 +165,7 @@ impl WriteSchema {
             lifecycle,
             columns,
             names,
+            rate: crate::column_types::exchange_rate::RateColumns::from_mappings(&mappings)?,
             mappings,
             logical_types,
             companions,
@@ -178,6 +181,9 @@ impl WriteSchema {
     }
 
     fn target(&self, name: &str) -> Option<OverrideSource> {
+        if self.rate.as_ref().is_some_and(|columns| name == columns.rate || name == columns.date) {
+            return Some(OverrideSource::ExchangeRate);
+        }
         value_overrides::target(name, &self.copies, || {
             self.scripts
                 .iter()
@@ -385,7 +391,7 @@ impl<'a> ParsedWrite<'a> {
         let mut stored_manual = HashSet::new();
         let mut stored_copies = None;
         if let Some(row) = existing {
-            if !schema.copies.is_empty()
+            if schema.rate.is_some() || !schema.copies.is_empty()
                 || schema
                     .scripts
                     .iter()

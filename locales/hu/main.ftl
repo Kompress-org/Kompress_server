@@ -2651,6 +2651,7 @@ server-conversion-generated = A(z) '{ $v0 }' oszlopot a szerver tölti ki a sor 
 server-conversion-no-date = A(z) '{ $v0 }' átváltásához dátum kell a(z) '{ $v1 }' oszlopban.
 server-conversion-removal = A(z) '{ $v0 }' nem távolítható el: a(z) '{ $v1 }' átváltása függ tőle.
 server-conversion-final = A(z) { $v0 } árfolyama már rögzítve van (bizonylat: #{ $v1 }). A rögzített átváltás nem módosítható; vigyen fel új sort.
+server-exchange-rate-definition = A profil táblájában legfeljebb egy EXCHANGE_RATE mezőt használjon. Rendelje hozzá a sor pénznemét tartalmazó oszlopot és egy kötelező dátumoszlopot.
 server-conversion-close-without-rate = Az időszak végéig { $v0 } sornak még nincs árfolyama: { $v1 }. Zárás előtt válasszon nekik árfolyamot.
 
 server-conversion-rate-mode = A(z) { $v0 } oszlop árfolyammódja érvénytelen.

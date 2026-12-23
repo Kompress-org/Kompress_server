@@ -28,6 +28,7 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
         ledger_postings: Vec::new(),
         child_reference: None,
         accounting: None,
+        exchange_rate: None,
         required: false,
         unique: false,
         name: name.to_string(),

@@ -2651,6 +2651,7 @@ server-conversion-generated = '{ $v0 }' is filled by the server when the row is 
 server-conversion-no-date = '{ $v0 }' needs a date in '{ $v1 }' to convert.
 server-conversion-removal = Cannot remove '{ $v0 }': the conversion of '{ $v1 }' depends on it.
 server-conversion-final = { $v0 } already has its exchange rate (proof #{ $v1 }). A written conversion cannot be changed; enter a new row instead.
+server-exchange-rate-definition = Use at most one EXCHANGE_RATE in a profile table. Bind it to a row currency column and a required date column.
 server-conversion-close-without-rate = { $v0 } row(s) up to the period end still have no exchange rate: { $v1 }. Choose a rate for them before closing.
 
 server-conversion-rate-mode = Column { $v0 } has an invalid rate mode.

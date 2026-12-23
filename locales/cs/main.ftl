@@ -2651,6 +2651,7 @@ server-conversion-generated = '{ $v0 }' vyplňuje server při uložení řádku.
 server-conversion-no-date = '{ $v0 }' potřebuje k přepočtu datum v '{ $v1 }'.
 server-conversion-removal = '{ $v0 }' nelze odstranit: závisí na něm přepočet sloupce '{ $v1 }'.
 server-conversion-final = { $v0 } už má svůj směnný kurz (doklad č. { $v1 }). Zapsaný přepočet nelze změnit; zadejte nový řádek.
+server-exchange-rate-definition = V tabulce profilu použijte nejvýše jeden EXCHANGE_RATE. Přiřaďte mu sloupec měny řádku a povinný sloupec data.
 server-conversion-close-without-rate = { $v0 } řádků do konce období stále nemá kurz: { $v1 }. Před uzavřením jim zvolte kurz.
 
 server-conversion-rate-mode = Sloupec { $v0 } obsahuje neplatný režim kurzu.

@@ -10,7 +10,7 @@ use crate::table_definition::operations::post_table_definition::{
 use common::alias::canonical_alias;
 use common::field_type::{FieldType, ParseFieldTypeError, ParseFieldTypeErrorKind};
 use common::proto::kompress::table_definition::{
-    AccountingDefinition, BooleanLedgerOperator, ColumnDefinition, GeneratedColumnAlias,
+    AccountingDefinition, BooleanLedgerOperator, ColumnDefinition, ExchangeRateDefinition, GeneratedColumnAlias,
     LinkedValueDefinition, ConversionDefinition, LedgerPostingDefinition, MoneyRounding,
     PostTableDefinitionRequest, RowCurrencyDefinition, LinkMode,
 };
@@ -145,6 +145,8 @@ pub struct ColumnDeclaration {
     /// leaves this out: the bindings live in `table_accounting_definitions`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accounting: Option<AccountingDefinition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exchange_rate: Option<ExchangeRateDefinition>,
 }
 
 impl ColumnDeclaration {
@@ -166,6 +168,7 @@ impl ColumnDeclaration {
             conversion: None,
             ledger_postings: Vec::new(),
             accounting: None,
+            exchange_rate: None,
         }
     }
 
@@ -182,6 +185,9 @@ impl ColumnDeclaration {
             ));
         }
         let field_type = parse_field_type(&column.field_type)?;
+        if (field_type == crate::column_types::exchange_rate::KIND) != column.exchange_rate.is_some() {
+            return Err(crate::column_types::exchange_rate::invalid_definition());
+        }
         let link_mode = LinkMode::try_from(column.link_mode)
             .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-6444157fb23a"))?;
         if !matches!(field_type, FieldType::Link(_)) && link_mode != LinkMode::Lookup {
@@ -202,6 +208,7 @@ impl ColumnDeclaration {
             conversion: column.conversion,
             ledger_postings: column.ledger_postings,
             accounting: column.accounting,
+            exchange_rate: column.exchange_rate,
         })
     }
 
@@ -223,6 +230,7 @@ impl ColumnDeclaration {
             ledger_postings: self.ledger_postings.clone(),
             child_reference: None,
             accounting: self.accounting.clone(),
+            exchange_rate: self.exchange_rate.clone(),
         }
     }
 }
@@ -425,6 +433,8 @@ pub mod companion_role {
     pub const RATE_MODE: &str = "rate_mode";
     pub const RATE_DATE: &str = "rate_date";
     pub const RATE: &str = "rate";
+    pub const EXCHANGE_RATE: &str = "exchange_rate";
+    pub const EXCHANGE_RATE_DATE: &str = "exchange_rate_date";
 }
 
 /// The companions a PHONE column brings: the name each one takes by default,

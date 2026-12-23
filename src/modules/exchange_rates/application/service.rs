@@ -7,6 +7,48 @@ use crate::currency_conversion::{
     ConversionResult, CurrencyConversion,
 };
 
+impl ExchangeRatesCapability {
+    pub(crate) async fn record_rate(
+        &self,
+        connection: &mut PgConnection,
+        profile: &str,
+        accounting: &'static rusty_money::iso::Currency,
+        foreign: &'static rusty_money::iso::Currency,
+        basis: jiff::civil::Date,
+        publication: Option<jiff::civil::Date>,
+    ) -> Result<Option<(jiff::civil::Date, rust_decimal::Decimal)>, Status> {
+        use super::{CurrencyCode, DirectConversionContext, ExchangeRateError};
+        let accounting = CurrencyCode::from_iso(accounting);
+        let foreign = CurrencyCode::from_iso(foreign);
+        let source = match super::settings_read::resolve_profile_source(
+            connection, profile, accounting, foreign, None,
+        ).await {
+            Ok((source, _)) => source,
+            Err(ExchangeRateError::InvalidRateSelection(_)) => return Ok(None),
+            Err(cause) => return Err(error(cause)),
+        };
+        let context = match publication {
+            Some(publication_date) => DirectConversionContext::SpecificPublicationDate {
+                basis_date: publication_date, publication_date,
+            },
+            None => DirectConversionContext::OrdinaryTransaction { transaction_date: basis },
+        };
+        let observation = match super::super::rates::conversion::official_rate(
+            connection, &source, accounting, foreign, context,
+        ).await {
+            Ok(rate) => rate,
+            Err(ExchangeRateError::UnsupportedCurrencyForDate { .. }
+                | ExchangeRateError::CoverageIncomplete { .. }
+                | ExchangeRateError::InvalidDateRange { .. }) => return Ok(None),
+            Err(cause) => return Err(error(cause)),
+        };
+        let quote = observation.quote;
+        let rate = quote.foreign_units().checked_div(quote.accounting_units())
+            .ok_or_else(|| crate::error::internal("Invalid exchange rate units"))?;
+        Ok(Some((observation.rate_date, rate)))
+    }
+}
+
 impl CurrencyConversion for ExchangeRatesCapability {
     async fn record(
         &self,

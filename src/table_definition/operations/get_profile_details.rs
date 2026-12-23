@@ -424,7 +424,7 @@ pub async fn get_profile_details(
         r#"SELECT table_definition_id, display_name, generated_role AS "generated_role!"
          FROM table_definition_columns
          WHERE table_definition_id = ANY($1::bigint[])
-           AND generated_role IN ('converted', 'conversion', 'rate_mode', 'rate_date', 'rate')"#,
+           AND generated_role IN ('converted', 'conversion', 'rate_mode', 'rate_date', 'rate', 'exchange_rate', 'exchange_rate_date')"#,
         visible_table_ids.as_slice(),
     )
     .fetch_all(db_pool)
@@ -493,7 +493,18 @@ pub async fn get_profile_details(
                     (column.name.clone(), semantics)
                 })
                 .collect::<HashMap<_, _>>();
-            for (name, role) in rate_companions_by_table.remove(&rec.id).unwrap_or_default() {
+            let companions = rate_companions_by_table.remove(&rec.id).unwrap_or_default();
+            let companion = |role: &str| companions.iter().find(|(_, kind)| kind == role).map(|(name, _)| name);
+            use crate::table_definition::models::companion_role;
+            if let (Some(rate), Some(date), Some(parents)) = (
+                companion(companion_role::EXCHANGE_RATE), companion(companion_role::EXCHANGE_RATE_DATE), generated_from,
+            ) && let Some(column) = columns.iter_mut().find(|column| &column.name == rate) {
+                column.exchange_rate = Some(common::proto::kompress::table_definition::ExchangeRateDefinition {
+                    currency_column: parents.get(rate).cloned().ok_or_else(crate::column_types::exchange_rate::invalid_definition)?,
+                    basis_date_column: parents.get(date).cloned().ok_or_else(crate::column_types::exchange_rate::invalid_definition)?,
+                });
+            }
+            for (name, role) in companions {
                 if let Some(semantics) = column_semantics_by_name.get_mut(&name) {
                     semantics.generated = true;
                     semantics.read_only = matches!(role.as_str(), "converted" | "conversion");
