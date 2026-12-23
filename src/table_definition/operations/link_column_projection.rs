@@ -36,6 +36,7 @@ struct ProjectionDefinition {
     mode: common::proto::kompress::table_definition::LinkMode,
     /// A COPIED value stored in a nullable column the row may override.
     overridable: bool,
+    locked_currency: Option<common::proto::kompress::table_definition::RowCurrencyDefinition>,
 }
 
 pub(crate) fn has_linked_value(column: &ColumnDefinition) -> bool {
@@ -122,6 +123,9 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
         link_mode,
         mode,
         overridable,
+        locked_currency: column.row_currency.filter(|currency| {
+            currency.fill == common::proto::kompress::common::CurrencyFill::LockedToSource as i32
+        }),
     })
 }
 
@@ -506,11 +510,12 @@ async fn resolve_source_column(
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c876df4bbf38"));
     }
     // An override is one stored nullable scalar: a link would need its own version
-    // and projections, companions and a per-row currency their own overrides, and
+    // and projections, companions their own overrides, and
     // a ledger column is never NULL.
-    if projection.overridable
+    if (projection.locked_currency.is_some() && (!projection.overridable || !row_currency.is_row_money()))
+        || projection.overridable
         && (matches!(field_type, FieldType::Link(_) | FieldType::Phone | FieldType::Iban)
-            || row_currency.is_row_money()
+            || (row_currency.is_row_money() && projection.locked_currency.is_none())
             || !crate::table_definition::models::ledger_default_clause(&field_type, false, 0).is_empty())
     {
         return Err(crate::i18n::status_args(
@@ -547,14 +552,14 @@ async fn resolve_source_column(
                 mode: projection.mode as i32,
                 overridable: projection.overridable,
             }),
-            row_currency: row_currency.is_row_money().then(|| {
+            row_currency: projection.locked_currency.clone().or_else(|| row_currency.is_row_money().then(|| {
                 common::proto::kompress::table_definition::RowCurrencyDefinition {
                     column: format!("{}_currency", projection.name),
                     // The companion is read through the link like the amount; it is never filled.
                     fill: common::proto::kompress::common::CurrencyFill::Manual as i32,
                     ..Default::default()
                 }
-            }),
+            })),
             conversion: None,
             ledger_postings: Vec::new(),
             accounting: None,
@@ -642,7 +647,9 @@ async fn register_projection(
         member.column.required = false;
         members.push(member);
     }
-    if let Some(currency) = &projection.column.row_currency {
+    if let Some(currency) = &projection.column.row_currency
+        && projection.definition.locked_currency.is_none()
+    {
         let mut member = projection.clone();
         // The resolver reads the source amount's currency as a scalar companion.
         member.definition.name = sqlx::query_scalar!(

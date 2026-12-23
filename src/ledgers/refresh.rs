@@ -148,6 +148,14 @@ async fn recompute_table_rows(
     for script in &scripts {
         if logical_types.contains_key(&script.target_column) {
             required_columns.insert(script.target_column.clone());
+            if let Some(mapping) = mappings_by_physical.get(&script.target_column) {
+                if let Some(column) = mapping.row_currency.stored_currency_column() {
+                    required_columns.insert(column.to_owned());
+                }
+                if let Some(source) = mapping.row_currency.amount_source() {
+                    required_columns.insert(source.link_column.clone());
+                }
+            }
         }
     }
 
@@ -225,6 +233,7 @@ async fn recompute_table_rows(
                     &mut linked_inputs,
                 )
                 .await?;
+                let currency = script_context.target_money_currency().map(str::to_owned);
                 let script_result = execution::execute_script_with_reused_engine(
                     script.script.clone(),
                     script_context,
@@ -244,6 +253,7 @@ async fn recompute_table_rows(
                 request_value(
                     target_storage,
                     target_mapping,
+                    currency.as_deref(),
                     script_output
                         .pop()
                         .ok_or_else(|| crate::error::internal("Script returned no values"))?,

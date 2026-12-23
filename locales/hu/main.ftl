@@ -1255,7 +1255,6 @@ server-38102dbef8da = Ehhez az oszlophoz már létezik szkript
 server-1a81b9827071 = A szkript nem lehet üres
 server-fa6f5bf40efd = A szkriptnek nyitó zárójellel '(' kell kezdődnie
 server-f36c06d3ef3c = A pénzátviteli célnak pénznemmel jelölt pénzösszeget kell visszaadnia
-server-1b89171a7198 = A célpénzoszlopnak nincs pénzneme
 server-690affce408e = A pénzcélnak money-* függvénnyel vagy pénzoszloppal létrehozott értéket kell visszaadnia
 server-58b70d15fc48 = Pénzösszegeremény csak pénz típusú céloszlopban tárolható
 server-script-number-target = Szám típusú céloszlop csak számot kaphat, szöveget vagy igen/nem értéket nem
@@ -1829,7 +1828,6 @@ server-template-d5e270f228e9 = A(z) „{ $v0 }.{ $v1 }” deklarált szkriptbeme
 server-template-8222f13d0e36 = A szükséges „{ $v0 }.{ $v1 }” sor törölve van vagy nem létezik
 server-template-ccab61f615df = A(z) „{ $v0 }” összesítés nem fogad el oszlopot
 server-template-81cc0cd970c1 = Nem támogatott kapcsolódó összesítési művelet: „{ $v0 }”
-server-template-8975a0c291f7 = A(z) „{ $v0 }.{ $v1 }” pénzösszesítési bemenetnek nincs pénzneme
 server-template-910e1ce262c8 = A tárolt { $v0 } „{ $v1 }” nem biztonságos SQL-azonosító
 server-template-6a6afc04b21d = A tárolt „{ $v0 }” tábla nem érvényes táblaazonosító
 server-template-25d8b0f138ea = A(z) „{ $v0 }” indexoszlop nem található
@@ -1911,7 +1909,6 @@ server-template-cdcdd9a658d7 = A(z) „{ $v0 }.{ $v1 }” szkriptfüggőséghez 
 server-template-68cae9cc5cd7 = A(z) „{ $v0 }.{ $v1 }” szkriptfüggőségnek nincs mezőtípusa
 server-template-056f531ca69d = A(z) „{ $v0 }” tábla tárolt összesítő oszlopához nincs fizikai oszlop-megfeleltetés
 server-template-38fd602aecef = A szkripthez szükséges „{ $v0 }:{ $v1 }” kapcsolódó sor nem található
-server-template-c2889b96fb8c = A(z) „{ $v0 }.{ $v1 }” pénzfüggőségnek nincs alappénzneme
 server-template-4522195289f1 = A szkript értelmezése sikertelen: { $detail0 }
 server-template-294fd4d93c2b = A(z) „{ $v0 }” oszlop csak olvasható
 server-template-9b6485ad9906 = A(z) „{ $v0 }” kapcsolt vetített oszlophoz nem rendelhető Steel-szkript
@@ -2639,7 +2636,7 @@ server-row-currency-shared = A(z) „{ $v0 }” közös pénznemoszlopot haszná
 server-copied-ledger-column = A(z) „{ $v0 }” naplóoszlop használatához adjon hozzá egy COPIED kapcsolt értéket, és ezt olvassa be a szkriptben.
 server-link-history-limit = A rekordhoz túl sok más rekord kapcsolódik az előzmények biztonságos mentéséhez.
 
-server-script-row-money = A(z) '{ $v0 }' oszlop soronkénti pénznemet használ, ezért szkriptek nem olvashatják.
+server-script-mixed-currencies = A(z) '{ $v0 }.{ $v1 }' oszlopban nem vonhatók össze különböző pénznemek.
 
 server-row-currency-invalid = A(z) '{ $v0 }' oszlop pénznem-beállítása érvénytelen.
 

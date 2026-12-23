@@ -692,13 +692,22 @@ pub(crate) async fn stored_copies(
     let relation = source
         .overrides_sql()
         .ok_or_else(|| crate::error::internal("Overridable linked values have no override source"))?;
+    let mut currencies = HashMap::new();
+    for value in values.iter().filter(|value| value.field_type.is_money() && value.currency.is_none()) {
+        let (sql, _) = crate::column_types::row_currency::input_currency_sql(
+            connection, table_definition_id, &value.output, "o.",
+        ).await?;
+        currencies.insert(&value.output, sql);
+    }
     let selections = values
         .iter()
         .enumerate()
         .map(|(index, value)| {
             let cast = crate::catalog::shared::cell::read_cast(&value.field_type);
+            let extra = currencies.get(&value.output)
+                .map(|sql| format!(", {sql} AS currency_{index}")).unwrap_or_default();
             format!(
-                "o.{} AS {}, (o.{}){cast} AS {}, (o.{}){cast} AS {}",
+                "o.{} AS {}, (o.{}){cast} AS {}, (o.{}){cast} AS {}{extra}",
                 quote(&crate::catalog::shared::link_paths::manual_column(&value.output)),
                 quote(&format!("manual_{index}")),
                 quote(&value.output),
@@ -721,8 +730,13 @@ pub(crate) async fn stored_copies(
         let id: i64 = row.try_get("id").map_err(crate::error::internal)?;
         let mut row_copies = HashMap::new();
         for (index, value) in values.iter().enumerate() {
+            let currency = if currencies.contains_key(&value.output) {
+                row.try_get(format!("currency_{index}").as_str()).map_err(crate::error::internal)?
+            } else {
+                value.currency.clone()
+            };
             let read = |alias: String| {
-                Cell::read(&row, &alias, &value.field_type, value.currency.as_deref())
+                Cell::read(&row, &alias, &value.field_type, currency.as_deref())
             };
             let marker = format!("manual_{index}");
             let manual: bool = row.try_get(marker.as_str()).map_err(crate::error::internal)?;

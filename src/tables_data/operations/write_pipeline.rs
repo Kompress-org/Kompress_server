@@ -393,6 +393,20 @@ impl<'a> ParsedWrite<'a> {
                 .map(|(key, value)| (key.clone(), value.clone())),
         );
         for projection in &links.projections {
+            if projection.overridable && let Cell::Money(money) = &projection.cell
+                && let Some(mapping) = schema.mappings.iter().find(|column| {
+                    column.physical_name == projection.output_physical_name && column.row_currency.is_row_money()
+                })
+            {
+                let code = row_currency::currency_for_write(tx, schema.id, &effective, &mapping.row_currency).await?;
+                if code.as_deref() != Some(money.currency().iso_alpha_code) {
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument, "server-cell-money-currency",
+                        &[("v0", mapping.display_name.clone()), ("v1", code.unwrap_or_default()),
+                          ("v2", money.currency().iso_alpha_code.to_string())],
+                    ));
+                }
+            }
             effective.insert(
                 projection.output_physical_name.clone(),
                 projection.cell.clone(),
