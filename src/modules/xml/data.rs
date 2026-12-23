@@ -81,11 +81,7 @@ impl TableReader {
         };
         Ok(Self {
             expressions: expressions.join(", "),
-            from: format!(
-                "FROM {} xml_row WHERE {live} AND {}",
-                source.physical_relation(),
-                source.scope_predicate()
-            ),
+            from: format!("FROM {} xml_row WHERE {live}", source.read_sql()),
             columns,
         })
     }
