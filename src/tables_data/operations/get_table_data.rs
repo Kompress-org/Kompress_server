@@ -218,8 +218,13 @@ pub(crate) async fn load_table_data_version_with_resolved(
             // at a different movement. Never reintroduce a filtered field.
             let mut resolved = saved.saved.clone();
             for column in &target_plan.column_mappings {
-                let Some(captured) = link.read.cells.get(&column.physical_name) else { continue };
                 let Some(output) = resolved.data.get_mut(&column.display_name) else { continue };
+                let Some(captured) = link.read.cells.get(&column.physical_name) else {
+                    if link.read.versioned.as_ref().is_some_and(|names| !names.contains(&column.physical_name)) {
+                        output.clear();
+                    }
+                    continue;
+                };
                 let cell = captured.read(column)?;
                 // GetTableData exposes formatted columns. Resolve aliases for
                 // actual text only, and use the currency from the same pin.
@@ -268,6 +273,7 @@ pub(crate) struct LinkRead {
     pub(crate) version: i64,
     pub(crate) label: Option<Vec<String>>,
     cells: std::collections::BTreeMap<String, super::link_positions::CapturedCell>,
+    versioned: Option<BTreeSet<String>>,
 }
 
 #[derive(Clone)]
@@ -763,7 +769,9 @@ fn read_link_versions(
             let cells = position.and_then(|value| value.get("cells"))
                 .map(|fields| serde_json::from_value(fields.clone())).transpose()
                 .map_err(crate::error::data_loss)?.unwrap_or_default();
-            versions.insert(link.display_name.clone(), LinkRead { version, label, cells });
+            let versioned = position.and_then(|value| value.get("versioned"))
+                .map(|names| serde_json::from_value(names.clone())).transpose().map_err(crate::error::data_loss)?;
+            versions.insert(link.display_name.clone(), LinkRead { version, label, cells, versioned });
         }
     }
     Ok(versions)

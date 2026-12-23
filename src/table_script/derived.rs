@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use common::proto::kompress::table_definition::LinkMode;
 use common::proto::kompress::table_validation::FieldValidation;
 use common::steel::presence::{DerivationDecision, derivation_decision};
 use sqlx::{Postgres, Transaction};
@@ -78,6 +79,75 @@ pub fn effective_requirements(
             return requirements;
         }
     }
+}
+
+/// Script results that can change while their row keeps its version.
+/// Every cross-table read is either live at the first LOOKUP or aggregate
+/// (even when it reads another formula), or stops at a COPIED edge. Only
+/// same-row inputs and the choice of link then need transitive propagation.
+pub(crate) async fn followed_script_outputs(
+    conn: &mut sqlx::PgConnection,
+    table: i64,
+    ledger_columns: &[String],
+) -> Result<BTreeSet<String>, Status> {
+    use crate::error::internal;
+    use crate::table_definition::models::parse_link_mode;
+
+    let projections: Vec<(String, String, i16)> = sqlx::query_as(
+        "SELECT output.physical_name, link.physical_name, p.mode
+         FROM table_definition_link_projections p
+         JOIN table_definition_columns output ON output.id = p.output_column_id
+         JOIN table_definition_columns link ON link.id = p.link_column_id
+         WHERE output.table_definition_id = $1",
+    ).bind(table).fetch_all(&mut *conn).await.map_err(internal)?;
+    let mut live = ledger_columns.iter().cloned().collect::<BTreeSet<_>>();
+    let mut readers = BTreeMap::<String, Vec<String>>::new();
+    for (output, link, mode) in projections {
+        if parse_link_mode(mode)? == LinkMode::Lookup {
+            live.insert(output);
+        } else {
+            readers.entry(link).or_default().push(output);
+        }
+    }
+    let dependencies = sqlx::query!(
+        r#"SELECT s.target_column, d.dependency_type AS "kind: DependencyKind", d.context_info,
+                  link.mode AS "mode?", col.physical_name AS "link?"
+           FROM table_scripts s
+           JOIN script_dependencies d ON d.script_id = s.id
+           LEFT JOIN table_definition_links link ON link.column_id = d.link_column_id
+           LEFT JOIN table_definition_columns col ON col.id = d.link_column_id
+           WHERE s.table_definitions_id = $1"#,
+        table,
+    ).fetch_all(conn).await.map_err(internal)?;
+    let mut scripts = BTreeSet::new();
+    for dependency in dependencies {
+        let output = dependency.target_column;
+        scripts.insert(output.clone());
+        let context = dependency.context_info.ok_or_else(|| internal("Missing script dependency context"))?;
+        match decode_dependency(dependency.kind, context)? {
+            ScriptDependencyContext::RelatedAggregate { .. } => {
+                live.insert(output);
+            }
+            ScriptDependencyContext::ColumnAccess { column, .. } => {
+                if dependency.mode.map(parse_link_mode).transpose()? == Some(LinkMode::Lookup) {
+                    live.insert(output);
+                } else {
+                    readers.entry(dependency.link.unwrap_or(column)).or_default().push(output);
+                }
+            }
+            ScriptDependencyContext::LedgerEffect { .. } => {}
+        }
+    }
+    let mut pending = live.iter().cloned().collect::<Vec<_>>();
+    while let Some(input) = pending.pop() {
+        for output in readers.remove(&input).unwrap_or_default() {
+            if live.insert(output.clone()) {
+                pending.push(output);
+            }
+        }
+    }
+    live.retain(|name| scripts.contains(name));
+    Ok(live)
 }
 
 fn script_inputs(
@@ -406,10 +476,8 @@ impl DerivedModel {
                     return Ok(false);
                 };
                 let (link_column_id, target) = self.linked_table(table_id, link_column)?;
-                let saved_version =
-                    crate::steel::snapshot::saved_link_version(tx, link_column_id, row, None).await?;
                 Ok(
-                    !linked.get(tx, target, column, id, saved_version)
+                    !linked.get(tx, target, column, id, link_column_id, row, None)
                         .await?
                         .is_empty(),
                 )

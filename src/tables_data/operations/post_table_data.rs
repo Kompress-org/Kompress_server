@@ -624,7 +624,7 @@ async fn post_table_data_attempt(
         .await?;
     let accepted = super::link_projections::extract_accepted_versions(&mut parsed.data, &table_def.columns)?;
     let target = if duplicate_review.is_some() {
-        WriteTarget::Duplicate(duplicate_terms.as_ref().map(|(_, terms)| terms))
+        WriteTarget::Duplicate(duplicate_terms.as_ref())
     } else {
         WriteTarget::Insert
     };

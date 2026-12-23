@@ -244,7 +244,7 @@ pub(super) struct ExistingRow<'a> {
 
 pub(super) enum WriteTarget<'a> {
     Insert,
-    Duplicate(Option<&'a record_duplicate::OriginalTerms>),
+    Duplicate(Option<&'a (i64, record_duplicate::OriginalTerms)>),
     Update(ExistingRow<'a>),
 }
 
@@ -340,17 +340,23 @@ impl<'a> ParsedWrite<'a> {
             _ => None,
         };
         let previous = existing.map(|row| row.data);
+        let mut linked = crate::steel::snapshot::LinkedInputs::default();
+        if existing.is_some() {
+            linked.refreshed.extend(accepted.keys().cloned());
+        }
         let mut links = link_projections::resolve_writes_with_versions(
             tx, schema.id, &self.data, previous, accepted,
         )
         .await?;
         if let Some(plan) = terms {
+            linked.restored.clone_from(&plan.positions);
             plan.prepare(&mut links, &self.data, previous.unwrap_or(&self.data))?;
             plan.supply_overrides(&mut self.data, &mut self.modes);
         }
         // A calculated link must not refresh unrelated pins of the duplicate.
         let duplicate_inputs = if let WriteTarget::Duplicate(original) = target {
-            if let Some(original) = original {
+            if let Some((id, original)) = original {
+                linked.original = Some(*id);
                 original.apply(&self.data, &mut links);
             }
             Some(self.data.clone())
@@ -436,6 +442,7 @@ impl<'a> ParsedWrite<'a> {
         };
         Ok(ResolvedRow {
             row,
+            linked,
             modes: self.modes,
             accepted,
             duplicate_inputs,
@@ -468,6 +475,7 @@ struct RowWrite<'a> {
 }
 
 pub(super) struct ResolvedRow<'a> {
+    linked: crate::steel::snapshot::LinkedInputs,
     row: RowWrite<'a>,
     modes: HashMap<String, OverrideWrite>,
     accepted: &'a HashMap<String, i64>,

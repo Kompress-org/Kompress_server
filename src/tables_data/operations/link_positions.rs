@@ -1,6 +1,5 @@
-//! A record generation and a ledger movement are independent coordinates.
-//! Keep the movement at the edge that copied it, so two references to the
-//! same generation can resolve to different balances. Row history embeds the
+//! Two copies of the same version can see different balances and script
+//! results. Keep those values on the edge that copied them. Row history embeds the
 //! edge data, including any LOOKUPs suspended when that history was captured.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -85,6 +84,10 @@ pub(crate) struct LinkPosition {
     pub version: i64,
     pub ledger_entry_ids: BTreeMap<String, Option<i64>>,
     pub cells: BTreeMap<String, CapturedCell>,
+    // Only populated facts can fall back to the version. An empty field
+    // may acquire its first formula later, and a new field had no value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub versioned: Option<BTreeSet<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<Vec<String>>,
     pub links: Positions,
@@ -395,29 +398,33 @@ async fn capture(
             .map(serde_json::from_value).transpose().map_err(internal)?.unwrap_or_default();
         return Ok(Some(LinkPosition {
             table, id, version: requested, ledger_entry_ids, links, label: None,
-            cells: BTreeMap::new(),
+            cells: BTreeMap::new(), versioned: None,
         }));
     }
     let Some(version) = version else { return Ok(None) };
     let mut position = LinkPosition {
         table, id, version, ledger_entry_ids: BTreeMap::new(), label: None,
-        cells: BTreeMap::new(), links: BTreeMap::new(),
+        cells: BTreeMap::new(), versioned: None, links: BTreeMap::new(),
     };
-    if !path.ancestors.insert((table, id)) {
-        return Ok(Some(position));
-    }
-    // A ledger update can affect computed columns too. A nested LOOKUP
-    // projection can also drift while its owner stays on the same version.
-    let mut fields = declared_ledger_projection_columns_in_tx(conn, table).await?;
-    let projections: Vec<String> = sqlx::query_scalar(
-        "SELECT col.physical_name FROM table_definition_link_projections p
+    let recurse = path.ancestors.insert((table, id));
+    let ledger = declared_ledger_projection_columns_in_tx(conn, table).await?;
+    let followed = crate::table_script::derived::followed_script_outputs(conn, table, &ledger).await?;
+    let mut fields = crate::catalog::shared::link_reads::with_generated(conn, table, followed)
+        .await.map_err(internal)?;
+    fields.extend(ledger);
+    // A formula can become live after a change to its inputs or link mode.
+    // Keep its original result even when it only reads facts today.
+    let derived: Vec<String> = sqlx::query_scalar(
+        "SELECT target_column FROM table_scripts WHERE table_definitions_id = $1
+         UNION ALL
+         SELECT col.physical_name FROM table_definition_link_projections p
          JOIN table_definition_columns col ON col.id = p.output_column_id
          WHERE col.table_definition_id = $1",
     )
     .bind(table).fetch_all(&mut *conn).await.map_err(internal)?;
-    fields.extend(projections);
-    if !fields.is_empty() {
-        let mappings = load_table_column_mappings(&mut *conn, table, &[]).await.map_err(internal)?;
+    fields.extend(derived);
+    let mappings = load_table_column_mappings(&mut *conn, table, &[]).await.map_err(internal)?;
+    {
         use crate::catalog::shared::{
             cell::Cell, row_data::{read_stored_row, stored_row_select},
         };
@@ -425,11 +432,23 @@ async fn capture(
             .map(|column| (column.physical_name.clone(), column.field_type.clone()))
             .collect::<std::collections::HashMap<_, _>>();
         let required = types.keys().cloned().collect();
-        let (selection, _) = stored_row_select(conn, table, &required, &types, &mappings, "src.").await?;
+        let facts = mappings.iter().filter(|column| !fields.contains(&column.physical_name))
+            .map(|column| &column.physical_name).collect::<Vec<_>>();
+        let present = facts.iter().map(|name| format!("src.{} IS NOT NULL", quote(name)))
+            .collect::<Vec<_>>().join(", ");
+        let selection = if types.is_empty() {
+            String::new()
+        } else {
+            let (columns, _) = stored_row_select(conn, table, &required, &types, &mappings, "src.").await?;
+            format!(", {columns}")
+        };
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT {selection} FROM {} src WHERE src.id = $1", source.read_sql(),
+            "SELECT ARRAY[{present}]::boolean[]{selection} FROM {} src WHERE src.id = $1", source.read_sql(),
         )))
         .bind(id).fetch_one(&mut *conn).await.map_err(internal)?;
+        let present: Vec<bool> = row.try_get(0).map_err(internal)?;
+        position.versioned = Some(facts.into_iter().zip(present)
+            .filter_map(|(name, present)| present.then(|| name.clone())).collect());
         let mut balances = read_stored_row(&row, &required, &types, &mappings)?;
         for column in &mappings {
             let name = &column.physical_name;
@@ -452,6 +471,9 @@ async fn capture(
                 conn, source.schema_id, table, id, &balances,
             ).await?;
         }
+    }
+    if !recurse {
+        return Ok(Some(position));
     }
     position.links = Box::pin(capture_links(conn, table, &source, id, path)).await?;
     if !position.links.is_empty() || !position.cells.is_empty() {

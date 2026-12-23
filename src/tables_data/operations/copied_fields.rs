@@ -68,6 +68,9 @@ impl Term {
         let name = &self.source_column;
         own.ledger_entry_ids.retain(|key, _| key == name);
         own.cells.retain(|key, _| key == name);
+        if let Some(versioned) = &mut own.versioned {
+            versioned.retain(|key| key == name);
+        }
         own.links.retain(|key, _| Some(key) == self.nested_key.as_ref());
         own.label = None;
         own
@@ -164,7 +167,7 @@ pub(super) struct Plan {
     retained: BTreeMap<String, Option<StoredCopy>>,
     // Physical link versions only change on restore, never on a field refresh.
     roots: BTreeMap<String, (String, Option<i64>, Option<i64>)>,
-    positions: BTreeMap<String, Option<LinkPosition>>,
+    pub(super) positions: BTreeMap<String, Option<LinkPosition>>,
     remapped_outputs: BTreeSet<String>,
     remapped_owner: Option<(String, i64)>,
 }

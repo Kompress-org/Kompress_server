@@ -662,3 +662,4 @@ async fn formulas_that_never_settle_are_refused(pool: sqlx::PgPool) {
 }
 
 mod holds;
+mod history;

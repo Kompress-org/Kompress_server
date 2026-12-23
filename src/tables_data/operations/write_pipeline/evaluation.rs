@@ -31,7 +31,7 @@ impl<'a> ResolvedRow<'a> {
         }
         // Every entry point checks inherited requirements against the same
         // effective row and uses this cache throughout the evaluation.
-        let mut linked = LinkedInputs::default();
+        let mut linked = std::mem::take(&mut self.linked);
         // A refresh that moves no result must not fail on a rule added later.
         if computed != ComputedValues::Refreshed {
             schema

@@ -16,7 +16,7 @@ use crate::error::internal;
 use crate::ledgers::TouchedTarget;
 use crate::tables_data::operations::computed_value::ComputedValues;
 use crate::tables_data::operations::write_pipeline::{ExistingRow, WriteSchema, WriteTarget};
-use crate::tables_data::operations::{link_positions, owned_history, put_table_data};
+use crate::tables_data::operations::link_positions;
 use crate::tables_data::row_locks::{self, RowMutationKind};
 
 pub(super) struct Refreshed {
@@ -141,7 +141,7 @@ pub(super) async fn row(
         let change = Change::updated(schema.id, id, BTreeSet::new(), &before);
         return Ok(Some(Refreshed { change, ledgers }));
     }
-    let (validated, owners) = evaluated
+    let (validated, _) = evaluated
         .validate(tx, context, actor, None)
         .await
         .map_err(|status| refused(schema, id, status))?;
@@ -167,12 +167,7 @@ pub(super) async fn row(
     if allowed(guard)?.is_none() {
         return Ok(None);
     }
-    let author = actor.unwrap_or_else(Uuid::nil);
-    put_table_data::before_server_edit(tx, table, source, id, columns.clone(), author).await?;
-    if let Some(owners) = &owners {
-        owned_history::before_change(tx, owners, author).await?;
-    }
-
+    // A followed answer moves with its inputs on the same business version.
     let written = bound.persist(tx, &[]).await?;
     if written.writes_links() {
         link_positions::after_write(tx, schema.id, source, id, Some(&changed)).await?;

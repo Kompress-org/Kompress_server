@@ -66,7 +66,7 @@ impl Fixture {
     }
 
     /// Makes `table` part of the row its `link` points to.
-    async fn own(&self, table: &str, link: &str) {
+    pub(super) async fn own(&self, table: &str, link: &str) {
         let revision = sqlx::query_scalar("SELECT row_revision FROM table_definitions WHERE id = $1")
             .bind(self.ids(table).await.1)
             .fetch_one(self.pool.pool())
