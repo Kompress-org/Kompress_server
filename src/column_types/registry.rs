@@ -248,11 +248,18 @@ mod tests {
         }
     }
 
+    /// A column of this type as a client declares it.
+    fn declared(spec: &ColumnTypeSpec) -> ColumnDeclaration {
+        let mut column = ColumnDeclaration::new(spec.kind.name(), spec.kind.clone());
+        column.exchange_rate = (spec.kind == crate::column_types::exchange_rate::KIND).then(Default::default);
+        column
+    }
+
     #[test]
     fn declarable_is_the_negation_of_what_expansion_refuses() {
         for spec in column_type_catalog() {
             let expanded = expand_generated_columns(
-                vec![ColumnDeclaration::new(spec.kind.name(), spec.kind.clone())],
+                vec![declared(spec)],
                 &GeneratedAliases::default(),
             );
             assert_eq!(expanded.is_ok(), spec.declarable, "{}", spec.kind);
@@ -296,7 +303,7 @@ mod tests {
     fn compound_types_leave_no_column_of_their_own_name() {
         for spec in column_type_catalog().iter().filter(|spec| spec.compound) {
             let expanded = expand_generated_columns(
-                vec![ColumnDeclaration::new(spec.kind.name(), spec.kind.clone())],
+                vec![declared(spec)],
                 &GeneratedAliases::default(),
             ).unwrap();
             assert!(expanded.iter().all(|column| column.definition.name != spec.kind.name()));
