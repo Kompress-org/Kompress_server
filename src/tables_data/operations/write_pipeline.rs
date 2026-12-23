@@ -515,10 +515,10 @@ pub(super) struct ResolvedRow<'a> {
     changed: HashSet<String>,
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum Evaluation<'a> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Evaluation {
     Save,
-    Refresh(&'a row_locks::ResultColumns),
+    Refresh,
 }
 
 pub(super) struct EvaluatedRow<'a> {
@@ -555,26 +555,6 @@ impl<'a> EvaluatedRow<'a> {
         review
             .inspect(tx, row.schema.id, &row.effective, effects)
             .await
-    }
-
-    /// Frozen results must not move the row or run business write hooks.
-    pub async fn validate_frozen(
-        self,
-        tx: &mut Transaction<'_, Postgres>,
-    ) -> Result<ValidatedRow<'a>, Status> {
-        let row = self.row;
-        let schema = row.schema;
-        let stored = row.existing.ok_or_else(|| internal("Missing frozen row"))?;
-        if schema.lifecycle.owner_link_column.as_ref().is_some_and(|name| row.changes.contains_key(name)) {
-            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-owner-refresh"));
-        }
-        let validations = schema.validations.iter().filter(|(name, _)| row.changes.contains_key(*name));
-        validate_post_input(validations, &schema.storage, &row.effective)?;
-        row_currency::hold_locked_sources(tx, schema.id, &schema.mappings, &row.changes, Some(stored.data)).await?;
-        row_currency::guard_source_currency_change(
-            tx, schema.id, stored.id, &schema.mappings, stored.data, &row.changes,
-        ).await?;
-        Ok(ValidatedRow { row, actor: None, owner_version: None })
     }
 
     pub async fn validate(

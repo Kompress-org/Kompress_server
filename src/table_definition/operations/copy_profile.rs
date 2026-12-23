@@ -353,6 +353,7 @@ async fn execute_copy_profile(
         crate::table_interaction::repo::copy_for_table(&mut **tx, *source_table_id, *target_table_id)
             .await?;
     }
+    crate::table_definition::lifecycle_policy::copy_lifecycle_policies(tx, &table_id_map).await?;
     crate::table_definition::qr_input_config::copy_qr_input_configs(tx, &table_id_map).await?;
     crate::table_definition::ui_helper::copy_ui_helpers(tx, &table_id_map).await?;
     for (source_table_id, target_table_id) in &table_id_map {
@@ -399,7 +400,6 @@ async fn execute_copy_profile(
         .await?;
     let scripts_copied =
         copy_scripts(tx, source_schema_id, target_schema_id, &table_id_map).await?;
-    crate::table_definition::lifecycle_policy::copy_lifecycle_policies(tx, &table_id_map).await?;
     crate::capabilities::registry()
         .profile_copy(
             tx,

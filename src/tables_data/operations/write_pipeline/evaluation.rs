@@ -20,7 +20,7 @@ impl<'a> ResolvedRow<'a> {
     pub async fn evaluate(
         mut self,
         tx: &mut Transaction<'_, Postgres>,
-        evaluation: Evaluation<'_>,
+        evaluation: Evaluation,
     ) -> Result<EvaluatedRow<'a>, Status> {
         let schema = self.row.schema;
         let row_id = self.row.existing.map(|row| row.id);
@@ -31,7 +31,7 @@ impl<'a> ResolvedRow<'a> {
         // effective row and uses this cache throughout the evaluation.
         let mut linked = LinkedInputs::default();
         // A refresh that moves no result must not fail on a rule added later.
-        if matches!(evaluation, Evaluation::Save) {
+        if evaluation == Evaluation::Save {
             schema
                 .derived
                 .check_presence(
@@ -46,9 +46,6 @@ impl<'a> ResolvedRow<'a> {
         }
         let mut timings = ScriptTimings::default();
         for script in &schema.scripts {
-            if let Evaluation::Refresh(columns) = evaluation && !columns.allows(&script.target_column) {
-                continue;
-            }
             if !schema.derived.applies_to(&script.target_column, row_id) {
                 continue;
             }
@@ -65,7 +62,7 @@ impl<'a> ResolvedRow<'a> {
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
         script: &Script,
-        evaluation: Evaluation<'_>,
+        evaluation: Evaluation,
         linked: &mut LinkedInputs,
         timings: &mut ScriptTimings,
     ) -> Result<(), Status> {
@@ -174,7 +171,7 @@ impl<'a> ResolvedRow<'a> {
                 // Unrelated edits retain the stored result and its original evidence.
                 if let Some(stored) = row.existing
                     && mode.is_none()
-                    && matches!(evaluation, Evaluation::Save)
+                    && evaluation == Evaluation::Save
                     && !mapping.row_currency.stored_currency_column().is_some_and(|key| self.changed.contains(key))
                     && !mapping.row_currency.amount_source().is_some_and(|source| self.changed.contains(&source.link_column))
                     && !schema.derived.own_row_inputs(name).iter().any(|key| {
@@ -202,7 +199,7 @@ impl<'a> ResolvedRow<'a> {
                     if previous.is_some() {
                         row.overrides.push((name.clone(), None));
                     }
-                    if matches!(evaluation, Evaluation::Save) || !stored_matches()? {
+                    if evaluation == Evaluation::Save || !stored_matches()? {
                         row.changes.insert(name.clone(), automatic.clone());
                         self.changed.insert(name.clone());
                     }

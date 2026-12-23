@@ -1,7 +1,5 @@
 server-ledger-negative-balance = A módosítás negatív egyenleget okozna. A változtatások nem lettek mentve.
 server-ledger-negative-current = A negatív egyenlegek letiltása előtt rendezze a jelenlegi negatív egyenlegeket.
-server-live-locked-column = A zárolt rekordokban is frissülő oszlop csak főkönyvi oszlop vagy olyan nem felülírható képlet lehet, amely nem könyvel a főkönyvbe.
-server-live-locked-remove = Először távolítsa el az oszlopot a zárolt rekordokban is frissülő oszlopok listájáról.
 server-ledger-numeric-only = Válasszon számokat vagy pénzösszegeket tartalmazó főkönyvi oszlopot.
 server-ledger-remove-restriction = Az oszlop eltávolítása előtt engedélyezze a negatív egyenlegeket.
 server-f80387174977 = Az értékesítési terv bizonylat-hozzárendelései hiányosak vagy ismétlődnek

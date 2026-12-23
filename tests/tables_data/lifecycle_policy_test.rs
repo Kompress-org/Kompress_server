@@ -1,7 +1,7 @@
 use common::proto::kompress::common::{CellValue as Value, CellWrite, cell_value::Kind};
 use common::proto::kompress::table_definition::{
     ColumnDefinition, CopyProfileRequest, LedgerPostingDefinition, LedgerPostingDirection,
-    LinkMode, PostTableDefinitionRequest, SetColumnLedgerPostingsRequest,
+    LinkMode, PostTableDefinitionRequest,
 };
 use common::proto::kompress::tables_data::{
     SaveRowVersionRequest, DeleteTableDataRequest, GetTableDataRequest, GetTableDataVersionRequest,
@@ -691,12 +691,6 @@ async fn delivery_can_reference_a_locked_line_but_cannot_post_into_its_owned_sto
     assert_eq!(f.read("lines", line, "ordered").await, "100");
     assert_eq!(f.revision("materials", material).await, revision);
     assert_eq!(f.read("materials", material, "stock").await, "100");
-    let mut policy = owned_by("line");
-    policy.live_when_locked.insert("stock".into());
-    f.set_policy("materials", policy).await.unwrap();
-    let movement = f.post("moves", posting(30)).await.unwrap();
-    assert_eq!(f.read("materials", material, "stock").await, "130");
-    f.delete("moves", movement).await.unwrap();
     f.unfreeze("orders", order, "reopen").await.unwrap();
     f.post("moves", posting(5)).await.unwrap();
     assert_eq!(f.read("materials", material, "stock").await, "105");
@@ -1834,113 +1828,8 @@ async fn locking_and_unlocking_do_not_create_versions_or_allow_locked_postings()
     assert_eq!(fixture.read(&goods, id, "name").await, "Chair, amended");
 }
 
-fn live_when_locked(names: &[&str]) -> TableLifecyclePolicy {
-    TableLifecyclePolicy {
-        live_when_locked: names.iter().map(|name| name.to_string()).collect(),
-        ..Default::default()
-    }
-}
-
 #[tokio::test]
-async fn frozen_invoice_payments_update_only_selected_formulas() {
-    use common::blueprint::ScriptEnforcement::{Overridable, Strict};
-    use common::proto::kompress::table_script::PostTableScriptRequest;
-    use server::table_script::post_table_script;
-
-    let f = Fixture::new().await;
-    f.define("accounts", vec![
-        column("name", "text"), ColumnDefinition { quantity_ledger: true, ..column("balance", "int") },
-    ]).await;
-    f.define("invoices", vec![
-        column("base", "int"), column("paid", "int"), column("total", "int"),
-        column("due", "int"), column("estimate", "int"), column("account", "link(accounts)"),
-        column("posted", "int"),
-    ]).await;
-    f.define("payments", vec![column("invoice", "link(invoices)"), column("amount", "int")]).await;
-    let table = f.table_id(&f.profile, "invoices").await;
-    for (name, script, enforcement) in [
-        ("paid", r#"(steel_related_aggregate "sum" "payments" "amount" "payments")"#, Strict),
-        ("total", r#"(decimal-add (steel_get_column "base") (steel_get_column "paid"))"#, Strict),
-        ("due", r#"(decimal-sub (steel_get_column "total") (steel_get_column "paid"))"#, Strict),
-        ("estimate", r#"(steel_get_column "due")"#, Overridable),
-        ("posted", r#"(quantity-add "account" "balance" (steel_get_column "due"))"#, Strict),
-    ] {
-        post_table_script(&f.pool, PostTableScriptRequest {
-            table_definition_id: table, target_column: name.into(),
-            script: script.into(), enforcement: enforcement.to_proto(),
-            ..Default::default()
-        }).await.unwrap();
-    }
-    for name in ["base", "estimate", "posted", "missing"] {
-        assert_code(f.set_policy("invoices", live_when_locked(&[name])).await, Code::InvalidArgument);
-    }
-    f.set_policy("invoices", live_when_locked(&["due"])).await.unwrap();
-    assert_code(post_table_script(&f.pool, PostTableScriptRequest {
-        table_definition_id: table, target_column: "due".into(),
-        script: r#"(steel_get_column "base")"#.into(), enforcement: Overridable.to_proto(),
-        ..Default::default()
-    }).await, Code::InvalidArgument);
-    let due: i64 = sqlx::query_scalar(
-        "SELECT id FROM table_definition_columns WHERE table_definition_id = $1 AND display_name = 'due'",
-    ).bind(table).fetch_one(&*f.pool).await.unwrap();
-    assert_code(server::table_definition::set_column_ledger_postings(&f.pool, SetColumnLedgerPostingsRequest {
-        profile_name: f.profile.clone(), table_name: "invoices".into(), column_id: due,
-        ledger_postings: vec![LedgerPostingDefinition {
-            link_column: "account".into(), target_column: "balance".into(), ..Default::default()
-        }],
-        expected_row_version: f.table_revision(&f.profile, "invoices").await,
-    }).await, Code::InvalidArgument);
-    f.set_policy("invoices", TableLifecyclePolicy::default()).await.unwrap();
-    let account = f.post("accounts", vec![("name", text("A"))]).await.unwrap();
-    let id = f.post("invoices", vec![("base", integer(100)), ("account", link_cell(account))]).await.unwrap();
-    let payment = |amount| vec![("invoice", link_cell(id)), ("amount", integer(amount))];
-    f.post("payments", payment(0)).await.unwrap();
-    f.freeze("invoices", id).await.unwrap();
-    let before = f.revision("invoices", id).await;
-    let first = f.post("payments", payment(10)).await.unwrap();
-    assert_eq!(f.revision("invoices", id).await, before);
-    assert_eq!(f.read("invoices", id, "paid").await, "0");
-    assert_eq!(f.read("invoices", id, "due").await, "100");
-
-    f.set_policy("invoices", live_when_locked(&["paid", "due"])).await.unwrap();
-    let second = f.post("payments", payment(20)).await.unwrap();
-    assert!(f.revision("invoices", id).await > before);
-    assert_eq!(f.read("invoices", id, "paid").await, "30");
-    assert_eq!(f.read("invoices", id, "due").await, "70");
-    assert_eq!(f.read("invoices", id, "total").await, "100");
-    assert_eq!(f.read("invoices", id, "estimate").await, "100");
-    assert_eq!(f.read("accounts", account, "balance").await, "100");
-    assert_refused(f.put("invoices", id, vec![("base", integer(150))]).await);
-    f.put("payments", second, vec![("amount", integer(60))]).await.unwrap();
-    assert_eq!(f.read("invoices", id, "paid").await, "70");
-    assert_eq!(f.read("invoices", id, "due").await, "30");
-    f.delete("payments", first).await.unwrap();
-    assert_eq!(f.read("invoices", id, "paid").await, "60");
-    assert_eq!(f.read("invoices", id, "due").await, "40");
-
-    use server::tables_data::row_locks::{RowLockLevel, RowLockSpec, acquire_row_locks_batch_in_tx};
-    let invoice = resolve_visible_table(&*f.pool, &f.profile, "invoices").await.unwrap();
-    let mut tx = f.pool.begin().await.unwrap();
-    acquire_row_locks_batch_in_tx(&mut tx, invoice.schema_id, table, &[id], &RowLockSpec {
-        owner_module: "tests".into(), owner_ref: "due".into(), lock_level: RowLockLevel::Columns,
-        locked_columns: vec![f.physical("invoices", "due").await], locked_by: None, reason: String::new(),
-    }).await.unwrap();
-    tx.commit().await.unwrap();
-    f.post("payments", payment(10)).await.unwrap();
-    assert_eq!(f.read("invoices", id, "paid").await, "70");
-    assert_eq!(f.read("invoices", id, "due").await, "40");
-
-    server::tables_data::seal_row(
-        &f.pool, &f.profile, "invoices", id, f.revision("invoices", id).await, None, "final",
-    ).await.unwrap();
-    let sealed = f.revision("invoices", id).await;
-    f.post("payments", payment(10)).await.unwrap();
-    assert_eq!(f.revision("invoices", id).await, sealed);
-    assert_eq!(f.read("invoices", id, "due").await, "40");
-}
-
-#[tokio::test]
-async fn frozen_invoice_ledger_requires_selected_columns() {
+async fn locked_documents_reject_postings_and_keep_derived_values() {
     let fixture = Fixture::new().await;
     let invoices = suffixed("ledger_invoices");
     let payments = suffixed("ledger_payments");
@@ -2044,24 +1933,6 @@ async fn frozen_invoice_ledger_requires_selected_columns() {
     assert_eq!(fixture.read(&invoices, id, "remaining_due").await, "70");
     assert_eq!(fixture.read(&invoices, id, "total").await, "100");
     assert_eq!(fixture.read(&invoices, id, "doubled_total").await, "200");
-
-    let payment = || vec![("invoice", link_cell(id)), ("amount", integer(10))];
-    fixture.set_policy(&invoices, live_when_locked(&["paid_amount"])).await.unwrap();
-    let next = fixture.post(&payments, payment()).await.unwrap();
-    assert_eq!(fixture.read(&invoices, id, "paid_amount").await, "40");
-    assert_eq!(fixture.read(&invoices, id, "remaining_due").await, "70");
-    fixture.set_policy(&invoices, live_when_locked(&["paid_amount", "remaining_due"])).await.unwrap();
-    fixture.put(&payments, next, vec![("amount", integer(20))]).await.unwrap();
-    assert_eq!(fixture.read(&invoices, id, "paid_amount").await, "50");
-    assert_eq!(fixture.read(&invoices, id, "remaining_due").await, "50");
-    fixture.delete(&payments, next).await.unwrap();
-    assert_eq!(fixture.read(&invoices, id, "paid_amount").await, "30");
-    assert_eq!(fixture.read(&invoices, id, "remaining_due").await, "70");
-    server::tables_data::seal_row(
-        &fixture.pool, &fixture.profile, &invoices, id, fixture.revision(&invoices, id).await, None, "final",
-    ).await.unwrap();
-    assert_refused(fixture.post(&payments, payment()).await);
-    assert_eq!(fixture.read(&invoices, id, "paid_amount").await, "30");
 }
 
 #[tokio::test]
