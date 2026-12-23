@@ -79,7 +79,17 @@ pub(crate) async fn validate(
     .fetch_all(&mut **tx)
     .await
     .map_err(internal)?;
-    if postings.is_empty() && !sqlx::query_scalar!(
+    // Number and date may follow a linked header. Header edits are checked
+    // against the posted journal when the header changes.
+    let journal_inputs: Vec<i64> = sqlx::query_scalar(
+        "SELECT source.id FROM table_accounting_definitions journal
+         JOIN table_definition_columns source ON source.table_definition_id = journal.table_definition_id
+           AND source.physical_name IN (journal.debit_physical_column, journal.credit_physical_column, journal.account_physical_column)
+         WHERE journal.table_definition_id = ANY($1) ORDER BY source.id",
+    )
+    .bind(&tables)
+    .fetch_all(&mut **tx).await.map_err(internal)?;
+    if postings.is_empty() && journal_inputs.is_empty() && !sqlx::query_scalar!(
         r#"SELECT EXISTS (SELECT 1 FROM script_dependencies WHERE source_table_id = ANY($1) AND dependency_type = $2) AS "exists!""#,
         &tables, DependencyKind::LedgerEffect.as_str(),
     ).fetch_one(&mut **tx).await.map_err(internal)? {
@@ -209,18 +219,19 @@ pub(crate) async fn validate(
                 let link = dependency
                     .link_column_id
                     .ok_or_else(|| internal("Ledger effect has no link"))?;
-                pushes.push((output, link, None));
+                pushes.push((output, Some(link), None));
             }
         }
     }
     pushes.extend(
         postings
             .into_iter()
-            .map(|p| (p.source_column_id, p.link_column_id, p.date_column_id)),
+            .map(|p| (p.source_column_id, Some(p.link_column_id), p.date_column_id)),
     );
+    pushes.extend(journal_inputs.into_iter().map(|column| (column, None, None)));
     sources.follow();
     for (push, link, date) in pushes {
-        for input in [Some(push), Some(link), date].into_iter().flatten() {
+        for input in [Some(push), link, date].into_iter().flatten() {
             if let Some(lookup) = sources.live.get(&input) {
                 let value = if input == push { lookup.value } else { input };
                 return Err(crate::i18n::status_args(

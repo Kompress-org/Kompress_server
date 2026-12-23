@@ -15,7 +15,6 @@ use common::proto::kompress::table_definition::{
 enum Hold {
     Frozen,
     Owner,
-    Journal,
     Period,
     Sale,
 }
@@ -69,7 +68,7 @@ impl Fixture {
             .unwrap();
     }
 
-    async fn january(&self) -> i64 {
+    pub(super) async fn january(&self) -> i64 {
         crate::app::install_exchange_rate_sources().unwrap();
         self.enable(&["accounting", "exchange_rates"]).await;
         post_table_definition(
@@ -131,7 +130,7 @@ impl Fixture {
 async fn invoice(pool: sqlx::PgPool, hold: Hold, chosen: bool) {
     let f = Fixture::new(pool).await;
     let period = match hold {
-        Hold::Journal | Hold::Period => Some(f.january().await),
+        Hold::Period => Some(f.january().await),
         Hold::Sale => {
             f.enable(&["sales"]).await;
             None
@@ -269,7 +268,7 @@ async fn invoice(pool: sqlx::PgPool, hold: Hold, chosen: bool) {
             f.update("invoice", id, vec![("state", text("confirmed"))])
                 .await
         }
-        Hold::Journal | Hold::Period => {
+        Hold::Period => {
             let other = f.insert("customer", vec![("name", text("B"))]).await;
             let mut credit = data(other);
             credit.extend([
@@ -278,11 +277,12 @@ async fn invoice(pool: sqlx::PgPool, hold: Hold, chosen: bool) {
                 ("credit", eur("100")),
             ]);
             f.insert("invoice", credit).await;
+            let (schema, table) = f.ids("invoice").await;
             let journal_id = sqlx::query_scalar(
                 "SELECT journal_book_id FROM journal_lines
-                 WHERE source_table_definition_id = $1 AND source_record_id = $2 AND NOT deleted LIMIT 1",
+                 WHERE schema_id = $1 AND source_table_definition_id = $2 AND source_record_id = $3 AND NOT deleted LIMIT 1",
             )
-                .bind(f.ids("invoice").await.1).bind(id).fetch_one(f.pool.pool()).await.unwrap();
+            .bind(schema).bind(table).bind(id).fetch_one(f.pool.pool()).await.unwrap();
             accounting::close_journal(
                 &f.pool,
                 CloseJournalRequest {
@@ -293,18 +293,16 @@ async fn invoice(pool: sqlx::PgPool, hold: Hold, chosen: bool) {
             )
             .await
             .unwrap();
-            if hold == Hold::Period {
-                accounting::close_accounting_period(
-                    &f.pool,
-                    CloseAccountingPeriodRequest {
-                        period_id: period.unwrap(),
-                        ..Default::default()
-                    },
-                    Uuid::nil(),
-                )
-                .await
-                .unwrap();
-            }
+            accounting::close_accounting_period(
+                &f.pool,
+                CloseAccountingPeriodRequest {
+                    period_id: period.unwrap(),
+                    ..Default::default()
+                },
+                Uuid::nil(),
+            )
+            .await
+            .unwrap();
         }
     }
     let before = f.history("invoice", id).await;
@@ -336,6 +334,16 @@ async fn invoice(pool: sqlx::PgPool, hold: Hold, chosen: bool) {
         .await;
         assert_eq!(f.read("invoice", id, "unpaid").await, "100.00");
         f.choose("invoice", &["paid"]).await.unwrap();
+        if hold == Hold::Sale {
+            let (schema, table) = f.ids("invoice").await;
+            let locked: Vec<String> = sqlx::query_scalar(
+                "SELECT locked_columns FROM table_row_locks
+                 WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3 AND owner_module = 'sales'",
+            )
+            .bind(schema).bind(table).bind(id).fetch_one(f.pool.pool()).await.unwrap();
+            assert!(locked.contains(&f.physical("invoice", "unpaid").await));
+            assert!(!locked.contains(&f.physical("invoice", "paid").await));
+        }
         f.formula("invoice", "unpaid", due).await;
         f.insert("payment", pay("10")).await;
         assert_eq!(f.read("invoice", id, "paid").await, "110.00");
@@ -351,10 +359,6 @@ async fn frozen_row(pool: sqlx::PgPool) {
 #[sqlx::test(migrations = false)]
 async fn frozen_owner(pool: sqlx::PgPool) {
     invoice(pool, Hold::Owner, true).await
-}
-#[sqlx::test(migrations = false)]
-async fn closed_journal(pool: sqlx::PgPool) {
-    invoice(pool, Hold::Journal, true).await
 }
 #[sqlx::test(migrations = false)]
 async fn closed_period(pool: sqlx::PgPool) {
@@ -438,7 +442,10 @@ async fn a_journal_column_and_the_setting_exclude_each_other(pool: sqlx::PgPool)
     .unwrap();
     tx.commit().await.unwrap();
     let refused = f.choose("entry", &["number"]).await.unwrap_err();
+    assert_eq!(refused.code(), Code::InvalidArgument);
     assert_eq!(refused.message(), error.message());
+    f.formula("entry", "title", r#"(string-append "I" "1")"#).await;
+    f.choose("entry", &["title"]).await.unwrap();
 }
 
 #[sqlx::test(migrations = false)]
