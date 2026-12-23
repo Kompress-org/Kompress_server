@@ -32,7 +32,7 @@ fn row<'a>(table: &str, data: Vec<(&str, CellWrite)>) -> TransactionalInsert<'a>
 
 impl Fixture {
     /// Previews and applies a restore. Returns false when nothing is offered.
-    async fn restore(&self, table: &str, id: i64) -> bool {
+    pub(super) async fn restore(&self, table: &str, id: i64) -> bool {
         let mut request = LookupRestoreRequest {
             profile_name: PROFILE.into(),
             table_name: table.into(),
@@ -50,7 +50,7 @@ impl Fixture {
     }
 
     /// Module setup rows accept no unknown user, so none is named.
-    async fn set_up(&self, table: &str, data: Vec<(&str, CellWrite)>) -> i64 {
+    pub(super) async fn set_up(&self, table: &str, data: Vec<(&str, CellWrite)>) -> i64 {
         crate::tables_data::post_table_data(
             &self.pool,
             PostTableDataRequest {
@@ -106,7 +106,7 @@ impl Fixture {
         requires_serializable_insert(&mut connection, &[table]).await.unwrap()
     }
 
-    async fn column_id(&self, table: &str, name: &str) -> i64 {
+    pub(super) async fn column_id(&self, table: &str, name: &str) -> i64 {
         sqlx::query_scalar(
             "SELECT id FROM table_definition_columns WHERE table_definition_id = $1 AND display_name = $2",
         )
@@ -280,7 +280,7 @@ async fn a_posting_passes_a_locked_result_it_does_not_change(pool: sqlx::PgPool)
 
 /// Sales with one draft document over two pieces of a product for 10 EUR.
 /// Returns the product, the document and its line.
-async fn sale(f: &Fixture, workflow: &str) -> [i64; 3] {
+pub(super) async fn sale(f: &Fixture, workflow: &str) -> [i64; 3] {
     sqlx::query("INSERT INTO schemas (name) VALUES ($1)")
         .bind(PROFILE)
         .execute(f.pool.pool())

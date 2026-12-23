@@ -4,6 +4,7 @@ mod configuration;
 pub mod grpc;
 mod model;
 mod rules;
+pub(crate) use rules::refresh_document_locks;
 mod schema;
 mod storage;
 mod tables;

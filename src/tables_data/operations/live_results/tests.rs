@@ -663,6 +663,7 @@ async fn formulas_that_never_settle_are_refused(pool: sqlx::PgPool) {
 
 mod holds;
 mod history;
+mod chosen;
 
 fn posted(name: &str, targets: &[(&str, &str)]) -> ColumnDefinition {
     let posting = |&(link, target): &(&str, &str)| LedgerPostingDefinition {
