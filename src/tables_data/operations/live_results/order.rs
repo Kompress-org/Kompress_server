@@ -10,6 +10,7 @@ use uuid::Uuid;
 use super::super::write_pipeline::WriteSchema;
 use super::{Change, Changed, Readers, Review, Saving, refresh};
 use crate::ledgers::TouchedTarget;
+use crate::tables_data::row_locks::ResultColumns;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Output {
@@ -68,7 +69,10 @@ impl Engine {
         let Some(row) = &self.rows[&work.row] else {
             return Ok(false);
         };
-        Ok(!matches!(&work.output, Output::Script(name) if row.held.contains(name)))
+        Ok(match &work.output {
+            Output::Script(name) => row.scope.allows(name) && !row.held.contains(name),
+            Output::Posting(_) | Output::Convert(_) => matches!(row.scope, ResultColumns::Open),
+        })
     }
 
     fn cycle(&self, work: &Work) -> Status {
@@ -94,7 +98,11 @@ impl Engine {
             let (table, id) = work.row;
             let row = self.rows[&work.row].as_ref().unwrap();
             let schema = &self.schemas[&table];
-            let mut possible = self.readers.targets(tx, &work).await?;
+            let mut possible = if matches!(row.scope, ResultColumns::Open) {
+                self.readers.targets(tx, &work).await?
+            } else {
+                Vec::new()
+            };
             match &work.output {
                 Output::Script(name) if !row.manual.contains(name) => {
                     let columns = BTreeSet::from([name.clone()]);
@@ -242,6 +250,53 @@ pub(super) async fn run(
     engine.finished.extend(source);
     engine.touched.extend(balances);
     engine.dirty = engine.readers.stale(tx, changes).await?;
+    settle(tx, engine, membership, actor, saves, review).await
+}
+
+/// A policy change resumes only the newly selected formulas on waiting rows.
+/// Ledger columns receive their values from postings, never from this scan.
+pub(super) async fn newly_live(
+    tx: &mut Transaction<'_, Postgres>,
+    table: i64,
+    mut added: BTreeSet<String>,
+) -> Result<(), Status> {
+    if added.is_empty() {
+        return Ok(());
+    }
+    let schema = refresh::load_schema(tx, table).await?;
+    added.retain(|column| schema.has_script(column));
+    if added.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM {} current_rows WHERE NOT deleted ORDER BY id", schema.source.read_sql(),
+    )))
+    .fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    let mut engine = Engine::default();
+    let written = super::take(tx).await?;
+    engine.dirty = engine.readers.stale(tx, written).await?;
+    for id in ids {
+        if let Some(row) = refresh::open(tx, &schema, id, false).await?
+            && matches!(row.scope, ResultColumns::Chosen(_))
+        {
+            engine.rows.insert((table, id), Some(row));
+            engine.dirty.extend(added.iter().map(|name| (Work {
+                row: (table, id), output: Output::Script(name.clone()),
+            }, false)));
+        }
+    }
+    engine.schemas.insert(table, schema);
+    settle(tx, engine, false, None, &mut BTreeMap::new(), &mut Review::default()).await.map(|_| ())
+}
+
+async fn settle(
+    tx: &mut Transaction<'_, Postgres>,
+    mut engine: Engine,
+    membership: bool,
+    actor: Option<Uuid>,
+    saves: &mut BTreeMap<TouchedTarget, Saving<'_>>,
+    review: &mut Review<'_>,
+) -> Result<BTreeSet<TouchedTarget>, Status> {
     let mut sums = if membership {
         engine.dirty.keys().cloned().collect()
     } else {

@@ -6,14 +6,14 @@ use common::proto::kompress::tables_data::{
 };
 
 #[derive(Debug, PartialEq)]
-struct History {
+pub(super) struct History {
     version: i64,
     saved: i64,
     changed: Option<jiff::Timestamp>,
 }
 
 impl Fixture {
-    async fn history(&self, table: &str, id: i64) -> History {
+    pub(super) async fn history(&self, table: &str, id: i64) -> History {
         let definition = self.ids(table).await.1;
         let source = table_source::load(self.pool.pool(), definition)
             .await
@@ -34,7 +34,7 @@ impl Fixture {
         }
     }
 
-    async fn save(&self, table: &str, id: i64) -> i64 {
+    pub(super) async fn save(&self, table: &str, id: i64) -> i64 {
         row_versioning::save_row_version(
             &self.pool,
             SaveRowVersionRequest {
@@ -194,7 +194,7 @@ async fn quantity_edit_preserves_the_line_and_owner_once(pool: sqlx::PgPool) {
     assert_eq!(f.read("orders", order, "total").await, "36");
 }
 
-async fn editor(f: &Fixture) -> Uuid {
+pub(super) async fn editor(f: &Fixture) -> Uuid {
     let actor = sqlx::query_scalar(
         "INSERT INTO users (username, role, phone_country) VALUES ('editor', 'accountant', 'SK') RETURNING id",
     ).fetch_one(f.pool.pool()).await.unwrap();

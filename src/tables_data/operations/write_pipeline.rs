@@ -39,7 +39,7 @@ use crate::table_definition::lifecycle_policy::{
 };
 use crate::table_definition::models::{ColumnDeclaration, is_ledger_backed};
 use crate::table_script::derived::DerivedModel;
-use crate::table_validation::runtime::{load_runtime_validations, validate_post_input};
+use crate::table_validation::runtime::{load_runtime_validations, validate_post_input, validate_put_input};
 use crate::tables_data::row_locks::{self, OwnerChain};
 
 use super::link_projections::{self, LinkWrites, OverridableValue};
@@ -94,6 +94,10 @@ impl WriteSchema {
                 .filter(|name| later.contains(*name)).cloned().collect();
         }
         Ok(schema)
+    }
+
+    pub fn has_script(&self, name: &str) -> bool {
+        self.scripts.iter().any(|script| script.target_column == name)
     }
 
     pub fn needs_settlement(&self) -> bool {
@@ -199,6 +203,20 @@ impl WriteSchema {
             derived,
             copies,
         })
+    }
+
+    /// Waiting rows validate only the new results, without business write hooks.
+    pub async fn validate_chosen(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        original: ExistingRow<'_>,
+        changes: &PhysicalRow<Cell>,
+    ) -> Result<(), Status> {
+        validate_put_input(&self.validations, &self.storage, changes)?;
+        row_currency::hold_locked_sources(tx, self.id, &self.mappings, changes, Some(original.data)).await?;
+        row_currency::guard_source_currency_change(
+            tx, self.id, original.id, &self.mappings, original.data, changes,
+        ).await
     }
 
     pub async fn settled<'a>(

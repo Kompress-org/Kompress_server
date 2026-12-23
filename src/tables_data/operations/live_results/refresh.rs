@@ -18,10 +18,11 @@ use crate::error::internal;
 use crate::ledgers::{TouchedTarget, posting};
 use crate::tables_data::operations::write_pipeline::{ExistingRow, WriteSchema, WriteTarget};
 use crate::tables_data::operations::link_positions;
-use crate::tables_data::row_locks::{self, RowMutationKind};
+use crate::tables_data::row_locks::{self, ResultColumns, RowMutationKind};
 
 pub(super) struct Row {
     pub(super) document: TouchedTarget,
+    pub(super) scope: ResultColumns,
     pub(super) before: PhysicalRow<Cell>,
     revision: i64,
     pub(super) held: HashSet<String>,
@@ -126,28 +127,35 @@ pub(super) async fn open(
     };
     let table = &schema.table;
     let source = &schema.source;
-    // A frozen row, and a row whose owner is frozen, keeps every result.
-    let open = row_locks::guard_row_mutation(
-        tx, table.schema_id, schema.id, id, &[], RowMutationKind::Update,
-    )
-    .await;
-    if allowed(open)?.is_none() {
+    let Some((mut scope, owners)) = allowed(row_locks::result_columns(
+        tx, table.schema_id, schema.id, id, &schema.lifecycle,
+    ).await)? else {
+        return Ok(None);
+    };
+    if matches!(scope, ResultColumns::Open) && !editing
+        && capabilities::registry().holds_row(tx, &context(schema, &source.read_sql()), id).await?
+    {
+        scope = ResultColumns::Chosen(schema.lifecycle.live_when_locked.clone());
+    }
+    if matches!(&scope, ResultColumns::Chosen(live) if live.is_empty()) {
         return Ok(None);
     }
-    let owner = row_locks::guard_stored_owners(tx, source, schema.id, &schema.lifecycle, id).await;
-    let Some(owners) = allowed(owner)? else { return Ok(None) };
     let document = super::document(schema.id, id, owners.as_ref());
-    if !editing && capabilities::registry().holds_row(tx, &context(schema, &source.read_sql()), id).await? {
-        return Ok(None);
-    }
-    let saved = conversion::read_saved(tx, &schema.conversions, &currencies, source, id).await?;
+    let saved = if matches!(scope, ResultColumns::Open) {
+        conversion::read_saved(tx, &schema.conversions, &currencies, source, id).await?
+    } else {
+        Vec::new()
+    };
     let held = row_locks::held_columns(tx, table.schema_id, schema.id, id).await?;
     let manual = super::super::value_overrides::overridden_columns(&mut **tx, schema.id, id).await?;
-    Ok(Some(Row { document, before, revision, held, manual, saved, currencies, changed: BTreeSet::new() }))
+    Ok(Some(Row { document, scope, before, revision, held, manual, saved, currencies, changed: BTreeSet::new() }))
 }
 
 impl Row {
     pub(super) fn conversions(&self, schema: &WriteSchema, columns: &BTreeSet<String>) -> BTreeSet<String> {
+        if !matches!(self.scope, ResultColumns::Open) {
+            return BTreeSet::new();
+        }
         conversion::outputs_reached(
             &schema.conversions, &self.saved, columns, schema.source.history() == HistoryPolicy::ManagedVersions,
         )
@@ -243,8 +251,8 @@ impl Row {
             let columns = changed.iter().cloned().collect::<BTreeSet<_>>();
             let converted = self.conversions(schema, &columns);
             let affected = columns.iter().chain(&converted).cloned().collect::<Vec<_>>();
-            let guard = row_locks::guard_row_mutation(
-                tx, table.schema_id, schema.id, id, &affected, RowMutationKind::Update,
+            let guard = self.scope.guard(
+                tx, table.schema_id, schema.id, id, &affected,
             ).await;
             if allowed(guard)?.is_none() {
                 return Ok(ledgers);
@@ -260,12 +268,14 @@ impl Row {
             self.changed.extend(written.changes().keys().cloned());
             written
         };
-        if let Some(effects) = effects.as_deref_mut() {
-            effects.capture(tx, table, id, written.effective()).await?;
-        }
-        ledgers = written.reconcile_scripts(tx, &table.schema_name).await?;
-        if saving.is_none() && changed.is_empty() && !ledgers.is_empty() && let Some(effects) = effects {
-            effects.references.push((schema.id, id, self.revision));
+        if matches!(self.scope, ResultColumns::Open) {
+            if let Some(effects) = effects.as_deref_mut() {
+                effects.capture(tx, table, id, written.effective()).await?;
+            }
+            ledgers = written.reconcile_scripts(tx, &table.schema_name).await?;
+            if saving.is_none() && changed.is_empty() && !ledgers.is_empty() && let Some(effects) = effects {
+                effects.references.push((schema.id, id, self.revision));
+            }
         }
         if let Some(save) = saving {
             written.collect_review(save);
@@ -289,17 +299,22 @@ impl Row {
         let changes = PhysicalRow::from_storage(self.changed.iter()
             .map(|column| (column.clone(), effective[column].clone())).collect());
         let original = ExistingRow { id, revision: self.revision, data: &self.before };
-        let evaluated = schema.settled(tx, original, effective, changes).await
-            .map_err(|status| refused(schema, id, status))?;
-        let (validated, _) = evaluated.validate(tx, context, actor, None).await
-            .map_err(|status| refused(schema, id, status))?;
-        super::hooks::run(
-            tx,
-            &RowContext {
-                table: context, mutation: RowMutation::Update, record_id: Some(id), revision,
-                actor_id: actor, previous: Some(&self.before), changes: Some(validated.changes()), options: None,
-            },
-        ).await?;
+        if matches!(self.scope, ResultColumns::Open) {
+            let evaluated = schema.settled(tx, original, effective, changes).await
+                .map_err(|status| refused(schema, id, status))?;
+            let (validated, _) = evaluated.validate(tx, context, actor, None).await
+                .map_err(|status| refused(schema, id, status))?;
+            super::hooks::run(
+                tx,
+                &RowContext {
+                    table: context, mutation: RowMutation::Update, record_id: Some(id), revision,
+                    actor_id: actor, previous: Some(&self.before), changes: Some(validated.changes()), options: None,
+                },
+            ).await?;
+        } else {
+            schema.validate_chosen(tx, original, &changes).await
+                .map_err(|status| refused(schema, id, status))?;
+        }
         crate::search::enqueue_search_index_job(
             tx, &table.schema_name, &table.table_name, id, crate::search::SearchIndexOperation::Upsert,
         ).await.map_err(internal)?;
