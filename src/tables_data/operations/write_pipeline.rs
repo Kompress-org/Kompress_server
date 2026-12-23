@@ -189,18 +189,7 @@ impl WriteSchema {
         &self,
         (data, modes): (PhysicalRow<Cell>, HashMap<String, OverrideWrite>),
     ) -> Result<ParsedWrite<'_>, Status> {
-        self.parse_for(None, (data, modes))
-    }
-
-    pub fn parse_for(
-        &self,
-        row_id: Option<i64>,
-        (data, mut modes): (PhysicalRow<Cell>, HashMap<String, OverrideWrite>),
-    ) -> Result<ParsedWrite<'_>, Status> {
-        modes.retain(|name, _| self.derived.applies_to(name, row_id));
-        value_overrides::validate_modes(&modes, &data, &self.names, |name| {
-            self.target(name).filter(|_| self.derived.applies_to(name, row_id))
-        })?;
+        value_overrides::validate_modes(&modes, &data, &self.names, |name| self.target(name))?;
         Ok(ParsedWrite {
             schema: self,
             data,
@@ -350,20 +339,6 @@ impl<'a> ParsedWrite<'a> {
             WriteTarget::Update(row) => Some(row),
             _ => None,
         };
-        if let Some(row) = existing {
-            for script in &schema.scripts {
-                let name = &script.target_column;
-                if !schema.derived.applies_to(name, Some(row.id))
-                    && let Some(value) = self.data.remove(name)
-                    && !row.data.get(name).is_some_and(|stored| stored.same_value(&value))
-                {
-                    return Err(crate::i18n::status_args(
-                        tonic::Code::FailedPrecondition, "server-formula-new-records",
-                        &[("column", schema.names.alias(name)?.to_owned())],
-                    ));
-                }
-            }
-        }
         let previous = existing.map(|row| row.data);
         let mut links = link_projections::resolve_writes_with_versions(
             tx, schema.id, &self.data, previous, accepted,
@@ -584,9 +559,7 @@ impl<'a> EvaluatedRow<'a> {
             row_currency::hold_locked_sources(tx, schema.id, &schema.mappings, &row.changes, None)
                 .await?;
         } else {
-            let validations = schema.validations.iter()
-                .filter(|(name, _)| schema.derived.applies_to(name, row.existing.map(|stored| stored.id)));
-            validate_post_input(validations, &schema.storage, &row.effective)?;
+            validate_post_input(&schema.validations, &schema.storage, &row.effective)?;
         }
 
         crate::modules::company_directory::check_company_sources(

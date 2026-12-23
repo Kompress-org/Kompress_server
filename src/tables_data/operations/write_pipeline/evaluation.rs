@@ -23,7 +23,6 @@ impl<'a> ResolvedRow<'a> {
         evaluation: Evaluation,
     ) -> Result<EvaluatedRow<'a>, Status> {
         let schema = self.row.schema;
-        let row_id = self.row.existing.map(|row| row.id);
         if self.row.existing.is_some() {
             check_extensions(schema, &self.row.effective)?;
         }
@@ -37,7 +36,6 @@ impl<'a> ResolvedRow<'a> {
                 .check_presence(
                     tx,
                     schema.id,
-                    row_id,
                     &schema.validations,
                     &self.row.effective,
                     &mut linked,
@@ -46,9 +44,6 @@ impl<'a> ResolvedRow<'a> {
         }
         let mut timings = ScriptTimings::default();
         for script in &schema.scripts {
-            if !schema.derived.applies_to(&script.target_column, row_id) {
-                continue;
-            }
             self.evaluate_one(tx, script, evaluation, &mut linked, &mut timings)
                 .await?;
         }

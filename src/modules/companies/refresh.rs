@@ -132,7 +132,7 @@ async fn offers(
                 script.id IS NOT NULL AS manual_link
          FROM {} r JOIN company_directory d ON d.schema_id = $1 AND d.id = r.{}
          LEFT JOIN table_scripts script ON script.table_definitions_id = $5
-              AND script.target_column = $6 AND script.enforcement = $8 AND r.id > script.applies_after_id
+              AND script.target_column = $6 AND script.enforcement = $8
          WHERE NOT r.deleted AND NOT d.deleted AND r.id > $2 AND ($3::bigint IS NULL OR r.id = $3)
            AND (d.registry_missing OR (
                d.version > r.{version}
@@ -211,11 +211,9 @@ pub(super) async fn list(
         return Err(Status::aborted("The company table changed"));
     }
     let mut page = offers(&mut tx, &link, input.after_row_id, limit + 1, None).await?;
-    let review_after = if !page.is_empty() && link.supports_review {
-        owner_move::review_links(&mut tx, link.table_id).await?.into_iter()
-            .find(|candidate| candidate.physical_name == link.column)
-            .and_then(|candidate| candidate.review_after)
-    } else { None };
+    let requires_impact_review = !page.is_empty() && link.supports_review
+        && owner_move::review_links(&mut tx, link.table_id).await?.iter()
+            .any(|candidate| candidate.physical_name == link.column);
     tx.commit().await.map_err(db)?;
     let mut response = ListCompanyUpdatesResponse::default();
     if page.is_empty() { return Ok(response) }
@@ -244,7 +242,6 @@ pub(super) async fn list(
         let missing = offer.outcome == CompanyCheckOutcome::NotFound;
         let available = resolved.status() == ResolvedTableLinkStatus::Superseded
             && resolved.newer.as_ref().is_some_and(|newer| newer.version == proposal.proposed_version);
-        let requires_impact_review = review_after.is_some_and(|after| proposal.row_id > after);
         response.updates.push(CompanyUpdate {
             row_id: proposal.row_id,
             source: offer.source.into(),

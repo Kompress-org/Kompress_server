@@ -20,10 +20,10 @@ use crate::table_script::derived::{DerivedModel, Input};
 struct LinkReader {
     table: i64,
     link: String,
-    /// A changed linked value can affect any script on the linking table.
-    scripts_after: Option<i64>,
-    /// Direct reads through the link, with the first formula boundary for each column.
-    script_reads: Vec<(String, i64)>,
+    /// The linking table has scripts, so a changed linked value matters to it.
+    scripted: bool,
+    /// Target columns its scripts read through the link.
+    script_reads: Vec<String>,
     values: LinkReads,
 }
 
@@ -31,7 +31,6 @@ struct LinkReader {
 struct SumReader {
     owner: i64,
     owner_schema: String,
-    applies_after_id: i64,
     column: Option<String>,
     path: Vec<RelationshipHop>,
 }
@@ -122,7 +121,7 @@ impl Readers {
             for sum in &readers.sums {
                 for position in sum.positions(&readers.name, &change.changed) {
                     let owners = sum.owners(tx, position, &change).await?;
-                    for row in owners.into_iter().filter(|row| *row > sum.applies_after_id) {
+                    for row in owners {
                         stale.entry((sum.owner, row)).or_insert(false);
                     }
                 }
@@ -131,18 +130,13 @@ impl Readers {
             let Changed::Columns(columns) = &change.changed else { continue };
             for link in &readers.links {
                 let values = link.values.changed_live_values(columns).collect::<Vec<_>>();
-                let after = if values.is_empty() {
-                    let Some(after) = link.script_reads.iter()
-                        .filter(|(name, _)| columns.contains(name))
-                        .map(|(_, after)| *after).min()
-                    else { continue };
-                    Some(after)
-                } else {
-                    link.scripts_after
-                };
+                let read = link.scripted && link.script_reads.iter().any(|name| columns.contains(name));
+                if values.is_empty() && !read {
+                    continue;
+                }
                 let rows = link.rows(tx, &change.rows).await?;
-                if let Some(after) = after {
-                    for &row in rows.iter().filter(|&&row| row > after) {
+                if link.scripted {
+                    for &row in &rows {
                         *stale.entry((link.table, row)).or_insert(false) |= change.lookup_only;
                     }
                 }
@@ -220,13 +214,11 @@ async fn load(tx: &mut Transaction<'_, Postgres>, table: i64) -> Result<TableRea
         .await
         .and_then(crate::catalog::repo::required)
         .map_err(internal)?;
-    let rows: Vec<(i64, i64, String, Option<i64>, Vec<(String, i64)>)> = sqlx::query_as(
+    let rows: Vec<(i64, i64, String, bool, Vec<String>)> = sqlx::query_as(
         "SELECT link.column_id, reader.id, link_column.physical_name,
-                (SELECT MIN(applies_after_id) FROM table_scripts WHERE table_definitions_id = reader.id),
-                ARRAY(SELECT ROW(dependency.context_info ->> 'column', MIN(script.applies_after_id))
-                      FROM script_dependencies dependency JOIN table_scripts script ON script.id = dependency.script_id
-                      WHERE dependency.link_column_id = link.column_id AND dependency.dependency_type = 'column_access'
-                      GROUP BY dependency.context_info ->> 'column')
+                EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = reader.id),
+                ARRAY(SELECT DISTINCT dependency.context_info ->> 'column' FROM script_dependencies dependency
+                      WHERE dependency.link_column_id = link.column_id AND dependency.dependency_type = 'column_access')
          FROM table_definition_links link
          JOIN active_table_definitions reader ON reader.id = link.source_table_id
          JOIN table_definition_columns link_column ON link_column.id = link.column_id
@@ -239,15 +231,14 @@ async fn load(tx: &mut Transaction<'_, Postgres>, table: i64) -> Result<TableRea
     .await
     .map_err(internal)?;
     let mut links = Vec::with_capacity(rows.len());
-    for (column, reader, link, scripts_after, script_reads) in rows {
+    for (column, reader, link, scripted, script_reads) in rows {
         let values = link_reads::load(&mut **tx, column).await.map_err(internal)?;
-        links.push(LinkReader { table: reader, link, scripts_after, script_reads, values });
+        links.push(LinkReader { table: reader, link, scripted, script_reads, values });
     }
     // A path names its tables, and names resolve in the owner's profile.
-    let rows: Vec<(i64, String, i64, serde_json::Value)> = sqlx::query_as(
-        "SELECT owner.id, owner_schema.name, script.applies_after_id, dependency.context_info
+    let rows: Vec<(i64, String, serde_json::Value)> = sqlx::query_as(
+        "SELECT owner.id, owner_schema.name, dependency.context_info
          FROM script_dependencies dependency
-         JOIN table_scripts script ON script.id = dependency.script_id
          JOIN active_table_definitions owner ON owner.id = dependency.source_table_id
          JOIN schemas owner_schema ON owner_schema.id = owner.schema_id
          JOIN active_table_definitions written ON written.id = $1
@@ -262,13 +253,13 @@ async fn load(tx: &mut Transaction<'_, Postgres>, table: i64) -> Result<TableRea
     .await
     .map_err(internal)?;
     let mut sums = Vec::with_capacity(rows.len());
-    for (owner, owner_schema, applies_after_id, context) in rows {
+    for (owner, owner_schema, context) in rows {
         let ScriptDependencyContext::RelatedAggregate { column, path, .. } =
             serde_json::from_value(context).map_err(internal)?
         else {
             return Err(internal("Aggregate dependency has column context"));
         };
-        sums.push(SumReader { owner, owner_schema, applies_after_id, column, path });
+        sums.push(SumReader { owner, owner_schema, column, path });
     }
     let model = DerivedModel::load(tx, table).await?;
     Ok(TableReaders { name, links, sums, model })

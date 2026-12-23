@@ -16,7 +16,6 @@ use tonic::Status;
 
 struct RequestedAggregate {
     result_column: String,
-    applies_after_id: Option<i64>,
     operation: AggregateOperation,
     target_table: String,
     column: Option<String>,
@@ -91,7 +90,6 @@ pub async fn hydrate_script_dependencies(
                   dependency.link_column_id,
                   dependency.context_info, column_meta.physical_name AS "physical_name?",
                   column_meta.field_type AS "field_type?", column_meta.currency,
-                  input_script.applies_after_id AS "applies_after_id?",
                   column_meta.physical_name AS "physical_column?",
                   link_column.physical_name AS "link_column?"
            FROM table_scripts script
@@ -100,18 +98,14 @@ pub async fn hydrate_script_dependencies(
            LEFT JOIN table_definition_columns column_meta
              ON column_meta.table_definition_id = target.id
             AND column_meta.physical_name = dependency.context_info->>'column'
-           LEFT JOIN table_scripts input_script
-             ON input_script.table_definitions_id = target.id AND input_script.target_column = column_meta.physical_name
            LEFT JOIN table_definition_columns link_column
              ON link_column.id = dependency.link_column_id
            WHERE script.schema_id = $1
              AND script.target_table = $2
-             AND ($3::bigint <= 0 OR script.applies_after_id < $3)
              AND dependency.dependency_type IN ('column_access', 'related_aggregate')
            ORDER BY dependency.id"#,
         schema_id,
         &request.table_name,
-        request.row_id,
     )
     .fetch_all(&mut *transaction)
     .await
@@ -223,7 +217,6 @@ pub async fn hydrate_script_dependencies(
                 if seen_aggregates.insert(key) {
                     requested_aggregates.push(RequestedAggregate {
                         result_column: row.target_column,
-                        applies_after_id: row.applies_after_id,
                         operation,
                         target_table,
                         column,
@@ -265,7 +258,6 @@ pub async fn hydrate_script_dependencies(
             aggregate.field_type.as_ref(),
             aggregate.currency.as_deref(),
             result_currency.as_deref(),
-            aggregate.applies_after_id,
         )
         .await?;
         let counts = matches!(

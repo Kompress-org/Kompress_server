@@ -211,9 +211,6 @@ async fn recompute_table_rows(
 
         for script in &scripts {
             let target_column = &script.target_column;
-            if !derived_model.applies_to(target_column, Some(row_id)) {
-                continue;
-            }
             let Some(&target_storage) = storage_types.get(target_column) else {
                 continue;
             };

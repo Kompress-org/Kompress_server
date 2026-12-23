@@ -79,7 +79,6 @@ pub async fn prepare_script_context(
                   dependency.dependency_type AS "dependency_type: DependencyKind",
                   dependency.context_info,
                   column_meta.field_type AS "field_type?", column_meta.currency,
-                  input_script.applies_after_id AS "applies_after_id?",
                   link_column.physical_name AS "link_column?",
                   dependency.link_column_id, dependency.target_table_id
            FROM script_dependencies dependency
@@ -88,8 +87,6 @@ pub async fn prepare_script_context(
            LEFT JOIN table_definition_columns column_meta
              ON column_meta.table_definition_id = target.id
             AND column_meta.physical_name = dependency.context_info->>'column'
-           LEFT JOIN table_scripts input_script
-             ON input_script.table_definitions_id = target.id AND input_script.target_column = column_meta.physical_name
            LEFT JOIN table_definition_columns link_column
              ON link_column.id = dependency.link_column_id
            WHERE dependency.script_id = $1"#,
@@ -199,7 +196,6 @@ pub async fn prepare_script_context(
                     field_type.as_ref(),
                     currency.as_deref(),
                     target_money_currency.as_deref(),
-                    dependency.applies_after_id,
                 )
                 .await?;
                 if operation == AggregateOperation::Sum && field_type.as_ref().is_some_and(FieldType::is_money)
@@ -334,7 +330,7 @@ async fn explain_script_reads(
                 (Some((read_operation, anchor)), ScriptDependencyContext::RelatedAggregate { operation, column, via_table, path })
                     if table == read.table && operation == *read_operation && column.as_deref().unwrap_or_default() == read.column && via_table == *anchor => {
                     let count = aggregate_dependency_value(tx, schema_name, current_table, current_row_id, row_data,
-                        &table, AggregateOperation::CountRows, None, &path, None, None, None, None).await?;
+                        &table, AggregateOperation::CountRows, None, &path, None, None, None).await?;
                     let ScriptValue::Decimal(count) = count else {
                         return Err(crate::error::internal("Invalid aggregate row count"));
                     };
@@ -636,7 +632,6 @@ pub(crate) async fn aggregate_dependency_value(
     field_type: Option<&FieldType>,
     currency: Option<&str>,
     result_currency: Option<&str>,
-    applies_after_id: Option<i64>,
 ) -> Result<ScriptValue, Status> {
     let is_money_aggregate = field_type
         .is_some_and(|field_type| field_type.is_money())
@@ -683,17 +678,11 @@ pub(crate) async fn aggregate_dependency_value(
 
     let money_currency = if is_money_aggregate { currency.or(result_currency) } else { None };
 
-    let money_sum = is_money_aggregate && operation == AggregateOperation::Sum;
     if path.is_empty()
         && (current_row_id.is_none()
             || column.is_none()
             || column.is_some_and(|column| row_data.contains_key(column)))
     {
-        if money_sum && current_row_id.zip(applies_after_id).is_some_and(|(id, after)| id <= after)
-            && column.and_then(|name| row_data.get(name)).is_some_and(Cell::is_empty)
-        {
-            return empty_aggregate_value(operation, money_currency);
-        }
         return pending_current_row_aggregate_value(operation, column, row_data, field_type);
     }
 
@@ -764,11 +753,8 @@ pub(crate) async fn aggregate_dependency_value(
         AggregateOperation::Min | AggregateOperation::Max => field_type.map_or("", read_cast),
         _ => "",
     };
+    let money_sum = is_money_aggregate && operation == AggregateOperation::Sum;
     let sql = if money_sum {
-        // An empty cell predating its formula is not a missing amount.
-        let filter = applies_after_id.filter(|after| *after > 0)
-            .map(|after| format!(" WHERE value IS NOT NULL OR id > {after}"))
-            .unwrap_or_default();
         // Keep an incomplete group visible even when the currency check limits the result to two.
         let (currency, group) = if dynamic.is_some() {
             (", currency", " GROUP BY currency ORDER BY incomplete DESC LIMIT 2")
@@ -776,7 +762,7 @@ pub(crate) async fn aggregate_dependency_value(
             ("", "")
         };
         format!("SELECT {expression} AS value, COUNT(value) <> COUNT(*) AS incomplete{currency}
-                 FROM ({reachable}) reachable{filter}{group}")
+                 FROM ({reachable}) reachable{group}")
     } else if dynamic.is_some() {
         format!("SELECT {expression}{cast} AS value, currency FROM ({reachable}) reachable
                  WHERE value IS NOT NULL GROUP BY currency LIMIT 2")

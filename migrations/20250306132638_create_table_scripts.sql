@@ -8,7 +8,6 @@ CREATE TABLE table_scripts (
     target_column TEXT NOT NULL,
     target_column_type TEXT NOT NULL,
     script TEXT NOT NULL,
-    applies_after_id BIGINT NOT NULL DEFAULT 0,
     description TEXT,
     display_equation TEXT,
     enforcement TEXT NOT NULL DEFAULT 'strict' CHECK (enforcement IN ('strict', 'overridable')),

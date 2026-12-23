@@ -58,8 +58,8 @@ pub async fn load_runtime_validations(
     Ok(validations)
 }
 
-pub fn validate_post_input<'a>(
-    validations: impl IntoIterator<Item = (&'a String, &'a FieldValidation)>,
+pub fn validate_post_input(
+    validations: &HashMap<String, FieldValidation>,
     column_types: &HashMap<String, Storage>,
     request_data: &HashMap<String, Cell>,
 ) -> Result<(), Status> {

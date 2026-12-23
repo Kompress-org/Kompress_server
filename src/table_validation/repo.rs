@@ -189,13 +189,9 @@ pub(crate) async fn store_field_validation(
                     String::new()
                 };
             let empty: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT EXISTS (
-                     SELECT 1 FROM {} catalog_rows WHERE deleted = FALSE AND ({quoted} IS NULL{empty_text})
-                       AND NOT EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = $1
-                                       AND target_column = $2 AND applies_after_id >= catalog_rows.id)
-                 )",
+                "SELECT EXISTS (SELECT 1 FROM {} catalog_rows WHERE deleted = FALSE AND ({quoted} IS NULL{empty_text}))",
                 source.read_sql(),
-            ))).bind(table_id).bind(physical).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            ))).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if empty {
                 return Err(crate::i18n::status_args(
                     tonic::Code::FailedPrecondition,

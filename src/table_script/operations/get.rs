@@ -123,7 +123,6 @@ pub async fn get_table_scripts(
             dependencies: response_dependencies,
             enforcement: script.enforcement.to_proto(),
             display_equation: script.display_equation.unwrap_or_default(),
-            applies_after_id: script.applies_after_id,
         });
     }
 
