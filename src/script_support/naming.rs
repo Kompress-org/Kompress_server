@@ -172,6 +172,14 @@ impl ScriptNaming {
     }
 
     fn rewrite(&self, script: &str, direction: Direction) -> Result<String, Status> {
+        Self::rewrite_names(script, Rewrite::Columns(self, direction))
+    }
+
+    pub(crate) fn rename_aggregate_table(script: &str, old: &str, new: &str) -> Result<String, Status> {
+        Self::rewrite_names(script, Rewrite::Table { old, new })
+    }
+
+    fn rewrite_names(script: &str, rewrite: Rewrite<'_>) -> Result<String, Status> {
         let expressions = Parser::parse(script).map_err(|error| {
             crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
@@ -181,9 +189,8 @@ impl ScriptNaming {
         })?;
 
         let mut collector = EditCollector {
-            naming: self,
+            rewrite,
             source: script,
-            direction,
             edits: Vec::new(),
             error: None,
         };
@@ -223,15 +230,20 @@ impl ScriptNaming {
     }
 }
 
-/// Notes where every column name sits in the source, and what belongs there.
+#[derive(Clone, Copy)]
+enum Rewrite<'a> {
+    Columns(&'a ScriptNaming, Direction),
+    Table { old: &'a str, new: &'a str },
+}
+
+/// Notes where each name sits in the source, and what belongs there.
 ///
 /// Traversal is Steel's own, so a call reaches this wherever it is written --
 /// inside an `if`, a `let`, an arithmetic expression -- and quoted data never
 /// does, because quoted data is not code.
 struct EditCollector<'a> {
-    naming: &'a ScriptNaming,
+    rewrite: Rewrite<'a>,
     source: &'a str,
-    direction: Direction,
     edits: Vec<SourceEdit>,
     error: Option<Status>,
 }
@@ -245,9 +257,32 @@ impl EditCollector<'_> {
         else {
             return;
         };
+        let (naming, direction) = match self.rewrite {
+            Rewrite::Columns(naming, direction) => (naming, direction),
+            Rewrite::Table { old, new } => {
+                let indices = match function {
+                    "steel_related_aggregate" => [2, 4],
+                    "steel_related_count_rows" | "steel_related_exists" => [1, 2],
+                    _ => return,
+                };
+                for index in indices {
+                    match literal_at(list, index) {
+                        Ok((written, (start, end))) if written == old => self.edits.push(SourceEdit {
+                            start, end, replacement: requote(self.source.get(start..end), new),
+                        }),
+                        Ok(_) => {}
+                        Err(error) => {
+                            self.error = Some(error);
+                            return;
+                        }
+                    }
+                }
+                return;
+            }
+        };
         for (index, role) in &call.named_columns {
             let noted = literal_at(list, *index).and_then(|(written, (start, end))| {
-                let replacement = self.naming.rename(list, *role, &written, self.direction)?;
+                let replacement = naming.rename(list, *role, &written, direction)?;
                 Ok(SourceEdit {
                     start,
                     end,

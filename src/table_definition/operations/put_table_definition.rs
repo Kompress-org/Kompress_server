@@ -311,6 +311,61 @@ async fn execute_put(
     })
 }
 
+async fn rename_script_tables(
+    tx: &mut Transaction<'_, Postgres>,
+    schema: i64,
+    table: i64,
+    old: &str,
+    new: &str,
+) -> Result<(), Status> {
+    use crate::error::internal;
+    use crate::script_support::naming::ScriptNaming;
+    use crate::table_script::dependencies::{DependencyKind, ScriptDependencyContext};
+
+    // A table can be an intermediate hop without being either endpoint.
+    // Aggregate paths are resolved entirely within the script's schema.
+    let rows = sqlx::query!(
+        "SELECT d.id, d.script_id, d.target_table_id, d.context_info, s.script
+         FROM script_dependencies d JOIN table_scripts s ON s.id = d.script_id
+         WHERE s.schema_id = $1 AND d.dependency_type = $2
+         ORDER BY s.id, d.id FOR UPDATE OF s, d",
+        schema, DependencyKind::RelatedAggregate.as_str(),
+    ).fetch_all(&mut **tx).await.map_err(internal)?;
+    let mut rewritten = HashSet::new();
+    for row in rows {
+        let mut context = crate::table_script::derived::decode_dependency(
+            DependencyKind::RelatedAggregate,
+            row.context_info.ok_or_else(|| internal("Missing aggregate dependency"))?,
+        )?;
+        let ScriptDependencyContext::RelatedAggregate { via_table, path, .. } = &mut context else {
+            return Err(internal("Expected an aggregate dependency"));
+        };
+        let named = row.target_table_id == table || via_table == old;
+        let mut changed = false;
+        for name in std::iter::once(via_table).chain(path.iter_mut().flat_map(|hop| {
+            [&mut hop.from_table, &mut hop.to_table, &mut hop.fk_source_table]
+        })) {
+            if name == old {
+                new.clone_into(name);
+                changed = true;
+            }
+        }
+        if changed {
+            sqlx::query("UPDATE script_dependencies SET context_info = $1 WHERE id = $2")
+                .bind(sqlx::types::Json(&context)).bind(row.id)
+                .execute(&mut **tx).await.map_err(internal)?;
+        }
+        if named && rewritten.insert(row.script_id) {
+            let script = ScriptNaming::rename_aggregate_table(&row.script, old, new)?;
+            sqlx::query("UPDATE table_scripts SET script = $1 WHERE id = $2")
+                .bind(script).bind(row.script_id).execute(&mut **tx).await.map_err(internal)?;
+        }
+    }
+    sqlx::query("UPDATE table_scripts SET target_table = $1 WHERE table_definitions_id = $2")
+        .bind(new).bind(table).execute(&mut **tx).await.map_err(internal)?;
+    Ok(())
+}
+
 /// Renames both the physical relation and every catalog spelling that is
 /// intentionally name-based. Link identities themselves are IDs, but their
 /// human-readable field types are retained in both normalized and JSON
@@ -356,6 +411,7 @@ async fn rename_table(
         ));
     }
     crate::table_interaction::repo::guard_table_rename(&mut **tx, table.id, old_name).await?;
+    rename_script_tables(tx, resolved.schema_id, table.id, old_name, new_name).await?;
 
     // Indexes are schema-scoped, so leaving their old table prefix behind
     // would prevent creating another table with the released name. Reading
@@ -830,6 +886,7 @@ mod script_column_removal_tests {
 
     fn read() -> ScriptDependencyContext {
         ScriptDependencyContext::ColumnAccess {
+            presence_only: false,
             column: "amount".into(),
             name_in_script: "orders".into(),
         }
