@@ -279,13 +279,22 @@ pub(crate) async fn holds(
     table_id: i64,
     row_id: i64,
 ) -> Result<Vec<LookupHold>, Status> {
-    let holds: Option<sqlx::types::Json<Vec<LookupHold>>> = sqlx::query_scalar(
-        "SELECT lookup_values -> '$holds' FROM table_row_lookup_suspensions
-         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3",
+    Ok(holds_of(tx, schema_id, table_id, &[row_id]).await?.pop().map(|(_, holds)| holds).unwrap_or_default())
+}
+
+pub(crate) async fn holds_of(
+    tx: &mut PgConnection,
+    schema_id: i64,
+    table_id: i64,
+    row_ids: &[i64],
+) -> Result<Vec<(i64, Vec<LookupHold>)>, Status> {
+    let rows: Vec<(i64, Option<sqlx::types::Json<Vec<LookupHold>>>)> = sqlx::query_as(
+        "SELECT row_id, lookup_values -> '$holds' FROM table_row_lookup_suspensions
+         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = ANY($3)",
     )
-    .bind(schema_id).bind(table_id).bind(row_id)
-    .fetch_optional(tx).await.map_err(internal)?;
-    Ok(holds.map(|holds| holds.0).unwrap_or_default())
+    .bind(schema_id).bind(table_id).bind(row_ids)
+    .fetch_all(tx).await.map_err(internal)?;
+    Ok(rows.into_iter().map(|(id, holds)| (id, holds.map(|holds| holds.0).unwrap_or_default())).collect())
 }
 
 /// Batch per table, then per linked column, never per row. Filtering held

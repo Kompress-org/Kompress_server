@@ -116,6 +116,46 @@ fn context<'a>(schema: &'a WriteSchema, read: &'a str) -> TableContext<'a> {
     }
 }
 
+/// Narrows the scan before `open` locks a row. `open` checks each of them again.
+pub(super) async fn waiting_rows(
+    tx: &mut Transaction<'_, Postgres>,
+    schema: &WriteSchema,
+) -> Result<BTreeSet<i64>, Status> {
+    use crate::catalog::shared::table_source::{self, quote};
+
+    let mut frozen = "EXISTS (SELECT 1 FROM table_row_locks WHERE schema_id = $1 AND table_definition_id = $2
+             AND row_id = live.id AND lock_level = 'frozen')".to_owned();
+    let mut joins = String::new();
+    let mut child = "live".to_owned();
+    let mut table = schema.id;
+    let mut seen = BTreeSet::new();
+    while let Some((parent, column)) = row_locks::owner_link(tx, table).await? {
+        if !seen.insert(table) {
+            return Err(crate::table_definition::lifecycle_policy::invalid_owner());
+        }
+        let source = table_source::load(&mut **tx, parent).await?;
+        let owner = format!("owner_{}", seen.len());
+        joins.push_str(&format!(
+            " LEFT JOIN {} {owner} ON {owner}.id = {child}.{}",
+            source.physical_relation(), quote(&column),
+        ));
+        frozen.push_str(&format!(" OR {owner}.freeze_state = 'frozen'"));
+        table = parent;
+        child = owner;
+    }
+    let read = schema.source.read_sql();
+    let rows: Vec<(i64, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT live.id, COALESCE({frozen}, FALSE) FROM {read} live{joins} WHERE NOT live.deleted",
+    )))
+    .bind(schema.table.schema_id)
+    .bind(schema.id)
+    .fetch_all(&mut **tx).await.map_err(internal)?;
+    let ids = rows.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+    let mut waiting = capabilities::registry().held_rows(tx, &context(schema, &read), &ids).await?;
+    waiting.extend(rows.into_iter().filter(|(_, frozen)| *frozen).map(|(id, _)| id));
+    Ok(waiting)
+}
+
 pub(super) async fn open(
     tx: &mut Transaction<'_, Postgres>,
     schema: &WriteSchema,
@@ -133,7 +173,7 @@ pub(super) async fn open(
         return Ok(None);
     };
     if matches!(scope, ResultColumns::Open) && !editing
-        && capabilities::registry().holds_row(tx, &context(schema, &source.read_sql()), id).await?
+        && !capabilities::registry().held_rows(tx, &context(schema, &source.read_sql()), &[id]).await?.is_empty()
     {
         scope = ResultColumns::Chosen(schema.lifecycle.live_when_locked.clone());
     }

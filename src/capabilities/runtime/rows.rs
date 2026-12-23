@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 
@@ -90,20 +92,19 @@ impl CapabilityRegistry {
         Ok(output)
     }
 
-    /// Whether a module of the profile holds the stored row as it is.
-    pub(crate) async fn holds_row(
+    /// The rows among `ids` that a module of the profile holds as they are.
+    pub(crate) async fn held_rows(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         table: &TableContext<'_>,
-        record_id: i64,
-    ) -> Result<bool, Status> {
+        ids: &[i64],
+    ) -> Result<BTreeSet<i64>, Status> {
         let selected = super::selection::for_profile_on(&mut **tx, table.profile_name).await?;
+        let mut held = BTreeSet::new();
         for entry in &selected.entries {
-            if entry.holds_row(tx, table, record_id).await? {
-                return Ok(true);
-            }
+            held.extend(entry.held_rows(tx, table, ids).await?);
         }
-        Ok(false)
+        Ok(held)
     }
 
     pub(crate) async fn prepare_write(

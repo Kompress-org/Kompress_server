@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use common::field_type::{AccountingField, FieldType};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tonic::Status;
@@ -595,14 +597,16 @@ impl Capability for AccountingCapability {
         None
     }
 
-    async fn holds_row(
+    async fn held_rows(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         table: &crate::capabilities::contracts::TableContext<'_>,
-        record_id: i64,
-    ) -> Result<bool, Status> {
-        Ok(row_locks::holds(tx, table.schema_id, table.table_definition_id, record_id)
-            .await?.iter().any(|hold| matches!(hold, LookupHold::Journal(_) | LookupHold::JournalHeader(_))))
+        ids: &[i64],
+    ) -> Result<BTreeSet<i64>, Status> {
+        let holds = row_locks::holds_of(tx, table.schema_id, table.table_definition_id, ids).await?;
+        Ok(holds.into_iter().filter(|(_, holds)| holds.iter()
+            .any(|hold| matches!(hold, LookupHold::Journal(_) | LookupHold::JournalHeader(_))))
+            .map(|(id, _)| id).collect())
     }
 
     async fn row(

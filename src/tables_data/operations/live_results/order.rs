@@ -248,10 +248,7 @@ pub(super) async fn newly_live(
     if added.is_empty() {
         return Ok(());
     }
-    let ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT id FROM {} current_rows WHERE NOT deleted ORDER BY id", schema.source.read_sql(),
-    )))
-    .fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    let ids = refresh::waiting_rows(tx, &schema).await?;
     let mut engine = Engine::default();
     let written = super::take(tx).await?;
     engine.dirty = engine.readers.stale(tx, written).await?;
