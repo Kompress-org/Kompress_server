@@ -322,7 +322,15 @@ pub(super) async fn refreshed_sources(
         let Some(column) = columns.iter().find(|c| c.physical_name == name) else { return };
         let entry = |position: &LinkPosition| source.and_then(|key| position.ledger_entry_ids.get(key).copied().flatten());
         let (before_entry_id, after_entry_id) = (entry(old), entry(new));
-        if old.version == new.version && before_entry_id == after_entry_id { return }
+        let same_cells = match source {
+            Some(key) => old.cells.get(key) == new.cells.get(key),
+            // Ledger movements are reported for the field with its entry ids.
+            None => old.cells.keys().chain(new.cells.keys()).all(|key| {
+                old.ledger_entry_ids.contains_key(key) || new.ledger_entry_ids.contains_key(key)
+                    || old.cells.get(key) == new.cells.get(key)
+            }),
+        };
+        if old.version == new.version && before_entry_id == after_entry_id && same_cells { return }
         changes.push(RefreshedSource {
             column: column.display_name.clone(), source_id: new.id,
             before_version: old.version, after_version: new.version,

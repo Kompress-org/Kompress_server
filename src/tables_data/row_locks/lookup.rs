@@ -7,7 +7,6 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
 use tonic::{Code, Status};
 
-use crate::catalog::module_tables::table_spec::HistoryPolicy;
 use crate::catalog::shared::{link_paths, table_source::{self, TableSource, quote}};
 use crate::column_types::temporal::InstantText;
 use crate::error::internal;
@@ -348,19 +347,17 @@ async fn read_rows(
         let mut versions = BTreeMap::new();
         if capture {
             let target_source = table_source::load(&mut *tx, target).await?;
-            if target_source.history() == HistoryPolicy::ManagedVersions {
-                // Register the version actually visible at lock time, which
-                // can differ from the original COPIED-through-LOOKUP pin.
-                let pinned: Vec<(i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                    "SELECT id, version FROM {} WHERE id = ANY($1) AND NOT deleted AND {} ORDER BY id FOR SHARE",
-                    target_source.physical_relation(), target_source.scope_predicate(),
-                )))
-                .bind(&ids)
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(internal)?;
-                versions.extend(pinned);
-            }
+            // Register the version actually visible at lock time, which
+            // can differ from the original COPIED-through-LOOKUP pin.
+            let pinned: Vec<(i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT id, version FROM {} src WHERE id = ANY($1) AND NOT deleted ORDER BY id FOR SHARE OF src",
+                target_source.read_sql(),
+            )))
+            .bind(&ids)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(internal)?;
+            versions.extend(pinned);
         }
         let requested = ids.into_iter().map(|id| (id, 0)).collect::<Vec<_>>();
         let labels = link_paths::label_rows(

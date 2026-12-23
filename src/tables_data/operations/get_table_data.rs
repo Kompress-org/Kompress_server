@@ -231,6 +231,11 @@ pub(crate) async fn load_table_data_version_with_resolved(
                 *output = match cell {
                     crate::catalog::shared::cell::Cell::Text(text) => target_plan.option_aliases
                         .get(&column.display_name).and_then(|aliases| aliases.get(&text)).cloned().unwrap_or(text),
+                    crate::catalog::shared::cell::Cell::Temporal(text)
+                        if matches!(column.field_type, common::field_type::FieldType::Instant(_)) =>
+                        crate::column_types::temporal::format_timestamp_for_user(
+                            text.parse().map_err(crate::error::data_loss)?, user_timezone,
+                        )?,
                     other => other.to_string(),
                 };
                 if let Some(field) = column.row_currency.source_currency_field()
@@ -272,6 +277,7 @@ struct StoredLink {
 pub(crate) struct LinkRead {
     pub(crate) version: i64,
     pub(crate) label: Option<Vec<String>>,
+    pub(crate) held: bool,
     cells: std::collections::BTreeMap<String, super::link_positions::CapturedCell>,
     versioned: Option<BTreeSet<String>>,
 }
@@ -298,6 +304,7 @@ pub(crate) struct TableReadPlan {
     text_storage_columns: HashSet<String>,
     column_mappings: Vec<TableColumnMapping>,
     all_column_names: Vec<String>,
+    ledger_columns: std::sync::Arc<HashSet<String>>,
     pub(crate) row_display_columns: Vec<String>,
     pub(crate) link_columns: Vec<LinkColumnPlan>,
     value_bindings: ValueBindings,
@@ -325,6 +332,13 @@ pub(crate) async fn load_table_read_plan(
     let row_display_columns = definition.row_display_columns;
     let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(stored_columns_json)
         .map_err(|error| crate::error::internal(format!("Column parsing error: {error}")))?;
+    let mut ledger_columns = HashSet::new();
+    for column in stored_columns.iter().filter(|column| column.child_reference.is_none()) {
+        let declaration = crate::table_definition::models::ColumnDeclaration::from_request(column.clone())?;
+        if crate::table_definition::models::is_ledger_backed(&declaration) {
+            ledger_columns.insert(declaration.name);
+        }
+    }
     let column_mappings =
         load_table_column_mappings(db_pool, resolved.table_definition_id, &stored_columns)
             .await
@@ -425,6 +439,7 @@ pub(crate) async fn load_table_read_plan(
             .collect(),
         column_mappings,
         all_column_names,
+        ledger_columns: std::sync::Arc::new(ledger_columns),
         row_display_columns,
         link_columns,
         value_bindings,
@@ -445,6 +460,7 @@ pub(crate) struct BatchedLinkRow {
     pub(crate) saved: GetTableDataResponse,
     pub(crate) current: Option<GetTableDataResponse>,
     current_version: i64,
+    ledger_columns: std::sync::Arc<HashSet<String>>,
     pub(crate) current_revision: i64,
     pub(crate) current_deleted: bool,
     pub(crate) current_retired: bool,
@@ -455,15 +471,19 @@ pub(crate) struct BatchedLinkRow {
 impl BatchedLinkRow {
     /// Compare the visible values saved on this edge with the current row.
     pub(crate) fn resolved_link(&self, id: i64, resolved: GetTableDataResponse) -> Result<ResolvedTableLink, Status> {
+        let changed_fields = self.current.as_ref()
+            .map(|current| changed_link_fields(&resolved.data, &current.data)).unwrap_or_default();
         let (status, newer) = if self.current_deleted {
             (ResolvedTableLinkStatus::Deleted, None)
-        } else if self.current_version == resolved.row_version {
+        } else if self.current_version == resolved.row_version
+            // Balance movements have their own review and do not supersede a link.
+            && changed_fields.iter().all(|name| self.ledger_columns.contains(name))
+        {
             (ResolvedTableLinkStatus::Current, None)
         } else {
             let current = self.current.as_ref().ok_or_else(|| {
                 crate::error::internal("Current linked row data was not loaded")
             })?;
-            let changed_fields = changed_link_fields(&resolved.data, &current.data);
             (
                 ResolvedTableLinkStatus::Superseded,
                 Some(ResolvedTableLinkUpdate {
@@ -690,7 +710,7 @@ pub(crate) async fn load_link_rows_batch(
             owned_children: None,
             lookups_suspended: saved_version == 0 && !row.try_get_raw("__suspended").map_err(plan_row_error)?.is_null(),
         };
-        let current = if !include_full_data || current_deleted || saved_version == 0 || current_version == saved_version {
+        let current = if !include_full_data || current_deleted || saved_version == 0 {
             None
         } else {
             let mut current_data = decode_batched_row(
@@ -727,6 +747,7 @@ pub(crate) async fn load_link_rows_batch(
                 saved,
                 current,
                 current_version,
+                ledger_columns: plan.ledger_columns.clone(),
                 current_revision: row.try_get("__current_revision").map_err(plan_row_error)?,
                 current_deleted,
                 current_retired,
@@ -753,7 +774,8 @@ fn read_link_versions(
         let version = row.try_get::<Option<i64>, _>(format!("{prefix}{}", link.alias).as_str()).map_err(plan_row_error)?;
         if let Some(version) = version {
             let key = link.version_column.as_str();
-            let version = held.as_ref().and_then(|values| values["$links"][key].as_i64()).unwrap_or(version);
+            let held_version = held.as_ref().and_then(|values| values["$links"][key].as_i64());
+            let version = held_version.unwrap_or(version);
             let position = held.as_ref().and_then(|values| values["$link_positions"].get(key))
                 .or_else(|| {
                     if link.mode == LinkMode::Copied || historical {
@@ -771,7 +793,7 @@ fn read_link_versions(
                 .map_err(crate::error::data_loss)?.unwrap_or_default();
             let versioned = position.and_then(|value| value.get("versioned"))
                 .map(|names| serde_json::from_value(names.clone())).transpose().map_err(crate::error::data_loss)?;
-            versions.insert(link.display_name.clone(), LinkRead { version, label, cells, versioned });
+            versions.insert(link.display_name.clone(), LinkRead { version, label, held: held_version.is_some(), cells, versioned });
         }
     }
     Ok(versions)
@@ -1085,7 +1107,7 @@ async fn load_table_data_payload_with_plan(
                 display_name: link.display_name.clone(),
                 target: link.target.clone(),
                 id,
-                mode: if requested_version == 0 && read.label.is_none() { link.mode } else { LinkMode::Copied },
+                mode: if requested_version == 0 && !read.held { link.mode } else { LinkMode::Copied },
                 read,
             });
         }

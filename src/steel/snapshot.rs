@@ -104,6 +104,7 @@ pub async fn prepare_script_context(
                 let ScriptDependencyContext::ColumnAccess {
                     column,
                     name_in_script,
+                    ..
                 } = serde_json::from_value(context).map_err(|error| {
                     crate::error::internal(format!("Invalid column dependency: {}", error))
                 })?
@@ -398,7 +399,9 @@ impl LinkedInputs {
     ) -> Result<Cell, Status> {
         let link = sqlx::query!(
             r#"SELECT link.source_table_id, link.mode, link.version_column_name,
-                      link_column.physical_name AS link_name
+                      link_column.physical_name AS link_name,
+                      EXISTS (SELECT 1 FROM table_definition_link_projections p
+                              WHERE p.output_column_id = link.column_id) AS "projected!"
                FROM table_definition_links link
                JOIN table_definition_columns link_column ON link_column.id = link.column_id
                WHERE link.column_id = $1"#,
@@ -416,11 +419,20 @@ impl LinkedInputs {
                 _ => None,
             },
         };
-        let position = if copied && self.refreshed.contains(&link.link_name) {
+        let inherited = if copied && link.projected && self.original.is_none() {
+            crate::tables_data::operations::link_positions::projected_position(
+                tx, link.source_table_id, &link.link_name, row_data, current_row_id.is_some(),
+            ).await?
+        } else {
+            None
+        };
+        let position = if copied && let Some(restored) = self.restored.get(&link.version_column_name) {
+            restored.clone()
+        } else if inherited.is_some() {
+            inherited
+        } else if copied && self.refreshed.contains(&link.link_name) {
             // Explicit acceptance also refreshes a copy within the same version.
             None
-        } else if copied && let Some(restored) = self.restored.get(&link.version_column_name) {
-            restored.clone()
         } else if let Some(id) = current_row_id.or(self.original.filter(|_| copied)) {
             crate::tables_data::operations::link_positions::referenced_position(
                 tx, link.source_table_id, id, 0, &link.version_column_name,

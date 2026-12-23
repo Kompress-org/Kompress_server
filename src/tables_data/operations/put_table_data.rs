@@ -718,7 +718,8 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         expected_affected_profiles,
     };
 
-    let reviewed_link_ids = (review.is_some() && !accepted_link_versions.is_empty()).then(|| {
+    // Explicit acceptance also refreshes pins on paths that need no review.
+    let accepted_link_ids = (!accepted_link_versions.is_empty()).then(|| {
         accepted_link_versions.keys().filter_map(|column| {
             let id = data.get(column)?.link_id()?;
             Some((column.as_str(), id))
@@ -739,7 +740,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             changed.push(name.clone());
         }
     }
-    if let Some(link_ids) = reviewed_link_ids {
+    if let Some(link_ids) = accepted_link_ids {
         super::link_positions::include_refreshed_links(
             tx, table_def.id, record_id, &current_row_data, &link_ids, &mut changed,
         ).await?;
