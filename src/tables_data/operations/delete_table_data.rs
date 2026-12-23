@@ -282,18 +282,6 @@ async fn delete_table_data_attempt_with_transaction(
         .execute(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-    // Retain suspended values in any snapshot taken above, then release
-    // this live consumer's temporary pins as part of the same transaction.
-    sqlx::query(
-        "DELETE FROM table_row_lookup_suspensions
-         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3",
-    )
-    .bind(resolved.schema_id)
-    .bind(resolved.table_definition_id)
-    .bind(request.record_id)
-    .execute(&mut **tx)
-    .await
-    .map_err(crate::error::internal)?;
 
     let mut touched_ledger_targets = std::collections::BTreeSet::new();
     crate::ledgers::boolean::reverse_row_effects(
@@ -423,6 +411,19 @@ async fn delete_table_data_attempt_with_transaction(
         )
         .await?;
     }
+    // Retain suspended values in any snapshot taken above, and until the sums
+    // that counted the row under them have dropped it. Then release this live
+    // consumer's temporary pins as part of the same transaction.
+    sqlx::query(
+        "DELETE FROM table_row_lookup_suspensions
+         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3",
+    )
+    .bind(resolved.schema_id)
+    .bind(resolved.table_definition_id)
+    .bind(request.record_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
     if success && source.storage.is_none() {
         enqueue_search_index_job(
             &mut tx,

@@ -105,6 +105,29 @@ pub(super) async fn guard_retarget(
     Ok(())
 }
 
+/// The LOOKUP links of a row whose lookups wait to be restored, the ones
+/// [`guard_retarget`] refuses to change.
+pub(super) async fn suspended_links(
+    tx: &mut PgConnection,
+    schema_id: i64,
+    table_id: i64,
+    row_id: i64,
+) -> Result<Vec<String>, Status> {
+    sqlx::query_scalar(
+        "SELECT col.physical_name FROM table_row_lookup_suspensions held
+         JOIN table_definition_links link ON link.source_table_id = held.table_definition_id
+         JOIN table_definition_columns col ON col.id = link.column_id
+         WHERE held.schema_id = $1 AND held.table_definition_id = $2 AND held.row_id = $3 AND link.mode = $4",
+    )
+    .bind(schema_id)
+    .bind(table_id)
+    .bind(row_id)
+    .bind(LinkMode::Lookup as i16)
+    .fetch_all(tx)
+    .await
+    .map_err(internal)
+}
+
 /// Labels are keyed by the link's physical version column in storage, and
 /// by the physical link column itself for callers preparing a preview.
 struct Link {

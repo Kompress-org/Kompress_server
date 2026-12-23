@@ -110,6 +110,16 @@ pub(super) async fn row(
     if allowed(owner)?.is_none() {
         return Ok(None);
     }
+    let context = TableContext {
+        schema_id: table.schema_id,
+        profile_name: &table.schema_name,
+        table_definition_id: schema.id,
+        table_name: &table.table_name,
+        qualified_table: &read,
+    };
+    if capabilities::registry().holds_row(tx, &context, id).await? {
+        return Ok(None);
+    }
 
     let saved = conversion::read_saved(tx, &schema.conversions, &currencies, source, id).await?;
     let accepted = HashMap::new();
@@ -121,8 +131,7 @@ pub(super) async fn row(
         .evaluate(tx, ComputedValues::Refreshed)
         .await
         .map_err(|status| refused(schema, id, status))?;
-    let results = evaluated.changes().keys().cloned().collect::<Vec<_>>();
-    if results.is_empty() {
+    if evaluated.changes().is_empty() {
         let ledgers = evaluated.keep(tx).await?.reconcile(tx, &table.schema_name).await?;
         // No result moved, but a script may still have posted another amount.
         if ledgers.is_empty() {
@@ -132,21 +141,6 @@ pub(super) async fn row(
         let change = Change::updated(schema.id, id, BTreeSet::new(), &before);
         return Ok(Some(Refreshed { change, ledgers }));
     }
-    let guard = row_locks::guard_row_mutation(
-        tx, table.schema_id, schema.id, id, &results, RowMutationKind::Update,
-    )
-    .await;
-    if allowed(guard)?.is_none() {
-        return Ok(None);
-    }
-
-    let context = TableContext {
-        schema_id: table.schema_id,
-        profile_name: &table.schema_name,
-        table_definition_id: schema.id,
-        table_name: &table.table_name,
-        qualified_table: &read,
-    };
     let (validated, owners) = evaluated
         .validate(tx, context, actor, None)
         .await
@@ -163,6 +157,16 @@ pub(super) async fn row(
     columns.extend(conversion::outputs_reached(
         &schema.conversions, &saved, &columns, source.history() == HistoryPolicy::ManagedVersions,
     ));
+    // Locked results were not evaluated. What follows from the others in the
+    // same row, such as a converted amount, can be locked on its own.
+    let affected = columns.iter().cloned().collect::<Vec<_>>();
+    let guard = row_locks::guard_row_mutation(
+        tx, table.schema_id, schema.id, id, &affected, RowMutationKind::Update,
+    )
+    .await;
+    if allowed(guard)?.is_none() {
+        return Ok(None);
+    }
     let author = actor.unwrap_or_else(Uuid::nil);
     put_table_data::before_server_edit(tx, table, source, id, columns.clone(), author).await?;
     if let Some(owners) = &owners {

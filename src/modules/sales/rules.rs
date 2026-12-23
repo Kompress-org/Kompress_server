@@ -1,7 +1,10 @@
 use super::{model, storage};
-use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
+use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase, TableContext};
 use crate::catalog::shared::cell::Cell;
-use crate::catalog::shared::typed_column::{self, ResolvedTable, RowLock, RowVisibility};
+use crate::catalog::shared::schema_qualifier::quote_identifier;
+use crate::catalog::shared::typed_column::{
+    self, LinkColumn, ResolvedTable, RowLock, RowVisibility, TextColumn,
+};
 use common::proto::kompress::sales::{DocumentKind, SaleState};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
@@ -20,6 +23,96 @@ pub(super) fn parent_id(value: &Cell) -> Result<i64, Status> {
     value.link_id().filter(|id| *id > 0).ok_or_else(|| {
         crate::i18n::status(tonic::Code::InvalidArgument, "server-6fdafa400b0c")
     })
+}
+
+/// The document a line belongs to and where its state is.
+struct LineRule {
+    link: LinkColumn,
+    documents: ResolvedTable,
+    state_column: TextColumn,
+}
+
+impl LineRule {
+    async fn load(
+        tx: &mut Transaction<'_, Postgres>,
+        schema: i64,
+        table: i64,
+    ) -> Result<Option<Self>, Status> {
+        let line = sqlx::query!(
+            "SELECT l.link_column_id, b.table_id, b.state_column_id
+         FROM sales_line_rules l
+         JOIN table_definition_columns link ON link.id = l.link_column_id
+         JOIN sales_rules b ON b.id = l.binding_id AND NOT b.deleted
+         WHERE l.schema_id = $1 AND NOT l.deleted AND link.table_definition_id = $2",
+            schema,
+            table,
+        )
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+        let Some(line) = line else {
+            return Ok(None);
+        };
+        let link = storage::line_link_column(&mut **tx, table, line.table_id, line.link_column_id)
+            .await?;
+        let state_column =
+            storage::state_column(&mut **tx, line.table_id, line.state_column_id).await?;
+        let source = storage::ordinary(&mut *tx, schema, line.table_id).await?;
+        let documents = ResolvedTable::from_source(line.table_id, &source);
+        Ok(Some(Self { link, documents, state_column }))
+    }
+}
+
+/// A document past its draft keeps its results and those of its lines. An
+/// offer sent at one price does not follow the price list.
+pub(super) async fn holds_row(
+    tx: &mut Transaction<'_, Postgres>,
+    context: &TableContext<'_>,
+    record_id: i64,
+) -> Result<bool, Status> {
+    let schema = context.schema_id;
+    let table = context.table_definition_id;
+    let rows = ResolvedTable::from_context(context);
+    let state_column: Option<i64> = sqlx::query_scalar(
+        "SELECT state_column_id FROM sales_rules WHERE schema_id = $1 AND table_id = $2 AND NOT deleted",
+    )
+    .bind(schema)
+    .bind(table)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    let (documents, document, state_column) = if let Some(id) = state_column {
+        (rows, record_id, storage::state_column(&mut **tx, table, id).await?)
+    } else if let Some(line) = LineRule::load(tx, schema, table).await? {
+        let parent = typed_column::read_cell(
+            &mut **tx,
+            &rows,
+            record_id,
+            &line.link,
+            RowVisibility::Any,
+            RowLock::None,
+        )
+        .await?;
+        let Some(parent) = parent.flatten() else {
+            return Ok(false);
+        };
+        (line.documents, parent, line.state_column)
+    } else {
+        return Ok(false);
+    };
+    let state = typed_column::read_cell(
+        &mut **tx,
+        &documents,
+        document,
+        &state_column,
+        RowVisibility::Any,
+        RowLock::None,
+    )
+    .await?;
+    match state.flatten() {
+        Some(state) => Ok(model::state(&state)? != SaleState::Draft),
+        None => Ok(false),
+    }
 }
 
 pub(super) async fn guard(
@@ -108,25 +201,10 @@ pub(super) async fn guard(
         return Ok(());
     }
 
-    let link = sqlx::query!(
-        "SELECT l.link_column_id, b.table_id, b.state_column_id
-         FROM sales_line_rules l
-         JOIN table_definition_columns link ON link.id = l.link_column_id
-         JOIN sales_rules b ON b.id = l.binding_id AND NOT b.deleted
-         WHERE l.schema_id = $1 AND NOT l.deleted AND link.table_definition_id = $2",
-        schema,
-        table,
-    )
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(crate::error::internal)?;
-    let Some(line) = link else {
+    let Some(line) = LineRule::load(tx, schema, table).await? else {
         return Ok(());
     };
-    let link = storage::line_link_column(&mut **tx, table, line.table_id, line.link_column_id)
-        .await?;
-    let state_column = storage::state_column(&mut **tx, line.table_id, line.state_column_id)
-        .await?;
+    let LineRule { link, documents, state_column } = line;
     let mut parents = std::collections::BTreeSet::new();
     if context.mutation != RowMutation::Insert {
         let record_id = context
@@ -153,14 +231,12 @@ pub(super) async fn guard(
             "server-6fdafa400b0c",
         ));
     }
-    let source = storage::ordinary(&mut *tx, schema, line.table_id).await?;
-    let document_table = ResolvedTable::from_source(line.table_id, &source);
     for parent in parents {
         // Lock the authoritative document, not a duplicated status. Acceptance
         // and a line edit serialize on this row even on separate connections.
         let value = typed_column::read_cell(
             &mut **tx,
-            &document_table,
+            &documents,
             parent,
             &state_column,
             RowVisibility::Live,
@@ -196,6 +272,41 @@ pub(super) fn is_terminal(kind: DocumentKind, state: SaleState) -> bool {
     .all(|to| to == state || model::transition(kind, state, to).is_err())
 }
 
+/// The live lines of a document, by table.
+async fn lines(
+    tx: &mut Transaction<'_, Postgres>,
+    schema: i64,
+    table: i64,
+    document: i64,
+) -> Result<Vec<(i64, Vec<i64>)>, Status> {
+    let links: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT link.table_definition_id, link.physical_name FROM sales_line_rules l
+         JOIN table_definition_columns link ON link.id = l.link_column_id
+         JOIN sales_rules b ON b.id = l.binding_id AND NOT b.deleted
+         WHERE l.schema_id = $1 AND NOT l.deleted AND b.table_id = $2",
+    )
+    .bind(schema)
+    .bind(table)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    let mut lines = Vec::with_capacity(links.len());
+    for (line_table, link) in links {
+        let source = storage::ordinary(&mut **tx, schema, line_table).await?;
+        let rows = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT id FROM {} WHERE {} = $1 AND NOT deleted ORDER BY id",
+            source.physical_relation(),
+            quote_identifier(&link),
+        )))
+        .bind(document)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+        lines.push((line_table, rows));
+    }
+    Ok(lines)
+}
+
 /// Mirrors a written document's state into its row lock, so every writer
 /// meets the same rule: a draft is open, a document on its way locks every
 /// business column but the state, and a terminal document is frozen.
@@ -204,6 +315,7 @@ pub(super) async fn hold_document_lock(
     phase: RowPhase,
     context: &RowContext<'_, ()>,
 ) -> Result<(), Status> {
+    use crate::tables_data::operations::live_results;
     use crate::tables_data::row_locks::{self, RowLockLevel, RowLockSpec};
     if phase != RowPhase::AfterWrite || context.mutation != RowMutation::Update {
         return Ok(());
@@ -290,8 +402,20 @@ pub(super) async fn hold_document_lock(
                 .any(|lock| lock.owner_module == super::ID && lock.owner_ref == LOCK_REF);
             if held {
                 let source = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
-                row_locks::release_row_lock(tx, &source, schema, table, record_id, super::ID, LOCK_REF)
-                    .await?;
+                row_locks::release_row_lock(
+                    tx,
+                    &source,
+                    schema,
+                    table,
+                    record_id,
+                    super::ID,
+                    LOCK_REF,
+                    context.actor_id,
+                )
+                .await?;
+                // The lines were held through the document, without a lock.
+                let lines = lines(tx, schema, table, record_id).await?;
+                live_results::catch_up(tx, lines, context.actor_id).await?;
             }
         }
     }

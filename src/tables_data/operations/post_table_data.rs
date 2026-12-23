@@ -4,7 +4,7 @@ use common::proto::kompress::common::CellWrite;
 use common::proto::kompress::tables_data::{PostTableDataRequest, PostTableDataResponse};
 use prost::Message;
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Connection, PgPool, Postgres, Transaction};
 use std::collections::HashMap;
 use std::time::Instant;
 use tonic::Status;
@@ -46,7 +46,8 @@ impl<'pool, 'borrow> TransactionScope<'pool, 'borrow> {
 /// aggregate's path. Such writes run SERIALIZABLE, so that concurrent writes
 /// cannot each validate an aggregate that misses the other's row. So do rows
 /// whose scripts can read through a LOOKUP: a concurrent change of the row they
-/// read has to find them.
+/// read has to find them. So do rows that post into a ledger column other rows
+/// read: a reader added meanwhile has to see the new balance.
 ///
 /// A path names its tables, not their ids, so a same-named table of another
 /// profile matches too; that only costs it the stricter isolation.
@@ -54,7 +55,7 @@ pub(crate) async fn requires_serializable_insert(
     connection: &mut sqlx::PgConnection,
     table_definition_ids: &[i64],
 ) -> Result<bool, Status> {
-    let (required, invoice_candidate) = sqlx::query_as::<_, (bool, bool)>(
+    let (required, invoice_candidate, posted) = sqlx::query_as::<_, (bool, bool, Vec<i64>)>(
         r#"SELECT EXISTS (
                SELECT 1 FROM table_definitions WHERE id = ANY($1)
                  AND lifecycle_policy->>'owner_link_column' IS NOT NULL
@@ -77,6 +78,14 @@ pub(crate) async fn requires_serializable_insert(
                WHERE written.id = ANY($1) AND p.module_id = ANY($2::TEXT[])
                  AND EXISTS (SELECT 1 FROM table_definition_links WHERE source_table_id = written.id)
                GROUP BY written.id HAVING count(*) = cardinality($2)
+           ), ARRAY(
+               SELECT target.table_definition_id FROM table_definition_ledger_postings posting
+               JOIN table_definition_columns source ON source.id = posting.source_column_id
+               JOIN table_definition_columns target ON target.id = posting.target_column_id
+               WHERE source.table_definition_id = ANY($1)
+               UNION
+               SELECT target_table_id FROM script_dependencies
+               WHERE dependency_type = 'quantity_effect' AND source_table_id = ANY($1)
            )"#,
     )
     .bind(table_definition_ids)
@@ -87,8 +96,19 @@ pub(crate) async fn requires_serializable_insert(
     .map_err(|error| {
         crate::error::internal(format!("Failed to determine insert isolation: {error}"))
     })?;
-    if required || !invoice_candidate {
-        return Ok(required);
+    if required {
+        return Ok(true);
+    }
+    if !posted.is_empty() {
+        let mut tx = connection.begin().await.map_err(crate::error::internal)?;
+        let followed = super::live_results::postings_are_followed(&mut tx, &posted).await?;
+        tx.rollback().await.map_err(crate::error::internal)?;
+        if followed {
+            return Ok(true);
+        }
+    }
+    if !invoice_candidate {
+        return Ok(false);
     }
     crate::modules::einvoicing::inserts_invoice_lines(connection, table_definition_ids).await
 }

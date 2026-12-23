@@ -374,6 +374,17 @@ pub(crate) trait Capability {
         Ok(None)
     }
 
+    /// Whether the module holds a stored row as it is, so its results stop
+    /// following the values they read. [`Self::row`] still refuses an edit.
+    async fn holds_row(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        _table: &super::TableContext<'_>,
+        _record_id: i64,
+    ) -> Result<bool, Status> {
+        Ok(false)
+    }
+
     /// Runs after every row hook and before the commit of record writes made
     /// with this module's row options. Row hooks that leave cross-row checks
     /// to the end of the writes make them here, so no commit can skip them.

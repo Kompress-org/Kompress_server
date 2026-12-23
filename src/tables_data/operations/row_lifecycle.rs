@@ -90,6 +90,7 @@ pub async fn unfreeze_row(
         row_id,
         MANUAL_OWNER,
         FREEZE_REF,
+        actor_id,
     )
     .await?;
     let event = audit_event(&row, row_id, RowAuditEventKind::RowUnfrozen, actor_id, reason);
@@ -193,6 +194,7 @@ pub async fn unretire_row(
         row_id,
         MANUAL_OWNER,
         RETIRED_REF,
+        actor_id,
         RetirementChange::Restore,
     )
     .await?;

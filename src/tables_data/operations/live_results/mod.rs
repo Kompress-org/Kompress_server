@@ -7,7 +7,7 @@
 //! to the transaction of the first change, so no reader sees a stale result.
 //!
 //! COPIED links keep the values they were given. A locked row or column keeps
-//! its result too.
+//! its result too, until it is unlocked.
 
 mod readers;
 mod refresh;
@@ -85,16 +85,60 @@ impl Change {
         }
     }
 
-    /// Rows whose linked values read their targets again.
-    pub(super) fn reconnected(table: i64, rows: &[i64], outputs: BTreeSet<String>) -> Self {
+    /// Rows whose linked values read their targets again. `previous` has the
+    /// rows that linked values pointed to until now.
+    pub(super) fn reconnected(
+        table: i64,
+        rows: &[i64],
+        outputs: BTreeSet<String>,
+        previous: BTreeMap<String, BTreeSet<i64>>,
+    ) -> Self {
         Self {
             table,
             rows: rows.iter().copied().collect(),
             changed: Changed::Columns(outputs),
-            previous: BTreeMap::new(),
+            previous,
             unsettled: true,
         }
     }
+}
+
+/// Calculates rows again that a lock kept from following their inputs. What is
+/// still held by something else keeps its result.
+pub(crate) async fn catch_up(
+    tx: &mut Transaction<'_, Postgres>,
+    released: Vec<(i64, Vec<i64>)>,
+    actor: Option<Uuid>,
+) -> Result<(), Status> {
+    let tables = released.iter().map(|(table, _)| *table).collect::<Vec<_>>();
+    let scripted: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM active_table_definitions definition
+         WHERE id = ANY($1) AND EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = definition.id)",
+    )
+    .bind(&tables)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    let changes = released
+        .into_iter()
+        .filter(|(table, _)| scripted.contains(table))
+        .map(|(table, rows)| Change {
+            table,
+            rows: rows.into_iter().collect(),
+            changed: Changed::Columns(BTreeSet::new()),
+            previous: BTreeMap::new(),
+            unsettled: true,
+        })
+        .collect();
+    follow(tx, changes, &BTreeSet::new(), actor).await
+}
+
+/// Whether a posting into `targets` can change a result stored in another row.
+pub(super) async fn postings_are_followed(
+    tx: &mut Transaction<'_, Postgres>,
+    targets: &[i64],
+) -> Result<bool, Status> {
+    Readers::default().follow_postings(tx, targets).await
 }
 
 /// Recalculates everything that reads the changed rows or the `ledgers` rows a

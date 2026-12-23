@@ -175,6 +175,11 @@ async fn recompute_table_rows(
         .iter()
         .any(|script| script.enforcement == ScriptEnforcement::Overridable);
 
+    let ledger_columns =
+        crate::table_definition::lifecycle_policy::declared_ledger_projection_columns_in_tx(
+            &mut **tx, table_id,
+        )
+        .await?;
     for &row_id in row_ids {
         let Some(stored_row) = sqlx::query(sqlx::AssertSqlSafe(select_sql.clone()))
             .bind(row_id)
@@ -195,6 +200,10 @@ async fn recompute_table_rows(
         )?;
         let mut updates = Vec::<(String, Cell)>::new();
         let mut changed_targets = Vec::<String>::new();
+        let held = crate::tables_data::row_locks::held_columns(
+            tx, source.schema_id, table_id, row_id,
+        )
+        .await?;
         let overridden = if has_overridable {
             value_overrides::overridden_columns(&mut **tx, table_id, row_id).await?
         } else {
@@ -209,6 +218,11 @@ async fn recompute_table_rows(
             let Some(&target_mapping) = mappings_by_physical.get(target_column) else {
                 continue;
             };
+            // A locked result may be behind other rows. That is no reason to
+            // refuse a posting the result does not read.
+            if held.contains(target_column) && !ledger_columns.contains(target_column) {
+                continue;
+            }
             let decision = derived_model
                 .decision(tx, table_id, target_column, &row, &mut linked_inputs)
                 .await?;

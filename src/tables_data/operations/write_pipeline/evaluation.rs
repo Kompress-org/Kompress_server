@@ -10,6 +10,7 @@ use crate::steel::{
     execution,
     snapshot::{self, LinkedInputs},
 };
+use crate::table_definition::managed_table::link_version_column_name;
 
 #[derive(Default, Clone, Copy)]
 pub(in crate::tables_data::operations) struct ScriptTimings {
@@ -45,7 +46,18 @@ impl<'a> ResolvedRow<'a> {
                 .await?;
         }
         let mut timings = ScriptTimings::default();
+        let held = match self.row.existing {
+            Some(stored) if !schema.scripts.is_empty() => {
+                row_locks::held_columns(tx, schema.table.schema_id, schema.id, stored.id).await?
+            }
+            _ => HashSet::new(),
+        };
         for script in &schema.scripts {
+            if held.contains(&script.target_column)
+                && self.keeps_held_result(&script.target_column, computed)
+            {
+                continue;
+            }
             self.evaluate_one(tx, script, computed, &mut linked, &mut timings)
                 .await?;
         }
@@ -53,6 +65,26 @@ impl<'a> ResolvedRow<'a> {
             row: self.row,
             timings,
         })
+    }
+
+    /// A locked result may be behind the rows it reads. It stays that way until
+    /// it is unlocked, unless this write asks for another one. Evaluating it
+    /// then lets the lock refuse the write.
+    fn keeps_held_result(&self, name: &str, computed: ComputedValues) -> bool {
+        if computed == ComputedValues::Refreshed {
+            return true;
+        }
+        let Some(stored) = self.row.existing else { return false };
+        let same = |key: &str, new: &Cell| stored.data.get(key).is_some_and(|old| old.same_value(new));
+        let pinned = |key: &str| {
+            let version = link_version_column_name(key);
+            self.row.links.versions.iter().any(|(column, _)| *column == version)
+        };
+        self.modes.get(name).is_none()
+            && self.row.changes.get(name).is_none_or(|value| same(name, value))
+            && self.row.schema.derived.own_row_inputs(name).into_iter().all(|key| {
+                !pinned(key) && self.row.effective.get(key).is_none_or(|value| same(key, value))
+            })
     }
 
     async fn evaluate_one(

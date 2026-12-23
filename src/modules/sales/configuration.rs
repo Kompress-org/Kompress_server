@@ -36,7 +36,7 @@ pub(super) async fn row(
                     .await
                     .map_err(crate::error::internal)?;
             if let Some(table) = table {
-                release_document_locks(tx, schema, table).await?;
+                release_document_locks(tx, schema, table, context.actor_id).await?;
             }
         }
         return Ok(());
@@ -103,7 +103,7 @@ pub(super) async fn row(
         .and_then(|value| value.to_string().parse::<i64>().ok())
         .filter(|table| *table != binding.table_id);
     if let Some(table) = previous_table {
-        release_document_locks(tx, schema, table).await?;
+        release_document_locks(tx, schema, table, context.actor_id).await?;
     }
     storage::validate_binding(&mut **tx, schema, &binding, workflow_changed).await
 }
@@ -114,7 +114,8 @@ async fn release_document_locks(
     tx: &mut Transaction<'_, Postgres>,
     schema: i64,
     table: i64,
+    actor: Option<uuid::Uuid>,
 ) -> Result<(), Status> {
-    crate::tables_data::row_locks::release_locks_for_table_owner_in_tx(&mut **tx, schema, table, super::ID)
+    crate::tables_data::row_locks::release_locks_for_table_owner_in_tx(&mut **tx, schema, table, super::ID, actor)
         .await
 }

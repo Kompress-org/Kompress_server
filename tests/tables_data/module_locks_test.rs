@@ -258,6 +258,7 @@ impl Fixture {
             row_id,
             "test",
             owner_ref,
+            None,
         )
         .await
         .unwrap();

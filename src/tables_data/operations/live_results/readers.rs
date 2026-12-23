@@ -102,10 +102,7 @@ impl Readers {
         while let Some(mut change) = pending.pop() {
             let readers = self.of(tx, change.table).await?;
             if let Changed::Columns(columns) = change.changed {
-                let columns = link_reads::with_generated(&mut **tx, change.table, columns)
-                    .await
-                    .map_err(internal)?;
-                change.changed = Changed::Columns(with_derived(&readers.model, columns, false));
+                change.changed = Changed::Columns(readers.with_linked(tx, change.table, columns).await?);
             }
             if change.unsettled {
                 stale.extend(change.rows.iter().map(|row| (change.table, *row)));
@@ -124,8 +121,7 @@ impl Readers {
             let Changed::Columns(columns) = &change.changed else { continue };
             for link in &readers.links {
                 let values = link.values.changed_live_values(columns).collect::<Vec<_>>();
-                let read = link.scripted && link.script_reads.iter().any(|name| columns.contains(name));
-                if values.is_empty() && !read {
+                if values.is_empty() && !link.read_by_script(columns) {
                     continue;
                 }
                 let rows = link.rows(tx, &change.rows).await?;
@@ -153,6 +149,63 @@ impl Readers {
             }
         }
         Ok(stale)
+    }
+
+    /// [`Self::ledger_changes`] and [`Self::stale_rows`] without rows: whether
+    /// any table reads what a posting into `targets` changes.
+    pub(super) async fn follow_postings(
+        &mut self,
+        tx: &mut Transaction<'_, Postgres>,
+        targets: &[i64],
+    ) -> Result<bool, Status> {
+        let mut pending = Vec::new();
+        for &table in targets {
+            let columns = declared_ledger_projection_columns_in_tx(tx, table)
+                .await?
+                .into_iter()
+                .collect();
+            pending.push((table, with_derived(&self.of(tx, table).await?.model, columns, true)));
+        }
+        let mut seen = BTreeSet::new();
+        while let Some((table, columns)) = pending.pop() {
+            let readers = self.of(tx, table).await?;
+            let columns = readers.with_linked(tx, table, columns).await?;
+            if !seen.insert((table, columns.clone())) {
+                continue;
+            }
+            let changed = Changed::Columns(columns.clone());
+            if readers.sums.iter().any(|sum| !sum.positions(&readers.name, &changed).is_empty()) {
+                return Ok(true);
+            }
+            for link in &readers.links {
+                let outputs = link
+                    .values
+                    .changed_live_values(&columns)
+                    .map(|(_, output)| output.to_owned())
+                    .collect::<BTreeSet<_>>();
+                if link.read_by_script(&columns) || (link.scripted && !outputs.is_empty()) {
+                    return Ok(true);
+                }
+                if !outputs.is_empty() {
+                    pending.push((link.table, outputs));
+                }
+            }
+        }
+        Ok(false)
+    }
+}
+
+impl TableReaders {
+    /// Adds what changes with `columns` in the same row without a script.
+    async fn with_linked(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table: i64,
+        columns: BTreeSet<String>,
+    ) -> Result<BTreeSet<String>, Status> {
+        let columns =
+            link_reads::with_generated(&mut **tx, table, columns).await.map_err(internal)?;
+        Ok(with_derived(&self.model, columns, false))
     }
 }
 
@@ -257,6 +310,10 @@ async fn load(tx: &mut Transaction<'_, Postgres>, table: i64) -> Result<TableRea
 }
 
 impl LinkReader {
+    fn read_by_script(&self, columns: &BTreeSet<String>) -> bool {
+        self.scripted && self.script_reads.iter().any(|name| columns.contains(name))
+    }
+
     /// A row with suspended LOOKUPs keeps the values it was locked with.
     async fn rows(
         &self,

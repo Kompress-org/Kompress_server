@@ -671,6 +671,7 @@ pub async fn reopen_accounting_period(
             schema_id,
             "accounting",
             &period_lock_ref(period_id),
+            Some(reopened_by_user_id),
         )
         .await?;
     }
