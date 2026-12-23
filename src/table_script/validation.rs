@@ -564,20 +564,9 @@ pub(crate) async fn validate_script_column_references(
         };
         let resolved = resolve_column_access(resolver, &dependency.name_in_script, *origin)?;
         references.push((resolved.target_table.clone(), column.clone()));
-        let referenced_column = sqlx::query!(
-            "SELECT id, display_name FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2",
-            resolved.target_table_id,
-            column,
-        )
-            .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
-        // A named COPIED projection reads its captured movement like any
-        // other row value. A direct cross-table script read has no such
-        // projection and must not silently substitute the latest balance.
-        if resolved.link.is_some()
-            && let Some(column) = &referenced_column
-        {
+        if let Some(link) = resolved.link {
             crate::table_definition::operations::link_column_projection::reject_direct_ledger_input(
-                connection, column.id,
+                connection, link.column_id, column,
             ).await?;
         }
     }

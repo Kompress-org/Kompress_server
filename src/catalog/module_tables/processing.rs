@@ -1205,6 +1205,7 @@ pub(crate) async fn store_customization_scripts(
 ) -> Result<(), Status> {
     if customization.scripts.is_empty() {
         return Ok(());
+    changes: &mut crate::table_script::operations::post::ScriptChanges,
     }
     let table_id = customization_table(tx, schema_id, customization).await?;
     let naming =
@@ -1224,6 +1225,7 @@ pub(crate) async fn store_customization_scripts(
         )
         .await?;
     }
+            changes,
     Ok(())
 }
 

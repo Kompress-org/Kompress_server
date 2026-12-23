@@ -1914,7 +1914,7 @@ server-template-c2889b96fb8c = Peněžní závislost „{ $v0 }.{ $v1 }“ nemá
 server-template-4522195289f1 = Zpracování skriptu selhalo: { $detail0 }
 server-template-294fd4d93c2b = Sloupec „{ $v0 }“ je jen pro čtení
 server-template-9b6485ad9906 = Propojený projekční sloupec „{ $v0 }“ nemůže mít skript Steel
-server-template-3e4de81f7f4b = Logiku sloupce „{ $v0 }“ nelze změnit, protože již obsahuje data
+server-template-3e4de81f7f4b = Přidání vzorce do sloupce „{ $v0 }“ by přepsalo stávající hodnoty.
 server-template-e24bd9257cd1 = Zjištěn odkaz na sebe: skript sloupce „{ $v0 }“ v tabulce „{ $v1 }“ nesmí odkazovat na vlastní cílový sloupec
 server-template-642549a3f733 = Sloupec „{ $v0 }“ typu „{ $v1 }“ z tabulky „{ $v2 }“ nelze použít v matematických operacích. Nepovolené typy sloupců: { $v3 }
 server-template-3c6c94f795e7 = Skript odkazuje na sloupec „{ $v0 }“ tabulky „{ $v1 }“, ale tento sloupec neexistuje
@@ -2635,7 +2635,7 @@ server-row-currency-fill = Měna na řádek musí určovat, kdo ji vyplňuje, a 
 server-row-currency-source = Zdroj měny „{ $v0 }“ nelze použít: musí to být odkaz této tabulky a měnový sloupec propojené tabulky.
 server-row-currency-or-fixed = Sloupec „{ $v0 }“ nemůže mít pevnou měnu i měnu na řádek.
 server-row-currency-shared = Peněžní sloupce se společným sloupcem měny „{ $v0 }“ musí mít stejný způsob vyplňování.
-server-copied-ledger-column = Chcete-li ve skriptu použít sloupec deníku „{ $v0 }“, přidejte propojenou hodnotu COPIED a čtěte ji ve skriptu.
+server-copied-ledger-column = Chcete-li číst sloupec deníku „{ $v0 }“ přes propojení COPIED, přidejte propojenou hodnotu COPIED a použijte ji ve skriptu.
 server-link-history-limit = Záznam má příliš mnoho propojených záznamů pro bezpečné uložení historie.
 
 server-script-row-money = Sloupec '{ $v0 }' používá měnu řádku a skripty jej nemohou číst.

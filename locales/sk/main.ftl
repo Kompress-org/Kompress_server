@@ -1914,7 +1914,7 @@ server-template-c2889b96fb8c = Peňažná závislosť „{ $v0 }.{ $v1 }“ nem�
 server-template-4522195289f1 = Spracovanie skriptu zlyhalo: { $detail0 }
 server-template-294fd4d93c2b = Stĺpec „{ $v0 }“ je iba na čítanie
 server-template-9b6485ad9906 = Prepojený projekčný stĺpec „{ $v0 }“ nemôže mať skript Steel
-server-template-3e4de81f7f4b = Logiku stĺpca „{ $v0 }“ nemožno zmeniť, pretože už obsahuje údaje
+server-template-3e4de81f7f4b = Pridanie vzorca do stĺpca „{ $v0 }“ by prepísalo existujúce hodnoty.
 server-template-e24bd9257cd1 = Zistený odkaz na seba: skript stĺpca „{ $v0 }“ v tabuľke „{ $v1 }“ nesmie odkazovať na vlastný cieľový stĺpec
 server-template-642549a3f733 = Stĺpec „{ $v0 }“ typu „{ $v1 }“ z tabuľky „{ $v2 }“ nemožno použiť v matematických operáciách. Nepovolené typy stĺpcov: { $v3 }
 server-template-3c6c94f795e7 = Skript odkazuje na stĺpec „{ $v0 }“ tabuľky „{ $v1 }“, ale tento stĺpec neexistuje
@@ -2635,7 +2635,7 @@ server-row-currency-fill = Mena na riadok musí určovať, kto ju vypĺňa, a me
 server-row-currency-source = Zdroj meny „{ $v0 }“ sa nedá použiť: musí to byť odkaz tejto tabuľky a menový stĺpec prepojenej tabuľky.
 server-row-currency-or-fixed = Stĺpec „{ $v0 }“ nemôže mať pevnú menu aj menu na riadok.
 server-row-currency-shared = Peňažné stĺpce so spoločným stĺpcom meny „{ $v0 }“ musia mať rovnaký spôsob vypĺňania.
-server-copied-ledger-column = Ak chcete v skripte použiť stĺpec denníka „{ $v0 }“, pridajte prepojenú hodnotu COPIED a čítajte ju v skripte.
+server-copied-ledger-column = Ak chcete čítať stĺpec denníka „{ $v0 }“ cez prepojenie COPIED, pridajte prepojenú hodnotu COPIED a použite ju v skripte.
 server-link-history-limit = Záznam má príliš veľa prepojených záznamov na bezpečné uloženie histórie.
 
 server-script-row-money = Stĺpec '{ $v0 }' používa menu riadka a skripty ho nemôžu čítať.

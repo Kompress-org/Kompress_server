@@ -1914,7 +1914,7 @@ server-template-c2889b96fb8c = A(z) „{ $v0 }.{ $v1 }” pénzfüggőségnek ni
 server-template-4522195289f1 = A szkript értelmezése sikertelen: { $detail0 }
 server-template-294fd4d93c2b = A(z) „{ $v0 }” oszlop csak olvasható
 server-template-9b6485ad9906 = A(z) „{ $v0 }” kapcsolt vetített oszlophoz nem rendelhető Steel-szkript
-server-template-3e4de81f7f4b = A(z) „{ $v0 }” oszlop logikája nem módosítható, mert már tartalmaz adatokat
+server-template-3e4de81f7f4b = A képlet hozzáadása felülírná a(z) „{ $v0 }” oszlop meglévő értékeit.
 server-template-e24bd9257cd1 = Önhivatkozás: a(z) „{ $v1 }” tábla „{ $v0 }” oszlopának szkriptje nem hivatkozhat a saját céloszlopára
 server-template-642549a3f733 = A(z) „{ $v2 }” tábla „{ $v1 }” típusú „{ $v0 }” oszlopa nem használható matematikai műveletekben. Tiltott oszloptípusok: { $v3 }
 server-template-3c6c94f795e7 = A szkript a(z) „{ $v1 }” tábla „{ $v0 }” oszlopára hivatkozik, de az oszlop nem létezik
@@ -2635,7 +2635,7 @@ server-row-currency-fill = A soronkénti pénznemnél meg kell adni, ki tölti k
 server-row-currency-source = A(z) „{ $v0 }” pénznemforrás nem használható: ennek a táblának egy hivatkozása és a hivatkozott tábla pénznem oszlopa kell legyen.
 server-row-currency-or-fixed = A(z) „{ $v0 }” oszlopnak nem lehet egyszerre rögzített és soronkénti pénzneme.
 server-row-currency-shared = A(z) „{ $v0 }” közös pénznemoszlopot használó pénzoszlopoknak egyformán kell kitöltődniük.
-server-copied-ledger-column = A(z) „{ $v0 }” naplóoszlop használatához adjon hozzá egy COPIED kapcsolt értéket, és ezt olvassa be a szkriptben.
+server-copied-ledger-column = Ha a(z) „{ $v0 }” naplóoszlopot COPIED kapcsolaton keresztül szeretné olvasni, adjon hozzá egy COPIED kapcsolt értéket, és használja a szkriptben.
 server-link-history-limit = A rekordhoz túl sok más rekord kapcsolódik az előzmények biztonságos mentéséhez.
 
 server-script-row-money = A(z) '{ $v0 }' oszlop soronkénti pénznemet használ, ezért szkriptek nem olvashatják.

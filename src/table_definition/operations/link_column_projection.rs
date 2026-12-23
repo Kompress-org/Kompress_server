@@ -716,20 +716,30 @@ fn row_error(error: sqlx::Error) -> Status {
 
 pub(crate) async fn reject_direct_ledger_input(
     connection: &mut sqlx::PgConnection,
-    column_id: i64,
+    link_column_id: i64,
+    column: &str,
 ) -> Result<(), Status> {
     let dependencies: Vec<(String, serde_json::Value)> = sqlx::query_as(
         "WITH RECURSIVE dependencies(id) AS (
-             SELECT $1::BIGINT
+             SELECT target.id FROM table_definition_links link
+             JOIN table_definition_columns target ON target.table_definition_id = link.linked_table_id
+             WHERE link.column_id = $1 AND target.physical_name = $2 AND link.mode = $3
              UNION
              SELECT dependency.id FROM dependencies parent
              JOIN table_definition_link_projections projection ON projection.output_column_id = parent.id
              CROSS JOIN LATERAL (VALUES (projection.source_column_id), (projection.link_column_id)) dependency(id)
          )
          SELECT col.display_name, owner.columns FROM dependencies
+    // A COPIED link needs a named linked value to pin a ledger balance.
          JOIN table_definition_columns col ON col.id = dependencies.id
          JOIN table_definitions owner ON owner.id = col.table_definition_id",
-    ).bind(column_id).fetch_all(connection).await.map_err(crate::error::internal)?;
+    )
+    .bind(link_column_id)
+    .bind(column)
+    .bind(common::proto::kompress::table_definition::LinkMode::Copied as i16)
+    .fetch_all(connection)
+    .await
+    .map_err(crate::error::internal)?;
     for (name, columns) in dependencies {
         let declarations = crate::table_script::validation::read_columns(columns)?;
         let column = declarations.iter().find(|column| column.name == name)

@@ -398,7 +398,7 @@ async fn execute_copy_profile(
             },
         )
         .await?;
-    let scripts_copied =
+    let (scripts_copied, script_changes) =
         copy_scripts(tx, source_schema_id, target_schema_id, &table_id_map).await?;
     crate::capabilities::registry()
         .profile_copy(
@@ -418,6 +418,7 @@ async fn execute_copy_profile(
         crate::catalog::shared::link_paths::validate_definition(tx, *target_table_id).await?;
     }
 
+    script_changes.follow(tx, None).await?;
     Ok(CopyStats {
         tables_copied: source_tables.len() as i32,
         scripts_copied,
@@ -1110,7 +1111,7 @@ async fn copy_scripts(
     source_schema_id: i64,
     target_schema_id: i64,
     table_id_map: &HashMap<i64, i64>,
-) -> Result<i32, Status> {
+) -> Result<(i32, crate::table_script::operations::post::ScriptChanges), Status> {
     let rows = sqlx::query!(
         r#"
         SELECT
@@ -1134,6 +1135,7 @@ async fn copy_scripts(
     .map_err(|e| crate::error::internal(format!("Failed to load scripts: {}", e)))?;
 
     let mut copied = 0;
+    let mut changes = crate::table_script::operations::post::ScriptChanges::default();
     for row in rows {
         let source_table_id = row.table_definitions_id;
         let Some(table_definition_id) = table_id_map.get(&source_table_id).copied() else {
@@ -1153,13 +1155,14 @@ async fn copy_scripts(
                 .map_err(crate::error::internal)?,
             },
             crate::table_script::operations::post::ScriptWritePolicy::RestoreMissing,
+            &mut changes,
         )
         .await?;
         copied += 1;
     }
     let _ = target_schema_id;
 
-    Ok(copied)
+    Ok((copied, changes))
 }
 
 fn mapped_table_id(table_id_map: &HashMap<i64, i64>, source_table_id: i64) -> Result<i64, Status> {

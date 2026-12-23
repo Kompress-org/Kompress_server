@@ -2786,9 +2786,10 @@ async fn apply_blueprint(
         )
         .await?;
 
+    let mut script_changes = crate::table_script::operations::post::ScriptChanges::default();
     for table in &created {
         let id = table_id(&ids, table.global, &table.name)?;
-        store_scripts(tx, id, &table.scripts).await?;
+        store_scripts(tx, id, &table.scripts, &mut script_changes).await?;
     }
     // Rules name columns, so they are checked once every column exists.
     for table in &created {
@@ -2815,7 +2816,7 @@ async fn apply_blueprint(
                 )
                 .await?;
             }
-            store_scripts(tx, *id, scripts).await?;
+            store_scripts(tx, *id, scripts, &mut script_changes).await?;
             if !interactions.is_empty() {
                 let mut merged =
                     crate::table_interaction::repo::load_for_table(&mut **tx, *id).await?;
@@ -2835,6 +2836,7 @@ async fn apply_blueprint(
                 tx,
                 target_schema_id,
                 &operation.customization,
+                &mut script_changes,
             )
             .await?;
         }
@@ -2857,6 +2859,7 @@ async fn apply_blueprint(
     crate::reporting::blueprint::import(tx, target_schema_id, target, &blueprint.reports, actor)
         .await?;
     Ok(ApplyStats {
+    script_changes.follow(tx, Some(actor)).await?;
         tables_created,
         globals_created,
         globals_reused,
@@ -3536,6 +3539,7 @@ async fn store_scripts(
                 description: script.description.clone(),
                 display_equation: script.display_equation.clone(),
                 enforcement: script.enforcement,
+    changes: &mut crate::table_script::operations::post::ScriptChanges,
             },
             crate::table_script::operations::post::ScriptWritePolicy::RestoreMissing,
         )
@@ -3557,6 +3561,7 @@ async fn ensure_destination_profile(
         "INSERT INTO schemas (name, description, is_active)
         VALUES ($1, $2, $3)
         ON CONFLICT (name) DO NOTHING
+            changes,
         RETURNING id",
         target,
         source.description,
