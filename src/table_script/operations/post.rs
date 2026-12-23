@@ -440,6 +440,9 @@ pub(crate) async fn store_table_script(
         .await
         .map_err(Status::from)?;
 
+    if policy == ScriptWritePolicy::Edit {
+        crate::table_script::ledger_sources::validate(tx, table_def.schema_id).await?;
+    }
     changes.tables.insert(table_def.id);
 
     // Generate warnings for potential issues

@@ -36,6 +36,7 @@ struct ProjectionDefinition {
     mode: common::proto::kompress::table_definition::LinkMode,
     /// A COPIED value stored in a nullable column the row may override.
     overridable: bool,
+    ledger_postings: Vec<common::proto::kompress::table_definition::LedgerPostingDefinition>,
 }
 
 pub(crate) fn has_linked_value(column: &ColumnDefinition) -> bool {
@@ -122,6 +123,7 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
         link_mode,
         mode,
         overridable,
+        ledger_postings: column.ledger_postings,
     })
 }
 
@@ -205,6 +207,9 @@ pub(crate) async fn execute_post_table_definition_with_projections(
     }
     crate::table_definition::recipe::record_reordered(tx, source_table.table_definition_id).await?;
     crate::catalog::shared::link_paths::validate_definition(tx, source_table.table_definition_id).await?;
+    if !resolved.is_empty() {
+        crate::table_script::ledger_sources::validate(tx, source_table.schema_id).await?;
+    }
     if let Some(policy) = policy {
         crate::table_definition::lifecycle_policy::restore_lifecycle_policy_in_tx(
             tx,
@@ -285,6 +290,7 @@ pub(crate) async fn execute_add_table_columns_with_projections(
     }
     let mut prepared = prepare_typed_add_columns(request)?;
     prepared.recipe_columns = recipe_columns;
+    let immediate = matches!(child_reference_creation, ChildReferenceCreation::Immediate);
     prepared.child_reference_creation = child_reference_creation;
     prepared.nonnegative_ledger_columns = nonnegative_ledger_columns;
     let response = execute_add_columns(tx, prepared).await?;
@@ -293,6 +299,9 @@ pub(crate) async fn execute_add_table_columns_with_projections(
     }
     crate::table_definition::recipe::record_reordered(tx, source.table_definition_id).await?;
     crate::catalog::shared::link_paths::validate_definition(tx, source.table_definition_id).await?;
+    if immediate && !resolved.is_empty() {
+        crate::table_script::ledger_sources::validate(tx, source.schema_id).await?;
+    }
     Ok(response)
 }
 
@@ -556,7 +565,7 @@ async fn resolve_source_column(
                 }
             }),
             conversion: None,
-            ledger_postings: Vec::new(),
+            ledger_postings: projection.ledger_postings,
             accounting: None,
         },
     })
@@ -719,6 +728,7 @@ pub(crate) async fn reject_direct_ledger_input(
     link_column_id: i64,
     column: &str,
 ) -> Result<(), Status> {
+    // A COPIED link needs a named linked value to pin a ledger balance.
     let dependencies: Vec<(String, serde_json::Value)> = sqlx::query_as(
         "WITH RECURSIVE dependencies(id) AS (
              SELECT target.id FROM table_definition_links link
@@ -730,7 +740,6 @@ pub(crate) async fn reject_direct_ledger_input(
              CROSS JOIN LATERAL (VALUES (projection.source_column_id), (projection.link_column_id)) dependency(id)
          )
          SELECT col.display_name, owner.columns FROM dependencies
-    // A COPIED link needs a named linked value to pin a ledger balance.
          JOIN table_definition_columns col ON col.id = dependencies.id
          JOIN table_definitions owner ON owner.id = col.table_definition_id",
     )

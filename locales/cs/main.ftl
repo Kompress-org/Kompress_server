@@ -2688,6 +2688,7 @@ server-enum-ledger-row-missing = Cílový řádek enum ledgeru neexistuje
 server-enum-ledger-row-deleted = Cílový řádek enum ledgeru je smazán
 server-ledger-posting-source = „{ $v0 }“ nemůže zapisovat do knihy. Mohou jen číselné, peněžní, ano/ne a textové sloupce, které samy nejsou knihou.
 server-ledger-posting-global = „{ $v0 }“ nemůže zapisovat do knihy z globální tabulky.
+server-ledger-lookup-source = Zápis do deníku ze sloupce „{ $push }“ závisí na hodnotě „{ $value }“ přes odkaz „{ $link }“ v režimu LOOKUP. Pro tuto hodnotu použijte odkaz v režimu COPIED.
 server-ledger-posting-link = „{ $v0 }“ zapisuje přes „{ $v1 }“, což musí být propojovací sloupec této tabulky.
 server-ledger-posting-target = „{ $v0 }“ zapisuje do „{ $v1 }“, což musí být sloupec knihy v tabulce „{ $v2 }“.
 server-ledger-posting-mismatch = „{ $v0 }“ nemůže zapisovat do „{ $v1 }“. Celá čísla jdou do knihy celých nebo desetinných čísel, desetinná čísla do knihy desetinných čísel, peníze do peněžní knihy ve stejné měně, ano/ne do knihy ano/ne a text do enum knihy.

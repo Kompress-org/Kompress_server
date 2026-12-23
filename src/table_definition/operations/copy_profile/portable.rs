@@ -2842,6 +2842,7 @@ async fn apply_blueprint(
         }
     }
 
+    crate::table_script::ledger_sources::validate(tx, target_schema_id).await?;
     let after_scripts = crate::capabilities::registry()
         .execute_profile_blueprint(
             tx,
@@ -2858,8 +2859,8 @@ async fn apply_blueprint(
         .await?;
     crate::reporting::blueprint::import(tx, target_schema_id, target, &blueprint.reports, actor)
         .await?;
-    Ok(ApplyStats {
     script_changes.follow(tx, Some(actor)).await?;
+    Ok(ApplyStats {
         tables_created,
         globals_created,
         globals_reused,
@@ -3052,6 +3053,20 @@ async fn create_tables(
 
     for table in created {
         let id = table_id(ids, table.global, &table.name)?;
+        // A posting can use a projected target link or date created in the last batch.
+        if table.columns.iter().any(|column| !column.ledger_postings.is_empty()) {
+            let stored = crate::catalog::repo::tables::columns_by_id(&mut **tx, id)
+                .await.and_then(crate::catalog::repo::required).map_err(crate::error::internal)?;
+            let mut columns = crate::table_script::validation::read_columns(stored)?;
+            for source in table.columns.iter().filter(|column| !column.ledger_postings.is_empty()) {
+                let column = columns.iter_mut()
+                    .find(|column| canonical_alias(&column.name) == canonical_alias(&source.name))
+                    .ok_or_else(|| crate::error::internal("Missing blueprint posting source"))?;
+                column.ledger_postings = source.to_definition().ledger_postings;
+            }
+            let postings = crate::ledgers::posting::declared(&columns, table.global)?;
+            crate::ledgers::posting::record_declared(tx, id, &postings, &columns).await?;
+        }
         restore_column_order(tx, target, table, id).await?;
         if let Some(root) = &table.root_table {
             let root_id = table_id(ids, table.global, root)?;
@@ -3241,7 +3256,11 @@ async fn add_columns(
             nonnegative_ledger_columns: Vec::new(),
             profile_name: scope.to_owned(),
             table_name: table.name.clone(),
-            columns: columns.iter().map(ColumnDeclaration::to_definition).collect(),
+            columns: columns.iter().map(|column| {
+                let mut definition = column.to_definition();
+                definition.ledger_postings.clear();
+                definition
+            }).collect(),
             indexes: Vec::new(),
             generated_aliases,
         },
@@ -3520,6 +3539,7 @@ async fn store_scripts(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
     scripts: &[ScriptDeclaration],
+    changes: &mut crate::table_script::operations::post::ScriptChanges,
 ) -> Result<(), Status> {
     if scripts.is_empty() {
         return Ok(());
@@ -3539,9 +3559,9 @@ async fn store_scripts(
                 description: script.description.clone(),
                 display_equation: script.display_equation.clone(),
                 enforcement: script.enforcement,
-    changes: &mut crate::table_script::operations::post::ScriptChanges,
             },
             crate::table_script::operations::post::ScriptWritePolicy::RestoreMissing,
+            changes,
         )
         .await?;
     }
@@ -3561,7 +3581,6 @@ async fn ensure_destination_profile(
         "INSERT INTO schemas (name, description, is_active)
         VALUES ($1, $2, $3)
         ON CONFLICT (name) DO NOTHING
-            changes,
         RETURNING id",
         target,
         source.description,

@@ -2688,6 +2688,7 @@ server-enum-ledger-row-missing = Az enum ledger célsora nem létezik
 server-enum-ledger-row-deleted = Az enum ledger célsora törölve van
 server-ledger-posting-source = A(z) „{ $v0 }” nem könyvelhet naplóba. Csak szám, pénz, igen/nem és szöveg oszlop könyvelhet, amely maga nem napló.
 server-ledger-posting-global = A(z) „{ $v0 }” globális táblából nem könyvelhet naplóba.
+server-ledger-lookup-source = A(z) „{ $push }” oszlop naplóbejegyzése a(z) „{ $link }” LOOKUP típusú hivatkozáson keresztül a(z) „{ $value }” értéktől függ. Ehhez az értékhez használjon COPIED típusú hivatkozást.
 server-ledger-posting-link = A(z) „{ $v0 }” a(z) „{ $v1 }” oszlopon keresztül könyvel, amelynek a tábla kapcsolat oszlopának kell lennie.
 server-ledger-posting-target = A(z) „{ $v0 }” a(z) „{ $v1 }” oszlopba könyvel, amelynek a(z) „{ $v2 }” tábla napló oszlopának kell lennie.
 server-ledger-posting-mismatch = A(z) „{ $v0 }” nem könyvelhet a(z) „{ $v1 }” oszlopba. Egész szám egész vagy tizedes naplóba, tizedes szám tizedes naplóba, pénz azonos pénznemű pénznaplóba, igen/nem logikai naplóba, szöveg enum naplóba kerül.

@@ -1160,7 +1160,7 @@ async fn copy_scripts(
         .await?;
         copied += 1;
     }
-    let _ = target_schema_id;
+    crate::table_script::ledger_sources::validate(tx, target_schema_id).await?;
 
     Ok((copied, changes))
 }
