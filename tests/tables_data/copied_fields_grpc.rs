@@ -438,7 +438,6 @@ async fn switching_products_distinguishes_an_explicit_old_price_from_an_omitted_
     let status = service.get_record_status(authenticated(writer, GetTableDataRequest {
         profile_name: f.profile.clone(), table_name: "lines".into(), id: negotiated,
     })).await.unwrap().into_inner();
-    assert_eq!(status.review_link_columns, ["product"]);
     assert!(status.owner_link_column.is_none());
     for id in [negotiated, automatic] {
         let mut data = std::collections::HashMap::from([("PRODUCT".to_owned(), link_cell(second).into())]);

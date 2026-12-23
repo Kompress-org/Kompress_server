@@ -784,7 +784,7 @@ pub(crate) async fn run(
         table_name: request.table_name.clone(),
         id, expected_revision: revision, data: HashMap::new(),
     };
-    let mut effects = ledger_review::Effects::new(role, &request.profile_name);
+    let mut effects = ledger_review::Effects::new(role, None);
     Box::pin(put_table_data::put_table_data_attempt_with_transaction(
         pool, update, indexer, &preferences.timezone, Some(&preferences.phone_country),
         false, &[], None, Some(actor), Some(&mut tx),

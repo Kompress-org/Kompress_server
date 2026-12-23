@@ -1340,7 +1340,7 @@ async fn only_a_received_shop_update_can_reassign_a_posting_without_a_reference_
     let refused = super::mapping::put_confirming(
         &shop.db, request, Uuid::nil(), &shop.indexer, None,
     ).await.unwrap_err();
-    assert_eq!(refused.metadata().get("kompress-message-key").unwrap(), "server-link-review-required");
+    assert_eq!(refused.metadata().get("kompress-message-key").unwrap(), "server-review-required");
     assert_eq!(erp_row(&shop.db, "shop_product_variants", from).await.0["stock"], "4");
     assert!(shop.incoming("stock_movements", "1", 2, movement("11")).await);
     assert_eq!(erp_row(&shop.db, "shop_product_variants", from).await.0["stock"], "0");

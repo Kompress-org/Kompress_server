@@ -1,14 +1,16 @@
-//! Capture the balances that the ordinary update writer is about to change.
+//! Keep the first snapshot of each record changed by a save or its formulas.
 //! Read both existing contributions and incoming links so a reversal, a new
 //! posting and a transfer all show the affected records before confirmation.
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::proto::kompress::tables_data::LedgerTargetChange;
+use common::proto::kompress::tables_data::{OwnerMove, owner_move_preview::RecordChange};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
+use crate::catalog::shared::table_resolution::ResolvedTable;
+use crate::catalog::shared::table_source;
 use crate::error::internal;
 use crate::ledgers::TouchedTarget;
 use crate::table_definition::lifecycle_policy::load_table_lifecycle_policy;
@@ -36,27 +38,73 @@ pub(super) struct Effects {
     pub(super) role: String,
     // Source revisions are captured before any posting changes them.
     pub(super) references: Vec<(i64, i64, i64)>,
-    profile: String,
+    edited: Option<TouchedTarget>,
     tables: BTreeMap<i64, Table>,
     before: BTreeMap<TouchedTarget, Snapshot>,
-    pub(super) changes: Vec<LedgerTargetChange>,
+    /// Revisions of the records the user may not read.
+    hidden: BTreeMap<TouchedTarget, i64>,
+    pub(super) required: bool,
+    pub(super) owner: Option<OwnerMove>,
+    pub(super) touched: BTreeSet<TouchedTarget>,
+    pub(super) hidden_records: u32,
+    pub(super) changes: Vec<RecordChange>,
 }
 
 impl Effects {
-    pub(super) fn new(role: &str, profile: &str) -> Self {
+    pub(super) fn new(role: &str, edited: Option<TouchedTarget>) -> Self {
         Self {
-            role: role.to_owned(), profile: profile.to_owned(), references: Vec::new(),
-            tables: BTreeMap::new(), before: BTreeMap::new(), changes: Vec::new(),
+            role: role.to_owned(), edited, references: Vec::new(),
+            tables: BTreeMap::new(), before: BTreeMap::new(), hidden: BTreeMap::new(), changes: Vec::new(),
+            required: false, owner: None, touched: BTreeSet::new(), hidden_records: 0,
         }
+    }
+
+    /// False when the user may not read the table. Its records are only counted.
+    async fn readable(
+        &mut self, tx: &mut Transaction<'_, Postgres>, profile: &str, name: &str, id: i64,
+    ) -> Result<bool, Status> {
+        if self.tables.contains_key(&id) { return Ok(true) }
+        // A copied-field refresh has no place to report hidden records.
+        let table = if self.edited.is_some() {
+            match Table::for_edit(tx, &self.role, profile, name).await {
+                Err(error) if error.code() == tonic::Code::PermissionDenied => return Ok(false),
+                table => table?,
+            }
+        } else {
+            Table::for_review(tx, &self.role, profile, name).await?
+        };
+        if table.id != id { return Err(unsupported()) }
+        self.tables.insert(id, table);
+        Ok(true)
+    }
+
+    pub(super) async fn followed(
+        &mut self,
+        tx: &mut Transaction<'_, Postgres>,
+        table: &ResolvedTable,
+        id: i64,
+        revision: i64,
+        values: &PhysicalRow<Cell>,
+    ) -> Result<(), Status> {
+        let target = (table.table_definition_id, id);
+        self.touched.insert(target);
+        if self.before.contains_key(&target) || self.hidden.contains_key(&target) { return Ok(()) }
+        if self.readable(tx, &table.schema_name, &table.table_name, target.0).await? {
+            self.before.insert(target, Snapshot::capture(tx, target.0, id, revision, values.clone()).await?);
+        } else {
+            self.hidden.insert(target, revision);
+        }
+        Ok(())
     }
 
     pub(super) async fn capture(
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
-        table_id: i64,
+        source: &ResolvedTable,
         row_id: i64,
         values: &PhysicalRow<Cell>,
     ) -> Result<(), Status> {
+        let table_id = source.table_definition_id;
         let mut targets: BTreeSet<TouchedTarget> = sqlx::query_as(
             "SELECT target_table_definition_id, target_row_id FROM quantity_ledger_contributions
              WHERE source_table_definition_id = $1 AND source_row_id = $2
@@ -86,15 +134,19 @@ impl Effects {
             }
         }
         for (target, id) in targets {
-            if !self.tables.contains_key(&target) {
-                let name: String = sqlx::query_scalar(
-                    "SELECT table_name FROM table_definitions WHERE id = $1 AND NOT deleted",
-                ).bind(target).fetch_one(&mut **tx).await.map_err(internal)?;
-                let table = Table::for_review(tx, &self.role, &self.profile, &name).await?;
-                if table.id != target { return Err(unsupported()) }
-                self.tables.insert(target, table);
+            if self.before.contains_key(&(target, id)) || self.hidden.contains_key(&(target, id)) { continue }
+            let name: String = sqlx::query_scalar(
+                "SELECT table_name FROM table_definitions WHERE id = $1 AND NOT deleted",
+            ).bind(target).fetch_one(&mut **tx).await.map_err(internal)?;
+            if self.readable(tx, &source.schema_name, &name, target).await? {
+                self.before.insert((target, id), self.tables[&target].read(tx, id).await?);
+            } else {
+                let source = table_source::load(&mut **tx, target).await?;
+                let revision = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "SELECT row_revision FROM {} live WHERE id = $1", source.read_sql(),
+                ))).bind(id).fetch_one(&mut **tx).await.map_err(internal)?;
+                self.hidden.insert((target, id), revision);
             }
-            self.before.insert((target, id), self.tables[&target].read(tx, id).await?);
         }
         Ok(())
     }
@@ -104,8 +156,15 @@ impl Effects {
         tx: &mut Transaction<'_, Postgres>,
         touched: &BTreeSet<TouchedTarget>,
     ) -> Result<(), Status> {
-        for &(target, id) in touched {
+        for &(target, id) in self.touched.union(touched) {
+            if self.edited == Some((target, id)) { continue }
+            if let Some(&revision) = self.hidden.get(&(target, id)) {
+                self.references.push((target, id, revision));
+                self.hidden_records += 1;
+                continue;
+            }
             let before = self.before.get(&(target, id)).ok_or_else(unsupported)?;
+            self.references.push((target, id, before.revision));
             let table = &self.tables[&target];
             let after = table.read(tx, id).await?;
             let policy = load_table_lifecycle_policy(&mut **tx, target).await?;
@@ -113,7 +172,7 @@ impl Effects {
                 .filter(|column| policy.nonnegative_ledger_columns.contains(&column.physical_name)
                     && negative(&after.values[&column.physical_name]))
                 .map(|column| column.display_name.clone()).collect();
-            self.changes.push(LedgerTargetChange {
+            self.changes.push(RecordChange {
                 table_name: table.name.clone(), id, blocked_columns,
                 changes: table.changes(id, before, &after, false).changes,
             });

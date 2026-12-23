@@ -46,6 +46,7 @@ pub(super) struct Table {
     pub(super) name: String,
     pub(super) revision: i64,
     pub(super) source: TableSource,
+    local_dynamic: bool,
     pub(super) columns: Vec<TableColumnMapping>,
     types: HashMap<String, FieldType>,
     required: HashSet<String>,
@@ -61,6 +62,16 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
+    pub(super) async fn capture(
+        tx: &mut Transaction<'_, Postgres>, table: i64, id: i64, revision: i64, values: PhysicalRow<Cell>,
+    ) -> Result<Self, Status> {
+        Ok(Self {
+            revision, values,
+            manual: super::value_overrides::manual_modes(tx, table, id).await?,
+            copies: super::copied_fields::overrides(tx, table, id).await?,
+        })
+    }
+
     fn mode(&self, name: &str) -> RecordValueMode {
         value_mode(self.manual.get(name).copied(), self.copies.get(name))
     }
@@ -107,6 +118,19 @@ impl Table {
         profile: &str,
         name: &str,
     ) -> Result<Self, Status> {
+        let table = Self::for_edit(tx, role, profile, name).await?;
+        if !table.local_dynamic { return Err(unsupported()) }
+        Ok(table)
+    }
+
+    /// A formula can also read a global or module record. Only corrections
+    /// and copied-field reviews require a local dynamic table.
+    pub(super) async fn for_edit(
+        tx: &mut Transaction<'_, Postgres>,
+        role: &str,
+        profile: &str,
+        name: &str,
+    ) -> Result<Self, Status> {
         let table = resolve_visible_table(&mut **tx, profile, name).await?;
         let id = table.table_definition_id;
         rbac::authorize_catalogue_on(tx, role, id, action::READ).await?;
@@ -115,9 +139,7 @@ impl Table {
             "SELECT table_kind, row_revision, columns FROM table_definitions
              WHERE id = $1 AND NOT deleted FOR SHARE",
         ).bind(id).fetch_one(&mut **tx).await.map_err(internal)?;
-        if table.is_global || source.storage.is_some() || kind != ManagedTableKind::Dynamic {
-            return Err(unsupported());
-        }
+        let local_dynamic = !table.is_global && source.storage.is_none() && kind == ManagedTableKind::Dynamic;
         let columns = load_table_column_mappings(&mut **tx, id, &[]).await.map_err(internal)?;
         let names = ColumnNames::from_mappings(&columns)?;
         let visible = crate::capabilities::for_table_on(tx, id).await?
@@ -139,7 +161,7 @@ impl Table {
         let (select, _) = stored_row_select(tx, id, &required, &types, &columns, "live.").await?;
         Ok(Self {
             id, name: table.table_name, schema: table.schema_id, revision, source,
-            columns, types, required, select, ledgers,
+            columns, types, required, select, ledgers, local_dynamic,
         })
     }
 
@@ -147,12 +169,10 @@ impl Table {
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {} FROM {} live WHERE id = $1 AND NOT deleted", self.select, self.source.read_sql(),
         ))).bind(id).fetch_optional(&mut **tx).await.map_err(internal)?.ok_or_else(row_history::missing)?;
-        Ok(Snapshot {
-            revision: row.try_get("row_revision").map_err(internal)?,
-            values: read_stored_row(&row, &self.required, &self.types, &self.columns)?,
-            manual: super::value_overrides::manual_modes(tx, self.id, id).await?,
-            copies: super::copied_fields::overrides(tx, self.id, id).await?,
-        })
+        Snapshot::capture(
+            tx, self.id, id, row.try_get("row_revision").map_err(internal)?,
+            read_stored_row(&row, &self.required, &self.types, &self.columns)?,
+        ).await
     }
 
     pub(super) fn changes(&self, id: i64, before: &Snapshot, after: &Snapshot, target: bool) -> DuplicateSourceRow {

@@ -3442,8 +3442,7 @@ server-template-4c8a03aadf51 = its target is kept in { $v0 }; enter the quantity
 server-template-9439eb2e80e0 = its target is kept in { $v0 }; a quantity does not apply
 server-template-eb332186ec48 = Query '{ $v0 }': { $detail1 }
 server-template-a980e814b53d = SQL · { $v0 }: { $detail1 }
-server-owner-move-review-required = Preview and confirm the move before changing the owner.
-server-link-review-required = Review the copied values and balance changes before replacing this reference.
+server-review-required = Review and confirm the changes before saving.
 server-owner-move-stale = A linked record or its values changed. Review the changes again.
 
 server-correction-stale = The selection or balances changed. Reload the records and review the move again.

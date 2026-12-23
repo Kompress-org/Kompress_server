@@ -23,10 +23,12 @@ use sqlx::{Postgres, Transaction};
 use tonic::{Code, Status};
 use uuid::Uuid;
 
+use super::ledger_review::Effects;
 use super::write_pipeline::WriteSchema;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::ledgers::TouchedTarget;
+use crate::tables_data::row_locks::OwnerChain;
 use readers::Readers;
 
 /// One row's result may settle in a few steps when formulas share inputs. A
@@ -52,6 +54,7 @@ pub(crate) struct Change {
     previous: BTreeMap<String, BTreeSet<i64>>,
     /// The rows' own scripts have not seen the change yet.
     unsettled: bool,
+    lookup_only: bool,
 }
 
 impl Change {
@@ -63,6 +66,7 @@ impl Change {
             changed: Changed::Whole,
             previous: BTreeMap::new(),
             unsettled: false,
+            lookup_only: false,
         }
     }
 
@@ -82,6 +86,7 @@ impl Change {
             changed: Changed::Columns(columns),
             previous,
             unsettled: false,
+            lookup_only: false,
         }
     }
 
@@ -93,6 +98,7 @@ impl Change {
             changed: Changed::Columns(outputs),
             previous: BTreeMap::new(),
             unsettled: true,
+            lookup_only: false,
         }
     }
 }
@@ -124,7 +130,36 @@ pub(crate) fn follow<'a, 'c: 'a>(
     ledgers: &'a BTreeSet<TouchedTarget>,
     actor: Option<Uuid>,
 ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + Send + 'a>> {
+    follow_edit(tx, changes, ledgers, actor, Review::default())
+}
+
+#[derive(Default)]
+pub(super) struct Review<'a> {
+    pub document: Option<TouchedTarget>,
+    pub effects: Option<&'a mut Effects>,
+}
+
+pub(super) fn document(table: i64, row: i64, owners: Option<&OwnerChain>) -> TouchedTarget {
+    match owners.and_then(|owners| owners.levels.last()) {
+        Some(root) => (root.table_id, root.rows[0].id),
+        None => (table, row),
+    }
+}
+
+pub(super) fn follow_edit<'a, 'c: 'a>(
+    tx: &'a mut Transaction<'c, Postgres>,
+    mut changes: Vec<Change>,
+    ledgers: &'a BTreeSet<TouchedTarget>,
+    actor: Option<Uuid>,
+    mut review: Review<'a>,
+) -> Pin<Box<dyn Future<Output = Result<(), Status>> + Send + 'a>> {
     Box::pin(async move {
+        let mut required = false;
+        // A copied-field refresh reviews only its direct ledger targets.
+        let mut effects = review.effects.as_deref_mut().filter(|_| review.document.is_some());
+        for change in &mut changes {
+            change.lookup_only = review.document.is_some();
+        }
         let mut readers = Readers::default();
         let mut schemas = HashMap::<i64, WriteSchema>::new();
         let mut counts = HashMap::<TouchedTarget, usize>::new();
@@ -133,12 +168,12 @@ pub(crate) fn follow<'a, 'c: 'a>(
         while !pending.is_empty() {
             let stale = readers.stale_rows(tx, pending).await?;
             pending = Vec::new();
-            for (table, row) in stale {
+            for ((table, row), lookup_only) in stale {
                 if !schemas.contains_key(&table) {
                     schemas.insert(table, refresh::load_schema(tx, table).await?);
                 }
                 let schema = &schemas[&table];
-                let Some(refreshed) = refresh::row(tx, schema, row, actor).await? else {
+                let Some(mut refreshed) = refresh::row(tx, schema, row, actor, effects.as_deref_mut()).await? else {
                     continue;
                 };
                 let count = counts.entry((table, row)).or_default();
@@ -150,9 +185,22 @@ pub(crate) fn follow<'a, 'c: 'a>(
                         &[("table", schema.table.table_name.clone()), ("row", row.to_string())],
                     ));
                 }
+                if lookup_only && refreshed.amount_document.is_some_and(|root| Some(root) != review.document) {
+                    required = true;
+                }
+                if let Some(effects) = effects.as_deref_mut() {
+                    effects.touched.extend(&refreshed.ledgers);
+                }
+                refreshed.change.lookup_only = lookup_only;
                 pending.push(refreshed.change);
                 pending.extend(readers.ledger_changes(tx, &refreshed.ledgers).await?);
             }
+        }
+        if let Some(effects) = review.effects {
+            effects.required |= required;
+            effects.finish(tx, ledgers).await?;
+        } else if required {
+            return Err(super::owner_move::required());
         }
         Ok(())
     })

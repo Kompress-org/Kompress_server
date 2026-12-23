@@ -396,7 +396,7 @@ async fn every_written_conversion_input_is_final() {
         assert_eq!(f.stored("quotes", id).await, stored);
     }
     let error = f.put("quotes", id, revision, vec![("Price in EUR rate", link(other))]).await.unwrap_err();
-    assert_eq!(message_key(&error), "server-link-review-required");
+    assert_eq!(message_key(&error), "server-review-required");
     let error = f.service.preview_owner_move(authorized(f.actor, PutTableDataConfirmedRequest {
         update: Some(PutTableDataRequest {
             profile_name: f.profile.clone(), table_name: "quotes".into(), id, expected_revision: revision,

@@ -8,7 +8,7 @@ use common::field_type::FieldType;
 use common::proto::kompress::common::CellWrite;
 use common::proto::kompress::table_definition::CatalogFeature;
 use common::proto::kompress::tables_data::{
-    DeleteTableDataRequest, OwnerDestination, OwnerMoveReview, RowRestoreAction,
+    DeleteTableDataRequest, RowRestoreAction,
     PutTableDataRequest, RowRestoreChange, RowRestoreConflict, RowRestoreConflictKind,
     RowRestoreIssue, RowRestoreItem, RowRestoreKeepCurrent, RowRestoreRequest, RowRestoreResponse,
 };
@@ -1045,9 +1045,7 @@ pub(crate) async fn run(
         let update = std::mem::take(&mut edit.update);
         let owner_review = if let Some((parent, id)) = &edit.member.destination {
             let revision = parent.current(&mut tx, *id).await?.revision;
-            Some(OwnerMoveReview {
-                owner: Some(OwnerDestination { id: *id, revision }), ..Default::default()
-            })
+            Some((*id, revision))
         } else { None };
         put_table_data::restore_row_in_transaction(
             pool, &mut tx, update, actor, indexer, phone_country, edit.member.version,

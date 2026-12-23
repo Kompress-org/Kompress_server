@@ -4883,7 +4883,7 @@ async fn generated_collection_ownership_survives_copy_import_and_rejected_line_m
         })]),
     }, &indexer).await.unwrap_err();
     assert_eq!(rejected.code(), tonic::Code::FailedPrecondition);
-    assert_eq!(rejected.metadata().get("kompress-message-key").unwrap(), "server-owner-move-review-required");
+    assert_eq!(rejected.metadata().get("kompress-message-key").unwrap(), "server-review-required");
     let unchanged = server::tables_data::get_table_data(&db, item_request).await.unwrap();
     assert_eq!(unchanged.data["Owner"], row.data["Owner"]);
     assert_eq!(unchanged.data["row_revision"], row.data["row_revision"]);

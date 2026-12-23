@@ -85,6 +85,7 @@ impl Readers {
                 changed: Changed::Columns(columns),
                 previous: BTreeMap::new(),
                 unsettled: false,
+                lookup_only: false,
             });
         }
         Ok(changes)
@@ -96,9 +97,10 @@ impl Readers {
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
         changes: Vec<Change>,
-    ) -> Result<BTreeSet<TouchedTarget>, Status> {
-        let mut stale = BTreeSet::new();
-        let mut seen = BTreeSet::<(i64, i64, Changed)>::new();
+    ) -> Result<BTreeMap<TouchedTarget, bool>, Status> {
+        // If both paths reach the same row, keep the uninterrupted LOOKUP path.
+        let mut stale = BTreeMap::new();
+        let mut seen = BTreeSet::<(i64, i64, Changed, bool)>::new();
         let mut pending = merged(changes);
         while let Some(mut change) = pending.pop() {
             let readers = self.of(tx, change.table).await?;
@@ -109,16 +111,20 @@ impl Readers {
                 change.changed = Changed::Columns(with_derived(&readers.model, columns, false));
             }
             if change.unsettled {
-                stale.extend(change.rows.iter().map(|row| (change.table, *row)));
+                for &row in &change.rows {
+                    stale.entry((change.table, row)).or_insert(false);
+                }
             }
-            change.rows.retain(|row| seen.insert((change.table, *row, change.changed.clone())));
+            change.rows.retain(|row| seen.insert((change.table, *row, change.changed.clone(), change.lookup_only)));
             if change.rows.is_empty() {
                 continue;
             }
             for sum in &readers.sums {
                 for position in sum.positions(&readers.name, &change.changed) {
                     let owners = sum.owners(tx, position, &change).await?;
-                    stale.extend(owners.into_iter().filter(|row| *row > sum.applies_after_id).map(|row| (sum.owner, row)));
+                    for row in owners.into_iter().filter(|row| *row > sum.applies_after_id) {
+                        stale.entry((sum.owner, row)).or_insert(false);
+                    }
                 }
             }
             // A row that comes or goes has no LOOKUP pointing to it.
@@ -136,7 +142,9 @@ impl Readers {
                 };
                 let rows = link.rows(tx, &change.rows).await?;
                 if let Some(after) = after {
-                    stale.extend(rows.iter().copied().filter(|row| *row > after).map(|row| (link.table, row)));
+                    for &row in rows.iter().filter(|&&row| row > after) {
+                        *stale.entry((link.table, row)).or_insert(false) |= change.lookup_only;
+                    }
                 }
                 if rows.is_empty() || values.is_empty() {
                     continue;
@@ -155,6 +163,7 @@ impl Readers {
                     ),
                     previous,
                     unsettled: false,
+                    lookup_only: change.lookup_only,
                 });
             }
         }
@@ -164,9 +173,9 @@ impl Readers {
 
 /// Rows refreshed one by one usually changed the same columns.
 fn merged(changes: Vec<Change>) -> Vec<Change> {
-    let mut groups = BTreeMap::<(i64, Changed, bool), Change>::new();
+    let mut groups = BTreeMap::<(i64, Changed, bool, bool), Change>::new();
     for change in changes {
-        match groups.entry((change.table, change.changed.clone(), change.unsettled)) {
+        match groups.entry((change.table, change.changed.clone(), change.unsettled, change.lookup_only)) {
             std::collections::btree_map::Entry::Vacant(slot) => {
                 slot.insert(change);
             }

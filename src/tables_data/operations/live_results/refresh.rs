@@ -20,6 +20,7 @@ use crate::tables_data::row_locks::{self, RowMutationKind};
 
 pub(super) struct Refreshed {
     pub(super) change: Change,
+    pub(super) amount_document: Option<TouchedTarget>,
     pub(super) ledgers: BTreeSet<TouchedTarget>,
 }
 
@@ -75,6 +76,7 @@ pub(super) async fn row(
     schema: &WriteSchema,
     id: i64,
     actor: Option<Uuid>,
+    mut effects: Option<&mut super::Effects>,
 ) -> Result<Option<Refreshed>, Status> {
     let table = &schema.table;
     let source = &schema.source;
@@ -122,14 +124,21 @@ pub(super) async fn row(
         .map_err(|status| refused(schema, id, status))?;
     let results = evaluated.changes().keys().cloned().collect::<Vec<_>>();
     if results.is_empty() {
-        let ledgers = evaluated.keep(tx).await?.reconcile(tx, &table.schema_name).await?;
+        let kept = evaluated.keep(tx).await?;
+        if let Some(effects) = effects.as_deref_mut() {
+            effects.capture(tx, table, id, kept.effective()).await?;
+        }
+        let ledgers = kept.reconcile(tx, &table.schema_name).await?;
         // No result moved, but a script may still have posted another amount.
         if ledgers.is_empty() {
             return Ok(None);
         }
         crate::ledgers::refresh::recompute_targets(tx, &table.schema_name, &ledgers).await?;
         let change = Change::updated(schema.id, id, BTreeSet::new(), &before);
-        return Ok(Some(Refreshed { change, ledgers }));
+        if let Some(effects) = effects {
+            effects.references.push((schema.id, id, revision));
+        }
+        return Ok(Some(Refreshed { change, amount_document: None, ledgers }));
     }
     let guard = row_locks::guard_row_mutation(
         tx, table.schema_id, schema.id, id, &results, RowMutationKind::Update,
@@ -158,6 +167,12 @@ pub(super) async fn row(
     if changed.is_empty() {
         return Ok(None);
     }
+    let amount_document = changed.iter()
+        .any(|name| schema.logical_types.get(name).is_some_and(|ty| ty.is_numeric()))
+        .then(|| super::document(schema.id, id, owners.as_ref()));
+    if let Some(effects) = effects.as_deref_mut() {
+        effects.followed(tx, table, id, revision, &before).await?;
+    }
     let mut columns = changed.iter().cloned().collect::<BTreeSet<_>>();
     columns.extend(conversion::outputs_reached(
         &schema.conversions, &saved, &columns, source.history() == HistoryPolicy::ManagedVersions,
@@ -171,6 +186,9 @@ pub(super) async fn row(
     let written = bound.persist(tx, &[]).await?;
     if written.writes_links() {
         link_positions::after_write(tx, schema.id, source, id, Some(&changed)).await?;
+    }
+    if let Some(effects) = effects {
+        effects.capture(tx, table, id, written.effective()).await?;
     }
     let ledgers = written.reconcile(tx, &table.schema_name).await?;
     crate::ledgers::refresh::recompute_targets(tx, &table.schema_name, &ledgers).await?;
@@ -212,5 +230,5 @@ pub(super) async fn row(
     )
     .await?;
     written.finish(tx, &table.schema_name).await?;
-    Ok(Some(Refreshed { change: Change::updated(schema.id, id, columns, &before), ledgers }))
+    Ok(Some(Refreshed { change: Change::updated(schema.id, id, columns, &before), amount_document, ledgers }))
 }
