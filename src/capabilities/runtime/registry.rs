@@ -111,6 +111,15 @@ impl CapabilityRegistry {
         self.entries.iter().any(|entry| entry.id() == id)
     }
 
+    /// The group of the tables stored under `owner`. Modules sharing their storage
+    /// register tables under their migration id. Core tables have no group.
+    pub(crate) fn table_group(&self, owner: &str) -> Option<TableGroup> {
+        self.entries
+            .iter()
+            .find(|module| module.id() == owner || module.migration_id() == owner)
+            .map(|module| module.table_group())
+    }
+
     pub(crate) fn permits_table_owner(&self, owner: TableOwner) -> bool {
         match owner {
             TableOwner::Core => true,

@@ -2,9 +2,9 @@
 
 Kompress can run a trusted program on the server before contacting a digital
 postman. A local finding gives the reviewer an early chance to fix an invoice.
-It cannot approve or block issuance, send a document, or override the built-in
-calculation and routing rules. A [provider check](einvoicing_providers.md)
-is still required before sending a Peppol document.
+The program cannot approve or block issuance, send a document or change
+routing rules. Every Peppol document still needs a [provider check](einvoicing_providers.md)
+before sending.
 
 The [server integration](../src/modules/einvoicing/local_validation/) manages
 validator settings, tests programs and records reports. The optional
@@ -80,7 +80,7 @@ an empty list of issues means no findings.
 - `GetReceivedDocument` checks the original XML after the server verifies its
   stored invoice review. The result appears only on that detail response.
   Receiving, acknowledging, rechecking, deciding and posting use the existing
-  review history and calculations without invoking a helper.
+  review history without invoking a helper.
 
 ## Executable protocol
 

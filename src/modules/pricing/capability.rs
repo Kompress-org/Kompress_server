@@ -4,7 +4,7 @@ use tonic::Status;
 
 use crate::capabilities::contracts::{
     Capability, ColumnRestrictions, DefinitionContext, DefinitionPhase, IntrinsicOptions,
-    ModuleContext, RowContext, RowPhase,
+    ModuleContext, RowContext, RowPhase, TableGroup,
 };
 use crate::catalog::module_tables::exposure::ExposedTable;
 use crate::column_types::registry::ColumnTypeSpec;
@@ -28,6 +28,14 @@ impl Capability for PricingCapability {
 
     fn id(&self) -> &'static str {
         "pricing"
+    }
+
+    fn table_group(&self) -> TableGroup {
+        TableGroup::new(
+            self.id(),
+            "Pricing",
+            &[("sk", "Cenotvorba"), ("cs", "Cenotvorba"), ("hu", "Árazás")],
+        )
     }
 
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {

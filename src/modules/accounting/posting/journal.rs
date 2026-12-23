@@ -93,21 +93,11 @@ async fn post_journal_with_actor(
     load_journal(db_pool, &profile_name, journal_id, false).await
 }
 
-pub(crate) async fn post_journal_in_transaction(
+async fn post_journal_in_transaction(
     tx: &mut Transaction<'_, Postgres>,
     request: PostJournalRequest,
     actor: Option<Uuid>,
 ) -> Result<i64, Status> {
-    post_journal_with_conversions(tx, request, actor).await.map(|(id, _)| id)
-}
-
-/// Return the exact conversions recorded by posting, in line order. A caller
-/// confirming a preview must compare these before committing its transaction.
-pub(crate) async fn post_journal_with_conversions(
-    tx: &mut Transaction<'_, Postgres>,
-    request: PostJournalRequest,
-    actor: Option<Uuid>,
-) -> Result<(i64, Vec<ConversionResult>), Status> {
     let mut savepoint = sqlx::Acquire::begin(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
@@ -127,7 +117,7 @@ async fn post_journal_changes(
     tx: &mut Transaction<'_, Postgres>,
     request: PostJournalRequest,
     actor: Option<Uuid>,
-) -> Result<(i64, Vec<ConversionResult>), Status> {
+) -> Result<i64, Status> {
     let PostJournalRequest {
         profile_name,
         journal_id,
@@ -234,7 +224,6 @@ async fn post_journal_changes(
     let posting = validate_manual_posting(&posting_currency, lines)?;
     let first_line_number = next_line_number(tx, &relations, journal_id).await?;
     let lines_definition_id = journal_lines_definition_id(tx, &relations).await?;
-    let mut conversions = Vec::new();
     for (index, (line, conversion_options)) in posting
         .lines()
         .iter()
@@ -293,9 +282,6 @@ async fn post_journal_changes(
         .execute(&mut **tx)
         .await
         .map_err(|error| journal_mutation_error("post journal line", error))?;
-        if let Some(conversion) = prepared_amount.conversion {
-            conversions.push(conversion);
-        }
         record_journal_lines(tx, &relations, &[line_id]).await?;
     }
     refresh_journal_totals(tx, &relations, journal_id).await?;
@@ -312,7 +298,7 @@ async fn post_journal_changes(
         crate::error::internal(format!("Failed to persist journal indexing job: {}", error))
     })?;
 
-    Ok((journal_id, conversions))
+    Ok(journal_id)
 }
 
 pub async fn close_journal(
@@ -1733,25 +1719,6 @@ fn journal_conversion_request(
         purpose: crate::currency_conversion::ConversionPurpose::Posting,
         options: Some(conversion_options),
     }))
-}
-
-pub(crate) async fn preview_journal_conversions(
-    tx: &mut Transaction<'_, Postgres>,
-    relations: &AccountingRelations,
-    journal: &PostJournalRequest,
-    accounting_currency: &str,
-) -> Result<Vec<ConversionResult>, Status> {
-    let date = resolve_create_accounting_date(&journal.accounting_date)?;
-    let mut conversions = Vec::new();
-    for line in &journal.lines {
-        let money = amounts::read_money_proto_in(line.amount.as_ref(), &journal.currency)?;
-        if let Some(request) = journal_conversion_request(
-            relations, &money, accounting_currency, date, line.conversion_options.clone(),
-        )? {
-            conversions.push(crate::currency_conversion::preview(tx, &request).await?);
-        }
-    }
-    Ok(conversions)
 }
 
 pub(super) async fn preview_journal_amount(

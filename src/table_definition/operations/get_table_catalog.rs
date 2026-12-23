@@ -5,9 +5,10 @@ use crate::table_definition::qr_input_config::{
     TableQrInputConfig, load_table_qr_input_configs_public,
 };
 use crate::table_definition::operations::post_table_definition::validate_profile_scope;
+use super::table_group;
 use common::proto::kompress::table_definition::{
     GetTableCatalogRequest, GetTableCatalogResponse,
-    profile_tree_response::{Dependency, Table},
+    profile_tree_response::{Dependency, Table, table::Group},
 };
 use crate::catalog::shared::column_mapping::{
     TableColumnMapping, load_table_column_mappings_by_table,
@@ -26,6 +27,7 @@ pub(super) struct CatalogTable {
     pub global: bool,
     pub profile_name: String,
     pub qr_input_config: TableQrInputConfig,
+    pub group: Option<Group>,
 }
 
 impl From<CatalogTable> for Table {
@@ -44,6 +46,7 @@ impl From<CatalogTable> for Table {
             global: table.global,
             profile_name: table.profile_name,
             qr_input_config,
+            group: table.group,
         }
     }
 }
@@ -169,6 +172,7 @@ pub async fn get_table_catalog(
             global: record.is_global,
             profile_name: record.owner_profile,
             qr_input_config: TableQrInputConfig::default(),
+            group: None,
         });
     }
 
@@ -179,6 +183,10 @@ pub async fn get_table_catalog(
     .await?;
     let mappings = load_column_mappings(db_pool, &tables).await?;
     attach_qr_input_configs(db_pool, &mappings, &mut tables).await?;
+    let mut groups = table_group::load(db_pool, &tables).await?;
+    for table in &mut tables {
+        table.group = groups.remove(&table.id);
+    }
     filter_column_visibility(&selected, &mappings, &mut tables)?;
     order_tables(&mut tables);
 
@@ -278,6 +286,7 @@ mod tests {
             row_display_columns: Vec::new(),
             profile_name: String::new(),
             qr_input_config: TableQrInputConfig::default(),
+            group: None,
         }
     }
 

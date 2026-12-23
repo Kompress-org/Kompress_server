@@ -4,7 +4,7 @@ use tonic::Status;
 
 use crate::capabilities::contracts::{
     Capability, ColumnRestrictions, DefinitionContext, DefinitionPhase, IntrinsicOptions,
-    ModuleContext, RowContext, RowPhase,
+    ModuleContext, RowContext, RowPhase, TableGroup,
 };
 use crate::catalog::module_tables::exposure::ExposedTable;
 use crate::column_types::registry::ColumnTypeSpec;
@@ -28,6 +28,14 @@ impl Capability for PostingTemplatesCapability {
 
     fn id(&self) -> &'static str {
         super::ID
+    }
+
+    fn table_group(&self) -> TableGroup {
+        TableGroup::new(
+            self.id(),
+            "Posting templates",
+            &[("sk", "Predkontácie"), ("cs", "Předkontace"), ("hu", "Kontírozási sablonok")],
+        )
     }
 
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {

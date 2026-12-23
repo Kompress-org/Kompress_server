@@ -1,5 +1,6 @@
 use crate::capabilities::contracts::{
     Capability, ModuleContext, RowContext, RowInput, RowMutation, RowPhase, SystemAccess, SystemTablePolicy,
+    TableGroup,
 };
 use crate::catalog::module_tables::exposure::ExposedTable;
 use common::proto::kompress::table_definition::ModuleRole;
@@ -65,6 +66,9 @@ impl Capability for CarryAccountsCapability {
             Self::Basic => "carry_basic",
             Self::Exact => "carry_exact",
         }
+    }
+    fn table_group(&self) -> TableGroup {
+        super::TABLE_GROUP
     }
     fn exclusive_roles(&self) -> &'static [ModuleRole] {
         &[ModuleRole::YearCarry]

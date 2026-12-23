@@ -30,6 +30,7 @@ pub(crate) trait Capability {
     type RowOptions;
 
     fn id(&self) -> &'static str;
+    fn table_group(&self) -> super::TableGroup;
     fn exclusive_roles(&self) -> &'static [common::proto::kompress::table_definition::ModuleRole] {
         &[]
     }

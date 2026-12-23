@@ -1,7 +1,7 @@
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use crate::capabilities::contracts::{Capability, ModuleContext};
+use crate::capabilities::contracts::{Capability, ModuleContext, TableGroup};
 use crate::catalog::module_tables::exposure::ExposedTable;
 
 #[derive(Clone, Copy)]
@@ -19,6 +19,14 @@ impl Capability for LegalArchiveCapability {
 
     fn id(&self) -> &'static str {
         super::ID
+    }
+
+    fn table_group(&self) -> TableGroup {
+        TableGroup::new(
+            self.id(),
+            "Legal archive",
+            &[("sk", "Zákonný archív"), ("cs", "Zákonný archiv"), ("hu", "Törvényes archívum")],
+        )
     }
 
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
