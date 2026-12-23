@@ -157,6 +157,9 @@ impl Engine {
         let changed = !changes.is_empty();
         for reader in self.readers.stale(tx, changes).await? {
             if self.open(tx, &reader).await? {
+                if self.completed.contains(&reader) {
+                    return Err(self.cycle(&reader));
+                }
                 self.dirty.insert(reader);
             }
         }
@@ -184,6 +187,20 @@ impl Plan {
             .map(|(work, _)| work.clone())
     }
 
+    /// A new contribution can be zero. If its only missing inputs are
+    /// the sums it feeds, try it once. A sum that moves will immediately
+    /// reach the completed contribution again and refuse the cycle.
+    fn new_contribution(&self, engine: &Engine, sums: &BTreeSet<Work>) -> Option<Work> {
+        let row = engine.editing?;
+        engine.dirty.iter().find(|work| {
+            work.row == row && matches!(work.output, Output::Script(_))
+                && !self.links.contains(*work)
+                && self.inputs.get(*work).is_some_and(|inputs| inputs.iter().all(|sum| {
+                    sums.contains(sum) && sum.row != row && self.inputs[sum].contains(*work)
+                }))
+        }).cloned()
+    }
+
     fn remove(&mut self, work: &Work) {
         self.inputs.remove(work);
         self.links.remove(work);
@@ -207,6 +224,7 @@ pub(super) async fn run(
             .all(|change| change.changed == Changed::Whole);
     let mut engine = Engine {
         editing: saving.as_ref().map(|save| save.row),
+        readers: saving.as_ref().map(|save| save.readers.clone()).unwrap_or_default(),
         ..Default::default()
     };
     engine.finished.extend(source);
@@ -235,7 +253,7 @@ pub(super) async fn run(
             let mut plan = engine.collect(tx).await?;
             engine.dirty.retain(|work| plan.inputs.contains_key(work));
             while !engine.dirty.is_empty() {
-                let Some(work) = plan.ready() else {
+                let Some(work) = plan.ready().or_else(|| plan.new_contribution(&engine, &sums)) else {
                     let work = engine.dirty.pop_first().unwrap();
                     // Adding an empty contribution can leave a recursive sum
                     // exactly as it was. No input changed around that loop.

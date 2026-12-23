@@ -693,7 +693,7 @@ async fn post_table_data_attempt(
     }
     let evaluated = resolved_row.evaluate(tx, computed).await?;
     let timings = evaluated.timings;
-    if table_def.conversions.is_empty() {
+    if !table_def.needs_settlement() {
         if let Some(assertions) = import_assertions.take() {
             evaluated.verify_import_assertions(tx, assertions).await?;
         }
@@ -703,9 +703,9 @@ async fn post_table_data_attempt(
             return Ok(PostTableDataResponse::default());
         }
     } else if duplicate_review.is_some() {
-        // A posting can use a conversion that needs the new row id. An
-        // omitted child must leave neither its row nor any of its effects.
-        sqlx::query("SAVEPOINT duplicate_conversion")
+        // Review postings only after their inputs settle. An omitted child
+        // must leave neither its row nor any of its effects.
+        sqlx::query("SAVEPOINT duplicate_settlement")
             .execute(&mut **tx).await.map_err(crate::error::internal)?;
     }
     let (validated, owners) = evaluated.validate(
@@ -747,10 +747,10 @@ async fn post_table_data_attempt(
     if let Some(review) = duplicate_review {
         let omit = stored.review_duplicate(tx, review).await?;
         if omit {
-            sqlx::query("ROLLBACK TO SAVEPOINT duplicate_conversion")
+            sqlx::query("ROLLBACK TO SAVEPOINT duplicate_settlement")
                 .execute(&mut **tx).await.map_err(crate::error::internal)?;
         }
-        sqlx::query("RELEASE SAVEPOINT duplicate_conversion")
+        sqlx::query("RELEASE SAVEPOINT duplicate_settlement")
             .execute(&mut **tx).await.map_err(crate::error::internal)?;
         if omit {
             return Ok(PostTableDataResponse::default());

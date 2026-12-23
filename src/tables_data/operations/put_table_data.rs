@@ -767,15 +767,16 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     if wrote_data {
         affected.extend(accepted_link_versions.keys().cloned());
         affected.extend(bound.projection_names().cloned());
-        // A conversion may settle after the UPDATE. Account for all its
-        // possible outputs while the pre-edit row can still be saved.
+        // Preserve the pre-edit row once, including any result that can
+        // still move after the UPDATE. Only actual changes wake readers.
+        let mut history_columns = affected.clone();
+        history_columns.extend(table_def.deferred.iter().cloned());
         let outputs = crate::column_types::conversion::outputs_reached(
             &table_def.conversions,
             &saved_conversions,
-            &affected,
+            &history_columns,
             source.history() == HistoryPolicy::ManagedVersions,
         );
-        let mut history_columns = affected.clone();
         history_columns.extend(outputs);
         history.before_write(&mut tx, history_columns).await?;
     }
@@ -800,7 +801,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     }
     stored.save_temporal_inputs(tx).await?;
 
-    let (mut touched_ledger_targets, _settled) = if empty && table_def.conversions.is_empty() {
+    let (mut touched_ledger_targets, _settled) = if empty && !table_def.needs_settlement() {
         (BTreeSet::new(), false)
     } else {
         stored.settle_and_follow(

@@ -26,32 +26,15 @@ impl<'a> ResolvedRow<'a> {
         computed: ComputedValues,
     ) -> Result<EvaluatedRow<'a>, Status> {
         let schema = self.row.schema;
-        if !schema.conversions.is_empty() && !schema.scripts.is_empty() {
-            // Conversion proofs require a stored id and revision. Leave their
-            // readers to the graph, including readers of calculated links.
-            let generated = schema.conversions.iter()
-                .flat_map(|conversion| conversion.outputs().map(str::to_owned))
-                .collect();
-            let later = super::super::live_results::with_derived(&schema.derived, generated, true);
-            for script in &schema.scripts {
-                let name = &script.target_column;
-                if !later.contains(name) {
-                    continue;
-                }
-                self.row.deferred.insert(name.clone());
-                if script.enforcement.is_strict() {
-                    if let Some(value) = self.row.changes.remove(name) {
-                        self.row.assertions.insert(name.clone(), value);
-                    }
-                } else if let Some(mode) = self.modes.get(name) {
-                    // Store the choice with this write. The ordered evaluation
-                    // replaces the baseline, retaining the user and timestamp.
-                    let entry = match mode {
-                        OverrideWrite::Automatic => None,
-                        OverrideWrite::Manual => Some(ManualOverride::script(&Cell::Empty)),
-                    };
-                    self.row.overrides.push((name.clone(), entry));
-                }
+        for name in &schema.deferred {
+            if let Some(mode) = self.modes.get(name) {
+                // Store the choice with this write. The ordered evaluation
+                // replaces the baseline, retaining the user and timestamp.
+                let entry = match mode {
+                    OverrideWrite::Automatic => None,
+                    OverrideWrite::Manual => Some(ManualOverride::script(&Cell::Empty)),
+                };
+                self.row.overrides.push((name.clone(), entry));
             }
         }
         self.evaluate_selected(tx, computed, None).await
@@ -64,14 +47,14 @@ impl<'a> ResolvedRow<'a> {
         outputs: Option<&std::collections::BTreeSet<String>>,
     ) -> Result<EvaluatedRow<'a>, Status> {
         let schema = self.row.schema;
-        if self.row.existing.is_some() && computed != ComputedValues::Refreshed && self.row.deferred.is_empty() {
+        if self.row.existing.is_some() && computed != ComputedValues::Refreshed && schema.deferred.is_empty() {
             check_extensions(schema, &self.row.effective)?;
         }
         // Every entry point checks inherited requirements against the same
         // effective row and uses this cache throughout the evaluation.
         let mut linked = std::mem::take(&mut self.linked);
         // A refresh that moves no result must not fail on a rule added later.
-        if computed != ComputedValues::Refreshed && self.row.deferred.is_empty() {
+        if computed != ComputedValues::Refreshed && schema.deferred.is_empty() {
             schema
                 .derived
                 .check_presence(
@@ -91,7 +74,7 @@ impl<'a> ResolvedRow<'a> {
             _ => HashSet::new(),
         };
         for script in &schema.scripts {
-            if self.row.deferred.contains(&script.target_column)
+            if schema.deferred.contains(&script.target_column)
                 || outputs.is_some_and(|names| !names.contains(&script.target_column))
             {
                 continue;

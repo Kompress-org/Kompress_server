@@ -32,8 +32,7 @@ pub(super) use hooks::after_write;
 pub(crate) use hooks::{changed as module_changed, journal_line};
 use order::{Output, Work};
 use super::put_table_data::EditHistory;
-use readers::Readers;
-pub(super) use readers::with_derived;
+pub(super) use readers::Readers;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Local {
@@ -183,10 +182,11 @@ fn follow_from<'a, 'c: 'a>(
 }
 
 /// Keep the original write's history check and final callbacks while its
-/// conversion proofs and their readers are calculated in dependency order.
+/// deferred results and their readers are calculated in dependency order.
 pub(super) struct Saving<'a> {
     row: TouchedTarget,
     outputs: BTreeSet<Output>,
+    readers: &'a Readers,
     before: &'a [crate::column_types::conversion::SavedConversion],
     history: Option<&'a EditHistory<'a>>,
     wrote_data: bool,
@@ -198,20 +198,19 @@ pub(super) struct Saving<'a> {
 
 impl<'a> Saving<'a> {
     pub(super) fn new(
-        schema: &super::write_pipeline::WriteSchema,
+        schema: &'a super::write_pipeline::WriteSchema,
         id: i64,
-        scripts: &BTreeSet<String>,
         before: &'a [crate::column_types::conversion::SavedConversion],
         history: Option<&'a EditHistory<'a>>,
         wrote_data: bool,
     ) -> Self {
-        let mut outputs = scripts.iter().cloned().map(Output::Script).collect::<BTreeSet<_>>();
-        if !schema.conversions.is_empty() {
+        let mut outputs = schema.deferred.iter().cloned().map(Output::Script).collect::<BTreeSet<_>>();
+        if schema.needs_settlement() {
             outputs.extend((0..schema.conversions.len()).map(Output::Convert));
             outputs.extend(schema.postings.iter().map(|posting| Output::Posting(posting.source.clone())));
         }
         Self {
-            row: (schema.id, id), outputs, before, history, wrote_data,
+            row: (schema.id, id), outputs, readers: &schema.readers, before, history, wrote_data,
             settled: false, changed: BTreeSet::new(), effects: Vec::new(), projections: Vec::new(),
         }
     }

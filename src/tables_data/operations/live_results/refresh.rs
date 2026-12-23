@@ -224,16 +224,14 @@ impl Row {
             .evaluate_selected(tx, ComputedValues::Refreshed, Some(&BTreeSet::from([name.clone()])))
             .await
             .map_err(|status| refused(schema, id, status))?;
-        let written = if evaluated.changes().is_empty() {
-            evaluated.keep(tx).await?
+        let bound = evaluated.bind_result()?;
+        let changed = bound.differences(tx).await?;
+        // Even an unchanged result can have lost its last ledger effect.
+        let written = if changed.is_empty() {
+            bound.keep(tx).await?
         } else {
             if schema.lifecycle.owner_link_column.as_ref() == Some(name) {
                 return Err(crate::i18n::status(Code::FailedPrecondition, "server-owner-refresh"));
-            }
-            let bound = evaluated.bind_result()?;
-            let changed = bound.differences(tx).await?;
-            if changed.is_empty() {
-                return Ok((changes, ledgers));
             }
             let mut columns = changed.iter().cloned().collect::<BTreeSet<_>>();
             let converted = self.conversions(schema, &columns);

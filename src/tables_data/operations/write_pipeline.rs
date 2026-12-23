@@ -65,6 +65,8 @@ pub(super) struct WriteSchema {
     pub companions: CompanionColumns,
     pub conversions: Vec<conversion::ConversionColumn>,
     pub postings: Vec<LedgerPosting>,
+    pub readers: super::live_results::Readers,
+    pub deferred: BTreeSet<String>,
     pub script_fetch_ms: u128,
     storage: HashMap<String, Storage>,
     validations: HashMap<String, FieldValidation>,
@@ -83,7 +85,17 @@ impl WriteSchema {
         schema.scripts.sort_by_key(|script| {
             order.iter().position(|output| output == &script.target_column)
         });
+        if !schema.scripts.is_empty() {
+            let columns = schema.read_columns().into_iter().collect();
+            let later = schema.readers.deferred(tx, schema.id, columns).await?;
+            schema.deferred = schema.scripts.iter().map(|script| &script.target_column)
+                .filter(|name| later.contains(*name)).cloned().collect();
+        }
         Ok(schema)
+    }
+
+    pub fn needs_settlement(&self) -> bool {
+        !self.conversions.is_empty() || !self.deferred.is_empty()
     }
 
     /// The live graph orders individual outputs, including cycles broken
@@ -176,6 +188,8 @@ impl WriteSchema {
             companions,
             conversions,
             postings,
+            readers: Default::default(),
+            deferred: BTreeSet::new(),
             script_fetch_ms,
             storage,
             validations,
@@ -206,7 +220,6 @@ impl WriteSchema {
                 overrides: Vec::new(),
                 stored_manual: HashSet::new(),
                 effects: Vec::new(),
-                deferred: BTreeSet::new(),
                 assertions: HashMap::new(),
             },
             timings: Default::default(),
@@ -380,6 +393,17 @@ impl<'a> ParsedWrite<'a> {
         if existing.is_some() {
             linked.refreshed.extend(accepted.keys().cloned());
         }
+        // A strict value is an assertion, even when it is a link. Do not
+        // pin it or expose its projections before its formula runs.
+        let mut assertions = HashMap::new();
+        for script in &schema.scripts {
+            let name = &script.target_column;
+            if schema.deferred.contains(name) && script.enforcement.is_strict()
+                && let Some(value) = self.data.remove(name)
+            {
+                assertions.insert(name.clone(), value);
+            }
+        }
         let mut links = link_projections::resolve_writes_with_versions(
             tx, schema.id, &self.data, previous, accepted,
         )
@@ -475,8 +499,7 @@ impl<'a> ParsedWrite<'a> {
             overrides,
             stored_manual,
             effects: Vec::new(),
-            deferred: BTreeSet::new(),
-            assertions: HashMap::new(),
+            assertions,
         };
         Ok(ResolvedRow {
             row,
@@ -510,7 +533,6 @@ struct RowWrite<'a> {
     overrides: Vec<(String, Option<ManualOverride>)>,
     stored_manual: HashSet<String>,
     effects: Vec<(i64, ScriptLedgerEffects)>,
-    deferred: BTreeSet<String>,
     assertions: HashMap<String, Cell>,
 }
 
@@ -561,7 +583,7 @@ impl<'a> EvaluatedRow<'a> {
         let row = self.row;
         let schema = row.schema;
         let previous = row.existing.map(|stored| stored.data);
-        if row.deferred.is_empty() {
+        if schema.deferred.is_empty() {
             row.validate_rules(tx, table, actor, options).await?;
         }
         let owners =

@@ -215,13 +215,15 @@ impl<'a> BoundWrite<'a> {
                 self.assignments.len() + 1,
                 source.scope_predicate()
             )
-        } else {
-            if self.assignments.is_empty() {
+        } else if self.assignments.is_empty() {
+            if schema.deferred.is_empty() {
                 return Err(crate::i18n::status(
                     tonic::Code::InvalidArgument,
                     "server-c515ecaf3da8",
                 ));
             }
+            format!("INSERT INTO {relation} DEFAULT VALUES RETURNING id, row_revision")
+        } else {
             let columns = self
                 .assignments
                 .iter()
@@ -262,9 +264,7 @@ impl<'a> BoundWrite<'a> {
             temporal: self.temporal,
         })
     }
-}
 
-impl<'a> EvaluatedRow<'a> {
     /// A refresh that moved no result writes no row. For an overridden value,
     /// what its script now expects is still saved.
     pub async fn keep(self, tx: &mut Transaction<'_, Postgres>) -> Result<StoredRow<'a>, Status> {
@@ -397,13 +397,13 @@ impl StoredRow<'_> {
         wrote_data: bool,
     ) -> Result<(BTreeSet<ledgers::TouchedTarget>, bool), Status> {
         let schema = self.row.schema;
-        let balances = if schema.conversions.is_empty() {
+        let balances = if !schema.needs_settlement() {
             self.reconcile(tx, table.profile_name).await?
         } else {
             self.reconcile_scripts(tx, table.profile_name).await?
         };
         let mut save = live_results::Saving::new(
-            schema, self.id, &self.row.deferred, before, history, wrote_data,
+            schema, self.id, before, history, wrote_data,
         );
         let touched = save.follow(tx, change, &balances, actor).await?;
         self.row.links.projections.extend(save.projections);
@@ -411,13 +411,19 @@ impl StoredRow<'_> {
             self.row.effects.retain(|(script, _)| *script != id);
             self.row.effects.push((id, effect));
         }
-        if !self.row.deferred.is_empty() || !save.changed.is_empty() {
+        if !schema.deferred.is_empty() || !save.changed.is_empty() {
             self.row.effective = live_results::current_values(tx, schema, self.id).await?;
             for name in save.changed {
                 self.row.changes.insert(name.clone(), self.row.effective[&name].clone());
             }
+            // An import can assert a LOOKUP value that moved with this save.
+            for projection in &mut self.row.links.projections {
+                if !projection.overridable {
+                    projection.cell = self.row.effective[&projection.output_physical_name].clone();
+                }
+            }
         }
-        if !self.row.deferred.is_empty() {
+        if !schema.deferred.is_empty() {
             self.row.check_assertions()?;
             evaluation::check_extensions(schema, &self.row.effective)?;
             schema.derived.check_presence(
