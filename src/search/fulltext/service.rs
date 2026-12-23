@@ -4,20 +4,21 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use common::alias::canonical_table_name;
 use common::proto::kompress::search::SearchRequest;
 use search::{
     Candidate, CandidateKey, CandidateValidator, IndexCache, IndexQuery, PageError, ProfileIndex,
-    QueryRun, SearchError, VersionScope, relevance_group,
+    QueryRun, SearchError, ValidCandidate, VersionScope, relevance_group,
 };
 use sqlx::{AssertSqlSafe, PgPool, Row};
 use tonic::Status;
 use tracing::info;
 
-use crate::catalog::shared::schema_qualifier::{qualify_table_name_for_data, quote_identifier};
+use crate::catalog::shared::schema_qualifier::quote_identifier;
 
 use super::catalog::{
-    ResolvedOrderColumn, order_clause, profile_exists, ranked_order_clause, resolve_constraints,
-    resolve_link, resolve_order_column, visible_table_name,
+    ResolvedOrderColumn, SearchedTable, order_clause, profile_exists, ranked_order_clause,
+    resolve_constraints, resolve_link, resolve_order_column, searched_table, searched_tables,
 };
 use super::request::{
     NormalizedSearchOrder, NormalizedSearchRequest, OrderDirection, normalize_request,
@@ -71,9 +72,9 @@ impl SearcherService {
             )));
         }
 
-        if let Some(table_name) = normalized.table_name.clone() {
-            normalized.table_name = Some(
-                visible_table_name(&self.pool, &normalized.profile_name, &table_name)
+        let table = match normalized.table_name.as_deref() {
+            Some(table_name) => Some(
+                searched_table(&self.pool, &normalized.profile_name, table_name)
                     .await?
                     .ok_or_else(|| {
                         Status::not_found(format!(
@@ -81,8 +82,10 @@ impl SearcherService {
                             table_name, normalized.profile_name
                         ))
                     })?,
-            );
-        }
+            ),
+            None => None,
+        };
+        normalized.table_name = table.as_ref().map(|table| table.name.clone());
 
         if !normalized.has_input() {
             if normalized.version_scope != VersionScope::Current {
@@ -90,7 +93,7 @@ impl SearcherService {
                     "searches for saved versions require text or a column constraint",
                 ));
             }
-            let Some(table_name) = normalized.table_name.as_deref() else {
+            let Some(table) = &table else {
                 return Err(Status::invalid_argument(
                     "table_name is required when query is empty",
                 ));
@@ -98,8 +101,7 @@ impl SearcherService {
 
             return fetch_ordered_rows(
                 &self.pool,
-                &normalized.profile_name,
-                table_name,
+                table,
                 normalized.order.as_ref(),
                 normalized.limit.unwrap_or(DEFAULT_LIST_LIMIT),
                 normalized.offset,
@@ -133,7 +135,7 @@ impl SearcherService {
             &self.pool,
             &run,
             &normalized.profile_name,
-            normalized.table_name.as_deref(),
+            table.as_ref(),
             normalized.limit.unwrap_or(DEFAULT_RESULT_LIMIT),
             normalized.offset,
             normalized.order.as_ref(),
@@ -160,7 +162,7 @@ impl SearcherService {
         let Some(table_name) = request.table_name.as_deref() else {
             return Ok(Vec::new());
         };
-        if visible_table_name(&self.pool, &request.profile_name, table_name.trim())
+        if searched_table(&self.pool, &request.profile_name, table_name.trim())
             .await?
             .is_none()
         {
@@ -190,17 +192,15 @@ impl SearcherService {
         if !profile_exists(&self.pool, &normalized.profile_name).await? {
             return Err(Status::not_found("Search table was not found"));
         }
-        normalized.table_name =
-            visible_table_name(&self.pool, &normalized.profile_name, &requested_table_name).await?;
-        let table_name = normalized
-            .table_name
-            .as_deref()
+        let table = searched_table(&self.pool, &normalized.profile_name, &requested_table_name)
+            .await?
             .ok_or_else(|| Status::not_found("Search table was not found"))?;
+        normalized.table_name = Some(table.name.clone());
         let profile = self.profile_index(&normalized.profile_name)?;
         let constraints = resolve_constraints(
             &self.pool,
             &normalized.profile_name,
-            Some(table_name),
+            Some(&table.name),
             &normalized.must,
         )
         .await?;
@@ -212,7 +212,7 @@ impl SearcherService {
             .search(IndexQuery {
                 free_query: &normalized.free_query,
                 constraints: &constraints,
-                table_name: Some(table_name),
+                table_name: Some(&table.name),
                 version_scope: normalized.version_scope,
                 allowed_ids: allowed_ids.as_ref(),
             })
@@ -222,7 +222,7 @@ impl SearcherService {
         count_validated_candidates(
             &self.pool,
             &normalized.profile_name,
-            table_name,
+            &table,
             &current_rows,
             &saved_versions,
         )
@@ -280,31 +280,6 @@ fn split_candidates(
     (current_rows, saved_versions)
 }
 
-async fn matching_current_ids(
-    pool: &PgPool,
-    profile: &ProfileIndex,
-    profile_name: &str,
-    table_name: &str,
-    text: &str,
-) -> Result<Vec<i64>, Status> {
-    let candidates = profile
-        .search(IndexQuery {
-            free_query: text,
-            table_name: Some(table_name),
-            version_scope: VersionScope::Current,
-            ..IndexQuery::default()
-        })
-        .and_then(|run| run.ranked_candidates())
-        .map_err(index_status)?;
-    let (current, _) = split_candidates(candidates);
-    Ok(
-        validated_current_ids(pool, profile_name, table_name, &current)
-            .await?
-            .into_iter()
-            .collect(),
-    )
-}
-
 async fn related_allowed_ids(
     pool: &PgPool,
     profile: &ProfileIndex,
@@ -315,7 +290,7 @@ async fn related_allowed_ids(
         return Ok(None);
     };
     for constraint in &request.children {
-        let child = visible_table_name(pool, &request.profile_name, &constraint.child_table)
+        let child = searched_table(pool, &request.profile_name, &constraint.child_table)
             .await?
             .ok_or_else(|| Status::invalid_argument("Child table was not found"))?;
         let (column, target) =
@@ -325,21 +300,27 @@ async fn related_allowed_ids(
                 "Child link must point at the searched table",
             ));
         }
-        let ids = matching_current_ids(
-            pool,
-            profile,
-            &request.profile_name,
-            &child,
-            &constraint.query,
-        )
-        .await?;
-        let qualified = qualify_table_name_for_data(pool, &request.profile_name, &child).await?;
+        let candidates = profile
+            .search(IndexQuery {
+                free_query: &constraint.query,
+                table_name: Some(&child.name),
+                version_scope: VersionScope::Current,
+                ..IndexQuery::default()
+            })
+            .and_then(|run| run.ranked_candidates())
+            .map_err(index_status)?;
+        let (current_rows, _) = split_candidates(candidates);
+        let (ids, revisions): (Vec<i64>, Vec<i64>) = current_rows.into_iter().unzip();
+        let rows = child.rows_with(pool, &column).await?;
         let column = quote_identifier(&column);
         let ids = sqlx::query_scalar::<_, i64>(AssertSqlSafe(format!(
-            "SELECT DISTINCT {column} FROM {qualified} \
-             WHERE deleted = FALSE AND id = ANY($1) AND {column} IS NOT NULL"
+            "SELECT DISTINCT current_row.{column} FROM {rows} current_row \
+             JOIN UNNEST($1::BIGINT[], $2::BIGINT[]) AS candidate(id, row_revision) \
+               ON candidate.id = current_row.id AND candidate.row_revision = current_row.row_revision \
+             WHERE current_row.deleted = FALSE AND current_row.{column} IS NOT NULL"
         )))
         .bind(&ids)
+        .bind(&revisions)
         .fetch_all(pool)
         .await
         .map_err(|error| Status::internal(format!("Child search failed: {error}")))?;
@@ -351,13 +332,30 @@ async fn related_allowed_ids(
 async fn count_validated_candidates(
     pool: &PgPool,
     profile_name: &str,
-    table_name: &str,
+    table: &SearchedTable,
     current_rows: &[(i64, i64)],
     saved_versions: &[(i64, i64, i64)],
 ) -> Result<u64, Status> {
-    let current_count = validated_current_ids(pool, profile_name, table_name, current_rows)
-        .await?
-        .len() as i64;
+    let current_count = if current_rows.is_empty() {
+        0
+    } else {
+        let ids = current_rows.iter().map(|item| item.0).collect::<Vec<_>>();
+        let revisions = current_rows.iter().map(|item| item.1).collect::<Vec<_>>();
+        sqlx::query_scalar::<_, i64>(AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM {rows} current_row \
+             JOIN UNNEST($1::BIGINT[], $2::BIGINT[]) AS candidate(id, row_revision) \
+               ON candidate.id = current_row.id AND candidate.row_revision = current_row.row_revision \
+             WHERE current_row.deleted = FALSE",
+            rows = table.rows,
+        )))
+        .bind(&ids)
+        .bind(&revisions)
+        .fetch_one(pool)
+        .await
+        .map_err(|error| {
+            Status::internal(format!("Current search count validation failed: {error}"))
+        })?
+    };
     let saved_version_count = if saved_versions.is_empty() {
         0
     } else {
@@ -380,7 +378,7 @@ async fn count_validated_candidates(
         .bind(&definition_ids)
         .bind(&row_ids)
         .bind(&versions)
-        .bind(table_name)
+        .bind(&table.name)
         .bind(profile_name)
         .fetch_one(pool)
         .await
@@ -394,48 +392,32 @@ async fn count_validated_candidates(
         .map_err(|_| Status::internal("Search count was negative"))
 }
 
-async fn validated_current_ids(
+async fn ordered_rows(
     pool: &PgPool,
-    profile_name: &str,
-    table_name: &str,
-    current_rows: &[(i64, i64)],
-) -> Result<HashSet<i64>, Status> {
-    if current_rows.is_empty() {
-        return Ok(HashSet::new());
+    table: &SearchedTable,
+    order: &ResolvedOrderColumn,
+) -> Result<String, Status> {
+    match order {
+        ResolvedOrderColumn::Position => Ok(table.rows.clone()),
+        ResolvedOrderColumn::Column(column) => table.rows_with(pool, column).await,
     }
-    let qualified_table = qualify_table_name_for_data(pool, profile_name, table_name).await?;
-    let ids = current_rows.iter().map(|item| item.0).collect::<Vec<_>>();
-    let revisions = current_rows.iter().map(|item| item.1).collect::<Vec<_>>();
-    let ids = sqlx::query_scalar::<_, i64>(AssertSqlSafe(format!(
-        "SELECT current_row.id FROM {qualified_table} current_row \
-         JOIN UNNEST($1::BIGINT[], $2::BIGINT[]) AS candidate(id, row_revision) \
-           ON candidate.id = current_row.id AND candidate.row_revision = current_row.row_revision \
-         WHERE current_row.deleted = FALSE"
-    )))
-    .bind(&ids)
-    .bind(&revisions)
-    .fetch_all(pool)
-    .await
-    .map_err(|error| Status::internal(format!("Current search validation failed: {error}")))?;
-    Ok(ids.into_iter().collect())
 }
 
 async fn fetch_ordered_rows(
     pool: &PgPool,
-    profile_name: &str,
-    table_name: &str,
+    table: &SearchedTable,
     order: Option<&NormalizedSearchOrder>,
     limit: usize,
     offset: usize,
 ) -> Result<Vec<FoundRow>, Status> {
     let (resolved_order, direction) = match order {
         Some(order) => (
-            resolve_order_column(pool, profile_name, table_name, &order.column).await?,
+            resolve_order_column(pool, table, &order.column).await?,
             order.direction,
         ),
         None => (ResolvedOrderColumn::Position, OrderDirection::Desc),
     };
-    let qualified_table = qualify_table_name_for_data(pool, profile_name, table_name).await?;
+    let rows = ordered_rows(pool, table, &resolved_order).await?;
     let sql = format!(
         "WITH positioned AS (\
             SELECT t.*, ROW_NUMBER() OVER (ORDER BY id ASC) AS picker_position \
@@ -443,7 +425,7 @@ async fn fetch_ordered_rows(
         ) \
         SELECT id, version, picker_position \
         FROM positioned ORDER BY {} LIMIT $1 OFFSET $2",
-        qualified_table,
+        rows,
         order_clause(&resolved_order, direction),
     );
 
@@ -466,7 +448,7 @@ async fn fetch_ordered_rows(
                 Status::internal(format!("Search position read failed: {}", error))
             })?;
             Ok(FoundRow {
-                table_name: table_name.to_string(),
+                table_name: table.name.clone(),
                 id,
                 version,
                 score: 0.0,
@@ -481,22 +463,28 @@ async fn fetch_ordered_rows(
 struct DatabaseCandidates<'a> {
     pool: &'a PgPool,
     profile_name: &'a str,
+    /// The one table the search covers, or `None` for the whole profile.
+    table: Option<&'a SearchedTable>,
 }
 
 impl CandidateValidator for DatabaseCandidates<'_> {
     type Error = Status;
 
-    async fn valid_keys(&self, candidates: &[Candidate]) -> Result<HashSet<CandidateKey>, Status> {
-        validate_search_candidates(self.pool, self.profile_name, candidates).await
+    async fn valid_versions(
+        &self,
+        candidates: &[Candidate],
+    ) -> Result<HashMap<CandidateKey, i64>, Status> {
+        validate_search_candidates(self.pool, self.profile_name, self.table, candidates).await
     }
 }
 
 async fn validate_search_candidates(
     pool: &PgPool,
     profile_name: &str,
+    table: Option<&SearchedTable>,
     candidates: &[Candidate],
-) -> Result<HashSet<CandidateKey>, Status> {
-    let mut valid_keys = HashSet::new();
+) -> Result<HashMap<CandidateKey, i64>, Status> {
+    let mut valid = HashMap::with_capacity(candidates.len());
     let mut current_by_table: HashMap<&str, Vec<(i64, i64)>> = HashMap::new();
     let mut saved_versions_by_table: HashMap<&str, Vec<(i64, i64, i64)>> = HashMap::new();
 
@@ -518,20 +506,30 @@ async fn validate_search_candidates(
         }
     }
 
+    let tables = if table.is_some() || current_by_table.is_empty() {
+        HashMap::new()
+    } else {
+        let table_names = current_by_table.keys().copied().collect::<Vec<_>>();
+        searched_tables(pool, profile_name, &table_names).await?
+    };
     for (table_name, rows) in current_by_table {
-        let qualified_table = qualify_table_name_for_data(pool, profile_name, table_name).await?;
+        // A table deleted since it was indexed has no valid rows left.
+        let Some(table) = table.or_else(|| tables.get(&canonical_table_name(table_name))) else {
+            continue;
+        };
         let ids = rows.iter().map(|item| item.0).collect::<Vec<_>>();
         let revisions = rows.iter().map(|item| item.1).collect::<Vec<_>>();
         let sql = format!(
-            "SELECT candidate.id, candidate.row_revision \
+            "SELECT current_row.id, current_row.row_revision, current_row.version \
              FROM UNNEST($1::BIGINT[], $2::BIGINT[]) \
                  AS candidate(id, row_revision) \
-             JOIN {qualified_table} current_row \
+             JOIN {} current_row \
                ON current_row.id = candidate.id \
               AND current_row.row_revision = candidate.row_revision \
-             WHERE current_row.deleted = FALSE"
+             WHERE current_row.deleted = FALSE",
+            table.rows,
         );
-        let valid_rows = sqlx::query(AssertSqlSafe(sql))
+        let valid_rows = sqlx::query_as::<_, (i64, i64, i64)>(AssertSqlSafe(sql))
             .bind(&ids)
             .bind(&revisions)
             .fetch_all(pool)
@@ -541,18 +539,15 @@ async fn validate_search_candidates(
                     "Current search candidate validation failed: {error}"
                 ))
             })?;
-        for row in valid_rows {
-            let row_id: i64 = row.try_get("id").map_err(|error| {
-                Status::internal(format!("Current search id read failed: {error}"))
-            })?;
-            let revision: i64 = row.try_get("row_revision").map_err(|error| {
-                Status::internal(format!("Current search revision read failed: {error}"))
-            })?;
-            valid_keys.insert(CandidateKey::Current {
-                table_name: table_name.to_string(),
-                row_id,
-                row_revision: revision,
-            });
+        for (row_id, row_revision, version) in valid_rows {
+            valid.insert(
+                CandidateKey::Current {
+                    table_name: table_name.to_string(),
+                    row_id,
+                    row_revision,
+                },
+                version,
+            );
         }
     }
 
@@ -596,22 +591,25 @@ async fn validate_search_candidates(
             let version: i64 = row.try_get("version_number").map_err(|error| {
                 Status::internal(format!("Saved version number read failed: {error}"))
             })?;
-            valid_keys.insert(CandidateKey::SavedVersion {
-                table_definition_id: definition_id,
-                row_id,
+            valid.insert(
+                CandidateKey::SavedVersion {
+                    table_definition_id: definition_id,
+                    row_id,
+                    version,
+                },
                 version,
-            });
+            );
         }
     }
 
-    Ok(valid_keys)
+    Ok(valid)
 }
 
 async fn run_search(
     pool: &PgPool,
     run: &QueryRun,
     profile_name: &str,
-    table_filter: Option<&str>,
+    table: Option<&SearchedTable>,
     limit: usize,
     offset: usize,
     order: Option<&NormalizedSearchOrder>,
@@ -621,111 +619,47 @@ async fn run_search(
         if candidates.is_empty() {
             return Ok(Vec::new());
         }
-        let table_name = table_filter.ok_or_else(|| {
+        let table = table.ok_or_else(|| {
             Status::invalid_argument("table_name is required when order is specified")
         })?;
-        return fetch_ordered_candidate_rows(
-            pool,
-            profile_name,
-            table_name,
-            &candidates,
-            order,
-            limit,
-            offset,
-        )
-        .await;
+        return fetch_ordered_candidate_rows(pool, table, &candidates, order, limit, offset).await;
     }
 
-    let validator = DatabaseCandidates { pool, profile_name };
-    let candidates =
-        run.valid_page(offset, limit, &validator)
-            .await
-            .map_err(|error| match error {
-                PageError::Index(error) => index_status(error),
-                PageError::Validator(status) => status,
-            })?;
-    if candidates.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    // A current row is found at the version it has now; it must still be the
-    // revision the index matched, or it changed since and is left out.
-    let mut rows_by_table: HashMap<String, Vec<(i64, i64)>> = HashMap::new();
-    for candidate in &candidates {
-        if candidate.saved_version.is_some() {
-            continue;
-        }
-        rows_by_table
-            .entry(candidate.table_name.clone())
-            .or_default()
-            .push((candidate.row_id, candidate.row_revision));
-    }
-
-    let mut current_versions: HashMap<(String, i64), i64> = HashMap::new();
-    for (table_name, candidate_rows) in rows_by_table {
-        let qualified_table = qualify_table_name_for_data(pool, profile_name, &table_name).await?;
-        let ids = candidate_rows.iter().map(|item| item.0).collect::<Vec<_>>();
-        let revisions = candidate_rows.iter().map(|item| item.1).collect::<Vec<_>>();
-        let sql = format!(
-            "SELECT current_row.id, current_row.version \
-             FROM UNNEST($1::BIGINT[], $2::BIGINT[]) AS candidate(id, row_revision) \
-             JOIN {qualified_table} current_row \
-               ON current_row.id = candidate.id \
-              AND current_row.row_revision = candidate.row_revision \
-             WHERE current_row.deleted = FALSE"
-        );
-        let rows = sqlx::query(AssertSqlSafe(sql))
-            .bind(&ids)
-            .bind(&revisions)
-            .fetch_all(pool)
-            .await
-            .map_err(|e| Status::internal(format!("Database query failed: {}", e)))?;
-        for row in rows {
-            let id: i64 = row
-                .try_get("id")
-                .map_err(|error| Status::internal(format!("Search id read failed: {error}")))?;
-            let version: i64 = row.try_get("version").map_err(|error| {
-                Status::internal(format!("Search version read failed: {error}"))
-            })?;
-            current_versions.insert((table_name.clone(), id), version);
-        }
-    }
-
-    let found = candidates
+    let validator = DatabaseCandidates {
+        pool,
+        profile_name,
+        table,
+    };
+    let page = run
+        .valid_page(offset, limit, &validator)
+        .await
+        .map_err(|error| match error {
+            PageError::Index(error) => index_status(error),
+            PageError::Validator(status) => status,
+        })?;
+    Ok(page
         .into_iter()
-        .filter_map(|candidate| {
-            let (version, is_saved_version) = match candidate.saved_version {
-                Some(saved) => (saved.version, true),
-                None => (
-                    *current_versions.get(&(candidate.table_name.clone(), candidate.row_id))?,
-                    false,
-                ),
-            };
-            Some(FoundRow {
-                table_name: candidate.table_name,
-                id: candidate.row_id,
-                version,
-                score: candidate.score,
-                position: None,
-                is_saved_version,
-            })
+        .map(|ValidCandidate { candidate, version }| FoundRow {
+            table_name: candidate.table_name,
+            id: candidate.row_id,
+            version,
+            score: candidate.score,
+            position: None,
+            is_saved_version: candidate.saved_version.is_some(),
         })
-        .collect::<Vec<_>>();
-    Ok(found)
+        .collect())
 }
 
 async fn fetch_ordered_candidate_rows(
     pool: &PgPool,
-    profile_name: &str,
-    table_name: &str,
+    table: &SearchedTable,
     candidates: &[Candidate],
     order: &NormalizedSearchOrder,
     limit: usize,
     offset: usize,
 ) -> Result<Vec<FoundRow>, Status> {
-    let resolved_order =
-        resolve_order_column(pool, profile_name, table_name, &order.column).await?;
-    let qualified_table = qualify_table_name_for_data(pool, profile_name, table_name).await?;
+    let resolved_order = resolve_order_column(pool, table, &order.column).await?;
+    let rows = ordered_rows(pool, table, &resolved_order).await?;
     let sql = format!(
         "WITH positioned AS (\
             SELECT t.*, ROW_NUMBER() OVER (ORDER BY id ASC) AS picker_position \
@@ -739,7 +673,7 @@ async fn fetch_ordered_candidate_rows(
             ON candidate_id = positioned.id \
            AND candidate_revision = positioned.row_revision \
         ORDER BY {} LIMIT $5 OFFSET $6",
-        qualified_table,
+        rows,
         ranked_order_clause(&resolved_order, order.direction),
     );
     let ids = candidates
@@ -789,7 +723,7 @@ async fn fetch_ordered_candidate_rows(
                 Status::internal(format!("Search score read failed: {}", error))
             })?;
             Ok(FoundRow {
-                table_name: table_name.to_string(),
+                table_name: table.name.clone(),
                 id,
                 version,
                 score,

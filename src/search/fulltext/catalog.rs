@@ -1,7 +1,9 @@
 //! What full-text search reads from the catalog: which tables a profile sees,
 //! where their rows live, and which physical columns a public name means.
 
-use common::alias::canonical_alias;
+use std::collections::HashMap;
+
+use common::alias::{canonical_alias, canonical_table_name};
 use common::search::{canonical_exact_search_value, canonical_fuzzy_search_value};
 use common::system_column::{is_internal_column, is_system_column};
 use search::{ConstraintMode, SearchConstraint, SearchConstraintTarget};
@@ -13,7 +15,7 @@ use crate::catalog::repo;
 use crate::catalog::shared::column_mapping::load_table_column_mappings;
 use crate::catalog::shared::row_data::ColumnNames;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
-use crate::catalog::shared::table_resolution::resolve_visible_table;
+use crate::catalog::shared::table_source;
 
 pub(super) async fn profile_exists(pool: &PgPool, profile_name: &str) -> Result<bool, Status> {
     repo::profiles::exists_by_name(pool, profile_name)
@@ -21,26 +23,90 @@ pub(super) async fn profile_exists(pool: &PgPool, profile_name: &str) -> Result<
         .map_err(|e| Status::internal(format!("Profile lookup failed: {}", e)))
 }
 
-pub(super) async fn visible_table_name(
+/// A table the profile sees, looked up once per search and passed along.
+pub(super) struct SearchedTable {
+    pub(super) id: i64,
+    pub(super) name: String,
+    /// Where its stored rows are read from. Linked values are left out, see
+    /// [`rows_with`](Self::rows_with).
+    pub(super) rows: String,
+}
+
+impl SearchedTable {
+    /// Where to read `column` from: the stored rows, unless it holds a linked
+    /// value. Working those out costs far more than finding a row, so only
+    /// searches that need one pay for it.
+    pub(super) async fn rows_with(&self, pool: &PgPool, column: &str) -> Result<String, Status> {
+        let linked = sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS (SELECT 1 FROM table_definition_link_projections projection
+                              JOIN table_definition_columns output ON output.id = projection.output_column_id
+                              WHERE output.table_definition_id = $1 AND output.physical_name = $2)"#,
+        )
+        .bind(self.id)
+        .bind(column)
+        .fetch_one(pool)
+        .await
+        .map_err(|error| Status::internal(format!("Linked value lookup failed: {error}")))?;
+        if linked {
+            Ok(table_source::load(pool, self.id).await?.read_sql())
+        } else {
+            Ok(self.rows.clone())
+        }
+    }
+}
+
+/// Every table in `table_names` the profile sees, by canonical name.
+pub(super) async fn searched_tables(
+    pool: &PgPool,
+    profile_name: &str,
+    table_names: &[&str],
+) -> Result<HashMap<String, SearchedTable>, Status> {
+    let canonical_names = table_names
+        .iter()
+        .map(|name| canonical_table_name(name))
+        .collect::<Vec<_>>();
+    let found = sqlx::query_as::<_, (i64, String, i64, String, Option<serde_json::Value>)>(
+        r#"SELECT DISTINCT ON (definition.canonical_table_name)
+                  definition.id, definition.table_name, definition.schema_id, owner.name, binding.storage
+           FROM table_definitions definition
+           JOIN schemas owner ON owner.id = definition.schema_id
+           LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+           WHERE definition.canonical_table_name = ANY($2) AND definition.deleted = FALSE
+             AND (owner.name = $1 OR definition.is_global = TRUE)
+           ORDER BY definition.canonical_table_name, definition.is_global ASC"#,
+    )
+    .bind(profile_name)
+    .bind(&canonical_names)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| Status::internal(format!("Table lookup failed: {error}")))?;
+    found
+        .into_iter()
+        .map(|(id, name, schema_id, schema, storage)| {
+            let rows = table_source::from_metadata(schema_id, schema, name.clone(), storage)?
+                .read_sql();
+            Ok((canonical_table_name(&name), SearchedTable { id, name, rows }))
+        })
+        .collect()
+}
+
+pub(super) async fn searched_table(
     pool: &PgPool,
     profile_name: &str,
     table_name: &str,
-) -> Result<Option<String>, Status> {
-    Ok(repo::tables::find_visible(pool, profile_name, table_name)
-        .await
-        .map_err(|e| Status::internal(format!("Table lookup failed: {}", e)))?
-        .map(|table| table.table_name))
+) -> Result<Option<SearchedTable>, Status> {
+    let mut found = searched_tables(pool, profile_name, &[table_name]).await?;
+    Ok(found.remove(&canonical_table_name(table_name)))
 }
 
-/// The physical link column `column` names in `table_name`, and the table it
+/// The physical link column `column` names in `table`, and the table it
 /// points at.
 pub(super) async fn resolve_link(
     pool: &PgPool,
     profile_name: &str,
-    table_name: &str,
+    table: &SearchedTable,
     column: &str,
 ) -> Result<(String, String), Status> {
-    let table = resolve_visible_table(pool, profile_name, table_name).await?;
     sqlx::query_as::<_, (String, String)>(
         r#"SELECT column_def.physical_name, target.table_name
            FROM table_definition_columns column_def
@@ -55,7 +121,7 @@ pub(super) async fn resolve_link(
                  ORDER BY visible.is_global ASC LIMIT 1
              )"#,
     )
-    .bind(table.table_definition_id)
+    .bind(table.id)
     .bind(canonical_alias(column))
     .bind(profile_name)
     .fetch_optional(pool)
@@ -63,7 +129,8 @@ pub(super) async fn resolve_link(
     .map_err(|error| Status::internal(format!("Search link lookup failed: {error}")))?
     .ok_or_else(|| {
         Status::invalid_argument(format!(
-            "Link column '{column}' was not found in '{table_name}'"
+            "Link column '{column}' was not found in '{}'",
+            table.name
         ))
     })
 }
@@ -211,8 +278,7 @@ pub(super) enum ResolvedOrderColumn {
 
 pub(super) async fn resolve_order_column(
     pool: &PgPool,
-    profile_name: &str,
-    table_name: &str,
+    table: &SearchedTable,
     requested_column: &str,
 ) -> Result<ResolvedOrderColumn, Status> {
     let requested_key = canonical_alias(requested_column);
@@ -220,13 +286,12 @@ pub(super) async fn resolve_order_column(
         return Ok(ResolvedOrderColumn::Position);
     }
 
-    let table = resolve_visible_table(pool, profile_name, table_name).await?;
     // The first display column is the one callers see first. Fall back to the row id.
     let requested_column = if requested_key == "row_display_columns" {
         sqlx::query_scalar::<_, Vec<String>>(
             "SELECT row_display_columns FROM active_table_definitions WHERE id = $1",
         )
-        .bind(table.table_definition_id)
+        .bind(table.id)
         .fetch_one(pool)
         .await
         .map_err(crate::error::internal)?
@@ -236,7 +301,7 @@ pub(super) async fn resolve_order_column(
     } else {
         requested_column.to_string()
     };
-    let mappings = load_table_column_mappings(pool, table.table_definition_id, &[])
+    let mappings = load_table_column_mappings(pool, table.id, &[])
         .await
         .map_err(crate::error::internal)?;
     let names = ColumnNames::from_mappings(&mappings)?;

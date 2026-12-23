@@ -1,0 +1,225 @@
+//! Searches over a table with linked values: hits are checked against the
+//! stored rows alone, and only what sorts by or follows a linked value reads
+//! it.
+#![cfg(feature = "tantivy")]
+
+use crate::common::{setup_isolated_db, superadmin_request};
+use common::proto::kompress::common::{CellValue, CellWrite, LinkValue, cell_value::Kind};
+use common::proto::kompress::search::{
+    ChildConstraint, SearchOrder, SearchOrderDirection, SearchRequest, searcher_server::Searcher,
+};
+use common::proto::kompress::table_definition::{
+    ColumnDefinition, LinkMode, LinkedValueDefinition, PostTableDefinitionRequest,
+};
+use common::proto::kompress::tables_data::PostTableDataRequest;
+use server::db::DatabaseContext;
+use server::search::fulltext::grpc::AuthorizedSearchService;
+use server::search::synchronize_search_index;
+use server::table_definition::post_table_definition;
+use server::tables_data::post_table_data;
+use tokio::sync::mpsc;
+
+const INVOICES: &str = "2026-Invoices";
+
+fn column(name: &str, field_type: &str) -> ColumnDefinition {
+    ColumnDefinition {
+        name: name.into(),
+        field_type: field_type.into(),
+        ..Default::default()
+    }
+}
+
+fn linked(name: &str, link: &str, source: &str, mode: LinkMode, overridable: bool) -> ColumnDefinition {
+    ColumnDefinition {
+        name: name.into(),
+        linked_value: Some(LinkedValueDefinition {
+            link_column: link.into(),
+            source_column: source.into(),
+            mode: mode as i32,
+            overridable,
+        }),
+        ..Default::default()
+    }
+}
+
+fn cell(kind: Kind) -> CellValue {
+    CellValue { kind: Some(kind) }
+}
+
+fn text(value: &str) -> CellWrite {
+    cell(Kind::Text(value.into())).into()
+}
+
+fn link(id: i64) -> CellWrite {
+    cell(Kind::Link(LinkValue { id, version: None })).into()
+}
+
+async fn table(pool: &DatabaseContext, profile: &str, name: &str, columns: Vec<ColumnDefinition>) {
+    post_table_definition(
+        pool,
+        PostTableDefinitionRequest {
+            profile_name: profile.into(),
+            table_name: name.into(),
+            row_display_columns: vec![columns[0].name.clone()],
+            columns,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("test table should be created");
+}
+
+async fn insert(pool: &DatabaseContext, profile: &str, table: &str, data: Vec<(&str, CellWrite)>) -> i64 {
+    let (sender, _receiver) = mpsc::channel(100);
+    post_table_data(
+        pool,
+        PostTableDataRequest {
+            profile_name: profile.into(),
+            table_name: table.into(),
+            data: data
+                .into_iter()
+                .map(|(name, value)| (name.into(), value))
+                .collect(),
+        },
+        &sender,
+    )
+    .await
+    .expect("row should be inserted")
+    .inserted_id
+}
+
+async fn found(service: &AuthorizedSearchService, request: SearchRequest) -> Vec<(String, i64)> {
+    service
+        .search(superadmin_request(request))
+        .await
+        .expect("search should succeed")
+        .into_inner()
+        .hits
+        .into_iter()
+        .map(|hit| (hit.table_name, hit.id))
+        .collect()
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn searches_read_linked_values_only_where_they_sort_or_follow_one() {
+    let pool = setup_isolated_db().await;
+    let _ = server::auth::rbac::init_rbac(&pool).await;
+    let profile = format!("search_linked_{}", jiff::Timestamp::now().as_nanosecond());
+    let mut customer = column("customer", "link(customers)");
+    customer.link_mode = LinkMode::Copied as i32;
+    table(&pool, &profile, "customers", vec![column("name", "text"), column("city", "text")]).await;
+    table(
+        &pool,
+        &profile,
+        INVOICES,
+        vec![
+            column("number", "text"),
+            customer,
+            linked("city", "customer", "city", LinkMode::Copied, true),
+        ],
+    )
+    .await;
+    table(
+        &pool,
+        &profile,
+        "lines",
+        vec![
+            column("item", "text"),
+            column("invoice", &format!("link({INVOICES})")),
+            linked("payer", "invoice", "customer", LinkMode::Lookup, false),
+        ],
+    )
+    .await;
+
+    let brno = insert(&pool, &profile, "customers", vec![("name", text("Alfa")), ("city", text("Brno"))]).await;
+    let adamov = insert(&pool, &profile, "customers", vec![("name", text("Beta")), ("city", text("Adamov"))]).await;
+    let mut invoices = Vec::new();
+    for (number, owner, city) in [
+        ("faktura 3", brno, CellWrite::automatic()),
+        ("faktura 1", adamov, CellWrite::automatic()),
+        // Kept by hand, so it sorts by this and not by the customer's city.
+        ("faktura 2", adamov, CellWrite::manual(cell(Kind::Text("Zlin".into())))),
+    ] {
+        let data = vec![("number", text(number)), ("customer", link(owner)), ("city", city)];
+        invoices.push(insert(&pool, &profile, INVOICES, data).await);
+    }
+    insert(&pool, &profile, "lines", vec![("item", text("skrutka")), ("invoice", link(invoices[1]))]).await;
+    synchronize_search_index(&pool).await.expect("rows should be indexed");
+
+    let service = AuthorizedSearchService::new(pool.pool().clone());
+    let request = |free_query: &str, order: Option<&str>| SearchRequest {
+        profile_name: profile.clone(),
+        table_name: Some(INVOICES.into()),
+        free_query: free_query.into(),
+        limit: Some(10),
+        order: order.map(|column| SearchOrder {
+            column: column.into(),
+            direction: SearchOrderDirection::Asc as i32,
+        }),
+        ..Default::default()
+    };
+    let [third, first, second] = [invoices[0], invoices[1], invoices[2]];
+    let ids = |rows: Vec<(String, i64)>| rows.into_iter().map(|row| row.1).collect::<Vec<_>>();
+    for free_query in ["faktura", ""] {
+        assert_eq!(ids(found(&service, request(free_query, Some("number"))).await), [first, second, third]);
+        assert_eq!(ids(found(&service, request(free_query, Some("city"))).await), [first, third, second]);
+    }
+    assert_eq!(found(&service, request("faktura", None)).await.len(), 3);
+    let count = service
+        .count(superadmin_request(SearchRequest {
+            limit: None,
+            ..request("faktura", None)
+        }))
+        .await
+        .expect("count should succeed")
+        .into_inner()
+        .count;
+    assert_eq!(count, 3);
+
+    // The line reaches the customer only through its invoice.
+    let customers = found(
+        &service,
+        SearchRequest {
+            profile_name: profile.clone(),
+            table_name: Some("customers".into()),
+            children: vec![ChildConstraint {
+                child_table: "lines".into(),
+                link_column: "payer".into(),
+                query: "skrutka".into(),
+            }],
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(customers, [("customers".to_string(), adamov)]);
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn a_table_deleted_since_it_was_indexed_does_not_fail_the_profile_search() {
+    let pool = setup_isolated_db().await;
+    let _ = server::auth::rbac::init_rbac(&pool).await;
+    let profile = format!("search_deleted_{}", jiff::Timestamp::now().as_nanosecond());
+    for name in ["kept", "dropped"] {
+        table(&pool, &profile, name, vec![column("note", "text")]).await;
+        insert(&pool, &profile, name, vec![("note", text("poznamka"))]).await;
+    }
+    synchronize_search_index(&pool).await.expect("rows should be indexed");
+    sqlx::query("UPDATE table_definitions SET deleted = TRUE WHERE table_name = 'dropped'")
+        .execute(&pool)
+        .await
+        .expect("table should be marked deleted");
+
+    let service = AuthorizedSearchService::new(pool.pool().clone());
+    let rows = found(
+        &service,
+        SearchRequest {
+            profile_name: profile.clone(),
+            free_query: "poznamka".into(),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(rows.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(), ["kept"]);
+}
