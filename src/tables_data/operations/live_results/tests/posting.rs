@@ -410,6 +410,76 @@ async fn independent_report_follows_a_line_and_its_posting(pool: sqlx::PgPool) {
     assert_eq!(f.read("summary", summary, "combined").await, "26.00");
 }
 
+/// A line moves between two invoices, and a third one adds up both journals.
+#[sqlx::test(migrations = false)]
+async fn a_conversion_follows_an_amount_that_changes_twice(pool: sqlx::PgPool) {
+    use common::proto::kompress::table_definition::ConversionDefinition;
+    let f = Fixture::new(pool).await;
+    let b = Books::with(
+        &f,
+        vec![
+            column("first", "link(journal_books)"),
+            column("second", "link(journal_books)"),
+            ColumnDefinition {
+                conversion: Some(ConversionDefinition {
+                    column: String::new(),
+                    target_currency: "USD".into(),
+                    date_column: "issued".into(),
+                }),
+                ..money("both")
+            },
+        ],
+    )
+    .await;
+    let rate = super::scale::usd_rate(&f).await;
+    f.formula(
+        "invoice",
+        "both",
+        r#"(if (has-var? "first")
+            (money-new "EUR" (decimal-add (steel_get_column "first" "total_debit")
+                (steel_get_column "second" "total_debit")))
+            (money-new "EUR" 0))"#,
+    )
+    .await;
+    let target = f
+        .insert(
+            "invoice",
+            vec![
+                ("number", text("I2")),
+                ("issued", date()),
+                ("account", text("311")),
+                ("base", eur("10")),
+            ],
+        )
+        .await;
+    let (second, _) = Books::posted(&f, target).await;
+    let sum = f
+        .insert(
+            "invoice",
+            vec![
+                ("number", text("I3")),
+                ("issued", date()),
+                ("account", text("221")),
+                ("credit", eur("1")),
+                ("base", eur("0")),
+                ("first", link(b.journal)),
+                ("second", link(second)),
+                ("both in USD rate mode", text("rate")),
+                ("both in USD rate", link(rate)),
+            ],
+        )
+        .await;
+    assert_eq!(f.read("invoice", sum, "both").await, "25.00");
+    assert_eq!(f.read("invoice", sum, "both in USD").await, "50.00");
+    // The first journal falls to 10 before the second one rises to 15.
+    f.update("line", b.line, vec![("invoice", link(target))])
+        .await;
+    assert_eq!(f.read("invoice", b.invoice, "total").await, "10.00");
+    assert_eq!(f.read("invoice", target, "total").await, "15.00");
+    assert_eq!(f.read("invoice", sum, "both").await, "25.00");
+    assert_eq!(f.read("invoice", sum, "both in USD").await, "50.00");
+}
+
 async fn feedback(f: &Fixture, b: &Books) {
     f.formula(
         "invoice",

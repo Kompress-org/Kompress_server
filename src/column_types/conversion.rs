@@ -684,8 +684,9 @@ pub(crate) async fn plan_settlement<'a>(
     let mut changed_columns = std::collections::BTreeSet::new();
     for (index, (conversion, saved)) in conversions.iter().zip(&current).enumerate() {
         let previous = before.and_then(|before| before.get(index));
+        // An amount can come back to its old value after this save already converted another one.
         if previous.is_some_and(|previous| previous.link.is_some()
-            && (!accounting_source || !previous.inputs_differ(saved))) {
+            && (!accounting_source || (previous.link == saved.link && !previous.inputs_differ(saved)))) {
             continue;
         }
         let names = |name: &str| Ok(context.names.alias(name)?.to_string());
