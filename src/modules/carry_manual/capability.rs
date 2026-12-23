@@ -1,7 +1,7 @@
 use super::{metadata, rules, schema, tables};
 use crate::capabilities::RowInput;
 use crate::capabilities::contracts::{
-    Capability, IntrinsicOptions, ModuleContext, RowContext, RowPhase,
+    Capability, IntrinsicOptions, ModuleContext, RowContext, RowPhase, TableGroup,
 };
 use crate::column_types::storage::Storage;
 use common::field_type::FieldType;
@@ -26,6 +26,10 @@ impl Capability for CarryManualCapability {
 
     fn id(&self) -> &'static str {
         super::ID
+    }
+
+    fn table_group(&self) -> TableGroup {
+        crate::modules::carry_accounts::TABLE_GROUP
     }
     fn exclusive_roles(&self) -> &'static [common::proto::kompress::table_definition::ModuleRole] {
         &[common::proto::kompress::table_definition::ModuleRole::YearCarry]

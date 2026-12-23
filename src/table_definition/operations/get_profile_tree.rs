@@ -6,6 +6,7 @@ use crate::table_definition::operations::get_table_catalog::{CatalogTable, order
 use crate::table_definition::qr_input_config::{
     TableQrInputConfig, load_table_qr_input_configs_public,
 };
+use super::table_group;
 use common::proto::kompress::{
     common::Empty,
     table_definition::{
@@ -122,6 +123,7 @@ pub async fn get_profile_tree(
             global: record.is_global,
             profile_name: record.owner_profile,
             qr_input_config: TableQrInputConfig::default(),
+            group: None,
         };
         visible_tables.push((schema_id, table));
     }
@@ -159,6 +161,7 @@ pub async fn get_profile_tree(
     let shown_table_ids = shown_tables.iter().map(|table| table.id).collect::<Vec<_>>();
     let qr_configs =
         load_table_qr_input_configs_public(db_pool, &shown_table_ids, &mappings).await?;
+    let groups = table_group::load(db_pool, &shown_tables).await?;
 
     for ((profile_name, mut proto_tables), selected) in
         listed_profiles.into_iter().zip(selected_modules)
@@ -167,6 +170,7 @@ pub async fn get_profile_tree(
             if let Some(config) = qr_configs.get(&table.id) {
                 table.qr_input_config = config.clone();
             }
+            table.group = groups.get(&table.id).cloned();
         }
         super::get_table_catalog::filter_column_visibility(
             &selected,

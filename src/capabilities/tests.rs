@@ -32,6 +32,19 @@ fn selection_preserves_registration_order_and_rejects_unknown_or_duplicate_ids()
 }
 
 #[test]
+fn every_module_titles_its_tables_in_every_language() {
+    let mut groups = std::collections::HashMap::new();
+    for module in registry().entries {
+        let group = module.table_group().to_proto();
+        for language in ["sk", "cs", "hu"] {
+            assert!(group.translations.contains_key(language), "{} {language}", module.id());
+        }
+        let known = groups.entry(group.id.clone()).or_insert_with(|| group.clone());
+        assert_eq!(*known, group, "{}", module.id());
+    }
+}
+
+#[test]
 fn accounting_engines_are_individually_selectable_and_mutually_exclusive() {
     let installed = registry();
     for engine in ["accounting", "single_entry_accounting"] {

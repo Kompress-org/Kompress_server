@@ -1,5 +1,12 @@
 use crate::catalog::module_tables::exposure::ExposedTable;
-use crate::capabilities::contracts::{SystemAccess, SystemTablePolicy};
+use crate::capabilities::contracts::{SystemAccess, SystemTablePolicy, TableGroup};
+
+/// Every document format keeps its tables in the same storage.
+pub(crate) const TABLE_GROUP: TableGroup = TableGroup::new(
+    "documents",
+    "Documents",
+    &[("sk", "Dokumenty"), ("cs", "Dokumenty"), ("hu", "Dokumentumok")],
+);
 
 pub(crate) const RUNS: &str = "doc_runs";
 const SNAPSHOTS: &str = "doc_snapshots";
