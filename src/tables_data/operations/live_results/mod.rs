@@ -99,7 +99,7 @@ impl Change {
 
 /// Recalculates everything that reads the changed rows or the `ledgers` rows a
 /// posting touched. The ledger refresh has already settled the latter's own
-/// scripts.
+/// scripts, but not what those scripts post onward.
 pub(crate) fn follow<'a, 'c: 'a>(
     tx: &'a mut Transaction<'c, Postgres>,
     changes: Vec<Change>,

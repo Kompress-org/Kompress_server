@@ -13,7 +13,7 @@ use crate::catalog::shared::{link_paths, table_source};
 use crate::error::internal;
 use crate::ledgers::TouchedTarget;
 use crate::table_definition::lifecycle_policy::declared_ledger_projection_columns_in_tx;
-use crate::table_script::dependencies::{RelationshipHop, ScriptDependencyContext};
+use crate::table_script::dependencies::{DependencyKind, RelationshipHop, ScriptDependencyContext};
 use crate::table_script::derived::{DerivedModel, Input};
 
 /// A LOOKUP link to the changed table.
@@ -40,6 +40,8 @@ struct TableReaders {
     links: Vec<LinkReader>,
     sums: Vec<SumReader>,
     model: DerivedModel,
+    /// Its rows post calculated values into ledgers of other tables.
+    posts: bool,
 }
 
 /// The readers of each table met so far, loaded once per change.
@@ -61,7 +63,8 @@ impl Readers {
     }
 
     /// The balances a posting moved, with the results already derived from
-    /// them in the same row.
+    /// them in the same row. A row that posts those results onward is settled
+    /// again, as if it had been saved.
     pub(super) async fn ledger_changes(
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
@@ -77,13 +80,13 @@ impl Readers {
                 .await?
                 .into_iter()
                 .collect();
-            let columns = with_derived(&self.of(tx, table).await?.model, columns, true);
+            let readers = self.of(tx, table).await?;
             changes.push(Change {
                 table,
                 rows,
-                changed: Changed::Columns(columns),
+                changed: Changed::Columns(with_derived(&readers.model, columns, true)),
                 previous: BTreeMap::new(),
-                unsettled: false,
+                unsettled: readers.posts,
             });
         }
         Ok(changes)
@@ -253,7 +256,19 @@ async fn load(tx: &mut Transaction<'_, Postgres>, table: i64) -> Result<TableRea
         sums.push(SumReader { owner, owner_schema, column, path });
     }
     let model = DerivedModel::load(tx, table).await?;
-    Ok(TableReaders { name, links, sums, model })
+    let posts = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM table_definition_ledger_postings posting
+                        JOIN table_scripts script ON script.table_definitions_id = $1
+                        JOIN table_definition_columns source ON source.id = posting.source_column_id
+                         AND source.table_definition_id = $1 AND source.physical_name = script.target_column)
+             OR EXISTS (SELECT 1 FROM script_dependencies WHERE source_table_id = $1 AND dependency_type = $2)",
+    )
+    .bind(table)
+    .bind(DependencyKind::LedgerEffect)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(internal)?;
+    Ok(TableReaders { name, links, sums, model, posts })
 }
 
 impl LinkReader {
