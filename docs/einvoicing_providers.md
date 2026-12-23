@@ -93,16 +93,22 @@ entry with the exact XML and a link to the invoice even after a duplicate arriva
 IPOSTAR_SANDBOX_XML_PATH=chairs.xml cargo test -p server --lib modules::einvoicing::tests::database::ipostar::blueprint_chairs_xml -- --exact
 ```
 
-The optional [server test](../src/modules/einvoicing/tests/database/ipostar.rs)
-**sends one invoice**. With SQLx test database access, privately set
-`IPOSTAR_SANDBOX_API_KEY`, `IPOSTAR_SANDBOX_PARTICIPANT` and a fresh
-`IPOSTAR_SANDBOX_REFERENCE` (up to 40 ASCII letters, digits or hyphens).
-Use an empty sandbox inbox or set `IPOSTAR_SANDBOX_PREVIOUS_REFERENCE`
-to a previous copy of this example. From the workspace root run
+### Test everything against the sandbox
 
-```sh
-cargo test -p server --lib modules::einvoicing::tests::database::ipostar::sandbox_blueprint_round_trip -- --ignored --exact --nocapture
-```
+[Register a sandbox account](https://ipostar.app/zona/register?sandbox=1).
+Copy the Peppol ID from the account overview and generate a REST API key
+under **Prepojenie s ERP**. Sandbox accounts are deleted at the end of each month.
+
+Use the project’s Nix shell or install Cargo, SQLx CLI and PostgreSQL.
+In the server directory, run `make test_ipostar`. Enter the ID and key when
+prompted (the key is hidden), or supply them through
+`IPOSTAR_SANDBOX_PARTICIPANT` and `IPOSTAR_SANDBOX_API_KEY`.
+
+The test uses temporary PostgreSQL data and verifies the sandbox before
+sending. It checks VAT, rounding, optional fields, validation, simulated
+delivery outcomes, duplicates and incoming supplier invoices. It compares
+the returned XML and table values with the originals. Each run uses new
+numbers and leaves the synthetic documents in the sandbox account.
 
 ### Change or rotate credentials
 
