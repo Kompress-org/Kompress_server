@@ -1,4 +1,5 @@
 use common::field_type::FieldType;
+use crate::tables_data::write_transaction;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::db::DatabaseContext;
 use crate::ledgers::numeric::provision_quantity_ledger_system_table;
@@ -85,6 +86,13 @@ pub async fn copy_profile(
     db_pool: &DatabaseContext,
     request: CopyProfileRequest,
 ) -> Result<CopyProfileResponse, Status> {
+    write_transaction::retry(|| copy_profile_attempt(db_pool, request.clone())).await
+}
+
+async fn copy_profile_attempt(
+    db_pool: &DatabaseContext,
+    request: CopyProfileRequest,
+) -> Result<CopyProfileResponse, Status> {
     let source_profile_name =
         validate_exact_identifier(&request.source_profile_name, "Source profile name")?;
     let target_profile_name =
@@ -106,10 +114,7 @@ pub async fn copy_profile(
     }
 
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|e| crate::error::internal(format!("Failed to start transaction: {}", e)))?;
+    let mut tx = write_transaction::begin(db_pool).await?;
 
     match execute_copy_profile(
         &mut tx,
@@ -120,9 +125,7 @@ pub async fn copy_profile(
     .await
     {
         Ok(stats) => {
-            schema_change.commit(tx).await.map_err(|e| {
-                crate::error::internal(format!("Failed to commit transaction: {}", e))
-            })?;
+            write_transaction::commit_schema(tx, None, schema_change).await?;
             Ok(CopyProfileResponse {
                 success: true,
                 message: success_message(

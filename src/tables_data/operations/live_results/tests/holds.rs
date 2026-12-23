@@ -12,9 +12,7 @@ use super::*;
 use crate::catalog::shared::link_paths::LinkDisplayCache;
 use crate::table_definition::lifecycle_policy::TableLifecyclePolicy;
 use crate::table_definition::set_table_lifecycle_policy;
-use crate::tables_data::operations::post_table_data::{
-    insert_row_in_transaction, requires_serializable_insert,
-};
+use crate::tables_data::operations::post_table_data::insert_row_in_transaction;
 
 fn row<'a>(table: &str, data: Vec<(&str, CellWrite)>) -> TransactionalInsert<'a> {
     TransactionalInsert {
@@ -97,13 +95,6 @@ impl Fixture {
             ],
         )
         .await;
-    }
-
-    /// Whether adding a row runs in the stricter isolation.
-    async fn inserts_serializable(&self, table: &str) -> bool {
-        let table = self.ids(table).await.1;
-        let mut connection = self.pool.pool().acquire().await.unwrap();
-        requires_serializable_insert(&mut connection, &[table]).await.unwrap()
     }
 
     async fn column_id(&self, table: &str, name: &str) -> i64 {
@@ -465,8 +456,6 @@ async fn a_row_added_during_a_posting_is_not_missed(pool: sqlx::PgPool) {
         r#"(decimal-mul (steel_get_column "price") (steel_get_column "stock"))"#,
     )
     .await;
-    // Nothing reads the balance yet, so postings can wait for each other.
-    assert!(!f.inserts_serializable("movement").await);
     f.define(
         "aisle",
         vec![column("product", "link(product)"), linked_value("worth", "product", "worth")],
@@ -474,7 +463,6 @@ async fn a_row_added_during_a_posting_is_not_missed(pool: sqlx::PgPool) {
     .await;
     f.define("shelf", vec![column("aisle", "link(aisle)"), column("worth", "int")]).await;
     f.formula("shelf", "worth", r#"(steel_get_column "aisle" "worth")"#).await;
-    assert!(f.inserts_serializable("movement").await);
 
     let pen = f.insert("product", vec![("price", int(3))]).await;
     let aisle = f.insert("aisle", vec![("product", link(pen))]).await;

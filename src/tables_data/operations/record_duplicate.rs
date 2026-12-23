@@ -16,6 +16,7 @@ use tokio::sync::mpsc;
 use tonic::{Code, Status};
 use uuid::Uuid;
 
+use crate::tables_data::write_transaction;
 use crate::auth::rbac::{self, action};
 use super::value_overrides::OverrideWrite;
 use crate::catalog::shared::cell::Cell;
@@ -673,14 +674,24 @@ pub(crate) async fn duplicate(
     indexer: &mpsc::Sender<IndexCommand>,
     operation: Option<Uuid>,
 ) -> Result<RecordDuplicateResponse, Status> {
+    write_transaction::retry(|| duplicate_attempt(db, request.clone(), actor, role, preferences, indexer, operation)).await
+}
+
+async fn duplicate_attempt(
+    db: &DatabaseContext,
+    request: RecordDuplicateRequest,
+    actor: Uuid,
+    role: &str,
+    preferences: &UserTablePreferences,
+    indexer: &mpsc::Sender<IndexCommand>,
+    operation: Option<Uuid>,
+) -> Result<RecordDuplicateResponse, Status> {
     if request.id < 1 || request.expected_revision < 1 || operation.is_some() == request.preview_token.is_empty() {
         return Err(stale());
     }
     let _plans = crate::catalog::shared::read_plan_cache::read(db).await;
     let payload = payload_hash(&request, actor)?;
-    let mut tx = db.begin().await.map_err(internal)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-        .execute(&mut *tx).await.map_err(internal)?;
+    let mut tx = write_transaction::begin(db).await?;
     require_data_scope(&mut *tx, &request.profile_name).await?;
     let root = resolve_visible_table(&mut *tx, &request.profile_name, &request.table_name).await?;
     if let Some(key) = operation {
@@ -709,7 +720,7 @@ pub(crate) async fn duplicate(
          WHERE actor_id = $1 AND idempotency_key = $2",
     ).bind(actor).bind(key).bind(root.inserted_id).bind(root.row_revision)
         .execute(&mut *tx).await.map_err(internal)?;
-    tx.commit().await.map_err(crate::error::database)?;
+    write_transaction::commit(tx, Some(actor)).await?;
     for command in written {
         notify_indexer(indexer, command);
     }

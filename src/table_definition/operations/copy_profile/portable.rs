@@ -225,20 +225,27 @@ pub async fn import_profile_blueprint(
     crate::db::migrate_modules(db.pool(), &blueprint.modules)
         .await
         .map_err(|error| crate::error::internal(error.to_string()))?;
+    write_transaction::retry(|| import_attempt(db, &request, actor, &target, &blueprint)).await
+}
+
+async fn import_attempt(
+    db: &DatabaseContext,
+    request: &ImportProfileBlueprintRequest,
+    actor: uuid::Uuid,
+    target: &str,
+    blueprint: &Blueprint,
+) -> Result<ImportProfileBlueprintResponse, Status> {
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db).await;
-    let mut tx = db
-        .begin()
-        .await
-        .map_err(internal("Failed to start blueprint import"))?;
+    let mut tx = write_transaction::begin(db).await?;
     crate::capabilities::runtime::configuration::lock_configuration(&mut tx).await?;
     sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
         .bind(20_260_903_i32)
-        .bind(&target)
+        .bind(target)
         .execute(&mut *tx)
         .await
         .map_err(internal("Failed to lock blueprint destination"))?;
-    lock_import_resources(&mut tx, &blueprint).await?;
-    lock_existing_destination_profile(&mut tx, &target).await?;
+    lock_import_resources(&mut tx, blueprint).await?;
+    lock_existing_destination_profile(&mut tx, target).await?;
     let names = blueprint
         .tables
         .iter()
@@ -256,8 +263,8 @@ pub async fn import_profile_blueprint(
          ORDER BY definition.id FOR UPDATE OF definition",
         &names, target,
     ).fetch_all(&mut *tx).await.map_err(internal("Failed to lock imported table definitions"))?;
-    crate::reporting::blueprint::lock(&mut tx, &target, &blueprint.reports).await?;
-    let plan = plan_in_tx(&mut tx, &target, &blueprint, &request.keep_existing_tables).await?;
+    crate::reporting::blueprint::lock(&mut tx, target, &blueprint.reports).await?;
+    let plan = plan_in_tx(&mut tx, target, blueprint, &request.keep_existing_tables).await?;
     if !plan.can_import {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,
@@ -270,12 +277,9 @@ pub async fn import_profile_blueprint(
             "server-extra-cddd5dd58d2d",
         ));
     }
-    let stats = apply_blueprint(&mut tx, &target, &blueprint, &plan, actor).await?;
-    verify_applied_tables(&mut tx, &target, &blueprint, &plan).await?;
-    schema_change
-        .commit(tx)
-        .await
-        .map_err(internal("Failed to commit blueprint import"))?;
+    let stats = apply_blueprint(&mut tx, target, blueprint, &plan, actor).await?;
+    verify_applied_tables(&mut tx, target, blueprint, &plan).await?;
+    write_transaction::commit_schema(tx, Some(actor), schema_change).await?;
     Ok(ImportProfileBlueprintResponse {
         success: true,
         message: crate::i18n::text_args(

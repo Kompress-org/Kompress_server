@@ -1,3 +1,4 @@
+use crate::tables_data::write_transaction;
 use crate::db::DatabaseContext;
 // src/table_definition/operations/post_table_definition.rs
 
@@ -669,6 +670,13 @@ pub(crate) async fn create_table_definition(
     db_pool: &DatabaseContext,
     request: TableDefinitionRequest,
 ) -> Result<TableDefinitionResponse, Status> {
+    write_transaction::retry(|| create_table_definition_attempt(db_pool, request.clone())).await
+}
+
+async fn create_table_definition_attempt(
+    db_pool: &DatabaseContext,
+    request: TableDefinitionRequest,
+) -> Result<TableDefinitionResponse, Status> {
     crate::capabilities::registry().validate_public_definition(&request)?;
     let scope_name = if request.global {
         GLOBAL_SCHEMA_NAME
@@ -695,16 +703,11 @@ async fn save_table_definition(
     prepared: PreparedTableDefinition,
 ) -> Result<TableDefinitionResponse, Status> {
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|e| crate::error::internal(format!("Failed to start transaction: {}", e)))?;
+    let mut tx = write_transaction::begin(db_pool).await?;
 
     match execute_table_definition(&mut tx, prepared).await {
         Ok(response) => {
-            schema_change.commit(tx).await.map_err(|e| {
-                crate::error::internal(format!("Failed to commit transaction: {}", e))
-            })?;
+            write_transaction::commit_schema(tx, None, schema_change).await?;
             Ok(response)
         }
         Err(e) => {

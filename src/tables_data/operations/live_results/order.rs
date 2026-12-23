@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::super::write_pipeline::WriteSchema;
 use super::{Change, Changed, Readers, Saving, refresh};
-use crate::ledgers::{Balance, TouchedTarget};
+use crate::ledgers::TouchedTarget;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Output {
@@ -128,16 +128,6 @@ impl Engine {
         Ok(plan)
     }
 
-    fn balances(&mut self, changes: &mut Vec<Change>, balances: &BTreeSet<Balance>) {
-        for balance in balances {
-            self.touched.insert(balance.target);
-            if let Some(column) = &balance.changed {
-                let (table, row) = balance.target;
-                changes.push(Change::balance((table, row, column.clone())));
-            }
-        }
-    }
-
     async fn apply(
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
@@ -152,8 +142,10 @@ impl Engine {
         let schema = &self.schemas[&table];
         let row = self.rows.get_mut(&work.row).unwrap().as_mut().unwrap();
         let edit = saving.filter(|save| save.row == work.row);
-        let (mut changes, balances) = row.apply(tx, schema, id, &work.output, actor, edit).await?;
-        self.balances(&mut changes, &balances);
+        self.touched.extend(row.apply(tx, schema, id, &work.output, actor, edit).await?);
+        // Only readers of the written columns become dirty. The output
+        // itself is complete, and reaching it through an input is a cycle.
+        let changes = super::take(tx).await?;
         let changed = !changes.is_empty();
         for reader in self.readers.stale(tx, changes).await? {
             if self.open(tx, &reader).await? {
@@ -212,8 +204,8 @@ impl Plan {
 
 pub(super) async fn run(
     tx: &mut Transaction<'_, Postgres>,
-    mut changes: Vec<Change>,
-    balances: &BTreeSet<Balance>,
+    changes: Vec<Change>,
+    balances: &BTreeSet<TouchedTarget>,
     actor: Option<Uuid>,
     source: Option<TouchedTarget>,
     mut saving: Option<&mut Saving<'_>>,
@@ -228,7 +220,7 @@ pub(super) async fn run(
         ..Default::default()
     };
     engine.finished.extend(source);
-    engine.balances(&mut changes, balances);
+    engine.touched.extend(balances);
     engine.dirty = engine.readers.stale(tx, changes).await?;
     let mut sums = if membership {
         engine.dirty.clone()
@@ -274,7 +266,7 @@ pub(super) async fn run(
                     && engine
                         .apply(tx, &work, actor, saving.as_deref_mut())
                         .await?
-                    && link
+                    && (link || engine.dirty.iter().any(|reader| !plan.inputs.contains_key(reader)))
                 {
                     break;
                 }
@@ -283,7 +275,7 @@ pub(super) async fn run(
         // A callback can start another set of changes. Finish each row
         // once. A posting reaching its own input would revisit a finished
         // row and is refused, so callbacks cannot keep each other running.
-        let mut posted = Vec::new();
+        let finished = engine.finished.len();
         for (key @ (table, id), row) in std::mem::take(&mut engine.rows) {
             if let Some(row) = row
                 && !row.changed.is_empty()
@@ -293,9 +285,13 @@ pub(super) async fn run(
                     continue;
                 }
                 engine.finished.insert(key);
-                posted.extend(row.finish(tx, &engine.schemas[&table], id, actor).await?);
+                row.finish(tx, &engine.schemas[&table], id, actor).await?;
             }
         }
+        if engine.finished.len() == finished {
+            return Ok(engine.touched);
+        }
+        let posted = super::take(tx).await?;
         if posted.is_empty() {
             return Ok(engine.touched);
         }

@@ -26,6 +26,7 @@ use crate::catalog::shared::table_source;
 use crate::error::internal;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use crate::table_definition::models::companion_role;
+use crate::tables_data::write_transaction;
 
 pub(crate) fn stale() -> Status {
     let mut status = crate::i18n::status(Code::Aborted, "server-owner-move-stale");
@@ -117,10 +118,7 @@ pub(super) async fn guard_replacements(
 }
 
 pub(crate) async fn begin_review(pool: &PgPool) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, Status> {
-    let mut tx = pool.begin().await.map_err(internal)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-        .execute(&mut *tx).await.map_err(internal)?;
-    Ok(tx)
+    write_transaction::begin(pool).await
 }
 
 pub(crate) async fn run(
@@ -136,10 +134,12 @@ pub(crate) async fn run(
     review: OwnerMoveReview,
     apply: bool,
 ) -> Result<(PutTableDataResponse, OwnerMovePreview), Status> {
-    run_locked(
-        begin_review(pool).await?, pool, indexer, request, actor, timezone, phone_country,
-        confirmed, affected, options, ComputedValues::Supplied, review, apply,
-    ).await
+    write_transaction::retry(|| async {
+        run_locked(
+            begin_review(pool).await?, pool, indexer, request.clone(), actor, timezone, phone_country,
+            confirmed, affected, options.clone(), ComputedValues::Supplied, review.clone(), apply,
+        ).await
+    }).await
 }
 
 /// A caller with additional preconditions can lock and verify them in the same
@@ -195,6 +195,7 @@ pub(crate) async fn run_locked(
     if let Some(options) = options {
         options.values().rows_written(&mut tx).await?;
     }
+    super::live_results::settle(&mut tx, Some(actor)).await?;
     let after = table.read(&mut tx, id).await?;
     let positions = super::link_positions::stored(&mut tx, table.id, id).await?;
     let mut changes = table.changes(id, &before, &after, false).changes;
@@ -231,7 +232,7 @@ pub(crate) async fn run_locked(
         tx.rollback().await.map_err(internal)?;
     } else {
         if blocked || preview.preview_token != confirmation { return Err(stale()) }
-        tx.commit().await.map_err(crate::error::database)?;
+        write_transaction::commit(tx, Some(actor)).await?;
         notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
             profile_name: profile, table_name: table.name, row_id: id,
         }));

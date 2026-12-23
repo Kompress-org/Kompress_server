@@ -6,6 +6,7 @@ use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use super::{ModuleContext, registry};
+use crate::tables_data::write_transaction;
 use crate::catalog::repo::{profile_modules, profiles};
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::db::DatabaseContext;
@@ -253,12 +254,21 @@ pub(crate) async fn set_configuration(
         .map_err(|error| {
             crate::error::internal(format!("Failed to migrate selected modules: {error}"))
         })?;
+    write_transaction::retry(|| set_profile_configuration(
+        db, &scope, profile_name, currency.as_deref(), &request.enabled_modules, &access_updates,
+    )).await
+}
+
+async fn set_profile_configuration(
+    db: &DatabaseContext,
+    scope: &ModuleScope,
+    profile_name: &str,
+    currency: Option<&str>,
+    modules: &[String],
+    access_updates: &[super::data_access::AccessUpdate],
+) -> Result<ModuleConfiguration, Status> {
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db).await;
-    let mut tx = db.begin().await.map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to start module configuration transaction: {error}"
-        ))
-    })?;
+    let mut tx = write_transaction::begin(db).await?;
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(SELECTION_LOCK)
         .execute(&mut *tx)
@@ -271,7 +281,7 @@ pub(crate) async fn set_configuration(
         .map_err(crate::error::internal)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-999930725d06"))?;
     if let Some(currency) = currency {
-        set_accounting_currency(&mut tx, schema_id, &currency).await?;
+        set_accounting_currency(&mut tx, schema_id, currency).await?;
     }
     let previous = for_profile_on(&mut tx, profile_name).await?;
     profile_modules::clear_scope(&mut *tx, profile_name)
@@ -279,7 +289,7 @@ pub(crate) async fn set_configuration(
         .map_err(|error| {
             crate::error::internal(format!("Failed to replace module selection: {error}"))
         })?;
-    for module in &request.enabled_modules {
+    for module in modules {
         profile_modules::insert(&mut *tx, profile_name, module)
             .await
             .map_err(|error| {
@@ -287,7 +297,7 @@ pub(crate) async fn set_configuration(
             })?;
     }
     let current = for_profile_on(&mut tx, profile_name).await?;
-    super::data_access::apply_updates(&mut tx, schema_id, &current, &access_updates).await?;
+    super::data_access::apply_updates(&mut tx, schema_id, &current, access_updates).await?;
     let context = ModuleContext {
         schema_id,
         profile_name: profile_name,
@@ -316,11 +326,8 @@ pub(crate) async fn set_configuration(
         }
         enqueue_reindex(&mut tx, schema_id, profile_name).await?;
     }
-
-    let response = configuration(&mut *tx, &scope).await?;
-    schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit module configuration: {error}"))
-    })?;
+    let response = configuration(&mut *tx, scope).await?;
+    write_transaction::commit_schema(tx, None, schema_change).await?;
     Ok(response)
 }
 

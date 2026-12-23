@@ -6,7 +6,7 @@ use sqlx::{Postgres, Row as _, Transaction};
 use tonic::{Code, Status};
 use uuid::Uuid;
 
-use super::{Change, Output};
+use super::Output;
 use crate::capabilities::{self, RowContext, RowMutation, TableContext};
 use crate::catalog::module_tables::table_spec::HistoryPolicy;
 use crate::catalog::shared::cell::Cell;
@@ -15,7 +15,7 @@ use crate::catalog::shared::table_resolution::{GLOBAL_SCHEMA_NAME, ResolvedTable
 use crate::column_types::conversion::{self, SaveContext};
 use crate::column_types::row_currency::CurrencySources;
 use crate::error::internal;
-use crate::ledgers::{Balance, posting};
+use crate::ledgers::{TouchedTarget, posting};
 use crate::tables_data::operations::computed_value::ComputedValues;
 use crate::tables_data::operations::write_pipeline::{ExistingRow, WriteSchema, WriteTarget};
 use crate::tables_data::operations::link_positions;
@@ -162,13 +162,12 @@ impl Row {
         output: &Output,
         actor: Option<Uuid>,
         saving: Option<&mut super::Saving<'_>>,
-    ) -> Result<(Vec<Change>, BTreeSet<Balance>), Status> {
+    ) -> Result<BTreeSet<TouchedTarget>, Status> {
         let table = &schema.table;
         let source = &schema.source;
         let mut ledgers = BTreeSet::new();
-        let mut changes = Vec::new();
         let Some((before, revision, _)) = read(tx, schema, id).await? else {
-            return Ok((changes, ledgers));
+            return Ok(ledgers);
         };
         let name = match output {
             Output::Posting(name) => {
@@ -177,7 +176,7 @@ impl Row {
                 posting::reconcile(
                     tx, &table.schema_name, schema.id, id, revision, &before, &postings, &mut ledgers,
                 ).await?;
-                return Ok((changes, ledgers));
+                return Ok(ledgers);
             }
             Output::Convert(index) => {
                 let context = SaveContext {
@@ -203,15 +202,14 @@ impl Row {
                         tx, table.schema_id, schema.id, id, &columns, RowMutationKind::Update,
                     ).await;
                     if allowed(guard)?.is_none() {
-                        return Ok((changes, ledgers));
+                        return Ok(ledgers);
                     }
                 }
                 if !plan.changed_columns().is_empty() {
                     self.changed.extend(plan.changed_columns().iter().cloned());
-                    changes.push(Change::inputs(schema.id, id, plan.changed_columns().clone(), &before));
                 }
                 conversion::apply_settlement(tx, plan, &context).await?;
-                return Ok((changes, ledgers));
+                return Ok(ledgers);
             }
             Output::Script(name) => name,
         };
@@ -233,14 +231,14 @@ impl Row {
             if schema.lifecycle.owner_link_column.as_ref() == Some(name) {
                 return Err(crate::i18n::status(Code::FailedPrecondition, "server-owner-refresh"));
             }
-            let mut columns = changed.iter().cloned().collect::<BTreeSet<_>>();
+            let columns = changed.iter().cloned().collect::<BTreeSet<_>>();
             let converted = self.conversions(schema, &columns);
             let affected = columns.iter().chain(&converted).cloned().collect::<Vec<_>>();
             let guard = row_locks::guard_row_mutation(
                 tx, table.schema_id, schema.id, id, &affected, RowMutationKind::Update,
             ).await;
             if allowed(guard)?.is_none() {
-                return Ok((changes, ledgers));
+                return Ok(ledgers);
             }
             let written = bound.persist(tx, &[]).await?;
             if written.writes_links() {
@@ -248,15 +246,13 @@ impl Row {
             }
             written.save_temporal_inputs(tx).await?;
             self.changed.extend(written.changes().keys().cloned());
-            columns.extend(written.changes().keys().cloned());
-            changes.push(Change::inputs(schema.id, id, columns, &before));
             written
         };
         ledgers = written.reconcile_scripts(tx, &table.schema_name).await?;
         if let Some(save) = saving {
             written.collect_review(save);
         }
-        Ok((changes, ledgers))
+        Ok(ledgers)
     }
 
     pub(super) async fn finish(
@@ -265,12 +261,12 @@ impl Row {
         schema: &WriteSchema,
         id: i64,
         actor: Option<Uuid>,
-    ) -> Result<Vec<Change>, Status> {
+    ) -> Result<(), Status> {
         let table = &schema.table;
         let read_sql = schema.source.read_sql();
         let context = context(schema, &read_sql);
         let Some((effective, revision, _)) = read(tx, schema, id).await? else {
-            return Ok(Vec::new());
+            return Ok(());
         };
         let changes = PhysicalRow::from_storage(self.changed.iter()
             .map(|column| (column.clone(), effective[column].clone())).collect());
@@ -279,7 +275,7 @@ impl Row {
             .map_err(|status| refused(schema, id, status))?;
         let (validated, _) = evaluated.validate(tx, context, actor, None).await
             .map_err(|status| refused(schema, id, status))?;
-        let (_, changes) = super::hooks::run(
+        super::hooks::run(
             tx,
             &RowContext {
                 table: context, mutation: RowMutation::Update, record_id: Some(id), revision,
@@ -289,6 +285,6 @@ impl Row {
         crate::search::enqueue_search_index_job(
             tx, &table.schema_name, &table.table_name, id, crate::search::SearchIndexOperation::Upsert,
         ).await.map_err(internal)?;
-        Ok(changes)
+        Ok(())
     }
 }

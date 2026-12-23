@@ -14,11 +14,9 @@ use super::link_matching::ImportLinkResolver;
 use crate::tables_data::operations::computed_value::ComputedValues;
 use crate::catalog::shared::link_paths::LinkDisplayCache;
 use crate::tables_data::operations::post_table_data::{
-    IncomingRow, TransactionalInsert, requires_serializable_insert, insert_row_in_transaction,
+    IncomingRow, TransactionalInsert, insert_row_in_transaction,
 };
-use crate::tables_data::retry::{
-    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
-};
+use crate::tables_data::write_transaction;
 
 pub(crate) async fn commit(
     pool: &PgPool,
@@ -30,8 +28,8 @@ pub(crate) async fn commit(
     user_timezone: &str,
     phone_country: Option<&str>,
 ) -> Result<CommitTableDataImportResponse, Status> {
-    for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
-        let result = commit_attempt(
+    write_transaction::retry(|| {
+        commit_attempt(
             pool,
             import_id,
             actor_id,
@@ -41,20 +39,8 @@ pub(crate) async fn commit(
             user_timezone,
             phone_country,
         )
-        .await;
-        match result {
-            Err(status)
-                if attempt < TRANSACTION_MAX_ATTEMPTS
-                    && is_retryable_transaction_failure(&status) =>
-            {
-                wait_before_transaction_retry(attempt).await;
-            }
-            result => return result,
-        }
-    }
-    Err(crate::error::internal(
-        "Import transaction retry loop exhausted",
-    ))
+    })
+    .await
 }
 
 async fn commit_attempt(
@@ -67,28 +53,7 @@ async fn commit_attempt(
     user_timezone: &str,
     phone_country: Option<&str>,
 ) -> Result<CommitTableDataImportResponse, Status> {
-    // The isolation level has to be set before the transaction's first query,
-    // so whether a staged table feeds a related aggregate is read ahead of it
-    // and checked again once the staged table definitions are locked.
-    let staged_ids = staged_table_ids(pool, import_id).await?;
-    let serializable = requires_serializable_insert(
-        &mut *pool.acquire().await.map_err(crate::error::internal)?,
-        &staged_ids,
-    ).await?;
-    let mut transaction = pool.begin().await.map_err(|error| {
-        crate::error::internal(format!("Failed to start import transaction: {error}"))
-    })?;
-    // A table feeding a related aggregate runs SERIALIZABLE: two writes must
-    // not each validate an aggregate that misses the other's row.
-    let isolation = if serializable {
-        "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"
-    } else {
-        "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"
-    };
-    sqlx::query(isolation)
-        .execute(&mut *transaction)
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to isolate import: {error}")))?;
+    let mut transaction = write_transaction::begin(pool).await?;
 
     let session = sqlx::query!(
         r#"SELECT profile_name, status AS "status: super::ImportStatus", inserted_rows FROM table_data_imports
@@ -126,7 +91,6 @@ async fn commit_attempt(
         crate::error::internal(format!("Failed to load staged table definitions: {error}"))
     })?;
     let mut staged_table_names = HashSet::with_capacity(staged_definitions.len());
-    let mut locked_ids = Vec::with_capacity(staged_definitions.len());
     for staged_definition in staged_definitions {
         let table_name = staged_definition.table_name;
         let expected_table_id = staged_definition.table_definition_id;
@@ -137,7 +101,10 @@ async fn commit_attempt(
             &table_name,
         )
         .await
-        .map_err(|_| {
+        .map_err(|status| {
+            if status.code() == tonic::Code::Aborted {
+                return status;
+            }
             crate::i18n::status_args(
                 tonic::Code::FailedPrecondition,
                 "server-template-e1c8b2142798",
@@ -162,13 +129,6 @@ async fn commit_attempt(
             ));
         }
         staged_table_names.insert(table_name);
-        locked_ids.push(resolved.table_definition_id);
-    }
-    if !serializable && requires_serializable_insert(&mut *transaction, &locked_ids).await? {
-        // Retried by `commit`, which then reads the tables' needs afresh.
-        return Err(crate::error::internal(
-            "Import isolation changed concurrently: SQLSTATE 40001",
-        ));
     }
 
     let staged = sqlx::query!(
@@ -257,24 +217,15 @@ async fn commit_attempt(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to finalize import: {error}")))?;
 
-    transaction.commit().await.map_err(crate::error::database_with("Failed to commit complete import"))?;
+    with_search_index_priority(
+        SearchIndexPriority::Import,
+        write_transaction::commit(transaction, Some(actor_id)),
+    )
+    .await?;
     notify_committed_rows(indexer_tx, &profile_name, &responses).await;
     Ok(CommitTableDataImportResponse {
         success: true,
         inserted_rows,
-    })
-}
-
-/// The tables an import staged rows for, read before its transaction starts.
-async fn staged_table_ids(pool: &PgPool, import_id: Uuid) -> Result<Vec<i64>, Status> {
-    sqlx::query_scalar::<_, i64>(
-        "SELECT table_definition_id FROM table_data_import_staged_tables WHERE import_id = $1",
-    )
-    .bind(import_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|error| {
-        crate::error::internal(format!("Failed to load staged table definitions: {error}"))
     })
 }
 

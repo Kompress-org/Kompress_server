@@ -19,7 +19,7 @@ use common::steel::ScriptValue;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::{Code, Status};
 
-use super::{Balance, ContributionOrigin};
+use super::{ContributionOrigin, TouchedTarget};
 use crate::capabilities::LedgerPostingContract;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::load_table_column_mappings;
@@ -490,7 +490,7 @@ pub(crate) async fn reconcile(
     row_revision: i64,
     row: &PhysicalRow<Cell>,
     postings: &[LedgerPosting],
-    touched: &mut BTreeSet<Balance>,
+    touched: &mut BTreeSet<TouchedTarget>,
 ) -> Result<(), Status> {
     for column_postings in postings.chunk_by(|left, right| left.origin == right.origin) {
         let (origin, kind) = (column_postings[0].origin, column_postings[0].kind);
@@ -553,7 +553,7 @@ async fn reconcile_column(
     origin: ContributionOrigin,
     kind: PostingKind,
     postings: &[LedgerPosting],
-    touched: &mut BTreeSet<Balance>,
+    touched: &mut BTreeSet<TouchedTarget>,
 ) -> Result<(), Status> {
     let effects = effects(row, postings)?;
     match kind {
@@ -685,7 +685,6 @@ pub(crate) async fn repost_column(
         }
         reposted_rows += 1;
     }
-    crate::tables_data::operations::live_results::follow(tx, Vec::new(), &touched, None).await?;
     Ok(reposted_rows)
 }
 

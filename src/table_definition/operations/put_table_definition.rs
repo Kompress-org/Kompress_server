@@ -1,4 +1,5 @@
 use common::field_type::FieldType;
+use crate::tables_data::write_transaction;
 use crate::table_definition::models::ColumnDeclaration;
 use crate::db::DatabaseContext;
 use crate::table_definition::managed_table::ManagedTableKind;
@@ -57,7 +58,13 @@ pub async fn put_table_definition(
     db_pool: &DatabaseContext,
     request: PutTableDefinitionRequest,
 ) -> Result<PutTableDefinitionResponse, Status> {
-    let mut request = request;
+    write_transaction::retry(|| put_table_definition_attempt(db_pool, request.clone())).await
+}
+
+async fn put_table_definition_attempt(
+    db_pool: &DatabaseContext,
+    mut request: PutTableDefinitionRequest,
+) -> Result<PutTableDefinitionResponse, Status> {
     if let Some(replacement) = &request.replacement {
         if !request.remove_column_ids.is_empty() || !request.add_columns.is_empty() {
             return Err(crate::i18n::status(
@@ -148,10 +155,7 @@ pub async fn put_table_definition(
     }
 
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
+    let mut tx = write_transaction::begin(db_pool).await?;
     let response = execute_put(
         &mut tx,
         &profile_name,
@@ -165,9 +169,7 @@ pub async fn put_table_definition(
         request.replacement,
     )
     .await?;
-    schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit table-definition update: {error}"))
-    })?;
+    write_transaction::commit_schema(tx, None, schema_change).await?;
     Ok(response)
 }
 

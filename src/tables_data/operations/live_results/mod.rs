@@ -27,9 +27,8 @@ use uuid::Uuid;
 
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
-use crate::ledgers::{Balance, TouchedTarget};
+use crate::ledgers::TouchedTarget;
 pub(super) use hooks::after_write;
-pub(crate) use hooks::{changed as module_changed, journal_line};
 use order::{Output, Work};
 use super::put_table_data::EditHistory;
 pub(super) use readers::Readers;
@@ -92,6 +91,33 @@ impl Change {
         }
     }
 
+    /// The save has already evaluated its local inputs. Keep its virtual
+    /// columns and old links, and let the database tell us about restores
+    /// and other rows written in the same step. Postings come afterwards.
+    pub(super) async fn saved(mut self, tx: &mut Transaction<'_, Postgres>) -> Result<Vec<Self>, Status> {
+        let mut changes = Vec::new();
+        let mut recorded = false;
+        for change in take(tx).await? {
+            if change.table != self.table || change.rows != self.rows {
+                changes.push(change);
+                continue;
+            }
+            recorded = true;
+            match (&mut self.changed, change.changed) {
+                (_, Changed::Whole) => self.changed = Changed::Whole,
+                (Changed::Columns(columns), Changed::Columns(more)) => columns.extend(more),
+                _ => {}
+            }
+            for (name, ids) in change.previous {
+                self.previous.entry(name).or_default().extend(ids);
+            }
+        }
+        if recorded {
+            changes.push(self);
+        }
+        Ok(changes)
+    }
+
     fn inputs(table: i64, row: i64, columns: BTreeSet<String>, before: &PhysicalRow<Cell>) -> Self {
         Self { local: Local::Inputs, ..Self::updated(table, row, columns, before) }
     }
@@ -103,23 +129,6 @@ impl Change {
             changed: Changed::Columns(BTreeSet::from([column])),
             previous: BTreeMap::new(),
             local: Local::Inputs,
-        }
-    }
-
-    /// Rows whose linked values read their targets again. `previous` has the
-    /// rows that linked values pointed to until now.
-    pub(super) fn reconnected(
-        table: i64,
-        rows: &[i64],
-        outputs: BTreeSet<String>,
-        previous: BTreeMap<String, BTreeSet<i64>>,
-    ) -> Self {
-        Self {
-            table,
-            rows: rows.iter().copied().collect(),
-            changed: Changed::Columns(outputs),
-            previous,
-            local: Local::All,
         }
     }
 }
@@ -144,41 +153,62 @@ pub(crate) async fn catch_up(
         if rows.is_empty() || !active.contains(&table) {
             continue;
         }
-        // A sum may read a resumed LOOKUP on a line with no scripts at all.
-        let lookups = crate::tables_data::row_locks::lookup_columns(&mut **tx, table).await?;
-        changes.push(Change::reconnected(
-            table, &rows, lookups.into_iter().collect(), BTreeMap::new(),
-        ));
+        // A new formula or a released column lock needs evaluation even
+        // without a row write. The suspension trigger supplies moved links.
+        changes.push(Change {
+            table,
+            rows: rows.into_iter().collect(),
+            changed: Changed::Columns(BTreeSet::new()),
+            previous: BTreeMap::new(),
+            local: Local::All,
+        });
     }
-    follow(tx, changes, &BTreeSet::new(), actor).await.map(|_| ())
+    follow(tx, changes, &BTreeSet::new(), actor, None).await.map(|_| ())
 }
 
-/// Whether a posting into `targets` can change a result stored in another row.
-pub(super) async fn postings_are_followed(
+/// Drain exactly the writes made since the last step, including trigger and
+/// module writes. A NULL column list means the row entered or left the table.
+async fn take(tx: &mut Transaction<'_, Postgres>) -> Result<Vec<Change>, Status> {
+    type Previous = sqlx::types::Json<BTreeMap<String, i64>>;
+    let rows = sqlx::query_as::<_, (i64, i64, Option<Vec<String>>, Option<Previous>, bool)>(
+        "SELECT * FROM public.take_live_changes()",
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    Ok(rows.into_iter().map(|(table, row, columns, previous, all)| Change {
+        table,
+        rows: BTreeSet::from([row]),
+        changed: columns.map_or(Changed::Whole, |names| Changed::Columns(names.into_iter().collect())),
+        previous: previous.into_iter().flat_map(|ids| ids.0)
+            .map(|(name, id)| (name, BTreeSet::from([id]))).collect(),
+        local: if all { Local::All } else { Local::Inputs },
+    }).collect())
+}
+
+pub(crate) async fn settle(
     tx: &mut Transaction<'_, Postgres>,
-    targets: &[i64],
-) -> Result<bool, Status> {
-    Readers::default().follow_postings(tx, targets).await
-}
-
-/// Return every balance row touched, including postings by followed results.
-pub(crate) fn follow<'a, 'c: 'a>(
-    tx: &'a mut Transaction<'c, Postgres>,
-    changes: Vec<Change>,
-    ledgers: &'a BTreeSet<Balance>,
     actor: Option<Uuid>,
-) -> Pin<Box<dyn Future<Output = Result<BTreeSet<TouchedTarget>, Status>> + Send + 'a>> {
-    follow_from(tx, changes, ledgers, actor, None)
+) -> Result<(), Status> {
+    follow(tx, Vec::new(), &BTreeSet::new(), actor, None).await.map(|_| ())
 }
 
-fn follow_from<'a, 'c: 'a>(
+/// Keep the same engine through the last callback so its cycle check spans
+/// every batch. Box the call because callbacks can themselves release locks.
+pub(super) fn follow<'a, 'c: 'a>(
     tx: &'a mut Transaction<'c, Postgres>,
-    changes: Vec<Change>,
-    ledgers: &'a BTreeSet<Balance>,
+    mut changes: Vec<Change>,
+    ledgers: &'a BTreeSet<TouchedTarget>,
     actor: Option<Uuid>,
     source: Option<TouchedTarget>,
 ) -> Pin<Box<dyn Future<Output = Result<BTreeSet<TouchedTarget>, Status>> + Send + 'a>> {
-    Box::pin(order::run(tx, changes, ledgers, actor, source, None))
+    Box::pin(async move {
+        changes.extend(take(tx).await?);
+        if changes.is_empty() {
+            return Ok(ledgers.clone());
+        }
+        order::run(tx, changes, ledgers, actor, source, None).await
+    })
 }
 
 /// Keep the original write's history check and final callbacks while its
@@ -218,11 +248,16 @@ impl<'a> Saving<'a> {
     pub(super) fn follow<'b, 'c: 'b>(
         &'b mut self,
         tx: &'b mut Transaction<'c, Postgres>,
-        change: Change,
-        ledgers: &'b BTreeSet<Balance>,
+        mut changes: Vec<Change>,
+        ledgers: &'b BTreeSet<TouchedTarget>,
         actor: Option<Uuid>,
     ) -> Pin<Box<dyn Future<Output = Result<BTreeSet<TouchedTarget>, Status>> + Send + 'b>> {
-        Box::pin(order::run(tx, vec![change], ledgers, actor, None, Some(self)))
+        Box::pin(async move {
+            if !ledgers.is_empty() {
+                changes.extend(take(tx).await?);
+            }
+            order::run(tx, changes, ledgers, actor, None, Some(self)).await
+        })
     }
 }
 

@@ -6,12 +6,141 @@ RETURNS VOID LANGUAGE SQL AS $$
         CASE WHEN current_setting('kompress.bulk_import', TRUE) = 'on' THEN '0' ELSE row_id::TEXT END)
 $$;
 
+-- Most tables have no readers. Check before materializing a managed row or
+-- allocating a queue. Intermediate tables on an aggregate path count too.
+CREATE FUNCTION public.has_live_readers(definition_id BIGINT)
+RETURNS BOOLEAN LANGUAGE plpgsql STABLE SET search_path = public, pg_temp AS $$
+BEGIN
+    RETURN EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = definition_id)
+        OR EXISTS (
+            SELECT 1 FROM script_dependencies dependency
+            JOIN table_definition_links link ON link.column_id = dependency.link_column_id
+            WHERE dependency.target_table_id = definition_id AND dependency.dependency_type = 'column_access'
+              AND link.mode = 0
+        )
+        OR EXISTS (
+            SELECT 1 FROM table_definition_links link
+            JOIN table_definition_link_projections projection ON projection.link_column_id = link.column_id
+            WHERE link.linked_table_id = definition_id AND projection.mode = 0
+        )
+        OR EXISTS (
+            SELECT 1 FROM script_dependencies dependency
+            JOIN active_table_definitions owner ON owner.id = dependency.source_table_id
+            JOIN active_table_definitions written ON written.id = definition_id
+            WHERE dependency.dependency_type = 'related_aggregate'
+              AND (written.is_global OR written.schema_id = owner.schema_id)
+              AND EXISTS (SELECT 1 FROM jsonb_array_elements(dependency.context_info -> 'path') hop
+                          WHERE hop ->> 'to_table' = written.table_name)
+        )
+        OR EXISTS (
+            SELECT 1 FROM table_definition_columns col
+            WHERE col.table_definition_id = definition_id
+              AND (EXISTS (SELECT 1 FROM table_definition_conversions WHERE amount_column_id = col.id)
+                   OR EXISTS (SELECT 1 FROM table_definition_ledger_postings WHERE source_column_id = col.id))
+        );
+END;
+$$;
+
+CREATE FUNCTION public.require_live_results()
+RETURNS TRIGGER LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+DECLARE
+    pending RECORD;
+BEGIN
+    SELECT definition.table_name, change.row_id INTO pending
+    FROM pg_temp.live_changes change
+    JOIN active_table_definitions definition ON definition.id = change.table_id
+    LIMIT 1;
+    IF FOUND THEN
+        RAISE EXCEPTION 'Live results were not settled for table %, row %', pending.table_name, pending.row_id;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+-- Temp rows roll back with savepoints. Unrelated serializable writers never
+-- scan one another's changes. Arm one deferred check per transaction.
+CREATE FUNCTION public.note_live_change(
+    definition_id BIGINT, record_id BIGINT, columns_changed TEXT[], previous_row JSONB,
+    refresh_all BOOLEAN DEFAULT FALSE
+) RETURNS VOID LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+DECLARE
+    old_links JSONB;
+    first_change BOOLEAN := current_setting('kompress.live_changes', TRUE) IS DISTINCT FROM 'on';
+BEGIN
+    IF first_change AND to_regclass('pg_temp.live_changes') IS NULL THEN
+        CREATE TEMP TABLE live_changes (
+            table_id BIGINT, row_id BIGINT, changed TEXT[], previous JSONB, recalculate BOOLEAN
+        ) ON COMMIT DELETE ROWS;
+        CREATE CONSTRAINT TRIGGER live_results_settled AFTER INSERT ON pg_temp.live_changes
+            DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+            WHEN (current_setting('kompress.live_changes', TRUE) IS DISTINCT FROM 'on')
+            EXECUTE FUNCTION public.require_live_results();
+    END IF;
+    IF previous_row IS NOT NULL THEN
+        SELECT jsonb_object_agg(col.physical_name, (previous_row ->> col.physical_name)::BIGINT)
+        INTO old_links
+        FROM table_definition_links link
+        JOIN table_definition_columns col ON col.id = link.column_id
+        WHERE link.source_table_id = definition_id AND previous_row ->> col.physical_name IS NOT NULL;
+    END IF;
+    INSERT INTO pg_temp.live_changes VALUES (definition_id, record_id, columns_changed, old_links, refresh_all);
+    IF first_change THEN
+        PERFORM set_config('kompress.live_changes', 'on', TRUE);
+    END IF;
+END;
+$$;
+
+CREATE FUNCTION public.take_live_changes()
+RETURNS TABLE(table_id BIGINT, row_id BIGINT, changed TEXT[], previous JSONB, recalculate BOOLEAN)
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+BEGIN
+    IF current_setting('kompress.live_changes', TRUE) = 'on' THEN
+        RETURN QUERY DELETE FROM pg_temp.live_changes pending
+        WHERE EXISTS (SELECT 1 FROM active_table_definitions WHERE id = pending.table_id)
+        RETURNING pending.*;
+    END IF;
+END;
+$$;
+
+CREATE FUNCTION public.note_live_row(
+    definition_id BIGINT, record_id BIGINT, previous_row JSONB, current_row JSONB
+) RETURNS VOID LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+DECLARE
+    changed TEXT[];
+BEGIN
+    -- NULL columns mean membership changed, including a soft delete or restore.
+    IF previous_row IS NOT NULL AND current_row IS NOT NULL
+       AND previous_row -> 'deleted' IS NOT DISTINCT FROM current_row -> 'deleted' THEN
+        SELECT array_agg(col.physical_name) INTO changed
+        FROM table_definition_columns col
+        LEFT JOIN table_definition_links link ON link.column_id = col.id
+        WHERE col.table_definition_id = definition_id
+          AND (previous_row -> col.physical_name IS DISTINCT FROM current_row -> col.physical_name
+               OR previous_row -> link.version_column_name IS DISTINCT FROM current_row -> link.version_column_name);
+        IF changed IS NULL THEN RETURN; END IF;
+    END IF;
+    PERFORM public.note_live_change(definition_id, record_id, changed, previous_row, changed IS NULL);
+END;
+$$;
+
 CREATE FUNCTION public.track_managed_record_change()
 RETURNS TRIGGER LANGUAGE plpgsql AS $$
 BEGIN
     PERFORM public.notify_record_change(
         TG_ARGV[0]::BIGINT, CASE WHEN TG_OP = 'DELETE' THEN OLD.id ELSE NEW.id END
     );
+    IF public.has_live_readers(TG_ARGV[0]::BIGINT) THEN
+        IF TG_OP = 'UPDATE' AND OLD.id <> NEW.id THEN
+            PERFORM public.note_live_row(TG_ARGV[0]::BIGINT, OLD.id, to_jsonb(OLD), NULL);
+            PERFORM public.note_live_row(TG_ARGV[0]::BIGINT, NEW.id, NULL, to_jsonb(NEW));
+        ELSE
+            PERFORM public.note_live_row(
+                TG_ARGV[0]::BIGINT, CASE WHEN TG_OP = 'DELETE' THEN OLD.id ELSE NEW.id END,
+                CASE WHEN TG_OP <> 'INSERT' THEN to_jsonb(OLD) END,
+                CASE WHEN TG_OP <> 'DELETE' THEN to_jsonb(NEW) END
+            );
+        END IF;
+    END IF;
     RETURN NULL;
 END;
 $$;
@@ -54,6 +183,13 @@ BEGIN
             SELECT (current_row->>'id')::BIGINT, 'upsert'::TEXT WHERE new_visible
         LOOP
             PERFORM public.notify_record_change(binding.id, change.row_id);
+            IF public.has_live_readers(binding.id) THEN
+                PERFORM public.note_live_row(
+                    binding.id, change.row_id,
+                    CASE WHEN old_visible AND (previous_row->>'id')::BIGINT = change.row_id THEN previous_row END,
+                    CASE WHEN new_visible AND (current_row->>'id')::BIGINT = change.row_id THEN current_row END
+                );
+            END IF;
             EXECUTE format(
                 'INSERT INTO %I.search_index_outbox AS pending
                     (profile_name, table_name, row_id, operation, priority)
