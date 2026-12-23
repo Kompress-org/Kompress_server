@@ -219,10 +219,9 @@ CREATE TABLE journal_lines (
         OR (source_table_definition_id IS NOT NULL AND source_record_id IS NOT NULL AND source_row_revision IS NOT NULL)
     ),
     CONSTRAINT journal_lines_conversion_complete CHECK (
-        (original_amount IS NULL AND original_currency IS NULL
-            AND conversion_evidence_id IS NULL AND conversion_table_definition_id IS NULL)
-        OR (original_amount IS NOT NULL AND original_currency IS NOT NULL
-            AND conversion_evidence_id IS NOT NULL AND conversion_table_definition_id IS NOT NULL)
+        (original_amount IS NULL) = (original_currency IS NULL)
+        AND (conversion_evidence_id IS NULL) = (conversion_table_definition_id IS NULL)
+        AND (conversion_evidence_id IS NULL OR original_amount IS NOT NULL)
     )
 );
 

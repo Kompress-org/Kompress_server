@@ -1525,6 +1525,7 @@ mod tests {
         accounting.accounting = Some(AccountingDefinition {
             name_column: "C.dokladu".into(),
             tax_point_date_column: "Datum".into(),
+            ..Default::default()
         });
         let columns = vec![
             column("C.dokladu", FieldType::Link("Doklady".into())),

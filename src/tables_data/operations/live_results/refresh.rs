@@ -77,6 +77,7 @@ pub(super) async fn row(
     id: i64,
     actor: Option<Uuid>,
     mut effects: Option<&mut super::Effects>,
+    rate_changes: Option<&mut Vec<crate::modules::accounting::posting::AmountChange>>,
 ) -> Result<Option<Refreshed>, Status> {
     let table = &schema.table;
     let source = &schema.source;
@@ -220,7 +221,7 @@ pub(super) async fn row(
     )
     .await?;
     let revision = written.revision(tx).await?;
-    capabilities::registry()
+    let mut output = capabilities::registry()
         .row(
             tx,
             RowPhase::AfterWrite,
@@ -236,10 +237,13 @@ pub(super) async fn row(
             },
         )
         .await?;
-    crate::modules::accounting::posting::sync_after_parent_update(
-        tx, schema.id, id, &before, written.changes(), actor,
+    let amounts = crate::modules::accounting::posting::sync_after_parent_update(
+        tx, schema.id, id, &before, written.changes(), &mut output,
     )
     .await?;
+    if let Some(changes) = rate_changes {
+        changes.extend(amounts);
+    }
     written.finish(tx, &table.schema_name).await?;
     Ok(Some(Refreshed { change: Change::updated(schema.id, id, columns, &before), amount_document, ledgers }))
 }

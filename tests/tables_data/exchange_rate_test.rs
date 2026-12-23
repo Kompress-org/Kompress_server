@@ -266,3 +266,163 @@ async fn missing_rate_leaves_amounts_empty_and_blocks_closing_until_the_next_sav
     assert_eq!(f.read("invoices", id, "total").await, "20.00");
     close().await.unwrap();
 }
+
+async fn posting_fixture(bound: bool) -> (Fixture, i64) {
+    use crate::common::{AccountFixture, configure_accounting_dates_fixture, create_account_fixture};
+    use common::proto::kompress::table_definition::AccountingDefinition;
+
+    let f = invoices().await;
+    provision_accounting(&f.pool, &f.profile).await;
+    configure_accounting_dates_fixture(&f.pool, &f.profile, "2026-01-01", "2026-12-31").await;
+    create_account_fixture(&f.pool, AccountFixture {
+        profile_name: f.profile.clone(), account: "311".into(), denomination_currency: "USD".into(),
+    }).await.unwrap();
+    f.define("vouchers", vec![
+        column("invoice", "link(invoices)"),
+        column("description", "text"),
+        projected("book amount", "invoice", "total", LinkMode::Lookup),
+        ColumnDefinition {
+            accounting: bound.then(|| AccountingDefinition {
+                accounting_amount_column: "book amount".into(),
+                ..Default::default()
+            }),
+            ..column("accounting", "accounting")
+        },
+    ]).await;
+    let id = f.post("invoices", vec![
+        ("issued", temporal_cell("2026-11-02")),
+        ("currency", text("USD")),
+        ("amount", money_cell("184.50", "USD")),
+    ]).await.unwrap();
+    line(&f, id, "184.50").await;
+    (f, id)
+}
+
+async fn voucher(f: &Fixture, id: i64) -> Result<i64, tonic::Status> {
+    f.post("vouchers", vec![
+        ("invoice", link_cell(id)),
+        ("name", text("INV-1")),
+        ("tax_point_date", temporal_cell("2026-11-02")),
+        ("account", text("311")),
+        ("debit", money_cell("184.50", "USD")),
+    ]).await
+}
+
+async fn journal_lines(f: &Fixture) -> Vec<common::proto::kompress::accounting::JournalLine> {
+    let journal_id = sqlx::query_scalar(
+        "SELECT id FROM journal_books WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)
+         AND journal_name = 'INV-1'",
+    ).bind(&f.profile).fetch_optional(&f.pool).await.unwrap();
+    let Some(journal_id) = journal_id else { return Vec::new() };
+    server::modules::accounting::get_journal(&f.pool, common::proto::kompress::accounting::GetJournalRequest {
+        profile_name: f.profile.clone(), journal_id, ..Default::default()
+    }).await.unwrap().lines
+}
+
+async fn posted_invoice() -> (Fixture, i64, i64) {
+    let (f, id) = posting_fixture(true).await;
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.25").await;
+    f.put("invoices", id, vec![("note", text("Ready"))]).await.unwrap();
+    let row = voucher(&f, id).await.unwrap();
+    (f, id, row)
+}
+
+#[tokio::test]
+async fn invoice_posting_copies_the_eur_column_and_keeps_the_usd_original() {
+    let (f, _, row) = posted_invoice().await;
+    let amount = f.read("vouchers", row, "book amount").await;
+    assert_eq!(amount, "147.60");
+    let lines = journal_lines(&f).await;
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].amount, crate::common::money(&amount, "EUR"));
+    assert_eq!(lines[0].original, crate::common::money("184.50", "USD"));
+    assert_eq!(lines[0].conversion_evidence_id, 0);
+    assert_eq!(lines[0].conversion_table_definition_id, 0);
+    let conversions: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM conversions WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)",
+    ).bind(&f.profile).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(conversions, 0);
+}
+
+#[tokio::test]
+async fn invoice_posting_survives_a_description_edit_after_an_ecb_correction() {
+    let (f, id, row) = posted_invoice().await;
+    let before = journal_lines(&f).await;
+    assert_eq!(before.len(), 1);
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2").await;
+    f.put("invoices", id, vec![("note", text("Sent"))]).await.unwrap();
+    f.put("vouchers", row, vec![("description", text("Invoice sent"))]).await.unwrap();
+    assert_eq!(journal_lines(&f).await, before);
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn invoice_posting_reviews_the_changed_rate_through_lines_and_a_voucher() {
+    use common::proto::kompress::tables_data::{
+        OwnerMoveReview, PutTableDataConfirmedRequest, PutTableDataRequest, tables_data_server::TablesData,
+    };
+
+    let (f, id, row) = posted_invoice().await;
+    let change = manual_cell(decimal_cell("1.5"));
+    let error = f.put("invoices", id, vec![("rate", change.clone())]).await.unwrap_err();
+    assert_eq!(error.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(),
+        common::grpc_error::REVIEW_REQUIRED_REASON);
+    let writer = crate::common::data_writer(&f.pool, &f.profile).await;
+    let service = server::tables_data::grpc::TablesDataService {
+        db_pool: f.pool.clone(), indexer_tx: f.indexer.clone(),
+    };
+    let update = PutTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "invoices".into(), id,
+        expected_revision: f.revision("invoices", id).await,
+        data: [("rate".into(), change)].into(),
+    };
+    let request = |preview_token| {
+        let mut request = tonic::Request::new(PutTableDataConfirmedRequest {
+            update: Some(update.clone()),
+            owner_move: Some(OwnerMoveReview { preview_token, ..Default::default() }),
+            ..Default::default()
+        });
+        request.extensions_mut().insert(server::auth::jwt::Claims {
+            sub: writer, exp: i64::MAX, iat: 0, epoch: 0,
+        });
+        request
+    };
+    let preview = service.preview_owner_move(request(String::new())).await.unwrap().into_inner();
+    let voucher = preview.records.iter().find(|r| r.table_name == "vouchers" && r.id == row).unwrap();
+    assert!(voucher.changes.iter().any(|c| c.column == "book amount"
+        && c.before == Some(money_cell("147.60", "EUR")) && c.after == Some(money_cell("123.00", "EUR"))));
+    assert_eq!(journal_lines(&f).await.len(), 1);
+    service.put_table_data_confirmed(request(preview.preview_token)).await.unwrap();
+    let lines = journal_lines(&f).await;
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[1].amount, crate::common::money("-147.60", "EUR"));
+    assert_eq!(lines[2].amount, crate::common::money("123.00", "EUR"));
+    assert_eq!(lines[2].original, crate::common::money("184.50", "USD"));
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn invoice_posting_requires_the_binding_and_waits_for_an_empty_amount() {
+    let (f, id) = posting_fixture(false).await;
+    let error = voucher(&f, id).await.unwrap_err();
+    assert!(error.message().contains("accounting_amount_column"), "{error}");
+
+    let (f, id) = posting_fixture(true).await;
+    let row = voucher(&f, id).await.unwrap();
+    assert_eq!(f.read("vouchers", row, "book amount").await, "");
+    assert!(journal_lines(&f).await.is_empty());
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.25").await;
+    f.put("invoices", id, vec![("note", text("Ready"))]).await.unwrap();
+    assert_eq!(journal_lines(&f).await[0].amount, crate::common::money("147.60", "EUR"));
+
+    crate::common::reviewed_update(&f.pool, common::proto::kompress::tables_data::PutTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "invoices".into(), id,
+        expected_revision: f.revision("invoices", id).await,
+        data: common::cell_input::value_writes([("issued".into(), temporal_cell("2026-10-30"))]),
+    }).await.unwrap();
+    assert_eq!(f.read("vouchers", row, "book amount").await, "");
+    let lines = journal_lines(&f).await;
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[1].amount, crate::common::money("-147.60", "EUR"));
+    assert_eq!(lines[1].original, crate::common::money("-184.50", "USD"));
+}

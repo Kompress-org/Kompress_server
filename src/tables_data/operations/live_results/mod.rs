@@ -137,6 +137,7 @@ pub(crate) fn follow<'a, 'c: 'a>(
 pub(super) struct Review<'a> {
     pub document: Option<TouchedTarget>,
     pub effects: Option<&'a mut Effects>,
+    pub rate_changes: Option<Vec<crate::modules::accounting::posting::AmountChange>>,
 }
 
 pub(super) fn document(table: i64, row: i64, owners: Option<&OwnerChain>) -> TouchedTarget {
@@ -173,7 +174,7 @@ pub(super) fn follow_edit<'a, 'c: 'a>(
                     schemas.insert(table, refresh::load_schema(tx, table).await?);
                 }
                 let schema = &schemas[&table];
-                let Some(mut refreshed) = refresh::row(tx, schema, row, actor, effects.as_deref_mut()).await? else {
+                let Some(mut refreshed) = refresh::row(tx, schema, row, actor, effects.as_deref_mut(), review.rate_changes.as_mut()).await? else {
                     continue;
                 };
                 let count = counts.entry((table, row)).or_default();
@@ -196,7 +197,10 @@ pub(super) fn follow_edit<'a, 'c: 'a>(
                 pending.extend(readers.ledger_changes(tx, &refreshed.ledgers).await?);
             }
         }
+        let amounts = review.rate_changes.unwrap_or_default();
+        required |= !amounts.is_empty();
         if let Some(effects) = review.effects {
+            effects.posted(tx, amounts).await?;
             effects.required |= required;
             effects.finish(tx, ledgers).await?;
         } else if required {

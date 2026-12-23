@@ -314,6 +314,9 @@ fn rename(
                 if let Some(date) = &mut accounting.tax_point_date_column {
                     replace(date, old, new);
                 }
+                if let Some(amount) = &mut accounting.accounting_amount_column {
+                    replace(amount, old, new);
+                }
             }
         }
         let expand = |column: &ColumnDeclaration| {

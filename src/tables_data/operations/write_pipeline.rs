@@ -65,7 +65,7 @@ pub(super) struct WriteSchema {
     pub logical_types: HashMap<String, FieldType>,
     pub companions: CompanionColumns,
     pub conversions: Vec<conversion::ConversionColumn>,
-    rate: Option<crate::column_types::exchange_rate::RateColumns>,
+    pub(super) rate: Option<crate::column_types::exchange_rate::RateColumns>,
     pub postings: Vec<LedgerPosting>,
     pub script_fetch_ms: u128,
     storage: HashMap<String, Storage>,

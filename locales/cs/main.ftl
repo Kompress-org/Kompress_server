@@ -3477,3 +3477,4 @@ server-correction-mapping-conflict = Mapování faktur se neshodují v tom, zda 
 server-correction-reclassified = Vystavenou nebo odeslanou opravnou fakturu nelze zaúčtovat jako běžnou fakturu. Vytvořte samostatný záznam faktury.
 server-correction-unposted-lines = Po změně této opravné faktury na běžnou fakturu by stávající položky zůstaly nezaúčtované. Vytvořte samostatnou fakturu.
 server-postman-remote-evidence = Poskytovatel vrátil neplatný doklad o přenosu nebo potvrzení AS4, které se nepodařilo přiřadit k tomuto přenosu.
+server-accounting-amount-column = Chcete-li účtovat na účet v cizí měně, nastavte accounting_amount_column na sloupec MONEY v účetní měně.

@@ -775,7 +775,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
                     vec![super::live_results::Change::updated(table_def.id, record_id, settled, &current_row_data)],
                     &BTreeSet::new(),
                     selected_by_user_id,
-                    super::live_results::Review { document, effects: effects_review },
+                    super::live_results::Review { document, effects: effects_review, rate_changes: None },
                 )
                 .await?;
                 let revision_sql = format!(
@@ -928,7 +928,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         .await?;
 
     let row_revision = stored.revision(tx).await?;
-    let capability_output = crate::capabilities::registry()
+    let mut capability_output = crate::capabilities::registry()
         .row(
             &mut tx,
             crate::capabilities::RowPhase::AfterWrite,
@@ -944,15 +944,19 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             },
         )
         .await?;
-    crate::modules::accounting::posting::sync_after_parent_update(
+    let amounts = crate::modules::accounting::posting::sync_after_parent_update(
         &mut tx,
         table_def.id,
         updated_id,
         &current_row_data,
         stored.changes(),
-        selected_by_user_id,
+        &mut capability_output,
     )
     .await?;
+    let rate_changed = document.is_some() && table_def.rate.as_ref().is_some_and(|columns| {
+        current_row_data.get(&columns.rate).is_some_and(|old| !old.is_empty()
+            && stored.changes().get(&columns.rate).is_some_and(|new| !old.same_value(new)))
+    });
     // A nested LOOKUP or a ledger can change independently of the owner's
     // revision. Validate the copied results before committing any side effects.
     if let Some(review) = &review && !review.expected_values.is_empty() {
@@ -976,10 +980,9 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         vec![super::live_results::Change::updated(table_def.id, updated_id, affected, &current_row_data)],
         &touched_ledger_targets,
         selected_by_user_id,
-        super::live_results::Review { document, effects: effects_review },
+        super::live_results::Review { document, effects: effects_review, rate_changes: rate_changed.then_some(amounts) },
     )
     .await?;
-    // Posting can set the row's conversion link.
     let committed = stored.finish(tx, &profile_name).await?;
     if let TransactionScope::Owned(mut tx) = transaction {
         if let Some(options) = &capability_options {

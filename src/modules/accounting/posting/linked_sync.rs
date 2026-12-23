@@ -7,7 +7,6 @@ use common::proto::kompress::table_definition::LinkMode;
 use common::search::JOURNAL_TABLE_NAME;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
-use uuid::Uuid;
 
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
@@ -18,35 +17,38 @@ use crate::modules::accounting::periods::lifecycle::{
 use crate::modules::accounting::relations::resolve_accounting_relations_for_schema_id;
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 
-use super::operations::{load_source_name_and_date, repost_after_update};
+use super::operations::{AmountChange, load_source_name_and_date, repost_after_update};
 
 struct IncomingLink {
     column_id: i64,
     source_table_id: i64,
     schema_id: i64,
-    schema_name: String,
-    table_name: String,
     link_physical_name: String,
 }
 
 struct AffectedAccountingTable {
     schema_id: i64,
     table_definition_id: i64,
-    table_name: String,
-    qualified_table: String,
+    amount_rows: BTreeSet<i64>,
     rows: BTreeMap<i64, i64>,
     name_affected: bool,
     date_affected: bool,
 }
 
-pub async fn sync_after_parent_update(
+pub(crate) async fn sync_after_parent_update(
     tx: &mut Transaction<'_, Postgres>,
     parent_table_id: i64,
     parent_record_id: i64,
     previous: &PhysicalRow<Cell>,
     changes: &PhysicalRow<Cell>,
-    actor_id: Option<Uuid>,
-) -> Result<(), Status> {
+    output: &mut [crate::capabilities::ModuleWriteOutput],
+) -> Result<Vec<AmountChange>, Status> {
+    let mut amounts = Vec::new();
+    for entry in output {
+        if let crate::capabilities::ModuleWriteOutput::Accounting(_, posting) = entry {
+            amounts.extend(posting.changed.take());
+        }
+    }
     let changed = changes
         .iter()
         .filter(|(column, value)| {
@@ -55,7 +57,7 @@ pub async fn sync_after_parent_update(
         .map(|(column, _)| column.clone())
         .collect::<BTreeSet<_>>();
     if changed.is_empty() {
-        return Ok(());
+        return Ok(amounts);
     }
 
     let mut affected = BTreeMap::<i64, AffectedAccountingTable>::new();
@@ -71,9 +73,9 @@ pub async fn sync_after_parent_update(
     .await?;
 
     for target in affected.into_values() {
-        sync_affected_table(tx, target, actor_id).await?;
+        sync_affected_table(tx, target, &mut amounts).await?;
     }
-    Ok(())
+    Ok(amounts)
 }
 
 async fn load_live_incoming_links(
@@ -84,13 +86,10 @@ async fn load_live_incoming_links(
         r#"SELECT link.column_id,
                   link.source_table_id,
                   source_table.schema_id,
-                  source_schema.name AS schema_name,
-                  source_table.table_name,
                   link_col.physical_name AS link_physical_name
            FROM table_definition_links link
            JOIN table_definitions source_table
              ON source_table.id = link.source_table_id AND source_table.deleted = FALSE
-           JOIN schemas source_schema ON source_schema.id = source_table.schema_id
            JOIN table_definition_columns link_col ON link_col.id = link.column_id
            WHERE link.linked_table_id = $1 AND link.mode = $2"#,
         target_table_id,
@@ -105,8 +104,6 @@ async fn load_live_incoming_links(
             column_id: row.column_id,
             source_table_id: row.source_table_id,
             schema_id: row.schema_id,
-            schema_name: row.schema_name,
-            table_name: row.table_name,
             link_physical_name: row.link_physical_name,
         })
         .collect())
@@ -172,7 +169,7 @@ fn walk_live_dependents<'a, 'c: 'a>(
                 continue;
             }
             let accounting = sqlx::query!(
-                "SELECT name_physical_column, tax_point_date_physical_column
+                "SELECT name_physical_column, tax_point_date_physical_column, accounting_amount_physical_column
                  FROM table_accounting_definitions
                  WHERE table_definition_id = $1",
                 link.source_table_id,
@@ -187,19 +184,15 @@ fn walk_live_dependents<'a, 'c: 'a>(
                     && accounting.name_physical_column == link.link_physical_name)
                     || live_values.contains(&accounting.name_physical_column);
                 let date_affected = live_values.contains(&accounting.tax_point_date_physical_column);
-                if name_affected || date_affected {
-                    let qualified_table = format!(
-                        "{}.{}",
-                        quote_identifier(&link.schema_name),
-                        quote_identifier(&link.table_name),
-                    );
+                let amount_affected = accounting.accounting_amount_physical_column
+                    .is_some_and(|name| live_values.contains(&name));
+                if name_affected || date_affected || amount_affected {
                     let entry = affected
                         .entry(link.source_table_id)
                         .or_insert_with(|| AffectedAccountingTable {
                             schema_id: link.schema_id,
                             table_definition_id: link.source_table_id,
-                            table_name: link.table_name.clone(),
-                            qualified_table,
+                            amount_rows: BTreeSet::new(),
                             rows: BTreeMap::new(),
                             name_affected: false,
                             date_affected: false,
@@ -208,6 +201,7 @@ fn walk_live_dependents<'a, 'c: 'a>(
                     entry.date_affected |= date_affected;
                     for &(id, revision) in &referencing {
                         entry.rows.insert(id, revision);
+                        if amount_affected { entry.amount_rows.insert(id); }
                     }
                 }
             }
@@ -234,13 +228,28 @@ fn walk_live_dependents<'a, 'c: 'a>(
 
 async fn sync_affected_table(
     tx: &mut Transaction<'_, Postgres>,
-    target: AffectedAccountingTable,
-    actor_id: Option<Uuid>,
+    mut target: AffectedAccountingTable,
+    amounts: &mut Vec<AmountChange>,
+) -> Result<(), Status> {
+    let mut repost = std::mem::take(&mut target.amount_rows);
+    if target.name_affected || target.date_affected {
+        sync_headers(tx, &target, &mut repost).await?;
+    }
+    // A linked amount becoming available can also create the first posting.
+    for record_id in repost {
+        let output = repost_after_update(tx, target.schema_id, target.table_definition_id,
+            record_id, target.rows[&record_id], None, true).await?;
+        amounts.extend(output.changed);
+    }
+    Ok(())
+}
+
+async fn sync_headers(
+    tx: &mut Transaction<'_, Postgres>,
+    target: &AffectedAccountingTable,
+    repost: &mut BTreeSet<i64>,
 ) -> Result<(), Status> {
     let row_ids = target.rows.keys().copied().collect::<Vec<_>>();
-    if row_ids.is_empty() {
-        return Ok(());
-    }
     let relations = resolve_accounting_relations_for_schema_id(tx, target.schema_id).await?;
     let active_rows = sqlx::query!(
         r#"SELECT DISTINCT line.journal_book_id, line.source_record_id AS "source_record_id!"
@@ -444,22 +453,7 @@ async fn sync_affected_table(
         }
 
         if needs_repost {
-            for (record_id, _, _) in resolved_headers {
-                let revision = *target.rows.get(&record_id).unwrap_or(&1);
-                repost_after_update(
-                    tx,
-                    target.schema_id,
-                    target.table_definition_id,
-                    &target.table_name,
-                    &target.qualified_table,
-                    record_id,
-                    revision,
-                    None,
-                    true,
-                    actor_id,
-                )
-                .await?;
-            }
+            repost.extend(resolved_headers.into_iter().map(|(record_id, _, _)| record_id));
         }
     }
 

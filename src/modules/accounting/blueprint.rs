@@ -46,6 +46,8 @@ struct AccountingContract {
     tax_point_date: String,
     debit: String,
     credit: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accounting_amount: Option<String>,
 }
 
 fn decode<T: serde::de::DeserializeOwned>(settings: &BlueprintSettings) -> Result<T, Status> {
@@ -131,7 +133,7 @@ impl ProfileBlueprint for AccountingBlueprint {
                 &accounting.tax_point_date,
                 &accounting.debit,
                 &accounting.credit,
-            ] {
+            ].into_iter().chain(&accounting.accounting_amount) {
                 if !columns.contains(physical.as_str()) {
                     return Err(crate::i18n::status_args(
                         tonic::Code::InvalidArgument,
@@ -163,7 +165,8 @@ impl ProfileBlueprint for AccountingBlueprint {
                 .as_ref()
                 .is_some_and(|declared| declared.same_type(&ACCOUNTING))
         });
-        if let Some(binding) = accounting_col.and_then(|column| column.accounting.as_ref()) {
+        let binding = accounting_col.and_then(|column| column.accounting.as_ref());
+        if let Some(binding) = binding {
             match role {
                 AccountingColumnRole::Name => {
                     if let Some(name) = &binding.name_column {
@@ -181,6 +184,9 @@ impl ProfileBlueprint for AccountingBlueprint {
         let generated = match role {
             AccountingColumnRole::Name => ACCOUNTING_NAME_COLUMN,
             AccountingColumnRole::TaxPointDate => ACCOUNTING_TAX_POINT_DATE_COLUMN,
+            AccountingColumnRole::AccountingAmount => {
+                return Ok(binding.and_then(|binding| binding.accounting_amount_column.clone()));
+            }
             AccountingColumnRole::Account => ACCOUNT_API_COLUMN,
             AccountingColumnRole::Debit => ACCOUNTING_DEBIT_COLUMN,
             AccountingColumnRole::Credit => ACCOUNTING_CREDIT_COLUMN,
@@ -267,22 +273,13 @@ async fn export_table(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
 ) -> Result<BlueprintSettings, Status> {
-    let accounting = sqlx::query!(
-        r#"SELECT name_physical_column, account_physical_column, tax_point_date_physical_column,
-                  debit_physical_column, credit_physical_column
-           FROM table_accounting_definitions
-           WHERE table_definition_id = $1"#,
-        table_id,
-    )
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(internal("Failed to load accounting contract"))?
-    .map(|row| AccountingContract {
-        name: row.name_physical_column,
-        account: row.account_physical_column,
-        tax_point_date: row.tax_point_date_physical_column,
-        debit: row.debit_physical_column,
-        credit: row.credit_physical_column,
+    let accounting = super::accounting_columns(tx, table_id).await?.map(|columns| AccountingContract {
+        name: columns.name,
+        account: columns.account,
+        tax_point_date: columns.tax_point_date,
+        debit: columns.debit,
+        credit: columns.credit,
+        accounting_amount: columns.accounting_amount,
     });
     encode(TableSettings { accounting })
 }

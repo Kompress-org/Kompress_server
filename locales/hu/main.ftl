@@ -3477,3 +3477,4 @@ server-correction-mapping-conflict = A számlaleképezések eltérően jelzik, h
 server-correction-reclassified = A kiállított vagy elküldött helyesbítő számla nem könyvelhető normál számlaként. Hozzon létre külön számlarekordot.
 server-correction-unposted-lines = Ha ezt a helyesbítő számlát normál számlává alakítja, a meglévő tételek könyveletlenek maradnának. Hozzon létre külön számlát.
 server-postman-remote-evidence = A szolgáltató érvénytelen átviteli igazolást adott, vagy az AS4-nyugta nem kapcsolható ehhez az átvitelhez.
+server-accounting-amount-column = Devizaszámlára történő könyveléshez állítsa be az accounting_amount_column mezőben a könyvelés pénznemében megadott MONEY oszlopot.

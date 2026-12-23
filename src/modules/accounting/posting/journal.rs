@@ -53,15 +53,15 @@ pub(super) const MAX_JOURNAL_NAME_LENGTH: usize = 10;
 const DEFAULT_JOURNAL_PAGE_SIZE: i32 = 50;
 const MAX_JOURNAL_PAGE_SIZE: i32 = 500;
 
-pub(super) struct PreparedJournalAmount {
-    pub(super) amount: IsoMoney,
+struct PreparedJournalAmount {
+    amount: IsoMoney,
     conversion: Option<ConversionResult>,
-    pub(super) conversion_evidence_id: Option<i64>,
-    pub(super) conversion_table_definition_id: Option<i64>,
+    conversion_evidence_id: Option<i64>,
+    conversion_table_definition_id: Option<i64>,
 }
 
 impl PreparedJournalAmount {
-    pub(super) fn original(&self) -> Option<IsoMoney> {
+    fn original(&self) -> Option<IsoMoney> {
         self.conversion.as_ref().map(|value| value.original)
     }
 }
@@ -1721,18 +1721,7 @@ fn journal_conversion_request(
     }))
 }
 
-pub(super) async fn preview_journal_amount(
-    tx: &mut Transaction<'_, Postgres>, relations: &AccountingRelations,
-    money: &IsoMoney, accounting_currency: &str, date: Date,
-    options: Option<CurrencyConversionOptions>,
-) -> Result<Decimal, Status> {
-    let Some(request) = journal_conversion_request(relations, money, accounting_currency, date, options)? else {
-        return Ok(*money.amount());
-    };
-    Ok(*crate::currency_conversion::preview(tx, &request).await?.converted.amount())
-}
-
-pub(super) async fn prepare_journal_amount(
+async fn prepare_journal_amount(
     tx: &mut Transaction<'_, Postgres>,
     relations: &AccountingRelations,
     journal_lines_definition_id: i64,

@@ -38,6 +38,7 @@ impl ModuleColumnRole {
         match self {
             Self::Accounting(AccountingColumnRole::Name) => "accounting:name",
             Self::Accounting(AccountingColumnRole::TaxPointDate) => "accounting:tax_point_date",
+            Self::Accounting(AccountingColumnRole::AccountingAmount) => "accounting:accounting_amount",
             Self::Accounting(AccountingColumnRole::Account) => "accounting:account",
             Self::Accounting(AccountingColumnRole::Debit) => "accounting:debit",
             Self::Accounting(AccountingColumnRole::Credit) => "accounting:credit",
@@ -97,6 +98,7 @@ mod tests {
         for (name, accounting) in [
             ("name", AccountingColumnRole::Name),
             ("tax_point_date", AccountingColumnRole::TaxPointDate),
+            ("accounting_amount", AccountingColumnRole::AccountingAmount),
             ("account", AccountingColumnRole::Account),
             ("debit", AccountingColumnRole::Debit),
             ("credit", AccountingColumnRole::Credit),

@@ -7,6 +7,7 @@ use crate::capabilities::contracts::{ColumnRole, ModuleColumnRole};
 pub(crate) enum AccountingColumnRole {
     Name,
     TaxPointDate,
+    AccountingAmount,
     Account,
     Debit,
     Credit,
@@ -17,6 +18,7 @@ impl AccountingColumnRole {
         match name {
             "name" => Ok(Self::Name),
             "tax_point_date" => Ok(Self::TaxPointDate),
+            "accounting_amount" => Ok(Self::AccountingAmount),
             "account" => Ok(Self::Account),
             "debit" => Ok(Self::Debit),
             "credit" => Ok(Self::Credit),
@@ -32,6 +34,7 @@ impl AccountingColumnRole {
         match self {
             Self::Name => "name",
             Self::TaxPointDate => "tax_point_date",
+            Self::AccountingAmount => "accounting_amount",
             Self::Account => "account",
             Self::Debit => "debit",
             Self::Credit => "credit",
@@ -46,6 +49,10 @@ pub(super) const ROLES: &[ColumnRole] = &[
     },
     ColumnRole {
         role: ModuleColumnRole::Accounting(AccountingColumnRole::TaxPointDate),
+        field_type: common::field_type::FieldType::Accounting(common::field_type::AccountingField::Accounting),
+    },
+    ColumnRole {
+        role: ModuleColumnRole::Accounting(AccountingColumnRole::AccountingAmount),
         field_type: common::field_type::FieldType::Accounting(common::field_type::AccountingField::Accounting),
     },
     ColumnRole {
@@ -67,26 +74,15 @@ pub(super) async fn resolve(
     table_definition_id: i64,
     role: AccountingColumnRole,
 ) -> Result<String, Status> {
-    let columns = sqlx::query!(
-        r#"
-        SELECT name_physical_column, tax_point_date_physical_column,
-               account_physical_column, debit_physical_column, credit_physical_column
-        FROM table_accounting_definitions
-        WHERE table_definition_id = $1
-        "#,
-        table_definition_id,
-    )
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|error| {
-        crate::error::internal(format!("Failed to resolve ACCOUNTING columns: {error}"))
-    })?
-    .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-b7919d1516ed"))?;
+    let columns = super::accounting_columns(tx, table_definition_id).await?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-b7919d1516ed"))?;
     Ok(match role {
-        AccountingColumnRole::Name => columns.name_physical_column,
-        AccountingColumnRole::TaxPointDate => columns.tax_point_date_physical_column,
-        AccountingColumnRole::Account => columns.account_physical_column,
-        AccountingColumnRole::Debit => columns.debit_physical_column,
-        AccountingColumnRole::Credit => columns.credit_physical_column,
+        AccountingColumnRole::Name => columns.name,
+        AccountingColumnRole::TaxPointDate => columns.tax_point_date,
+        AccountingColumnRole::AccountingAmount => columns.accounting_amount
+            .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-accounting-amount-column"))?,
+        AccountingColumnRole::Account => columns.account,
+        AccountingColumnRole::Debit => columns.debit,
+        AccountingColumnRole::Credit => columns.credit,
     })
 }
