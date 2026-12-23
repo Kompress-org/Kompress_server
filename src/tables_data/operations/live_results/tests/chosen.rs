@@ -36,7 +36,7 @@ impl Fixture {
         Ok(())
     }
 
-    async fn enable(&self, modules: &[&str]) {
+    pub(super) async fn enable(&self, modules: &[&str]) {
         let mut tx = self.pool.begin().await.unwrap();
         let schema = sqlx::query_scalar(
             "INSERT INTO schemas (name, accounting_currency) VALUES ($1, 'EUR') RETURNING id",
@@ -68,7 +68,7 @@ impl Fixture {
             .unwrap();
     }
 
-    async fn january(&self) -> i64 {
+    pub(super) async fn january(&self) -> i64 {
         crate::app::install_exchange_rate_sources().unwrap();
         self.enable(&["accounting", "exchange_rates"]).await;
         post_table_definition(

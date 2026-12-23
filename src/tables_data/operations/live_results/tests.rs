@@ -664,7 +664,9 @@ async fn formulas_that_never_settle_are_refused(pool: sqlx::PgPool) {
 mod holds;
 mod history;
 mod chosen;
+mod posting;
 mod concurrent;
+mod scale;
 mod random;
 
 fn posted(name: &str, targets: &[(&str, &str)]) -> ColumnDefinition {
