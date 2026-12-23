@@ -29,7 +29,7 @@ async fn sources(
          JOIN active_table_definitions source ON source.id = line.source_table_definition_id
          WHERE line.schema_id = $1 AND line.journal_book_id = $2 AND NOT line.deleted
            AND line.reverses_line_id IS NULL
-           AND NOT EXISTS (SELECT 1 FROM journal_lines reversal WHERE reversal.reverses_line_id = line.id)
+           AND NOT EXISTS (SELECT 1 FROM journal_lines reversal WHERE reversal.schema_id = line.schema_id AND reversal.reverses_line_id = line.id)
          GROUP BY line.source_table_definition_id ORDER BY line.source_table_definition_id",
     )
     .bind(schema)
@@ -253,4 +253,41 @@ pub(super) async fn reopen(
         }
     }
     Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn another_schema_cannot_reverse_a_held_source(pool: sqlx::PgPool) {
+    crate::db::migrate(&pool).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let mut original: Option<(i64, i64, i64, i64)> = None;
+    for name in ["first_profile", "second_profile"] {
+        let line = sqlx::query_as(
+            "WITH profile AS (
+                 INSERT INTO schemas (name) VALUES ($1) RETURNING id
+             ), period AS (
+                 INSERT INTO periods (schema_id, period_start, period_end, period_type)
+                 SELECT id, DATE '2026-01-01', DATE '2026-01-31', 'month' FROM profile RETURNING schema_id, id
+             ), book AS (
+                 INSERT INTO journal_books (schema_id, journal_name, currency, accounting_period_id)
+                 SELECT schema_id, 'Sales', 'EUR', id FROM period RETURNING schema_id, id
+             ), account AS (
+                 INSERT INTO ledger_accounts (schema_id, number, denomination_currency)
+                 SELECT id, '311', 'EUR' FROM profile RETURNING schema_id, id
+             ), source AS (
+                 INSERT INTO table_definitions (schema_id, table_name, columns, indexes)
+                 SELECT id, 'invoice', '[]', '[]' FROM profile RETURNING schema_id, id
+             )
+             INSERT INTO journal_lines (schema_id, journal_book_id, line_number, posting_date, account_ref,
+                 side, amount, source_table_definition_id, source_record_id, source_row_revision, reverses_line_id)
+             SELECT book.schema_id, book.id, 1, DATE '2026-01-10', account.id, 'debit', 100, source.id, 7, 1, $2
+             FROM book JOIN account USING (schema_id) JOIN source USING (schema_id)
+             RETURNING schema_id, journal_book_id, source_table_definition_id, id",
+        )
+        .bind(name)
+        .bind(original.map(|(_, _, _, id)| id))
+        .fetch_one(&mut *tx).await.unwrap();
+        original.get_or_insert(line);
+    }
+    let (schema, journal, table, _) = original.unwrap();
+    assert_eq!(sources(&mut tx, schema, journal).await.unwrap(), [(table, vec![7])]);
 }
