@@ -44,7 +44,9 @@ impl<'pool, 'borrow> TransactionScope<'pool, 'borrow> {
 /// Also checks whether rows of any of `table_definition_ids` feed a script's related
 /// aggregate: as the scripted table, the aggregated table or a table on the
 /// aggregate's path. Such writes run SERIALIZABLE, so that concurrent writes
-/// cannot each validate an aggregate that misses the other's row.
+/// cannot each validate an aggregate that misses the other's row. So do rows
+/// whose scripts can read through a LOOKUP: a concurrent change of the row they
+/// read has to find them.
 ///
 /// A path names its tables, not their ids, so a same-named table of another
 /// profile matches too; that only costs it the stricter isolation.
@@ -56,6 +58,10 @@ pub(crate) async fn requires_serializable_insert(
         r#"SELECT EXISTS (
                SELECT 1 FROM table_definitions WHERE id = ANY($1)
                  AND lifecycle_policy->>'owner_link_column' IS NOT NULL
+           ) OR EXISTS (
+               SELECT 1 FROM table_definition_links link
+               JOIN table_scripts script ON script.table_definitions_id = link.source_table_id
+               WHERE link.source_table_id = ANY($1) AND link.mode = $3
            ) OR EXISTS (
                SELECT 1 FROM script_dependencies dependency
                JOIN table_definitions written ON written.id = ANY($1)
@@ -75,6 +81,7 @@ pub(crate) async fn requires_serializable_insert(
     )
     .bind(table_definition_ids)
     .bind(&crate::modules::einvoicing::POSTING_MODULES[..])
+    .bind(common::proto::kompress::table_definition::LinkMode::Lookup as i16)
     .fetch_one(&mut *connection)
     .await
     .map_err(|error| {
@@ -754,6 +761,13 @@ async fn post_table_data_attempt(
             },
         )
         .await?;
+    super::live_results::follow(
+        tx,
+        vec![super::live_results::Change::whole(table_def.id, inserted_id)],
+        &touched_ledger_targets,
+        selected_by_user_id,
+    )
+    .await?;
     let committed = stored.finish(tx, &profile_name).await?;
     let row_revision = committed.revision;
     if let Some(idempotency) = &idempotency {

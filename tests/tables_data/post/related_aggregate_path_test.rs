@@ -476,25 +476,7 @@ async fn an_aggregate_sums_the_rows_reached_through_its_stored_path(pool: sqlx::
     add_line(&pool, &indexer_tx, invoice.inserted_id, 10).await;
     add_line(&pool, &indexer_tx, invoice.inserted_id, 32).await;
 
-    // The owner's script runs when the owner is written, so the invoice is
-    // touched once the lines exist.
-    put_table_data_confirmed_for_timezone(
-        &pool,
-        PutTableDataRequest {
-            profile_name: PROFILE.to_string(),
-            table_name: "invoice".to_string(),
-            id: invoice.inserted_id,
-            data: value_writes([("total".to_string(), text_value("42"))]),
-            expected_revision: invoice.row_revision,
-        },
-        &indexer_tx,
-        "UTC",
-        None,
-        vec![PROFILE.to_string()],
-    )
-    .await
-    .unwrap();
-
+    // The invoice is not written again. Its total follows the lines.
     assert_eq!(
         invoice_total(&pool, invoice.inserted_id).await,
         "42",
@@ -535,23 +517,6 @@ async fn renaming_the_travelled_link_leaves_the_aggregate_working(pool: sqlx::Pg
     .unwrap();
 
     add_line_named(&pool, &indexer_tx, "faktura", invoice.inserted_id, 42).await;
-
-    put_table_data_confirmed_for_timezone(
-        &pool,
-        PutTableDataRequest {
-            profile_name: PROFILE.to_string(),
-            table_name: "invoice".to_string(),
-            id: invoice.inserted_id,
-            data: value_writes([("total".to_string(), text_value("42"))]),
-            expected_revision: invoice.row_revision,
-        },
-        &indexer_tx,
-        "UTC",
-        None,
-        vec![PROFILE.to_string()],
-    )
-    .await
-    .unwrap();
 
     assert_eq!(
         invoice_total(&pool, invoice.inserted_id).await,
@@ -604,23 +569,6 @@ async fn a_column_is_renamed_while_the_table_holds_data(pool: sqlx::PgPool) {
             )
         });
     }
-
-    put_table_data_confirmed_for_timezone(
-        &pool,
-        PutTableDataRequest {
-            profile_name: PROFILE.to_string(),
-            table_name: "invoice".to_string(),
-            id: invoice.inserted_id,
-            data: value_writes([("total".to_string(), text_value("42"))]),
-            expected_revision: invoice.row_revision,
-        },
-        &indexer_tx,
-        "UTC",
-        None,
-        vec![PROFILE.to_string()],
-    )
-    .await
-    .expect("the script still reads the same columns");
 
     assert_eq!(
         invoice_total(&pool, invoice.inserted_id).await,

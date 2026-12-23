@@ -683,6 +683,7 @@ pub(crate) async fn repost_column(
         reposted_rows += 1;
     }
     super::refresh::recompute_targets(tx, profile_name, &touched).await?;
+    crate::tables_data::operations::live_results::follow(tx, Vec::new(), &touched, None).await?;
     Ok(reposted_rows)
 }
 

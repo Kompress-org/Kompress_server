@@ -98,11 +98,9 @@ async fn recompute_table_rows(
             crate::error::internal(format!("Failed to load target table metadata: {error}"))
         })?;
     let source = table_source::load(&mut **tx, table_id).await?;
-    let mut column_mappings = load_table_column_mappings(&mut **tx, table_id, &[])
+    let column_mappings = load_table_column_mappings(&mut **tx, table_id, &[])
         .await
         .map_err(crate::error::internal)?;
-    let virtual_columns = crate::catalog::shared::link_paths::virtual_columns(tx, table_id).await?;
-    column_mappings.retain(|column| !virtual_columns.contains(&column.physical_name));
 
     let derived_model = DerivedModel::load(tx, table_id).await?;
     let order = derived_model.ordered_outputs()?;
@@ -164,9 +162,11 @@ async fn recompute_table_rows(
     .await?;
     let qualified_table = source.physical_relation();
     let scope = source.scope_predicate();
+    // Scripts may read linked values, which only the read source carries.
     let select_sql = format!(
-        "SELECT {columns_clause} FROM {qualified_table} current_source
-         WHERE id = $1 AND deleted = FALSE AND {scope} FOR NO KEY UPDATE",
+        "SELECT {columns_clause} FROM {} current_source
+         WHERE id = $1 AND deleted = FALSE FOR NO KEY UPDATE",
+        source.read_sql(),
     );
 
     let mut linked_inputs = LinkedInputs::default();

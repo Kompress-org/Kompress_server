@@ -396,9 +396,10 @@ impl EditHistory<'_> {
     }
 }
 
-/// The caller already holds the physical row lock. Read through the storage
-/// projection so current-only module tables use their declared version.
-pub(super) async fn before_module_restore(
+/// For an edit the server makes on its own. The caller already holds the
+/// physical row lock. Read through the storage projection so current-only
+/// module tables use their declared version.
+pub(super) async fn before_server_edit(
     tx: &mut Transaction<'_, Postgres>,
     target: &ResolvedTable,
     source: &TableSource,
@@ -785,8 +786,16 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             .await?;
             if !plan.is_empty() {
                 history.before_settlement(&mut tx, &mut plan, false).await?;
+                let settled = plan.changed_columns().clone();
                 crate::column_types::conversion::apply_settlement(&mut tx, plan, &save_context)
                     .await?;
+                super::live_results::follow(
+                    tx,
+                    vec![super::live_results::Change::updated(table_def.id, record_id, settled, &current_row_data)],
+                    &BTreeSet::new(),
+                    selected_by_user_id,
+                )
+                .await?;
                 let revision_sql = format!(
                     "SELECT row_revision FROM {} current_source WHERE id = $1",
                     qualified_table
@@ -856,8 +865,8 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     }
 
     let wrote_data = !changed.is_empty();
+    let mut affected = changed.iter().cloned().collect::<BTreeSet<_>>();
     if wrote_data {
-        let mut affected = changed.iter().cloned().collect::<BTreeSet<_>>();
         affected.extend(accepted_link_versions.keys().cloned());
         affected.extend(bound.projection_names().cloned());
         // A conversion may settle after the UPDATE. Account for all its
@@ -869,7 +878,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             source.history() == HistoryPolicy::ManagedVersions,
         );
         affected.extend(outputs);
-        history.before_write(&mut tx, affected).await?;
+        history.before_write(&mut tx, affected.clone()).await?;
     }
 
     let stored = bound.persist(tx, &capability_state).await?;
@@ -932,6 +941,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         ).await?;
     }
     history.before_settlement(&mut tx, &mut settlement_plan, wrote_data).await?;
+    affected.extend(settlement_plan.changed_columns().iter().cloned());
     crate::column_types::conversion::apply_settlement(&mut tx, settlement_plan, &save_context)
         .await?;
 
@@ -982,6 +992,13 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             }
         }
     }
+    super::live_results::follow(
+        tx,
+        vec![super::live_results::Change::updated(table_def.id, updated_id, affected, &current_row_data)],
+        &touched_ledger_targets,
+        selected_by_user_id,
+    )
+    .await?;
     // Posting can set the row's conversion link.
     let committed = stored.finish(tx, &profile_name).await?;
     if let TransactionScope::Owned(mut tx) = transaction {

@@ -415,6 +415,13 @@ async fn delete_table_data_attempt_with_transaction(
                 &capability_context,
             )
             .await?;
+        super::live_results::follow(
+            tx,
+            vec![super::live_results::Change::whole(resolved.table_definition_id, request.record_id)],
+            &touched_ledger_targets,
+            actor_id,
+        )
+        .await?;
     }
     if success && source.storage.is_none() {
         enqueue_search_index_job(

@@ -31,16 +31,19 @@ impl<'a> ResolvedRow<'a> {
         // Every entry point checks inherited requirements against the same
         // effective row and uses this cache throughout the evaluation.
         let mut linked = LinkedInputs::default();
-        schema
-            .derived
-            .check_presence(
-                tx,
-                schema.id,
-                &schema.validations,
-                &self.row.effective,
-                &mut linked,
-            )
-            .await?;
+        // A refresh that moves no result must not fail on a rule added later.
+        if computed != ComputedValues::Refreshed {
+            schema
+                .derived
+                .check_presence(
+                    tx,
+                    schema.id,
+                    &schema.validations,
+                    &self.row.effective,
+                    &mut linked,
+                )
+                .await?;
+        }
         let mut timings = ScriptTimings::default();
         for script in &schema.scripts {
             self.evaluate_one(tx, script, computed, &mut linked, &mut timings)
@@ -173,6 +176,7 @@ impl<'a> ResolvedRow<'a> {
                 // Unrelated edits retain the stored result and its original evidence.
                 if let Some(stored) = row.existing
                     && mode.is_none()
+                    && computed != ComputedValues::Refreshed
                     && !schema.derived.own_row_inputs(name).iter().any(|key| {
                         self.changed.contains(*key)
                             || row
@@ -198,8 +202,17 @@ impl<'a> ResolvedRow<'a> {
                     if previous.is_some() {
                         row.overrides.push((name.clone(), None));
                     }
-                    row.changes.insert(name.clone(), automatic.clone());
-                    self.changed.insert(name.clone());
+                    let same = computed == ComputedValues::Refreshed
+                        && match current {
+                            Some(value) => {
+                                values_match(value, &automatic, mapping, ComparedValueSource::StoredRow)?
+                            }
+                            None => false,
+                        };
+                    if !same {
+                        row.changes.insert(name.clone(), automatic.clone());
+                        self.changed.insert(name.clone());
+                    }
                     automatic
                 }
             }

@@ -2117,7 +2117,7 @@ async fn lookup_ledger_follows_postings_while_copied_paths_keep_their_own_moveme
 #[case("boolean", false, 1)]
 #[case("enum_ledger(expected, received)", false, 0)]
 #[tokio::test]
-async fn ledger_kinds_allow_both_link_modes_and_refuse_unpinned_script_inputs(
+async fn ledger_kinds_allow_both_link_modes_and_refuse_direct_script_inputs(
     #[future] pool: DatabaseContext,
     #[case] field_type: &str,
     #[case] quantity_ledger: bool,
@@ -2174,8 +2174,6 @@ async fn ledger_kinds_allow_both_link_modes_and_refuse_unpinned_script_inputs(
             }).await;
             if direct {
                 assert_eq!(result.unwrap_err().metadata().get("kompress-message-key").unwrap(), "server-copied-ledger-column");
-            } else if mode == LinkMode::Lookup {
-                assert_eq!(result.unwrap_err().metadata().get("kompress-message-key").unwrap(), "server-input-requires-copied");
             } else {
                 result.unwrap();
             }

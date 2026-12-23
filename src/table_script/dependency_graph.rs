@@ -2,8 +2,9 @@
 //!
 //! `script_dependencies` is active metadata used by script hydration and schema
 //! operations. The analysis helpers in this module are intentionally not part of
-//! script validation: circular graphs are valid while scripts do not recursively
-//! trigger one another. This module keeps graph visualization, cycle inspection,
+//! script validation: tables may read each other as long as their rows settle,
+//! and `tables_data::operations::live_results` refuses a save whose results
+//! never do. This module keeps graph visualization, cycle inspection,
 //! and processing-order tools available for an explicit future graph workflow.
 
 use serde_json::{Value, json};

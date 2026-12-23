@@ -232,6 +232,22 @@ impl<'a> BoundWrite<'a> {
     }
 }
 
+impl<'a> EvaluatedRow<'a> {
+    /// A refresh that moved no result writes no row. For an overridden value,
+    /// what its script now expects is still saved.
+    pub async fn keep(self, tx: &mut Transaction<'_, Postgres>) -> Result<StoredRow<'a>, Status> {
+        let row = self.row;
+        let stored = row.existing.ok_or_else(|| internal("Only a stored row can be kept"))?;
+        value_overrides::persist(&mut **tx, row.schema.id, stored.id, &row.overrides, None).await?;
+        Ok(StoredRow {
+            id: stored.id,
+            revision: stored.revision,
+            row,
+            temporal: Vec::new(),
+        })
+    }
+}
+
 fn storage_error(
     error: sqlx::Error,
     schema: &WriteSchema,

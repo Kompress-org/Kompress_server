@@ -215,6 +215,10 @@ async fn run(
         batch.reconnect(&mut tx).await?;
         batch.record(&mut tx, actor).await?;
     }
+    let reconnected = batches.iter()
+        .map(|batch| super::live_results::Change::reconnected(batch.table_id, &batch.ids, batch.outputs.clone()))
+        .collect();
+    super::live_results::follow(&mut tx, reconnected, &BTreeSet::new(), Some(actor)).await?;
     tx.commit().await.map_err(internal)?;
     for batch in batches {
         for row_id in batch.ids {
@@ -373,7 +377,7 @@ async fn preserve(
         // edit policy, including the impact check for current-only storage.
         if batch.source.storage.is_some() {
             for (&id, fields) in &batch.before {
-                super::put_table_data::before_module_restore(
+                super::put_table_data::before_server_edit(
                     tx, root, &batch.source, id, fields.keys().cloned().collect(), actor,
                 ).await?;
             }
