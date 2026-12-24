@@ -1517,7 +1517,7 @@ pub(super) mod database {
         // A manual lock cannot bypass the same rule on Send.
         let revision = values(&db, profile, table, id, &["row_revision"]).await[0].parse().unwrap();
         let lock = crate::tables_data::freeze_row(&db, profile, table, id, revision, None, "").await.unwrap();
-        let send = service::send_document(&db, &api::SendDocumentRequest {
+        let send = send_current(&db, &api::SendDocumentRequest {
             profile_name: profile.into(), channel: CORRECTION_CHANNEL.into(), record_id: id, ..Default::default()
         }, None, today).await.unwrap();
         assert!(send.delivery.is_none() && !send.check.unwrap().can_send);
@@ -1531,7 +1531,7 @@ pub(super) mod database {
             profile_name: profile.into(), channel: CHANNEL.into(), record_id: invoice,
         }, None, today).await.unwrap();
         assert!(original.can_send, "{:?}", original.issues);
-        let sent = service::send_document(&db, &api::SendDocumentRequest {
+        let sent = send_current(&db, &api::SendDocumentRequest {
             profile_name: profile.into(), channel: CHANNEL.into(), record_id: invoice, ..Default::default()
         }, None, today).await.unwrap();
         assert_eq!(sent.delivery.unwrap().status(), api::DeliveryStatus::Accepted);
@@ -1572,6 +1572,20 @@ pub(super) mod database {
         assert!(!checked.can_send);
         assert!(checked.issues.iter().any(|issue| issue.path == "cbc:InvoiceTypeCode"
             && issue.severity() == api::Severity::Error));
+    }
+
+    /// Sends the record as it is now, as a user who has just checked it does.
+    async fn send_current(
+        db: &DatabaseContext,
+        request: &api::SendDocumentRequest,
+        actor: Option<uuid::Uuid>,
+        today: jiff::civil::Date,
+    ) -> Result<api::SendDocumentResponse, tonic::Status> {
+        let mapping = service::channel_mapping(db, &request.profile_name, &request.channel).await?;
+        let template = crate::modules::xml::service::template(db, &request.profile_name, &mapping).await?;
+        let xml = crate::modules::xml::service::export(db, &request.profile_name, &template, request.record_id).await?;
+        let xml_sha256 = crate::digest::sha256_hex(xml.as_bytes());
+        service::send_document(db, &api::SendDocumentRequest { xml_sha256, ..request.clone() }, actor, today).await
     }
 
     async fn check_for_send(db: &DatabaseContext, channel: &str, record_id: i64) {
@@ -1619,7 +1633,7 @@ pub(super) mod database {
             ("Original invoice number", "FA-2027-0001"), ("Original issue date", "2027-01-05"),
         ]).await;
         check_for_send(&db, CREDIT_NOTE_CHANNEL, note).await;
-        let sent = service::send_document(&db, &send, None, today).await.unwrap();
+        let sent = send_current(&db, &send, None, today).await.unwrap();
         assert!(sent.check.unwrap().issues.is_empty());
         assert_eq!(sent.delivery.unwrap().status(), api::DeliveryStatus::Accepted);
         let request = seen.lock().unwrap().last().cloned().unwrap();
@@ -2266,7 +2280,7 @@ pub(super) mod database {
         let mut gate = pool.begin().await.unwrap();
         sqlx::query("LOCK TABLE einvoicing_deliveries IN SHARE MODE").execute(&mut *gate).await.unwrap();
         let blocker = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *gate).await.unwrap();
-        let send = service::send_document(&db, &request, None, date(2027, 1, 10));
+        let send = send_current(&db, &request, None, date(2027, 1, 10));
         let unlock = async {
             let sender = waiter(&pool, blocker).await;
             let release = async {
@@ -2298,12 +2312,12 @@ pub(super) mod database {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id,
         };
         let request = api::SendDocumentRequest {
-            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id,
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id, ..Default::default()
         };
         let actor = Some(writer.actor);
         let today = date(2027, 1, 10);
         let check = || service::check_document(&db, &input, actor, today);
-        let send = || service::send_document(&db, &request, actor, today);
+        let send = || send_current(&db, &request, actor, today);
         assert_eq!(send().await.unwrap_err().code(), tonic::Code::FailedPrecondition);
         let revision = async || values(&db, PROFILE, "einvoices", record_id, &["row_revision"]).await[0].parse().unwrap();
         let (indexer, _rx) = mpsc::channel(8);
@@ -2356,7 +2370,8 @@ pub(super) mod database {
             locked_columns: Vec::new(), locked_by: actor, reason: String::new(),
         }).await.unwrap();
         tx.commit().await.unwrap();
-        assert!(check().await.unwrap().can_send);
+        let reviewed = check().await.unwrap();
+        assert!(reviewed.can_send);
         // The server stopped after saving a refusal, before releasing its lock.
         let mut connection = db.acquire().await.unwrap();
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
@@ -2375,6 +2390,13 @@ pub(super) mod database {
         type_over(&db, "einvoices", record_id, &[("Note", "fixed again")]).await;
         let checked = check().await.unwrap();
         assert!(checked.can_send);
+        // Someone changed and locked the record again after the earlier review.
+        let calls = seen.lock().unwrap().len();
+        let error = service::send_document(&db, &api::SendDocumentRequest {
+            xml_sha256: reviewed.xml_sha256, ..request.clone()
+        }, actor, today).await.unwrap_err();
+        assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-invoice-provider-changed");
+        assert_eq!(seen.lock().unwrap().len(), calls);
         // The provider accepted, but the server stopped before sealing.
         let mut connection = db.acquire().await.unwrap();
         let xml = checked.xml;
@@ -2414,9 +2436,9 @@ pub(super) mod database {
         assert_eq!(sealed.freeze_state(), RowFreezeState::Sealed);
         assert!(sealed.can_send);
         let request = api::SendDocumentRequest { record_id: other, ..request };
-        let sent = service::send_document(&db, &request, actor, today).await.unwrap();
+        let sent = send_current(&db, &request, actor, today).await.unwrap();
         assert_eq!(sent.delivery.unwrap().status(), api::DeliveryStatus::Accepted);
-        assert!(service::send_document(&db, &request, actor, today).await.unwrap().delivery.is_none());
+        assert!(send_current(&db, &request, actor, today).await.unwrap().delivery.is_none());
     }
 
     #[sqlx::test(migrations = false)]
@@ -2464,7 +2486,7 @@ pub(super) mod database {
         assert_eq!(preview.provider_findings_omitted, 0);
         assert!(seen.lock().unwrap().is_empty());
         for (path, omitted) in [("SAPI BR-01 /Invoice", 0), ("SAPI SK-04", 4)] {
-            let result = service::send_document(&db, &send, None, today).await.unwrap();
+            let result = send_current(&db, &send, None, today).await.unwrap();
             assert!(result.delivery.is_none());
             let check = result.check.unwrap();
             assert!(!check.can_send);
@@ -2479,13 +2501,13 @@ pub(super) mod database {
             "server-invoice-provider-invalid-report",
             "server-invoice-provider-unavailable",
         ] {
-            let error = service::send_document(&db, &send, None, today).await.unwrap_err();
+            let error = send_current(&db, &send, None, today).await.unwrap_err();
             assert_eq!(error.code(), tonic::Code::FailedPrecondition);
             assert_eq!(error.metadata().get("kompress-message-key").unwrap(), expected);
         }
         assert!(service::list_deliveries(&db, PROFILE, CHANNEL, invoice).await.unwrap().is_empty());
         assert!(seen.lock().unwrap().iter().all(|request| request.path != "/sapi/document/send"));
-        let sent = service::send_document(&db, &send, None, today).await.unwrap();
+        let sent = send_current(&db, &send, None, today).await.unwrap();
         assert_eq!(sent.delivery.unwrap().provider_document_id, ID);
         let check = sent.check.unwrap();
         assert!(check.can_send);
@@ -2525,7 +2547,7 @@ pub(super) mod database {
             ..Default::default()
         };
         check_for_send(&db, CHANNEL, invoice).await;
-        let send = service::send_document(&db, &request, None, date(2027, 1, 10));
+        let send = send_current(&db, &request, None, date(2027, 1, 10));
         let (result, _) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             tokio::join!(send, provider)
         }).await.unwrap();
@@ -2745,9 +2767,10 @@ pub(super) mod database {
             profile_name: PROFILE.into(),
             channel: CHANNEL.into(),
             record_id: invoice,
+            ..Default::default()
         };
         check_for_send(&db, CHANNEL, invoice).await;
-        let delivery = service::send_document(&db, &send, None, date(2027, 1, 10))
+        let delivery = send_current(&db, &send, None, date(2027, 1, 10))
             .await
             .unwrap()
             .delivery
@@ -2800,7 +2823,7 @@ pub(super) mod database {
         );
 
         // Refusals: invalid is rejected, busy is worth another try.
-        assert!(service::send_document(&db, &send, None, date(2027, 1, 10)).await.unwrap().delivery.is_none());
+        assert!(send_current(&db, &send, None, date(2027, 1, 10)).await.unwrap().delivery.is_none());
         let another = api::SendDocumentRequest {
             record_id: fill_invoice(&db, PROFILE, "2020123456").await,
             ..send.clone()
@@ -2810,7 +2833,7 @@ pub(super) mod database {
             (api::DeliveryStatus::Rejected, "SAPI-VAL-001"),
             (api::DeliveryStatus::Failed, "SAPI-TMP-001"),
         ] {
-            let delivery = service::send_document(&db, &another, None, date(2027, 1, 10))
+            let delivery = send_current(&db, &another, None, date(2027, 1, 10))
                 .await
                 .unwrap()
                 .delivery
@@ -2826,7 +2849,7 @@ pub(super) mod database {
         // A success that does not say the document was taken may still have
         // taken it: unconfirmed, keeping whatever id came with it.
         for provider_document_id in ["", "doc_q", ""] {
-            let delivery = service::send_document(&db, &another, None, date(2027, 1, 10))
+            let delivery = send_current(&db, &another, None, date(2027, 1, 10))
                 .await
                 .unwrap()
                 .delivery
@@ -2835,7 +2858,7 @@ pub(super) mod database {
             assert_eq!(delivery.http_status, 202);
             assert_eq!(delivery.provider_document_id, provider_document_id);
             let before = seen.lock().unwrap().len();
-            let blocked = service::send_document(&db, &another, None, date(2027, 1, 10)).await.unwrap();
+            let blocked = send_current(&db, &another, None, date(2027, 1, 10)).await.unwrap();
             assert!(blocked.delivery.is_none());
             let blocked = blocked.check.unwrap();
             assert!(blocked.already_sent && !blocked.can_send);
@@ -2847,7 +2870,7 @@ pub(super) mod database {
         service::put_channel(&db, configure("", "0245:1111111111"))
             .await
             .unwrap();
-        let blocked = service::send_document(&db, &another, None, date(2027, 1, 10))
+        let blocked = send_current(&db, &another, None, date(2027, 1, 10))
             .await
             .unwrap();
         assert!(blocked.delivery.is_none());
@@ -3849,12 +3872,13 @@ pub(super) mod database {
         assert!(tested.inbox_readable);
 
         check_for_send(&db, CHANNEL, invoice).await;
-        let sent = service::send_document(
+        let sent = send_current(
             &db,
             &api::SendDocumentRequest {
                 profile_name: PROFILE.into(),
                 channel: CHANNEL.into(),
                 record_id: invoice,
+                ..Default::default()
             },
             None,
             date(2027, 1, 10),
@@ -3948,9 +3972,10 @@ pub(super) mod database {
             .execute(&pool).await.unwrap();
         let send = api::SendDocumentRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: invoice,
+            ..Default::default()
         };
         check_for_send(&db, CHANNEL, invoice).await;
-        let response = service::send_document(&db, &send, Some(writer.actor), date(2027, 1, 10)).await.unwrap();
+        let response = send_current(&db, &send, Some(writer.actor), date(2027, 1, 10)).await.unwrap();
         let delivery = response.delivery.unwrap();
         assert_eq!(delivery.status(), api::DeliveryStatus::Accepted);
         assert_eq!(delivery.provider_document_id, "doc_1");
@@ -3979,9 +4004,10 @@ pub(super) mod database {
             profile_name: PROFILE.into(),
             channel: CHANNEL.into(),
             record_id: invoice,
+            ..Default::default()
         };
         check_for_send(&db, CHANNEL, invoice).await;
-        let sent = service::send_document(&db, &send, Some(writer.actor), date(2027, 1, 10))
+        let sent = send_current(&db, &send, Some(writer.actor), date(2027, 1, 10))
             .await
             .unwrap();
         let archived = sent.archive_id.unwrap();

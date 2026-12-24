@@ -150,6 +150,7 @@ impl Prepared {
     fn response(&self) -> api::CheckDocumentResponse {
         let mut response = api::CheckDocumentResponse {
             xml: self.xml.clone(),
+            xml_sha256: crate::digest::sha256_hex(self.xml.as_bytes()),
             issues: self
                 .checked
                 .issues
@@ -294,6 +295,11 @@ pub(crate) async fn send_document(
     let channel = &prepared.channel;
     let record_id = prepared.record_id;
     let document_sha256 = crate::digest::sha256_hex(prepared.xml.as_bytes());
+    // Send only what the user reviewed, even if someone unlocked, changed and
+    // locked the record again since the check.
+    if request.xml_sha256 != document_sha256 {
+        return Err(invoice_changed());
+    }
     // Everything the send needs is checked before it is recorded, so a
     // document that cannot go out leaves no pending delivery behind.
     let created = jiff::Timestamp::now().round(jiff::Unit::Millisecond).map_err(crate::error::internal)?;
@@ -325,7 +331,7 @@ pub(crate) async fn send_document(
         let mut tx = write_transaction::begin(db).await?;
         let current = prepare_send(&mut tx, request, today).await?;
         if !prepared.same_submission(&current) {
-            return Err(crate::i18n::status(tonic::Code::Aborted, "server-invoice-provider-changed"));
+            return Err(invoice_changed());
         }
         let mut check = current.response();
         apply_validation(&mut check);
@@ -486,6 +492,11 @@ pub(crate) async fn reconcile_delivery(
         db, &input.profile_name, Some(actor), input.delivery_id, resolution,
     ).await;
     Ok(updated)
+}
+
+/// Repeating the reservation cannot help, the user has to check again.
+fn invoice_changed() -> Status {
+    crate::modules::stale_change(crate::i18n::status(tonic::Code::Aborted, "server-invoice-provider-changed"))
 }
 
 fn unresolved_delivery(channel: &Channel) -> Issue {
