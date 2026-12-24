@@ -67,16 +67,8 @@ an empty list of issues means no findings.
 
 ## When the helper runs
 
-- `CheckDocument` checks the current XML locally for SAPI-SK, iPoštár and
-  documents declaring Peppol Billing on an HTTP channel. Other XML formats keep their
-  existing checks.
-- Finalizing an invoice may record a new local report bound to the exact XML
-  digest. The server releases its database connection before running the
-  helper. It then locks and rechecks the draft, sources, channel and rules.
-  It stores a report only for the same reviewed XML bytes and current Peppol
-  release. The report stays outside the review digest so a changed helper or
-  rule release cannot invalidate the approval of unchanged XML. Later checks
-  return the original issue report and current advice separately.
+- `CheckDocument` checks the current XML locally. The report is advice and is
+  not stored.
 - `GetReceivedDocument` checks the original XML after the server verifies its
   stored invoice review. The result appears only on that detail response.
   Receiving, acknowledging, rechecking, deciding and posting use the existing

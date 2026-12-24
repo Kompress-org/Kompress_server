@@ -3603,7 +3603,7 @@ async fn lookup_refresh_preserves_the_layout_and_requires_review_before_issue() 
     edit_source(&db, &buyer, "Name", "Fifth").await;
     assert_eq!(refresh_document_draft(&db, revision(3), None, None).await.unwrap().id, issued.id);
     test_support::reviewed_unlock(&db, &profile, "invoices", invoice.record_id, locked.row_revision, false).await;
-    let _restored = refresh_document_draft(&db, revision(3), None, None).await.unwrap();
+    let restored = refresh_document_draft(&db, revision(3), None, None).await.unwrap();
     assert_eq!(restored.state, DocumentState::Draft);
     assert_eq!(restored.data["buyer"]["name"], "Fifth");
     assert_eq!(restored.template_version_id, original.id);

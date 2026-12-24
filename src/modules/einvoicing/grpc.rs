@@ -37,11 +37,12 @@ impl EinvoicingService {
         let mapping = service::channel_mapping(&self.db_pool, profile, channel).await?;
         let template =
             crate::modules::xml::service::template(&self.db_pool, profile, &mapping).await?;
-        let mut actor = None;
+        let actor = authorize_table_action(
+            &self.db_pool, request, profile, &template.scopes[0].table_name, action::UPDATE,
+        ).await?;
         for table in template.read_tables() {
-            actor = Some(authorize_table_action(&self.db_pool, request, profile, table, action::READ).await?);
+            authorize_table_action(&self.db_pool, request, profile, table, action::READ).await?;
         }
-        let actor = actor.ok_or_else(|| crate::error::internal("XML mapping has no tables"))?;
         let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
         let today = jiff::Timestamp::now()
             .in_tz(&preferences.timezone)
