@@ -1,7 +1,7 @@
 use super::*;
 use crate::modules::einvoicing::format::Severity;
 use futures::FutureExt;
-use invoices::Invoice;
+use invoices::Document;
 use serde::Deserialize;
 use std::panic::AssertUnwindSafe;
 use std::time::Duration;
@@ -190,7 +190,7 @@ enum Outcome {
 }
 
 impl Sandbox<'_> {
-    async fn build(&self, label: &str, receiver: &str, case: Case) -> Invoice {
+    async fn build(&self, label: &str, receiver: &str, case: Case) -> Document {
         let sent = invoice(
             self.db,
             self.participant,
@@ -210,11 +210,15 @@ impl Sandbox<'_> {
         let sent = self
             .build(&format!("{case:?}"), self.participant, case)
             .await;
+        self.validate_document(&sent).await;
+    }
+
+    async fn validate_document(&self, sent: &Document) {
         let mut tx = self.db.begin().await.unwrap();
         let schema = service::require_enabled(&mut tx, PROFILE).await.unwrap();
         let channel = checked(
             "channel",
-            storage::load_channel(&mut tx, schema, CHANNEL).await,
+            storage::load_channel(&mut tx, schema, sent.channel).await,
         );
         tx.rollback().await.unwrap();
         let (provider, sandbox) = checked(
@@ -235,15 +239,15 @@ impl Sandbox<'_> {
         }
     }
 
-    async fn submit(&self, record_id: i64, resend: bool) -> api::SendDocumentResponse {
+    async fn submit(&self, sent: &Document, resend: bool) -> api::SendDocumentResponse {
         checked(
             "submission",
             service::send_document(
                 self.db,
                 &api::SendDocumentRequest {
                     profile_name: PROFILE.into(),
-                    channel: CHANNEL.into(),
-                    record_id,
+                    channel: sent.channel.into(),
+                    record_id: sent.id,
                     resend,
                     ..Default::default()
                 },
@@ -254,11 +258,11 @@ impl Sandbox<'_> {
         )
     }
 
-    async fn send(&self, sent: &Invoice, expected: Outcome) -> api::Delivery {
+    async fn send(&self, sent: &Document, expected: Outcome) -> api::Delivery {
         let db = self.db;
         let record_id = sent.id;
         let xml = &sent.check.xml;
-        let result = self.submit(record_id, false).await;
+        let result = self.submit(sent, false).await;
         let validation = result.check.expect("Missing provider check");
         assert!(validation.can_send, "Submission blocked{}", report::issues(&validation));
         assert!(validation.requires_provider_validation && validation.xml == *xml);
@@ -273,14 +277,14 @@ impl Sandbox<'_> {
         assert!(delivery.archive_id.is_none() && result.archive_id.is_none());
         let attempts = checked(
             "submission history",
-            service::list_deliveries(db, PROFILE, CHANNEL, record_id).await,
+            service::list_deliveries(db, PROFILE, sent.channel, record_id).await,
         );
         assert!(attempts.len() == 1 && attempts[0].id == delivery.id && !attempts[0].retried);
 
         track(db, delivery.id, expected).await;
         let saved = checked(
             "stored delivery",
-            service::list_deliveries(db, PROFILE, CHANNEL, record_id).await,
+            service::list_deliveries(db, PROFILE, sent.channel, record_id).await,
         );
         let tracking = saved[0].tracking.as_ref().unwrap();
         match expected {
@@ -314,7 +318,7 @@ impl Sandbox<'_> {
 mod scenarios;
 
 #[sqlx::test(migrations = false)]
-#[ignore = "sends synthetic invoices to the verified iPoštár sandbox"]
+#[ignore = "sends synthetic invoices and a credit note to the verified iPoštár sandbox"]
 async fn sandbox_suite(pool: sqlx::PgPool) {
     let key = std::env::var("IPOSTAR_SANDBOX_API_KEY")
         .ok()
@@ -344,10 +348,11 @@ async fn sandbox_suite(pool: sqlx::PgPool) {
         "remove sandbox credentials",
         sqlx::query(
             "UPDATE einvoicing_channels SET credentials = '{}', disabled = TRUE
-             WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND name = $2",
+             WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND name IN ($2, $3)",
         )
         .bind(PROFILE)
         .bind(CHANNEL)
+        .bind(CREDIT_NOTE_CHANNEL)
         .execute(&pool)
         .await,
     );

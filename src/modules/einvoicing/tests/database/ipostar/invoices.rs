@@ -23,7 +23,8 @@ pub(super) const CASES: [Case; 7] = [
     Case::Filled,
 ];
 
-pub(super) struct Invoice {
+pub(super) struct Document {
+    pub channel: &'static str,
     pub id: i64,
     pub lines: Vec<i64>,
     pub vats: Vec<i64>,
@@ -37,7 +38,7 @@ pub(super) async fn invoice(
     reference: &str,
     date: Date,
     case: Case,
-) -> Invoice {
+) -> Document {
     let seller = synthetic_party(
         db,
         tax_id(sender),
@@ -176,36 +177,8 @@ pub(super) async fn invoice(
         values(db, PROFILE, "einvoices", record_id, &TOTALS).await,
         totals
     );
-    let check = checked(
-        "blueprint XML check",
-        service::check_document(
-            db,
-            &api::CheckDocumentRequest {
-                profile_name: PROFILE.into(),
-                channel: CHANNEL.into(),
-                record_id,
-                ..Default::default()
-            },
-            date,
-        )
-        .await,
-    );
+    let check = check_document(db, CHANNEL, record_id, date, case != Case::Invalid).await;
     if case != Case::Invalid {
-        assert!(check.requires_provider_validation && !check.already_sent);
-        if std::env::var_os("KOMPRESS_PEPPOL_VALIDATORS").is_some_and(|paths| !paths.is_empty()) {
-            assert!(
-                check.official_validation.is_some(),
-                "Configured Peppol validator returned no report"
-            );
-        }
-        assert!(
-            check
-                .official_validation
-                .iter()
-                .flat_map(|r| &r.issues)
-                .all(|i| i.severity() != api::Severity::Error),
-            "Official validation failed{}", report::issues(&check)
-        );
         let doc = crate::modules::xml::parse(&check.xml).unwrap();
         for (role, participant) in [
             ("AccountingSupplierParty", sender),
@@ -234,12 +207,93 @@ pub(super) async fn invoice(
             );
         }
     }
-    Invoice {
+    Document {
+        channel: CHANNEL,
         id: record_id,
         lines: line_ids,
         vats,
         check,
     }
+}
+
+async fn check_document(
+    db: &DatabaseContext,
+    channel: &str,
+    record_id: i64,
+    date: Date,
+    valid: bool,
+) -> api::CheckDocumentResponse {
+    let check = checked(
+        "blueprint XML check",
+        service::check_document(
+            db,
+            &api::CheckDocumentRequest {
+                profile_name: PROFILE.into(),
+                channel: channel.into(),
+                record_id,
+                ..Default::default()
+            },
+            date,
+        )
+        .await,
+    );
+    if valid {
+        assert!(check.requires_provider_validation && !check.already_sent);
+        if std::env::var_os("KOMPRESS_PEPPOL_VALIDATORS").is_some_and(|paths| !paths.is_empty()) {
+            assert!(
+                check.official_validation.is_some(),
+                "Configured Peppol validator returned no report"
+            );
+        }
+        assert!(
+            check
+                .official_validation
+                .iter()
+                .flat_map(|r| &r.issues)
+                .all(|i| i.severity() != api::Severity::Error),
+            "Official validation failed{}", report::issues(&check)
+        );
+    }
+    check
+}
+
+pub(super) async fn credit_note(db: &DatabaseContext, original: &Document, date: Date) -> Document {
+    let number = &values(db, PROFILE, "einvoices", original.id, &["Number"]).await[0];
+    let note = insert(db, PROFILE, "einvoice_credit_notes", &[
+        ("Number", &format!("DB-{number}")),
+        ("Issue date", &date.to_string()),
+        ("Original invoice", &original.id.to_string()),
+    ]).await;
+    let vat = insert(db, PROFILE, "einvoice_credit_note_vat", &[
+        ("Credit note", &note.to_string()),
+        ("Original VAT row", &original.vats[0].to_string()),
+    ]).await;
+    let line = insert(db, PROFILE, "einvoice_credit_note_lines", &[
+        ("Credit note", &note.to_string()),
+        ("Original line", &original.lines[0].to_string()),
+        ("VAT row", &vat.to_string()),
+        ("Quantity", "1"),
+    ]).await;
+    let totals = ["10.00", "2.30", "12.30"];
+    assert_eq!(
+        values(db, PROFILE, "einvoice_credit_note_lines", line, &["Item", "Unit price", "Line amount"]).await,
+        [CHAIRS, "10.00", "10.00"]
+    );
+    assert_eq!(
+        values(db, PROFILE, "einvoice_credit_note_vat", vat, &["Taxable amount", "Tax amount"]).await,
+        ["10.00", "2.30"]
+    );
+    assert_eq!(values(db, PROFILE, "einvoice_credit_notes", note, &TOTALS).await, totals);
+    let check = check_document(db, CREDIT_NOTE_CHANNEL, note, date, true).await;
+    assert!(check.can_send, "Credit note failed{}", report::issues(&check));
+    let xml = &check.xml;
+    assert!(xml.contains("<cbc:CreditNoteTypeCode>381</cbc:CreditNoteTypeCode>"));
+    assert!(xml.contains(r#"<cbc:CreditedQuantity unitCode="H87">1</cbc:CreditedQuantity>"#));
+    let (_, reference) = xml.split_once("<cac:InvoiceDocumentReference>").unwrap();
+    let (reference, _) = reference.split_once("</cac:InvoiceDocumentReference>").unwrap();
+    assert!(reference.contains(&format!("<cbc:ID>{number}</cbc:ID>")));
+    check_amounts(xml, "EUR", totals);
+    Document { channel: CREDIT_NOTE_CHANNEL, id: note, lines: vec![line], vats: vec![vat], check }
 }
 
 fn check_amounts(xml: &str, currency: &str, [net, tax, gross]: [&str; 3]) {
@@ -279,6 +333,17 @@ async fn offline_sandbox_invoices(pool: sqlx::PgPool) {
             super::compare::round_trip(&db, &sent, id).await;
         }
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn offline_sandbox_credit_note(pool: sqlx::PgPool) {
+    let (db, _) = profile(&pool).await;
+    let participant = "0245:1234567890";
+    configure(&db, participant, "ipk_test_fixture").await;
+    let date = today();
+    let original = invoice(&db, participant, participant, "TEST-RETURN", date, Case::Single).await;
+    assert!(original.check.can_send);
+    credit_note(&db, &original, date).await;
 }
 
 pub(super) fn report_validator() {

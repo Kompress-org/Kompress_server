@@ -1,7 +1,10 @@
 //! Use a fresh SQLx database and the shipped Slovak profile, including its
 //! table links, UBL mapping, local checks and delivery reservations.
 
-use super::{CHANNEL, FORMAT, MAPPING, import_blueprint, insert, receive_documents, setup};
+use super::{
+    CHANNEL, CREDIT_NOTE_CHANNEL, CREDIT_NOTE_FORMAT, CREDIT_NOTE_MAPPING, FORMAT, MAPPING,
+    import_blueprint, insert, receive_documents, setup,
+};
 use crate::db::DatabaseContext;
 use crate::digest::sha256_hex;
 use crate::tables_data::write_transaction;
@@ -42,23 +45,28 @@ async fn profile(pool: &sqlx::PgPool) -> (DatabaseContext, Uuid) {
 }
 
 async fn configure(db: &DatabaseContext, participant: &str, key: &str) {
-    let channel = api::Channel {
-        profile_name: PROFILE.into(),
-        name: CHANNEL.into(),
-        format: FORMAT.into(),
-        mapping: MAPPING.into(),
-        protocol: api::Protocol::Ipostar.into(),
-        participant_id: participant.into(),
-        credentials: [("api_key".into(), key.into())].into(),
-        ..Default::default()
-    };
-    let saved = checked(
-        "channel configuration",
-        service::put_channel(db, channel).await,
-    );
-    assert!(saved.credentials.values().all(String::is_empty));
-    assert_eq!(saved.credentials.contains_key("api_key"), !key.is_empty());
-    assert!(saved.endpoint == IPOSTAR_ENDPOINT && !saved.disabled);
+    for (name, format, mapping) in [
+        (CHANNEL, FORMAT, MAPPING),
+        (CREDIT_NOTE_CHANNEL, CREDIT_NOTE_FORMAT, CREDIT_NOTE_MAPPING),
+    ] {
+        let channel = api::Channel {
+            profile_name: PROFILE.into(),
+            name: name.into(),
+            format: format.into(),
+            mapping: mapping.into(),
+            protocol: api::Protocol::Ipostar.into(),
+            participant_id: participant.into(),
+            credentials: [("api_key".into(), key.into())].into(),
+            ..Default::default()
+        };
+        let saved = checked(
+            "channel configuration",
+            service::put_channel(db, channel).await,
+        );
+        assert!(saved.credentials.values().all(String::is_empty));
+        assert_eq!(saved.credentials.contains_key("api_key"), !key.is_empty());
+        assert!(saved.endpoint == IPOSTAR_ENDPOINT && !saved.disabled);
+    }
 }
 
 fn tax_id(participant: &str) -> &str {
@@ -103,7 +111,7 @@ async fn blueprint_chairs_xml(pool: sqlx::PgPool) {
     let synthetic = "0245:1234567890";
     configure(&db, synthetic, "").await;
     let date = today();
-    let invoices::Invoice { id: record, check, .. } =
+    let invoices::Document { id: record, check, .. } =
         invoice(&db, synthetic, synthetic, "KOMPRESS-CHAIRS", date, Case::Single).await;
     assert!(!check.can_send);
     assert!(check.issues.iter().any(|issue| issue.path == CHANNEL

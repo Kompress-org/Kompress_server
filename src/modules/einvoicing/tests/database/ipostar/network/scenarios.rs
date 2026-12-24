@@ -18,6 +18,14 @@ impl Sandbox<'_> {
         compare::round_trip(self.db, &sent, doc.record_id.unwrap()).await;
     }
 
+    async fn credit_note(&self) {
+        let original = self.build("RETURN", "0245:9999999999", Case::Single).await;
+        self.send(&original, Outcome::Delivered).await;
+        let note = invoices::credit_note(self.db, &original, self.date).await;
+        self.validate_document(&note).await;
+        self.send(&note, Outcome::Delivered).await;
+    }
+
     async fn outcome(&self, receiver: &str, expected: Outcome) {
         let sent = self.build(tax_id(receiver), receiver, Case::Single).await;
         self.send(&sent, expected).await;
@@ -33,7 +41,7 @@ impl Sandbox<'_> {
                     .iter()
                     .any(|i| i.severity() == api::Severity::Error)
         );
-        let result = self.submit(sent.id, false).await;
+        let result = self.submit(&sent, false).await;
         assert!(result.delivery.is_none() && !result.check.unwrap().can_send);
         assert!(
             checked(
@@ -47,9 +55,9 @@ impl Sandbox<'_> {
     async fn duplicate(&self) {
         let sent = self.build("DUP", "0245:9999999999", Case::Single).await;
         let first = self.send(&sent, Outcome::Delivered).await;
-        let blocked = self.submit(sent.id, false).await;
+        let blocked = self.submit(&sent, false).await;
         assert!(blocked.delivery.is_none() && blocked.check.unwrap().already_sent);
-        let retry = self.submit(sent.id, true).await;
+        let retry = self.submit(&sent, true).await;
         let check = retry.check.expect("Missing resend check");
         assert!(check.can_send, "Resend blocked{}", report::issues(&check));
         let again = retry.delivery.expect("Missing resend attempt");
@@ -152,11 +160,7 @@ pub(super) async fn run(s: Sandbox<'_>) -> bool {
         report.scenario(&format!("Validate {case:?}"), s.validate(case)).await;
     }
     report.scenario("Mixed rates to own inbox", s.round_trip()).await;
-    report.scenario(
-        "Delivered",
-        s.outcome("0245:9999999999", Outcome::Delivered),
-    )
-    .await;
+    report.scenario("Deliver invoice and credit one chair", s.credit_note()).await;
     report.scenario(
         "Failed with reason",
         s.outcome("0245:9999999998", Outcome::Failed),

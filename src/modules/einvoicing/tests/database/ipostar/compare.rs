@@ -1,5 +1,5 @@
 use super::*;
-use invoices::Invoice;
+use invoices::Document;
 use std::collections::HashMap;
 
 pub(super) async fn import(db: &DatabaseContext, actor: Uuid, xml: &str) -> Option<i64> {
@@ -47,7 +47,7 @@ async fn ids(db: &DatabaseContext, query: &'static str, parent: i64) -> Vec<i64>
         .unwrap()
 }
 
-pub(super) async fn round_trip(db: &DatabaseContext, sent: &Invoice, id: i64) {
+pub(super) async fn round_trip(db: &DatabaseContext, sent: &Document, id: i64) {
     let source = row(db, "einvoices", sent.id).await;
     let header = row(db, "inbox_invoices", id).await;
     let mut equal = true;
