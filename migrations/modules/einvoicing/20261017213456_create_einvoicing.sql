@@ -89,7 +89,7 @@ CREATE INDEX einvoicing_deliveries_record_idx ON einvoicing_deliveries (channel_
 CREATE UNIQUE INDEX einvoicing_send_idx
     ON einvoicing_deliveries (schema_id, source_table_id, record_id)
     WHERE NOT retried
-      AND status IN ('pending', 'accepted', 'failed', 'unconfirmed');
+      AND status IN ('pending', 'submitted', 'accepted', 'failed', 'unconfirmed');
 
 CREATE INDEX einvoicing_pending_archive_idx ON einvoicing_deliveries (schema_id, id)
     WHERE status = 'accepted' AND archive_id IS NULL;

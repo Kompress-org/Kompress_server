@@ -216,7 +216,7 @@ async fn prepare(
         xml::service::export_template_on(tx, schema_id, &template, record_id).await?;
     let mut checked = review::validate(&channel, &format, &xml, today)?;
     for (table, record) in linked_repeats {
-        if !storage::accepted(tx, schema_id, table, record).await? {
+        if !storage::accepted(tx, schema_id, table, record, &channel).await? {
             checked.issues.push(Issue {
                 severity: Severity::Error,
                 path: channel.mapping.clone(),
@@ -422,7 +422,7 @@ pub(crate) async fn reconcile_delivery(
     storage::retry_pending(db, &input.profile_name).await;
     let invalid = || crate::i18n::status(tonic::Code::InvalidArgument, "server-delivery-reconciliation-invalid");
     let stale = || crate::i18n::status(tonic::Code::FailedPrecondition, "server-delivery-reconciliation-stale");
-    let resolution = match api::DeliveryResolution::try_from(input.resolution) {
+    let mut resolution = match api::DeliveryResolution::try_from(input.resolution) {
         Ok(api::DeliveryResolution::Accepted) => DeliveryStatus::Accepted,
         Ok(api::DeliveryResolution::NotAccepted) => DeliveryStatus::Rejected,
         _ => return Err(invalid()),
@@ -471,6 +471,7 @@ pub(crate) async fn reconcile_delivery(
             return Err(stale());
         }
         storage::lock_receiver(&mut tx, schema, &channel).await?;
+        resolution = report.status();
         report.save(&mut tx, input.delivery_id).await?;
     }
     let updated = sqlx::query(

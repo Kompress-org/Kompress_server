@@ -106,6 +106,86 @@ async fn synthetic_party(
 }
 
 #[sqlx::test(migrations = false)]
+async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPool) {
+    use common::proto::kompress::tables_data::RowFreezeState;
+    use digital_postman::{MlsStatus, TransferStatus::*};
+    use storage::DeliveryStatus::*;
+
+    let (db, actor) = profile(&pool).await;
+    let sender = "0245:1234567890";
+    configure(&db, sender, "fixture").await;
+    let mut conn = db.acquire().await.unwrap();
+    let schema = service::require_enabled(&mut conn, PROFILE).await.unwrap();
+    let channel = storage::load_channel(&mut conn, schema, CHANNEL).await.unwrap();
+    let date = today();
+    for (transfer, sandbox) in [(Sent, false), (digital_postman::TransferStatus::Failed, false),
+        (Sent, true), (digital_postman::TransferStatus::Failed, true), (Issued, false)] {
+        let number = format!("K-{transfer:?}-{sandbox}");
+        let doc = invoice(&db, sender, sender, &number, date, Case::Single).await;
+        assert!(doc.check.can_send);
+        let id = doc.id;
+        let reserve = || storage::BeginDelivery {
+            schema_id: schema, channel: &channel, table_id: channel.table_id, record_id: id,
+            xml: &doc.check.xml, document_sha256: &doc.check.xml_sha256,
+            source_table_ids: std::slice::from_ref(&channel.table_id), request_sha256: &doc.check.xml_sha256,
+        };
+        let request = api::CheckDocumentRequest { profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: id };
+        let check = || service::check_document(&db, &request, Some(actor), date);
+        let unlock = async || {
+            let rev = super::values(&db, PROFILE, "einvoices", id, &["row_revision"]).await[0].parse().unwrap();
+            crate::tables_data::unfreeze_row(&db, PROFILE, "einvoices", id, rev, Some(actor), "").await
+        };
+        let first = storage::begin_delivery(&mut conn, reserve()).await.unwrap().unwrap();
+        storage::finish_delivery(&db, PROFILE, None, storage::FinishDelivery {
+            id: first.id, status: Submitted, http_status: 202, response: "QUEUED", provider_document_id: "27",
+        }).await.unwrap();
+        let apply = |state, mls| postman::apply_test_transfer(&db, PROFILE, schema, &channel, first.id, state, sandbox, mls);
+        assert_eq!(apply(Sending, None).await, None);
+        let waiting = check().await.unwrap();
+        assert_eq!(waiting.freeze_state(), RowFreezeState::Frozen);
+        assert!(!waiting.can_send);
+        assert!(unlock().await.is_err());
+        assert!(storage::begin_delivery(&mut conn, reserve()).await.unwrap().is_none());
+        assert!(crate::modules::einvoicing::archive::archive_delivery(&db, PROFILE, first.id, None).await.is_err());
+        let status = apply(transfer, None).await.unwrap();
+        assert_eq!(status, if sandbox { Tested } else if transfer == Issued { Rejected } else { Accepted });
+        // Simulate process loss after saving the result and before settlement.
+        if transfer == Sent {
+            storage::retry_pending(&db, PROFILE).await;
+        } else {
+            storage::settle_submission(&db, PROFILE, None, first.id, status).await;
+        }
+        let history = || service::list_deliveries(&db, PROFILE, CHANNEL, id);
+        let saved = history().await.unwrap().remove(0);
+        assert_eq!(saved.archive_id.is_some(), status == Accepted);
+        assert!(!saved.can_reconcile);
+        if status == Accepted {
+            if transfer == Sent {
+                assert_eq!(apply(Sent, Some(MlsStatus::Rejected)).await, None);
+                assert_eq!(history().await.unwrap()[0].archive_id, saved.archive_id);
+            }
+            let sealed = check().await.unwrap();
+            assert_eq!(sealed.freeze_state(), RowFreezeState::Sealed);
+            assert!(!sealed.can_send);
+            assert!(unlock().await.is_err());
+            assert!(storage::begin_delivery(&mut conn, reserve()).await.unwrap().is_none());
+        } else {
+            assert_eq!(check().await.unwrap().freeze_state(), RowFreezeState::Frozen);
+            unlock().await.unwrap();
+            assert!(check().await.unwrap().can_send);
+            for (provider_id, expected) in [("27", api::DeliveryStatus::Rejected), ("28", api::DeliveryStatus::Unconfirmed)] {
+                let next = storage::begin_delivery(&mut conn, reserve()).await.unwrap().unwrap();
+                assert_ne!(first.key, next.key);
+                storage::finish_delivery(&db, PROFILE, None, storage::FinishDelivery {
+                    id: next.id, status: Unconfirmed, http_status: 409, response: "Conflict", provider_document_id: provider_id,
+                }).await.unwrap();
+                assert_eq!(history().await.unwrap()[0].status(), expected);
+            }
+        }
+    }
+}
+
+#[sqlx::test(migrations = false)]
 async fn blueprint_chairs_xml(pool: sqlx::PgPool) {
     let (db, actor) = profile(&pool).await;
     let synthetic = "0245:1234567890";

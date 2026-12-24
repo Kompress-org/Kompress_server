@@ -17,6 +17,7 @@ mod format;
 pub mod grpc;
 mod local_validation;
 mod postman;
+pub(crate) use postman::spawn_tracking;
 mod presets;
 mod protocol;
 mod providers;

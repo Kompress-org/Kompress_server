@@ -211,20 +211,22 @@ affects display. Every finding contributes to the decision.
 
 ## Read the delivery status
 
-**Accepted by provider** means the access point took the document for
-processing. Open **Deliveries → Transfer and evidence** on an accepted
-iPoštár delivery and choose **Refresh provider status now** to read its
-current status. While the panel is open and waiting for changes it can
-check once per minute, up to five times. Refreshing never resends XML.
+An iPoštár 202 means the provider took the invoice. Kompress keeps it
+locked as **Submitted** until the transfer settles. The server checks every
+quarter of the time since submission, with a minimum interval of ten seconds.
+Checks continue until settlement, then for a missing MLS response for up to
+seven days from submission. You can also choose **Refresh provider status now**
+under **Deliveries → Transfer and evidence**. Refreshing never resends XML.
+SAPI-SK has no status endpoint. Its acceptance still seals and archives the invoice.
 
 | Signal | Interpretation |
 |---|---|
 | `QUEUED` or `SENDING` | Processing or transfer is in progress. |
-| `SENT` | The receiving access point acknowledged the AS4 transfer. |
-| `FAILED` | The transfer failed. Check the recorded reason with the provider. |
-| `ISSUED` | The provider recorded a document without transferring it. |
-| MLS | A separate message-level response may be positive, negative or absent. A negative MLS can follow a successful AS4 transfer. |
-| Sandbox | The provider simulated the result. No production delivery occurred. |
+| `SENT` | The receiving access point acknowledged the AS4 transfer. Production invoices are sealed and archived. |
+| `FAILED` | The production invoice was issued and remains sealed. Give the buyer the same XML from the legal archive another way, for example by email. |
+| `ISSUED` | The provider stored the document without sending it. You can unlock it. |
+| MLS | A separate message-level response may be positive, negative or absent. A negative MLS shows a warning and keeps the seal. |
+| Sandbox | Both SENT and FAILED end as Tested. You can unlock the record or send it through a production channel. Neither result seals or archives the invoice. |
 
 Neither AS4 nor MLS establishes business approval, payment or tax reporting.
 **Tax reporting remains unconfirmed.** Check the provider's records separately.
@@ -235,8 +237,8 @@ and routing. The latest stored JSON and available receipt XML can be saved
 from the detail panel. Status history shows up to 50 entries. Kompress
 checks stored evidence digests on retrieval. It does not validate the
 provider's XML signature or certify retention. E-invoicing requires the legal
-archive module. Kompress automatically archives the original XML on provider
-acceptance and on receipt, even when import fails. Retention runs through
+archive module. Kompress automatically archives the original XML when a production
+transfer settles, on SAPI-SK acceptance and on receipt, even when import fails. Retention runs through
 31 December ten years after the latest issue, tax point or delivery year
 in the XML. Without a readable date, Kompress uses the current year.
 
@@ -286,14 +288,16 @@ Peppol ID and credentials as **eFaktúra**. Receive only on **eFaktúra**.
 ## Recovering an outgoing submission
 
 The server saves the XML and attempt before transmission, then records the
-provider response before archiving. Acceptance means the provider took the
-submission for processing. If archiving fails, the next check, send, receive or
-reconciliation in this profile retries it automatically. **Retry archiving**
+provider response before archiving. Correct issued invoices with a credit
+note or a 384 correction using a new number. After immediate refusal you can
+unlock, correct, check and manually send again. If the provider reports a
+duplicate pointing to a refused or tested attempt on the same record, assign
+a new number. The server retries incomplete settlement automatically. **Retry archiving**
 in Deliveries also retries immediately. Both use the saved XML without
 sending the invoice again.
 
-An uncertain result blocks a new submission. A failed iPoštár
-submission can reuse the original key only with the same route, record
+An uncertain result blocks a new submission. An iPoštár
+submission with an unknown transport outcome can reuse the original key only with the same route, record
 and request bytes. The full 10 minute submission timeout must fit
 inside the original 30 day window. A retry has its own history row and never
 extends that window. SAPI-SK sends require reconciliation.
@@ -303,7 +307,7 @@ using **Record provider confirmation**. A duplicate invoice reference
 alone cannot confirm that the original XML matches. Supply the provider
 document ID for an acceptance and record the supporting reference. For
 iPoštár, Kompress also retrieves and matches the original XML and routing
-before recording acceptance. A pending attempt becomes eligible for
+before applying the verified transfer result. A pending attempt becomes eligible for
 verification after 15 minutes. Time alone never releases it.
 
 Reconciliation requires read access to every original source and update
@@ -323,7 +327,7 @@ identity, review integration, inbox checkpoints and delivery tracking.
 `PROTOCOL_SAPI_SK` with `client_id` and `client_secret`. Pass
 `disabled = true` explicitly when saving a channel for discovery.
 `TestChannel` returns the participant, environment and inbox access.
-`SyncDelivery` refreshes one accepted submission. `GetDeliveryEvidence`
+`SyncDelivery` refreshes one submitted, accepted or tested delivery. `GetDeliveryEvidence`
 reads stored data without contacting the provider.
 
 The [iPoštár API guide](https://ipostar.app/vyvojari) does not give a
