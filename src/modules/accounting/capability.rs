@@ -710,7 +710,6 @@ impl Capability for AccountingCapability {
                         table.table_definition_id,
                         record_id()?,
                         context.revision,
-                        context.previous,
                         change,
                     )
                     .await?

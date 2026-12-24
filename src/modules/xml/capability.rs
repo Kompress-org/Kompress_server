@@ -106,11 +106,16 @@ impl Capability for XmlCapability {
             return Ok(());
         };
         if phase == DefinitionPhase::BeforeDelete {
-            let used: bool = sqlx::query_scalar!(
-                r#"SELECT EXISTS (SELECT 1 FROM xml_mappings WHERE table_id = $1)
-                     OR EXISTS (SELECT 1 FROM xml_mapping_nodes WHERE repeat_table_id = $1) AS "exists!""#,
-                table_id,
+            let used: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM xml_mappings WHERE table_id = $1)
+                     OR EXISTS (SELECT 1 FROM xml_mapping_nodes WHERE repeat_table_id = $1)
+                     OR EXISTS (
+                         SELECT 1 FROM xml_mapping_nodes node
+                         JOIN table_definition_links link ON link.column_id = node.via_column_id
+                         WHERE link.linked_table_id = $1
+                     )",
             )
+            .bind(table_id)
             .fetch_one(&mut **tx)
             .await
             .map_err(crate::error::internal)?;

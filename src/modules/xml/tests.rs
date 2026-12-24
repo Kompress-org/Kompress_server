@@ -90,6 +90,7 @@ fn invoice_mapping() -> Mapping {
             node(
                 "cac:Line",
                 Source::Repeat {
+                    via: None,
                     table: table(2, "invoice_lines"),
                     link: link(2, "1", "Invoice", invoices),
                 },
@@ -357,6 +358,7 @@ fn mappings_that_cannot_work_are_rejected() {
     wrong_link.nodes.push(node(
         "cac:Other",
         Source::Repeat {
+            via: None,
             table: table(2, "invoice_lines"),
             link: column(2, "2", "Item"),
         },
@@ -365,6 +367,7 @@ fn mappings_that_cannot_work_are_rejected() {
     indexed_repeat.nodes.push(node(
         "cac:Other[2]",
         Source::Repeat {
+            via: None,
             table: table(2, "invoice_lines"),
             link: link(2, "1", "Invoice", table(1, "invoices")),
         },
@@ -1165,6 +1168,61 @@ pub(crate) mod database {
                 ..saved
             }
         );
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn linked_repeat_survives_blueprint_and_shares_nested_children(pool: sqlx::PgPool) {
+        use crate::modules::xml::blueprint;
+
+        let (db, _) = setup(&pool, &["xml"]).await;
+        create_table(&db, "batches", &[("Name", "text")]).await;
+        create_table(&db, "sets", &[("Name", "text")]).await;
+        create_table(&db, "choices", &[("Batch", "link(batches)"), ("Set", "link(sets)")]).await;
+        create_table(&db, "parts", &[("Owner", "link(sets)"), ("Name", "text")]).await;
+        create_table(&db, "details", &[("Part", "link(parts)"), ("Name", "text")]).await;
+        let batch = insert(&db, "batches", &[("Name", "Batch")]).await;
+        let other = insert(&db, "sets", &[("Name", "Other")]).await.to_string();
+        let set = insert(&db, "sets", &[("Name", "Shared")]).await.to_string();
+        for _ in 0..2 {
+            insert(&db, "choices", &[("Batch", &batch.to_string()), ("Set", &set)]).await;
+        }
+        insert(&db, "parts", &[("Owner", &other), ("Name", "Excluded")]).await;
+        let part = insert(&db, "parts", &[("Owner", &set), ("Name", "Included")]).await;
+        insert(&db, "details", &[("Part", &part.to_string()), ("Name", "Nested")]).await;
+        let node = |path: &str, table: &str, column: &str| api::XmlMappingNode {
+            path: path.into(), repeat_table: table.into(), column: column.into(), ..Default::default()
+        };
+        let mut mapping = api::XmlMapping {
+            profile_name: PROFILE.into(), name: "Parts list".into(), table_name: "batches".into(),
+            root_element: "Batch".into(),
+            nodes: vec![
+                node("Choice", "choices", "Batch"),
+                api::XmlMappingNode { via_column: "Set".into(), ..node("Choice/Part", "parts", "Owner") },
+                node("Choice/Part/Name", "", "Name"),
+                node("Choice/Part/Detail", "details", "Part"),
+                node("Choice/Part/Detail/Name", "", "Name"),
+            ],
+            ..Default::default()
+        };
+        mapping.nodes[1].direction = api::XmlDirection::Import.into();
+        assert!(service::put_mapping(&db, mapping.clone()).await.is_err());
+        mapping.nodes[1].direction = api::XmlDirection::Both.into();
+        service::put_mapping(&db, mapping).await.unwrap();
+        rename(&db, "choices", "Set", "Selected").await;
+        let mut connection = pool.acquire().await.unwrap();
+        let schema = service::require_enabled(&mut connection, PROFILE).await.unwrap();
+        let portable = blueprint::capture(&mut connection, schema).await.unwrap();
+        assert_eq!(portable[0].nodes[1].via_column, "Selected");
+        drop(connection);
+        service::delete_mapping(&db, PROFILE, "Parts list").await.unwrap();
+        blueprint::apply(&mut *pool.acquire().await.unwrap(), schema, PROFILE, &portable).await.unwrap();
+        let template = service::template(&db, PROFILE, "Parts list").await.unwrap();
+        assert!(template.read_tables().contains("sets"));
+        assert!(!template.scopes[2].direction.imports());
+        let xml = export(&db, "Parts list", batch).await;
+        assert_eq!(xml.matches("<Name>Included</Name>").count(), 2);
+        assert_eq!(xml.matches("<Name>Nested</Name>").count(), 2);
+        assert!(!xml.contains("Excluded"));
     }
 
     #[sqlx::test(migrations = false)]

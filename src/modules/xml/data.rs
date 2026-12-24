@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 use tonic::Status;
 use uuid::Uuid;
 
-use super::template::{Template, Value};
+use super::template::Template;
 use super::write::Record;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
@@ -190,10 +190,25 @@ impl Loader<'_> {
                 .link
                 .as_deref()
                 .expect("a child scope has a link");
+            let mut positions = HashMap::<i64, Vec<usize>>::new();
+            for (position, record) in records.iter_mut().enumerate() {
+                record.children.insert(child, Vec::new());
+                let key = match &child_scope.via {
+                    Some(via) if record.linked.contains_key(via) => {
+                        record.values.get(via).and_then(|id| id.parse().ok())
+                    }
+                    Some(_) => None,
+                    None => Some(ids[position]),
+                };
+                if let Some(key) = key {
+                    positions.entry(key).or_default().push(position);
+                }
+            }
+            let keys = positions.keys().copied().collect::<Vec<_>>();
             let rows = self
                 .reader(connection, child_scope.table_id)
                 .await?
-                .rows(connection, link, &ids)
+                .rows(connection, link, &keys)
                 .await?;
             let parents = rows
                 .iter()
@@ -205,20 +220,12 @@ impl Loader<'_> {
                 .collect();
             // Recursion needs the indirection of a box.
             let children = Box::pin(self.records(connection, child, rows)).await?;
-            let position = ids
-                .iter()
-                .enumerate()
-                .map(|(position, id)| (*id, position))
-                .collect::<HashMap<_, _>>();
-            for record in &mut records {
-                record.children.insert(child, Vec::new());
-            }
             for (parent, row) in parents.into_iter().zip(children) {
-                records[position[&parent]]
-                    .children
-                    .get_mut(&child)
-                    .expect("every record has the child scope")
-                    .push(row);
+                let (last, others) = positions[&parent].split_last().expect("a matching parent");
+                for &position in others {
+                    records[position].children.get_mut(&child).unwrap().push(row.clone());
+                }
+                records[*last].children.get_mut(&child).unwrap().push(row);
             }
         }
         Ok(records)
@@ -244,30 +251,6 @@ pub(crate) async fn load_record(
         .into_iter()
         .next()
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-60de363f3674"))?;
-    let mut records = loader.records(connection, 0, vec![(id, values)]).await?;
-    Ok(records.remove(0))
-}
-
-/// Project just the direct child text of a locked row through the same
-/// links as a live export, without rereading the updated row.
-pub(crate) async fn root_text_record(
-    connection: &mut PgConnection,
-    template: &Template,
-    id: i64,
-    row: &PhysicalRow<Cell>,
-) -> Result<Record, Status> {
-    let mut loader = Loader {
-        template,
-        readers: HashMap::new(),
-    };
-    let values = template.root.children.iter().filter_map(|element| {
-        let input = match element.text.export.as_ref()? {
-            Value::Column { physical, .. } => physical,
-            Value::Linked { via, .. } => via,
-            Value::Constant(_) => return None,
-        };
-        row.get(input).map(|value| (input.clone(), value.to_string()))
-    }).collect();
     let mut records = loader.records(connection, 0, vec![(id, values)]).await?;
     Ok(records.remove(0))
 }

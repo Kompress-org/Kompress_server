@@ -10,15 +10,17 @@ use std::collections::{BTreeSet, HashMap};
 use tonic::Status;
 
 use super::invalid_mapping;
-use super::mapping::{Direction, Mapping, Source, TableRef};
-use super::path::{Name, Namespaces, Step};
+use super::mapping::{ColumnRef, Direction, Mapping, Source, TableRef};
+use super::path::{Name, Namespaces, Path, Step};
 
 #[derive(Clone, Debug)]
 pub(crate) struct Scope {
     pub table_id: i64,
     pub table_name: String,
-    /// Physical column of this scope's table that links to the parent row.
+    /// Physical link column on the repeating table.
     pub link: Option<String>,
+    /// Optional physical link on the parent that selects the same target.
+    pub via: Option<String>,
     pub parent: Option<usize>,
     /// Which ways rows of this scope travel. A repeat inside another repeat
     /// keeps only what the outer one allows.
@@ -28,6 +30,24 @@ pub(crate) struct Scope {
     pub linked: Vec<(String, TableRef)>,
     /// Indexes into the mapping for values exported in this scope.
     pub export_nodes: Vec<usize>,
+}
+
+impl Scope {
+    fn linked_table<'a>(&mut self, via: &'a ColumnRef, path: &Path) -> Result<&'a TableRef, Status> {
+        if via.table_id != self.table_id {
+            return Err(invalid_mapping(format!(
+                "'{path}': link '{}' is not in table '{}'", via.name, self.table_name
+            )));
+        }
+        let target = via.links_to.as_ref().ok_or_else(|| {
+            invalid_mapping(format!("'{path}': column '{}' is not a link", via.name))
+        })?;
+        let linked = (via.physical.clone(), target.clone());
+        if !self.linked.contains(&linked) {
+            self.linked.push(linked);
+        }
+        Ok(target)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,6 +141,7 @@ impl Template {
             table_id: mapping.table.id,
             table_name: mapping.table.name.clone(),
             link: None,
+            via: None,
             parent: None,
             direction: Direction::Both,
             linked: Vec::new(),
@@ -133,13 +154,13 @@ impl Template {
             .nodes
             .iter()
             .filter_map(|node| match &node.source {
-                Source::Repeat { table, link } => Some((node, table, link)),
+                Source::Repeat { table, link, via } => Some((node, table, link, via)),
                 _ => None,
             })
             .collect::<Vec<_>>();
-        repeats.sort_by_key(|(node, _, _)| node.path.elements.len());
+        repeats.sort_by_key(|(node, ..)| node.path.elements.len());
         let mut scope_by_path: HashMap<Vec<Step>, usize> = HashMap::new();
-        for (node, table, link) in repeats {
+        for (node, table, link, via) in repeats {
             if node.path.attribute.is_some() || node.path.elements.is_empty() {
                 return Err(invalid_mapping(format!(
                     "'{}': only an element can repeat",
@@ -170,10 +191,16 @@ impl Template {
                     node.path, link.name, table.name
                 )));
             }
-            if link.links_to.as_ref().map(|target| target.id) != Some(scopes[parent].table_id) {
+            let (target_id, target_name) = if let Some(via) = via {
+                let target = scopes[parent].linked_table(via, &node.path)?;
+                (target.id, target.name.as_str())
+            } else {
+                (scopes[parent].table_id, scopes[parent].table_name.as_str())
+            };
+            if link.links_to.as_ref().map(|target| target.id) != Some(target_id) {
                 return Err(invalid_mapping(format!(
                     "'{}': column '{}' must link to table '{}'",
-                    node.path, link.name, scopes[parent].table_name
+                    node.path, link.name, target_name
                 )));
             }
             let direction = node
@@ -185,11 +212,19 @@ impl Template {
                         node.path
                     ))
                 })?;
+            let direction = if via.is_some() {
+                direction.within(Direction::Export).ok_or_else(|| {
+                    invalid_mapping(format!("'{}': a linked repeat is export only", node.path))
+                })?
+            } else {
+                direction
+            };
             scope_by_path.insert(node.path.elements.clone(), scopes.len());
             scopes.push(Scope {
                 table_id: table.id,
                 table_name: table.name.clone(),
                 link: Some(link.physical.clone()),
+                via: via.as_ref().map(|column| column.physical.clone()),
                 parent: Some(parent),
                 direction,
                 linked: Vec::new(),
@@ -287,27 +322,12 @@ impl Template {
                     column,
                     default,
                 } => {
-                    if via.table_id != scope_table.table_id {
-                        return Err(invalid_mapping(format!(
-                            "'{}': link '{}' is not in table '{}'",
-                            node.path, via.name, scope_table.table_name
-                        )));
-                    }
-                    let Some(target) = &via.links_to else {
-                        return Err(invalid_mapping(format!(
-                            "'{}': column '{}' is not a link",
-                            node.path, via.name
-                        )));
-                    };
+                    let target = scopes[scope].linked_table(via, &node.path)?;
                     if column.table_id != target.id {
                         return Err(invalid_mapping(format!(
                             "'{}': column '{}' is not in table '{}'",
                             node.path, column.name, target.name
                         )));
-                    }
-                    let linked = (via.physical.clone(), target.clone());
-                    if !scopes[scope].linked.contains(&linked) {
-                        scopes[scope].linked.push(linked);
                     }
                     (
                         Value::Linked {

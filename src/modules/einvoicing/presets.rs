@@ -41,9 +41,8 @@ pub(super) fn peppol_reference_issue(document: &XmlElement) -> Option<Issue> {
 pub(crate) fn all() -> Vec<Preset> {
     vec![Preset {
         name: "sk-efaktura-peppol-bis3".into(),
-        description: "Slovak eFaktúra: Peppol BIS Billing 3.0 invoices and credit notes with parties, lines and \
-                      VAT breakdown tables, the XML mapping, the format rules and a channel to \
-                      your access point"
+        description: "Slovak eFaktúra for Peppol BIS Billing 3.0 invoices, credit notes and corrections \
+                      with tables, XML mappings, format rules and delivery channels"
             .into(),
         blueprint_json: SK_EFAKTURA.into(),
     }]

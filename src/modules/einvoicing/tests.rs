@@ -142,6 +142,9 @@ pub(super) mod database {
     const CREDIT_NOTE_FORMAT: &str = "Peppol BIS Billing 3.0 credit note (SK eFaktúra)";
     const CREDIT_NOTE_MAPPING: &str = "Peppol credit note";
     const CREDIT_NOTE_CHANNEL: &str = "eFaktúra dobropis";
+    const CORRECTION_FORMAT: &str = "Peppol BIS Billing 3.0 correction (SK eFaktúra)";
+    const CORRECTION_MAPPING: &str = "Peppol correction";
+    const CORRECTION_CHANNEL: &str = "eFaktúra oprava";
 
     fn node(path: &str, column: &str) -> xml_api::XmlMappingNode {
         xml_api::XmlMappingNode {
@@ -393,8 +396,8 @@ pub(super) mod database {
             super::rule(
                 "cbc:InvoiceTypeCode",
                 false,
-                &["380", "383", "384", "386", "389"],
-                Warning,
+                &["380", "383", "386", "389"],
+                Error,
             ),
             required("cbc:DocumentCurrencyCode"),
         ];
@@ -471,6 +474,54 @@ pub(super) mod database {
             deadline_path: "cac:Delivery/cbc:ActualDeliveryDate".into(),
             deadline_days: 15,
         }
+    }
+
+    fn correction_mapping(profile: &str) -> xml_api::XmlMapping {
+        let mut mapping = peppol_mapping(profile);
+        mapping.name = CORRECTION_MAPPING.into();
+        mapping.table_name = "einvoice_corrections".into();
+        for node in &mut mapping.nodes {
+            if node.path == "cbc:InvoiceTypeCode" {
+                *node = constant("cbc:InvoiceTypeCode", "384");
+            } else if !node.repeat_table.is_empty() {
+                node.via_column = "Original invoice".into();
+                node.direction = xml_api::XmlDirection::Export.into();
+            } else if matches!(node.via_column.as_str(), "Seller" | "Buyer")
+                && matches!(node.column.as_str(), "Name" | "Street" | "City" | "Postal code")
+            {
+                node.column = format!("{} {}", node.via_column, node.column.to_lowercase());
+                node.via_column.clear();
+            }
+        }
+        mapping
+    }
+
+    fn correction_format() -> api::Format {
+        use api::Severity::Error;
+        let mut format = peppol_format();
+        format.name = CORRECTION_FORMAT.into();
+        format.description = "Slovak Peppol BIS Billing 3.0 correction of nonfinancial invoice details.".into();
+        for rule in &mut format.rules {
+            if rule.path == "cbc:InvoiceTypeCode" && !rule.required {
+                rule.allowed_values = vec!["384".into()];
+            } else if rule.path.ends_with("/cac:Country/cbc:IdentificationCode") {
+                rule.allowed_values = vec!["SK".into()];
+            }
+        }
+        // A required child is checked once per occurrence of its parent.
+        for path in [
+            "cac:BillingReference",
+            "cac:BillingReference/cac:InvoiceDocumentReference",
+            "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID",
+        ] {
+            format.rules.push(super::rule(path, true, &[], Error));
+        }
+        for party in ["AccountingSupplierParty", "AccountingCustomerParty"] {
+            for suffix in ["", "/cac:PostalAddress", "/cac:PostalAddress/cac:Country"] {
+                format.rules.push(super::rule(&format!("cac:{party}/cac:Party{suffix}"), true, &[], Error));
+            }
+        }
+        format
     }
 
     fn credit_note_path(path: &str) -> String {
@@ -599,6 +650,46 @@ pub(super) mod database {
         )
         .await
         .unwrap();
+    }
+
+    async fn create_corrections(db: &DatabaseContext) {
+        let mut columns = vec![
+            td::ColumnDefinition { name: "Number".into(), field_type: "text".into(), ..Default::default() },
+            td::ColumnDefinition { name: "Issue date".into(), field_type: "date".into(), ..Default::default() },
+            td::ColumnDefinition {
+                name: "Original invoice".into(), field_type: "link(einvoices)".into(),
+                link_mode: td::LinkMode::Copied.into(), ..Default::default()
+            },
+        ];
+        let mut copy = |name: &str, link: &str, source: &str, overridable: bool| {
+            columns.push(td::ColumnDefinition {
+                name: name.into(),
+                link_mode: if matches!(name, "Seller" | "Buyer") { td::LinkMode::Copied } else { td::LinkMode::Lookup }.into(),
+                linked_value: Some(td::LinkedValueDefinition {
+                    link_column: link.into(), source_column: source.into(),
+                    mode: td::LinkMode::Copied.into(), overridable,
+                }),
+                ..Default::default()
+            });
+        };
+        copy("Original invoice number", "Original invoice", "Number", false);
+        copy("Original issue date", "Original invoice", "Issue date", false);
+        for name in ["Currency code", "Tax exclusive total", "Tax total", "Tax inclusive total",
+            "Due date", "Delivery date", "Payment means", "Seller", "Buyer"]
+        {
+            copy(name, "Original invoice", name, false);
+        }
+        for name in ["Note", "Buyer reference", "Order reference", "Payment ID", "IBAN", "Payment provider ID"] {
+            copy(name, "Original invoice", name, true);
+        }
+        for party in ["Seller", "Buyer"] {
+            for field in ["Name", "Street", "City", "Postal code"] {
+                copy(&format!("{party} {}", field.to_lowercase()), party, field, true);
+            }
+        }
+        crate::table_definition::post_table_definition(db, td::PostTableDefinitionRequest {
+            profile_name: PROFILE.into(), table_name: "einvoice_corrections".into(), columns, ..Default::default()
+        }).await.unwrap();
     }
 
     async fn require_currency(db: &DatabaseContext, table: &str) {
@@ -764,6 +855,7 @@ pub(super) mod database {
             ],
         )
         .await;
+        create_corrections(db).await;
         require_currency(db, "einvoices").await;
         require_currency(db, "einvoice_credit_notes").await;
         for (table, column, script) in FORMULAS {
@@ -790,11 +882,14 @@ pub(super) mod database {
         crate::modules::xml::service::put_mapping(db, credit_note_mapping(PROFILE))
             .await
             .unwrap();
+        crate::modules::xml::service::put_mapping(db, correction_mapping(PROFILE)).await.unwrap();
+        service::put_format(db, correction_format()).await.unwrap();
         service::put_format(db, peppol_format()).await.unwrap();
         service::put_format(db, credit_note_format()).await.unwrap();
         for (name, format, mapping) in [
             (CHANNEL, FORMAT, MAPPING),
             (CREDIT_NOTE_CHANNEL, CREDIT_NOTE_FORMAT, CREDIT_NOTE_MAPPING),
+            (CORRECTION_CHANNEL, CORRECTION_FORMAT, CORRECTION_MAPPING),
         ] {
             service::put_channel(
                 db,
@@ -872,6 +967,9 @@ pub(super) mod database {
         let mut exported: serde_json::Value =
             serde_json::from_str(&export_blueprint(&db, PROFILE).await).unwrap();
         exported["source_profile"] = "sk_efaktura".into();
+        let channels = exported["profile"]["einvoicing"]["channels"].as_array().unwrap();
+        assert_eq!(channels.iter().map(|channel| channel["name"].as_str().unwrap()).collect::<Vec<_>>(),
+            [CHANNEL, CREDIT_NOTE_CHANNEL, CORRECTION_CHANNEL]);
         if std::env::var_os("UPDATE_EINVOICING_PRESETS").is_some() {
             std::fs::write(
                 concat!(
@@ -1050,13 +1148,19 @@ pub(super) mod database {
 
     /// Types over values that a formula or an original filled in. Empty clears.
     async fn type_over(db: &DatabaseContext, table: &str, id: i64, typed: &[(&str, &str)]) {
+        try_type_over(db, PROFILE, table, id, typed).await.unwrap();
+    }
+
+    async fn try_type_over(
+        db: &DatabaseContext, profile: &str, table: &str, id: i64, typed: &[(&str, &str)],
+    ) -> Result<(), tonic::Status> {
         use crate::catalog::shared::{cell::Cell, column_mapping, table_resolution};
         use common::proto::kompress::{common::CellWrite, tables_data as data};
 
-        let table_id = table_resolution::resolve_visible_table(db, PROFILE, table).await.unwrap().table_definition_id;
+        let table_id = table_resolution::resolve_visible_table(db, profile, table).await.unwrap().table_definition_id;
         let columns = column_mapping::load_table_column_mappings(db, table_id, &[]).await.unwrap();
         let filled = crate::tables_data::operations::value_overrides::targets(&**db, table_id).await.unwrap();
-        let expected_revision = values(db, PROFILE, table, id, &["row_revision"]).await[0].parse().unwrap();
+        let expected_revision = values(db, profile, table, id, &["row_revision"]).await[0].parse().unwrap();
         let data = typed.iter().map(|(name, value)| {
             let column = columns.iter().find(|column| column.display_name == *name).unwrap();
             let cell = Cell::parse(value, &column.field_type, column.currency.as_deref().or(Some("EUR")), name).unwrap().to_proto();
@@ -1065,8 +1169,9 @@ pub(super) mod database {
         }).collect();
         let (indexer, _receiver) = mpsc::channel(64);
         crate::tables_data::operations::put_table_data(db, data::PutTableDataRequest {
-            profile_name: PROFILE.into(), table_name: table.into(), id, expected_revision, data,
-        }, &indexer).await.unwrap();
+            profile_name: profile.into(), table_name: table.into(), id, expected_revision, data,
+        }, &indexer).await?;
+        Ok(())
     }
 
     async fn insert_party(db: &DatabaseContext, profile: &str, values: [&str; 9]) -> i64 {
@@ -1368,6 +1473,67 @@ pub(super) mod database {
     }
 
     #[sqlx::test(migrations = false)]
+    async fn preset_correction_reuses_the_original_amounts_and_lines(pool: sqlx::PgPool) {
+        let (db, writer) = setup(&pool, &[]).await;
+        let profile = "corrections";
+        import_blueprint(&db, profile, presets::SK_EFAKTURA, writer.actor).await;
+        service::put_channel(&db, api::Channel {
+            profile_name: profile.into(), name: CORRECTION_CHANNEL.into(),
+            format: CORRECTION_FORMAT.into(), mapping: CORRECTION_MAPPING.into(),
+            ..outgoing_sapi_channel("https://sender.invalid".into())
+        }).await.unwrap();
+        let invoice = fill_invoice(&db, profile, "2020123456").await;
+        let table = "einvoice_corrections";
+        let id = insert(&db, profile, table, &[
+            ("Number", "OP-1"), ("Issue date", "2027-01-10"), ("Original invoice", &invoice.to_string()),
+        ]).await;
+        assert_eq!(values(&db, profile, table, id, &["Buyer street", "Seller name"]).await,
+            ["Dlhá 2", "Dodávateľ s.r.o."]);
+        try_type_over(&db, profile, table, id, &[("Buyer street", "Nová 8")]).await.unwrap();
+        let error = try_type_over(&db, profile, table, id, &[("Tax total", "1.00")]).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        let checked = service::check_document(&db, &api::CheckDocumentRequest {
+            profile_name: profile.into(), channel: CORRECTION_CHANNEL.into(), record_id: id, ..Default::default()
+        }, date(2027, 1, 10)).await.unwrap();
+        assert!(checked.can_send, "{:?}", checked.issues);
+        if let Some(report) = checked.official_validation {
+            assert!(report.issues.iter().all(|issue| issue.severity() != api::Severity::Error), "{report:?}");
+        }
+        let expected = EXPECTED
+            .replace("FA-2027-0001", "OP-1")
+            .replace("<cbc:IssueDate>2027-01-05", "<cbc:IssueDate>2027-01-10")
+            .replace(">380<", ">384<")
+            .replace("Dlhá 2", "Nová 8")
+            .replace("  <cac:AccountingSupplierParty>", r#"  <cac:BillingReference>
+    <cac:InvoiceDocumentReference>
+      <cbc:ID>FA-2027-0001</cbc:ID>
+      <cbc:IssueDate>2027-01-05</cbc:IssueDate>
+    </cac:InvoiceDocumentReference>
+  </cac:BillingReference>
+  <cac:AccountingSupplierParty>"#);
+        assert_eq!(checked.xml, expected);
+        let format = super::Format::from_proto(&service::get_format(&db, CORRECTION_FORMAT).await.unwrap()).unwrap();
+        for invalid in [expected.replace(">SK<", ">CZ<"), expected.replace(">FA-2027-0001<", "><")] {
+            assert!(!format.check(&super::parse(&invalid).unwrap(), date(2027, 1, 10)).can_send());
+        }
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn preset_rejects_an_ordinary_invoice_with_type_384(pool: sqlx::PgPool) {
+        let (db, writer) = setup(&pool, &[]).await;
+        let profile = "ordinary";
+        import_blueprint(&db, profile, presets::SK_EFAKTURA, writer.actor).await;
+        let invoice = fill_invoice(&db, profile, "2020123456").await;
+        try_type_over(&db, profile, "einvoices", invoice, &[("Type code", "384")]).await.unwrap();
+        let checked = service::check_document(&db, &api::CheckDocumentRequest {
+            profile_name: profile.into(), channel: CHANNEL.into(), record_id: invoice, ..Default::default()
+        }, date(2027, 1, 10)).await.unwrap();
+        assert!(!checked.can_send);
+        assert!(checked.issues.iter().any(|issue| issue.path == "cbc:InvoiceTypeCode"
+            && issue.severity() == api::Severity::Error));
+    }
+
+    #[sqlx::test(migrations = false)]
     async fn a_credit_note_is_sent_only_with_the_original_invoice_number(pool: sqlx::PgPool) {
         let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
         build_preset(&db).await;
@@ -1450,25 +1616,11 @@ pub(super) mod database {
     /// The invoice `EXPECTED` renders, in `profile`'s preset tables, sent by
     /// `seller` (its electronic address).
     async fn fill_invoice(db: &DatabaseContext, profile: &str, seller: &str) -> i64 {
-        fill_document(db, profile, seller, "FA-2027-0001", None).await
-    }
-
-    async fn fill_document(
-        db: &DatabaseContext, profile: &str, seller: &str, number: &str, original: Option<&str>,
-    ) -> i64 {
-        fill_document_with_provider(db, profile, seller, number, original, "").await
-    }
-
-    async fn fill_document_with_provider(
-        db: &DatabaseContext, profile: &str, seller: &str, number: &str,
-        original: Option<&str>, provider_id: &str,
-    ) -> i64 {
-        fill_document_in(db, profile, seller, number, original, provider_id, "EUR").await
+        fill_document_in(db, profile, seller, "EUR").await
     }
 
     async fn fill_document_in(
-        db: &DatabaseContext, profile: &str, seller: &str, number: &str,
-        original: Option<&str>, provider_id: &str, currency: &str,
+        db: &DatabaseContext, profile: &str, seller: &str, currency: &str,
     ) -> i64 {
         let seller = insert_party(
             db,
@@ -1507,19 +1659,15 @@ pub(super) mod database {
             profile,
             "einvoices",
             &[
-                ("Number", number),
+                ("Number", "FA-2027-0001"),
                 ("Currency code", if currency == "EUR" { "" } else { currency }),
-                ("Type code", if original.is_some() { "384" } else { "" }),
-                ("Original invoice number", original.unwrap_or_default()),
-                ("Original issue date", if original.is_some() { "2027-01-05" } else { "" }),
-                ("Issue date", if original.is_some() { "2027-01-10" } else { "2027-01-05" }),
+                ("Issue date", "2027-01-05"),
                 ("Due date", "2027-01-19"),
                 ("Delivery date", "2027-01-05"),
-                ("Buyer reference", if original.is_some() { "PO-78" } else { "PO-77" }),
+                ("Buyer reference", "PO-77"),
                 ("Seller", &seller.to_string()),
                 ("Buyer", &buyer.to_string()),
                 ("IBAN", "SK3112000000198742637541"),
-                ("Payment provider ID", provider_id),
                 ("Payment ID", "20270001"),
             ],
         )
@@ -1574,7 +1722,7 @@ pub(super) mod database {
             ("CZK", ["150.00", "34.50", "184.50"]),
             ("JPY", ["150", "35", "185"]),
         ] {
-            let invoice = fill_document_in(&db, profile, "2020123456", "FA-2027-0001", None, "", code).await;
+            let invoice = fill_document_in(&db, profile, "2020123456", code).await;
             assert_eq!(values(&db, profile, "einvoices", invoice, &TOTALS).await, totals);
             let document = xml::export(&db, profile, &template, invoice).await.unwrap();
             if code == "EUR" {
@@ -1596,7 +1744,7 @@ pub(super) mod database {
 
         let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
         build_preset(&db).await;
-        let invoice = fill_document_in(&db, PROFILE, "2020123456", "FA-2027-0001", None, "", "JPY").await;
+        let invoice = fill_document_in(&db, PROFILE, "2020123456", "JPY").await;
         let note = insert(&db, PROFILE, "einvoice_credit_notes", &[
             ("Number", "DB-2027-0001"), ("Issue date", "2027-02-03"), ("Original invoice", &invoice.to_string()),
         ]).await;
@@ -1696,7 +1844,6 @@ pub(super) mod database {
             record_id: invoice,
             document_revision: None,
             resend: false,
-            correction_review_sha256: String::new(),
             archive: false,
         };
         let unsent = service::send_document(&db, &send, None, date(2027, 1, 10))
@@ -1917,7 +2064,6 @@ pub(super) mod database {
         let storage::Reservation { id: pending, .. } = storage::begin_delivery(
             &mut connection,
             storage::BeginDelivery {
-                evidence: Default::default(),
                 channel: &channel,
                 schema_id,
                 table_id: channel.table_id,
@@ -2209,7 +2355,7 @@ pub(super) mod database {
         let attempt = || storage::BeginDelivery {
             channel: &channel, schema_id, table_id: channel.table_id, source_table_ids: &sources,
             record_id, revision: None, xml: &ready.xml, document_sha256: &digest, request_sha256: &digest,
-            evidence: Default::default(), archive_requested: false,
+            archive_requested: false,
         };
         let first = storage::begin_delivery(&mut connection, attempt()).await.unwrap().unwrap();
         let pending = preview().await.unwrap();
@@ -2269,7 +2415,7 @@ pub(super) mod database {
         let attempt = || storage::BeginDelivery {
             channel: &saved, schema_id: schema, table_id: saved.table_id, source_table_ids: &sources,
             record_id: 17, revision: None, xml: EXPECTED, document_sha256: &digest, request_sha256: &digest,
-            evidence: Default::default(), archive_requested: true,
+            archive_requested: true,
         };
         let first = storage::begin_delivery(&mut connection, attempt()).await.unwrap().unwrap();
         storage::finish_delivery(&mut connection, storage::FinishDelivery {
@@ -2522,7 +2668,6 @@ pub(super) mod database {
         let hash = crate::digest::sha256_hex(EXPECTED.as_bytes());
         let sources = [channel.table_id];
         let attempt = || storage::BeginDelivery {
-            evidence: Default::default(),
             channel: &channel, schema_id, table_id: channel.table_id, record_id: 42,
             source_table_ids: &sources, request_sha256: "exact SAPI body",
             revision: Some(&revision), xml: EXPECTED, document_sha256: &hash, archive_requested: false,
@@ -2590,7 +2735,6 @@ pub(super) mod database {
         let channel = storage::load_channel(&mut connection, schema_id, CHANNEL).await.unwrap();
         let hash = crate::digest::sha256_hex(EXPECTED.as_bytes());
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
-            evidence: Default::default(),
             channel: &channel, schema_id, table_id: channel.table_id, record_id: 7,
             revision: None, xml: EXPECTED, document_sha256: &hash, archive_requested: true,
             source_table_ids: &[channel.table_id], request_sha256: "test",
@@ -2770,7 +2914,6 @@ pub(super) mod database {
             record_id: invoice,
             document_revision: None,
             resend: false,
-            correction_review_sha256: String::new(),
             archive: false,
         };
         let delivery = service::send_document(&db, &send, None, date(2027, 1, 10))
@@ -3882,7 +4025,6 @@ pub(super) mod database {
                 record_id: invoice,
                 document_revision: None,
                 resend: false,
-                correction_review_sha256: String::new(),
                 archive: false,
             },
             None,
@@ -3971,188 +4113,17 @@ pub(super) mod database {
     }
 
     #[sqlx::test(migrations = false)]
-    async fn outgoing_correction_reviews_the_payment_provider_separately_from_the_iban(pool: sqlx::PgPool) {
-        let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
-        build_preset(&db).await;
-        let (endpoint, _) = sapi_stub(Box::new(access_point)).await;
-        service::put_channel(&db, outgoing_sapi_channel(endpoint)).await.unwrap();
-        let today = date(2027, 1, 10);
-        let original = fill_document_with_provider(
-            &db, PROFILE, "2020123456", "FA-2027-0001", None, "SUBASKBX",
-        ).await;
-        let sent = service::send_document(&db, &api::SendDocumentRequest {
-            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: original, ..Default::default()
-        }, None, today).await.unwrap();
-        assert_eq!(sent.delivery.unwrap().status(), api::DeliveryStatus::Accepted);
-
-        let correction = fill_document_with_provider(
-            &db, PROFILE, "2020123456", "FIX-BANK", Some("FA-2027-0001"), "0200",
-        ).await;
-        let preview = service::check_document(&db, &api::CheckDocumentRequest {
-            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: correction, ..Default::default()
-        }, today).await.unwrap();
-        assert!(preview.can_send, "{:?}", preview.issues);
-        assert!(preview.xml.contains("<cbc:ID>SK3112000000198742637541</cbc:ID>"));
-        assert!(preview.xml.contains("<cbc:ID>0200</cbc:ID>"));
-        let changes = preview.correction.unwrap().changes;
-        let payment = changes.iter().filter(|change| change.payment_sensitive).collect::<Vec<_>>();
-        assert_eq!(payment.len(), 1);
-        assert_eq!(payment[0].path,
-            "Invoice/cac:PaymentMeans/cac:PayeeFinancialAccount/cac:FinancialInstitutionBranch/cbc:ID");
-        assert_eq!(payment[0].before, "SUBASKBX");
-        assert_eq!(payment[0].after, "0200");
-    }
-
-    #[sqlx::test(migrations = false)]
     async fn an_incomplete_invoice_is_reported_and_not_sent(pool: sqlx::PgPool) {
         let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
         build_preset(&db).await;
         let (endpoint, _) = sapi_stub(Box::new(access_point)).await;
         service::put_channel(&db, outgoing_sapi_channel(endpoint)).await.unwrap();
-        let record_id = fill_document(&db, PROFILE, "", "FA-2027-0001", None).await;
+        let record_id = fill_invoice(&db, PROFILE, "").await;
         let check = service::check_document(&db, &api::CheckDocumentRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id, ..Default::default()
         }, date(2027, 1, 10)).await.unwrap();
         assert!(!check.can_send);
         assert!(check.issues.iter().any(|issue| issue.severity() == api::Severity::Error));
-    }
-
-    #[sqlx::test(migrations = false)]
-    async fn standalone_correction_requires_a_review_of_the_exact_original_and_changes(pool: sqlx::PgPool) {
-        use super::super::review::Sources;
-
-        let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
-        build_preset(&db).await;
-        let (endpoint, _) = sapi_stub(Box::new(access_point)).await;
-        service::put_channel(&db, outgoing_sapi_channel(endpoint)).await.unwrap();
-        let today = date(2027, 1, 10);
-        let original = fill_invoice(&db, PROFILE, "2020123456").await;
-        let correction = fill_document(&db, PROFILE, "2020123456", "FIX-1", Some("FA-2027-0001")).await;
-        let check = |id| api::CheckDocumentRequest {
-            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: id, ..Default::default()
-        };
-        let send = |id, hash: &str| api::SendDocumentRequest {
-            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: id, resend: true,
-            correction_review_sha256: hash.into(), ..Default::default()
-        };
-        // A live original row alone is not evidence.
-        let missing = service::check_document(&db, &check(correction), today).await.unwrap();
-        assert!(!missing.can_send && missing.correction.is_none() && missing.review_sha256.is_empty());
-        let sent = service::send_document(&db, &send(original, ""), None, today).await.unwrap();
-        let source = sent.delivery.unwrap();
-        assert_eq!(source.status(), api::DeliveryStatus::Accepted);
-        let (schema_id, table_id, key, tables): (i64, i64, String, Vec<i64>) = sqlx::query_as(
-            "SELECT schema_id, source_table_id, invoice_number_key, source_table_ids
-             FROM einvoicing_deliveries WHERE id = $1",
-        ).bind(source.id).fetch_one(&pool).await.unwrap();
-        let mut connection = db.acquire().await.unwrap();
-        for sources in [
-            Sources { schema_id, table_id, record_id: original, tables: &tables },
-            Sources { schema_id, table_id, record_id: correction, tables: &[table_id] },
-            Sources { schema_id: -1, table_id, record_id: correction, tables: &tables },
-        ] {
-            assert!(storage::original_invoice(&mut connection, &sources, &key, None).await.unwrap().is_none());
-        }
-        drop(connection);
-        let prior = service::check_document(&db, &check(correction), today).await.unwrap();
-        assert!(prior.can_send, "{:?}", prior.issues);
-        http_channel(&db, "202 Accepted").await;
-        let direct = service::check_document(&db, &check(correction), today).await.unwrap();
-        assert!(!direct.can_send && direct.correction.is_some());
-        assert!(direct.review_sha256.is_empty());
-        let provider_required = crate::i18n::text("server-invoice-provider-required");
-        assert!(direct.issues.iter().any(|issue| issue.message == provider_required
-            && issue.severity() == api::Severity::Error));
-        let bypass = service::send_document(&db, &send(correction, &direct.review_sha256), None, today).await.unwrap();
-        assert!(bypass.delivery.is_none());
-        assert_eq!(bypass.check.unwrap().issues, direct.issues);
-
-        // The provider must still accept the exact reviewed XML. A rejected
-        // validation does not reserve a number or consume a submission key.
-        let (endpoint, seen) = sapi_stub(Box::new(|request, earlier| {
-            if request.path == "/sapi/document/validate" && !earlier.iter().any(|old| old.path == request.path) {
-                return (200, r#"{"valid":false}"#.into());
-            }
-            access_point(request, earlier)
-        })).await;
-        service::put_channel(&db, outgoing_sapi_channel(endpoint)).await.unwrap();
-        let preview = service::check_document(&db, &check(correction), today).await.unwrap();
-        assert!(preview.can_send, "{:?}", preview.issues);
-        assert!(preview.xml.contains("<cbc:InvoiceTypeCode>384</cbc:InvoiceTypeCode>"));
-        assert_eq!(preview.review_sha256.len(), 64);
-        let diff = preview.correction.unwrap();
-        assert_eq!(diff.original_number, "FA-2027-0001");
-        assert_eq!(diff.original_issue_date, "2027-01-05");
-        assert_eq!(diff.original_xml_sha256, crate::digest::sha256_hex(EXPECTED.as_bytes()));
-        assert_eq!(diff.changes.len(), 1);
-        assert_eq!(diff.changes[0].before, "PO-77");
-        assert_eq!(diff.changes[0].after, "PO-78");
-        assert_ne!(prior.review_sha256, preview.review_sha256);
-        for invalid in [send(correction, ""), send(correction, &prior.review_sha256), send(original, &preview.review_sha256)] {
-            let blocked = service::send_document(&db, &invalid, None, today).await.unwrap();
-            assert!(blocked.delivery.is_none() && !blocked.check.unwrap().can_send);
-        }
-        assert!(seen.lock().unwrap().is_empty());
-        let reviewed = send(correction, &preview.review_sha256);
-        let rejected = service::send_document(&db, &reviewed, None, today).await.unwrap();
-        assert!(rejected.delivery.is_none() && !rejected.check.unwrap().can_send);
-        assert!(service::list_deliveries(&db, PROFILE, CHANNEL, correction).await.unwrap().is_empty());
-        let result = service::send_document(&db, &reviewed, None, today).await.unwrap();
-        let delivery = result.delivery.unwrap();
-        assert_eq!(delivery.status(), api::DeliveryStatus::Accepted);
-        let (payload, linked): (String, String) = sqlx::query_as(
-            "SELECT xml, corrects_xml_sha256 FROM einvoicing_deliveries WHERE id = $1",
-        ).bind(delivery.id).fetch_one(&pool).await.unwrap();
-        assert_eq!(payload, preview.xml);
-        assert_eq!(linked, diff.original_xml_sha256);
-        assert!(service::send_document(&db, &reviewed, None, today).await.unwrap().delivery.is_none());
-        {
-            let log = seen.lock().unwrap();
-            let validated: Vec<_> = log.iter().filter(|request| request.path == "/sapi/document/validate").collect();
-            assert_eq!(validated.len(), 2);
-            assert!(validated.iter().all(|request| request.body == payload));
-            assert_eq!(log.iter().filter(|request| request.path == "/sapi/document/send").count(), 1);
-            let submitted: serde_json::Value = serde_json::from_str(&log.last().unwrap().body).unwrap();
-            assert_eq!(submitted["payload"], payload);
-        }
-        // A later mapping edit cannot make an already submitted correction
-        // eligible for ordinary automatic posting under that same source ID.
-        let mut remapped = peppol_mapping(PROFILE);
-        remapped.nodes.iter_mut().find(|node| node.path == "cbc:InvoiceTypeCode").unwrap().column.clear();
-        crate::modules::xml::service::put_mapping(&db, remapped).await.unwrap();
-        let mut tx = db.begin().await.unwrap();
-        let error = super::super::nonfinancial_correction(&mut tx, schema_id, table_id, correction, None).await.unwrap_err();
-        assert_eq!(error.message(), crate::i18n::text("server-correction-reclassified"));
-        tx.rollback().await.unwrap();
-        crate::modules::xml::service::put_mapping(&db, peppol_mapping(PROFILE)).await.unwrap();
-
-        // An ordinary invoice cannot reuse the same pair's correction number.
-        let conflict = fill_document(&db, PROFILE, "2020123456", "FIX-1", None).await;
-        assert!(!service::check_document(&db, &check(conflict), today).await.unwrap().can_send);
-        let unrelated = fill_document(&db, PROFILE, "2020123457", "FIX-1", None).await;
-        let wrong_sender = service::check_document(&db, &check(unrelated), today).await.unwrap();
-        assert!(!wrong_sender.can_send);
-        assert!(wrong_sender.issues.iter().any(|issue| issue.path == CHANNEL
-            && issue.severity() == api::Severity::Error
-            && issue.message.contains("0245:2020123457") && issue.message.contains("0245:2020123456")));
-        let mut other = outgoing_sapi_channel("https://sender.invalid/sapi".into());
-        other.name = "Other participant".into();
-        other.participant_id = "0245:2020123457".into();
-        let other = service::put_channel(&db, other).await.unwrap();
-        let matching = api::CheckDocumentRequest { channel: other.name, ..check(unrelated) };
-        assert!(service::check_document(&db, &matching, today).await.unwrap().can_send);
-        let reused = fill_document(&db, PROFILE, "2020123456", "FA-2027-0001", Some("OTHER")).await;
-        let checked = service::check_document(&db, &check(reused), today).await.unwrap();
-        assert!(checked.issues.iter().any(|issue| issue.message == crate::i18n::text("server-correction-number")));
-
-        let (endpoint, _) = sapi_stub(Box::new(access_point)).await;
-        service::put_channel(&db, outgoing_sapi_channel(endpoint)).await.unwrap();
-        let second = fill_invoice(&db, PROFILE, "2020123456").await;
-        let sent = service::send_document(&db, &send(second, ""), None, today).await.unwrap();
-        assert_eq!(sent.delivery.unwrap().status(), api::DeliveryStatus::Accepted);
-        let ambiguous = fill_document(&db, PROFILE, "2020123456", "FIX-2", Some("FA-2027-0001")).await;
-        let checked = service::check_document(&db, &check(ambiguous), today).await.unwrap();
-        assert!(!checked.can_send && checked.correction.is_none());
     }
 
     #[sqlx::test(migrations = false)]
@@ -4198,7 +4169,6 @@ pub(super) mod database {
             record_id: invoice,
             document_revision: None,
             resend: false,
-            correction_review_sha256: String::new(),
             archive: false,
         };
         let sent = service::send_document(&db, &send, None, date(2027, 1, 10))
@@ -4257,7 +4227,6 @@ pub(super) mod database {
         let storage::Reservation { id: pending, .. } = storage::begin_delivery(
             &mut connection,
             storage::BeginDelivery {
-                evidence: Default::default(),
                 channel: &channel,
                 schema_id,
                 table_id: channel.table_id,
