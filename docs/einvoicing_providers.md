@@ -285,7 +285,7 @@ Peppol ID and credentials as **eFaktúra**. Receive only on **eFaktúra**.
 
 The server saves the XML and attempt before transmission, then records the
 provider response before archiving. Acceptance means the provider took the
-submission for processing. If archiving fails, the next send, receive or
+submission for processing. If archiving fails, the next check, send, receive or
 reconciliation in this profile retries it automatically. **Retry archiving**
 in Deliveries also retries immediately. Both use the saved XML without
 sending the invoice again.
