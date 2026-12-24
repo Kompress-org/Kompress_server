@@ -203,9 +203,8 @@ async fn prepare(
         Operation::Check(actor) => row_lifecycle::freeze_for_check(tx, profile, &root.table_name, record_id, actor).await?,
         Operation::Send => storage::lock_source(tx, root.table_id, record_id).await?.1,
     };
-    let awaiting_delivery = freeze_state == FreezeState::Frozen
-        && crate::tables_data::row_locks::list_row_locks(tx, schema_id, root.table_id, record_id)
-            .await?.iter().any(|lock| lock.awaiting_delivery());
+    let locks = crate::tables_data::row_locks::list_row_locks(tx, schema_id, root.table_id, record_id).await?;
+    let awaiting_delivery = freeze_state == FreezeState::Frozen && storage::awaiting_delivery(tx, &locks).await?;
     let source_table_ids: Vec<_> = template.scopes.iter().flat_map(|scope| {
         std::iter::once(scope.table_id).chain(scope.linked.iter().map(|(_, table)| table.id))
     }).collect::<std::collections::BTreeSet<_>>().into_iter().collect();

@@ -2260,6 +2260,20 @@ pub(super) mod database {
         unlock(&db, PROFILE, "einvoices", record_id, revision().await, actor, "", None, "", true).await.unwrap();
         type_over(&db, "einvoices", record_id, &[("Note", "fix")]).await;
         assert!(check().await.unwrap().can_send);
+        // The server stopped after saving a refusal, before releasing its lock.
+        let mut connection = db.acquire().await.unwrap();
+        let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
+            channel: &channel, schema_id, table_id: channel.table_id, record_id,
+            xml: EXPECTED, document_sha256: &hash, archive_requested: false,
+            source_table_ids: &[channel.table_id], request_sha256: "test",
+        }).await.unwrap().unwrap();
+        sqlx::query("UPDATE einvoicing_deliveries SET status = 'rejected' WHERE id = $1")
+            .bind(reservation.id).execute(&mut *connection).await.unwrap();
+        drop(connection);
+        assert!(!check().await.unwrap().awaiting_delivery);
+        unlock(&db, PROFILE, "einvoices", record_id, revision().await, actor, "", None, "", true).await.unwrap();
+        type_over(&db, "einvoices", record_id, &[("Note", "fixed again")]).await;
+        assert!(check().await.unwrap().can_send);
         assert_eq!(send().await.unwrap().delivery.unwrap().status(), api::DeliveryStatus::Accepted);
         let sealed = check().await.unwrap();
         assert_eq!(sealed.freeze_state(), RowFreezeState::Sealed);

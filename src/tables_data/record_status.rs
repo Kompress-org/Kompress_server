@@ -134,7 +134,7 @@ pub(super) async fn get_record_status(
                     &mut tx, source.schema_id, table_id, id,
                 ).await?;
                 result.manually_locked = locks.iter().any(|lock| lock.owner_module == "manual" && lock.owner_ref == "freeze");
-                result.awaiting_delivery = locks.iter().any(|lock| lock.awaiting_delivery());
+                result.awaiting_delivery = crate::modules::einvoicing::awaiting_delivery(&mut tx, &locks).await?;
             }
         } else {
             if disclose {

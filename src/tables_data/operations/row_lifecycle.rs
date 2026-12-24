@@ -323,10 +323,15 @@ async fn open_row(
 ) -> Result<(Transaction<'static, Postgres>, OpenedRow), Status> {
     let mut tx = write_transaction::begin(db_pool).await?;
     let row = open_row_in_tx(&mut tx, profile_name, table_name, row_id, Some(expected_revision)).await?;
-    if row_locks::list_row_locks(&mut tx, row.target.schema_id, row.target.table_definition_id, row_id)
-        .await?.iter().any(|lock| lock.awaiting_delivery())
-    {
+    let (schema, table) = (row.target.schema_id, row.target.table_definition_id);
+    let locks = row_locks::list_row_locks(&mut tx, schema, table, row_id).await?;
+    if crate::modules::einvoicing::awaiting_delivery(&mut tx, &locks).await? {
         return Err(crate::i18n::status(Code::FailedPrecondition, "server-invoice-waiting"));
+    }
+    for lock in locks.iter().filter(|lock| lock.held_for_delivery()) {
+        row_locks::release_row_lock(
+            &mut tx, &row.source, schema, table, row_id, &lock.owner_module, &lock.owner_ref, None,
+        ).await?;
     }
     Ok((tx, row))
 }

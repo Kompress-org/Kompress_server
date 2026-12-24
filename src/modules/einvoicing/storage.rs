@@ -557,6 +557,27 @@ pub(super) async fn lock_source(
     Ok((source, state))
 }
 
+/// Whether a submission still holds the record. A refused one no longer does,
+/// even when the server stopped before it could release the lock.
+pub(crate) async fn awaiting_delivery(
+    connection: &mut PgConnection,
+    locks: &[row_locks::RowLockRecord],
+) -> Result<bool, Status> {
+    for lock in locks.iter().filter(|lock| lock.held_for_delivery()) {
+        let key: uuid::Uuid = lock.owner_ref.parse().map_err(crate::error::internal)?;
+        let refused: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM einvoicing_deliveries
+                            WHERE schema_id = $1 AND idempotency_key = $2 AND NOT retried AND status = 'rejected')",
+        )
+        .bind(lock.schema_id).bind(key)
+        .fetch_one(&mut *connection).await.map_err(crate::error::database)?;
+        if !refused {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn submission_lock(key: uuid::Uuid, level: RowLockLevel) -> RowLockSpec {
     RowLockSpec {
         owner_module: super::ID.into(),
