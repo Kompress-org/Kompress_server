@@ -215,7 +215,8 @@ When iPoštár returns a matching document ID, environment and transfer in a
 successful response, Kompress keeps the invoice locked as **Submitted**.
 Even an immediate final status waits for verification against the exact XML.
 The interval between checks is a quarter of the time since submission,
-with a minimum of ten seconds. Each round checks waiting invoices across
+with a minimum of ten seconds. For waiting invoices the interval is capped
+at one hour, including after a failed check. Each round checks waiting invoices across
 all profiles first, then up to ten settled transfers, least recently checked
 first. Checks continue until settlement. For seven days from submission
 the server also checks for missing MLS responses, evidence and receipts.
@@ -317,6 +318,7 @@ verification after 15 minutes. Time alone never releases it.
 Submitted invoices stay locked until verification. You cannot record a
 result for them by hand.
 
+Desktop receives delivery changes through the record change stream.
 The record shows the latest delivery state to readers. After refusal or
 testing the button shows the lock state and the menu identifies the last
 attempt. Check omits a refusal if the XML changed. Only readers of every

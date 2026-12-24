@@ -679,6 +679,12 @@ fn submission_lock(key: uuid::Uuid, level: RowLockLevel) -> RowLockSpec {
     }
 }
 
+pub(super) async fn notify_delivery(connection: &mut PgConnection, id: i64) -> Result<(), Status> {
+    sqlx::query("SELECT public.notify_record_change(source_table_id, record_id) FROM einvoicing_deliveries WHERE id = $1")
+        .bind(id).execute(connection).await.map_err(crate::error::database)?;
+    Ok(())
+}
+
 /// Transfer the unique reservation only for an exact provider replay.
 /// The original key's lifetime never restarts. Allow the full send timeout
 /// before its expiry, even for an attempt that failed almost immediately.
@@ -761,6 +767,7 @@ pub(crate) async fn begin_delivery(
             submission_lock(key, RowLockLevel::Frozen),
         ).await?;
     }
+    notify_delivery(&mut tx, id).await?;
     tx.commit().await.map_err(crate::error::database)?;
     Ok(Some(Reservation { id, key, retry }))
 }
@@ -784,6 +791,7 @@ pub(crate) async fn finish_delivery(
     // Identify it in the write that saves the original provider answer.
     let duplicate = delivery.status == DeliveryStatus::Unconfirmed
         && delivery.http_status == 409 && !delivery.provider_document_id.is_empty();
+    let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let status: String = sqlx::query_scalar(
         "UPDATE einvoicing_deliveries d
          SET status = CASE WHEN $6 AND d.route->>'protocol' = $7 AND EXISTS (
@@ -804,9 +812,11 @@ pub(crate) async fn finish_delivery(
     .bind(delivery.response)
     .bind(delivery.provider_document_id)
     .bind(duplicate).bind(Protocol::Ipostar.as_str())
-    .fetch_one(db)
+    .fetch_one(&mut *tx)
     .await
     .map_err(crate::error::internal)?;
+    notify_delivery(&mut tx, delivery.id).await?;
+    tx.commit().await.map_err(crate::error::database)?;
     settle_submission(db, profile, actor, delivery.id, DeliveryStatus::parse(&status)?).await;
     Ok(())
 }
@@ -872,6 +882,7 @@ pub(super) async fn settle_submission(
         } else {
             row_locks::release_row_lock(&mut tx, &source, schema, table, record, super::ID, &lock.owner_ref, None).await?;
         }
+        notify_delivery(&mut tx, id).await?;
         crate::tables_data::write_transaction::commit(tx, None).await
     }).await {
         tracing::error!(id, ?status, ?error, "Could not settle invoice submission lock");

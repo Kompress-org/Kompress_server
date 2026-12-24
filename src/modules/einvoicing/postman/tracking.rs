@@ -321,6 +321,7 @@ pub(in crate::modules::einvoicing) async fn record(
         }
         .save(&mut tx, delivery)
         .await?;
+        storage::notify_delivery(&mut tx, delivery).await?;
     }
     tx.commit().await.map_err(crate::error::database)
 }
@@ -488,11 +489,14 @@ async fn apply_report(
     }
     storage::lock_receiver(&mut tx, schema, channel).await?;
     let status = report.status();
-    save_observation(&mut tx, schema, delivery, previous, report).await?;
+    let observed = save_observation(&mut tx, schema, delivery, previous, report).await?;
     let settled = status != DeliveryStatus::Submitted && sqlx::query(
         "UPDATE einvoicing_deliveries SET status = $2 WHERE id = $1 AND status = 'submitted'",
     ).bind(delivery).bind(status.as_str()).execute(&mut *tx).await
         .map_err(crate::error::database)?.rows_affected() == 1;
+    if observed || settled {
+        storage::notify_delivery(&mut tx, delivery).await?;
+    }
     tx.commit().await.map_err(crate::error::database)?;
     Ok(settled.then_some(status))
 }
@@ -503,7 +507,7 @@ async fn save_observation(
     delivery: i64,
     previous: Option<i64>,
     mut report: Report,
-) -> Result<(), Status> {
+) -> Result<bool, Status> {
     let (status, latest) = lock_latest(connection, schema, delivery).await?;
     if latest.as_ref().map(|(id, _)| *id) != previous {
         return Err(changed());
@@ -530,6 +534,7 @@ async fn save_observation(
                 report.summary.receipt_received = last.receipt_received;
             }
             last.synced_at = report.summary.synced_at;
+            last.provider_updated_at = report.summary.provider_updated_at;
             (last == report.summary).then_some(id)
         }
         None => None,
@@ -545,7 +550,7 @@ async fn save_observation(
     } else {
         report.save(connection, delivery).await?;
     }
-    Ok(())
+    Ok(unchanged.is_none())
 }
 
 pub(in crate::modules::einvoicing) async fn evidence(

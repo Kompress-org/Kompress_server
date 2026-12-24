@@ -133,6 +133,7 @@ async fn archive_delivery_attempt(
         .execute(&mut *tx)
         .await
         .map_err(crate::error::internal)?;
+    storage::notify_delivery(&mut tx, delivery_id).await?;
     write_transaction::commit(tx, actor).await?;
     Ok(archive_id)
 }

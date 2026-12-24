@@ -514,6 +514,7 @@ pub(crate) async fn reconcile_delivery(
     if updated.rows_affected() != 1 {
         return Err(stale());
     }
+    storage::notify_delivery(&mut tx, input.delivery_id).await?;
     let mut updated = storage::deliveries(&mut tx, &channel, Some(record_id)).await?
         .into_iter().find(find).ok_or_else(stale)?;
     tx.commit().await.map_err(crate::error::database)?;

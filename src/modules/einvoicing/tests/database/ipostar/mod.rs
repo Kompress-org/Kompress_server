@@ -153,7 +153,18 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
         assert!(unlock().await.is_err());
         assert!(storage::begin_delivery(&mut conn, reserve()).await.unwrap().is_none());
         assert!(crate::modules::einvoicing::archive::archive_delivery(&db, PROFILE, first.id, None).await.is_err());
+        let mut listener = sqlx::postgres::PgListener::connect_with(&pool).await.unwrap();
+        listener.listen("kompress_record_change").await.unwrap();
         let status = apply(transfer, None).await.unwrap();
+        let notice = tokio::time::timeout(std::time::Duration::from_secs(2), listener.recv()).await.unwrap().unwrap();
+        assert_eq!(notice.payload(), format!("{}:{id}", channel.table_id));
+        if transfer == Sent && !sandbox {
+            assert_eq!(apply(transfer, None).await, None);
+            // The marker must be next, with no change from the identical observation.
+            sqlx::query("NOTIFY kompress_record_change, 'done'").execute(&pool).await.unwrap();
+            assert_eq!(listener.recv().await.unwrap().payload(), "done");
+        }
+        drop(listener);
         assert_eq!(status, if sandbox { Tested } else if transfer == Issued { Rejected } else { Accepted });
         // Simulate process loss after saving the result and before settlement.
         if transfer == Sent {

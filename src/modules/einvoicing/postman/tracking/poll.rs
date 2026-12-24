@@ -23,11 +23,14 @@ impl Candidate {
         let created = self.created_at.to_jiff();
         let age = now.duration_since(created);
         let last = failed.unwrap_or(created);
-        let interval = SignedDuration::from_secs(10).max(age / 4);
+        let status = DeliveryStatus::parse(&self.status)?;
+        let mut interval = SignedDuration::from_secs(10).max(age / 4);
+        if status == DeliveryStatus::Submitted {
+            interval = interval.min(SignedDuration::from_hours(1));
+        }
         if now.duration_since(last) < interval {
             return Ok(None);
         }
-        let status = DeliveryStatus::parse(&self.status)?;
         let summary = self.summary.as_deref().map(Summary::read).transpose()?;
         let last = summary.as_ref().map_or(last, |s| s.synced_at.max(last));
         let waiting = match status {
@@ -163,6 +166,10 @@ mod tests {
             let item = candidate(1, status, 7 * 86400);
             assert_eq!(item.priority(now, None).unwrap().is_some(), status == Submitted);
         }
+        let waiting = candidate(1, Submitted, 86400);
+        assert!(waiting.priority(now, Some(ago(3599))).unwrap().is_none());
+        assert!(waiting.priority(now, Some(ago(3600))).unwrap().is_some());
+        assert!(candidate(1, Accepted, 86400).priority(now, Some(ago(3600))).unwrap().is_none());
         let mut item = candidate(1, Accepted, 100);
         let mut summary = super::super::test_report(TransferStatus::Sent, false, None).summary;
         summary.synced_at = ago(25);
