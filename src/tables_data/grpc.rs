@@ -31,7 +31,7 @@ use crate::tables_data::operations::{
     put_table_data_for_actor_timezone,
     table_update_impact,
 };
-use crate::tables_data::{RowLifecycleOutcome, freeze_row, retire_row, seal_row};
+use crate::tables_data::{RowLifecycleOutcome, freeze_row, retire_row};
 use common::proto::kompress::common::CountResponse;
 use common::proto::kompress::tables_data::tables_data_server::TablesData;
 use common::proto::kompress::tables_data::{resolve_row_currency_request, ResolveRowCurrencyRequest, ResolveRowCurrencyResponse};
@@ -789,25 +789,6 @@ impl TablesData for TablesDataService {
             &self.db_pool, &args.profile_name, &args.table_name, args.id, args.expected_revision,
             Some(actor_id), &args.reason, None, &args.preview_token, true,
         ).await?;
-        Ok(Response::new(outcome.into()))
-    }
-
-    async fn seal_row(
-        &self,
-        request: Request<RowLifecycleActionRequest>,
-    ) -> Result<Response<RowLifecycleActionResponse>, Status> {
-        let actor_id = self.authorize_lifecycle_action(&request).await?;
-        let args = request.into_inner();
-        let outcome = seal_row(
-            &self.db_pool,
-            &args.profile_name,
-            &args.table_name,
-            args.id,
-            args.expected_revision,
-            Some(actor_id),
-            &args.reason,
-        )
-        .await?;
         Ok(Response::new(outcome.into()))
     }
 

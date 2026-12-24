@@ -20,26 +20,6 @@ fn inbox_entry_not_found() -> Status {
     crate::i18n::status(tonic::Code::NotFound, "server-90993cf45827")
 }
 
-/// Each attempt takes its own delivery lock before appending to the archive chain.
-pub(super) async fn retry_pending(db: &DatabaseContext, profile: &str, actor: Option<Uuid>) {
-    let ids = sqlx::query_scalar::<_, i64>(
-        "SELECT id FROM einvoicing_deliveries
-         WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)
-           AND status = 'accepted' AND archive_id IS NULL ORDER BY id",
-    )
-    .bind(profile)
-    .fetch_all(db)
-    .await;
-    match ids {
-        Ok(ids) => {
-            for id in ids {
-                archive_accepted(db, profile, id, actor).await;
-            }
-        }
-        Err(error) => tracing::warn!(?error, "Could not list invoices awaiting archival"),
-    }
-}
-
 pub(super) async fn archive_accepted(
     db: &DatabaseContext,
     profile: &str,

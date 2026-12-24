@@ -13,7 +13,10 @@ Both digital postmen must validate the exact XML before submission.
 
 ## Check, unlock and send
 
-**Check** locks a valid record, including its lines, VAT and firm details.
+Restore retired records before checking or sending them. **Check** locks a
+valid record, including its lines, VAT and firm details. The optional local
+validator runs after the check releases its database transaction. Its report
+is advisory.
 If a draft has errors it stays editable. To change a checked record, use
 **Unlock**, review the old and new values and confirm. Check it again
 before sending. **Send** is always a separate action.
@@ -21,8 +24,18 @@ before sending. **Send** is always a separate action.
 While the provider's answer is pending or uncertain, the record cannot be
 unlocked. Reconcile the submission or retry the same XML when eligible.
 Acceptance seals the record permanently. Use a linked correction or credit
-note for later changes. After a confirmed refusal, review the reason and
-unlock the record to correct it and send it again with the same number.
+note for later changes. A refusal leaves the record locked. Review the
+reason and use **Unlock** to correct it and send it again with the same
+number. Approval of the books also seals records permanently. You can
+still send an unsent record sealed this way, but cannot unlock it.
+
+A correction (384) reuses the original invoice’s lines and VAT. The
+provider must have accepted the original before you can check and send
+the correction. A credit note has its own lines.
+
+If the server stops after saving the provider’s answer, the next Check,
+Send, Receive or Reconcile in the profile retries the lock change and
+archives any accepted XML still missing from the archive.
 
 ## Set up iPoštár
 
