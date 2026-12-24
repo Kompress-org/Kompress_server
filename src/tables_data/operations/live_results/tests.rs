@@ -1111,6 +1111,70 @@ async fn money_postings_use_each_target_rows_currency(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn grouped_money_postings_follow_one_source_even_while_empty(pool: sqlx::PgPool) {
+    use common::proto::kompress::common::CurrencyFill;
+    let f = Fixture::new(pool).await;
+    let follows = |name| {
+        let mut amount = row_money(name);
+        let source = amount.row_currency.as_mut().unwrap();
+        source.fill = CurrencyFill::LockedToSource.into();
+        source.source_link_column = "basket".into();
+        source.source_column = "denomination".into();
+        amount
+    };
+    f.define("basket", vec![ColumnDefinition { quantity_ledger: true, ..row_money("total") }]).await;
+    f.define("section", vec![column("basket", "link(basket)"), ColumnDefinition {
+        quantity_ledger: true, ..follows("subtotal")
+    }]).await;
+    let mut price = follows("price");
+    price.ledger_postings = posted("price", &[("section", "subtotal"), ("basket", "total")]).ledger_postings;
+    price.ledger_postings[0].same_currency_source = true;
+    f.define("item", vec![column("basket", "link(basket)"), column("section", "link(section)"), price]).await;
+    let first = f.insert("basket", vec![("denomination", text("EUR"))]).await;
+    let second = f.insert("basket", vec![("denomination", text("EUR"))]).await;
+    let left = f.insert("section", vec![("basket", link(first))]).await;
+    let right = f.insert("section", vec![("basket", link(second))]).await;
+    let item = f.insert("item", vec![("basket", link(first)), ("section", link(left))]).await;
+    assert_eq!(f.read("basket", first, "total").await, "0.00");
+    assert!(f.try_update("section", left, vec![("basket", link(second))]).await.is_err());
+    assert!(f.try_update("item", item, vec![("section", link(right))]).await.is_err());
+    f.update("item", item, vec![("price", eur("8"))]).await;
+    assert_eq!(f.read("section", left, "subtotal").await, "8.00");
+    f.update("item", item, vec![("section", link(right)), ("basket", link(second))]).await;
+    assert_eq!(f.read("basket", first, "total").await, "0.00");
+    assert_eq!(f.read("section", left, "subtotal").await, "0.00");
+    assert_eq!(f.read("basket", second, "total").await, "8.00");
+    assert_eq!(f.read("section", right, "subtotal").await, "8.00");
+    f.delete("item", item).await;
+    assert_eq!(f.read("basket", second, "total").await, "0.00");
+    assert_eq!(f.read("section", right, "subtotal").await, "0.00");
+}
+
+#[sqlx::test(migrations = false)]
+async fn imported_manual_money_precedes_the_first_movement(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("basket", vec![ColumnDefinition { ledger_override: true, ..balance("total") }]).await;
+    f.define("item", vec![column("basket", "link(basket)"), posted("price", &[("basket", "total")])]).await;
+    let manual = CellWrite::manual(eur("9.99").plain_value().unwrap().clone());
+    assert_eq!(f.import(vec![("basket", vec![import_row([("total", manual)])])]).await.unwrap(), 1);
+    let read = || get_table_data(&f.pool, GetTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "basket".into(), id: 1,
+    });
+    let row = read().await.unwrap();
+    let point = &row.ledger_points["total"];
+    assert_eq!(point.reference.unwrap().entry_id, None);
+    assert_eq!(point.balance.as_ref().unwrap().amount, "0.00");
+    assert_eq!(row.data["total"], "9.99");
+    f.insert("item", vec![("basket", link(1)), ("price", eur("10"))]).await;
+    let moved = read().await.unwrap();
+    assert_eq!(moved.data["total"], "9.99");
+    assert_eq!(moved.value_overrides[0].ledger_decision.as_ref(), Some(point));
+    let reset = CellWrite { ledger_reference: moved.ledger_points["total"].reference, ..CellWrite::automatic() };
+    f.update("basket", 1, vec![("total", reset)]).await;
+    assert_eq!(read().await.unwrap().data["total"], "10.00");
+}
+
+#[sqlx::test(migrations = false)]
 async fn manual_money_keeps_the_reviewed_movement_and_history(pool: sqlx::PgPool) {
     use crate::tables_data::operations::get_table_data::get_table_data_version_for_timezone;
     use common::proto::kompress::tables_data::GetTableDataVersionRequest;
@@ -1157,7 +1221,26 @@ async fn manual_money_keeps_the_reviewed_movement_and_history(pool: sqlx::PgPool
     assert_eq!(back.value_overrides[0].ledger_decision.as_ref(), Some(&at_two));
     f.insert("line", line("20")).await;
     let latest = read(0).await.unwrap().ledger_points["net"].clone();
-    f.update("invoice", id, vec![("net", manual(latest.reference))]).await;
+    let carry = CellWrite {
+        ledger_reference: latest.reference,
+        ..CellWrite::manual(CellValue { kind: Some(Kind::Money(warning.keep_difference.clone().unwrap())) })
+    };
+    f.update("invoice", id, vec![("net", carry)]).await;
+    let carried = read(0).await.unwrap();
+    assert_eq!(carried.value_overrides[0].ledger_decision.as_ref(), Some(&latest));
+    assert_eq!(carried.data["net"], "119.99");
+    assert_eq!(carried.data["twice"], "239.98");
+    assert_eq!(carried.ledger_points["net"], latest);
+    let late = f.insert("line", line("1")).await;
+    assert_eq!(read(0).await.unwrap().data["net"], "119.99");
+    let stale = CellWrite { ledger_reference: latest.reference, ..CellWrite::automatic() };
+    assert!(f.try_update("invoice", id, vec![("net", stale)]).await.is_err());
+    f.delete("line", late).await;
+    let latest = read(0).await.unwrap().ledger_points["net"].clone();
+    let keep = CellWrite {
+        ledger_reference: latest.reference, ..CellWrite::manual(eur("119.99").plain_value().unwrap().clone())
+    };
+    f.update("invoice", id, vec![("net", keep)]).await;
     assert_eq!(read(0).await.unwrap().value_overrides[0].ledger_decision.as_ref(), Some(&latest));
     let automatic = CellWrite { ledger_reference: latest.reference, ..CellWrite::automatic() };
     f.update("invoice", id, vec![("net", automatic)]).await;
