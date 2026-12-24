@@ -117,6 +117,8 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
     let mut conn = db.acquire().await.unwrap();
     let schema = service::require_enabled(&mut conn, PROFILE).await.unwrap();
     let channel = storage::load_channel(&mut conn, schema, CHANNEL).await.unwrap();
+    // Nothing was sent yet, so this only reads the database.
+    postman::poll(&db, &mut Default::default()).await.unwrap();
     let date = today();
     for (transfer, sandbox) in [(Sent, false), (Failed, false),
         (Sent, true), (Failed, true), (Issued, false)] {

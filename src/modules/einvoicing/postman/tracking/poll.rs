@@ -51,7 +51,10 @@ impl Candidate {
     }
 }
 
-async fn poll(db: &DatabaseContext, failures: &mut HashMap<i64, Timestamp>) -> sqlx::Result<()> {
+pub(in crate::modules::einvoicing) async fn poll(
+    db: &DatabaseContext,
+    failures: &mut HashMap<i64, Timestamp>,
+) -> sqlx::Result<()> {
     let profiles = sqlx::query_scalar::<_, String>(
         "SELECT s.name FROM schemas s
          JOIN profile_modules m ON m.scope_name = s.name AND m.module_id = $1
@@ -74,7 +77,7 @@ async fn poll(db: &DatabaseContext, failures: &mut HashMap<i64, Timestamp>) -> s
                AND NOT d.retried AND d.provider_document_id <> ''
                AND (d.status = 'submitted' OR (d.status IN ('accepted', 'tested')
                     AND d.created_at > CURRENT_TIMESTAMP - INTERVAL '168 hours'))
-             ORDER BY d.id",
+             ORDER BY d.status <> 'submitted', d.id",
         ).bind(&profile).bind(Protocol::Ipostar.as_str()).fetch_all(db.pool()).await?;
         for candidate in candidates {
             let id = candidate.id;

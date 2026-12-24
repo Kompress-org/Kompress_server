@@ -16,7 +16,7 @@ mod tracking;
 pub(crate) use tracking::poll::spawn_tracking;
 
 #[cfg(test)]
-pub(super) use tracking::apply_test_transfer;
+pub(super) use tracking::{apply_test_transfer, poll::poll};
 pub(super) use tracking::{Summary, decode, evidence, initial, record, sync, verify_submission};
 
 pub(super) fn capabilities(protocol: Protocol) -> Vec<i32> {
