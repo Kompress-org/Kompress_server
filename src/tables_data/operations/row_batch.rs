@@ -8,7 +8,6 @@ use crate::capabilities::RowOptions;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use crate::tables_data::write_transaction;
 
-use super::computed_value::ComputedValues;
 use super::delete_table_data::delete_row_in_transaction;
 use crate::catalog::shared::link_paths::LinkDisplayCache;
 use super::post_table_data::{TransactionalInsert, insert_row_in_transaction_with_options};
@@ -84,7 +83,6 @@ impl<'a> RowBatch<'a> {
         phone_country: Option<&str>,
         confirmed: bool,
         affected_profiles: &[String],
-        computed: ComputedValues,
     ) -> Result<(), Status> {
         let command = IndexCommand::AddOrUpdate(IndexCommandData {
             profile_name: request.profile_name.clone(),
@@ -102,7 +100,6 @@ impl<'a> RowBatch<'a> {
             phone_country,
             confirmed,
             affected_profiles,
-            computed,
             self.options.clone(),
         )
         .await?;

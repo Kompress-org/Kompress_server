@@ -4,6 +4,8 @@
 mod evaluation;
 mod storage;
 
+pub(crate) use storage::ImportChanges;
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Instant;
 
@@ -586,15 +588,6 @@ pub(super) struct EvaluatedRow<'a> {
 impl<'a> EvaluatedRow<'a> {
     pub fn changes(&self) -> &PhysicalRow<Cell> {
         &self.row.changes
-    }
-
-    pub async fn verify_import_assertions(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        assertions: link_projections::ImportAssertions,
-    ) -> Result<(), Status> {
-        link_projections::verify_import_assertions(tx, &self.row.links.projections, assertions)
-            .await
     }
 
     pub async fn review_duplicate(

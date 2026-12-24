@@ -28,7 +28,7 @@ use uuid::Uuid;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::ledgers::TouchedTarget;
-pub(super) use hooks::after_write;
+pub(super) use hooks::{after_write, run as run_callbacks};
 use order::{Output, Work};
 use super::put_table_data::EditHistory;
 pub(super) use readers::Readers;
@@ -58,6 +58,7 @@ pub(crate) struct Change {
     /// to drop a row that moved elsewhere.
     previous: BTreeMap<String, BTreeSet<i64>>,
     local: Local,
+    lookup_only: bool,
 }
 
 impl Change {
@@ -68,6 +69,7 @@ impl Change {
             rows: BTreeSet::from([row]),
             changed: Changed::Whole,
             previous: BTreeMap::new(),
+            lookup_only: false,
             local: Local::Done,
         }
     }
@@ -87,6 +89,7 @@ impl Change {
             rows: BTreeSet::from([row]),
             changed: Changed::Columns(columns),
             previous,
+            lookup_only: false,
             local: Local::Done,
         }
     }
@@ -94,7 +97,8 @@ impl Change {
     /// The save has already evaluated its local inputs. Keep its virtual
     /// columns and old links, and let the database tell us about restores
     /// and other rows written in the same step. Postings come afterwards.
-    pub(super) async fn saved(mut self, tx: &mut Transaction<'_, Postgres>) -> Result<Vec<Self>, Status> {
+    pub(super) async fn saved(mut self, tx: &mut Transaction<'_, Postgres>, lookup_only: bool) -> Result<Vec<Self>, Status> {
+        self.lookup_only = lookup_only;
         let mut changes = Vec::new();
         let mut recorded = false;
         for change in take(tx).await? {
@@ -128,6 +132,7 @@ impl Change {
             rows: BTreeSet::from([row]),
             changed: Changed::Columns(BTreeSet::from([column])),
             previous: BTreeMap::new(),
+            lookup_only: false,
             local: Local::Inputs,
         }
     }
@@ -160,10 +165,11 @@ pub(crate) async fn catch_up(
             rows: rows.into_iter().collect(),
             changed: Changed::Columns(BTreeSet::new()),
             previous: BTreeMap::new(),
+            lookup_only: false,
             local: Local::All,
         });
     }
-    follow(tx, changes, &BTreeSet::new(), actor, None).await.map(|_| ())
+    follow(tx, changes, &BTreeSet::new(), actor, None, &mut Review::default()).await.map(|_| ())
 }
 
 /// Drain exactly the writes made since the last step, including trigger and
@@ -182,6 +188,7 @@ async fn take(tx: &mut Transaction<'_, Postgres>) -> Result<Vec<Change>, Status>
         changed: columns.map_or(Changed::Whole, |names| Changed::Columns(names.into_iter().collect())),
         previous: previous.into_iter().flat_map(|ids| ids.0)
             .map(|(name, id)| (name, BTreeSet::from([id]))).collect(),
+        lookup_only: false,
         local: if all { Local::All } else { Local::Inputs },
     }).collect())
 }
@@ -198,7 +205,23 @@ pub(crate) async fn settle(
     tx: &mut Transaction<'_, Postgres>,
     actor: Option<Uuid>,
 ) -> Result<(), Status> {
-    follow(tx, Vec::new(), &BTreeSet::new(), actor, None).await.map(|_| ())
+    follow(tx, Vec::new(), &BTreeSet::new(), actor, None, &mut Review::default()).await.map(|_| ())
+}
+
+pub(super) fn document(table: i64, row: i64, owners: Option<&crate::tables_data::row_locks::OwnerChain>) -> TouchedTarget {
+    match owners.and_then(|owners| owners.levels.last()) {
+        Some(root) => (root.table_id, root.rows[0].id),
+        None => (table, row),
+    }
+}
+
+/// One edit may run the graph again after a callback. Keep its decision and
+/// first snapshots through the last round.
+#[derive(Default)]
+pub(super) struct Review<'a> {
+    pub document: Option<TouchedTarget>,
+    pub effects: Option<&'a mut super::ledger_review::Effects>,
+    pub required: bool,
 }
 
 /// Keep the same engine through the last callback so its cycle check spans
@@ -209,13 +232,14 @@ pub(super) fn follow<'a, 'c: 'a>(
     ledgers: &'a BTreeSet<TouchedTarget>,
     actor: Option<Uuid>,
     source: Option<TouchedTarget>,
+    review: &'a mut Review<'_>,
 ) -> Pin<Box<dyn Future<Output = Result<BTreeSet<TouchedTarget>, Status>> + Send + 'a>> {
     Box::pin(async move {
         changes.extend(take(tx).await?);
         if changes.is_empty() {
             return Ok(ledgers.clone());
         }
-        order::run(tx, changes, ledgers, actor, source, None).await
+        order::run(tx, changes, ledgers, actor, source, &mut BTreeMap::new(), review).await
     })
 }
 
@@ -254,17 +278,18 @@ impl<'a> Saving<'a> {
     }
 
     pub(super) fn follow<'b, 'c: 'b>(
-        &'b mut self,
+        saves: &'b mut BTreeMap<TouchedTarget, Self>,
         tx: &'b mut Transaction<'c, Postgres>,
         mut changes: Vec<Change>,
         ledgers: &'b BTreeSet<TouchedTarget>,
         actor: Option<Uuid>,
+        review: &'b mut Review<'_>,
     ) -> Pin<Box<dyn Future<Output = Result<BTreeSet<TouchedTarget>, Status>> + Send + 'b>> {
         Box::pin(async move {
             if !ledgers.is_empty() {
                 changes.extend(take(tx).await?);
             }
-            order::run(tx, changes, ledgers, actor, None, Some(self)).await
+            order::run(tx, changes, ledgers, actor, None, saves, review).await
         })
     }
 }

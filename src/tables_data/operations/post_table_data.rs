@@ -18,8 +18,8 @@ use crate::tables_data::write_transaction;
 use tokio::sync::mpsc;
 use tracing::warn;
 
-use super::computed_value::ComputedValues;
 use super::value_overrides::OverrideWrite;
+pub(crate) use super::write_pipeline::ImportChanges;
 use super::write_pipeline::{WriteSchema, WriteTarget};
 
 pub(crate) enum TransactionScope<'pool, 'borrow> {
@@ -68,7 +68,6 @@ pub async fn post_table_data_for_timezone(
         None,
         None,
         None,
-        ComputedValues::Supplied,
     )
     .await
 }
@@ -120,37 +119,6 @@ pub(crate) async fn post_table_data_idempotent_with_options_for_timezone(
             key: idempotency_key,
             request_hash,
         }),
-        ComputedValues::Supplied,
-    )
-    .await
-}
-
-/// An idempotent insert by a server-side writer. Script-computed columns it
-/// leaves out are filled with what the scripts compute; see [`ComputedValues`].
-pub(crate) async fn post_table_data_server_computed(
-    db_pool: &PgPool,
-    request: PostTableDataRequest,
-    actor_id: Uuid,
-    idempotency_key: Uuid,
-    indexer_tx: &mpsc::Sender<IndexCommand>,
-    options: Option<crate::capabilities::RowOptions>,
-) -> Result<PostTableDataResponse, Status> {
-    let request_hash = post_request_hash(&request, options.as_ref());
-    post_table_data_with_script_engine(
-        db_pool,
-        request,
-        indexer_tx,
-        true,
-        "UTC",
-        None,
-        options,
-        Some(actor_id),
-        Some(PostIdempotency {
-            actor_id,
-            key: idempotency_key,
-            request_hash,
-        }),
-        ComputedValues::Server,
     )
     .await
 }
@@ -207,6 +175,8 @@ pub(crate) enum IncomingRow<'a> {
         data: crate::catalog::shared::row_data::PhysicalRow<CellWrite>,
         links: crate::tables_data::import::link_matching::ImportRowLinks<'a>,
         reference_match: common::proto::kompress::tables_data::ImportReferenceMatch,
+        changes: &'a mut ImportChanges,
+        row_index: usize,
     },
     /// Editable data and trusted COPIED values read by the duplication planner.
     Duplicate {
@@ -234,7 +204,6 @@ pub(crate) struct TransactionalInsert<'a> {
     pub profile_name: String,
     pub table_name: String,
     pub row: IncomingRow<'a>,
-    pub computed: ComputedValues,
     pub actor: Uuid,
     pub user_timezone: String,
     pub phone_country: Option<String>,
@@ -250,7 +219,6 @@ async fn post_table_data_with_script_engine(
     capability_options: Option<crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
     idempotency: Option<PostIdempotency>,
-    computed: ComputedValues,
 ) -> Result<PostTableDataResponse, Status> {
     write_transaction::retry(|| {
         Box::pin(post_table_data_attempt(
@@ -267,7 +235,6 @@ async fn post_table_data_with_script_engine(
             idempotency.clone(),
             None,
             None,
-            computed,
         ))
     })
     .await
@@ -313,7 +280,6 @@ pub(super) async fn insert_row_in_transaction_with_options(
         None,
         Some(link_display_cache),
         Some(transaction),
-        insert.computed,
     ))
     .await
 }
@@ -322,7 +288,7 @@ async fn post_table_data_attempt(
     db_pool: &PgPool,
     profile_name: String,
     table_name: String,
-    input: IncomingRow<'_>,
+    mut input: IncomingRow<'_>,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     queue_index_update: bool,
     user_timezone: &str,
@@ -332,7 +298,6 @@ async fn post_table_data_attempt(
     idempotency: Option<PostIdempotency>,
     link_display_cache: Option<&mut LinkDisplayCache>,
     external_transaction: Option<&mut Transaction<'_, Postgres>>,
-    computed: ComputedValues,
 ) -> Result<PostTableDataResponse, Status> {
     let request_started = Instant::now();
 
@@ -366,17 +331,25 @@ async fn post_table_data_attempt(
 
     reject_system_table_rows_by_name(&mut **tx, schema_id, &table_name).await?;
 
-    let table_def = WriteSchema::load(tx, &resolved).await?;
+    let table_def = if let IncomingRow::Import { changes, .. } = &mut input
+        && let Some(schema) = changes.schema.take()
+    {
+        schema
+    } else {
+        WriteSchema::load(tx, &resolved).await?
+    };
     let mut duplicate_terms = None;
     let mut restore_terms = None;
     let mut inherited_instants = std::collections::HashSet::new();
     let mut duplicate_review = None;
     let mut import_links = None;
+    let mut import_changes = None;
     let mut reference_match = common::proto::kompress::tables_data::ImportReferenceMatch::Key;
     let mut parsed = match input {
-        IncomingRow::Import { data, links, reference_match: mode } => {
+        IncomingRow::Import { data, links, reference_match: mode, changes, row_index } => {
             reference_match = mode;
             import_links = Some(links);
+            import_changes = Some((changes, row_index));
             table_def.parse(super::value_overrides::physical_write_cells(data, &table_def.names)?)?
         }
         IncomingRow::Public(data) => {
@@ -394,7 +367,7 @@ async fn post_table_data_attempt(
         }
         IncomingRow::MappedInputs(data) => table_def.mapped_inputs(data)?,
     };
-    let mut import_assertions = if import_links.is_some() {
+    let import_assertions = if import_links.is_some() {
         if owns_transaction {
             return Err(crate::error::internal("Import requires a transaction"));
         }
@@ -551,12 +524,9 @@ async fn post_table_data_attempt(
             });
         }
     }
-    let evaluated = resolved_row.evaluate(tx, computed).await?;
+    let evaluated = resolved_row.evaluate(tx).await?;
     let timings = evaluated.timings;
     if !table_def.needs_settlement() {
-        if let Some(assertions) = import_assertions.take() {
-            evaluated.verify_import_assertions(tx, assertions).await?;
-        }
         if let Some(review) = duplicate_review.take()
             && evaluated.review_duplicate(tx, review).await?
         {
@@ -596,14 +566,16 @@ async fn post_table_data_attempt(
     #[cfg(feature = "custom_eshop")]
     let stock = crate::modules::eshop::StockTarget::lock(&mut **tx, capability_values).await?;
     stored.save_temporal_inputs(tx).await?;
+    if let Some((changes, index)) = import_changes {
+        changes.push(tx, stored, index, import_assertions.unwrap()).await?;
+        changes.schema = Some(table_def);
+        return Ok(PostTableDataResponse { success: true, inserted_id, ..Default::default() });
+    }
     let quantity_reconciliation_started = Instant::now();
     let (mut touched_ledger_targets, _) = stored.settle_and_follow(
         tx, super::live_results::Change::whole(table_def.id, inserted_id),
-        capability_table, selected_by_user_id, capability_values, &[], None, true,
+        capability_table, selected_by_user_id, capability_values, &[], None, true, &mut Default::default(),
     ).await?;
-    if let Some(assertions) = import_assertions {
-        stored.verify_import_assertions(tx, assertions).await?;
-    }
     if let Some(review) = duplicate_review {
         let omit = stored.review_duplicate(tx, review).await?;
         if omit {
@@ -631,6 +603,7 @@ async fn post_table_data_attempt(
             options: capability_values,
         },
         &mut touched_ledger_targets,
+        &mut Default::default(),
     )
     .await?;
 
@@ -777,12 +750,13 @@ fn insert_futures_are_send(
         indexer_tx,
         link_display_cache,
     ));
-    assert_send(&post_table_data_server_computed(
+    assert_send(&post_table_data_idempotent_for_timezone(
         db_pool,
         request,
         Uuid::nil(),
         Uuid::nil(),
         indexer_tx,
+        "UTC",
         None,
     ));
 }

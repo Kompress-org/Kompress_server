@@ -16,12 +16,12 @@ use crate::column_types::conversion::{self, SaveContext};
 use crate::column_types::row_currency::CurrencySources;
 use crate::error::internal;
 use crate::ledgers::{TouchedTarget, posting};
-use crate::tables_data::operations::computed_value::ComputedValues;
 use crate::tables_data::operations::write_pipeline::{ExistingRow, WriteSchema, WriteTarget};
 use crate::tables_data::operations::link_positions;
 use crate::tables_data::row_locks::{self, ResultColumns, RowMutationKind};
 
 pub(super) struct Row {
+    pub(super) document: TouchedTarget,
     pub(super) scope: ResultColumns,
     pub(super) before: PhysicalRow<Cell>,
     revision: i64,
@@ -167,7 +167,7 @@ pub(super) async fn open(
     };
     let table = &schema.table;
     let source = &schema.source;
-    let Some(mut scope) = allowed(row_locks::result_columns(
+    let Some((mut scope, owners)) = allowed(row_locks::result_columns(
         tx, table.schema_id, schema.id, id, &schema.lifecycle,
     ).await)? else {
         return Ok(None);
@@ -180,6 +180,7 @@ pub(super) async fn open(
     if matches!(&scope, ResultColumns::Chosen(live) if live.is_empty()) {
         return Ok(None);
     }
+    let document = super::document(schema.id, id, owners.as_ref());
     let saved = if matches!(scope, ResultColumns::Open) {
         conversion::read_saved(tx, &schema.conversions, &currencies, source, id).await?
     } else {
@@ -187,7 +188,7 @@ pub(super) async fn open(
     };
     let held = row_locks::held_columns(tx, table.schema_id, schema.id, id).await?;
     let manual = super::super::value_overrides::overridden_columns(&mut **tx, schema.id, id).await?;
-    Ok(Some(Row { scope, before, revision, held, manual, saved, currencies, changed: BTreeSet::new() }))
+    Ok(Some(Row { document, scope, before, revision, held, manual, saved, currencies, changed: BTreeSet::new() }))
 }
 
 impl Row {
@@ -208,6 +209,7 @@ impl Row {
         output: &Output,
         actor: Option<Uuid>,
         saving: Option<&mut super::Saving<'_>>,
+        mut effects: Option<&mut super::super::ledger_review::Effects>,
     ) -> Result<BTreeSet<TouchedTarget>, Status> {
         let table = &schema.table;
         let source = &schema.source;
@@ -219,9 +221,15 @@ impl Row {
             Output::Posting(name) => {
                 let postings = schema.postings.iter()
                     .filter(|posting| posting.source == *name).cloned().collect::<Vec<_>>();
+                if let Some(effects) = effects.as_deref_mut() {
+                    effects.capture(tx, table, id, &before).await?;
+                }
                 posting::reconcile(
                     tx, &table.schema_name, schema.id, id, revision, &before, &postings, &mut ledgers,
                 ).await?;
+                if saving.is_none() && !ledgers.is_empty() && let Some(effects) = effects {
+                    effects.references.push((schema.id, id, self.revision));
+                }
                 return Ok(ledgers);
             }
             Output::Convert(index) => {
@@ -252,6 +260,9 @@ impl Row {
                     if allowed(guard)?.is_none() {
                         return Ok(ledgers);
                     }
+                    if !plan.is_empty() && let Some(effects) = effects {
+                        effects.followed(tx, table, id, self.revision, &self.before).await?;
+                    }
                 }
                 if !plan.changed_columns().is_empty() {
                     self.changed.extend(plan.changed_columns().iter().cloned());
@@ -267,7 +278,7 @@ impl Row {
             .parse((PhysicalRow::from_storage(HashMap::new()), HashMap::new()))?
             .resolve(tx, target, &accepted, None)
             .await?
-            .evaluate_selected(tx, ComputedValues::Refreshed, Some(&BTreeSet::from([name.clone()])))
+            .evaluate_output(tx, name)
             .await
             .map_err(|status| refused(schema, id, status))?;
         let bound = evaluated.bind_result()?;
@@ -288,6 +299,9 @@ impl Row {
             if allowed(guard)?.is_none() {
                 return Ok(ledgers);
             }
+            if saving.is_none() && let Some(effects) = effects.as_deref_mut() {
+                effects.followed(tx, table, id, self.revision, &self.before).await?;
+            }
             let written = bound.persist(tx, &[]).await?;
             if written.writes_links() {
                 link_positions::after_write(tx, schema.id, source, id, Some(&changed)).await?;
@@ -297,7 +311,13 @@ impl Row {
             written
         };
         if matches!(self.scope, ResultColumns::Open) {
+            if let Some(effects) = effects.as_deref_mut() {
+                effects.capture(tx, table, id, written.effective()).await?;
+            }
             ledgers = written.reconcile_scripts(tx, &table.schema_name).await?;
+            if saving.is_none() && changed.is_empty() && !ledgers.is_empty() && let Some(effects) = effects {
+                effects.references.push((schema.id, id, self.revision));
+            }
         }
         if let Some(save) = saving {
             written.collect_review(save);

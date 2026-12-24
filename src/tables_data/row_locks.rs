@@ -982,33 +982,36 @@ impl ResultColumns {
 
 /// The caller holds the row lock. Decide before evaluation so unselected
 /// inputs keep their stored values, even for later scripts on this row.
+/// The owners are missing when one of them is frozen.
 pub(crate) async fn result_columns(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
     table_id: i64,
     row_id: i64,
     policy: &TableLifecyclePolicy,
-) -> Result<ResultColumns, Status> {
+) -> Result<(ResultColumns, Option<OwnerChain>), Status> {
     let locks = list_row_locks(tx, schema_id, table_id, row_id).await?;
     if policy.live_when_locked.is_empty() || locks.iter().any(|lock| lock.lock_level == RowLockLevel::Sealed) {
         reject_frozen(&locks)?;
     }
     let mut frozen = locks.iter().any(|lock| lock.lock_level == RowLockLevel::Frozen);
+    let mut owners = None;
     if let Some(column) = &policy.owner_link_column {
         let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
         let id = stored_parent(tx, &source, column, row_id).await?.ok_or_else(missing_owner)?;
         let (parent, _) = owner_link(tx, table_id).await?.ok_or_else(missing_owner)?;
         let access = if policy.live_when_locked.is_empty() { OwnerAccess::Change } else { OwnerAccess::Recalculate };
-        frozen |= lock_owners(tx, parent, BTreeSet::from([id]), access).await?.is_none();
+        owners = lock_owners(tx, parent, BTreeSet::from([id]), access).await?;
+        frozen |= owners.is_none();
     }
     if !frozen {
-        return Ok(ResultColumns::Open);
+        return Ok((ResultColumns::Open, owners));
     }
     let mut live = policy.live_when_locked.clone();
     for lock in locks.into_iter().filter(|lock| lock.lock_level == RowLockLevel::Columns) {
         live.retain(|name| !lock.locked_columns.contains(name));
     }
-    Ok(ResultColumns::Chosen(live))
+    Ok((ResultColumns::Chosen(live), owners))
 }
 
 pub(crate) async fn guard_ledger_projection(
@@ -1023,8 +1026,8 @@ pub(crate) async fn guard_ledger_projection(
     .bind(table_definition_id)
     .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     let policy = crate::table_definition::lifecycle_policy::read_lifecycle_policy(table_definition_id, value)?;
-    result_columns(tx, schema_id, table_definition_id, row_id, &policy).await?
-        .guard(tx, schema_id, table_definition_id, row_id, target_physical_columns).await
+    let (columns, _) = result_columns(tx, schema_id, table_definition_id, row_id, &policy).await?;
+    columns.guard(tx, schema_id, table_definition_id, row_id, target_physical_columns).await
 }
 
 /// Explains a write the row lock triggers refused.

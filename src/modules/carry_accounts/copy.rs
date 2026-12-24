@@ -1,7 +1,6 @@
 use crate::catalog::shared::{cell::Cell, row_data::PhysicalRow};
 use crate::tables_data::grpc::UserTablePreferences;
 use crate::tables_data::operations::{
-    computed_value::ComputedValues,
     post_table_data::{IncomingRow, TransactionalInsert},
     row_batch::RowBatch,
 };
@@ -103,7 +102,6 @@ async fn copy_attempt(
             Some(&preferences.phone_country),
             true,
             std::slice::from_ref(&profile),
-            ComputedValues::Supplied,
         )
         .await?;
     let count = rules.len() as u32;
@@ -123,7 +121,6 @@ async fn copy_attempt(
                 profile_name: profile.clone(),
                 table_name: "carry_account_closing_rules".into(),
                 row: IncomingRow::MappedInputs(PhysicalRow::from_storage(data)),
-                computed: ComputedValues::Supplied,
                 actor,
                 user_timezone: preferences.timezone.clone(),
                 phone_country: Some(preferences.phone_country.clone()),

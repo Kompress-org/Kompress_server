@@ -8,7 +8,7 @@ use common::field_type::FieldType;
 use common::proto::kompress::common::CellWrite;
 use common::proto::kompress::table_definition::CatalogFeature;
 use common::proto::kompress::tables_data::{
-    DeleteTableDataRequest, OwnerDestination, OwnerMoveReview, RowRestoreAction,
+    DeleteTableDataRequest, RowRestoreAction,
     PutTableDataRequest, RowRestoreChange, RowRestoreConflict, RowRestoreConflictKind,
     RowRestoreIssue, RowRestoreItem, RowRestoreKeepCurrent, RowRestoreRequest, RowRestoreResponse,
 };
@@ -619,7 +619,7 @@ async fn recreate(
     let inserted = insert_row_in_transaction(pool, tx, TransactionalInsert {
         profile_name: request.profile_name.clone(), table_name: table.target.table_name.clone(),
         row: IncomingRow::Restore { data: PhysicalRow::from_storage(data), modes: choices, terms: &terms },
-        computed: super::computed_value::ComputedValues::Server, actor,
+        actor,
         user_timezone: "UTC".into(), phone_country: Some(phone_country.to_owned()),
     }, indexer, &mut LinkDisplayCache::default()).await?;
     let id = inserted.inserted_id;
@@ -1059,9 +1059,7 @@ async fn run_attempt(
         let update = std::mem::take(&mut edit.update);
         let owner_review = if let Some((parent, id)) = &edit.member.destination {
             let revision = parent.current(&mut tx, *id).await?.revision;
-            Some(OwnerMoveReview {
-                owner: Some(OwnerDestination { id: *id, revision }), ..Default::default()
-            })
+            Some((*id, revision))
         } else { None };
         put_table_data::restore_row_in_transaction(
             pool, &mut tx, update, actor, indexer, phone_country, edit.member.version,

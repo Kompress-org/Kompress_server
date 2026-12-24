@@ -118,10 +118,6 @@ pub(super) async fn get_record_status(
             result.dynamic = source.storage.is_none() && sqlx::query_scalar::<_, bool>(
                 "SELECT table_kind = 'dynamic' FROM table_definitions WHERE id = $1"
             ).bind(table_id).fetch_one(&mut *tx).await.map_err(internal)?;
-            if result.dynamic && !target.is_global {
-                result.review_link_columns = super::operations::owner_move::review_links(&mut tx, table_id)
-                    .await?.into_iter().map(|link| link.display_name).collect();
-            }
             result.row_revision = row.0;
             result.freeze_state = state_code(state).into();
             result.retired_at = row.2.map(|ts| record_timestamp(ts.to_jiff()));

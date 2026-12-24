@@ -8,7 +8,7 @@ use tonic::Status;
 use crate::capabilities::{self, ModuleWriteOutput, RowContext, RowMutation, RowPhase};
 use crate::ledgers::TouchedTarget;
 
-pub(super) async fn run(
+pub(in crate::tables_data::operations) async fn run(
     tx: &mut Transaction<'_, Postgres>,
     context: &RowContext<'_>,
 ) -> Result<Vec<ModuleWriteOutput>, Status> {
@@ -38,9 +38,10 @@ pub(in crate::tables_data::operations) async fn after_write(
     tx: &mut Transaction<'_, Postgres>,
     context: &RowContext<'_>,
     touched: &mut BTreeSet<TouchedTarget>,
+    review: &mut super::Review<'_>,
 ) -> Result<Vec<ModuleWriteOutput>, Status> {
     let output = run(tx, context).await?;
     let source = context.record_id.map(|id| (context.table.table_definition_id, id));
-    touched.extend(super::follow(tx, Vec::new(), &BTreeSet::new(), context.actor_id, source).await?);
+    touched.extend(super::follow(tx, Vec::new(), &BTreeSet::new(), context.actor_id, source, review).await?);
     Ok(output)
 }

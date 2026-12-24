@@ -256,18 +256,20 @@ impl Mapping {
         indexer: &tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
         options: Option<RowOptions>,
     ) -> Result<(i64, i64), Status> {
-        // The exchange has no script runtime; the server fills computed columns.
-        let row = crate::tables_data::operations::post_table_data_server_computed(
+        use crate::tables_data::operations::post_table_data::post_table_data_idempotent_with_options_for_timezone;
+        let row = post_table_data_idempotent_with_options_for_timezone(
             db,
             PostTableDataRequest {
                 profile_name: profile.into(),
                 table_name: self.table_name.clone(),
                 data: self.incoming(db, data).await?,
             },
+            options,
             actor,
             key,
             indexer,
-            options,
+            "UTC",
+            None,
         )
         .await?;
         Ok((row.inserted_id, row.row_revision))
@@ -496,8 +498,8 @@ pub(super) async fn put_confirming(
     indexer: &tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
     options: Option<RowOptions>,
 ) -> Result<common::proto::kompress::tables_data::PutTableDataResponse, Status> {
-    use crate::tables_data::operations::put_table_data_server_computed as put;
-    match put(db, request.clone(), actor, indexer, false, Vec::new(), options.clone()).await {
+    use crate::tables_data::operations::put_table_data::put_table_data_with_confirmation_for_timezone as put;
+    match put(db, request.clone(), indexer, "UTC", None, false, Vec::new(), options.clone(), Some(actor)).await {
         Err(error)
             if error
                 .metadata()
@@ -515,7 +517,7 @@ pub(super) async fn put_confirming(
                 .filter(|profile| !profile.is_empty())
                 .map(str::to_string)
                 .collect();
-            put(db, request, actor, indexer, true, affected, options).await
+            put(db, request, indexer, "UTC", None, true, affected, options, Some(actor)).await
         }
         result => result,
     }

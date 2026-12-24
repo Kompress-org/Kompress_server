@@ -8,7 +8,7 @@ use tonic::{Code, Status};
 use uuid::Uuid;
 
 use super::super::write_pipeline::WriteSchema;
-use super::{Change, Changed, Readers, Saving, refresh};
+use super::{Change, Changed, Readers, Review, Saving, refresh};
 use crate::ledgers::TouchedTarget;
 use crate::tables_data::row_locks::ResultColumns;
 
@@ -68,9 +68,9 @@ impl Causes {
         self.follow(Cause::Output(work.clone()), inputs)
     }
 
-    fn posted(&mut self, row: TouchedTarget, inputs: BTreeSet<usize>, readers: &BTreeSet<Work>) -> Option<()> {
+    fn posted(&mut self, row: TouchedTarget, inputs: BTreeSet<usize>, readers: &BTreeMap<Work, bool>) -> Option<()> {
         let run = self.follow(Cause::Posted(row), inputs)?;
-        for reader in readers {
+        for reader in readers.keys() {
             self.pending.entry(reader.clone()).or_default().insert(run);
         }
         Some(())
@@ -100,10 +100,10 @@ impl Causes {
 #[derive(Default)]
 struct Engine {
     readers: Readers,
-    editing: Option<TouchedTarget>,
+    editing: BTreeSet<TouchedTarget>,
     schemas: HashMap<i64, WriteSchema>,
     rows: BTreeMap<TouchedTarget, Option<refresh::Row>>,
-    dirty: BTreeSet<Work>,
+    dirty: BTreeMap<Work, bool>,
     causes: Causes,
     touched: BTreeSet<TouchedTarget>,
 }
@@ -126,7 +126,7 @@ impl Engine {
                     tx,
                     &self.schemas[&table],
                     id,
-                    self.editing == Some(work.row),
+                    self.editing.contains(&work.row),
                 )
                 .await?,
             );
@@ -153,7 +153,7 @@ impl Engine {
 
     async fn collect(&mut self, tx: &mut Transaction<'_, Postgres>) -> Result<Plan, Status> {
         let mut plan = Plan::default();
-        let mut pending = self.dirty.clone();
+        let mut pending = self.dirty.keys().cloned().collect::<BTreeSet<_>>();
         let mut seen = BTreeSet::new();
         while let Some(work) = pending.pop_first() {
             if !seen.insert(work.clone()) || !self.open(tx, &work).await? {
@@ -168,7 +168,6 @@ impl Engine {
             } else {
                 Vec::new()
             };
-            let mut next = BTreeSet::new();
             match &work.output {
                 Output::Script(name) if !row.manual.contains(name) => {
                     let columns = BTreeSet::from([name.clone()]);
@@ -187,8 +186,7 @@ impl Engine {
                 }
                 _ => {}
             }
-            next.extend(self.readers.stale(tx, possible).await?);
-            for reader in next {
+            for reader in self.readers.stale(tx, possible).await?.into_keys() {
                 if self.open(tx, &reader).await? {
                     plan.inputs
                         .entry(reader.clone())
@@ -208,24 +206,47 @@ impl Engine {
         work: &Work,
         actor: Option<Uuid>,
         saving: Option<&mut Saving<'_>>,
+        review: &mut Review<'_>,
+        lookup_only: bool,
     ) -> Result<bool, Status> {
         let run = self.causes.start(work).ok_or_else(|| self.cycle(work.row))?;
         let (table, id) = work.row;
         let schema = &self.schemas[&table];
         let row = self.rows.get_mut(&work.row).unwrap().as_mut().unwrap();
-        let edit = saving.filter(|save| save.row == work.row);
+        // Copied-field reviews include only the edited row's own postings.
+        let mut effects = review.effects.as_deref_mut()
+            .filter(|_| saving.is_some() || review.document.is_some());
         let previous = std::mem::take(&mut row.changed);
-        self.touched.extend(row.apply(tx, schema, id, &work.output, actor, edit).await?);
-        if !row.changed.is_empty() && self.editing != Some(work.row) {
+        let ledgers = row.apply(tx, schema, id, &work.output, actor, saving, effects.as_deref_mut()).await?;
+        if let Some(effects) = effects {
+            effects.touched.extend(&ledgers);
+        }
+        self.touched.extend(ledgers);
+        if !row.changed.is_empty() && !self.editing.contains(&work.row) {
             self.causes.changed.entry(work.row).or_default().insert(run);
         }
         row.changed.extend(previous);
-        let changes = super::take(tx).await?;
+        let mut changes = super::take(tx).await?;
+        // A posting breaks the path. Only the result on this row carries it on.
+        if lookup_only {
+            for change in &mut changes {
+                if change.table == table && change.rows.contains(&id) {
+                    change.lookup_only = true;
+                    if matches!(work.output, Output::Script(_))
+                        && let Changed::Columns(columns) = &change.changed
+                        && columns.iter().any(|name| schema.logical_types.get(name).is_some_and(|ty| ty.is_numeric()))
+                        && review.document != Some(row.document)
+                    {
+                        review.required = true;
+                    }
+                }
+            }
+        }
         let changed = !changes.is_empty();
-        for reader in self.readers.stale(tx, changes).await? {
+        for (reader, lookup) in self.readers.stale(tx, changes).await? {
             if self.open(tx, &reader).await? {
                 self.causes.pending.entry(reader.clone()).or_default().insert(run);
-                self.dirty.insert(reader);
+                *self.dirty.entry(reader).or_default() |= lookup;
             }
         }
         Ok(changed)
@@ -266,12 +287,11 @@ impl Plan {
     /// the sums it feeds, try it once. A sum that moves will immediately
     /// reach the completed contribution again and refuse the cycle.
     fn new_contribution(&self, engine: &Engine, sums: &BTreeSet<Work>) -> Option<Work> {
-        let row = engine.editing?;
-        engine.dirty.iter().find(|work| {
-            work.row == row && matches!(work.output, Output::Script(_))
+        engine.dirty.keys().find(|work| {
+            engine.editing.contains(&work.row) && matches!(work.output, Output::Script(_))
                 && !self.links.contains(*work)
                 && self.inputs.get(*work).is_some_and(|inputs| inputs.iter().all(|sum| {
-                    sums.contains(sum) && sum.row != row && self.inputs[sum].contains(*work)
+                    sums.contains(sum) && sum.row != work.row && self.inputs[sum].contains(*work)
                 }))
         }).cloned()
     }
@@ -291,15 +311,16 @@ pub(super) async fn run(
     balances: &BTreeSet<TouchedTarget>,
     actor: Option<Uuid>,
     source: Option<TouchedTarget>,
-    saving: Option<&mut Saving<'_>>,
+    saves: &mut BTreeMap<TouchedTarget, Saving<'_>>,
+    review: &mut Review<'_>,
 ) -> Result<BTreeSet<TouchedTarget>, Status> {
     let membership = balances.is_empty()
         && changes
             .iter()
             .all(|change| change.changed == Changed::Whole);
     let mut engine = Engine {
-        editing: saving.as_ref().map(|save| save.row),
-        readers: saving.as_ref().map(|save| save.readers.clone()).unwrap_or_default(),
+        editing: saves.keys().copied().collect(),
+        readers: saves.values().next().map(|save| save.readers.clone()).unwrap_or_default(),
         ..Default::default()
     };
     engine.touched.extend(balances);
@@ -307,7 +328,7 @@ pub(super) async fn run(
     if let Some(row) = source {
         engine.causes.posted(row, BTreeSet::new(), &engine.dirty);
     }
-    settle(tx, engine, membership, actor, saving).await
+    settle(tx, engine, membership, actor, saves, review).await
 }
 
 /// A policy change resumes only the newly selected formulas on waiting rows.
@@ -334,13 +355,13 @@ pub(super) async fn newly_live(
             && matches!(row.scope, ResultColumns::Chosen(_))
         {
             engine.rows.insert((table, id), Some(row));
-            engine.dirty.extend(added.iter().map(|name| Work {
+            engine.dirty.extend(added.iter().map(|name| (Work {
                 row: (table, id), output: Output::Script(name.clone()),
-            }));
+            }, false)));
         }
     }
     engine.schemas.insert(table, schema);
-    settle(tx, engine, false, None, None).await.map(|_| ())
+    settle(tx, engine, false, None, &mut BTreeMap::new(), &mut Review::default()).await.map(|_| ())
 }
 
 async fn settle(
@@ -348,27 +369,28 @@ async fn settle(
     mut engine: Engine,
     membership: bool,
     actor: Option<Uuid>,
-    mut saving: Option<&mut Saving<'_>>,
+    saves: &mut BTreeMap<TouchedTarget, Saving<'_>>,
+    review: &mut Review<'_>,
 ) -> Result<BTreeSet<TouchedTarget>, Status> {
     let mut sums = if membership {
-        engine.dirty.clone()
+        engine.dirty.keys().cloned().collect()
     } else {
         BTreeSet::new()
     };
 
-    if let Some(save) = saving.as_ref() {
+    for save in saves.values() {
         for output in &save.outputs {
-            engine.dirty.insert(Work {
+            engine.dirty.entry(Work {
                 row: save.row,
                 output: output.clone(),
-            });
+            }).or_insert(review.document.is_some());
         }
     }
 
     loop {
         while !engine.dirty.is_empty() {
             let mut plan = engine.collect(tx).await?;
-            engine.dirty.retain(|work| plan.inputs.contains_key(work));
+            engine.dirty.retain(|work, _| plan.inputs.contains_key(work));
             let mut replan = false;
             while !engine.dirty.is_empty() {
                 // Finish the ready link moves together before looking up their new readers.
@@ -377,13 +399,13 @@ async fn settle(
                     break;
                 }
                 let Some(work) = ready.or_else(|| plan.new_contribution(&engine, &sums)) else {
-                    let work = engine.dirty.pop_first().unwrap();
+                    let (work, lookup) = engine.dirty.pop_first().unwrap();
                     // Adding an empty contribution can leave a recursive sum
                     // exactly as it was. No input changed around that loop.
                     if sums.remove(&work)
                         && matches!(work.output, Output::Script(_))
                         && !engine
-                            .apply(tx, &work, actor, saving.as_deref_mut())
+                            .apply(tx, &work, actor, saves.get_mut(&work.row), review, lookup)
                             .await?
                     {
                         plan.remove(&work);
@@ -393,21 +415,21 @@ async fn settle(
                 };
                 let link = plan.links.contains(&work);
                 plan.remove(&work);
-                if engine.dirty.remove(&work)
+                if let Some(lookup) = engine.dirty.remove(&work)
                     && engine
-                        .apply(tx, &work, actor, saving.as_deref_mut())
+                        .apply(tx, &work, actor, saves.get_mut(&work.row), review, lookup)
                         .await?
                 {
                     replan = replan || link
-                        || engine.dirty.iter().any(|reader| !plan.inputs.contains_key(reader));
+                        || engine.dirty.keys().any(|reader| !plan.inputs.contains_key(reader));
                 }
             }
         }
         let Some(key @ (table, id)) = engine.causes.next_row() else {
-            if let Some(save) = saving
-                && let Some(Some(row)) = engine.rows.remove(&save.row)
-            {
-                save.changed.extend(row.changed);
+            for (key, save) in saves.iter_mut() {
+                if let Some(Some(row)) = engine.rows.remove(key) {
+                    save.changed.extend(row.changed);
+                }
             }
             return Ok(engine.touched);
         };

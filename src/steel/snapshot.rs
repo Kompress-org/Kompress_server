@@ -99,6 +99,7 @@ pub async fn prepare_script_context(
     let mut own_column_values = HashMap::new();
     let mut column_values = HashMap::new();
     let mut aggregate_values = HashMap::new();
+    let mut missing_money_sum = false;
 
     for dependency in dependencies {
         let table = dependency.table_name;
@@ -195,6 +196,11 @@ pub async fn prepare_script_context(
                     target_money_currency.as_deref(),
                 )
                 .await?;
+                if operation == AggregateOperation::Sum && field_type.as_ref().is_some_and(FieldType::is_money)
+                    && matches!(value, ScriptValue::Empty)
+                {
+                    missing_money_sum = true;
+                }
                 aggregate_values.insert(
                     (operation, table, column.unwrap_or_default(), via_table),
                     value,
@@ -204,14 +210,16 @@ pub async fn prepare_script_context(
         }
     }
 
-    Ok(SteelContext::new(
+    let mut context = SteelContext::new(
         column_values,
         aggregate_values,
         row_data.iter().filter(|(_, value)| !value.is_empty()).map(|(name, _)| name.clone()).collect(),
         target_money_currency,
     )
     .with_own_column_values(own_column_values)
-    .with_money_rounding(target.rounding))
+    .with_money_rounding(target.rounding);
+    context.missing_money_sum = missing_money_sum;
+    Ok(context)
 }
 
 /// The script of a column whose imported value differs from what it
@@ -263,7 +271,10 @@ async fn explain_script_reads(
     let public_script = naming.to_display(&naming.to_alias(script)?)?;
     let mut context = prepare_script_context(tx, script_id, schema_name, current_table, current_row_id, row_data, linked).await?;
     context.record_reads();
-    if decision == common::steel::presence::DerivationDecision::Empty {
+    if decision == common::steel::presence::DerivationDecision::Empty || context.missing_money_sum {
+        if context.missing_money_sum {
+            context.record_aggregate_reads();
+        }
         let own_reads = context.available_own_columns().cloned().collect::<Vec<_>>();
         for column in own_reads {
             let _ = context.steel_get_own_column(&column);
@@ -666,7 +677,7 @@ pub(crate) async fn aggregate_dependency_value(
             || column.is_none()
             || column.is_some_and(|column| row_data.contains_key(column)))
     {
-        return pending_current_row_aggregate_value(operation, column, row_data, money_currency, field_type);
+        return pending_current_row_aggregate_value(operation, column, row_data, field_type);
     }
 
     let pending_link = if let Some(first) = path
@@ -736,28 +747,47 @@ pub(crate) async fn aggregate_dependency_value(
         AggregateOperation::Min | AggregateOperation::Max => field_type.map_or("", read_cast),
         _ => "",
     };
-    let sql = if dynamic.is_some() {
+    let money_sum = is_money_aggregate && operation == AggregateOperation::Sum;
+    let sql = if money_sum {
+        // A missing price has no currency to add. Still reject a mixture of
+        // currencies among the amounts that are present.
+        let currencies = if dynamic.is_some() {
+            ", MIN(currency) AS currency, COUNT(DISTINCT currency) FILTER (WHERE value IS NOT NULL) > 1 AS mixed"
+        } else {
+            ""
+        };
+        format!("SELECT {expression} AS value, COUNT(value) <> COUNT(*) AS incomplete{currencies}
+                 FROM ({reachable}) reachable")
+    } else if dynamic.is_some() {
         format!("SELECT {expression}{cast} AS value, currency FROM ({reachable}) reachable
                  WHERE value IS NOT NULL GROUP BY currency LIMIT 2")
     } else {
         format!("SELECT {expression}{cast} AS value FROM ({reachable}) reachable")
     };
-    let mut rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(start_row_id)
         .fetch_all(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Related aggregate failed: {}", error)))?;
-    let Some(row) = rows.pop() else {
+    let Some(row) = rows.first() else {
         return empty_aggregate_value(operation, money_currency);
     };
-    let currency = if let Some((_, name)) = dynamic {
-        if !rows.is_empty() {
-            return Err(crate::i18n::status_args(
-                tonic::Code::InvalidArgument, "server-script-mixed-currencies",
-                &[("v0", target_table.to_string()), ("v1", name)],
-            ));
-        }
-        Some(row.try_get::<&str, _>("currency").map_err(crate::error::internal)?)
+    if let Some((_, name)) = &dynamic
+        && (rows.len() > 1 || (money_sum && row.try_get::<bool, _>("mixed").map_err(crate::error::internal)?))
+    {
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument, "server-script-mixed-currencies",
+            &[("v0", target_table.to_string()), ("v1", name.clone())],
+        ));
+    }
+    if money_sum && row.try_get::<bool, _>("incomplete").map_err(crate::error::internal)? {
+        return Ok(ScriptValue::Empty);
+    }
+    let currency = if dynamic.is_some() {
+        let Some(currency) = row.try_get::<Option<&str>, _>("currency").map_err(crate::error::internal)? else {
+            return empty_aggregate_value(operation, money_currency);
+        };
+        Some(currency)
     } else {
         currency
     };
@@ -777,7 +807,7 @@ pub(crate) async fn aggregate_dependency_value(
             Ok(value.map_or(ScriptValue::Empty, ScriptValue::Boolean))
         }
         AggregateOperation::Sum if !is_money_aggregate => {
-            Ok(stored_decimal::read_optional(&row, "value")
+            Ok(stored_decimal::read_optional(row, "value")
                 .map_err(read_error)?
                 .map_or(ScriptValue::Empty, ScriptValue::Decimal))
         }
@@ -785,7 +815,7 @@ pub(crate) async fn aggregate_dependency_value(
             let field_type = field_type.ok_or_else(|| {
                 crate::error::internal("Related aggregate column has no column type")
             })?;
-            Cell::read(&row, "value", field_type, currency)?.script_value(Some(field_type))
+            Cell::read(row, "value", field_type, currency)?.script_value(Some(field_type))
         }
     }
 }
@@ -794,7 +824,6 @@ fn pending_current_row_aggregate_value(
     operation: AggregateOperation,
     column: Option<&str>,
     row_data: &PhysicalRow<Cell>,
-    money_currency: Option<&str>,
     field_type: Option<&FieldType>,
 ) -> Result<ScriptValue, Status> {
     if operation == AggregateOperation::CountRows {
@@ -807,22 +836,16 @@ fn pending_current_row_aggregate_value(
     let value = column
         .and_then(|column| row_data.get(column))
         .filter(|value| !value.is_empty());
-    match (operation, money_currency) {
-        (AggregateOperation::Count | AggregateOperation::CountDistinct, _) => Ok(
+    match operation {
+        AggregateOperation::Count | AggregateOperation::CountDistinct => Ok(
             ScriptValue::Decimal(if value.is_some() { Decimal::ONE } else { Decimal::ZERO }),
         ),
-        (AggregateOperation::Sum, Some(currency_code)) if value.is_none() => {
-            money_zero(currency_code)
-        }
-        (
-            AggregateOperation::Sum
-            | AggregateOperation::Min
-            | AggregateOperation::Max
-            | AggregateOperation::Any
-            | AggregateOperation::All,
-            _,
-        ) => value.map_or(Ok(ScriptValue::Empty), |value| value.script_value(field_type)),
-        (operation, _) => Err(crate::i18n::status_args(
+        AggregateOperation::Sum
+        | AggregateOperation::Min
+        | AggregateOperation::Max
+        | AggregateOperation::Any
+        | AggregateOperation::All => value.map_or(Ok(ScriptValue::Empty), |value| value.script_value(field_type)),
+        operation => Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-81cc0cd970c1",
             &[("v0", format!("{}", operation))],
@@ -1153,7 +1176,6 @@ mod tests {
             AggregateOperation::Sum,
             Some("amount"),
             &row_data,
-            None,
             Some(&FieldType::Numeric),
         )
         .expect("pending sum should use the current value") else {
@@ -1163,7 +1185,6 @@ mod tests {
             AggregateOperation::CountRows,
             None,
             &row_data,
-            None,
             Some(&FieldType::Numeric),
         )
         .expect("pending row should count itself") else {
@@ -1172,6 +1193,15 @@ mod tests {
 
         assert_eq!(sum, Decimal::new(1250, 2));
         assert_eq!(count_rows, Decimal::ONE);
+
+        let pending = PhysicalRow::from_storage(HashMap::from([("amount".to_string(), Cell::Empty)]));
+        let sum = pending_current_row_aggregate_value(
+            AggregateOperation::Sum,
+            Some("amount"),
+            &pending,
+            Some(&FieldType::Money),
+        ).unwrap();
+        assert!(matches!(sum, ScriptValue::Empty));
     }
 
     #[test]

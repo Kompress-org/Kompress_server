@@ -14,7 +14,6 @@ use crate::column_types::money::money_to_proto;
 use crate::db::DatabaseContext;
 use crate::modules::accounting::posting::AccountSide;
 use crate::search::{BulkIndexCommandData, IndexCommand, notify_indexer};
-use crate::tables_data::operations::computed_value::ComputedValues;
 use crate::catalog::shared::link_paths::LinkDisplayCache;
 use crate::tables_data::operations::post_table_data::{
     IncomingRow, TransactionalInsert, insert_row_in_transaction,
@@ -177,9 +176,6 @@ async fn apply_attempt(
             profile_name: request.profile_name.clone(),
             table_name: template.target.name.clone(),
             row: IncomingRow::MappedInputs(physical_row(&template, &filled, row)),
-            // The template does not know the table's scripts; the server
-            // computes any script column the row leaves out.
-            computed: ComputedValues::Server,
             actor: writer.actor,
             user_timezone: writer.timezone.clone(),
             phone_country: writer.phone_country.clone(),

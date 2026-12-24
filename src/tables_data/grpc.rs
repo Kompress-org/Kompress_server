@@ -836,7 +836,7 @@ impl TablesData for TablesDataService {
         let response = super::operations::put_table_data::put_table_data_attempt(
             &self.db_pool, update, &self.indexer_tx, &preferences.timezone,
             Some(&preferences.phone_country), true, &request.expected_affected_profiles,
-            None, Some(actor_id), super::operations::computed_value::ComputedValues::Supplied,
+            None, Some(actor_id),
             request.owner_move,
         )
         .await?;

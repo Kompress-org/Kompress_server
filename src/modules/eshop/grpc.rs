@@ -35,7 +35,7 @@ const STOCK_SCRIPT_DESCRIPTION: &str =
 fn movement_script() -> String {
     let delta = r#"(steel_get_column "shop_delta")"#;
     format!(
-        r#"(if (>= {delta} 0) (quantity-add "shop_variant_id" "{STOCK_LEDGER}" {delta}) (quantity-subtract "shop_variant_id" "{STOCK_LEDGER}" (abs {delta})))"#
+        r#"(if (decimal-gte {delta} 0) (quantity-add "shop_variant_id" "{STOCK_LEDGER}" {delta}) (quantity-subtract "shop_variant_id" "{STOCK_LEDGER}" (decimal-abs {delta})))"#
     )
 }
 

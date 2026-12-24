@@ -16,7 +16,6 @@ use tokio::sync::mpsc;
 use tonic::{Code, Status};
 use uuid::Uuid;
 
-use super::computed_value::ComputedValues;
 use super::link_positions::{self, LinkPosition, Positions};
 use super::link_projections::{self, LinkWrites, ProjectionWrite, StoredCopy};
 use super::{ledger_review, put_table_data, row_history};
@@ -809,10 +808,10 @@ async fn run_attempt(
         table_name: request.table_name.clone(),
         id, expected_revision: revision, data: HashMap::new(),
     };
-    let mut effects = ledger_review::Effects::new(role, &request.profile_name);
+    let mut effects = ledger_review::Effects::new(role, None);
     Box::pin(put_table_data::put_table_data_attempt_with_transaction(
         pool, update, indexer, &preferences.timezone, Some(&preferences.phone_country),
-        false, &[], None, Some(actor), ComputedValues::Server, Some(&mut tx),
+        false, &[], None, Some(actor), Some(&mut tx),
         put_table_data::UpdatePurpose::Refresh(&plan), None, Some(&mut effects),
     )).await?;
     super::live_results::settle(&mut tx, Some(actor)).await?;
@@ -829,7 +828,7 @@ async fn run_attempt(
             return Err(unsupported());
         }
     }
-    result.changes = table.changes(id, &before, &after, false).changes;
+    result.changes = table.changes(&mut tx, id, &before, &after, false, &mut effects.conversion_proof).await?.changes;
     result.ledgers = effects.changes;
     let blocked = result.ledgers.iter().any(|target| !target.blocked_columns.is_empty());
     if !blocked {
@@ -843,6 +842,7 @@ async fn run_attempt(
     request.encode_length_delimited(&mut proof).map_err(internal)?;
     result.encode_length_delimited(&mut proof).map_err(internal)?;
     serde_json::to_writer(&mut proof, &plan.positions).map_err(internal)?;
+    proof.extend_from_slice(&effects.conversion_proof);
     let token = crate::digest::sha256_hex(&proof);
     if !apply {
         tx.rollback().await.map_err(internal)?;

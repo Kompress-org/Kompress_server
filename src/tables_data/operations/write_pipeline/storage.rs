@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use common::proto::kompress::tables_data::ValueOverride;
 use sqlx::{Arguments, postgres::PgArguments};
@@ -369,20 +369,28 @@ impl StoredRow<'_> {
         save.projections.append(&mut self.row.links.projections);
     }
 
-    pub async fn verify_import_assertions(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        assertions: link_projections::ImportAssertions,
-    ) -> Result<(), Status> {
-        link_projections::verify_import_assertions(tx, &self.row.links.projections, assertions).await
-    }
-
     pub async fn review_duplicate(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         review: record_duplicate::LedgerReview<'_>,
     ) -> Result<bool, Status> {
         self.row.review_duplicate(tx, review).await
+    }
+
+    async fn stage(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        change: live_results::Change,
+        lookup_only: bool,
+    ) -> Result<(Vec<live_results::Change>, BTreeSet<TouchedTarget>), Status> {
+        let changes = change.saved(tx, lookup_only).await?;
+        let schema = self.row.schema;
+        let balances = if schema.needs_settlement() {
+            self.reconcile_scripts(tx, &schema.table.schema_name).await?
+        } else {
+            self.reconcile(tx, &schema.table.schema_name).await?
+        };
+        Ok((changes, balances))
     }
 
     pub async fn settle_and_follow(
@@ -395,48 +403,71 @@ impl StoredRow<'_> {
         before: &[conversion::SavedConversion],
         history: Option<&EditHistory<'_>>,
         wrote_data: bool,
+        review: &mut live_results::Review<'_>,
     ) -> Result<(BTreeSet<ledgers::TouchedTarget>, bool), Status> {
         let schema = self.row.schema;
         // This save must wait for its sources before checking assertions,
         // validating the row and reporting its ledger effects to the caller.
-        let changes = change.saved(tx).await?;
-        let balances = if !schema.needs_settlement() {
-            self.reconcile(tx, table.profile_name).await?
-        } else {
-            self.reconcile_scripts(tx, table.profile_name).await?
-        };
-        let mut save = live_results::Saving::new(
+        let (changes, balances) = self.stage(tx, change, review.document.is_some()).await?;
+        if let Some(effects) = review.effects.as_deref_mut() {
+            effects.touched.extend(&balances);
+        }
+        let save = live_results::Saving::new(
             schema, self.id, before, history, wrote_data,
         );
-        let touched = save.follow(tx, changes, &balances, actor).await?;
-        self.row.links.projections.extend(save.projections);
+        let key = (schema.id, self.id);
+        let mut saves = BTreeMap::from([(key, save)]);
+        let touched = live_results::Saving::follow(&mut saves, tx, changes, &balances, actor, review).await?;
+        let save = saves.remove(&key).unwrap();
+        let settled = save.settled;
+        self.row.complete(tx, self.id, save, table, actor, options).await?;
+        Ok((touched, settled))
+    }
+}
+
+impl RowWrite<'_> {
+    async fn complete(
+        &mut self,
+        tx: &mut Transaction<'_, Postgres>,
+        id: i64,
+        save: live_results::Saving<'_>,
+        table: TableContext<'_>,
+        actor: Option<Uuid>,
+        options: Option<&ModuleRowOptions>,
+    ) -> Result<(), Status> {
+        let schema = self.schema;
+        self.links.projections.extend(save.projections);
         for (id, effect) in save.effects {
-            self.row.effects.retain(|(script, _)| *script != id);
-            self.row.effects.push((id, effect));
+            self.effects.retain(|(script, _)| *script != id);
+            self.effects.push((id, effect));
         }
-        if !schema.deferred.is_empty() || !save.changed.is_empty() {
-            self.row.effective = live_results::current_values(tx, schema, self.id).await?;
+        if !schema.deferred.is_empty() || !save.changed.is_empty()
+            || (self.effective.is_empty() && !self.links.projections.is_empty())
+        {
+            self.effective = live_results::current_values(tx, schema, id).await?;
             for name in save.changed {
-                self.row.changes.insert(name.clone(), self.row.effective[&name].clone());
+                self.changes.insert(name.clone(), self.effective[&name].clone());
             }
             // An import can assert a LOOKUP value that moved with this save.
-            for projection in &mut self.row.links.projections {
+            for projection in &mut self.links.projections {
                 if !projection.overridable {
-                    projection.cell = self.row.effective[&projection.output_physical_name].clone();
+                    projection.cell = self.effective[&projection.output_physical_name].clone();
                 }
             }
         }
         if !schema.deferred.is_empty() {
-            self.row.check_assertions()?;
-            evaluation::check_extensions(schema, &self.row.effective)?;
+            self.check_assertions()?;
+            evaluation::check_extensions(schema, &self.effective)?;
             schema.derived.check_presence(
-                tx, schema.id, &schema.validations, &self.row.effective, &mut Default::default(),
+                tx, schema.id, &schema.validations, &self.effective, &mut Default::default(),
             ).await?;
-            self.row.validate_rules(tx, table, actor, options).await?;
+            self.validate_rules(tx, table, actor, options).await?;
         }
-        Ok((touched, save.settled))
+        Ok(())
     }
+}
 
+impl StoredRow<'_> {
     pub async fn reconcile(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -550,15 +581,29 @@ impl StoredRow<'_> {
     }
 
     pub async fn revision(&self, tx: &mut Transaction<'_, Postgres>) -> Result<i64, Status> {
-        let sql = format!(
-            "SELECT row_revision FROM {} current_source WHERE id = $1",
-            self.row.schema.source.read_sql()
-        );
+        Self::read_revision(tx, &self.row.schema.source.read_sql(), self.id).await
+    }
+
+    async fn read_revision(
+        tx: &mut Transaction<'_, Postgres>,
+        read: &str,
+        id: i64,
+    ) -> Result<i64, Status> {
+        let sql = format!("SELECT row_revision FROM {read} current_source WHERE id = $1");
         sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
-            .bind(self.id)
+            .bind(id)
             .fetch_one(&mut **tx)
             .await
             .map_err(internal)
+    }
+
+    async fn enqueue(&self, tx: &mut Transaction<'_, Postgres>, profile: &str) -> Result<(), Status> {
+        enqueue_search_index_job(
+            tx, profile, &self.row.schema.table.table_name, self.id, SearchIndexOperation::Upsert,
+        )
+        .await
+        .map_err(|error| internal(format!("Failed to persist search indexing job: {error}")))?;
+        Ok(())
     }
 
     pub async fn finish(
@@ -574,20 +619,98 @@ impl StoredRow<'_> {
         } else {
             value_overrides::warnings(&mut **tx, schema.id, self.id).await?
         };
-        enqueue_search_index_job(
-            tx,
-            profile,
-            &schema.table.table_name,
-            self.id,
-            SearchIndexOperation::Upsert,
-        )
-        .await
-        .map_err(|error| internal(format!("Failed to persist search indexing job: {error}")))?;
+        self.enqueue(tx, profile).await?;
         Ok(CommittedRow {
             id: self.id,
             revision,
             value_overrides,
         })
+    }
+}
+
+/// The import owns one group of inserts until the next table needs its results.
+#[derive(Default)]
+pub(crate) struct ImportChanges {
+    pub(in crate::tables_data::operations) schema: Option<WriteSchema>,
+    changes: Vec<live_results::Change>,
+    balances: BTreeSet<TouchedTarget>,
+    rows: Vec<ImportedRow>,
+}
+
+struct ImportedRow {
+    id: i64,
+    index: usize,
+    changes: PhysicalRow<Cell>,
+    projections: Vec<link_projections::ProjectionWrite>,
+    assertions: HashMap<String, Cell>,
+    linked: link_projections::ImportAssertions,
+}
+
+impl ImportChanges {
+    pub(in crate::tables_data::operations) async fn push(
+        &mut self,
+        tx: &mut Transaction<'_, Postgres>,
+        stored: StoredRow<'_>,
+        index: usize,
+        linked: link_projections::ImportAssertions,
+    ) -> Result<(), Status> {
+        let schema = stored.row.schema;
+        let change = live_results::Change::whole(schema.id, stored.id);
+        let (changes, balances) = stored.stage(tx, change, false).await?;
+        self.changes.extend(changes);
+        self.balances.extend(balances);
+        stored.enqueue(tx, &schema.table.schema_name).await?;
+        self.rows.push(ImportedRow {
+            id: stored.id, index, linked,
+            changes: stored.row.changes,
+            projections: stored.row.links.projections,
+            assertions: stored.row.assertions,
+        });
+        Ok(())
+    }
+
+    pub(crate) async fn follow(
+        &mut self,
+        tx: &mut Transaction<'_, Postgres>,
+        actor: Uuid,
+    ) -> Result<(), Status> {
+        let Self { schema, rows, changes, balances } = std::mem::take(self);
+        let Some(schema) = schema else { return Ok(()) };
+        let mut saves = rows.iter().map(|row| {
+            ((schema.id, row.id), live_results::Saving::new(&schema, row.id, &[], None, true))
+        }).collect::<BTreeMap<_, _>>();
+        live_results::Saving::follow(
+            &mut saves, tx, changes, &balances, Some(actor), &mut Default::default(),
+        ).await?;
+
+        let read = schema.source.read_sql();
+        let table = TableContext {
+            schema_id: schema.table.schema_id, profile_name: &schema.table.schema_name,
+            table_definition_id: schema.id, table_name: &schema.table.table_name, qualified_table: &read,
+        };
+        for pending in rows {
+            let id = pending.id;
+            let save = saves.remove(&(schema.id, id)).unwrap();
+            let mut row = RowWrite {
+                schema: &schema, existing: None,
+                changes: pending.changes, effective: PhysicalRow::from_storage(HashMap::new()),
+                links: LinkWrites { versions: Vec::new(), projections: pending.projections },
+                overrides: Vec::new(), stored_manual: HashSet::new(),
+                effects: Vec::new(), assertions: pending.assertions,
+            };
+            let result = async {
+                row.complete(tx, id, save, table, Some(actor), None).await?;
+                link_projections::verify_import_assertions(tx, &row.links.projections, pending.linked).await?;
+                let revision = StoredRow::read_revision(tx, &read, id).await?;
+                live_results::run_callbacks(tx, &RowContext {
+                    table, mutation: RowMutation::Insert, result_refresh: false, record_id: Some(id), revision,
+                    actor_id: Some(actor), previous: None, changes: None, options: None,
+                }).await?;
+                Ok(())
+            }.await;
+            result.map_err(|status| crate::tables_data::import::import_row_failure(status, pending.index))?;
+        }
+        live_results::settle(tx, Some(actor)).await
     }
 }
 

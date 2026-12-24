@@ -21,7 +21,6 @@ pub(super) fn row<'a>(table: &str, data: Vec<(&str, CellWrite)>) -> Transactiona
         row: IncomingRow::Public(
             data.into_iter().map(|(name, value)| (name.to_owned(), value)).collect(),
         ),
-        computed: ComputedValues::Server,
         actor: Uuid::nil(),
         user_timezone: "UTC".into(),
         phone_country: None,

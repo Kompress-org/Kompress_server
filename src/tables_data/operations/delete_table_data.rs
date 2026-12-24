@@ -387,9 +387,10 @@ async fn delete_table_data_attempt_with_transaction(
             &balances,
             actor_id,
             None,
+            &mut Default::default(),
         )
         .await?;
-        super::live_results::after_write(tx, &capability_context, &mut touched_ledger_targets).await?;
+        super::live_results::after_write(tx, &capability_context, &mut touched_ledger_targets, &mut Default::default()).await?;
         if matches!(purpose, DeletePurpose::Restore) && !touched_ledger_targets.is_empty() {
             return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-ledger"));
         }

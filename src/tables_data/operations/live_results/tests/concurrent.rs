@@ -25,7 +25,6 @@ async fn edit(batch: &mut RowBatch<'_>, request: PutTableDataRequest) -> Result<
             None,
             false,
             &[],
-            ComputedValues::Server,
         )
         .await
 }

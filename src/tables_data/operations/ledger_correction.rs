@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 use tonic::{Code, Status};
 use uuid::Uuid;
 
-use super::{computed_value::ComputedValues, put_table_data, row_history};
+use super::{put_table_data, row_history};
 use crate::auth::rbac::{self, action};
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
@@ -27,6 +27,7 @@ use crate::error::internal;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use crate::table_definition::lifecycle_policy::load_table_lifecycle_policy;
 use crate::table_definition::managed_table::ManagedTableKind;
+use crate::table_definition::models::companion_role;
 use crate::tables_data::grpc::UserTablePreferences;
 use crate::tables_data::write_transaction;
 
@@ -47,6 +48,7 @@ pub(super) struct Table {
     pub(super) name: String,
     pub(super) revision: i64,
     pub(super) source: TableSource,
+    local_dynamic: bool,
     pub(super) columns: Vec<TableColumnMapping>,
     types: HashMap<String, FieldType>,
     required: HashSet<String>,
@@ -62,6 +64,16 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
+    pub(super) async fn capture(
+        tx: &mut Transaction<'_, Postgres>, table: i64, id: i64, revision: i64, values: PhysicalRow<Cell>,
+    ) -> Result<Self, Status> {
+        Ok(Self {
+            revision, values,
+            manual: super::value_overrides::manual_modes(tx, table, id).await?,
+            copies: super::copied_fields::overrides(tx, table, id).await?,
+        })
+    }
+
     fn mode(&self, name: &str) -> RecordValueMode {
         value_mode(self.manual.get(name).copied(), self.copies.get(name))
     }
@@ -108,6 +120,19 @@ impl Table {
         profile: &str,
         name: &str,
     ) -> Result<Self, Status> {
+        let table = Self::for_edit(tx, role, profile, name).await?;
+        if !table.local_dynamic { return Err(unsupported()) }
+        Ok(table)
+    }
+
+    /// A formula can also read a global or module record. Only corrections
+    /// and copied-field reviews require a local dynamic table.
+    pub(super) async fn for_edit(
+        tx: &mut Transaction<'_, Postgres>,
+        role: &str,
+        profile: &str,
+        name: &str,
+    ) -> Result<Self, Status> {
         let table = resolve_visible_table(&mut **tx, profile, name).await?;
         let id = table.table_definition_id;
         rbac::authorize_catalogue_on(tx, role, id, action::READ).await?;
@@ -116,9 +141,7 @@ impl Table {
             "SELECT table_kind, row_revision, columns FROM table_definitions
              WHERE id = $1 AND NOT deleted FOR SHARE",
         ).bind(id).fetch_one(&mut **tx).await.map_err(internal)?;
-        if table.is_global || source.storage.is_some() || kind != ManagedTableKind::Dynamic {
-            return Err(unsupported());
-        }
+        let local_dynamic = !table.is_global && source.storage.is_none() && kind == ManagedTableKind::Dynamic;
         let columns = load_table_column_mappings(&mut **tx, id, &[]).await.map_err(internal)?;
         let names = ColumnNames::from_mappings(&columns)?;
         let visible = crate::capabilities::for_table_on(tx, id).await?
@@ -140,7 +163,7 @@ impl Table {
         let (select, _) = stored_row_select(tx, id, &required, &types, &columns, "live.").await?;
         Ok(Self {
             id, name: table.table_name, schema: table.schema_id, revision, source,
-            columns, types, required, select, ledgers,
+            columns, types, required, select, ledgers, local_dynamic,
         })
     }
 
@@ -148,15 +171,16 @@ impl Table {
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {} FROM {} live WHERE id = $1 AND NOT deleted", self.select, self.source.read_sql(),
         ))).bind(id).fetch_optional(&mut **tx).await.map_err(internal)?.ok_or_else(row_history::missing)?;
-        Ok(Snapshot {
-            revision: row.try_get("row_revision").map_err(internal)?,
-            values: read_stored_row(&row, &self.required, &self.types, &self.columns)?,
-            manual: super::value_overrides::manual_modes(tx, self.id, id).await?,
-            copies: super::copied_fields::overrides(tx, self.id, id).await?,
-        })
+        Snapshot::capture(
+            tx, self.id, id, row.try_get("row_revision").map_err(internal)?,
+            read_stored_row(&row, &self.required, &self.types, &self.columns)?,
+        ).await
     }
 
-    pub(super) fn changes(&self, id: i64, before: &Snapshot, after: &Snapshot, target: bool) -> DuplicateSourceRow {
+    pub(super) async fn changes(
+        &self, tx: &mut Transaction<'_, Postgres>, id: i64, before: &Snapshot, after: &Snapshot,
+        target: bool, proof: &mut Vec<u8>,
+    ) -> Result<DuplicateSourceRow, Status> {
         let mut row = DuplicateSourceRow { table_name: self.name.clone(), id, ..Default::default() };
         for column in &self.columns {
             let name = &column.physical_name;
@@ -164,9 +188,20 @@ impl Table {
             if target && self.ledgers.contains(name) {
                 continue;
             }
+            // The preview rolls back this link's destination. Bind the conversion itself.
+            if column.generated_role.as_deref() == Some(companion_role::CONVERSION)
+                && let Some(new_id) = new.link_id()
+                && old.link_id() != Some(new_id)
+            {
+                let evidence = crate::modules::exchange_rates::application::review_evidence(
+                    tx, &self.source.schema, new_id,
+                ).await?;
+                serde_json::to_writer(&mut *proof, &(self.id, id, column.id, old.link_id(), evidence)).map_err(internal)?;
+                continue;
+            }
             row.changes.extend(value_change(column, old, new, before.mode(name), after.mode(name)));
         }
-        row
+        Ok(row)
     }
 }
 
@@ -381,7 +416,7 @@ async fn correct_attempt(
         };
         Box::pin(put_table_data::put_table_data_attempt_with_transaction(
             pool, update, indexer, &preferences.timezone, Some(&preferences.phone_country),
-            false, &[], None, Some(actor), ComputedValues::Server, Some(&mut tx),
+            false, &[], None, Some(actor), Some(&mut tx),
             put_table_data::UpdatePurpose::CorrectLedgers([(target.id, ids[0]), (target.id, ids[1])]), None, None,
         )).await?;
     }
@@ -392,7 +427,7 @@ async fn correct_attempt(
     for (selection, before) in planned.values() {
         let table = &tables[&selection.table_name];
         let after = table.read(&mut tx, selection.id).await?;
-        let mut row = table.changes(selection.id, before, &after, false);
+        let mut row = table.changes(&mut tx, selection.id, before, &after, false, &mut proof).await?;
         row.underlying_copies = super::copied_fields::underlying_changes(&table.columns, &before.copies, &after.copies);
         row.movements = contributions(&mut tx, &target, ids[1], table, selection.id, &after).await?
             .remove(&selection.link_column).ok_or_else(unsupported)?;
@@ -410,7 +445,7 @@ async fn correct_attempt(
                 blocked: policy.nonnegative_ledger_columns.contains(name) && negative(value),
             });
         }
-        let changed = target.changes(id, &before, &after, true);
+        let changed = target.changes(&mut tx, id, &before, &after, true, &mut proof).await?;
         if !changed.changes.is_empty() { result.rows.push(changed) }
     }
     result.encode_length_delimited(&mut proof).map_err(internal)?;

@@ -10,6 +10,7 @@ use common::proto::kompress::table_definition::{
 use common::proto::kompress::table_script::{PostTableScriptRequest, ScriptEnforcement};
 use common::proto::kompress::tables_data::{
     DeleteTableDataRequest, GetTableDataRequest, LookupRestoreRequest, PutTableDataRequest,
+    TableDataImportRow,
 };
 use tokio::sync::mpsc;
 use tonic::{Code, Status};
@@ -21,12 +22,11 @@ use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
 use crate::table_definition::post_table_definition;
 use crate::table_script::post_table_script;
-use crate::tables_data::operations::computed_value::ComputedValues;
 use crate::tables_data::operations::lookup_restore::{preview_lookup_restore, restore_lookups};
 use crate::tables_data::operations::post_table_data::{IncomingRow, TransactionalInsert};
 use crate::tables_data::operations::row_batch::RowBatch;
 use crate::tables_data::row_locks::{self, RowLockLevel, RowLockSpec};
-use crate::tables_data::{delete_table_data, get_table_data, write_transaction};
+use crate::tables_data::{delete_table_data, get_table_data, import, write_transaction};
 
 const PROFILE: &str = "live_results";
 
@@ -48,6 +48,13 @@ fn text(value: &str) -> CellWrite {
 
 fn eur(amount: &str) -> CellWrite {
     cell(Kind::Money(Money { amount: amount.into(), currency: "EUR".into() }))
+}
+
+fn import_row<const N: usize>(data: [(&str, CellWrite); N]) -> TableDataImportRow {
+    TableDataImportRow {
+        data: data.into_iter().map(|(name, value)| (name.to_owned(), value)).collect(),
+        ..Default::default()
+    }
 }
 
 fn column(name: &str, field_type: &str) -> ColumnDefinition {
@@ -159,7 +166,6 @@ impl Fixture {
                 row: IncomingRow::Public(
                     data.into_iter().map(|(name, value)| (name.to_owned(), value)).collect(),
                 ),
-                computed: ComputedValues::Server,
                 actor: Uuid::nil(),
                 user_timezone: "UTC".into(),
                 phone_country: None,
@@ -168,6 +174,24 @@ impl Fixture {
             .unwrap();
         batch.commit().await.unwrap();
         id
+    }
+
+    async fn import(&self, batches: Vec<(&str, Vec<TableDataImportRow>)>) -> Result<i64, Status> {
+        let pool = self.pool.pool();
+        let actor = Uuid::nil();
+        let id = import::begin(pool, actor, PROFILE).await?;
+        let mut tables = Vec::new();
+        for (table, rows) in batches {
+            let revision = sqlx::query_scalar("SELECT import_revision FROM table_definitions WHERE id = $1")
+                .bind(self.ids(table).await.1)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+            import::stage(pool, id, actor, table, revision, rows).await?;
+            tables.push(table.to_owned());
+        }
+        let result = import::commit(pool, id, actor, &tables, &Default::default(), &self.indexer, "UTC", None).await?;
+        Ok(result.inserted_rows)
     }
 
     async fn try_update(
@@ -192,7 +216,6 @@ impl Fixture {
                 None,
                 false,
                 &[],
-                ComputedValues::Server,
             )
             .await?;
         batch.commit().await
@@ -252,7 +275,7 @@ impl Fixture {
             locked_by: None,
             reason: String::new(),
         };
-        let mut tx = self.pool.begin().await.unwrap();
+        let mut tx = write_transaction::begin(&self.pool).await.unwrap();
         row_locks::acquire_row_lock(&mut tx, &source, schema, definition, id, spec).await.unwrap();
         write_transaction::commit(tx, None).await.unwrap();
     }
@@ -260,7 +283,7 @@ impl Fixture {
     async fn unlock(&self, table: &str, id: i64) {
         let (schema, definition) = self.ids(table).await;
         let source = table_source::load(self.pool.pool(), definition).await.unwrap();
-        let mut tx = self.pool.begin().await.unwrap();
+        let mut tx = write_transaction::begin(&self.pool).await.unwrap();
         row_locks::release_row_lock(&mut tx, &source, schema, definition, id, "test", "lock", None)
             .await
             .unwrap();
@@ -276,6 +299,12 @@ impl Fixture {
         .fetch_one(self.pool.pool())
         .await
         .unwrap()
+    }
+
+    async fn priced_lines(&self) {
+        self.define("invoice", vec![column("number", "text"), money("total")]).await;
+        self.define("line", vec![column("invoice", "link(invoice)"), money("amount")]).await;
+        self.formula("invoice", "total", r#"(steel_related_aggregate "sum" "line" "amount" "line")"#).await;
     }
 
     /// Invoice, its VAT rows and their lines, each summing the level below.
@@ -360,6 +389,95 @@ impl Fixture {
 }
 
 #[sqlx::test(migrations = false)]
+async fn import_recalculates_an_invoice_once_for_all_its_lines(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.priced_lines().await;
+    let lines = ["2.50", "7", "1.25"]
+        .map(|price| import_row([("invoice", link(1)), ("amount", eur(price))]));
+    let inserted = f.import(vec![
+        ("invoice", vec![import_row([("number", text("A"))])]),
+        ("line", lines.into()),
+    ]).await.unwrap();
+
+    assert_eq!(inserted, 4);
+    assert_eq!(f.read("invoice", 1, "total").await, "10.75");
+    assert_eq!(f.revision("invoice", 1).await, 2);
+}
+
+#[sqlx::test(migrations = false)]
+async fn imported_lines_check_their_own_results_against_the_complete_invoice(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("invoice", vec![column("number", "text"), column("total", "int")]).await;
+    f.define("line", vec![column("invoice", "link(invoice)"), column("amount", "int"), column("others", "int")]).await;
+    f.formula("invoice", "total", r#"(steel_related_aggregate "sum" "line" "amount" "line")"#).await;
+    f.formula("line", "others", r#"(decimal-sub (steel_get_column "invoice" "total") (steel_get_column "amount"))"#).await;
+    let invoice = f.invoice("A").await;
+    let lines = |others| vec![
+        import_row([("invoice", link(invoice)), ("amount", int(3)), ("others", int(others))]),
+        import_row([("invoice", link(invoice)), ("amount", int(4))]),
+    ];
+    let error = f.import(vec![("line", lines(0))]).await.unwrap_err();
+    assert_eq!(error.metadata().get(common::grpc_error::IMPORT_FAILED_ROW_INDEX_METADATA_KEY).unwrap(), "0");
+    assert_eq!(f.revision("invoice", invoice).await, 1);
+
+    f.import(vec![("line", lines(4))]).await.unwrap();
+    assert_eq!(f.read("invoice", invoice, "total").await, "7");
+    assert_eq!(f.revision("invoice", invoice).await, 2);
+    // The failed transaction may have consumed sequence values.
+    let (_, table) = f.ids("line").await;
+    let source = table_source::load(f.pool.pool(), table).await.unwrap();
+    let ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM {} lines ORDER BY id", source.read_sql(),
+    ))).fetch_all(f.pool.pool()).await.unwrap();
+    assert_eq!(ids.len(), 2);
+    assert_eq!(f.read("line", ids[0], "others").await, "4");
+    assert_eq!(f.read("line", ids[1], "others").await, "3");
+}
+
+#[sqlx::test(migrations = false)]
+async fn imported_rows_read_and_copy_totals_of_lines_imported_before_them(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.priced_lines().await;
+    f.define("summary", vec![column("invoice", "link(invoice)"), money("amount")]).await;
+    f.formula("summary", "amount", r#"(money-mul (steel_get_column "invoice" "total") 2)"#).await;
+    let mut due = linked_value("due", "invoice", "total");
+    due.linked_value.as_mut().unwrap().mode = LinkMode::Copied.into();
+    f.define("receipt", vec![copied("invoice", "link(invoice)"), due]).await;
+    let invoice = f.invoice("A").await;
+    f.import(vec![
+        ("line", vec![import_row([("invoice", link(invoice)), ("amount", eur("6.25"))])]),
+        ("summary", vec![import_row([("invoice", link(invoice))])]),
+        ("receipt", vec![import_row([("invoice", link(invoice))])]),
+    ]).await.unwrap();
+
+    assert_eq!(f.read("invoice", invoice, "total").await, "6.25");
+    assert_eq!(f.read("summary", 1, "amount").await, "12.50");
+    assert_eq!(f.read("receipt", 1, "due").await, "6.25");
+}
+
+#[sqlx::test(migrations = false)]
+async fn import_rolls_back_a_failed_sum_without_blaming_the_last_row(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("basket", vec![row_money("total")]).await;
+    f.define("item", vec![column("basket", "link(basket)"), row_money("price")]).await;
+    f.formula("basket", "total", r#"(steel_related_aggregate "sum" "item" "price" "item")"#).await;
+    let basket = f.insert("basket", vec![("denomination", text("EUR"))]).await;
+    for incomplete in [false, true] {
+        let mut rows = vec![
+            import_row([("basket", link(basket)), ("denomination", text("EUR")), ("price", eur("2"))]),
+            import_row([("basket", link(basket)), ("denomination", text("JPY")), ("price", yen("1"))]),
+        ];
+        if incomplete {
+            rows.push(import_row([("basket", link(basket)), ("denomination", text("EUR"))]));
+        }
+        let error = f.import(vec![("item", rows)]).await.unwrap_err();
+        assert!(error.message().contains("item") && error.message().contains("price"), "{error}");
+        assert!(error.metadata().get(common::grpc_error::IMPORT_FAILED_ROW_INDEX_METADATA_KEY).is_none());
+        assert_eq!(f.read("basket", basket, "total").await, "0.00");
+    }
+}
+
+#[sqlx::test(migrations = false)]
 async fn invoice_totals_follow_their_lines_and_product_prices(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     f.invoices().await;
@@ -396,6 +514,35 @@ async fn invoice_totals_follow_their_lines_and_product_prices(pool: sqlx::PgPool
 
     f.delete("line", chairs).await;
     assert_eq!(f.totals(second).await, ["0.00", "0.00", "0.00"]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn incomplete_money_sum_clears_the_total_and_expressions_using_it(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("invoice", vec![money("budget"), money("total"), money("remaining")]).await;
+    f.define("line", vec![column("invoice", "link(invoice)"), money("amount")]).await;
+    let sum = r#"(steel_related_aggregate "sum" "line" "amount" "line")"#;
+    f.formula("invoice", "total", sum).await;
+    f.formula("invoice", "remaining", &format!(r#"(money-sub (steel_get_column "budget") {sum})"#)).await;
+
+    let invoice = f.insert("invoice", vec![("budget", eur("20"))]).await;
+    assert_eq!(f.read("invoice", invoice, "total").await, "0.00");
+    assert_eq!(f.read("invoice", invoice, "remaining").await, "20.00");
+    f.insert("line", vec![("invoice", link(invoice)), ("amount", eur("7"))]).await;
+    let missing = f.insert("line", vec![("invoice", link(invoice))]).await;
+    f.insert("line", vec![("invoice", link(invoice)), ("amount", eur("2.50"))]).await;
+    assert_eq!(f.read("invoice", invoice, "total").await, "");
+    assert_eq!(f.read("invoice", invoice, "remaining").await, "");
+
+    f.update("line", missing, vec![("amount", eur("3"))]).await;
+    assert_eq!(f.read("invoice", invoice, "total").await, "12.50");
+    assert_eq!(f.read("invoice", invoice, "remaining").await, "7.50");
+
+    let missing = f.insert("line", vec![("invoice", link(invoice))]).await;
+    assert_eq!(f.read("invoice", invoice, "total").await, "");
+    f.delete("line", missing).await;
+    assert_eq!(f.read("invoice", invoice, "total").await, "12.50");
+    assert_eq!(f.read("invoice", invoice, "remaining").await, "7.50");
 }
 
 #[sqlx::test(migrations = false)]
@@ -540,6 +687,22 @@ async fn changing_invoice_cannot_relabel_a_locked_total(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
+async fn incomplete_money_sum_includes_rows_in_another_currency(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("basket", vec![row_money("total"), row_money("low")]).await;
+    f.define("item", vec![column("basket", "link(basket)"), row_money("price")]).await;
+    f.formula("basket", "total", r#"(steel_related_aggregate "sum" "item" "price" "item")"#).await;
+    f.formula("basket", "low", r#"(steel_related_aggregate "min" "item" "price" "item")"#).await;
+    let basket = f.insert("basket", vec![("denomination", text("JPY"))]).await;
+    f.insert("item", vec![("basket", link(basket)), ("denomination", text("JPY")), ("price", yen("7"))]).await;
+    let missing = f.insert("item", vec![("basket", link(basket)), ("denomination", text("EUR"))]).await;
+    assert_eq!(f.read("basket", basket, "total").await, "");
+    assert_eq!(f.read("basket", basket, "low").await, "7");
+    f.delete("item", missing).await;
+    assert_eq!(f.read("basket", basket, "total").await, "7");
+}
+
+#[sqlx::test(migrations = false)]
 async fn row_currency_aggregates_follow_edits_and_reject_mixed_rows(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     f.define("basket", vec![column("name", "text"), row_money("total"), row_money("low"), row_money("high")]).await;
@@ -680,7 +843,11 @@ async fn locked_results_stay_until_the_lookups_are_restored(pool: sqlx::PgPool) 
 async fn a_manual_value_stays_and_an_automatic_one_follows(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     f.define("product", vec![column("price", "int")]).await;
-    f.define("offer", vec![column("product", "link(product)"), column("price", "int")]).await;
+    f.define(
+        "offer",
+        vec![column("product", "link(product)"), column("price", "int"), column("note", "text")],
+    )
+    .await;
     f.formula_with(
         "offer",
         "price",
@@ -694,6 +861,15 @@ async fn a_manual_value_stays_and_an_automatic_one_follows(pool: sqlx::PgPool) {
         operation: Some(Operation::Manual(CellValue { kind: Some(Kind::Integer(1)) })),
     };
     let manual = f.insert("offer", vec![("product", link(pen)), ("price", own)]).await;
+
+    // An unrelated edit keeps a held price. Releasing the lock catches it up.
+    let price = f.physical("offer", "price").await;
+    f.lock("offer", automatic, RowLockLevel::Columns, vec![price]).await;
+    f.update("product", pen, vec![("price", int(4))]).await;
+    f.update("offer", automatic, vec![("note", text("draft"))]).await;
+    assert_eq!(f.read("offer", automatic, "price").await, "3");
+    f.unlock("offer", automatic).await;
+    assert_eq!(f.read("offer", automatic, "price").await, "4");
 
     f.update("product", pen, vec![("price", int(5))]).await;
     assert_eq!(f.read("offer", automatic, "price").await, "5");

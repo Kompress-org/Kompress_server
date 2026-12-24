@@ -12,21 +12,27 @@ use tokio::sync::mpsc;
 use tonic::{Code, Status};
 use uuid::Uuid;
 
-use super::computed_value::ComputedValues;
 use super::ledger_correction::Table;
 use super::ledger_review::Effects;
 use super::put_table_data::{UpdatePurpose, put_table_data_attempt_with_transaction};
 use crate::auth::rbac::{self, action};
 use crate::capabilities::RowOptions;
-use crate::tables_data::row_locks::linked_row_id;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::table_resolution::require_data_scope;
 use crate::catalog::shared::table_source;
 use crate::error::internal;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
-use crate::table_definition::models::companion_role;
 use crate::tables_data::write_transaction;
+
+pub(super) fn required() -> Status {
+    let mut status = crate::i18n::status(Code::FailedPrecondition, "server-review-required");
+    status.metadata_mut().insert(
+        common::grpc_error::ERROR_REASON_METADATA_KEY,
+        tonic::metadata::MetadataValue::from_static(common::grpc_error::REVIEW_REQUIRED_REASON),
+    );
+    status
+}
 
 pub(crate) fn stale() -> Status {
     let mut status = crate::i18n::status(Code::Aborted, "server-owner-move-stale");
@@ -40,16 +46,14 @@ pub(crate) fn stale() -> Status {
 #[derive(sqlx::FromRow)]
 pub(crate) struct ReviewLink {
     pub(crate) physical_name: String,
-    pub(crate) display_name: String,
     linked_table_id: i64,
 }
 
-/// Both the editor and the writer use this list. Plain links with no dependent
-/// values need no extra confirmation. New rows use the ordinary insert path.
+/// Plain links with no dependent values need no extra confirmation.
 pub(crate) async fn review_links(conn: &mut PgConnection, table: i64) -> Result<Vec<ReviewLink>, Status> {
     let priced = crate::modules::pricing::review_inputs(conn, table).await?;
     sqlx::query_as(
-        "SELECT c.physical_name, c.display_name, l.linked_table_id
+        "SELECT c.physical_name, l.linked_table_id
          FROM table_definition_links l
          JOIN table_definition_columns c ON c.id = l.column_id
          JOIN table_definitions t ON t.id = l.source_table_id AND NOT t.deleted
@@ -77,7 +81,6 @@ pub(super) async fn guard_replacements(
     before: &PhysicalRow<Cell>,
     data: &PhysicalRow<Cell>,
     accepted: &HashMap<String, i64>,
-    review: Option<&OwnerMoveReview>,
     mut effects: Option<&mut Effects>,
 ) -> Result<(), Status> {
     let changed = |name: &str, value: &Cell| {
@@ -89,15 +92,12 @@ pub(super) async fn guard_replacements(
             Some(name) != owner
         }
     };
-    let mut found = false;
     if data.iter().any(|(name, value)| changed(name, value)) {
         for link in review_links(conn, table).await? {
             let Some(value) = data.get(&link.physical_name) else { continue };
             if !changed(&link.physical_name, value) { continue }
-            let (Some(_), Some(effects)) = (review, effects.as_deref_mut()) else {
-                return Err(crate::i18n::status(Code::FailedPrecondition, "server-link-review-required"));
-            };
-            found = true;
+            let effects = effects.as_deref_mut().ok_or_else(required)?;
+            effects.required = true;
             let target = link.linked_table_id;
             rbac::authorize_catalogue_on(conn, &effects.role, target, action::READ).await?;
             let Some(id) = value.link_id() else { continue };
@@ -110,9 +110,6 @@ pub(super) async fn guard_replacements(
             ))).bind(id).fetch_optional(&mut *conn).await.map_err(internal)?.ok_or_else(stale)?;
             effects.references.push((target, id, revision));
         }
-    }
-    if !found && review.is_some_and(|approval| approval.owner.is_none()) {
-        return Err(stale());
     }
     Ok(())
 }
@@ -137,7 +134,7 @@ pub(crate) async fn run(
     write_transaction::retry(|| async {
         run_locked(
             begin_review(pool).await?, pool, indexer, request.clone(), actor, timezone, phone_country,
-            confirmed, affected, options.clone(), ComputedValues::Supplied, review.clone(), apply,
+            confirmed, affected, options.clone(), review.clone(), apply,
         ).await
     }).await
 }
@@ -155,7 +152,6 @@ pub(crate) async fn run_locked(
     confirmed: bool,
     affected: &[String],
     options: Option<RowOptions>,
-    computed: ComputedValues,
     mut review: OwnerMoveReview,
     apply: bool,
 ) -> Result<(PutTableDataResponse, OwnerMovePreview), Status> {
@@ -166,60 +162,40 @@ pub(crate) async fn run_locked(
     let profile = request.profile_name.clone();
     let id = request.id;
     require_data_scope(&mut *tx, &profile).await?;
-    let table = Table::for_review(&mut tx, &role, &profile, &request.table_name).await?;
+    let table = Table::for_edit(&mut tx, &role, &profile, &request.table_name).await?;
     rbac::authorize_catalogue_on(&mut tx, &role, table.id, action::UPDATE).await?;
     let before = table.read(&mut tx, id).await?;
     let original_positions = super::link_positions::stored(&mut tx, table.id, id).await?;
-    let owner = if let Some(destination) = &review.owner {
-        let (parent, link) = crate::tables_data::row_locks::owner_link(&mut tx, table.id)
-            .await?.ok_or_else(stale)?;
-        rbac::authorize_catalogue_on(&mut tx, &role, parent, action::READ).await?;
-        let old = before.values.get(&link).and_then(linked_row_id).ok_or_else(stale)?;
-        if old == destination.id || destination.id < 1 || destination.revision < 1 { return Err(stale()) }
-        Some((parent, old, destination.id, destination.revision))
-    } else { None };
     let mut proof = serde_json::to_vec(&(
-        match computed { ComputedValues::Supplied => "move", ComputedValues::Server | ComputedValues::Refreshed => "computed-move" },
+        "move",
         actor, &profile, table.id, table.revision, id, request.expected_revision,
-        owner,
         request.data.iter().collect::<BTreeMap<_, _>>(),
         review.expected_values.iter().collect::<BTreeMap<_, _>>(),
         options.as_ref().map(RowOptions::fingerprint), confirmed, affected,
     )).map_err(internal)?;
-    let mut effects = Effects::new(&role, &profile);
+    let mut effects = Effects::new(&role, Some((table.id, id)));
     let response = Box::pin(put_table_data_attempt_with_transaction(
         pool, request, indexer, timezone, phone_country, confirmed, affected,
-        options.clone(), Some(actor), computed, Some(&mut tx),
+        options, Some(actor), Some(&mut tx),
         UpdatePurpose::Edit, Some(review), Some(&mut effects),
     )).await?;
-    if let Some(options) = options {
-        options.values().rows_written(&mut tx).await?;
-    }
-    super::live_results::settle(&mut tx, Some(actor)).await?;
+    if !effects.required { return Err(stale()) }
     let after = table.read(&mut tx, id).await?;
     let positions = super::link_positions::stored(&mut tx, table.id, id).await?;
-    let mut changes = table.changes(id, &before, &after, false).changes;
-    // Bind the new conversion itself. Its provisional link would point to a rolled-back row.
-    for column in &table.columns {
-        if column.generated_role.as_deref() != Some(companion_role::CONVERSION) { continue }
-        let name = &column.physical_name;
-        let Some(new_id) = after.values[name].link_id() else { continue };
-        let old_id = before.values[name].link_id();
-        if old_id == Some(new_id) { continue }
-        let evidence = crate::modules::exchange_rates::application::review_evidence(&mut tx, &profile, new_id).await?;
-        serde_json::to_writer(&mut proof, &(column.id, old_id, evidence)).map_err(internal)?;
-        changes.retain(|change| change.column != column.display_name);
-    }
+    proof.extend_from_slice(&effects.conversion_proof);
+    let changes = table.changes(&mut tx, id, &before, &after, false, &mut proof).await?.changes;
     let mut preview = OwnerMovePreview {
         refreshed_sources: super::copied_fields::refreshed_sources(
             &mut tx, table.id, &table.columns, &original_positions, &positions,
         ).await?,
         underlying_copies: super::copied_fields::underlying_changes(&table.columns, &before.copies, &after.copies),
         changes,
-        ledgers: effects.changes,
+        owner: effects.owner,
+        records: effects.changes,
+        hidden_records: effects.hidden_records,
         preview_token: String::new(),
     };
-    let blocked = preview.ledgers.iter().any(|entry| !entry.blocked_columns.is_empty());
+    let blocked = preview.records.iter().any(|entry| !entry.blocked_columns.is_empty());
     if !blocked {
         crate::ledgers::numeric::require_final_balances(&mut tx).await?;
         // Equal balances can come from different ledger movements. Bind the
