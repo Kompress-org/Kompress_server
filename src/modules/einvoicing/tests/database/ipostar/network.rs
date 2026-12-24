@@ -238,7 +238,7 @@ impl Sandbox<'_> {
         }
     }
 
-    async fn submit(&self, sent: &Document, resend: bool) -> api::SendDocumentResponse {
+    async fn submit(&self, sent: &Document) -> api::SendDocumentResponse {
         checked(
             "submission",
             service::send_document(
@@ -247,7 +247,6 @@ impl Sandbox<'_> {
                     profile_name: PROFILE.into(),
                     channel: sent.channel.into(),
                     record_id: sent.id,
-                    resend,
                     ..Default::default()
                 },
                 Some(self.actor),
@@ -261,7 +260,7 @@ impl Sandbox<'_> {
         let db = self.db;
         let record_id = sent.id;
         let xml = &sent.check.xml;
-        let result = self.submit(sent, false).await;
+        let result = self.submit(sent).await;
         let validation = result.check.expect("Missing provider check");
         assert!(validation.can_send, "Submission blocked{}", report::issues(&validation));
         assert!(validation.requires_provider_validation && validation.xml == *xml);

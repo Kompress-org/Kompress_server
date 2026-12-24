@@ -8,8 +8,6 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::{DocumentFormat, DocumentTemplateVersionRow, templates};
-use crate::modules::einvoicing::{FrozenInvoiceXml, InvoiceIssue};
-use common::proto::kompress::document_data::{DocumentRevisionRequest, IssuedInvoiceXml};
 use common::proto::kompress::document_data::{DocumentEdition, DocumentOutput, PrepareDocumentRequest, RenderedDocumentPdf, SourceRecord};
 use common::typst_contract::RenderInput;
 
@@ -56,7 +54,6 @@ pub struct DocumentDataSnapshotRow {
     pub updated_at: Timestamp,
     pub state: DocumentState,
     pub finalized_at: Option<Timestamp>,
-    pub invoice_xml: Option<IssuedInvoiceXml>,
 }
 
 #[derive(Clone, Debug)]
@@ -389,45 +386,6 @@ async fn issued_output_on(
     })
 }
 
-/// Only the active draft head may be previewed. Issued XML is read by exact
-/// revision, including when a newer issue or draft exists.
-pub(crate) async fn invoice_revision_on(
-    tx: &mut Transaction<'_, Postgres>,
-    revision: &DocumentRevisionRequest,
-) -> Result<(DocumentDataSnapshotRow, Option<FrozenInvoiceXml>)> {
-    let run = revision.document_id;
-    let version = revision.expected_version_number;
-    if run <= 0 || version <= 0 {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-22104cfc3a60").into());
-    }
-    let context = profile_context(tx, &revision.profile_name).await?;
-    let snapshot = snapshot_on(tx, &context, run, SnapshotSelection::Revision(version)).await?
-        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
-    if snapshot.state == DocumentState::Draft {
-        if !snapshot.history.last().is_some_and(|head| !head.finalized && head.last_revision == version) {
-            return Err(crate::i18n::status(tonic::Code::Aborted, "server-eaf7a715ee6a").into());
-        }
-        return Ok((snapshot, None));
-    }
-    let Some(summary) = &snapshot.invoice_xml else {
-        return Ok((snapshot, None));
-    };
-    let frozen = sqlx::query_as::<_, FrozenInvoiceXml>(
-        "SELECT invoice_xml AS xml, invoice_xml_sha256 AS xml_sha256, invoice_channel_id AS channel_id,
-                invoice_channel AS channel, invoice_routing_sha256 AS routing_sha256,
-                invoice_validation AS validation, invoice_validation_sha256 AS validation_sha256
-         FROM doc_draft_cycles
-         WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3
-           AND finalized_at IS NOT NULL AND discarded_at IS NULL",
-    ).bind(context.schema_id).bind(run).bind(version).fetch_one(&mut **tx).await?;
-    if sha256_hex(frozen.xml.as_bytes()) != summary.xml_sha256 || frozen.xml_sha256 != summary.xml_sha256
-        || frozen.channel != summary.channel
-    {
-        return Err(crate::error::data_loss("Issued invoice XML digest mismatch").into());
-    }
-    Ok((snapshot, Some(frozen)))
-}
-
 /// Publish only the latest revision of the active draft.
 pub async fn finalize_document(
     db: &PgPool,
@@ -435,18 +393,8 @@ pub async fn finalize_document(
     actor: Uuid,
     pdf: Option<RenderedDocumentPdf>,
 ) -> Result<Timestamp> {
-    finalize_with_outputs(db, input, actor, pdf, None).await
-}
-
-pub(super) async fn finalize_with_outputs(
-    db: &PgPool,
-    input: FinalizeDocumentInput,
-    actor: Uuid,
-    pdf: Option<RenderedDocumentPdf>,
-    invoice_xml: Option<InvoiceIssue>,
-) -> Result<Timestamp> {
     let finalized = write_transaction::retry(|| async {
-        finalize_attempt(db, &input, actor, pdf.as_ref(), invoice_xml.as_ref()).await.map_err(status)
+        finalize_attempt(db, &input, actor, pdf.as_ref()).await.map_err(status)
     }).await?;
     // The replacement draft is committed. A fresh review belongs to the caller.
     finalized.ok_or_else(|| crate::i18n::status(tonic::Code::Aborted, "server-document-review-again").into())
@@ -457,7 +405,6 @@ async fn finalize_attempt(
     input: &FinalizeDocumentInput,
     actor: Uuid,
     pdf: Option<&RenderedDocumentPdf>,
-    invoice_xml: Option<&InvoiceIssue>,
 ) -> Result<Option<Timestamp>> {
     let mut tx = write_transaction::begin(db).await?;
     let context = profile_context(&mut tx, &input.profile_name).await?;
@@ -469,11 +416,7 @@ async fn finalize_attempt(
         return Ok(None);
     };
     let output = issue_output(&mut tx, &context, &draft, pdf).await?;
-    let invoice = match invoice_xml {
-        Some(issue) => Some(issue.freeze(&mut tx, &draft).await?),
-        None => None,
-    };
-    let finalized_at = mark_finalized(&mut tx, &context, &draft, sources, actor, &output, invoice.as_ref()).await?;
+    let finalized_at = mark_finalized(&mut tx, &context, &draft, sources, actor, &output).await?;
     write_transaction::commit(tx, Some(actor)).await?;
     Ok(Some(finalized_at))
 }
@@ -485,23 +428,15 @@ async fn mark_finalized(
     sources: Vec<SourceRecord>,
     actor: Uuid,
     output: &[u8],
-    invoice: Option<&FrozenInvoiceXml>,
 ) -> Result<Timestamp> {
     templates::release(tx, draft.template_version_id).await?;
     let at: jiff_sqlx::Timestamp = sqlx::query_scalar(
         "UPDATE doc_draft_cycles SET finalized_at = CURRENT_TIMESTAMP, issued_sources = $4,
-             issued_output = $5, output_sha256 = $6, invoice_xml = $7, invoice_xml_sha256 = $8,
-             invoice_channel_id = $9, invoice_channel = $10, invoice_routing_sha256 = $11,
-             invoice_validation = $12, invoice_validation_sha256 = $13
+             issued_output = $5, output_sha256 = $6
          WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3
            AND finalized_at IS NULL AND discarded_at IS NULL RETURNING finalized_at",
     ).bind(context.schema_id).bind(draft.document_run_id).bind(draft.version_number)
         .bind(serde_json::to_value(sources)?).bind(output).bind(sha256_hex(output))
-        .bind(invoice.map(|value| &value.xml)).bind(invoice.map(|value| &value.xml_sha256))
-        .bind(invoice.map(|value| value.channel_id)).bind(invoice.map(|value| &value.channel))
-        .bind(invoice.map(|value| &value.routing_sha256))
-        .bind(invoice.and_then(|value| value.validation.as_deref()))
-        .bind(invoice.and_then(|value| value.validation_sha256.as_deref()))
         .fetch_one(&mut **tx).await?;
     // Links to doc_runs pin the issue number, independent of the number of draft saves.
     if draft.document_version == 1 {
@@ -646,12 +581,10 @@ pub async fn list_documents(
                      ELSE snapshot.source_records END AS source_records,
                 snapshot.template_version_id,
                 snapshot.data, snapshot.data_sha256, snapshot.change_kind, snapshot.version_number, snapshot.created_at,
-                cycle.document_version, cycle.first_revision, cycle.finalized_at,
-                cycle.invoice_channel, cycle.invoice_xml_sha256
+                cycle.document_version, cycle.first_revision, cycle.finalized_at
          FROM doc_runs run
          JOIN LATERAL (
-             SELECT last_revision, first_revision, document_version, issued_sources, finalized_at,
-                    invoice_channel, invoice_xml_sha256
+             SELECT last_revision, first_revision, document_version, issued_sources, finalized_at
              FROM doc_draft_cycles
              WHERE schema_id = run.schema_id AND document_run_id = run.id AND discarded_at IS NULL
              ORDER BY (finalized_at IS NOT NULL) DESC, document_version DESC LIMIT 1
@@ -698,8 +631,7 @@ pub(super) async fn snapshot_on(
                 snapshot.template_version_id,
                 snapshot.data, snapshot.data_sha256, snapshot.change_kind, snapshot.version_number, snapshot.created_at,
                 cycle.document_version, cycle.first_revision,
-                CASE WHEN snapshot.version_number = cycle.last_revision THEN cycle.finalized_at END AS finalized_at,
-                cycle.invoice_channel, cycle.invoice_xml_sha256
+                CASE WHEN snapshot.version_number = cycle.last_revision THEN cycle.finalized_at END AS finalized_at
          FROM doc_draft_cycles cycle
          JOIN doc_snapshots snapshot ON snapshot.document_run_id = cycle.document_run_id
            AND snapshot.schema_id = cycle.schema_id AND snapshot.version_number = COALESCE($2, cycle.last_revision)
@@ -811,8 +743,6 @@ struct SnapshotRecord {
     version_number: i32,
     created_at: jiff_sqlx::Timestamp,
     finalized_at: Option<jiff_sqlx::Timestamp>,
-    invoice_channel: Option<String>,
-    invoice_xml_sha256: Option<String>,
 }
 
 fn decode_snapshot(
@@ -821,11 +751,6 @@ fn decode_snapshot(
 ) -> Result<DocumentDataSnapshotRow> {
     let finalized_at = row.finalized_at.map(|at| at.to_jiff());
     let created = row.created_at.to_jiff();
-    let invoice_xml = match (finalized_at, row.invoice_channel, row.invoice_xml_sha256) {
-        (None, _, _) | (_, None, None) => None,
-        (_, Some(channel), Some(xml_sha256)) => Some(IssuedInvoiceXml { channel, xml_sha256 }),
-        _ => return Err(crate::error::data_loss("Incomplete issued invoice XML metadata").into()),
-    };
     Ok(DocumentDataSnapshotRow {
         id: row.id,
         document_run_id: row.document_run_id,
@@ -840,7 +765,6 @@ fn decode_snapshot(
         document_version: row.document_version,
         draft_version: row.version_number - row.first_revision + 1,
         history: Vec::new(),
-        invoice_xml,
         created_at: created,
         updated_at: created,
         state: if finalized_at.is_some() {

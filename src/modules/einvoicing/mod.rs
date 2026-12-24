@@ -4,7 +4,7 @@
 //! - a format: the root element a document must have and rules on places in
 //!   it (required, allowed values), plus an optional sending deadline;
 //! - a channel: one profile's XML mapping, sent in a format to an endpoint
-//!   over HTTP POST or a Digital Postman provider;
+//!   through a Digital Postman provider;
 //! - deliveries: what each send returned; received documents: what came in.
 //!
 //! The document itself comes from the XML module. Ready setups ship as
@@ -29,7 +29,6 @@ mod ubl;
 
 pub(crate) use capability::EinvoicingCapability;
 use local_validation::LocalValidators;
-pub(crate) use review::{FrozenInvoiceXml, InvoiceIssue};
 
 pub(crate) const ID: &str = "einvoicing";
 

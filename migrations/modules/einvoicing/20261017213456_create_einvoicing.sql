@@ -63,8 +63,6 @@ CREATE TABLE einvoicing_deliveries (
     source_table_id BIGINT NOT NULL,
     source_table_ids BIGINT[] NOT NULL,
     record_id BIGINT NOT NULL,
-    document_run_id BIGINT,
-    document_revision INTEGER,
     idempotency_key UUID NOT NULL,
     request_sha256 TEXT NOT NULL,
     retry_until TIMESTAMPTZ,
@@ -89,14 +87,10 @@ CREATE INDEX einvoicing_deliveries_record_idx ON einvoicing_deliveries (channel_
 
 -- A new layout or channel is still the same invoice. Reserve the send
 -- before calling the provider, including while its answer is uncertain.
-CREATE UNIQUE INDEX einvoicing_issued_send_idx
+CREATE UNIQUE INDEX einvoicing_send_idx
     ON einvoicing_deliveries (schema_id, source_table_id, record_id)
-    WHERE document_run_id IS NOT NULL AND NOT retried
+    WHERE NOT retried
       AND status IN ('pending', 'accepted', 'failed', 'unconfirmed');
-
-CREATE UNIQUE INDEX einvoicing_standalone_send_idx
-    ON einvoicing_deliveries (channel_id, source_table_id, record_id)
-    WHERE document_run_id IS NULL AND NOT retried AND status IN ('pending', 'failed', 'unconfirmed');
 
 -- Submission acceptance, transport and recipient confirmation are independent.
 -- Keep successive provider reports and the exact receipt bytes with the delivery.

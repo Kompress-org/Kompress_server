@@ -41,7 +41,7 @@ impl Sandbox<'_> {
                     .iter()
                     .any(|i| i.severity() == api::Severity::Error && i.path == "cbc:BuyerReference")
         );
-        let result = self.submit(&sent, false).await;
+        let result = self.submit(&sent).await;
         assert!(result.delivery.is_none() && !result.check.unwrap().can_send);
         assert!(
             checked(
@@ -55,21 +55,13 @@ impl Sandbox<'_> {
     async fn duplicate(&self) {
         let sent = self.build("DUP", "0245:9999999999", Case::Single).await;
         let first = self.send(&sent, Outcome::Delivered).await;
-        let blocked = self.submit(&sent, false).await;
+        let blocked = self.submit(&sent).await;
         assert!(blocked.delivery.is_none() && blocked.check.unwrap().already_sent);
-        let retry = self.submit(&sent, true).await;
-        let check = retry.check.expect("Missing resend check");
-        assert!(check.can_send, "Resend blocked{}", report::issues(&check));
-        let again = retry.delivery.expect("Missing resend attempt");
-        assert_eq!(again.http_status, 409);
-        assert_eq!(again.status(), api::DeliveryStatus::Unconfirmed);
-        assert!(again.response.contains("DUPLICATE_INVOICE_REF"));
-        assert!(again.provider_document_id == first.provider_document_id);
         let history = checked(
             "duplicate history",
             service::list_deliveries(self.db, PROFILE, CHANNEL, sent.id).await,
         );
-        assert_eq!(history.len(), 2);
+        assert_eq!(history, vec![first]);
         assert_eq!(
             history
                 .iter()

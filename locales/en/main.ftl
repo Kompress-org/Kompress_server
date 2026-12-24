@@ -3217,7 +3217,6 @@ server-template-0e6012f4dc03 = Pricing field '{ $v0 }' is missing
 server-27d1d4b6dceb = This document was received already: the seller, number and issue date are taken
 server-receipt-too-large = The response from the invoice provider exceeds the size limit.
 server-receipt-envelope = The provider returned an invalid XML document envelope.
-server-invoice-provider-required = To send a Peppol invoice, select a channel that supports provider validation.
 server-postman-ipostar = Use a company API key from iPoštár. Test a disabled channel to find your Peppol ID.
 server-postman-config = Use the fixed iPoštár endpoint without custom headers. Enter your Peppol ID before enabling the channel.
 server-postman-disabled = This channel is disabled. Enable it before exchanging documents.

@@ -89,13 +89,6 @@ pub(crate) fn render(template: &Template, record: &Record) -> Result<String, Sta
     String::from_utf8(writer.into_inner()).map_err(crate::error::internal)
 }
 
-impl Slot {
-    /// Resolve an attribute exactly as it will appear on the exported element.
-    pub(crate) fn attribute_value(&self, record: &Record) -> Option<String> {
-        value(self, record, &mut Weight::default(), false)
-    }
-}
-
 fn value(slot: &Slot, record: &Record, weight: &mut Weight, text: bool) -> Option<String> {
     let non_empty = |value: Option<&String>| value.filter(|value| !value.is_empty()).cloned();
     let (data, default) = match slot.export.as_ref()? {

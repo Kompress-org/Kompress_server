@@ -172,14 +172,6 @@ CREATE TABLE doc_draft_cycles (
     -- The finalized cycle owns the exact PDF or UTF-8 bytes presented on later reads.
     issued_output BYTEA,
     output_sha256 TEXT,
-    -- Optional second representation, covered by the same issue immutability trigger.
-    invoice_xml TEXT,
-    invoice_xml_sha256 TEXT,
-    invoice_channel_id BIGINT,
-    invoice_channel TEXT,
-    invoice_routing_sha256 TEXT,
-    invoice_validation BYTEA,
-    invoice_validation_sha256 TEXT,
     finalized_at TIMESTAMPTZ,
     discarded_at TIMESTAMPTZ,
     PRIMARY KEY (schema_id, document_run_id, first_revision),

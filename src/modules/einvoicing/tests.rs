@@ -126,7 +126,7 @@ pub(super) mod database {
     use common::proto::kompress::xml as xml_api;
     use jiff::civil::date;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::sync::{mpsc, oneshot};
+    use tokio::sync::mpsc;
 
     use crate::db::DatabaseContext;
     use crate::modules::einvoicing::{archive, presets, service, storage};
@@ -396,7 +396,7 @@ pub(super) mod database {
             super::rule(
                 "cbc:InvoiceTypeCode",
                 false,
-                &["380", "383", "386", "389"],
+                &["380", "386"],
                 Error,
             ),
             required("cbc:DocumentCurrencyCode"),
@@ -1572,47 +1572,6 @@ pub(super) mod database {
         ));
     }
 
-    /// Accepts one request, answers with `answer` and hands the request back
-    /// as text.
-    async fn endpoint(answer: &'static str) -> (String, oneshot::Receiver<String>) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let (sender, receiver) = oneshot::channel();
-        tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            let mut buffer = [0u8; 8192];
-            loop {
-                let read = socket.read(&mut buffer).await.unwrap();
-                request.extend_from_slice(&buffer[..read]);
-                let text = String::from_utf8_lossy(&request).to_string();
-                if let Some(end) = text.find("\r\n\r\n") {
-                    let length = text[..end]
-                        .lines()
-                        .find_map(|line| {
-                            line.to_ascii_lowercase()
-                                .strip_prefix("content-length:")
-                                .map(|value| value.trim().parse::<usize>().unwrap())
-                        })
-                        .unwrap_or(0);
-                    if request.len() >= end + 4 + length {
-                        break;
-                    }
-                }
-                if read == 0 {
-                    break;
-                }
-            }
-            let response = format!(
-                "HTTP/1.1 {answer}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
-                answer.len()
-            );
-            socket.write_all(response.as_bytes()).await.unwrap();
-            let _ = sender.send(String::from_utf8(request).unwrap());
-        });
-        (format!("http://{address}/documents"), receiver)
-    }
-
     /// The invoice `EXPECTED` renders, in `profile`'s preset tables, sent by
     /// `seller` (its electronic address).
     async fn fill_invoice(db: &DatabaseContext, profile: &str, seller: &str) -> i64 {
@@ -1781,342 +1740,6 @@ pub(super) mod database {
             evidence: "Provider support confirmed no submission, ticket 87".into(),
             provider_document_id: delivery.provider_document_id.clone(),
         }
-    }
-
-    // Generic HTTP transport tests use a private UBL contract. Both the
-    // customization and process identifiers must stop claiming Peppol.
-    async fn private_invoice_contract(db: &DatabaseContext, profile: &str) -> String {
-        let mut mapping = crate::modules::xml::service::get_mapping(db, profile, MAPPING).await.unwrap();
-        let mut format = service::get_format(db, FORMAT).await.unwrap();
-        let mut xml = EXPECTED.to_string();
-        for (path, value) in [
-            ("cbc:CustomizationID", "urn:example:customization"),
-            ("cbc:ProfileID", "urn:example:process"),
-        ] {
-            let node = mapping.nodes.iter_mut().find(|node| node.path == path).unwrap();
-            xml = xml.replace(node.value.as_str(), value);
-            node.value = value.into();
-            let rule = format.rules.iter_mut().find(|rule| rule.path == path).unwrap();
-            rule.allowed_values = vec![value.into()];
-        }
-        crate::modules::xml::service::put_mapping(db, mapping).await.unwrap();
-        service::put_format(db, format).await.unwrap();
-        xml
-    }
-
-    /// The imported Peppol preset needs provider validation. A private XML
-    /// contract on the same tables can use direct HTTP delivery.
-    #[sqlx::test(migrations = false)]
-    async fn direct_http_sends_independent_xml_but_cannot_bypass_peppol_validation(pool: sqlx::PgPool) {
-        let (db, writer) = setup(&pool, &[]).await;
-        let customer = "customer";
-        import_blueprint(&db, customer, presets::SK_EFAKTURA, writer.actor).await;
-
-        let invoice = fill_invoice(&db, customer, "2020123456").await;
-
-        let check = api::CheckDocumentRequest {
-            profile_name: customer.into(),
-            channel: CHANNEL.into(),
-            record_id: invoice,
-            document_revision: None,
-        };
-        let checked = service::check_document(&db, &check, date(2027, 1, 10))
-            .await
-            .unwrap();
-        assert_eq!(checked.xml, EXPECTED);
-        assert_eq!(checked.issues.len(), 1);
-        assert_eq!(checked.issues[0].path, CHANNEL);
-        assert_eq!(checked.issues[0].severity(), api::Severity::Error);
-        assert_eq!(checked.due_date, "2027-01-20");
-        assert!(!checked.can_send);
-        assert!(checked.requires_provider_validation);
-        let late = service::check_document(&db, &check, date(2027, 1, 21))
-            .await
-            .unwrap();
-        assert!(!late.can_send);
-        assert_eq!(late.issues.len(), 2);
-        assert!(late.issues.iter().any(|issue| issue.severity() == api::Severity::Warning));
-
-        // The imported channel has no endpoint and an empty secret yet.
-        let send = api::SendDocumentRequest {
-            profile_name: customer.into(),
-            channel: CHANNEL.into(),
-            record_id: invoice,
-            document_revision: None,
-            resend: false,
-            archive: false,
-        };
-        let unsent = service::send_document(&db, &send, None, date(2027, 1, 10))
-            .await
-            .unwrap();
-        assert!(unsent.delivery.is_none());
-        assert_eq!(unsent.check.unwrap().issues, checked.issues);
-        let (url, request) = endpoint("202 Accepted").await;
-        let configure = |endpoint: &str, headers: HashMap<String, String>| api::Channel {
-            profile_name: customer.into(),
-            name: CHANNEL.into(),
-            format: FORMAT.into(),
-            mapping: MAPPING.into(),
-            endpoint: endpoint.into(),
-            headers,
-            protocol: api::Protocol::HttpPost as i32,
-            ..Default::default()
-        };
-        service::put_channel(
-            &db,
-            configure(
-                &url,
-                HashMap::from([("Authorization".into(), "Bearer secret".into())]),
-            ),
-        )
-        .await
-        .unwrap();
-        // Clients send empty values to keep the stored secret, and never see it.
-        let listed = service::put_channel(
-            &db,
-            configure(
-                &url,
-                HashMap::from([("authorization".into(), String::new())]),
-            ),
-        )
-        .await
-        .unwrap();
-        assert_eq!(listed.headers["authorization"], "");
-
-        let blocked = service::send_document(&db, &send, None, date(2027, 1, 10)).await.unwrap();
-        assert!(blocked.delivery.is_none());
-        let blocked = blocked.check.unwrap();
-        assert!(!blocked.can_send);
-        assert!(!blocked.requires_provider_validation);
-        assert!(blocked.issues.iter().any(|issue| issue.path == CHANNEL && issue.severity() == api::Severity::Error
-            && issue.message == crate::i18n::text("server-invoice-provider-required")));
-        assert!(service::list_deliveries(&db, customer, CHANNEL, invoice).await.unwrap().is_empty());
-        let expected = private_invoice_contract(&db, customer).await;
-        let sent = service::send_document(&db, &send, None, date(2027, 1, 10))
-            .await
-            .unwrap();
-        assert!(!sent.check.unwrap().requires_provider_validation);
-        let delivery = sent.delivery.unwrap();
-        assert_eq!(delivery.status, api::DeliveryStatus::Accepted as i32);
-        assert_eq!(delivery.http_status, 202);
-        assert_eq!(delivery.response, "202 Accepted");
-        assert_eq!(
-            delivery.document_sha256,
-            crate::digest::sha256_hex(expected.as_bytes())
-        );
-        let request = request.await.unwrap();
-        assert!(request.starts_with("POST /documents HTTP/1.1"), "{request}");
-        assert!(
-            request.contains("authorization: Bearer secret"),
-            "{request}"
-        );
-        assert!(request.ends_with(expected.as_str()), "{request}");
-        // The sent document is kept even when it is not archived.
-        assert_eq!(delivery.archive_id, None);
-        assert_eq!(
-            kept_delivery(&pool, delivery.id).await,
-            (expected.clone(), None)
-        );
-
-        // A second send needs an explicit resend.
-        let again = service::send_document(&db, &send, None, date(2027, 1, 10))
-            .await
-            .unwrap();
-        assert!(again.delivery.is_none());
-        let again = again.check.unwrap();
-        assert!(again.already_sent && again.can_send);
-        let deliveries = service::list_deliveries(&db, customer, CHANNEL, invoice)
-            .await
-            .unwrap();
-        assert_eq!(deliveries.len(), 1);
-
-        // Resending records every outcome: refused, down, unreachable.
-        let authorize = || HashMap::from([("authorization".to_string(), "Bearer secret".into())]);
-        let resend = api::SendDocumentRequest {
-            resend: true,
-            ..send.clone()
-        };
-        for (answer, status) in [
-            ("400 Bad Request", api::DeliveryStatus::Rejected),
-            ("503 Service Unavailable", api::DeliveryStatus::Failed),
-        ] {
-            let (url, _request) = endpoint(answer).await;
-            service::put_channel(&db, configure(&url, authorize()))
-                .await
-                .unwrap();
-            let delivery = service::send_document(&db, &resend, None, date(2027, 1, 10))
-                .await
-                .unwrap()
-                .delivery
-                .unwrap();
-            assert_eq!(delivery.status, status as i32, "{answer}");
-            assert_eq!(delivery.response, answer);
-            if status == api::DeliveryStatus::Failed {
-                let blocked = service::send_document(&db, &resend, None, date(2027, 1, 10)).await.unwrap();
-                assert!(blocked.delivery.is_none());
-                let blocked = blocked.check.unwrap();
-                assert!(blocked.already_sent && !blocked.can_send);
-                service::reconcile_delivery(&db, &not_accepted(customer, &delivery), writer.actor).await.unwrap();
-            }
-        }
-        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let unreachable = format!("http://{}/", closed.local_addr().unwrap());
-        drop(closed);
-        service::put_channel(&db, configure(&unreachable, authorize()))
-            .await
-            .unwrap();
-        let delivery = service::send_document(&db, &resend, None, date(2027, 1, 10))
-            .await
-            .unwrap()
-            .delivery
-            .unwrap();
-        assert_eq!(delivery.status, api::DeliveryStatus::Failed as i32);
-        assert_eq!(delivery.http_status, 0);
-        service::reconcile_delivery(&db, &not_accepted(customer, &delivery), writer.actor).await.unwrap();
-        let deliveries = service::list_deliveries(&db, customer, CHANNEL, 0)
-            .await
-            .unwrap();
-        assert_eq!(deliveries.len(), 4);
-
-        // Keeping a sent document is asked for per send, and needs the archive.
-        let archived = api::SendDocumentRequest {
-            archive: true,
-            ..resend.clone()
-        };
-        let error = service::send_document(&db, &archived, None, date(2027, 1, 10))
-            .await
-            .unwrap_err();
-        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-        crate::capabilities::runtime::configuration::set_configuration(
-            &db,
-            td::SetModuleConfigurationRequest {
-                scope: Some(td::ModuleScope {
-                    target: Some(td::module_scope::Target::ProfileName(customer.into())),
-                }),
-                enabled_modules: vec!["xml".into(), "einvoicing".into(), "legal_archive".into()],
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        let (url, _request) = endpoint("202 Accepted").await;
-        service::put_channel(&db, configure(&url, authorize()))
-            .await
-            .unwrap();
-        let sent = service::send_document(&db, &archived, Some(writer.actor), date(2027, 1, 10))
-            .await
-            .unwrap();
-        let entry = crate::modules::legal_archive::service::get_entry(
-            &db,
-            customer,
-            sent.archive_id.unwrap(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(entry.content, expected.as_bytes());
-        assert_eq!(entry.media_type, "application/xml");
-        assert_eq!(entry.source.unwrap().table_name, "einvoices");
-        assert!(
-            entry.search_text.contains("FA-2027-0001"),
-            "{}",
-            entry.search_text
-        );
-        assert_eq!(entry.archived_by, writer.actor.to_string());
-        let delivery = sent.delivery.unwrap();
-        assert_eq!(delivery.status, api::DeliveryStatus::Accepted as i32);
-        assert_eq!(delivery.archive_id, sent.archive_id);
-        assert_eq!(
-            kept_delivery(&pool, delivery.id).await,
-            (expected.clone(), sent.archive_id)
-        );
-
-        // An error blocks sending; nothing reaches the endpoint.
-        let incomplete = insert(&db, customer, "einvoices", &[("Number", "FA-2027-0002"), ("Currency code", "EUR")]).await;
-        let blocked = service::send_document(
-            &db,
-            &api::SendDocumentRequest {
-                record_id: incomplete,
-                ..send.clone()
-            },
-            None,
-            date(2027, 1, 10),
-        )
-        .await
-        .unwrap();
-        assert!(blocked.delivery.is_none());
-        let check = blocked.check.unwrap();
-        assert!(!check.can_send);
-        assert!(
-            check
-                .issues
-                .iter()
-                .any(|issue| issue.path == "cac:InvoiceLine")
-        );
-
-        // A pending send blocks even an explicit resend until it is resolved.
-        let mut connection = db.acquire().await.unwrap();
-        let schema_id = service::require_enabled(&mut connection, customer)
-            .await
-            .unwrap();
-        let channel = storage::load_channel(&mut connection, schema_id, CHANNEL)
-            .await
-            .unwrap();
-        let storage::Reservation { id: pending, .. } = storage::begin_delivery(
-            &mut connection,
-            storage::BeginDelivery {
-                channel: &channel,
-                schema_id,
-                table_id: channel.table_id,
-                source_table_ids: &[channel.table_id],
-                request_sha256: "http",
-                revision: None,
-                record_id: incomplete,
-                xml: &expected,
-                document_sha256: &crate::digest::sha256_hex(expected.as_bytes()),
-                archive_requested: false,
-            },
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        let listed = storage::deliveries(&mut connection, &channel, Some(incomplete))
-            .await
-            .unwrap();
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].id, pending);
-        assert_eq!(listed[0].status, api::DeliveryStatus::Pending as i32);
-        assert_eq!(listed[0].archive_id, None);
-        assert_eq!(
-            storage::standalone_dispatch(&mut connection, schema_id, &channel, incomplete, &expected).await.unwrap(),
-            storage::StandaloneDispatch::Unresolved
-        );
-        storage::finish_delivery(
-            &mut connection,
-            storage::FinishDelivery {
-                id: pending,
-                status: storage::DeliveryStatus::Accepted,
-                http_status: 202,
-                response: "202 Accepted",
-                provider_document_id: "",
-            },
-        )
-        .await
-        .unwrap();
-        let listed = storage::deliveries(&mut connection, &channel, Some(incomplete))
-            .await
-            .unwrap();
-        assert_eq!(listed[0].status, api::DeliveryStatus::Accepted as i32);
-        assert_eq!(
-            storage::standalone_dispatch(&mut connection, schema_id, &channel, incomplete, &expected).await.unwrap(),
-            storage::StandaloneDispatch::Accepted
-        );
-        drop(connection);
-
-        // The mapping a channel sends cannot be deleted under it.
-        let error = crate::modules::xml::service::delete_mapping(&db, customer, MAPPING)
-            .await
-            .unwrap_err();
-        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     }
 
     /// A request the SAPI-SK stub got.
@@ -2354,7 +1977,7 @@ pub(super) mod database {
         let sources = [channel.table_id];
         let attempt = || storage::BeginDelivery {
             channel: &channel, schema_id, table_id: channel.table_id, source_table_ids: &sources,
-            record_id, revision: None, xml: &ready.xml, document_sha256: &digest, request_sha256: &digest,
+            record_id, xml: &ready.xml, document_sha256: &digest, request_sha256: &digest,
             archive_requested: false,
         };
         let first = storage::begin_delivery(&mut connection, attempt()).await.unwrap().unwrap();
@@ -2414,7 +2037,7 @@ pub(super) mod database {
         let sources = [saved.table_id];
         let attempt = || storage::BeginDelivery {
             channel: &saved, schema_id: schema, table_id: saved.table_id, source_table_ids: &sources,
-            record_id: 17, revision: None, xml: EXPECTED, document_sha256: &digest, request_sha256: &digest,
+            record_id: 17, xml: EXPECTED, document_sha256: &digest, request_sha256: &digest,
             archive_requested: true,
         };
         let first = storage::begin_delivery(&mut connection, attempt()).await.unwrap().unwrap();
@@ -2650,83 +2273,6 @@ pub(super) mod database {
     }
 
     #[sqlx::test(migrations = false)]
-    async fn issued_delivery_reservation_guards_the_invoice_and_reuses_the_retry_key(pool: sqlx::PgPool) {
-        use common::proto::kompress::document_data::DocumentRevisionRequest;
-        let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
-        build_preset(&db).await;
-        let mut a = db.acquire().await.unwrap();
-        let mut b = db.acquire().await.unwrap();
-        let schema_id = service::require_enabled(&mut a, PROFILE).await.unwrap();
-        let mut channel = storage::load_channel(&mut a, schema_id, CHANNEL).await.unwrap();
-        channel.participant_id = "9925:BE0123456789".into();
-        let revision = DocumentRevisionRequest {
-            profile_name: PROFILE.into(), document_id: 5, expected_version_number: 1,
-        };
-        let layout = DocumentRevisionRequest {
-            expected_version_number: 2, ..revision.clone()
-        };
-        let hash = crate::digest::sha256_hex(EXPECTED.as_bytes());
-        let sources = [channel.table_id];
-        let attempt = || storage::BeginDelivery {
-            channel: &channel, schema_id, table_id: channel.table_id, record_id: 42,
-            source_table_ids: &sources, request_sha256: "exact SAPI body",
-            revision: Some(&revision), xml: EXPECTED, document_sha256: &hash, archive_requested: false,
-        };
-        let (first, second) = tokio::join!(
-            storage::begin_delivery(&mut a, attempt()),
-            storage::begin_delivery(&mut b, attempt()),
-        );
-        let storage::Reservation { id, key, retry } = first.unwrap().xor(second.unwrap()).expect("one reservation");
-        assert!(!retry);
-        assert!(storage::invoice_dispatched(&mut a, schema_id, channel.table_id, 42, &revision).await.unwrap());
-        let finish = |id, status| storage::FinishDelivery {
-            id, status, http_status: 0, response: "", provider_document_id: "",
-        };
-        storage::finish_delivery(&mut a, finish(id, storage::DeliveryStatus::Failed)).await.unwrap();
-        assert!(!storage::invoice_dispatched(&mut a, schema_id, channel.table_id, 42, &revision).await.unwrap());
-        assert!(storage::invoice_dispatched(&mut a, schema_id, channel.table_id, 42, &layout).await.unwrap());
-        assert!(storage::begin_delivery(&mut a, storage::BeginDelivery {
-            request_sha256: "changed envelope", ..attempt()
-        }).await.unwrap().is_none());
-        let mut case_variant = channel.clone();
-        case_variant.participant_id.make_ascii_lowercase();
-        let retry = storage::begin_delivery(&mut a, storage::BeginDelivery {
-            channel: &case_variant, ..attempt()
-        }).await.unwrap().unwrap();
-        assert!(retry.retry);
-        assert_ne!(id, retry.id);
-        assert_eq!(key, retry.key);
-        storage::finish_delivery(&mut a, finish(retry.id, storage::DeliveryStatus::Unconfirmed)).await.unwrap();
-        assert!(storage::invoice_dispatched(&mut a, schema_id, channel.table_id, 42, &revision).await.unwrap());
-        assert!(storage::begin_delivery(&mut a, storage::BeginDelivery {
-            revision: Some(&layout), ..attempt()
-        }).await.unwrap().is_none());
-        let listed = storage::deliveries(&mut a, &channel, Some(42)).await.unwrap();
-        assert_eq!(listed.len(), 2);
-        assert!(listed.iter().all(|delivery| delivery.document_revision.as_ref() == Some(&revision)));
-        assert!(listed[1].retried && !listed[1].can_reconcile);
-        assert!(listed[0].can_reconcile);
-        drop(b);
-        let decision = not_accepted(PROFILE, &listed[0]);
-        assert!(service::reconcile_delivery(&db, &not_accepted(PROFILE, &listed[1]), writer.actor).await.is_err());
-        let settled = service::reconcile_delivery(&db, &decision, writer.actor).await.unwrap();
-        assert_eq!(settled.status(), api::DeliveryStatus::Rejected);
-        assert_eq!(settled.reconciliation.unwrap().decided_by, writer.actor.to_string());
-        assert!(!storage::invoice_dispatched(&mut a, schema_id, channel.table_id, 42, &layout).await.unwrap());
-        let next = storage::begin_delivery(&mut a, storage::BeginDelivery {
-            revision: Some(&layout), ..attempt()
-        }).await.unwrap().unwrap();
-        assert_ne!(next.key, key);
-        storage::finish_delivery(&mut a, finish(next.id, storage::DeliveryStatus::Failed)).await.unwrap();
-        sqlx::query("UPDATE einvoicing_deliveries SET retry_until = CURRENT_TIMESTAMP WHERE id = $1")
-            .bind(next.id).execute(&mut *a).await.unwrap();
-        assert!(storage::invoice_dispatched(&mut a, schema_id, channel.table_id, 42, &layout).await.unwrap());
-        assert!(storage::begin_delivery(&mut a, storage::BeginDelivery {
-            revision: Some(&layout), ..attempt()
-        }).await.unwrap().is_none());
-    }
-
-    #[sqlx::test(migrations = false)]
     async fn interrupted_send_requires_staleness_and_verified_provider_evidence(pool: sqlx::PgPool) {
         let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
         build_preset(&db).await;
@@ -2736,7 +2282,7 @@ pub(super) mod database {
         let hash = crate::digest::sha256_hex(EXPECTED.as_bytes());
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
             channel: &channel, schema_id, table_id: channel.table_id, record_id: 7,
-            revision: None, xml: EXPECTED, document_sha256: &hash, archive_requested: true,
+            xml: EXPECTED, document_sha256: &hash, archive_requested: true,
             source_table_ids: &[channel.table_id], request_sha256: "test",
         }).await.unwrap().unwrap();
         drop(connection);
@@ -2888,11 +2434,6 @@ pub(super) mod database {
                 protocol: api::Protocol::Unspecified as i32,
                 ..configure("secret", "")
             },
-            api::Channel {
-                // Direct HTTP cannot use the SAPI credentials from configure.
-                protocol: api::Protocol::HttpPost as i32,
-                ..configure("secret", "")
-            },
         ] {
             let error = service::put_channel(&db, bad).await.unwrap_err();
             assert_eq!(error.code(), tonic::Code::InvalidArgument);
@@ -2912,8 +2453,6 @@ pub(super) mod database {
             profile_name: PROFILE.into(),
             channel: CHANNEL.into(),
             record_id: invoice,
-            document_revision: None,
-            resend: false,
             archive: false,
         };
         let delivery = service::send_document(&db, &send, None, date(2027, 1, 10))
@@ -2969,15 +2508,16 @@ pub(super) mod database {
         );
 
         // Refusals: invalid is rejected, busy is worth another try.
-        let resend = api::SendDocumentRequest {
-            resend: true,
+        assert!(service::send_document(&db, &send, None, date(2027, 1, 10)).await.unwrap().delivery.is_none());
+        let another = api::SendDocumentRequest {
+            record_id: fill_invoice(&db, PROFILE, "2020123456").await,
             ..send.clone()
         };
         for (status, code) in [
             (api::DeliveryStatus::Rejected, "SAPI-VAL-001"),
             (api::DeliveryStatus::Failed, "SAPI-TMP-001"),
         ] {
-            let delivery = service::send_document(&db, &resend, None, date(2027, 1, 10))
+            let delivery = service::send_document(&db, &another, None, date(2027, 1, 10))
                 .await
                 .unwrap()
                 .delivery
@@ -2993,7 +2533,7 @@ pub(super) mod database {
         // A success that does not say the document was taken may still have
         // taken it: unconfirmed, keeping whatever id came with it.
         for provider_document_id in ["", "doc_q", ""] {
-            let delivery = service::send_document(&db, &resend, None, date(2027, 1, 10))
+            let delivery = service::send_document(&db, &another, None, date(2027, 1, 10))
                 .await
                 .unwrap()
                 .delivery
@@ -3002,7 +2542,7 @@ pub(super) mod database {
             assert_eq!(delivery.http_status, 202);
             assert_eq!(delivery.provider_document_id, provider_document_id);
             let before = seen.lock().unwrap().len();
-            let blocked = service::send_document(&db, &resend, None, date(2027, 1, 10)).await.unwrap();
+            let blocked = service::send_document(&db, &another, None, date(2027, 1, 10)).await.unwrap();
             assert!(blocked.delivery.is_none());
             let blocked = blocked.check.unwrap();
             assert!(blocked.already_sent && !blocked.can_send);
@@ -3014,7 +2554,7 @@ pub(super) mod database {
         service::put_channel(&db, configure("", "0245:1111111111"))
             .await
             .unwrap();
-        let blocked = service::send_document(&db, &resend, None, date(2027, 1, 10))
+        let blocked = service::send_document(&db, &another, None, date(2027, 1, 10))
             .await
             .unwrap();
         assert!(blocked.delivery.is_none());
@@ -3340,12 +2880,12 @@ pub(super) mod database {
         ).is_err());
         let channel: crate::modules::einvoicing::blueprint::PortableChannel =
             serde_json::from_str(
-                r#"{"name": "eFaktúra", "format": "F", "mapping": "M", "endpoint": "", "headers": ["authorization"], "protocol": "http_post"}"#,
+                r#"{"name": "eFaktúra", "format": "F", "mapping": "M", "endpoint": "", "headers": ["authorization"], "protocol": "sapi_sk"}"#,
             )
             .unwrap();
         assert_eq!(
             channel.protocol,
-            crate::modules::einvoicing::protocol::Protocol::HttpPost
+            crate::modules::einvoicing::protocol::Protocol::SapiSk
         );
         assert!(channel.participant_id.is_empty());
     }
@@ -4023,8 +3563,6 @@ pub(super) mod database {
                 profile_name: PROFILE.into(),
                 channel: CHANNEL.into(),
                 record_id: invoice,
-                document_revision: None,
-                resend: false,
                 archive: false,
             },
             None,
@@ -4093,25 +3631,6 @@ pub(super) mod database {
         println!("acknowledged {id}");
     }
 
-    /// The preset's channel posting to a plain HTTP endpoint.
-    async fn http_channel(db: &DatabaseContext, answer: &'static str) {
-        let (url, _request) = endpoint(answer).await;
-        service::put_channel(
-            db,
-            api::Channel {
-                profile_name: PROFILE.into(),
-                name: CHANNEL.into(),
-                format: FORMAT.into(),
-                mapping: MAPPING.into(),
-                endpoint: url,
-                protocol: api::Protocol::HttpPost as i32,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    }
-
     #[sqlx::test(migrations = false)]
     async fn an_incomplete_invoice_is_reported_and_not_sent(pool: sqlx::PgPool) {
         let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
@@ -4161,14 +3680,12 @@ pub(super) mod database {
         let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
         let invoice = fill_invoice(&db, PROFILE, "2020123456").await;
-        private_invoice_contract(&db, PROFILE).await;
-        http_channel(&db, "202 Accepted").await;
+        let (endpoint, _) = sapi_stub(Box::new(access_point)).await;
+        service::put_channel(&db, outgoing_sapi_channel(endpoint)).await.unwrap();
         let send = api::SendDocumentRequest {
             profile_name: PROFILE.into(),
             channel: CHANNEL.into(),
             record_id: invoice,
-            document_revision: None,
-            resend: false,
             archive: false,
         };
         let sent = service::send_document(&db, &send, None, date(2027, 1, 10))
@@ -4180,7 +3697,7 @@ pub(super) mod database {
         let (xml, archive_id) = kept_delivery(&pool, delivery.id).await;
         assert_eq!(archive_id, None);
         let original = service::list_channels(&db, PROFILE).await.unwrap().remove(0);
-        http_channel(&db, "400 Bad Request").await;
+        service::put_channel(&db, outgoing_sapi_channel("https://other.invalid/sapi".into())).await.unwrap();
 
         let archived = archive::archive_delivery(&db, PROFILE, delivery.id, Some(writer.actor))
             .await
@@ -4198,7 +3715,7 @@ pub(super) mod database {
         let metadata: serde_json::Value = serde_json::from_str(&entry.metadata_json).unwrap();
         assert_eq!(metadata["delivery_id"], delivery.id);
         assert_eq!(metadata["http_status"], 202);
-        assert_eq!(metadata["protocol"], "http_post");
+        assert_eq!(metadata["protocol"], "sapi_sk");
         assert_eq!(metadata["endpoint"], original.endpoint);
         assert_eq!(
             kept_delivery(&pool, delivery.id).await,
@@ -4232,7 +3749,6 @@ pub(super) mod database {
                 table_id: channel.table_id,
                 source_table_ids: &[channel.table_id],
                 request_sha256: "sapi",
-                revision: None,
                 record_id: 1,
                 xml: EXPECTED,
                 document_sha256: &crate::digest::sha256_hex(EXPECTED.as_bytes()),
