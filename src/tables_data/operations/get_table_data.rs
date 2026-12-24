@@ -305,6 +305,7 @@ pub(crate) struct TableReadPlan {
     column_mappings: Vec<TableColumnMapping>,
     all_column_names: Vec<String>,
     ledger_columns: std::sync::Arc<HashSet<String>>,
+    decision_columns: HashSet<String>,
     pub(crate) row_display_columns: Vec<String>,
     pub(crate) link_columns: Vec<LinkColumnPlan>,
     value_bindings: ValueBindings,
@@ -332,6 +333,8 @@ pub(crate) async fn load_table_read_plan(
     let row_display_columns = definition.row_display_columns;
     let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(stored_columns_json)
         .map_err(|error| crate::error::internal(format!("Column parsing error: {error}")))?;
+    let decision_columns = stored_columns.iter().filter(|c| c.ledger_override)
+        .map(|c| c.name.clone()).collect();
     let mut ledger_columns = HashSet::new();
     for column in stored_columns.iter().filter(|column| column.child_reference.is_none()) {
         let declaration = crate::table_definition::models::ColumnDeclaration::from_request(column.clone())?;
@@ -440,6 +443,7 @@ pub(crate) async fn load_table_read_plan(
         column_mappings,
         all_column_names,
         ledger_columns: std::sync::Arc::new(ledger_columns),
+        decision_columns,
         row_display_columns,
         link_columns,
         value_bindings,
@@ -706,6 +710,7 @@ pub(crate) async fn load_link_rows_batch(
             row_version: if saved_version == 0 { current_version } else { saved_version },
             module_records: Vec::new(),
             navigation: None,
+            ledger_points: HashMap::new(),
             value_overrides: Vec::new(),
             owned_children: None,
             lookups_suspended: saved_version == 0 && !row.try_get_raw("__suspended").map_err(plan_row_error)?.is_null(),
@@ -736,6 +741,7 @@ pub(crate) async fn load_link_rows_batch(
                 row_version: current_version,
                 module_records: Vec::new(),
                 navigation: None,
+                ledger_points: HashMap::new(),
                 value_overrides: Vec::new(),
                 owned_children: None,
                 lookups_suspended: !row.try_get_raw("__current__suspended").map_err(plan_row_error)?.is_null(),
@@ -1026,6 +1032,20 @@ async fn load_table_data_payload_with_plan(
     if is_saved_version {
         select_columns.push("saved_snapshot.snapshot -> '$value_overrides' AS __value_overrides".to_owned());
     }
+    let decisions = plan.column_mappings.iter().filter(|column|
+        plan.decision_columns.contains(&column.display_name) && plan.column_visibility.is_visible(&column.display_name)
+    ).collect::<Vec<_>>();
+    for column in &decisions {
+        let physical = column.physical_name.replace('\'', "''");
+        let entry = if is_saved_version {
+            format!("(saved_snapshot.snapshot -> '$ledger_entry_ids' ->> '{physical}')::bigint")
+        } else {
+            let stream = crate::ledgers::numeric::column_ledger_name(plan.resolved.table_definition_id, record_id, &physical);
+            format!("(SELECT id FROM quantity_ledger WHERE schema_id = {} AND name = '{stream}' ORDER BY id DESC LIMIT 1)",
+                plan.resolved.schema_id)
+        };
+        select_columns.push(format!("{entry} AS __ledger_{}", column.id));
+    }
     let columns_clause = select_columns.join(", ");
 
     let sql = if is_saved_version {
@@ -1168,6 +1188,24 @@ async fn load_table_data_payload_with_plan(
             .await?
     };
     value_overrides.retain(|warning| plan.column_visibility.is_visible(&warning.column));
+    let mut ledger_points = HashMap::new();
+    for column in decisions {
+        let alias = &column.display_name;
+        let entry_id = row.try_get(format!("__ledger_{}", column.id).as_str()).map_err(plan_row_error)?;
+        let reference = common::proto::kompress::common::LedgerReference { entry_id };
+        let point = if let Some(warning) = value_overrides.iter().find(|value| &value.column == alias) {
+            warning.ledger_current.clone().filter(|point| point.reference == Some(reference))
+                .ok_or_else(super::ledger_override::stale)?
+        } else {
+            let currency = row_money_currency(&row, Some(column))?
+                .ok_or_else(|| crate::error::data_loss("Missing ledger currency"))?;
+            let balance = crate::column_types::stored_money::read_money(&row, alias, &currency)?;
+            common::proto::kompress::common::LedgerPoint {
+                reference: Some(reference), balance: Some(common::iso_money::money_to_proto(&balance)),
+            }
+        };
+        ledger_points.insert(alias.clone(), point);
+    }
 
     Ok(LoadedRowPayload {
         response: GetTableDataResponse {
@@ -1178,6 +1216,7 @@ async fn load_table_data_payload_with_plan(
             row_version: selected_version,
             module_records: Vec::new(),
             navigation: None,
+            ledger_points,
             value_overrides,
             owned_children: None,
             lookups_suspended: requested_version == 0 && !row.try_get_raw("__suspended").map_err(plan_row_error)?.is_null(),
@@ -1251,6 +1290,7 @@ mod tests {
             row_version: 3,
             module_records: Vec::new(),
             navigation: None,
+            ledger_points: HashMap::new(),
             value_overrides: Vec::new(),
             owned_children: None,
             lookups_suspended: false,

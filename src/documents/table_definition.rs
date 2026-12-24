@@ -924,6 +924,7 @@ mod tests {
             field_type: field_type.to_string(),
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
+            ledger_override: false,
             currency: if field_type == FieldType::Accounting(AccountingField::Accounting) {
                 "EUR".to_string()
             } else {

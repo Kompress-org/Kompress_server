@@ -123,6 +123,8 @@ pub struct ColumnDeclaration {
     pub link_mode: LinkMode,
     pub rounding: i32,
     pub quantity_ledger: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ledger_override: bool,
     pub currency: String,
     pub required: bool,
     /// No two active rows may hold the same value. Left out of a stored
@@ -156,6 +158,7 @@ impl ColumnDeclaration {
             link_mode: LinkMode::Lookup,
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
+            ledger_override: false,
             currency: String::new(),
             required: false,
             unique: false,
@@ -195,6 +198,7 @@ impl ColumnDeclaration {
             name: column.name,
             rounding: column.rounding,
             quantity_ledger: column.quantity_ledger,
+            ledger_override: column.ledger_override,
             currency: column.currency,
             required: column.required,
             unique: column.unique,
@@ -215,6 +219,7 @@ impl ColumnDeclaration {
             link_mode: self.link_mode as i32,
             rounding: self.rounding,
             quantity_ledger: self.quantity_ledger,
+            ledger_override: self.ledger_override,
             currency: self.currency.clone(),
             required: self.required,
             unique: self.unique,
@@ -283,6 +288,9 @@ pub fn validate_ledger_configuration(column: &ColumnDeclaration) -> Result<(), S
         BooleanLedgerOperator::Any | BooleanLedgerOperator::All
     );
 
+    if column.ledger_override && !(column.quantity_ledger && field_type.is_money()) {
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ledger-override-type"));
+    }
     if column.quantity_ledger && has_boolean_ledger {
         return Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,

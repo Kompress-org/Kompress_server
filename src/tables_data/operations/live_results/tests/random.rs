@@ -533,6 +533,7 @@ async fn apply(f: &Fixture, step: Step, missing: &mut BTreeMap<i64, i64>) -> Res
         RestoreLookups(id) => assert!(f.restore("line", id).await),
         Manual(id, value) => {
             let input = CellWrite {
+                ledger_reference: None,
                 operation: Some(Operation::Manual(CellValue {
                     kind: Some(Kind::Integer(value)),
                 })),
@@ -541,6 +542,7 @@ async fn apply(f: &Fixture, step: Step, missing: &mut BTreeMap<i64, i64>) -> Res
         }
         Automatic(id) => {
             let input = CellWrite {
+                ledger_reference: None,
                 operation: Some(Operation::Automatic(Default::default())),
             };
             f.try_update("line", id, vec![("amount", input)]).await?;

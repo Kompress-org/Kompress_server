@@ -787,6 +787,7 @@ async fn prepare(
     // A formerly manual field may now be strict. Conversely, an older
     // snapshot may predate the distinction between manual and calculated.
     // In either case ask before keeping today's value.
+    let override_targets = super::value_overrides::targets(&mut **tx, table_id).await?;
     let incompatible_modes = historic.values().filter(|old| {
         let saved = snapshot["$manual"].get(&old.physical).and_then(serde_json::Value::as_bool);
         let overridable = manual_before.contains_key(&old.physical);
@@ -875,6 +876,14 @@ async fn prepare(
             data.insert(column.display_name.clone(), value);
         } else if override_input {
             data.insert(column.display_name.clone(), CellWrite::automatic());
+        }
+        if override_input && override_targets.get(name) == Some(&common::proto::kompress::tables_data::OverrideSource::QuantityLedger) {
+            let Cell::Money(money) = &now.value else { return Err(incomplete()) };
+            let head = super::ledger_override::head(
+                tx, target.schema_id, table_id, id, name, money.currency().iso_alpha_code,
+            ).await?;
+            proof.extend_from_slice(&head.reference.entry_id.unwrap_or_default().to_be_bytes());
+            data.get_mut(&column.display_name).ok_or_else(incomplete)?.ledger_reference = Some(head.reference);
         }
         physical.push(name.clone());
         // Returning to automatic calculation uses the current formula.

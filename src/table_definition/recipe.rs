@@ -45,6 +45,7 @@ pub(crate) fn typed_linked_value(
         link_mode: column.link_mode,
         rounding: common::money::MoneyRounding::None.into(),
         quantity_ledger: false,
+        ledger_override: false,
         currency: source.currency.unwrap_or_default(),
         required: column.required,
         unique: false,

@@ -31,7 +31,7 @@ use crate::tables_data::{delete_table_data, get_table_data, import, write_transa
 const PROFILE: &str = "live_results";
 
 fn cell(kind: Kind) -> CellWrite {
-    CellWrite { operation: Some(Operation::Value(CellValue { kind: Some(kind) })) }
+    CellWrite { ledger_reference: None, operation: Some(Operation::Value(CellValue { kind: Some(kind) })) }
 }
 
 fn link(id: i64) -> CellWrite {
@@ -669,7 +669,7 @@ fn exchange_rate(basis: &str) -> ColumnDefinition {
 }
 
 fn manual_rate(rate: &str) -> CellWrite {
-    CellWrite { operation: Some(Operation::Manual(CellValue { kind: Some(Kind::Decimal(rate.into())) })) }
+    CellWrite { ledger_reference: None, operation: Some(Operation::Manual(CellValue { kind: Some(Kind::Decimal(rate.into())) })) }
 }
 
 fn yen(amount: &str) -> CellWrite {
@@ -948,6 +948,7 @@ async fn a_manual_value_stays_and_an_automatic_one_follows(pool: sqlx::PgPool) {
     let pen = f.insert("product", vec![("price", int(3))]).await;
     let automatic = f.insert("offer", vec![("product", link(pen))]).await;
     let own = CellWrite {
+        ledger_reference: None,
         operation: Some(Operation::Manual(CellValue { kind: Some(Kind::Integer(1)) })),
     };
     let manual = f.insert("offer", vec![("product", link(pen)), ("price", own)]).await;
@@ -1103,6 +1104,64 @@ async fn money_postings_use_each_target_rows_currency(pool: sqlx::PgPool) {
         f.delete("item", item).await;
         assert!(f.try_update("basket", basket, vec![("denomination", text(wrong))]).await.is_err());
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn manual_money_keeps_the_reviewed_movement_and_history(pool: sqlx::PgPool) {
+    use crate::tables_data::operations::get_table_data::get_table_data_version_for_timezone;
+    use common::proto::kompress::tables_data::GetTableDataVersionRequest;
+    let f = Fixture::new(pool).await;
+    f.define("invoice", vec![
+        column("label", "text"),
+        ColumnDefinition { ledger_override: true, ..balance("net") }, money("twice"),
+    ]).await;
+    f.define("line", vec![column("invoice", "link(invoice)"), posted("price", &[("invoice", "net")])]).await;
+    f.formula("invoice", "twice", r#"(money-add (steel_get_column "net") (steel_get_column "net"))"#).await;
+    let id = f.insert("invoice", vec![("label", text("A"))]).await;
+    let read = |version| get_table_data_version_for_timezone(&f.pool, GetTableDataVersionRequest {
+        profile_name: PROFILE.into(), table_name: "invoice".into(), id, version,
+    }, "UTC");
+    let line = |amount: &'static str| vec![("invoice", link(id)), ("price", eur(amount))];
+    let manual = |reference| CellWrite {
+        ledger_reference: reference, ..CellWrite::manual(eur("99.99").plain_value().unwrap().clone())
+    };
+    let empty = read(0).await.unwrap().ledger_points["net"].reference;
+    assert_eq!(empty.unwrap().entry_id, None);
+    f.insert("line", line("60")).await;
+    assert!(f.try_update("invoice", id, vec![("net", manual(empty))]).await.is_err());
+    f.insert("line", line("40")).await;
+    let at_two = read(0).await.unwrap().ledger_points["net"].clone();
+    assert_eq!(at_two.balance.as_ref().unwrap().amount, "100.00");
+    assert!(f.try_update("invoice", id, vec![("net", manual(None))]).await.is_err());
+    f.update("invoice", id, vec![("net", manual(at_two.reference))]).await;
+    let version = f.save("invoice", id).await;
+    let extra = f.insert("line", line("20")).await;
+    let changed = read(0).await.unwrap();
+    assert_eq!(changed.data["net"], "99.99");
+    assert_eq!(changed.data["twice"], "199.98");
+    let warning = &changed.value_overrides[0];
+    assert_eq!(warning.ledger_decision.as_ref(), Some(&at_two));
+    assert_eq!(warning.expected_value, "120.00");
+    assert_eq!(warning.keep_difference.as_ref().unwrap().amount, "119.99");
+    let historical = read(version).await.unwrap();
+    assert_eq!(historical.ledger_points["net"], at_two);
+    assert_eq!(historical.data["net"], "99.99");
+    f.delete("line", extra).await;
+    let back = read(0).await.unwrap();
+    assert_ne!(back.ledger_points["net"].reference, at_two.reference);
+    assert_eq!(back.ledger_points["net"].balance, at_two.balance);
+    assert_eq!(back.value_overrides[0].ledger_decision.as_ref(), Some(&at_two));
+    f.insert("line", line("20")).await;
+    let latest = read(0).await.unwrap().ledger_points["net"].clone();
+    f.update("invoice", id, vec![("net", manual(latest.reference))]).await;
+    assert_eq!(read(0).await.unwrap().value_overrides[0].ledger_decision.as_ref(), Some(&latest));
+    let automatic = CellWrite { ledger_reference: latest.reference, ..CellWrite::automatic() };
+    f.update("invoice", id, vec![("net", automatic)]).await;
+    let final_row = read(0).await.unwrap();
+    assert_eq!(final_row.ledger_points["net"], latest);
+    assert_eq!(final_row.data["twice"], "240.00");
+    assert!(final_row.value_overrides.is_empty());
+    assert_eq!(read(version).await.unwrap().value_overrides[0].ledger_decision.as_ref(), Some(&at_two));
 }
 
 /// The tax is calculated from a posted base and is itself posted onward.

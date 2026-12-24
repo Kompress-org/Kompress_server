@@ -45,6 +45,7 @@ use crate::table_validation::runtime::{load_runtime_validations, validate_post_i
 use crate::tables_data::row_locks::{self, OwnerChain};
 
 use super::link_projections::{self, LinkWrites, OverridableValue};
+use super::ledger_override;
 use super::value_overrides::{self, ManualOverride, OverrideWrite};
 use super::{copied_fields, link_positions, record_duplicate};
 
@@ -235,6 +236,7 @@ impl WriteSchema {
                 effective,
                 links: LinkWrites { versions: Vec::new(), projections: Vec::new() },
                 overrides: Vec::new(),
+                decisions: Vec::new(),
                 stored_manual: HashSet::new(),
                 effects: Vec::new(),
                 assertions: HashMap::new(),
@@ -244,6 +246,9 @@ impl WriteSchema {
     }
 
     fn target(&self, name: &str) -> Option<OverrideSource> {
+        if self.columns.iter().any(|column| column.name == name && column.ledger_override) {
+            return Some(OverrideSource::QuantityLedger);
+        }
         if self.rate.as_ref().is_some_and(|columns| name == columns.rate || name == columns.date) {
             return Some(OverrideSource::ExchangeRate);
         }
@@ -334,7 +339,7 @@ impl<'a> ParsedWrite<'a> {
         if let Some(column) = schema
             .columns
             .iter()
-            .find(|column| is_ledger_backed(column) && data.contains_key(&column.name))
+            .find(|column| is_ledger_backed(column) && !column.ledger_override && data.contains_key(&column.name))
         {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
@@ -455,6 +460,7 @@ impl<'a> ParsedWrite<'a> {
         let mut stored_copies = None;
         if let Some(row) = existing {
             if schema.rate.is_some() || !schema.copies.is_empty()
+                || schema.columns.iter().any(|c| c.ledger_override)
                 || schema
                     .scripts
                     .iter()
@@ -506,6 +512,7 @@ impl<'a> ParsedWrite<'a> {
                 projection.cell.clone(),
             );
         }
+        let mut decisions = Vec::new();
         // A ledger starts at zero. Resolve its denomination before formulas
         // read that zero, including on an insert before the SQL default exists.
         for column in schema.columns.iter().filter(|c| c.quantity_ledger && c.field_type.is_money()) {
@@ -522,6 +529,17 @@ impl<'a> ParsedWrite<'a> {
             {
                 return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-3be1318feacb",
                     &[("v0", old.currency().iso_alpha_code.to_string())]));
+            }
+            if column.ledger_override && let Some(mode) = self.modes.remove(name) {
+                if let Some(decision) = ledger_override::decide(
+                    tx, schema.table.schema_id, schema.id, existing.map(|row| row.id), name,
+                    &currency, mode, mapping.rounding, self.data.get(name),
+                ).await? {
+                    let amount = Cell::Money(decision.effective());
+                    self.data.insert(name.clone(), amount.clone());
+                    effective.insert(name.clone(), amount);
+                    decisions.push(decision);
+                }
             }
             if existing.is_none() && !effective.contains_key(name) {
                 effective.insert(name.clone(), Cell::Money(crate::column_types::money::zero(&currency)?));
@@ -561,6 +579,7 @@ impl<'a> ParsedWrite<'a> {
             links,
             overrides,
             stored_manual,
+            decisions,
             effects: Vec::new(),
             assertions,
         };
@@ -594,6 +613,7 @@ struct RowWrite<'a> {
     effective: PhysicalRow<Cell>,
     links: LinkWrites,
     overrides: Vec<(String, Option<ManualOverride>)>,
+    decisions: Vec<ledger_override::Decision>,
     stored_manual: HashSet<String>,
     effects: Vec<(i64, ScriptLedgerEffects)>,
     assertions: HashMap<String, Cell>,

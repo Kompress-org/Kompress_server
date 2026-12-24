@@ -303,7 +303,7 @@ pub async fn get_table_structure_seen_by(
                 .map(|column| {
                     (
                         column.name.clone(),
-                        crate::table_definition::models::is_ledger_backed(column),
+                        crate::table_definition::models::is_ledger_backed(column) && !column.ledger_override,
                     )
                 })
                 .collect(),

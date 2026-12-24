@@ -93,6 +93,7 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
     if !column.field_type.trim().is_empty()
         || column.rounding != MoneyRounding::None as i32
         || column.quantity_ledger
+        || column.ledger_override
         || !column.currency.trim().is_empty()
         || column.boolean_ledger != 0
         || column.accounting.is_some()
@@ -558,6 +559,7 @@ async fn resolve_source_column(
             // profile keeps its accounting books in another currency.
             rounding: rounding.into(),
             quantity_ledger: false,
+            ledger_override: false,
             boolean_ledger: 0,
             currency: currency.unwrap_or_default(),
             required: projection.required,

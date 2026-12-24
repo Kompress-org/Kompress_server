@@ -21,6 +21,7 @@ use crate::table_definition::models::companion_role::{EXCHANGE_RATE, EXCHANGE_RA
 pub(crate) enum OverrideWrite {
     Automatic,
     Manual,
+    Ledger(common::proto::kompress::common::LedgerReference),
 }
 
 /// Separate intent from value before ordinary typed validation. Resolving
@@ -39,17 +40,18 @@ pub(crate) fn physical_write_cells(
     let mut modes = HashMap::new();
     let mut values = HashMap::with_capacity(input.len());
     for (column, value) in input.into_inner() {
+        let reference = value.ledger_reference.map(OverrideWrite::Ledger);
         let value = match value.operation {
             Some(Operation::Automatic(_)) => {
-                modes.insert(column, OverrideWrite::Automatic);
+                modes.insert(column, reference.unwrap_or(OverrideWrite::Automatic));
                 continue;
             }
             Some(Operation::Manual(value)) => {
-                modes.insert(column.clone(), OverrideWrite::Manual);
+                modes.insert(column.clone(), reference.unwrap_or(OverrideWrite::Manual));
                 value
             }
-            Some(Operation::Value(value)) => value,
-            None => return Err(crate::i18n::status_args(
+            Some(Operation::Value(value)) if reference.is_none() => value,
+            _ => return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument, "server-cell-value-mode",
                 &[("v0", names.alias(&column)?.to_owned())],
             )),
@@ -72,7 +74,13 @@ pub(crate) async fn targets(
            WHERE target.table_definition_id = $1 AND projection.overridable
            UNION ALL
            SELECT physical_name, $5 FROM table_definition_columns
-           WHERE table_definition_id = $1 AND generated_role IN ($6, $7)"#,
+           WHERE table_definition_id = $1 AND generated_role IN ($6, $7)
+           UNION ALL
+           SELECT col.physical_name, $8 FROM table_definitions t
+           CROSS JOIN LATERAL jsonb_array_elements(t.columns) AS definition
+           JOIN table_definition_columns col ON col.display_name = definition->>'name'
+           WHERE t.id = $1 AND col.table_definition_id = t.id
+             AND definition @> '{"ledger_override":true}'"#,
     )
     .bind(table_id)
     .bind(common::blueprint::ScriptEnforcement::Overridable.as_db())
@@ -80,6 +88,7 @@ pub(crate) async fn targets(
     .bind(OverrideSource::CopiedLinkedValue as i32)
     .bind(OverrideSource::ExchangeRate as i32)
     .bind(EXCHANGE_RATE).bind(EXCHANGE_RATE_DATE)
+    .bind(OverrideSource::QuantityLedger as i32)
     .fetch_all(executor).await.map_err(crate::error::internal)?;
     names.into_iter().map(|(name, source)| {
         Ok((name, OverrideSource::try_from(source).map_err(internal)?))
@@ -106,7 +115,9 @@ pub(crate) fn validate_modes(
 ) -> Result<(), Status> {
     for name in modes.keys().chain(values.keys().filter(|name| !modes.contains_key(*name))) {
         let source = target(name);
-        if modes.contains_key(name) != source.is_some() {
+        if modes.contains_key(name) != source.is_some()
+            || matches!(modes.get(name), Some(OverrideWrite::Ledger(_))) && source != Some(OverrideSource::QuantityLedger)
+        {
             let key = if source.is_some() { "server-cell-value-mode-required" } else { "server-cell-value-mode" };
             return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, key,
                 &[("v0", names.alias(name)?.to_owned())]));
@@ -232,6 +243,7 @@ pub(crate) async fn warnings(
 struct Entry {
     row_id: i64,
     column_id: i64,
+    ledger_decision_id: Option<i64>,
     target_column: String,
     script_baseline: Option<Json<CellValue>>,
     overridden_at: jiff_sqlx::Timestamp,
@@ -268,7 +280,7 @@ pub(super) async fn records(
 ) -> Result<HashMap<i64, Vec<SavedOverride>>, Status> {
     if row_ids.is_empty() { return Ok(HashMap::new()) }
     let entries = sqlx::query_as::<_, Entry>(
-        "SELECT entry.row_id, col.id AS column_id, entry.target_column, entry.script_baseline,
+        "SELECT entry.row_id, col.id AS column_id, entry.target_column, entry.script_baseline, entry.ledger_decision_id,
                 entry.overridden_at, entry.overridden_by, src.table_definition_id AS source_table,
                 projection.source_column_id AS source_column
          FROM table_row_value_overrides entry
@@ -305,7 +317,7 @@ pub(super) async fn records(
     }
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {select} FROM {relation} live WHERE live.id = ANY($1)"
-    ))).bind(&ids).fetch_all(connection).await.map_err(internal)?;
+    ))).bind(&ids).fetch_all(&mut *connection).await.map_err(internal)?;
     let mut result = HashMap::new();
     for row in rows {
         let id: i64 = row.try_get("id").map_err(internal)?;
@@ -314,8 +326,20 @@ pub(super) async fn records(
         for entry in by_row.remove(&id).unwrap_or_default() {
             let name = &entry.target_column;
             let copied_from = entry.source_table.zip(entry.source_column);
-            let (source, expected) = match (copied_from, entry.script_baseline) {
-                (Some(_), None) => {
+            let mut ledger_decision = None;
+            let mut ledger_current = None;
+            let mut keep_difference = None;
+            let (source, expected) = match (copied_from, entry.script_baseline, entry.ledger_decision_id) {
+                (None, None, Some(decision)) => {
+                    let (original, current) = super::ledger_override::evidence(
+                        connection, table_definition_id, id, name, decision, &values[name],
+                    ).await?;
+                    keep_difference = current.carry(&original, &values[name]);
+                    ledger_decision = Some(original.point());
+                    ledger_current = Some(current.point());
+                    (OverrideSource::QuantityLedger, Cell::Money(current.balance))
+                }
+                (Some(_), None, None) => {
                     let column = columns.iter().find(|c| c.physical_name == *name)
                         .ok_or_else(|| internal("Missing copied field metadata"))?;
                     let currency = crate::column_types::row_currency::currency_on_row(
@@ -324,7 +348,7 @@ pub(super) async fn records(
                     (OverrideSource::CopiedLinkedValue,
                         Cell::read(&row, &copied_column(name), &column.field_type, currency.as_deref())?)
                 }
-                (None, Some(Json(cell))) => {
+                (None, Some(Json(cell)), None) => {
                     let source = if columns.iter().any(|c| c.physical_name == *name
                         && crate::column_types::exchange_rate::is_output(c.generated_role.as_deref()))
                     { OverrideSource::ExchangeRate } else { OverrideSource::Script };
@@ -333,6 +357,7 @@ pub(super) async fn records(
                 _ => return Err(crate::error::data_loss("Override baseline disagrees with its column")),
             };
             let warning = ValueOverride {
+                ledger_decision, ledger_current, keep_difference,
                 column: names.alias(name)?.to_owned(),
                 expected_value: expected.to_string(),
                 actual_value: values[name].to_string(),

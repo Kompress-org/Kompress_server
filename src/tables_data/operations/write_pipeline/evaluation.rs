@@ -35,6 +35,7 @@ impl<'a> ResolvedRow<'a> {
                 // replaces the baseline, retaining the user and timestamp.
                 let entry = match mode {
                     OverrideWrite::Automatic => None,
+                    OverrideWrite::Ledger(_) => return Err(internal("Unexpected ledger decision on a formula")),
                     OverrideWrite::Manual => Some(ManualOverride::script(&Cell::Empty)),
                 };
                 self.row.overrides.push((name.clone(), entry));

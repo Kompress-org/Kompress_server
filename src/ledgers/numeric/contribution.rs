@@ -721,14 +721,20 @@ async fn apply_delta(
         }
     };
     let sql = format!(
-        "UPDATE {}.{} SET {} = $1 WHERE id = $2",
+        "UPDATE {}.{} SET {column} = CASE WHEN EXISTS (
+             SELECT 1 FROM table_row_value_overrides
+             WHERE table_definition_id = $3 AND row_id = $2 AND target_column = $4
+               AND ledger_decision_id IS NOT NULL
+         ) THEN {column} ELSE $1 END WHERE id = $2",
         quote_identifier(profile_name),
         quote_identifier(&target.table_name),
-        quote_identifier(&target.physical_column)
+        column = quote_identifier(&target.physical_column)
     );
     sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(balance)
         .bind(target.row_id)
+        .bind(target.table_definition_id)
+        .bind(&target.physical_column)
         .execute(&mut **tx)
         .await
         .map_err(|error| {

@@ -2433,6 +2433,7 @@ fn copy_scalar(column: &ColumnDeclaration) -> Option<&FieldType> {
         && column.accounting.is_none()
         && column.exchange_rate.is_none()
         && !column.quantity_ledger
+        && !column.ledger_override
         && column.boolean_ledger.is_none()
         && column.ledger_postings.is_empty()
         && field.enum_ledger_options().is_none()

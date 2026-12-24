@@ -435,8 +435,12 @@ pub(crate) async fn column_entry_ids(
     // Take the last entry first, then verify its balance. Earlier entries
     // with an equal balance and the original entries of corrections are stale.
     let heads = sqlx::query(
-        "SELECT latest.id, latest.quantity_type::SMALLINT AS quantity_type, latest.unit, latest.balance
-         FROM UNNEST($2::TEXT[]) WITH ORDINALITY AS stream(name, pos)
+        "SELECT latest.id, latest.quantity_type::SMALLINT AS quantity_type, latest.unit, latest.balance,
+                decision.manual_amount, decision.currency
+         FROM UNNEST($2::TEXT[], $3::TEXT[]) WITH ORDINALITY AS stream(name, physical, pos)
+         LEFT JOIN table_row_value_overrides choice ON choice.table_definition_id = $4
+            AND choice.row_id = $5 AND choice.target_column = stream.physical
+         LEFT JOIN table_row_ledger_decisions decision ON decision.id = choice.ledger_decision_id
          LEFT JOIN LATERAL (
              SELECT id, quantity_type, unit, balance FROM quantity_ledger entry
              WHERE entry.schema_id = $1 AND entry.name = stream.name ORDER BY id DESC LIMIT 1
@@ -445,6 +449,8 @@ pub(crate) async fn column_entry_ids(
     )
     .bind(schema_id)
     .bind(names)
+    .bind(columns.iter().map(|(physical, _)| physical.as_str()).collect::<Vec<_>>())
+    .bind(table_id).bind(row_id)
     .fetch_all(conn)
     .await
     .map_err(crate::error::internal)?;
@@ -452,6 +458,17 @@ pub(crate) async fn column_entry_ids(
     for ((physical, value), head) in columns.into_iter().zip(heads) {
         let id: Option<i64> = head.try_get("id").map_err(crate::error::internal)?;
         let matches = match value {
+            Cell::Money(money) if head.try_get::<Option<String>, _>("currency").map_err(crate::error::internal)?.is_some() => {
+                let code = money.currency().iso_alpha_code;
+                let manual = crate::column_types::stored_money::read_money_in_currency(
+                    &head, "manual_amount", "currency", code,
+                )?;
+                let automatic = match id {
+                    Some(_) => read_money(&head, "balance", code)?,
+                    None => manual.zero(),
+                };
+                manual == *money && matches_projection(&head, QuantityType::Money, code, automatic)?
+            }
             Cell::Money(money) => matches_projection(
                 &head, QuantityType::Money, money.currency().iso_alpha_code, *money,
             )?,

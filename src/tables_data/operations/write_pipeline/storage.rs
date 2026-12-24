@@ -183,6 +183,11 @@ impl<'a> BoundWrite<'a> {
             }
         }
         include_mode_changes(&row.stored_manual, &row.overrides, &mut changed);
+        for decision in &row.decisions {
+            if !changed.contains(&decision.column) {
+                changed.push(decision.column.clone());
+            }
+        }
         Ok(changed)
     }
 
@@ -255,6 +260,9 @@ impl<'a> BoundWrite<'a> {
             self.actor,
         )
         .await?;
+        for decision in &row.decisions {
+            decision.persist(tx, schema.id, id, self.actor).await?;
+        }
         Ok(StoredRow {
             id,
             revision,
@@ -613,7 +621,7 @@ impl StoredRow<'_> {
     ) -> Result<CommittedRow, Status> {
         let schema = self.row.schema;
         let revision = self.revision(tx).await?;
-        let value_overrides = if self.row.overrides.is_empty() && self.row.stored_manual.is_empty()
+        let value_overrides = if self.row.overrides.is_empty() && self.row.stored_manual.is_empty() && self.row.decisions.is_empty()
         {
             Vec::new()
         } else {
@@ -695,7 +703,7 @@ impl ImportChanges {
                 schema: &schema, existing: None,
                 changes: pending.changes, effective: PhysicalRow::from_storage(HashMap::new()),
                 links: LinkWrites { versions: Vec::new(), projections: pending.projections },
-                overrides: Vec::new(), stored_manual: HashSet::new(),
+                overrides: Vec::new(), decisions: Vec::new(), stored_manual: HashSet::new(),
                 effects: Vec::new(), assertions: pending.assertions,
             };
             let result = async {
