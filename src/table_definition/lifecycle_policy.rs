@@ -338,8 +338,8 @@ async fn save_lifecycle_policy_attempt(
     }
 
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
-    // Newly chosen columns calculate rows that committed while the definition lock was waiting.
-    let mut tx = write_transaction::begin_read_committed(db_pool).await?;
+    // A row saved while this waits for the definition is a conflict, and one of the two is repeated.
+    let mut tx = write_transaction::begin(db_pool).await?;
     let resolved = resolve_lifecycle_policy_table(&mut *tx, profile_name, table_name).await?;
     // Serialize competing ownership edges before locking individual definitions.
     // Creation already locks its schema and only adds new tables.

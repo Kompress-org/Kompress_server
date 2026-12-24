@@ -1,4 +1,5 @@
 use crate::digest::sha256_hex;
+use crate::tables_data::write_transaction;
 use anyhow::Result;
 use jiff::Timestamp;
 use serde_json::Value;
@@ -230,7 +231,18 @@ pub async fn refresh_document_draft(
     apply_template_version_id: Option<i64>,
     actor: Option<Uuid>,
 ) -> Result<DocumentDataSnapshotRow> {
-    let mut tx = db.begin().await?;
+    write_transaction::retry(|| async {
+        refresh_attempt(db, &input, apply_template_version_id, actor).await.map_err(status)
+    }).await.map_err(Into::into)
+}
+
+async fn refresh_attempt(
+    db: &PgPool,
+    input: &FinalizeDocumentInput,
+    apply_template_version_id: Option<i64>,
+    actor: Option<Uuid>,
+) -> Result<DocumentDataSnapshotRow> {
+    let mut tx = write_transaction::begin(db).await?;
     let context = profile_context(&mut tx, &input.profile_name).await?;
     let run = input.document_run_id;
     let head = lock_latest(&mut tx, &context, run, input.expected_version_number).await?;
@@ -241,14 +253,15 @@ pub async fn refresh_document_draft(
              WHERE enabled.schema_id = $1 AND previous.id = $2 FOR SHARE OF enabled",
         ).bind(context.schema_id).bind(head.template_version_id).fetch_one(&mut *tx).await?;
         if enabled != selected {
-            return Err(crate::i18n::status(tonic::Code::Aborted, "server-974d13f37c62").into());
+            let stale = crate::i18n::status(tonic::Code::Aborted, "server-974d13f37c62");
+            return Err(crate::modules::stale_change(stale).into());
         }
         selected
     } else {
         head.template_version_id
     };
     let draft = super::autogenerate::refresh(&mut tx, &context, &head, template, actor).await?;
-    tx.commit().await?;
+    write_transaction::commit(tx, actor).await?;
     Ok(draft)
 }
 
@@ -274,7 +287,16 @@ pub async fn discard_document_draft(
     db: &PgPool,
     input: FinalizeDocumentInput,
 ) -> Result<DocumentDataSnapshotRow> {
-    let mut tx = db.begin().await?;
+    write_transaction::retry(|| async {
+        discard_attempt(db, &input).await.map_err(status)
+    }).await.map_err(Into::into)
+}
+
+async fn discard_attempt(
+    db: &PgPool,
+    input: &FinalizeDocumentInput,
+) -> Result<DocumentDataSnapshotRow> {
+    let mut tx = write_transaction::begin(db).await?;
     let context = profile_context(&mut tx, &input.profile_name).await?;
     let run = input.document_run_id;
     let draft = lock_latest(&mut tx, &context, run, input.expected_version_number).await?;
@@ -291,7 +313,7 @@ pub async fn discard_document_draft(
     let result = super::autogenerate::refresh(
         &mut tx, &context, &draft, issued.template_version_id, None,
     ).await?;
-    tx.commit().await?;
+    write_transaction::commit(tx, None).await?;
     Ok(result)
 }
 
@@ -316,9 +338,8 @@ fn next_number(number: i32) -> Result<i32> {
 
 fn require_version(snapshot: &DocumentDataSnapshotRow, expected: i32) -> Result<()> {
     if expected <= 0 || snapshot.version_number != expected {
-        return Err(
-            crate::i18n::status(tonic::Code::Aborted, "server-eaf7a715ee6a").into(),
-        );
+        let stale = crate::i18n::status(tonic::Code::Aborted, "server-eaf7a715ee6a");
+        return Err(crate::modules::stale_change(stale).into());
     }
     Ok(())
 }
@@ -426,14 +447,28 @@ pub(super) async fn finalize_with_outputs(
     pdf: Option<RenderedDocumentPdf>,
     invoice_xml: Option<InvoiceIssue>,
 ) -> Result<Timestamp> {
-    let mut tx = db.begin().await?;
+    let finalized = write_transaction::retry(|| async {
+        finalize_attempt(db, &input, actor, pdf.as_ref(), invoice_xml.as_ref()).await.map_err(status)
+    }).await?;
+    // The replacement draft is committed. A fresh review belongs to the caller.
+    finalized.ok_or_else(|| crate::i18n::status(tonic::Code::Aborted, "server-document-review-again").into())
+}
+
+async fn finalize_attempt(
+    db: &PgPool,
+    input: &FinalizeDocumentInput,
+    actor: Uuid,
+    pdf: Option<&RenderedDocumentPdf>,
+    invoice_xml: Option<&InvoiceIssue>,
+) -> Result<Option<Timestamp>> {
+    let mut tx = write_transaction::begin(db).await?;
     let context = profile_context(&mut tx, &input.profile_name).await?;
     let run = input.document_run_id;
     let draft = lock_latest(&mut tx, &context, run, input.expected_version_number).await?;
     require_draft(&draft)?;
     let Some(sources) = super::autogenerate::preserve_reviewed_sources(&mut tx, &context, &draft, actor).await? else {
-        tx.commit().await?;
-        return Err(crate::i18n::status(tonic::Code::Aborted, "server-document-review-again").into());
+        write_transaction::commit(tx, Some(actor)).await?;
+        return Ok(None);
     };
     let output = issue_output(&mut tx, &context, &draft, pdf).await?;
     let invoice = match invoice_xml {
@@ -441,8 +476,8 @@ pub(super) async fn finalize_with_outputs(
         None => None,
     };
     let finalized_at = mark_finalized(&mut tx, &context, &draft, sources, actor, &output, invoice.as_ref()).await?;
-    tx.commit().await?;
-    Ok(finalized_at)
+    write_transaction::commit(tx, Some(actor)).await?;
+    Ok(Some(finalized_at))
 }
 
 async fn mark_finalized(
@@ -515,12 +550,12 @@ pub(crate) async fn issued_document_for_archive(
     Ok(IssuedDocument { snapshot, template_version, output })
 }
 
-async fn issue_output(
+async fn issue_output<'a>(
     tx: &mut Transaction<'_, Postgres>,
     context: &ProfileContext,
     snapshot: &DocumentDataSnapshotRow,
-    pdf: Option<RenderedDocumentPdf>,
-) -> Result<Vec<u8>> {
+    pdf: Option<&'a RenderedDocumentPdf>,
+) -> Result<std::borrow::Cow<'a, [u8]>> {
     let template = templates::get_on(tx, snapshot.template_version_id)
         .await?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-138a80aa6486"))?;
@@ -535,7 +570,7 @@ async fn issue_output(
                 .into());
             }
             crate::modules::documents_text::template::render(&template.source_code, &snapshot.data)?
-                .into_bytes()
+                .into_bytes().into()
         }
         DocumentFormat::Typst => {
             let invalid_pdf = || crate::i18n::status(tonic::Code::InvalidArgument, "server-ca51195c613f");
@@ -560,14 +595,14 @@ async fn issue_output(
                 template_source: &template.source_code,
                 data_json: &snapshot.data.to_string(),
             };
-            if !input.matches_pdf(&pdf) {
+            if !input.matches_pdf(pdf) {
                 return Err(crate::i18n::status(
                     tonic::Code::FailedPrecondition,
                     "server-document-pdf-mismatch",
                 )
                 .into());
             }
-            pdf.content
+            std::borrow::Cow::Borrowed(pdf.content.as_slice())
         }
     };
     Ok(output)

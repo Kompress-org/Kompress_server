@@ -706,20 +706,25 @@ fn settle(decision: Decision<'_>) -> Settled {
     }
 }
 
-/// A stored automatic result will be replaced by its formula in this write.
+/// Only an automatic result free of column locks will be replaced by its formula.
 async fn recalculated(
-    connection: &mut sqlx::PgConnection,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     table: i64,
     row: Option<i64>,
     column: &str,
 ) -> Result<bool, Status> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = $1 AND target_column = $3)
-            AND NOT EXISTS (SELECT 1 FROM table_row_value_overrides
-                            WHERE table_definition_id = $1 AND row_id = $2 AND target_column = $3)",
+    let Some(row) = row else { return Ok(false) };
+    let schema = sqlx::query_scalar(
+        "SELECT schema_id FROM table_definitions WHERE id = $1
+           AND EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = $1 AND target_column = $3)
+           AND NOT EXISTS (SELECT 1 FROM table_row_value_overrides
+                           WHERE table_definition_id = $1 AND row_id = $2 AND target_column = $3)",
     )
     .bind(table).bind(row).bind(column)
-    .fetch_one(connection).await.map_err(crate::error::internal)
+    .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    let Some(schema) = schema else { return Ok(false) };
+    let held = crate::tables_data::row_locks::held_columns(tx, schema, table, row).await?;
+    Ok(!held.contains(column))
 }
 
 /// Decides each currency column of a row being written and checks the row's

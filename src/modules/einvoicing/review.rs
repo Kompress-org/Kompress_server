@@ -426,12 +426,12 @@ impl InvoiceIssue {
 
     /// Called in the same transaction that verifies and freezes the document.
     pub(crate) async fn freeze(
-        self,
+        &self,
         tx: &mut Transaction<'_, Postgres>,
         draft: &DocumentDataSnapshotRow,
     ) -> Result<FrozenInvoiceXml, Status> {
         let current = reviewed_preview(tx, draft, &self.review, ReviewPhase::Issue).await?;
-        let Some(local) = self.local else {
+        let Some(local) = &self.local else {
             return Ok(current.invoice);
         };
         // The review covers the revision and format rules. Also compare the
@@ -441,7 +441,7 @@ impl InvoiceIssue {
         }
         let mut invoice = current.invoice;
         if current.checked.requires_provider
-            && let Some(report) = local.checked.official
+            && let Some(report) = &local.checked.official
             && report.is_current(jiff::Timestamp::now())
             && let Some((bytes, digest)) = report.seal(&invoice.xml_sha256)
         {
