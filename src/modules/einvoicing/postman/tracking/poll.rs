@@ -35,18 +35,17 @@ impl Candidate {
     fn is_due(&self, failed_at: Option<Timestamp>) -> Result<bool, tonic::Status> {
         let created = self.created_at.to_jiff();
         let now = Timestamp::now();
+        let status = DeliveryStatus::parse(&self.status)?;
+        let age = now.duration_since(created);
+        if failed_at.is_some_and(|at| !due(status, false, age, now.duration_since(at))) {
+            return Ok(false);
+        }
         let summary = self.summary.as_deref().map(Summary::read).transpose()?;
-        let last = summary
-            .as_ref()
-            .map(|s| s.synced_at)
-            .into_iter()
-            .chain(failed_at)
-            .max()
-            .unwrap_or(created);
+        let last = summary.as_ref().map(|s| s.synced_at).unwrap_or(created);
         Ok(due(
-            DeliveryStatus::parse(&self.status)?,
+            status,
             summary.is_some_and(|s| s.mls.is_some()),
-            now.duration_since(created),
+            age,
             now.duration_since(last),
         ))
     }
