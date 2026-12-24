@@ -399,6 +399,25 @@ async fn an_offer_taken_back_to_draft_follows_the_price_again(pool: sqlx::PgPool
     assert_eq!(f.read("deal", deal, "total").await, "24.00");
 }
 
+/// The lines read the state, so the total of the order is known only after the
+/// order is stored. Its rules must still compare with the state it had before.
+#[sqlx::test(migrations = false)]
+async fn a_confirmed_order_cannot_return_to_draft_when_its_lines_read_the_state(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    let [_, deal, _] = sale(&f, "order").await;
+    f.formula(
+        "deal_line",
+        "amount",
+        r#"(money-mul (steel_get_column "product" "price")
+            (if (equal? (steel_get_column "deal" "approval") "cancelled") "0" (steel_get_column "quantity")))"#,
+    )
+    .await;
+    f.update("deal", deal, vec![("approval", text("confirmed"))]).await;
+    let error = f.try_update("deal", deal, vec![("approval", text("draft"))]).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition, "{error}");
+    assert_eq!(f.read("deal", deal, "approval").await, "confirmed");
+}
+
 /// Three lookups away, and not only for a sum.
 #[sqlx::test(migrations = false)]
 async fn every_aggregate_follows_a_lookup_of_a_lookup(pool: sqlx::PgPool) {
