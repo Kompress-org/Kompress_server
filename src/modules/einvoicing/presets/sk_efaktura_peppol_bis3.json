@@ -28,6 +28,16 @@
           "name": "eFaktúra dobropis",
           "participant_id": "",
           "protocol": "sapi_sk"
+        },
+        {
+          "disabled": false,
+          "endpoint": "",
+          "format": "Peppol BIS Billing 3.0 correction (SK eFaktúra)",
+          "headers": [],
+          "mapping": "Peppol correction",
+          "name": "eFaktúra oprava",
+          "participant_id": "",
+          "protocol": "sapi_sk"
         }
       ],
       "formats": [
@@ -84,13 +94,12 @@
               "allowed_values": [
                 "380",
                 "383",
-                "384",
                 "386",
                 "389"
               ],
               "path": "cbc:InvoiceTypeCode",
               "required": false,
-              "severity": "warning"
+              "severity": "error"
             },
             {
               "path": "cbc:DocumentCurrencyCode",
@@ -543,11 +552,641 @@
               "severity": "error"
             }
           ]
+        },
+        {
+          "deadline_days": 15,
+          "deadline_path": "cac:Delivery/cbc:ActualDeliveryDate",
+          "description": "Slovak Peppol BIS Billing 3.0 correction of nonfinancial invoice details.",
+          "name": "Peppol BIS Billing 3.0 correction (SK eFaktúra)",
+          "namespaces": [
+            {
+              "prefix": "",
+              "uri": "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
+            },
+            {
+              "prefix": "cac",
+              "uri": "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+            },
+            {
+              "prefix": "cbc",
+              "uri": "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
+            }
+          ],
+          "root_element": "Invoice",
+          "rules": [
+            {
+              "allowed_values": [
+                "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0"
+              ],
+              "path": "cbc:CustomizationID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cbc:ProfileID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cbc:ID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cbc:IssueDate",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cbc:InvoiceTypeCode",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "allowed_values": [
+                "384"
+              ],
+              "path": "cbc:InvoiceTypeCode",
+              "required": false,
+              "severity": "error"
+            },
+            {
+              "path": "cbc:DocumentCurrencyCode",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingSupplierParty",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "allowed_values": [
+                "SK"
+              ],
+              "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "allowed_values": [
+                "0245"
+              ],
+              "message": "Slovak participants are addressed by DIČ under scheme 0245",
+              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
+              "required": false,
+              "severity": "warning"
+            },
+            {
+              "path": "cac:AccountingCustomerParty",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "allowed_values": [
+                "SK"
+              ],
+              "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "allowed_values": [
+                "0245"
+              ],
+              "message": "Slovak participants are addressed by DIČ under scheme 0245",
+              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
+              "required": false,
+              "severity": "warning"
+            },
+            {
+              "path": "cac:TaxTotal/cbc:TaxAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:TaxTotal/cac:TaxSubtotal",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:LegalMonetaryTotal/cbc:PayableAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:InvoiceLine",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:InvoiceLine/cbc:ID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:InvoiceLine/cbc:InvoicedQuantity",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:InvoiceLine/cbc:InvoicedQuantity/@unitCode",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:InvoiceLine/cbc:LineExtensionAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:InvoiceLine/cac:Item/cbc:Name",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:InvoiceLine/cac:Price/cbc:PriceAmount",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "allowed_values": [
+                "S",
+                "Z",
+                "E",
+                "AE",
+                "K",
+                "G",
+                "O",
+                "L",
+                "M"
+              ],
+              "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
+              "required": false,
+              "severity": "error"
+            },
+            {
+              "allowed_values": [
+                "S",
+                "Z",
+                "E",
+                "AE",
+                "K",
+                "G",
+                "O",
+                "L",
+                "M"
+              ],
+              "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
+              "required": false,
+              "severity": "error"
+            },
+            {
+              "path": "cac:BillingReference",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:BillingReference/cac:InvoiceDocumentReference",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingSupplierParty/cac:Party",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cac:Country",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingCustomerParty/cac:Party",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress",
+              "required": true,
+              "severity": "error"
+            },
+            {
+              "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country",
+              "required": true,
+              "severity": "error"
+            }
+          ]
         }
       ]
     },
     "is_active": true,
     "xml_mappings": [
+      {
+        "name": "Peppol correction",
+        "namespaces": [
+          {
+            "prefix": "",
+            "uri": "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
+          },
+          {
+            "prefix": "cac",
+            "uri": "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+          },
+          {
+            "prefix": "cbc",
+            "uri": "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
+          }
+        ],
+        "nodes": [
+          {
+            "path": "cbc:CustomizationID",
+            "value": "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0"
+          },
+          {
+            "path": "cbc:ProfileID",
+            "value": "urn:fdc:peppol.eu:2017:poacc:billing:01:1.0"
+          },
+          {
+            "column": "Number",
+            "path": "cbc:ID"
+          },
+          {
+            "column": "Issue date",
+            "path": "cbc:IssueDate"
+          },
+          {
+            "column": "Due date",
+            "path": "cbc:DueDate"
+          },
+          {
+            "path": "cbc:InvoiceTypeCode",
+            "value": "384"
+          },
+          {
+            "column": "Note",
+            "path": "cbc:Note"
+          },
+          {
+            "column": "Currency code",
+            "path": "cbc:DocumentCurrencyCode"
+          },
+          {
+            "column": "Buyer reference",
+            "path": "cbc:BuyerReference"
+          },
+          {
+            "column": "Order reference",
+            "path": "cac:OrderReference/cbc:ID"
+          },
+          {
+            "column": "Original invoice number",
+            "path": "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Original issue date",
+            "path": "cac:BillingReference/cac:InvoiceDocumentReference/cbc:IssueDate"
+          },
+          {
+            "column": "Electronic address",
+            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID",
+            "via_column": "Seller"
+          },
+          {
+            "column": "Electronic address scheme",
+            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
+            "value": "0245",
+            "via_column": "Seller"
+          },
+          {
+            "column": "Seller street",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:StreetName"
+          },
+          {
+            "column": "Seller city",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:CityName"
+          },
+          {
+            "column": "Seller postal code",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:PostalZone"
+          },
+          {
+            "column": "Country",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
+            "via_column": "Seller"
+          },
+          {
+            "column": "VAT ID",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme/cbc:CompanyID",
+            "via_column": "Seller"
+          },
+          {
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme/cac:TaxScheme/cbc:ID",
+            "value": "VAT"
+          },
+          {
+            "column": "Seller name",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName"
+          },
+          {
+            "column": "Registration ID",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID",
+            "via_column": "Seller"
+          },
+          {
+            "column": "Electronic address",
+            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID",
+            "via_column": "Buyer"
+          },
+          {
+            "column": "Electronic address scheme",
+            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
+            "value": "0245",
+            "via_column": "Buyer"
+          },
+          {
+            "column": "Buyer street",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:StreetName"
+          },
+          {
+            "column": "Buyer city",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:CityName"
+          },
+          {
+            "column": "Buyer postal code",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:PostalZone"
+          },
+          {
+            "column": "Country",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
+            "via_column": "Buyer"
+          },
+          {
+            "column": "VAT ID",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyTaxScheme/cbc:CompanyID",
+            "via_column": "Buyer"
+          },
+          {
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyTaxScheme/cac:TaxScheme/cbc:ID",
+            "value": "VAT"
+          },
+          {
+            "column": "Buyer name",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName"
+          },
+          {
+            "column": "Registration ID",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID",
+            "via_column": "Buyer"
+          },
+          {
+            "column": "Delivery date",
+            "path": "cac:Delivery/cbc:ActualDeliveryDate"
+          },
+          {
+            "column": "Payment means",
+            "path": "cac:PaymentMeans/cbc:PaymentMeansCode",
+            "value": "30"
+          },
+          {
+            "column": "Payment ID",
+            "path": "cac:PaymentMeans/cbc:PaymentID"
+          },
+          {
+            "column": "IBAN",
+            "path": "cac:PaymentMeans/cac:PayeeFinancialAccount/cbc:ID"
+          },
+          {
+            "column": "Payment provider ID",
+            "path": "cac:PaymentMeans/cac:PayeeFinancialAccount/cac:FinancialInstitutionBranch/cbc:ID"
+          },
+          {
+            "column": "Tax total",
+            "path": "cac:TaxTotal/cbc:TaxAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:TaxTotal/cbc:TaxAmount/@currencyID"
+          },
+          {
+            "column": "Invoice",
+            "direction": "export",
+            "path": "cac:TaxTotal/cac:TaxSubtotal",
+            "repeat_table": "einvoice_vat",
+            "via_column": "Original invoice"
+          },
+          {
+            "column": "Taxable amount",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount/@currencyID",
+            "via_column": "Invoice"
+          },
+          {
+            "column": "Tax amount",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount/@currencyID",
+            "via_column": "Invoice"
+          },
+          {
+            "column": "VAT category",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID"
+          },
+          {
+            "column": "VAT rate",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:Percent"
+          },
+          {
+            "column": "Exemption reason",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:TaxExemptionReason"
+          },
+          {
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cac:TaxScheme/cbc:ID",
+            "value": "VAT"
+          },
+          {
+            "column": "Tax exclusive total",
+            "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount/@currencyID"
+          },
+          {
+            "column": "Tax exclusive total",
+            "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount/@currencyID"
+          },
+          {
+            "column": "Tax inclusive total",
+            "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount/@currencyID"
+          },
+          {
+            "column": "Tax inclusive total",
+            "path": "cac:LegalMonetaryTotal/cbc:PayableAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:PayableAmount/@currencyID"
+          },
+          {
+            "column": "Invoice",
+            "direction": "export",
+            "path": "cac:InvoiceLine",
+            "repeat_table": "einvoice_lines",
+            "via_column": "Original invoice"
+          },
+          {
+            "column": "Line ID",
+            "path": "cac:InvoiceLine/cbc:ID"
+          },
+          {
+            "column": "Quantity",
+            "path": "cac:InvoiceLine/cbc:InvoicedQuantity"
+          },
+          {
+            "column": "Unit",
+            "path": "cac:InvoiceLine/cbc:InvoicedQuantity/@unitCode",
+            "value": "C62"
+          },
+          {
+            "column": "Line amount",
+            "path": "cac:InvoiceLine/cbc:LineExtensionAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:InvoiceLine/cbc:LineExtensionAmount/@currencyID",
+            "via_column": "Invoice"
+          },
+          {
+            "column": "Item",
+            "path": "cac:InvoiceLine/cac:Item/cbc:Name"
+          },
+          {
+            "column": "VAT category",
+            "direction": "export",
+            "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
+            "via_column": "VAT row"
+          },
+          {
+            "column": "VAT rate",
+            "direction": "export",
+            "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:Percent",
+            "via_column": "VAT row"
+          },
+          {
+            "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cac:TaxScheme/cbc:ID",
+            "value": "VAT"
+          },
+          {
+            "column": "Unit price",
+            "path": "cac:InvoiceLine/cac:Price/cbc:PriceAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:InvoiceLine/cac:Price/cbc:PriceAmount/@currencyID",
+            "via_column": "Invoice"
+          }
+        ],
+        "root": "Invoice",
+        "table": "einvoice_corrections"
+      },
       {
         "name": "Peppol credit note",
         "namespaces": [
@@ -1197,6 +1836,240 @@
   "reports": [],
   "source_profile": "sk_efaktura",
   "tables": [
+    {
+      "columns": [
+        {
+          "field_type": "text",
+          "name": "Number"
+        },
+        {
+          "field_type": "date",
+          "name": "Issue date"
+        },
+        {
+          "field_type": "link(einvoices)",
+          "link_mode": "Copied",
+          "name": "Original invoice"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "Number"
+          },
+          "name": "Original invoice number"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "Issue date"
+          },
+          "name": "Original issue date"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "Currency code"
+          },
+          "name": "Currency code"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "Tax exclusive total"
+          },
+          "name": "Tax exclusive total"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "Tax total"
+          },
+          "name": "Tax total"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "Tax inclusive total"
+          },
+          "name": "Tax inclusive total"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "Due date"
+          },
+          "name": "Due date"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "Delivery date"
+          },
+          "name": "Delivery date"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "Payment means"
+          },
+          "name": "Payment means"
+        },
+        {
+          "link_mode": "Copied",
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "Seller"
+          },
+          "name": "Seller"
+        },
+        {
+          "link_mode": "Copied",
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "Buyer"
+          },
+          "name": "Buyer"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Note"
+          },
+          "name": "Note"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Buyer reference"
+          },
+          "name": "Buyer reference"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Order reference"
+          },
+          "name": "Order reference"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Payment ID"
+          },
+          "name": "Payment ID"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "IBAN"
+          },
+          "name": "IBAN"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Payment provider ID"
+          },
+          "name": "Payment provider ID"
+        },
+        {
+          "linked_value": {
+            "link_column": "Seller",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Name"
+          },
+          "name": "Seller name"
+        },
+        {
+          "linked_value": {
+            "link_column": "Seller",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Street"
+          },
+          "name": "Seller street"
+        },
+        {
+          "linked_value": {
+            "link_column": "Seller",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "City"
+          },
+          "name": "Seller city"
+        },
+        {
+          "linked_value": {
+            "link_column": "Seller",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Postal code"
+          },
+          "name": "Seller postal code"
+        },
+        {
+          "linked_value": {
+            "link_column": "Buyer",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Name"
+          },
+          "name": "Buyer name"
+        },
+        {
+          "linked_value": {
+            "link_column": "Buyer",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Street"
+          },
+          "name": "Buyer street"
+        },
+        {
+          "linked_value": {
+            "link_column": "Buyer",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "City"
+          },
+          "name": "Buyer city"
+        },
+        {
+          "linked_value": {
+            "link_column": "Buyer",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Postal code"
+          },
+          "name": "Buyer postal code"
+        }
+      ],
+      "name": "einvoice_corrections"
+    },
     {
       "columns": [
         {

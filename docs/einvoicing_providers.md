@@ -246,6 +246,15 @@ For goods returned on 3 February that is 15 March. Kompress does not
 know that day, so it does not warn about this deadline. It also does not
 check that you return no more than you sold.
 
+## Correcting a Slovak invoice
+
+For two Slovak parties, create a row in `einvoice_corrections`. Enter a new
+**Number** and **Issue date**, then select **Original invoice**. You can
+correct names, postal addresses, references, the note and payment details.
+The row copies the totals and the XML uses the original lines and VAT rows.
+Check and send it through **eFaktúra oprava** with the same provider,
+Peppol ID and credentials as **eFaktúra**. Receive only on **eFaktúra**.
+
 ## Recovering an outgoing submission
 
 The server saves the XML and attempt before transmission, then records the
