@@ -4,6 +4,7 @@
 use super::{CHANNEL, FORMAT, MAPPING, import_blueprint, insert, receive_documents, setup};
 use crate::db::DatabaseContext;
 use crate::digest::sha256_hex;
+use crate::tables_data::write_transaction;
 use crate::modules::einvoicing::{postman, presets, received, service, storage};
 use common::proto::kompress::einvoicing as api;
 use digital_postman::IPOSTAR_ENDPOINT;
@@ -88,6 +89,7 @@ async fn synthetic_party(
             ("City", city),
             ("Postal code", postal_code),
             ("Country", "SK"),
+            ("Currency code", "EUR"),
             ("Electronic address", dic),
             ("Electronic address scheme", "0245"),
         ],
@@ -147,24 +149,30 @@ async fn blueprint_chairs_xml(pool: sqlx::PgPool) {
     storage::keep_received(&mut tx, receipt()).await.unwrap();
     tx.commit().await.unwrap();
 
-    let mut tx = db.begin().await.unwrap();
-    let storage::Progress::Kept(id) = storage::received_progress(&mut tx, channel_id, "73").await.unwrap() else {
-        panic!("Expected an unsettled inbox entry");
-    };
-    let claimed = storage::claim_received(&mut tx, schema_id, channel_id, id, false)
-        .await.unwrap().expect("Missing inbox entry");
     let (indexer, _rx) = tokio::sync::mpsc::channel(64);
     let writer = crate::modules::xml::Writer { actor, timezone: "Europe/Bratislava".into() };
-    let template = crate::modules::xml::service::template_for(
-        &mut tx, schema_id, received::INVOICE_MAPPING, &claimed.xml,
-    ).await.unwrap();
-    let imported = crate::modules::xml::service::import_kept_on(
-        &db, &mut tx, &indexer, &writer, PROFILE, &template, &claimed.xml,
-    ).await.unwrap();
-    storage::settle_received(&mut tx, storage::Settled {
-        schema_id, channel_id, id, import_id: Some(imported.import_id), import_error: &imported.error, archive_id: None,
+    let (id, pending) = write_transaction::retry(|| async {
+        let mut tx = write_transaction::begin(&db).await?;
+        let storage::Progress::Kept(id) = storage::received_progress(&mut tx, channel_id, "73").await? else {
+            panic!("Expected an unsettled inbox entry");
+        };
+        let claimed = storage::claim_received(&mut tx, schema_id, channel_id, id, false)
+            .await?.expect("Missing inbox entry");
+        let template = crate::modules::xml::service::template_for(
+            &mut tx, schema_id, received::INVOICE_MAPPING, &claimed.xml,
+        ).await?;
+        let imported = crate::modules::xml::service::import_kept_on(
+            &db, &mut tx, &indexer, &writer, PROFILE, &template, &claimed.xml,
+        ).await?;
+        storage::settle_received(&mut tx, storage::Settled {
+            schema_id, channel_id, id, import_id: Some(imported.import_id), import_error: &imported.error, archive_id: None,
+        }).await?;
+        write_transaction::commit(tx, Some(actor)).await?;
+        Ok((id, imported.pending))
     }).await.unwrap();
-    tx.commit().await.unwrap();
+    if let Some(pending) = pending {
+        pending.notify(&indexer, PROFILE);
+    }
 
     storage::keep_received(&mut db.acquire().await.unwrap(), receipt()).await.unwrap();
     let inbox = service::list_received(&db, &api::ListReceivedDocumentsRequest {

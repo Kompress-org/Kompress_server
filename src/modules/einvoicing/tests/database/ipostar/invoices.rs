@@ -1,4 +1,4 @@
-use super::super::{TOTALS, values};
+use super::super::{TOTALS, insert_in, values};
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -6,15 +6,19 @@ pub(super) enum Case {
     Single,
     Mixed,
     Rounding,
+    Czk,
+    Jpy,
     Exempt,
     Filled,
     Invalid,
 }
 
-pub(super) const CASES: [Case; 5] = [
+pub(super) const CASES: [Case; 7] = [
     Case::Single,
     Case::Mixed,
     Case::Rounding,
+    Case::Czk,
+    Case::Jpy,
     Case::Exempt,
     Case::Filled,
 ];
@@ -54,11 +58,16 @@ pub(super) async fn invoice(
     )
     .await
     .to_string();
+    let currency = match case {
+        Case::Czk => "CZK",
+        Case::Jpy => "JPY",
+        _ => "EUR",
+    };
     let day = date.to_string();
     let mut fields = vec![
         ("Number", reference),
         ("Type code", "380"),
-        ("Currency code", "EUR"),
+        ("Currency code", currency),
         ("Issue date", &day),
         ("Due date", &day),
         ("Delivery date", &day),
@@ -82,7 +91,7 @@ pub(super) async fn invoice(
     }
     let record_id = insert(db, PROFILE, "einvoices", &fields).await;
     let id = record_id.to_string();
-    // One line per VAT row. The last two columns are expected EUR amounts only.
+    // One line per VAT row. The last two columns are expected net and VAT.
     let (lines, totals): (&[(&str, &str, &str, &str, &str)], _) = match case {
         Case::Mixed => (
             &[
@@ -98,6 +107,14 @@ pub(super) async fn invoice(
                 ("19", "2", "10.004", "20.01", "3.80"),
             ],
             ["35.03", "7.25", "42.28"],
+        ),
+        Case::Czk => (
+            &[("23", "3", "125.50", "376.50", "86.60")],
+            ["376.50", "86.60", "463.10"],
+        ),
+        Case::Jpy => (
+            &[("23", "2", "75", "150", "35")],
+            ["150", "35", "185"],
         ),
         Case::Exempt => (
             &[("0", "2", "10.00", "20.00", "0.00")],
@@ -121,7 +138,7 @@ pub(super) async fn invoice(
             vat.push(("VAT category", "S"));
         }
         let vat = insert(db, PROFILE, "einvoice_vat", &vat).await;
-        let line = insert(
+        let line = insert_in(
             db,
             PROFILE,
             "einvoice_lines",
@@ -134,6 +151,7 @@ pub(super) async fn invoice(
                 ("Unit price", price),
                 ("VAT row", &vat.to_string()),
             ],
+            currency,
         )
         .await;
         line_ids.push(line);
@@ -198,12 +216,7 @@ pub(super) async fn invoice(
         for tag in ["<cac:InvoiceLine>", "<cac:TaxSubtotal>"] {
             assert_eq!(check.xml.matches(tag).count(), lines.len());
         }
-        for (tag, amount) in ["TaxExclusiveAmount", "TaxAmount", "PayableAmount"]
-            .into_iter()
-            .zip(totals)
-        {
-            assert!(check.xml.contains(&format!(">{amount}</cbc:{tag}>")));
-        }
+        check_amounts(&check.xml, currency, totals);
         assert_eq!(
             check.xml.contains("Oslobodené od dane"),
             case == Case::Exempt
@@ -226,6 +239,19 @@ pub(super) async fn invoice(
         lines: line_ids,
         vats,
         check,
+    }
+}
+
+fn check_amounts(xml: &str, currency: &str, [net, tax, gross]: [&str; 3]) {
+    assert!(xml.contains(&format!("<cbc:DocumentCurrencyCode>{currency}</cbc:DocumentCurrencyCode>")));
+    assert_eq!(xml.matches("currencyID=").count(), xml.matches(&format!(r#"currencyID="{currency}""#)).count());
+    for (tag, amount) in [
+        ("TaxExclusiveAmount", net),
+        ("TaxAmount", tax),
+        ("TaxInclusiveAmount", gross),
+        ("PayableAmount", gross),
+    ] {
+        assert!(xml.contains(&format!(r#"<cbc:{tag} currencyID="{currency}">{amount}</cbc:{tag}>"#)));
     }
 }
 
