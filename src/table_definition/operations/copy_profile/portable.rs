@@ -2924,18 +2924,45 @@ async fn create_tables(
     created: &[&TableDeclaration],
     ids: &mut crate::capabilities::BlueprintTableIds,
 ) -> Result<(), Status> {
-    let independent = |column: &ColumnDeclaration| {
-        column.linked_value.is_none()
-            && column.exchange_rate.is_none()
-            && column
-                .field_type
-                .as_ref()
-                .and_then(FieldType::link_target)
-                .is_none()
-            && column.ledger_postings.is_empty()
-            && column.row_currency.as_ref().is_none_or(|currency| {
-                matches!(&currency.fill, CurrencyFillDeclaration::Manual)
-            })
+    // ACCOUNTING resolves its inputs at creation. Include a linked input
+    // and its link in that request, after creating the source table.
+    let mut bindings = HashSet::new();
+    let mut sources = HashSet::new();
+    let mut needed = Vec::new();
+    for &table in created {
+        for binding in table.columns.iter().filter_map(|column| column.accounting.as_ref()) {
+            for name in [&binding.name_column, &binding.tax_point_date_column, &binding.accounting_amount_column]
+                .into_iter().flatten()
+            {
+                needed.push((table, name));
+            }
+        }
+    }
+    while let Some((table, name)) = needed.pop() {
+        let key = canonical_alias(name);
+        if !bindings.insert((table_key(table), key.clone())) { continue }
+        let Some(column) = table.columns.iter().find(|c| canonical_alias(&c.name) == key) else { continue };
+        if let Some(linked) = &column.linked_value {
+            needed.push((table, &linked.link_column));
+            let target = table.columns.iter().find(|link| canonical_alias(&link.name) == canonical_alias(&linked.link_column))
+                .and_then(|link| link.field_type.as_ref()?.link_target());
+            if let Some(&source) = created.iter().find(|t| target.is_some_and(|name| canonical_table_name(name) == canonical_table_name(&t.name))) {
+                needed.push((source, &linked.source_column));
+            }
+        }
+        if let Some(target) = column.field_type.as_ref().and_then(FieldType::link_target) {
+            sources.insert((table_key(table), canonical_table_name(target)));
+        }
+    }
+    let initial = |table: &TableDeclaration, column: &ColumnDeclaration| {
+        bindings.contains(&(table_key(table), canonical_alias(&column.name)))
+            || (column.linked_value.is_none()
+                && column.exchange_rate.is_none()
+                && column.field_type.as_ref().and_then(FieldType::link_target).is_none()
+                && column.ledger_postings.is_empty()
+                && column.row_currency.as_ref().is_none_or(|currency| {
+                    matches!(&currency.fill, CurrencyFillDeclaration::Manual)
+                }))
     };
     let registry = crate::capabilities::registry();
     let mut pending = created.to_vec();
@@ -2945,7 +2972,8 @@ async fn create_tables(
             .position(|table| {
                 pending.iter().all(|earlier| {
                     std::ptr::eq(*earlier, *table)
-                        || !registry.blueprint_creates_before(earlier, table)
+                        || (!registry.blueprint_creates_before(earlier, table)
+                            && !sources.contains(&(table_key(table), canonical_table_name(&earlier.name))))
                 })
             })
             .unwrap_or(0);
@@ -2953,7 +2981,7 @@ async fn create_tables(
         let columns = table
             .columns
             .iter()
-            .filter(|column| independent(column))
+            .filter(|column| initial(table, column) && column.linked_value.is_none())
             .cloned()
             .collect::<Vec<_>>();
         let modules = crate::capabilities::runtime::configuration::selection_for_creation_on(
@@ -2963,7 +2991,11 @@ async fn create_tables(
         .await?;
         let made = creation_columns(&columns, &|_| None)?;
         let mut request = table.to_request(target);
-        request.columns = columns.iter().map(ColumnDeclaration::to_definition).collect();
+        request.columns = table.columns.iter().filter(|column| initial(table, column)).map(|column| {
+            let mut definition = column.to_definition();
+            definition.ledger_postings.clear();
+            definition
+        }).collect();
         request.indexes = Vec::new();
         request.row_display_columns = Vec::new();
         request.generated_aliases = creation_aliases(table, &made, &modules)?;
@@ -3006,7 +3038,7 @@ async fn create_tables(
         let columns = table
             .columns
             .iter()
-            .filter(|column| column.linked_value.is_none() && column.exchange_rate.is_none() && !independent(column))
+            .filter(|column| column.linked_value.is_none() && column.exchange_rate.is_none() && !initial(table, column))
             .cloned()
             .collect::<Vec<_>>();
         if !columns.is_empty() {
@@ -3019,6 +3051,7 @@ async fn create_tables(
         .flat_map(|table| {
             order_linked(&table.columns)
                 .into_iter()
+                .filter(move |column| !initial(table, column))
                 .chain(table.columns.iter().filter(|column| column.exchange_rate.is_some()))
                 .map(move |column| (*table, column))
         })
