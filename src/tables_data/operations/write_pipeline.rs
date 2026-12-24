@@ -506,6 +506,27 @@ impl<'a> ParsedWrite<'a> {
                 projection.cell.clone(),
             );
         }
+        // A ledger starts at zero. Resolve its denomination before formulas
+        // read that zero, including on an insert before the SQL default exists.
+        for column in schema.columns.iter().filter(|c| c.quantity_ledger && c.field_type.is_money()) {
+            let name = &column.name;
+            let mapping = schema.mappings.iter().find(|c| c.physical_name == *name)
+                .ok_or_else(|| internal("Missing ledger column"))?;
+            let currency = match &mapping.currency {
+                Some(code) => code.clone(),
+                None => row_currency::currency_for_write(tx, schema.id, &effective, &mapping.row_currency)
+                    .await?.ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-1fe38155b1a7"))?,
+            };
+            if let Some(Cell::Money(old)) = previous.and_then(|row| row.get(name))
+                && old.currency().iso_alpha_code != currency
+            {
+                return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-3be1318feacb",
+                    &[("v0", old.currency().iso_alpha_code.to_string())]));
+            }
+            if existing.is_none() && !effective.contains_key(name) {
+                effective.insert(name.clone(), Cell::Money(crate::column_types::money::zero(&currency)?));
+            }
+        }
         let mut changed = self.data.keys().cloned().collect::<HashSet<_>>();
         for (name, value) in copies {
             if previous

@@ -1084,6 +1084,27 @@ fn balance(name: &str) -> ColumnDefinition {
     ColumnDefinition { quantity_ledger: true, ..money(name) }
 }
 
+#[sqlx::test(migrations = false)]
+async fn money_postings_use_each_target_rows_currency(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("basket", vec![ColumnDefinition { quantity_ledger: true, ..row_money("total") }]).await;
+    f.define("item", vec![column("basket", "link(basket)"), ColumnDefinition {
+        ledger_postings: posted("price", &[("basket", "total")]).ledger_postings,
+        ..row_money("price")
+    }]).await;
+    for (code, expected) in [("EUR", "7.00"), ("CZK", "7.00"), ("JPY", "7")] {
+        let basket = f.insert("basket", vec![("denomination", text(code))]).await;
+        let price = cell(Kind::Money(Money { currency: code.into(), amount: "7".into() }));
+        let item = f.insert("item", vec![("basket", link(basket)), ("denomination", text(code)), ("price", price)]).await;
+        assert_eq!(f.read("basket", basket, "total").await, expected);
+        let wrong = if code == "JPY" { "EUR" } else { "JPY" };
+        let other = cell(Kind::Money(Money { currency: wrong.into(), amount: "7".into() }));
+        assert!(f.try_update("item", item, vec![("denomination", text(wrong)), ("price", other)]).await.is_err());
+        f.delete("item", item).await;
+        assert!(f.try_update("basket", basket, vec![("denomination", text(wrong))]).await.is_err());
+    }
+}
+
 /// The tax is calculated from a posted base and is itself posted onward.
 #[sqlx::test(migrations = false)]
 async fn a_result_calculated_from_a_posting_is_posted_onward(pool: sqlx::PgPool) {

@@ -261,7 +261,7 @@ fn fits(
             FieldType::Numeric => source.is_integer() || *source == FieldType::Numeric,
             FieldType::Money => {
                 source.is_money()
-                    && (source_row_currency.is_row_money() || source_currency == target_currency)
+                    && (source_row_currency.is_row_money() || target_currency.is_none() || source_currency == target_currency)
             }
             _ => false,
         },

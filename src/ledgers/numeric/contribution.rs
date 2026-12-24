@@ -514,6 +514,19 @@ async fn resolve_target(
             ],
         ));
     }
+    let currency = if column.field_type.is_money() && currency.is_none() {
+        let (expression, _) = crate::column_types::row_currency::input_currency_sql(
+            tx, table_definition_id, &physical_column, "target.",
+        ).await?;
+        let sql = format!(
+            "SELECT {expression} FROM {}.{} target WHERE target.id = $1 FOR NO KEY UPDATE OF target",
+            quote_identifier(profile_name), quote_identifier(&table_name),
+        );
+        sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(sql))
+            .bind(row_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?.flatten()
+    } else {
+        currency
+    };
     let contribution = quantity_metadata(column, currency.as_deref(), effect.amount)?;
     let target = ResolvedTarget {
         table_definition_id,
