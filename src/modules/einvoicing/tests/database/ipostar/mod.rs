@@ -246,3 +246,66 @@ async fn verify_receipt(
     assert!(detail.xml.contains(&format!("<cbc:ID>{reference}</cbc:ID>")));
 }
 
+#[sqlx::test(migrations = false)]
+async fn journal_debit_requires_a_copy_of_the_invoice_total(pool: sqlx::PgPool) {
+    use super::{PROFILE as BOOKS, build_preset, fill_invoice, setup_accounts, td, values};
+    use crate::catalog::shared::{column_mapping, row_data::ColumnNames, table_resolution};
+    use crate::modules::accounting;
+
+    let (db, _) = setup(&pool, &["xml", "einvoicing", "accounting"]).await;
+    setup_accounts(&db, "EUR").await;
+    build_preset(&db).await;
+    let invoice = fill_invoice(&db, BOOKS, "1234567890").await;
+    let column = |name: &str, field_type: &str| td::ColumnDefinition {
+        name: name.into(), field_type: field_type.into(), ..Default::default()
+    };
+    for (table, mode) in [("journal_copy", td::LinkMode::Copied), ("journal_lookup", td::LinkMode::Lookup)] {
+        crate::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
+            profile_name: BOOKS.into(),
+            table_name: table.into(),
+            columns: vec![
+                column("Number", "text"),
+                column("Issued", "date"),
+                column("Account", "link(accounts)"),
+                column("Invoice", "link(einvoices)"),
+                td::ColumnDefinition {
+                    name: "Debit".into(),
+                    linked_value: Some(td::LinkedValueDefinition {
+                        link_column: "Invoice".into(),
+                        source_column: "Tax inclusive total".into(),
+                        mode: mode.into(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                td::ColumnDefinition { currency: "EUR".into(), ..column("Credit", "money") },
+            ],
+            ..Default::default()
+        }).await.unwrap();
+        let entry = insert(&db, BOOKS, table, &[
+            ("Number", "J-1"), ("Issued", "2027-01-05"), ("Invoice", &invoice.to_string()),
+        ]).await;
+        assert_eq!(values(&db, BOOKS, table, entry, &["Debit"]).await, ["184.50"]);
+
+        let id = table_resolution::resolve_visible_table(&db, BOOKS, table).await.unwrap().table_definition_id;
+        let columns = column_mapping::load_table_column_mappings(&db, id, &[]).await.unwrap();
+        let names = ColumnNames::from_mappings(&columns).unwrap();
+        let [number, account, issued, debit, credit] = ["Number", "Account", "Issued", "Debit", "Credit"]
+            .map(|name| names.physical(name).unwrap());
+        let mut tx = db.begin().await.unwrap();
+        let result = accounting::register_accounting_definition(
+            &mut tx, id, number, account, issued, debit, credit, None,
+        ).await;
+        if mode == td::LinkMode::Copied {
+            result.unwrap();
+            tx.commit().await.unwrap();
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+            assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-ledger-lookup-source");
+            assert!(error.message().contains("journal_lookup.Debit"), "{error}");
+            assert!(error.message().contains("journal_lookup.Invoice"), "{error}");
+            tx.rollback().await.unwrap();
+        }
+    }
+}
