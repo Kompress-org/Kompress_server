@@ -30,7 +30,6 @@ struct IncomingLink {
 struct AffectedAccountingTable {
     schema_id: i64,
     table_definition_id: i64,
-    amount_rows: BTreeSet<i64>,
     rows: BTreeMap<i64, i64>,
     name_affected: bool,
     date_affected: bool,
@@ -172,7 +171,7 @@ fn walk_live_dependents<'a, 'c: 'a>(
                 continue;
             }
             let accounting = sqlx::query!(
-                "SELECT name_physical_column, tax_point_date_physical_column, accounting_amount_physical_column
+                "SELECT name_physical_column, tax_point_date_physical_column
                  FROM table_accounting_definitions
                  WHERE table_definition_id = $1",
                 link.source_table_id,
@@ -187,15 +186,12 @@ fn walk_live_dependents<'a, 'c: 'a>(
                     && accounting.name_physical_column == link.link_physical_name)
                     || live_values.contains(&accounting.name_physical_column);
                 let date_affected = live_values.contains(&accounting.tax_point_date_physical_column);
-                let amount_affected = accounting.accounting_amount_physical_column
-                    .is_some_and(|name| live_values.contains(&name));
-                if name_affected || date_affected || amount_affected {
+                if name_affected || date_affected {
                     let entry = affected
                         .entry(link.source_table_id)
                         .or_insert_with(|| AffectedAccountingTable {
                             schema_id: link.schema_id,
                             table_definition_id: link.source_table_id,
-                            amount_rows: BTreeSet::new(),
                             rows: BTreeMap::new(),
                             name_affected: false,
                             date_affected: false,
@@ -204,7 +200,6 @@ fn walk_live_dependents<'a, 'c: 'a>(
                     entry.date_affected |= date_affected;
                     for &(id, revision) in &referencing {
                         entry.rows.insert(id, revision);
-                        if amount_affected { entry.amount_rows.insert(id); }
                     }
                 }
             }
@@ -231,14 +226,11 @@ fn walk_live_dependents<'a, 'c: 'a>(
 
 async fn sync_affected_table(
     tx: &mut Transaction<'_, Postgres>,
-    mut target: AffectedAccountingTable,
+    target: AffectedAccountingTable,
     amounts: &mut Vec<AmountChange>,
 ) -> Result<(), Status> {
-    let mut repost = std::mem::take(&mut target.amount_rows);
-    if target.name_affected || target.date_affected {
-        sync_headers(tx, &target, &mut repost).await?;
-    }
-    // A linked amount becoming available can also create the first posting.
+    let mut repost = BTreeSet::new();
+    sync_headers(tx, &target, &mut repost).await?;
     for record_id in repost {
         let output = repost_after_update(tx, target.schema_id, target.table_definition_id,
             record_id, target.rows[&record_id], None, SourceChange::Edit).await?;
