@@ -48,12 +48,6 @@ struct Causes {
 }
 
 impl Causes {
-    fn record(&mut self, cause: Cause, inputs: BTreeSet<usize>) -> usize {
-        self.seen.insert(cause.clone());
-        self.runs.push((cause, inputs));
-        self.runs.len() - 1
-    }
-
     fn any(&self, inputs: &BTreeSet<usize>, matches: impl Fn(&Cause) -> bool) -> bool {
         let mut pending = inputs.clone();
         let mut visited = BTreeSet::new();
@@ -71,22 +65,26 @@ impl Causes {
 
     fn start(&mut self, work: &Work) -> Option<usize> {
         let inputs = self.pending.remove(work).unwrap_or_default();
-        let output = Cause::Output(work.clone());
-        let posted = Cause::Posted(work.row);
-        // No chain repeats a cause, so even a sequence of postings must end.
-        if (self.seen.contains(&output) || self.seen.contains(&posted))
-            && self.any(&inputs, |cause| *cause == output || *cause == posted)
-        {
-            return None;
-        }
-        Some(self.record(output, inputs))
+        self.follow(Cause::Output(work.clone()), inputs)
     }
 
-    fn posted(&mut self, row: TouchedTarget, inputs: BTreeSet<usize>, readers: &BTreeSet<Work>) {
-        let run = self.record(Cause::Posted(row), inputs);
+    fn posted(&mut self, row: TouchedTarget, inputs: BTreeSet<usize>, readers: &BTreeSet<Work>) -> Option<()> {
+        let run = self.follow(Cause::Posted(row), inputs)?;
         for reader in readers {
             self.pending.entry(reader.clone()).or_default().insert(run);
         }
+        Some(())
+    }
+
+    /// No chain repeats a cause, so even a sequence of postings must end. A row
+    /// may read its own posting, as long as that does not post it again.
+    fn follow(&mut self, cause: Cause, inputs: BTreeSet<usize>) -> Option<usize> {
+        if self.seen.contains(&cause) && self.any(&inputs, |earlier| *earlier == cause) {
+            return None;
+        }
+        self.seen.insert(cause.clone());
+        self.runs.push((cause, inputs));
+        Some(self.runs.len() - 1)
     }
 
     fn next_row(&self) -> Option<TouchedTarget> {
@@ -142,13 +140,13 @@ impl Engine {
         })
     }
 
-    fn cycle(&self, work: &Work) -> Status {
+    fn cycle(&self, (table, id): TouchedTarget) -> Status {
         crate::i18n::status_args(
             Code::FailedPrecondition,
             "server-live-result-cycle",
             &[
-                ("table", self.schemas[&work.row.0].table.table_name.clone()),
-                ("row", work.row.1.to_string()),
+                ("table", self.schemas[&table].table.table_name.clone()),
+                ("row", id.to_string()),
             ],
         )
     }
@@ -211,7 +209,7 @@ impl Engine {
         actor: Option<Uuid>,
         saving: Option<&mut Saving<'_>>,
     ) -> Result<bool, Status> {
-        let run = self.causes.start(work).ok_or_else(|| self.cycle(work))?;
+        let run = self.causes.start(work).ok_or_else(|| self.cycle(work.row))?;
         let (table, id) = work.row;
         let schema = &self.schemas[&table];
         let row = self.rows.get_mut(&work.row).unwrap().as_mut().unwrap();
@@ -391,7 +389,7 @@ async fn settle(
                         plan.remove(&work);
                         continue;
                     }
-                    return Err(engine.cycle(&work));
+                    return Err(engine.cycle(work.row));
                 };
                 let link = plan.links.contains(&work);
                 plan.remove(&work);
@@ -422,7 +420,7 @@ async fn settle(
             // The hooks may have written or locked a row that was only looked at.
             engine.rows.retain(|_, row| row.as_ref().is_some_and(|row| !row.changed.is_empty()));
             engine.dirty = engine.readers.stale(tx, posted).await?;
-            engine.causes.posted(key, inputs, &engine.dirty);
+            engine.causes.posted(key, inputs, &engine.dirty).ok_or_else(|| engine.cycle(key))?;
         }
     }
 }

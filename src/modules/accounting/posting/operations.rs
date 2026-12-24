@@ -288,7 +288,7 @@ async fn plan_source(
     let conversion_options = row_conversion_options(tx, table_definition_id, source_record_id,
         resolved.debit.physical(), tax_point_date, &currency, &accounting_currency).await?;
     // A result refresh may leave every posted value intact. Compare the
-    // complete plan, including rounding and conversion, before allowing it.
+    // complete plan, including rounding, before allowing it.
     let closed = if change == SourceChange::Refresh && let Some(id) = original_journal_id {
         sqlx::query_as::<_, (i64, String)>(
             "SELECT id, journal_name FROM journal_books WHERE schema_id = $1 AND id = $2 AND closed FOR UPDATE",
@@ -327,12 +327,15 @@ async fn plan_source(
         lines.push(PlannedLine { account_id: rounding.result_account, posting: rounding.result,
             component: SourceComponent::RoundingResult, conversion_options: None, accounting_amount: Decimal::ZERO });
     }
-    for line in &mut lines {
-        line.accounting_amount = super::journal::preview_journal_amount(tx, &relations,
-            &line.posting.lines()[0].money(), &accounting_currency, tax_point_date,
-            line.conversion_options.clone()).await?;
+    // A refresh is no reason to look up a newer rate for what is already posted.
+    if change != SourceChange::Refresh {
+        for line in &mut lines {
+            line.accounting_amount = super::journal::preview_journal_amount(tx, &relations,
+                &line.posting.lines()[0].money(), &accounting_currency, tax_point_date,
+                line.conversion_options.clone()).await?;
+        }
     }
-    Ok(Some(SourcePlan { journal_id, closed: closed.is_some(), accounting_currency, posting_date: tax_point_date, lines }))
+    Ok(Some(SourcePlan { journal_id, change, closed: closed.is_some(), accounting_currency, posting_date: tax_point_date, lines }))
 }
 
 struct PlannedLine {
@@ -345,6 +348,7 @@ struct PlannedLine {
 
 struct SourcePlan {
     journal_id: i64,
+    change: SourceChange,
     closed: bool,
     accounting_currency: String,
     posting_date: Date,
@@ -982,7 +986,7 @@ async fn unchanged_line(
     if old.journal_book_id != plan.journal_id
         || old.account_ref != new.account_id
         || old.posting_date.to_jiff() != plan.posting_date
-        || old.amount != new.accounting_amount
+        || (plan.change != SourceChange::Refresh && old.amount != new.accounting_amount)
     {
         return Ok(false);
     }
@@ -999,7 +1003,7 @@ async fn unchanged_line(
     let (_, metadata) = crate::modules::exchange_rates::application::storage::source(&mut **tx, relations.profile_name(), "rate_evidence")
         .await?.ok_or_else(|| crate::error::internal("Conversion metadata table is missing"))?;
     let options = sqlx::query_scalar::<_, serde_json::Value>(sqlx::AssertSqlSafe(format!(
-        "SELECT metadata.requested_selection -> 'options' FROM {} conversion JOIN {} metadata ON metadata.id = conversion.metadata_id WHERE conversion.id = $1",
+        "SELECT metadata.requested_selection::JSONB -> 'options' FROM {} conversion JOIN {} metadata ON metadata.id = conversion.metadata_id WHERE conversion.id = $1",
         conversions.read_sql(), metadata.read_sql()
     ))).bind(proof).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(options == serde_json::to_value(&new.conversion_options).map_err(crate::error::internal)?)

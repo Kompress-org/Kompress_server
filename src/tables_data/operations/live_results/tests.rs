@@ -797,6 +797,7 @@ mod history;
 mod chosen;
 mod posting;
 mod concurrent;
+mod documents;
 mod scale;
 mod journal;
 mod random;

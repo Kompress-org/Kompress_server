@@ -484,6 +484,33 @@ async fn a_conversion_follows_an_amount_that_changes_twice(pool: sqlx::PgPool) {
     assert_eq!(f.read("invoice", sum, "both in USD").await, "50.00");
 }
 
+#[sqlx::test(migrations = false)]
+async fn invoice_can_display_its_own_journal_total_without_posting_it(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    let b = Books::with(&f, vec![money("posted")]).await;
+    f.formula(
+        "invoice",
+        "posted",
+        &format!(r#"(if (has-var? "book") {POSTED} (money-new "EUR" 0))"#),
+    )
+    .await;
+    let invoice = f
+        .insert(
+            "invoice",
+            vec![
+                ("number", text("I1")),
+                ("issued", date()),
+                ("account", text("311")),
+                ("base", eur("5")),
+                ("book", link(b.journal)),
+            ],
+        )
+        .await;
+    assert_eq!(f.read("invoice", invoice, "posted").await, "20.00");
+    f.update("invoice", invoice, vec![("base", eur("8"))]).await;
+    assert_eq!(f.read("invoice", invoice, "posted").await, "23.00");
+}
+
 async fn feedback(f: &Fixture, b: &Books) {
     // A posted column may not read a journal, so save the formula before it posts.
     // The engine must stop such a circle on its own.

@@ -25,15 +25,6 @@ pub(crate) async fn begin(pool: &PgPool) -> Result<Transaction<'static, Postgres
     Ok(tx)
 }
 
-pub(crate) async fn begin_read_committed(pool: &PgPool) -> Result<Transaction<'static, Postgres>, Status> {
-    let mut tx = pool.begin().await.map_err(crate::error::database)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-        .execute(&mut *tx)
-        .await
-        .map_err(crate::error::database)?;
-    Ok(tx)
-}
-
 /// Keep the read-plan gate through commit, including request cancellation.
 pub(crate) async fn commit_schema(
     mut tx: Transaction<'static, Postgres>,
