@@ -32,9 +32,9 @@ pub(super) use hooks::{after_write, run as run_callbacks};
 use order::{Output, Work};
 pub(super) use readers::Readers;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Local {
-    Done,
+    Done { unchanged_currencies: BTreeSet<String> },
     Inputs,
     All,
 }
@@ -69,7 +69,7 @@ impl Change {
             changed: Changed::Whole,
             previous: BTreeMap::new(),
             lookup_only: false,
-            local: Local::Done,
+            local: Local::Done { unchanged_currencies: BTreeSet::new() },
         }
     }
 
@@ -89,14 +89,20 @@ impl Change {
             changed: Changed::Columns(columns),
             previous,
             lookup_only: false,
-            local: Local::Done,
+            local: Local::Done { unchanged_currencies: BTreeSet::new() },
         }
     }
 
     /// The save has already evaluated its local inputs. Keep its virtual
     /// columns and old links, and let the database tell us about restores
     /// and other rows written in the same step. Postings come afterwards.
-    pub(super) async fn saved(mut self, tx: &mut Transaction<'_, Postgres>, lookup_only: bool) -> Result<Vec<Self>, Status> {
+    pub(super) async fn saved(
+        mut self,
+        tx: &mut Transaction<'_, Postgres>,
+        lookup_only: bool,
+        unchanged_currencies: BTreeSet<String>,
+    ) -> Result<Vec<Self>, Status> {
+        self.local = Local::Done { unchanged_currencies };
         self.lookup_only = lookup_only;
         let mut changes = Vec::new();
         let mut recorded = false;

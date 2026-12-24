@@ -261,7 +261,25 @@ async fn missing_rate_leaves_amounts_empty_and_blocks_closing_until_the_next_sav
         error.message().contains(&format!("invoices #{id}")),
         "{error}"
     );
+    use server::tables_data::row_locks::{
+        RowLockLevel, RowLockSpec, acquire_row_locks_batch_in_tx, release_locks_by_owner_in_tx,
+    };
+    let table = server::catalog::shared::table_resolution::resolve_visible_table(&*f.pool, &f.profile, "invoices").await.unwrap();
+    let names = crate::common::load_display_to_physical_map(&f.pool, &f.profile, "invoices").await;
+    let mut tx = f.pool.begin().await.unwrap();
+    acquire_row_locks_batch_in_tx(&mut tx, table.schema_id, table.table_definition_id, &[id], &RowLockSpec {
+        owner_module: "tests".into(), owner_ref: "hold".into(), lock_level: RowLockLevel::Columns,
+        locked_columns: vec![names["rate"].clone()], locked_by: None, reason: String::new(),
+    }).await.unwrap();
+    tx.commit().await.unwrap();
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.25").await;
+    f.put("invoices", id, vec![("note", text("Draft"))]).await.unwrap();
+    assert_eq!(f.read("invoices", id, "rate").await, "");
+    assert_eq!(f.read("invoices", id, "rate date").await, "");
+    assert!(close().await.unwrap_err().message().contains(&format!("invoices #{id}")));
+    let mut tx = f.pool.begin().await.unwrap();
+    release_locks_by_owner_in_tx(&mut tx, table.schema_id, "tests", "hold", None).await.unwrap();
+    tx.commit().await.unwrap();
     f.put("invoices", id, vec![("note", text("Sent"))])
         .await
         .unwrap();
@@ -470,4 +488,143 @@ async fn closed_journal_refuses_a_rate_change_that_moves_the_sum() {
     assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-template-591cdb409f97");
     assert_eq!(f.read("invoices", id, "total").await, "147.60");
     assert_eq!(journal_lines(&f).await, before);
+}
+
+fn rate_column(currency: &str) -> ColumnDefinition {
+    ColumnDefinition {
+        exchange_rate: Some(ExchangeRateDefinition {
+            currency_column: currency.into(), basis_date_column: "issued".into(),
+        }),
+        ..column("exchange_rate", "exchange_rate")
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn moving_a_link_to_the_same_currency_keeps_both_overrides() {
+    let f = Fixture::new().await;
+    f.define("parents", vec![column("currency", "currency")]).await;
+    f.define("children", vec![
+        column("parent", "link(parents)"),
+        projected("currency", "parent", "currency", LinkMode::Lookup),
+    ]).await;
+    f.define("invoices", vec![
+        column("child", "link(children)"),
+        projected("currency", "child", "currency", LinkMode::Lookup),
+        ColumnDefinition { required: true, ..column("issued", "date") },
+        rate_column("currency"),
+    ]).await;
+    let first = f.post("parents", vec![("currency", text("USD"))]).await.unwrap();
+    let second = f.post("parents", vec![("currency", text("USD"))]).await.unwrap();
+    let child = f.post("children", vec![("parent", link_cell(first))]).await.unwrap();
+    let id = f.post("invoices", vec![
+        ("child", link_cell(child)), ("issued", temporal_cell("2026-11-02")),
+    ]).await.unwrap();
+    f.put("invoices", id, vec![
+        ("rate", manual_cell(decimal_cell("1.5"))),
+        ("rate date", manual_cell(temporal_cell("2026-10-29"))),
+    ]).await.unwrap();
+    f.replace_link("children", child, "parent", second, None).await;
+    assert_eq!(f.read("invoices", id, "rate").await, "1.5");
+    assert_eq!(f.read("invoices", id, "rate date").await, "2026-10-29");
+    f.put("parents", second, vec![("currency", text("EUR"))]).await.unwrap();
+    assert_eq!(f.read("invoices", id, "rate").await, "1");
+    assert_eq!(f.read("invoices", id, "rate date").await, "");
+}
+
+async fn header_rate(linked: bool, live_currency: bool) -> Fixture {
+    use crate::common::{AccountFixture, configure_accounting_dates_fixture, create_account_fixture};
+    use common::proto::kompress::table_definition::AccountingDefinition;
+    let f = Fixture::new().await;
+    provision_accounting(&f.pool, &f.profile).await;
+    configure_accounting_dates_fixture(&f.pool, &f.profile, "2026-01-01", "2026-12-31").await;
+    create_account_fixture(&f.pool, AccountFixture {
+        profile_name: f.profile.clone(), account: "311".into(), denomination_currency: "USD".into(),
+    }).await.unwrap();
+    f.define("headers", vec![column("issued", "date"), column("currency", "currency")]).await;
+    let mut inputs = vec![
+        column("header", "link(headers)"),
+        ColumnDefinition { required: true, ..projected("issued", "header", "issued", LinkMode::Lookup) },
+        if live_currency { projected("denomination", "header", "currency", LinkMode::Lookup) }
+        else { column("denomination", "currency") },
+        rate_column("denomination"),
+    ];
+    if linked {
+        f.define("quotes", inputs).await;
+        inputs = vec![
+            column("quote", "link(quotes)"),
+            projected("rate", "quote", "rate", LinkMode::Lookup),
+        ];
+    }
+    inputs.extend([
+        eur("total"),
+        ColumnDefinition { currency: "USD".into(), ..column("amount", "money") },
+        ColumnDefinition {
+            accounting: Some(AccountingDefinition { accounting_amount_column: "total".into(), ..Default::default() }),
+            ..column("accounting", "accounting")
+        },
+    ]);
+    f.define("invoices", inputs).await;
+    f
+}
+
+async fn rate_formula(f: &Fixture, target: &str, script: &str) -> Result<(), tonic::Status> {
+    let table = server::catalog::shared::table_resolution::resolve_visible_table(&*f.pool, &f.profile, "invoices").await.unwrap();
+    server::table_script::post_table_script(&f.pool, common::proto::kompress::table_script::PostTableScriptRequest {
+        table_definition_id: table.table_definition_id, target_column: target.into(), script: script.into(),
+        enforcement: common::blueprint::ScriptEnforcement::Strict.to_proto(),
+        ..Default::default()
+    }).await.map(|_| ())
+}
+
+#[tokio::test]
+async fn accounting_amount_rejects_live_currency_even_behind_a_linked_rate() {
+    for linked in [true, false] {
+        let f = header_rate(linked, true).await;
+        let error = rate_formula(&f, "total", EUR).await.unwrap_err();
+        assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-ledger-lookup-source");
+    }
+}
+
+#[tokio::test]
+async fn debit_rejects_a_rate_with_a_lookup_date() {
+    let f = header_rate(false, false).await;
+    let error = rate_formula(&f, "debit", r#"(money-new "USD" (steel_get_column "rate"))"#).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-ledger-lookup-source");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn accounting_amount_follows_a_lookup_date_and_reviews_the_posting() {
+    for linked in [false, true] {
+        let f = header_rate(linked, false).await;
+        formula(&f, "invoices", "total", EUR).await;
+        publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.25").await;
+        publish_ecb_rate(&f.pool, "2026-11-02", "USD", "2").await;
+        let header = f.post("headers", vec![("issued", temporal_cell("2026-11-02"))]).await.unwrap();
+        let mut data = vec![("header", link_cell(header)), ("denomination", text("USD"))];
+        if linked {
+            let quote = f.post("quotes", data).await.unwrap();
+            data = vec![("quote", link_cell(quote))];
+        }
+        data.extend([
+            ("name", text("INV-1")), ("tax_point_date", temporal_cell("2026-11-02")),
+            ("account", text("311")), ("debit", money_cell("25", "USD")), ("amount", money_cell("25", "USD")),
+        ]);
+        let id = f.post("invoices", data).await.unwrap();
+        assert_eq!(f.read("invoices", id, "total").await, "20.00");
+        let change = temporal_cell("2026-11-03");
+        let error = f.put("headers", header, vec![("issued", change.clone())]).await.unwrap_err();
+        assert_eq!(error.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(),
+            common::grpc_error::REVIEW_REQUIRED_REASON);
+        assert_eq!(journal_lines(&f).await.len(), 1);
+        crate::common::reviewed_update(&f.pool, common::proto::kompress::tables_data::PutTableDataRequest {
+            profile_name: f.profile.clone(), table_name: "headers".into(), id: header,
+            expected_revision: f.revision("headers", header).await,
+            data: common::cell_input::value_writes([("issued".into(), change)]),
+        }).await.unwrap();
+        assert_eq!(f.read("invoices", id, "rate").await, "2");
+        assert_eq!(f.read("invoices", id, "total").await, "12.50");
+        assert_eq!(journal_lines(&f).await.last().unwrap().amount, crate::common::money("12.50", "EUR"));
+    }
 }

@@ -188,9 +188,15 @@ impl Readers {
         while let Some(mut change) = pending.pop() {
             let readers = self.of(tx, change.table).await?;
             if let Changed::Columns(columns) = change.changed {
-                change.changed = Changed::Columns(readers.with_linked(tx, change.table, columns).await?);
+                let mut columns = readers.with_linked(tx, change.table, columns).await?;
+                // Moving a link can select the same currency. Do not discard
+                // a reader's typed rate merely because the link changed.
+                if let Local::Done { unchanged_currencies } = &change.local {
+                    columns.retain(|name| !unchanged_currencies.contains(name));
+                }
+                change.changed = Changed::Columns(columns);
             }
-            if change.local != Local::Done {
+            if !matches!(change.local, Local::Done { .. }) {
                 let mut outputs = BTreeSet::new();
                 if change.local == Local::All {
                     outputs.extend(readers.model.columns.iter()
@@ -346,7 +352,7 @@ impl TableReaders {
 fn merged(changes: Vec<Change>) -> Vec<Change> {
     let mut groups = BTreeMap::<(i64, Changed, Local, bool), Change>::new();
     for change in changes {
-        match groups.entry((change.table, change.changed.clone(), change.local, change.lookup_only)) {
+        match groups.entry((change.table, change.changed.clone(), change.local.clone(), change.lookup_only)) {
             std::collections::btree_map::Entry::Vacant(slot) => {
                 slot.insert(change);
             }

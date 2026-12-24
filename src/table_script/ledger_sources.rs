@@ -147,10 +147,11 @@ pub(crate) async fn validate(
         }
     }
     let mut rate_ids = HashSet::new();
+    let mut rate_dates = Vec::new();
     for columns in rates.into_values() {
         let [Some(rate), Some(date)] = columns else { continue };
         rate_ids.insert(rate);
-        sources.reads(rate, date);
+        rate_dates.push((rate, date));
         sources.reads(date, rate);
     }
     let mut rate_reads = Vec::new();
@@ -158,6 +159,7 @@ pub(crate) async fn validate(
         if rate_ids.contains(&value) {
             rate_reads.push((output, Lookup { value, link }));
             sources.reads(output, link);
+            sources.reads(output, value);
         } else {
             sources.live.insert(output, Lookup { value, link });
         }
@@ -226,8 +228,8 @@ pub(crate) async fn validate(
             .into_iter()
             .map(|p| (p.source_column_id, Some(p.link_column_id), p.date_column_id)),
     );
-    // Only the accounting amount may read a linked record's rate. Check
-    // every other LOOKUP first so a rate cannot hide a second live input.
+    // An accounting amount may follow a rate and its basis date, but
+    // the currency and the link selecting the rate must already be stable.
     sources.follow();
     for (column, amount) in journal_inputs {
         if amount {
@@ -236,7 +238,10 @@ pub(crate) async fn validate(
             pushes.push((column, None, None));
         }
     }
-    if !rate_reads.is_empty() {
+    if !rate_dates.is_empty() {
+        for (rate, date) in rate_dates {
+            sources.reads(rate, date);
+        }
         sources.live.extend(rate_reads);
         sources.follow();
     }
