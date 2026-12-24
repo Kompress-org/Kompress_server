@@ -1405,6 +1405,7 @@ server-bank-allocation-difference = A(z) { $id } főkönyvi rekord összege { $r
 server-bank-matched-record-locked = A rekordhoz megerősített banki párosítás tartozik; az összeg vagy a pénznem módosítása vagy a törlés előtt vonja vissza a párosítást
 server-bank-matched-source-locked = A banki forráshoz megerősített párosítások tartoznak; a tábla, az összegek, a pénznem vagy az irány módosítása vagy az eltávolítás előtt vonja vissza őket
 server-bank-allocation-currency-conflict = A rekordhoz más pénznemű banki hozzárendelések tartoznak; előbb vonja vissza ezeket a párosításokat
+server-script-cycle = A következő oszlopok képletei körkörösen hivatkoznak egymásra: { $columns }.
 server-script-dependency-warning = Figyelmeztetés: A szkriptnek { $count } függősége van, ami befolyásolhatja a feldolgozás teljesítményét.
 server-script-enforcement-unknown = Ismeretlen szkript-kényszerítési mód
 server-report-open-drafts = A munkaelőnézet tartalmazza a kiválasztott időszak nyitott könyveléseit; a piszkozatok és a függő zárókorrekciók módosíthatják ezeket az értékeket

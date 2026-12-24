@@ -1405,6 +1405,7 @@ server-bank-allocation-difference = Ledger record { $id } has amount { $record }
 server-bank-matched-record-locked = This record has a confirmed bank match; reverse the match before changing its amount or currency or deleting it
 server-bank-matched-source-locked = This bank source has confirmed matches; reverse them before changing its table, amounts, currency or flow or removing it
 server-bank-allocation-currency-conflict = This record has bank allocations in another currency; reverse those matches first
+server-script-cycle = The formulas in columns { $columns } form a cycle.
 server-script-dependency-warning = Warning: Script has { $count } dependencies, which may affect processing performance.
 server-script-enforcement-unknown = Unknown script enforcement
 server-report-open-drafts = Working preview includes open journals in the selected period; draft entries and pending closing adjustments may change these figures

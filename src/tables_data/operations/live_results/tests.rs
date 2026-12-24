@@ -389,6 +389,27 @@ impl Fixture {
 }
 
 #[sqlx::test(migrations = false)]
+async fn saving_a_formula_rejects_only_the_cycle(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("sheet", vec![column("reader", "int"), column("a", "int"), column("b", "int")]).await;
+    f.formula("sheet", "reader", r#"(steel_get_column "a")"#).await;
+    f.formula("sheet", "a", r#"(decimal-add (steel_get_column "b") 1)"#).await;
+    let table = f.ids("sheet").await.1;
+    let error = post_table_script(&f.pool, PostTableScriptRequest {
+        table_definition_id: table,
+        target_column: "b".into(),
+        script: r#"(decimal-add (steel_get_column "a") 1)"#.into(),
+        enforcement: ScriptEnforcement::Strict.into(),
+        ..Default::default()
+    }).await.unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert!(error.message().contains("a, b"), "{error}");
+    assert!(!error.message().contains("reader"));
+    let row = f.insert("sheet", vec![("b", int(1))]).await;
+    assert_eq!(f.read("sheet", row, "reader").await, "2");
+}
+
+#[sqlx::test(migrations = false)]
 async fn import_recalculates_an_invoice_once_for_all_its_lines(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     f.priced_lines().await;

@@ -446,6 +446,8 @@ pub(crate) async fn store_table_script(
         .await
         .map_err(Status::from)?;
 
+    crate::table_script::derived::DerivedModel::load(tx, table_def.id).await?
+        .ordered_outputs(table_def.id)?;
     crate::table_definition::lifecycle_policy::check_live_when_locked(tx, table_def.id).await?;
     if policy == ScriptWritePolicy::Edit {
         crate::table_script::ledger_sources::validate(tx, table_def.schema_id).await?;

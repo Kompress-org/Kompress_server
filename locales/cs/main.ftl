@@ -1405,6 +1405,7 @@ server-bank-allocation-difference = Účetní záznam { $id } má částku { $re
 server-bank-matched-record-locked = Záznam má potvrzené bankovní párování; před změnou částky nebo měny nebo před jeho smazáním párování zrušte
 server-bank-matched-source-locked = Bankovní zdroj má potvrzená párování; před změnou tabulky, částek, měny nebo směru nebo před jeho odstraněním je zrušte
 server-bank-allocation-currency-conflict = Záznam má bankovní přiřazení v jiné měně; nejprve tato párování zrušte
+server-script-cycle = Vzorce ve sloupcích { $columns } tvoří cyklus.
 server-script-dependency-warning = Upozornění: Skript má { $count } závislostí, což může ovlivnit výkon zpracování.
 server-script-enforcement-unknown = Neznámý způsob vynucování skriptu
 server-report-open-drafts = Pracovní náhled zahrnuje otevřené zápisy vybraného období; koncepty a čekající uzávěrkové úpravy mohou čísla změnit
