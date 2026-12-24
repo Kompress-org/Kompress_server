@@ -117,61 +117,6 @@ Later drafts leave that link unchanged. Issuing advances the run's managed row
 version. A link to `doc_snapshots` must select the final snapshot of an issue.
 Copy and blueprint import map links to the destination's scoped registrations.
 
-## Issue an invoice with XML
-
-Enable `xml`, `einvoicing`, and one document module in the same profile.
-Point the channel's XML mapping at the **same root table** as the document
-template. The Slovak preset creates its own `einvoices` family. An existing
-invoice family needs mappings against its actual tables.
-
-For example, the lifecycle test uses a document on `invoices` with a
-`Buyer` link to `buyers` and a collection of `lines` owned by `Invoice`.
-These bindings project the reviewed values into a small example XML format.
-
-| Document input | Bound column | XML mapping below Invoice |
-| --- | --- | --- |
-| `number` | `invoices.Number` | `ID` |
-| `buyer.name` | `buyers.Name` via `invoices.Buyer` | `Buyer` |
-| `date` | `invoices.Issue date` | `Date` |
-| `lines[].price` | `lines.Price` | `Line/Price`, repeating `Line` on `lines.Invoice` |
-| `currency` | `invoices.Currency code` | `Line/Price/@currencyID` via `lines.Invoice` |
-
-With Typst, declare all of those paths in
-`#let kompress_fields = ("number", "buyer.name", "date", "lines[].price", "currency")`.
-Plain text declares its fields through the actual placeholders. Every bound
-field stays in the reviewed input and in the XML when a later layout removes it
-from the page, from its placeholders or from `kompress_fields`.
-The first mapping can also bind fields the template never shows.
-Include the currency code in the contract when the XML needs it. Stored
-document values already carry canonical dates and currency-scaled amount
-text. For a typed money amount the XML element needs a `currencyID` matching
-its fixed currency or the currency supplied by its reviewed source. A matching
-constant works too. Bind the currency column for amounts that depend on the
-row or a source link. Ambiguous sources and mapping defaults for typed
-money amounts block XML review.
-
-Every exported column must resolve to a document binding, even for an
-empty collection or a column with a default. Explicit XML constants still
-come from the mapping. A default is used only for a reviewed empty field.
-Linked XML values use the exact link and target column, preserving COPIED
-and suspended values. XML mappings support one link hop per field. For a
-longer document path expose a bound scalar on the mapped table. A missing
-field, ambiguous collection or unsupported value blocks XML review.
-
-1. Call `CheckDocument` with the profile, channel, `record_id = 0` and
-   `document_revision` for the working draft. Review the XML and issues.
-2. Pass the channel and returned `review_sha256` in
-   `FinalizeDocumentRequest.invoice_xml` alongside the usual document inputs.
-   The server rechecks the draft, routing, XML and format before committing
-   both representations in the same transaction. An ordinary issue without
-   XML remains possible and cannot later acquire XML retroactively.
-3. Use the same exact revision with `CheckDocument` to retrieve the stored
-   XML or `SendDocument` to dispatch it. Only the final revision of that
-   edition owns the XML. Changes to live data and layouts leave it intact.
-
-The local format rules can catch incomplete fields. Peppol conformance
-also requires validation against the applicable UBL and business rules.
-
 ## Plain text
 
 Register `DOCUMENT_FORMAT_PLAIN_TEXT` with renderer version `plain-text-v1`.
