@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use common::proto::kompress::table_definition::LinkMode;
 use common::proto::kompress::table_validation::FieldValidation;
 use common::steel::presence::{DerivationDecision, derivation_decision};
 use sqlx::{Postgres, Transaction};
@@ -13,6 +14,8 @@ use crate::steel::snapshot::LinkedInputs;
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Input {
     SameRow(String),
+    // A presence test follows its input but must also run when it is empty.
+    Presence(String),
     LinkedRow { link_column: String, column: String },
 }
 
@@ -64,7 +67,7 @@ pub fn effective_requirements(
             };
             outputs.insert(derived.output.clone());
             for input in &derived.inputs {
-                if *input == Input::SameRow(derived.output.clone()) {
+                if matches!(input, Input::Presence(_)) || *input == Input::SameRow(derived.output.clone()) {
                     continue;
                 }
                 let was_present = requirements.contains_key(input);
@@ -80,13 +83,82 @@ pub fn effective_requirements(
     }
 }
 
+/// Script results that can change while their row keeps its version.
+/// Every cross-table read is either live at the first LOOKUP or aggregate
+/// (even when it reads another formula), or stops at a COPIED edge. Only
+/// same-row inputs and the choice of link then need transitive propagation.
+pub(crate) async fn followed_script_outputs(
+    conn: &mut sqlx::PgConnection,
+    table: i64,
+    ledger_columns: &[String],
+) -> Result<BTreeSet<String>, Status> {
+    use crate::error::internal;
+    use crate::table_definition::models::parse_link_mode;
+
+    let projections: Vec<(String, String, i16)> = sqlx::query_as(
+        "SELECT output.physical_name, link.physical_name, p.mode
+         FROM table_definition_link_projections p
+         JOIN table_definition_columns output ON output.id = p.output_column_id
+         JOIN table_definition_columns link ON link.id = p.link_column_id
+         WHERE output.table_definition_id = $1",
+    ).bind(table).fetch_all(&mut *conn).await.map_err(internal)?;
+    let mut live = ledger_columns.iter().cloned().collect::<BTreeSet<_>>();
+    let mut readers = BTreeMap::<String, Vec<String>>::new();
+    for (output, link, mode) in projections {
+        if parse_link_mode(mode)? == LinkMode::Lookup {
+            live.insert(output);
+        } else {
+            readers.entry(link).or_default().push(output);
+        }
+    }
+    let dependencies = sqlx::query!(
+        r#"SELECT s.target_column, d.dependency_type AS "kind: DependencyKind", d.context_info,
+                  link.mode AS "mode?", col.physical_name AS "link?"
+           FROM table_scripts s
+           JOIN script_dependencies d ON d.script_id = s.id
+           LEFT JOIN table_definition_links link ON link.column_id = d.link_column_id
+           LEFT JOIN table_definition_columns col ON col.id = d.link_column_id
+           WHERE s.table_definitions_id = $1"#,
+        table,
+    ).fetch_all(conn).await.map_err(internal)?;
+    let mut scripts = BTreeSet::new();
+    for dependency in dependencies {
+        let output = dependency.target_column;
+        scripts.insert(output.clone());
+        let context = dependency.context_info.ok_or_else(|| internal("Missing script dependency context"))?;
+        match decode_dependency(dependency.kind, context)? {
+            ScriptDependencyContext::RelatedAggregate { .. } => {
+                live.insert(output);
+            }
+            ScriptDependencyContext::ColumnAccess { column, .. } => {
+                if dependency.mode.map(parse_link_mode).transpose()? == Some(LinkMode::Lookup) {
+                    live.insert(output);
+                } else {
+                    readers.entry(dependency.link.unwrap_or(column)).or_default().push(output);
+                }
+            }
+            ScriptDependencyContext::LedgerEffect { .. } => {}
+        }
+    }
+    let mut pending = live.iter().cloned().collect::<Vec<_>>();
+    while let Some(input) = pending.pop() {
+        for output in readers.remove(&input).unwrap_or_default() {
+            if live.insert(output.clone()) {
+                pending.push(output);
+            }
+        }
+    }
+    live.retain(|name| scripts.contains(name));
+    Ok(live)
+}
+
 fn script_inputs(
     output: &str,
     context: ScriptDependencyContext,
     link: Option<String>,
     own_table: bool,
 ) -> Result<Vec<Input>, Status> {
-    let ScriptDependencyContext::ColumnAccess { column, .. } = context else {
+    let ScriptDependencyContext::ColumnAccess { column, presence_only, .. } = context else {
         return Ok(Vec::new());
     };
     match link {
@@ -98,6 +170,7 @@ fn script_inputs(
             },
         ]),
         None if own_table && column == output => Ok(Vec::new()),
+        None if own_table && presence_only => Ok(vec![Input::Presence(column)]),
         None if own_table => Ok(vec![Input::SameRow(column)]),
         None => Err(crate::error::internal("Linked input has no link column")),
     }
@@ -246,7 +319,7 @@ impl DependencyGraph {
         Ok(Self { tables, scripts, dependencies, projections, metadata, links, rules })
     }
 
-    fn model(&self, table_id: i64) -> Result<DerivedModel, Status> {
+    pub(crate) fn model(&self, table_id: i64) -> Result<DerivedModel, Status> {
         let metadata = self.metadata.clone();
         let links = self.links.clone();
         let name = |id| {
@@ -310,7 +383,7 @@ impl DerivedModel {
                 .position(|column| {
                     column.inputs.iter().all(|input| {
                         let name = match input {
-                            Input::SameRow(name) => name,
+                            Input::SameRow(name) | Input::Presence(name) => name,
                             Input::LinkedRow { link_column, .. } => link_column,
                         };
                         name == &column.output || !pending.iter().any(|other| &other.output == name)
@@ -341,7 +414,7 @@ impl DerivedModel {
         self.columns.iter().flat_map(|column| {
             std::iter::once(column.output.as_str()).chain(column.inputs.iter().map(|input| {
                 match input {
-                    Input::SameRow(column) => column.as_str(),
+                    Input::SameRow(column) | Input::Presence(column) => column.as_str(),
                     Input::LinkedRow { link_column, .. } => link_column.as_str(),
                 }
             }))
@@ -358,7 +431,7 @@ impl DerivedModel {
                     .inputs
                     .iter()
                     .map(|input| match input {
-                        Input::SameRow(column) => column.as_str(),
+                        Input::SameRow(column) | Input::Presence(column) => column.as_str(),
                         Input::LinkedRow { link_column, .. } => link_column.as_str(),
                     })
                     .collect()
@@ -397,6 +470,7 @@ impl DerivedModel {
         linked: &mut LinkedInputs,
     ) -> Result<bool, Status> {
         match input {
+            Input::Presence(_) => Ok(true),
             Input::SameRow(column) => Ok(row.get(column).is_some_and(|value| !value.is_empty())),
             Input::LinkedRow {
                 link_column,
@@ -406,10 +480,8 @@ impl DerivedModel {
                     return Ok(false);
                 };
                 let (link_column_id, target) = self.linked_table(table_id, link_column)?;
-                let saved_version =
-                    crate::steel::snapshot::saved_link_version(tx, link_column_id, row, None).await?;
                 Ok(
-                    !linked.get(tx, target, column, id, saved_version)
+                    !linked.get(tx, target, column, id, link_column_id, row, None)
                         .await?
                         .is_empty(),
                 )
@@ -466,6 +538,7 @@ impl DerivedModel {
                 continue;
             }
             let (label, key, args) = match &input {
+                Input::Presence(_) => continue,
                 Input::SameRow(column) => {
                     let label = self.display(table_id, column)?.to_owned();
                     let output = outputs.iter().next().ok_or_else(|| {
@@ -550,7 +623,7 @@ mod tests {
             dependencies: vec![GraphDependency {
                 script_id: 1,
                 context: ScriptDependencyContext::ColumnAccess {
-                    column: "amount".into(), name_in_script: "orders".into(),
+                    column: "amount".into(), name_in_script: "orders".into(), presence_only: false,
                 },
                 link_column_id: None,
                 target_table_id: 10,
@@ -647,6 +720,7 @@ mod tests {
             ScriptDependencyContext::ColumnAccess {
                 column: "total".into(),
                 name_in_script: "orders".into(),
+                presence_only: false,
             },
         ] {
             assert!(
@@ -660,6 +734,7 @@ mod tests {
             ScriptDependencyContext::ColumnAccess {
                 column: "total".into(),
                 name_in_script: "parent".into(),
+                presence_only: false,
             },
             Some("parent".into()),
             true,

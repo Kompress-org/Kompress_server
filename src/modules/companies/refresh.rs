@@ -11,12 +11,12 @@ use crate::modules::company_directory::is_company_link;
 use crate::tables_data::{
     grpc::{UserTablePreferences, authorize_table_action, load_user_table_preferences},
     operations::{
-        computed_value::ComputedValues,
         get_table_data::{load_link_rows_batch, load_table_read_plan, unavailable_link},
         owner_move,
         row_batch::RowBatch,
     },
-    retry::{TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry},
+    retry::is_retryable_transaction_failure,
+    write_transaction,
 };
 use common::proto::kompress::tables_data::{OwnerMovePreview, OwnerMoveReview, PutTableDataRequest, ResolvedTableLinkStatus};
 use std::collections::{BTreeSet, HashSet};
@@ -271,7 +271,8 @@ pub(super) async fn preview(
     let target = input.target.as_ref().ok_or_else(|| Status::invalid_argument("Missing company link target"))?;
     let proposal = input.proposal.as_ref().ok_or_else(|| Status::invalid_argument("Missing company update proposal"))?;
     let writer = Writer::new(service, &request, target).await?;
-    writer.review(proposal, &input.expected_affected_profiles, None).await
+    write_transaction::retry(|| writer.review(proposal, &input.expected_affected_profiles, None))
+        .await
 }
 
 impl<'a> Writer<'a> {
@@ -339,7 +340,7 @@ impl<'a> Writer<'a> {
         let (_, preview) = owner_move::run_locked(
             tx, &self.service.pool, &self.service.indexer, self.update(&offer)?, self.actor,
             &self.preferences.timezone, Some(&self.preferences.phone_country), !profiles.is_empty(),
-            profiles, None, ComputedValues::Server, review, confirmation.is_some(),
+            profiles, None, review, confirmation.is_some(),
         ).await?;
         Ok(preview)
     }
@@ -349,16 +350,7 @@ impl<'a> Writer<'a> {
         approval: &CompanyUpdateApproval,
         proposal: &CompanyUpdateProposal,
     ) -> Result<CompanyApplyOutcome, Status> {
-        let mut attempt = 1;
-        loop {
-            match self.save_attempt(approval, proposal).await {
-                Err(error) if attempt < TRANSACTION_MAX_ATTEMPTS && save_failure(&error) == CompanyApplyOutcome::Unavailable => {
-                    wait_before_transaction_retry(attempt).await;
-                    attempt += 1;
-                }
-                result => return result,
-            }
-        }
+        write_transaction::retry(|| self.save_attempt(approval, proposal)).await
     }
 
     // Reopen the transaction and recheck the link and revision on every attempt.
@@ -406,7 +398,6 @@ impl<'a> Writer<'a> {
                 Some(&self.preferences.phone_country),
                 !approval.expected_affected_profiles.is_empty(),
                 &approval.expected_affected_profiles,
-                ComputedValues::Server,
             )
             .await?;
         batch.commit().await?;

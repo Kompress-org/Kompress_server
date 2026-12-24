@@ -39,10 +39,10 @@ async fn create_table(pool: &DatabaseContext, profile_name: &str, table_name: &s
                     link_mode: 0,
                     linked_value: None,
                     row_currency: None,
-                    conversion: None,
                     ledger_postings: Vec::new(),
                     child_reference: None,
                     accounting: None,
+                    exchange_rate: None,
                     required: false,
                     unique: false,
                     quantity_ledger: false,
@@ -56,10 +56,10 @@ async fn create_table(pool: &DatabaseContext, profile_name: &str, table_name: &s
                     link_mode: 0,
                     linked_value: None,
                     row_currency: None,
-                    conversion: None,
                     ledger_postings: Vec::new(),
                     child_reference: None,
                     accounting: None,
+                    exchange_rate: None,
                     required: false,
                     unique: false,
                     quantity_ledger: false,
@@ -172,10 +172,10 @@ async fn accounting_companions_report_provenance_without_losing_renameability() 
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
+                exchange_rate: None,
                 required: false,
                 unique: false,
                 quantity_ledger: false,
@@ -331,10 +331,14 @@ async fn get_profile_details_returns_tables_and_scripts() {
     );
 
     let insert = format!(r#"INSERT INTO "{profile_name}"."customers" DEFAULT VALUES"#);
+    // Only the row itself matters here, so nothing has to follow it.
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL session_replication_role = replica").execute(&mut *tx).await.unwrap();
     sqlx::query(sqlx::AssertSqlSafe(insert))
-        .execute(&pool)
+        .execute(&mut *tx)
         .await
         .expect("a row should be inserted into the table");
+    tx.commit().await.unwrap();
     let populated = get_profile_details(
         &pool,
         superadmin_request(GetProfileDetailsRequest {
@@ -374,10 +378,10 @@ async fn get_profile_details_describes_generated_phone_columns() {
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
+                exchange_rate: None,
                 required: false,
                 unique: false,
                 quantity_ledger: false,
@@ -449,10 +453,10 @@ async fn get_profile_details_describes_generated_iban_columns() {
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
+                exchange_rate: None,
                 required: false,
                 unique: false,
                 quantity_ledger: false,

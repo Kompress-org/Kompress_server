@@ -14,15 +14,13 @@ use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::link_paths::LinkDisplayCache;
 use crate::catalog::shared::system_table::reject_system_table_rows_by_name;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
+use crate::tables_data::write_transaction;
 use tokio::sync::mpsc;
 use tracing::warn;
 
-use super::computed_value::ComputedValues;
 use super::value_overrides::OverrideWrite;
+pub(crate) use super::write_pipeline::ImportChanges;
 use super::write_pipeline::{WriteSchema, WriteTarget};
-use super::{
-    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
-};
 
 pub(crate) enum TransactionScope<'pool, 'borrow> {
     Owned(Transaction<'pool, Postgres>),
@@ -36,61 +34,6 @@ impl<'pool, 'borrow> TransactionScope<'pool, 'borrow> {
             Self::Borrowed(transaction) => transaction,
         }
     }
-}
-
-/// Owned inserts must participate in the owner's serializable delete check:
-/// a waiting delete can already have a snapshot from before the child insert.
-/// Mapped invoice lines also participate in the owner's type change check.
-/// Also checks whether rows of any of `table_definition_ids` feed a script's related
-/// aggregate: as the scripted table, the aggregated table or a table on the
-/// aggregate's path. Such writes run SERIALIZABLE, so that concurrent writes
-/// cannot each validate an aggregate that misses the other's row. So do rows
-/// whose scripts can read through a LOOKUP: a concurrent change of the row they
-/// read has to find them.
-///
-/// A path names its tables, not their ids, so a same-named table of another
-/// profile matches too; that only costs it the stricter isolation.
-pub(crate) async fn requires_serializable_insert(
-    connection: &mut sqlx::PgConnection,
-    table_definition_ids: &[i64],
-) -> Result<bool, Status> {
-    let (required, invoice_candidate) = sqlx::query_as::<_, (bool, bool)>(
-        r#"SELECT EXISTS (
-               SELECT 1 FROM table_definitions WHERE id = ANY($1)
-                 AND lifecycle_policy->>'owner_link_column' IS NOT NULL
-           ) OR EXISTS (
-               SELECT 1 FROM table_definition_links link
-               JOIN table_scripts script ON script.table_definitions_id = link.source_table_id
-               WHERE link.source_table_id = ANY($1) AND link.mode = $3
-           ) OR EXISTS (
-               SELECT 1 FROM script_dependencies dependency
-               JOIN table_definitions written ON written.id = ANY($1)
-               WHERE dependency.dependency_type = 'related_aggregate'
-                 AND (dependency.source_table_id = written.id
-                      OR dependency.target_table_id = written.id
-                      OR EXISTS (SELECT 1 FROM jsonb_array_elements(dependency.context_info -> 'path') hop
-                                 WHERE written.table_name IN (hop ->> 'from_table', hop ->> 'to_table', hop ->> 'fk_source_table')))
-           ), EXISTS (
-               SELECT 1 FROM table_definitions written
-               JOIN schemas s ON s.id = written.schema_id
-               JOIN profile_modules p ON p.scope_name = s.name
-               WHERE written.id = ANY($1) AND p.module_id = ANY($2::TEXT[])
-                 AND EXISTS (SELECT 1 FROM table_definition_links WHERE source_table_id = written.id)
-               GROUP BY written.id HAVING count(*) = cardinality($2)
-           )"#,
-    )
-    .bind(table_definition_ids)
-    .bind(&crate::modules::einvoicing::POSTING_MODULES[..])
-    .bind(common::proto::kompress::table_definition::LinkMode::Lookup as i16)
-    .fetch_one(&mut *connection)
-    .await
-    .map_err(|error| {
-        crate::error::internal(format!("Failed to determine insert isolation: {error}"))
-    })?;
-    if required || !invoice_candidate {
-        return Ok(required);
-    }
-    crate::modules::einvoicing::inserts_invoice_lines(connection, table_definition_ids).await
 }
 
 /// Inserts new record into a table with validation through associated scripts.
@@ -125,8 +68,6 @@ pub async fn post_table_data_for_timezone(
         None,
         None,
         None,
-        None,
-        ComputedValues::Supplied,
     )
     .await
 }
@@ -178,39 +119,6 @@ pub(crate) async fn post_table_data_idempotent_with_options_for_timezone(
             key: idempotency_key,
             request_hash,
         }),
-        None,
-        ComputedValues::Supplied,
-    )
-    .await
-}
-
-/// An idempotent insert by a server-side writer. Script-computed columns it
-/// leaves out are filled with what the scripts compute; see [`ComputedValues`].
-pub(crate) async fn post_table_data_server_computed(
-    db_pool: &PgPool,
-    request: PostTableDataRequest,
-    actor_id: Uuid,
-    idempotency_key: Uuid,
-    indexer_tx: &mpsc::Sender<IndexCommand>,
-    options: Option<crate::capabilities::RowOptions>,
-) -> Result<PostTableDataResponse, Status> {
-    let request_hash = post_request_hash(&request, options.as_ref());
-    post_table_data_with_script_engine(
-        db_pool,
-        request,
-        indexer_tx,
-        true,
-        "UTC",
-        None,
-        options,
-        Some(actor_id),
-        Some(PostIdempotency {
-            actor_id,
-            key: idempotency_key,
-            request_hash,
-        }),
-        None,
-        ComputedValues::Server,
     )
     .await
 }
@@ -267,6 +175,8 @@ pub(crate) enum IncomingRow<'a> {
         data: crate::catalog::shared::row_data::PhysicalRow<CellWrite>,
         links: crate::tables_data::import::link_matching::ImportRowLinks<'a>,
         reference_match: common::proto::kompress::tables_data::ImportReferenceMatch,
+        changes: &'a mut ImportChanges,
+        row_index: usize,
     },
     /// Editable data and trusted COPIED values read by the duplication planner.
     Duplicate {
@@ -294,7 +204,6 @@ pub(crate) struct TransactionalInsert<'a> {
     pub profile_name: String,
     pub table_name: String,
     pub row: IncomingRow<'a>,
-    pub computed: ComputedValues,
     pub actor: Uuid,
     pub user_timezone: String,
     pub phone_country: Option<String>,
@@ -310,11 +219,9 @@ async fn post_table_data_with_script_engine(
     capability_options: Option<crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
     idempotency: Option<PostIdempotency>,
-    mut link_display_cache: Option<&mut LinkDisplayCache>,
-    computed: ComputedValues,
 ) -> Result<PostTableDataResponse, Status> {
-    for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
-        let result = Box::pin(post_table_data_attempt(
+    write_transaction::retry(|| {
+        Box::pin(post_table_data_attempt(
             db_pool,
             request.profile_name.clone(),
             request.table_name.clone(),
@@ -326,25 +233,11 @@ async fn post_table_data_with_script_engine(
             capability_options.clone(),
             selected_by_user_id,
             idempotency.clone(),
-            link_display_cache.as_deref_mut(),
             None,
-            computed,
+            None,
         ))
-        .await;
-        match result {
-            Err(status)
-                if attempt < TRANSACTION_MAX_ATTEMPTS
-                    && is_retryable_transaction_failure(&status) =>
-            {
-                warn!(attempt, "Retrying table-data insert transaction");
-                wait_before_transaction_retry(attempt).await;
-            }
-            result => return result,
-        }
-    }
-    Err(crate::error::internal(
-        "Insert transaction retry loop exhausted",
-    ))
+    })
+    .await
 }
 
 /// Inserts inside the caller's transaction. The caller chooses its isolation
@@ -387,7 +280,6 @@ pub(super) async fn insert_row_in_transaction_with_options(
         None,
         Some(link_display_cache),
         Some(transaction),
-        insert.computed,
     ))
     .await
 }
@@ -396,7 +288,7 @@ async fn post_table_data_attempt(
     db_pool: &PgPool,
     profile_name: String,
     table_name: String,
-    input: IncomingRow<'_>,
+    mut input: IncomingRow<'_>,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     queue_index_update: bool,
     user_timezone: &str,
@@ -406,56 +298,18 @@ async fn post_table_data_attempt(
     idempotency: Option<PostIdempotency>,
     link_display_cache: Option<&mut LinkDisplayCache>,
     external_transaction: Option<&mut Transaction<'_, Postgres>>,
-    computed: ComputedValues,
 ) -> Result<PostTableDataResponse, Status> {
     let request_started = Instant::now();
 
     // Execute validation scripts and every resulting write in one transaction. Bulk/import
     // callers lend us their transaction; ordinary single-row posts own and commit one here.
     let owns_transaction = external_transaction.is_none();
-    // The isolation level has to be set before the transaction's first query,
-    // so whether the table feeds a related aggregate is read ahead of it and
-    // checked again once the table definition is locked.
-    let serializable = owns_transaction
-        && match crate::catalog::shared::table_resolution::resolve_visible_table(
-            db_pool,
-            &profile_name,
-            &table_name,
-        )
-        .await
-        {
-            Ok(resolved) => {
-                let mut connection = db_pool.acquire().await.map_err(crate::error::internal)?;
-                requires_serializable_insert(&mut connection, &[resolved.table_definition_id]).await?
-            }
-            // The transaction below reports why the table cannot be resolved.
-            Err(_) => false,
-        };
     let mut transaction = match external_transaction {
         Some(transaction) => TransactionScope::Borrowed(transaction),
-        None => TransactionScope::Owned(db_pool.begin().await.map_err(|error| {
-            crate::error::internal(format!("Failed to start data transaction: {}", error))
-        })?),
+        None => TransactionScope::Owned(write_transaction::begin(db_pool).await?),
     };
     let transaction_started = Instant::now();
     let pre_transaction_ms = request_started.elapsed().as_millis();
-    // Quantity projections use explicit target-row and per-ledger locks. READ COMMITTED lets a
-    // waiter see the balance committed by the lock holder instead of aborting its stale snapshot.
-    // A table feeding a related aggregate runs SERIALIZABLE instead: two inserts must not each
-    // validate an aggregate that misses the other's row.
-    if owns_transaction {
-        let isolation = if serializable {
-            "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"
-        } else {
-            "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"
-        };
-        sqlx::query(isolation)
-            .execute(&mut **transaction.as_mut())
-            .await
-            .map_err(|error| {
-                crate::error::internal(format!("Failed to isolate data transaction: {}", error))
-            })?;
-    }
     let tx = transaction.as_mut();
 
     // Fetch schema and table metadata inside the transaction, after the table
@@ -472,31 +326,30 @@ async fn post_table_data_attempt(
     crate::catalog::repo::tables::lock_for_share(&mut **tx, resolved.table_definition_id)
         .await
         .map_err(crate::error::internal)?;
-    if owns_transaction
-        && !serializable
-        && requires_serializable_insert(&mut **tx, &[resolved.table_definition_id]).await?
-    {
-        // Retried by the caller, which then reads the table's needs afresh.
-        return Err(crate::error::internal(
-            "Insert isolation changed concurrently: SQLSTATE 40001",
-        ));
-    }
     let schema_id = resolved.schema_id;
     let table_name = resolved.table_name.clone();
 
     reject_system_table_rows_by_name(&mut **tx, schema_id, &table_name).await?;
 
-    let table_def = WriteSchema::load(tx, &resolved).await?;
+    let table_def = if let IncomingRow::Import { changes, .. } = &mut input
+        && let Some(schema) = changes.schema.take()
+    {
+        schema
+    } else {
+        WriteSchema::load(tx, &resolved).await?
+    };
     let mut duplicate_terms = None;
     let mut restore_terms = None;
     let mut inherited_instants = std::collections::HashSet::new();
     let mut duplicate_review = None;
     let mut import_links = None;
+    let mut import_changes = None;
     let mut reference_match = common::proto::kompress::tables_data::ImportReferenceMatch::Key;
     let mut parsed = match input {
-        IncomingRow::Import { data, links, reference_match: mode } => {
+        IncomingRow::Import { data, links, reference_match: mode, changes, row_index } => {
             reference_match = mode;
             import_links = Some(links);
+            import_changes = Some((changes, row_index));
             table_def.parse(super::value_overrides::physical_write_cells(data, &table_def.names)?)?
         }
         IncomingRow::Public(data) => {
@@ -568,10 +421,6 @@ async fn post_table_data_attempt(
     )
     .await?;
 
-    let currency_sources = crate::column_types::row_currency::CurrencySources::load(
-        &mut **tx, table_def.id, &table_def.mappings,
-    ).await?;
-
     crate::column_types::row_currency::settle_row_currencies(
         &mut *tx,
         table_def.id,
@@ -604,7 +453,7 @@ async fn post_table_data_attempt(
         .await?;
     let accepted = super::link_projections::extract_accepted_versions(&mut parsed.data, &table_def.columns)?;
     let target = if duplicate_review.is_some() {
-        WriteTarget::Duplicate(duplicate_terms.as_ref().map(|(_, terms)| terms))
+        WriteTarget::Duplicate(duplicate_terms.as_ref())
     } else {
         WriteTarget::Insert
     };
@@ -675,17 +524,19 @@ async fn post_table_data_attempt(
             });
         }
     }
-    let evaluated = resolved_row.evaluate(tx, computed).await?;
+    let evaluated = resolved_row.evaluate(tx).await?;
     let timings = evaluated.timings;
-    if let Some(assertions) = import_assertions {
-        evaluated.verify_import_assertions(tx, assertions).await?;
-    }
-    // Both passes use the calculated row, including script outputs and the
-    // selected COPIED terms. Omitted posting branches stop before insertion.
-    if let Some(review) = duplicate_review
-        && evaluated.review_duplicate(tx, review).await?
-    {
-        return Ok(PostTableDataResponse::default());
+    if table_def.deferred.is_empty() {
+        if let Some(review) = duplicate_review.take()
+            && evaluated.review_duplicate(tx, review).await?
+        {
+            return Ok(PostTableDataResponse::default());
+        }
+    } else if duplicate_review.is_some() {
+        // Review postings only after their inputs settle. An omitted child
+        // must leave neither its row nor any of its effects.
+        sqlx::query("SAVEPOINT duplicate_settlement")
+            .execute(&mut **tx).await.map_err(crate::error::internal)?;
     }
     let (validated, owners) = evaluated.validate(
         tx, capability_table, selected_by_user_id, capability_values,
@@ -698,7 +549,7 @@ async fn post_table_data_attempt(
 
     let bound = validated.bind(user_timezone, Some(&inherited_instants))?;
     let phase_start = Instant::now();
-    let stored = bound.persist(tx, &capability_state).await?;
+    let mut stored = bound.persist(tx, &capability_state).await?;
     let insert_ms = phase_start.elapsed().as_millis();
     let inserted_id = stored.id;
     if stored.writes_links() {
@@ -712,62 +563,59 @@ async fn post_table_data_attempt(
         plan.save(tx, table_def.id, inserted_id).await?;
     }
 
-    let quantity_reconciliation_started = Instant::now();
     #[cfg(feature = "custom_eshop")]
     let stock = crate::modules::eshop::StockTarget::lock(&mut **tx, capability_values).await?;
-    let touched_ledger_targets = stored.reconcile(tx, &profile_name).await?;
+    stored.save_temporal_inputs(tx).await?;
+    if let Some((changes, index)) = import_changes {
+        changes.push(tx, stored, index, import_assertions.unwrap()).await?;
+        changes.schema = Some(table_def);
+        return Ok(PostTableDataResponse { success: true, inserted_id, ..Default::default() });
+    }
+    let quantity_reconciliation_started = Instant::now();
+    let mut touched_ledger_targets = stored.settle_and_follow(
+        tx, super::live_results::Change::whole(table_def.id, inserted_id),
+        capability_table, selected_by_user_id, capability_values, &mut Default::default(),
+    ).await?;
+    if let Some(review) = duplicate_review {
+        let omit = stored.review_duplicate(tx, review).await?;
+        if omit {
+            sqlx::query("ROLLBACK TO SAVEPOINT duplicate_settlement")
+                .execute(&mut **tx).await.map_err(crate::error::internal)?;
+        }
+        sqlx::query("RELEASE SAVEPOINT duplicate_settlement")
+            .execute(&mut **tx).await.map_err(crate::error::internal)?;
+        if omit {
+            return Ok(PostTableDataResponse::default());
+        }
+    }
+    let row_revision = stored.revision(tx).await?;
+    let capability_output = super::live_results::after_write(
+        tx,
+        &crate::capabilities::RowContext {
+            table: capability_table,
+            mutation: crate::capabilities::RowMutation::Insert,
+            result_refresh: false,
+            record_id: Some(inserted_id),
+            revision: row_revision,
+            actor_id: selected_by_user_id,
+            previous: None,
+            changes: None,
+            options: capability_values,
+        },
+        &mut touched_ledger_targets,
+        &mut Default::default(),
+    )
+    .await?;
+
     if restore_terms.is_some() && !touched_ledger_targets.is_empty() {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-ledger"));
     }
-    crate::ledgers::refresh::recompute_targets(&mut *tx, &profile_name, &touched_ledger_targets)
-        .await?;
     #[cfg(feature = "custom_eshop")]
     if let Some(stock) = stock {
         stock.finish(&mut **tx, &touched_ledger_targets).await?;
     }
     let quantity_reconciliation_ms = quantity_reconciliation_started.elapsed().as_millis();
 
-    stored.save_temporal_inputs(tx).await?;
-    crate::column_types::conversion::settle(
-        &mut *tx,
-        &table_def.conversions,
-        &currency_sources,
-        crate::column_types::conversion::SaveContext {
-            profile_name: &profile_name,
-            table_definition_id: table_def.id,
-            source: &table_def.source,
-            names: &table_def.names,
-            record_id: inserted_id,
-            actor: selected_by_user_id,
-        },
-        None,
-    )
-    .await?;
-
-    let row_revision = stored.revision(tx).await?;
-    let capability_output = crate::capabilities::registry()
-        .row(
-            &mut *tx,
-            crate::capabilities::RowPhase::AfterWrite,
-            &crate::capabilities::RowContext {
-                table: capability_table,
-                mutation: crate::capabilities::RowMutation::Insert,
-                record_id: Some(inserted_id),
-                revision: row_revision,
-                actor_id: selected_by_user_id,
-                previous: None,
-                changes: None,
-                options: capability_values,
-            },
-        )
-        .await?;
-    super::live_results::follow(
-        tx,
-        vec![super::live_results::Change::whole(table_def.id, inserted_id)],
-        &touched_ledger_targets,
-        selected_by_user_id,
-    )
-    .await?;
     let committed = stored.finish(tx, &profile_name).await?;
     let row_revision = committed.revision;
     if let Some(idempotency) = &idempotency {
@@ -796,7 +644,7 @@ async fn post_table_data_attempt(
         if let Some(options) = &capability_options {
             options.values().rows_written(&mut tx).await?;
         }
-        tx.commit().await.map_err(crate::error::database_with("Failed to commit data transaction"))?;
+        write_transaction::commit(tx, selected_by_user_id).await?;
     }
     if std::env::var_os("BENCHMARK_ORDER_LINE_TIMINGS").is_some()
         && table_name == "sales_order_lines"
@@ -902,12 +750,13 @@ fn insert_futures_are_send(
         indexer_tx,
         link_display_cache,
     ));
-    assert_send(&post_table_data_server_computed(
+    assert_send(&post_table_data_idempotent_for_timezone(
         db_pool,
         request,
         Uuid::nil(),
         Uuid::nil(),
         indexer_tx,
+        "UTC",
         None,
     ));
 }

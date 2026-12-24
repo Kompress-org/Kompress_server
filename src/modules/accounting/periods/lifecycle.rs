@@ -2,6 +2,7 @@
 
 use crate::modules::legal_archive;
 use crate::tables_data::audit_events::{RowAuditEventKind, RowAuditEventSpec, record_row_audit_event};
+use crate::tables_data::write_transaction;
 use serde_json::json;
 use super::PeriodStatus;
 use crate::column_types::money::money_to_proto;
@@ -30,14 +31,35 @@ pub async fn configure_accounting_period(
     db_pool: &PgPool,
     request: ConfigureAccountingPeriodRequest,
 ) -> Result<AccountingPeriod, Status> {
+    configure_accounting_period_with_actor(db_pool, request, None).await
+}
+
+pub(crate) async fn configure_accounting_period_with_actor(
+    db_pool: &PgPool,
+    request: ConfigureAccountingPeriodRequest,
+    actor: Option<Uuid>,
+) -> Result<AccountingPeriod, Status> {
     let period_start = parse_accounting_date(&request.period_start, "period_start")?;
     let period_type = resolve_period_type(request.period_type)?;
     let period_end = period_span_end(period_start, period_type, &request.period_end)?;
 
-    let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
-    let mut tx = db_pool.begin().await.map_err(|error| {
-        crate::error::internal(format!("Failed to start period configuration: {error}"))
-    })?;
+    let period_id = write_transaction::retry(|| {
+        configure_accounting_period_attempt(db_pool, &request, actor, period_start, period_type, period_end)
+    })
+    .await?;
+    load_period(db_pool, period_id).await
+}
+
+async fn configure_accounting_period_attempt(
+    db_pool: &PgPool,
+    request: &ConfigureAccountingPeriodRequest,
+    actor: Option<Uuid>,
+    period_start: Date,
+    period_type: AccountingPeriodType,
+    period_end: Date,
+) -> Result<i64, Status> {
+    let mut tx = write_transaction::begin(db_pool).await?;
+    let relations = resolve_accounting_relations_in_transaction(&mut tx, &request.profile_name).await?;
 
     lock_schema_periods_exclusive(&mut tx, relations.schema_id()).await?;
     ensure_profile_unapproved(&mut tx, relations.schema_id(), "configured").await?;
@@ -69,8 +91,8 @@ pub async fn configure_accounting_period(
             && *previous == request.previous_period_id
             && kind == period_type_code(period_type)
         {
-            tx.commit().await.map_err(period_row_error)?;
-            return load_period(db_pool, *id).await;
+            write_transaction::commit(tx, actor).await?;
+            return Ok(*id);
         }
         let has_dependents = sqlx::query_scalar!(
             r#"SELECT EXISTS (SELECT 1 FROM periods WHERE previous_period_id = $1 OR financial_year_id = $1) AS "exists!""#,
@@ -153,8 +175,8 @@ pub async fn configure_accounting_period(
             id, period_start.to_sqlx() as _, period_end.to_sqlx() as _,
             request.previous_period_id, period_type_code(period_type))
             .execute(&mut *tx).await.map_err(period_row_error)?;
-        tx.commit().await.map_err(period_row_error)?;
-        return load_period(db_pool, id).await;
+        write_transaction::commit(tx, actor).await?;
+        return Ok(id);
     }
 
     let period_id = sqlx::query_scalar!(
@@ -172,10 +194,8 @@ pub async fn configure_accounting_period(
     .await
     .map_err(configure_period_error)?;
 
-    tx.commit().await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit period configuration: {error}"))
-    })?;
-    load_period(db_pool, period_id).await
+    write_transaction::commit(tx, actor).await?;
+    Ok(period_id)
 }
 
 pub async fn close_accounting_period(
@@ -186,23 +206,22 @@ pub async fn close_accounting_period(
     validate_period_id(request.period_id)?;
     crate::modules::accounting::require_enabled_anywhere(db_pool).await?;
 
-    let mut tx = db_pool.begin().await.map_err(|error| {
-        crate::error::internal(format!("Failed to start period close transaction: {error}"))
-    })?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!(
-                "Failed to make period close transaction serializable: {error}"
-            ))
-        })?;
+    write_transaction::retry(|| close_accounting_period_attempt(db_pool, &request, closed_by_user_id))
+        .await?;
+    load_period(db_pool, request.period_id).await
+}
+
+async fn close_accounting_period_attempt(
+    db_pool: &PgPool,
+    request: &CloseAccountingPeriodRequest,
+    closed_by_user_id: Uuid,
+) -> Result<(), Status> {
+    let mut tx = write_transaction::begin(db_pool).await?;
     let schema_id = period_schema_id(&mut tx, request.period_id).await?;
     lock_schema_periods_exclusive(&mut tx, schema_id).await?;
     super::balance_carry_forward::lock_carry_forward_rules(&mut tx, request.period_id).await?;
-    close_period_in_transaction(&mut tx, &request, closed_by_user_id, CloseMode::Requested).await?;
-    tx.commit().await.map_err(period_row_error)?;
-    load_period(db_pool, request.period_id).await
+    close_period_in_transaction(&mut tx, request, closed_by_user_id, CloseMode::Requested).await?;
+    write_transaction::commit(tx, Some(closed_by_user_id)).await
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -337,7 +356,8 @@ pub(super) async fn close_period_in_transaction(
             ],
         ));
     }
-    crate::column_types::conversion::require_converted_until(&mut **tx, schema_id, period_end).await?;
+    crate::column_types::exchange_rate::require_rates_until(&mut **tx, schema_id, period_end).await?;
+    crate::modules::accounting::posting::require_accounting_amounts_until(tx, schema_id, period_end).await?;
 
     sqlx::query!(
         r#"DELETE FROM period_balances
@@ -490,7 +510,7 @@ async fn freeze_posted_sources(
     .fetch_all(&mut **tx)
     .await
     .map_err(period_row_error)?;
-    crate::tables_data::row_locks::freeze_rows_in_tx(
+    crate::tables_data::row_locks::freeze_with_lookups(
         tx,
         schema_id,
         &sources,
@@ -498,6 +518,7 @@ async fn freeze_posted_sources(
         &period_lock_ref(period_id),
         Some(closed_by_user_id),
         "accounting_period_closed",
+        crate::tables_data::row_locks::LookupHold::Period(period_id),
     )
     .await
 }
@@ -509,11 +530,17 @@ pub async fn reopen_accounting_period(
 ) -> Result<AccountingPeriod, Status> {
     validate_period_id(request.period_id)?;
     crate::modules::accounting::require_enabled_anywhere(db_pool).await?;
-    let mut tx = db_pool.begin().await.map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to start period reopen transaction: {error}"
-        ))
-    })?;
+    write_transaction::retry(|| reopen_accounting_period_attempt(db_pool, &request, reopened_by_user_id))
+        .await?;
+    load_period(db_pool, request.period_id).await
+}
+
+async fn reopen_accounting_period_attempt(
+    db_pool: &PgPool,
+    request: &ReopenAccountingPeriodRequest,
+    reopened_by_user_id: Uuid,
+) -> Result<(), Status> {
+    let mut tx = write_transaction::begin(db_pool).await?;
     let schema_id = period_schema_id(&mut tx, request.period_id).await?;
     lock_schema_periods_exclusive(&mut tx, schema_id).await?;
     super::closing::ensure_reopen_allowed(&mut tx, request.period_id).await?;
@@ -536,10 +563,7 @@ pub async fn reopen_accounting_period(
     })?;
 
     if period == PeriodStatus::Open {
-        tx.commit().await.map_err(|error| {
-            crate::error::internal(format!("Failed to commit period reopen: {error}"))
-        })?;
-        return load_period(db_pool, request.period_id).await;
+        return write_transaction::commit(tx, Some(reopened_by_user_id)).await;
     }
     ensure_profile_unapproved(&mut tx, schema_id, "reopened").await?;
 
@@ -666,20 +690,22 @@ pub async fn reopen_accounting_period(
     .await
     .map_err(period_row_error)?;
     for period_id in reopened {
-        crate::tables_data::row_locks::release_locks_by_owner_in_tx(
+        let reconnected = crate::tables_data::row_locks::release_lookups(
+            &mut tx, schema_id, &[crate::tables_data::row_locks::LookupHold::Period(period_id)],
+        ).await?;
+        crate::tables_data::row_locks::release_module_locks(
             &mut tx,
             schema_id,
             "accounting",
             &period_lock_ref(period_id),
+            Some(reopened_by_user_id),
+            reconnected,
         )
         .await?;
     }
     super::balance_carry_forward::clear_carry_forward_after_reopen(&mut tx, request.period_id, reopened_by_user_id)
         .await?;
-    tx.commit().await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit period reopen: {error}"))
-    })?;
-    load_period(db_pool, request.period_id).await
+    write_transaction::commit(tx, Some(reopened_by_user_id)).await
 }
 
 /// Approves the profile's financial statement. A profile is one accounting
@@ -690,22 +716,27 @@ pub async fn approve_profile(
     request: ApproveProfileRequest,
     approved_by_user_id: Uuid,
 ) -> Result<ProfileApproval, Status> {
-    let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
-    let mut tx = db_pool.begin().await.map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to start profile approval transaction: {error}"
-        ))
-    })?;
+    write_transaction::retry(|| {
+        approve_profile_attempt(db_pool, &request, approved_by_user_id)
+    })
+    .await?;
+    profile_approval(db_pool, &request.profile_name).await
+}
+
+async fn approve_profile_attempt(
+    db_pool: &PgPool,
+    request: &ApproveProfileRequest,
+    approved_by_user_id: Uuid,
+) -> Result<(), Status> {
+    let mut tx = write_transaction::begin(db_pool).await?;
+    let relations = resolve_accounting_relations_in_transaction(&mut tx, &request.profile_name).await?;
     lock_schema_periods_exclusive(&mut tx, relations.schema_id()).await?;
 
     if load_profile_approval(&mut tx, relations.schema_id())
         .await?
         .is_some()
     {
-        tx.commit().await.map_err(|error| {
-            crate::error::internal(format!("Failed to commit profile approval: {error}"))
-        })?;
-        return profile_approval(db_pool, &request.profile_name).await;
+        return write_transaction::commit(tx, Some(approved_by_user_id)).await;
     }
 
     let periods = sqlx::query!(
@@ -787,10 +818,7 @@ pub async fn approve_profile(
         .await?;
     }
 
-    tx.commit().await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit profile approval: {error}"))
-    })?;
-    profile_approval(db_pool, &request.profile_name).await
+    write_transaction::commit(tx, Some(approved_by_user_id)).await
 }
 
 async fn record_accounting_event(
@@ -1378,6 +1406,13 @@ pub(crate) async fn lock_schema_periods_shared(
         .map_err(|error| {
             crate::error::internal(format!("Failed to coordinate period posting: {error}"))
         })?;
+    // The transaction may have read before it got the lock. A period closed or
+    // reopened in between is then a conflict, and the save starts again.
+    sqlx::query("SELECT id FROM periods WHERE schema_id = $1 ORDER BY id FOR SHARE")
+        .bind(schema_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(period_row_error)?;
     Ok(())
 }
 

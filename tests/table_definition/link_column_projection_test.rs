@@ -41,10 +41,10 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
         unique: false,
         linked_value: None,
         row_currency: None,
-        conversion: None,
         ledger_postings: Vec::new(),
         child_reference: None,
         accounting: None,
+        exchange_rate: None,
     }
 }
 
@@ -61,7 +61,6 @@ fn linked_value(name: &str, link: &str, source: &str) -> ColumnDefinition {
             ..Default::default()
         }),
         row_currency: None,
-        conversion: None,
         ledger_postings: Vec::new(),
         ..Default::default()
     }
@@ -2110,7 +2109,7 @@ async fn lookup_ledger_follows_postings_while_copied_paths_keep_their_own_moveme
 #[case("boolean", false, 1)]
 #[case("enum_ledger(expected, received)", false, 0)]
 #[tokio::test]
-async fn ledger_kinds_allow_both_link_modes_and_refuse_direct_script_inputs(
+async fn ledger_kinds_allow_direct_script_inputs_only_through_lookup_links(
     #[future] pool: DatabaseContext,
     #[case] field_type: &str,
     #[case] quantity_ledger: bool,
@@ -2165,7 +2164,7 @@ async fn ledger_kinds_allow_both_link_modes_and_refuse_direct_script_inputs(
                 enforcement: Default::default(),
                 display_equation: String::new(),
             }).await;
-            if direct {
+            if direct && mode == LinkMode::Copied {
                 assert_eq!(result.unwrap_err().metadata().get("kompress-message-key").unwrap(), "server-copied-ledger-column");
             } else {
                 result.unwrap();

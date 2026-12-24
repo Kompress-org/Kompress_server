@@ -394,37 +394,11 @@ pub async fn get_profile_details(
         }
     }
 
-    // The stored column JSON never carries a conversion: it lives in its own table.
-    let conversion_rows = sqlx::query!(
-        "SELECT amount.table_definition_id, amount.display_name AS amount, converted.display_name AS converted,
-                converted.currency, date_column.display_name AS date_column
-         FROM table_definition_conversions conversion
-         JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
-         JOIN table_definition_columns converted ON converted.id = conversion.converted_column_id
-         JOIN table_definition_columns date_column ON date_column.id = conversion.date_column_id
-         WHERE amount.table_definition_id = ANY($1::bigint[])",
-        visible_table_ids.as_slice(),
-    )
-    .fetch_all(db_pool)
-    .await
-    .map_err(|error| crate::error::internal(format!("Failed to load conversions: {error}")))?;
-    let mut conversions_by_column = HashMap::new();
-    for row in conversion_rows {
-        conversions_by_column.insert(
-            (row.table_definition_id, row.amount),
-            common::proto::kompress::table_definition::ConversionDefinition {
-                column: row.converted,
-                target_currency: row.currency.unwrap_or_default(),
-                date_column: row.date_column,
-            },
-        );
-    }
-
     let rate_companion_rows = sqlx::query!(
         r#"SELECT table_definition_id, display_name, generated_role AS "generated_role!"
          FROM table_definition_columns
          WHERE table_definition_id = ANY($1::bigint[])
-           AND generated_role IN ('converted', 'conversion', 'rate_mode', 'rate_date', 'rate')"#,
+           AND generated_role IN ('conversion', 'exchange_rate', 'exchange_rate_date')"#,
         visible_table_ids.as_slice(),
     )
     .fetch_all(db_pool)
@@ -438,7 +412,6 @@ pub async fn get_profile_details(
             .push((row.display_name, row.generated_role));
     }
 
-    // Like a conversion, a ledger posting lives in its own table.
     let postings_by_column =
         crate::ledgers::posting::details(db_pool, &visible_table_ids).await?;
 
@@ -471,9 +444,6 @@ pub async fn get_profile_details(
                     ))
                 })?;
             for column in &mut columns {
-                column.conversion = conversions_by_column
-                    .get(&(rec.id, column.name.clone()))
-                    .cloned();
                 column.ledger_postings = postings_by_column
                     .get(&(rec.id, column.name.clone()))
                     .cloned()
@@ -493,10 +463,21 @@ pub async fn get_profile_details(
                     (column.name.clone(), semantics)
                 })
                 .collect::<HashMap<_, _>>();
-            for (name, role) in rate_companions_by_table.remove(&rec.id).unwrap_or_default() {
+            let companions = rate_companions_by_table.remove(&rec.id).unwrap_or_default();
+            let companion = |role: &str| companions.iter().find(|(_, kind)| kind == role).map(|(name, _)| name);
+            use crate::table_definition::models::companion_role;
+            if let (Some(rate), Some(date), Some(parents)) = (
+                companion(companion_role::EXCHANGE_RATE), companion(companion_role::EXCHANGE_RATE_DATE), generated_from,
+            ) && let Some(column) = columns.iter_mut().find(|column| &column.name == rate) {
+                column.exchange_rate = Some(common::proto::kompress::table_definition::ExchangeRateDefinition {
+                    currency_column: parents.get(rate).cloned().ok_or_else(crate::column_types::exchange_rate::invalid_definition)?,
+                    basis_date_column: parents.get(date).cloned().ok_or_else(crate::column_types::exchange_rate::invalid_definition)?,
+                });
+            }
+            for (name, role) in companions {
                 if let Some(semantics) = column_semantics_by_name.get_mut(&name) {
                     semantics.generated = true;
-                    semantics.read_only = matches!(role.as_str(), "converted" | "conversion");
+                    semantics.read_only = role == companion_role::CONVERSION;
                 }
             }
             for (column_name, metadata) in module_semantics_by_table

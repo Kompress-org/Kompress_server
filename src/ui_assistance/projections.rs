@@ -108,7 +108,7 @@ mod ui_guide_tests {
         for ty in [
             FieldType::Currency,
             FieldType::ChildReference,
-            FieldType::ExchangeRates(common::field_type::ExchangeRatesField::RateMode),
+            FieldType::ExchangeRates(common::field_type::ExchangeRatesField::ExchangeRate),
             FieldType::Money,
             FieldType::Text,
         ] {

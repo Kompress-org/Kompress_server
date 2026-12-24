@@ -3,7 +3,7 @@ use common::proto::kompress::table_definition::{
     TableLifecyclePolicy, TableProfileApprovalPolicy, table_definition_server::TableDefinition,
 };
 use common::proto::kompress::tables_data::{
-    ListRowAuditEventsRequest, ListSchemaAuditEventsRequest, OwnerDestination, PostTableDataRequest,
+    ListRowAuditEventsRequest, ListSchemaAuditEventsRequest, OwnerMove, PostTableDataRequest,
     RowAuditEventKind, RowFreezeState, RowLifecycleActionRequest, RowLifecycleActionResponse,
     tables_data_server::TablesData,
 };
@@ -58,11 +58,10 @@ async fn reload_permissions(fixture: &Fixture) {
 
 impl Fixture {
     pub(super) async fn move_owned(&self, table: &str, id: i64, link: &str, parent: &str, destination: i64) {
-        let owner = OwnerDestination { id: destination, revision: self.revision(parent, destination).await };
-        self.replace_link(table, id, link, destination, Some(owner)).await;
+        self.replace_link(table, id, link, destination, Some(parent)).await;
     }
 
-    pub(super) async fn replace_link(&self, table: &str, id: i64, link: &str, destination: i64, owner: Option<OwnerDestination>) {
+    pub(super) async fn replace_link(&self, table: &str, id: i64, link: &str, destination: i64, owner: Option<&str>) {
         self.review_link(table, id, link, crate::common::link_cell(destination), owner).await;
     }
 
@@ -72,7 +71,7 @@ impl Fixture {
         self.review_link(table, id, link, selection, None).await;
     }
 
-    async fn review_link(&self, table: &str, id: i64, link: &str, selection: common::proto::kompress::common::CellValue, owner: Option<OwnerDestination>) {
+    async fn review_link(&self, table: &str, id: i64, link: &str, selection: common::proto::kompress::common::CellValue, owner: Option<&str>) {
         use common::proto::kompress::tables_data::{OwnerMoveReview, PutTableDataConfirmedRequest, PutTableDataRequest};
 
         let user = crate::common::data_writer(&self.pool, &self.profile).await;
@@ -83,13 +82,11 @@ impl Fixture {
                 data: common::cell_input::value_writes([(link.into(), selection)]),
                 expected_revision: self.revision(table, id).await,
             }),
-            owner_move: Some(OwnerMoveReview {
-                owner,
-                ..Default::default()
-            }),
+            owner_move: Some(OwnerMoveReview::default()),
             ..Default::default()
         };
         let preview = service.preview_owner_move(authenticated(user, request.clone())).await.unwrap().into_inner();
+        assert_eq!(preview.owner.as_ref().map(|value| value.table_name.as_str()), owner);
         request.owner_move.as_mut().unwrap().preview_token = preview.preview_token;
         service.put_table_data_confirmed(authenticated(user, request)).await.unwrap();
     }
@@ -169,7 +166,12 @@ async fn table_policy_round_trips_public_aliases_and_enforces_rbac() {
     fixture
         .define(
             "order_lines",
-            vec![column("Order link", "link(orders)"), column("memo", "text")],
+            vec![
+                column("Order link", "link(orders)"), column("memo", "text"),
+                common::proto::kompress::table_definition::ColumnDefinition {
+                    quantity_ledger: true, ..column("Paid", "int")
+                },
+            ],
         )
         .await;
     let admin = actor(&fixture, "policy_admin", rbac::ADMIN).await;
@@ -201,12 +203,14 @@ async fn table_policy_round_trips_public_aliases_and_enforces_rbac() {
         owner_link_column: Some("Order link".into()),
         on_profile_approval: TableProfileApprovalPolicy::KeepOpen.into(),
         nonnegative_ledger_columns: vec![],
+        live_when_locked: vec!["Paid".into()],
     };
     let set = SetTableLifecyclePolicyRequest {
         profile_name: get.profile_name.clone(),
         table_name: get.table_name.clone(),
         policy: Some(TableLifecyclePolicy {
             owner_link_column: Some("ORDER LINK".into()),
+            live_when_locked: vec!["PAID".into(), "paid".into()],
             ..policy.clone()
         }),
         expected_row_version: initial.table_revision,
@@ -339,6 +343,15 @@ async fn table_policy_round_trips_public_aliases_and_enforces_rbac() {
         .into_inner();
     assert_eq!(saved_again.policy, got.policy);
     assert_eq!(saved_again.table_revision, got.table_revision);
+
+    set_single_column_alias(&fixture.pool, SingleColumnAliasChange {
+        profile_name: fixture.profile.clone(), table_name: "order_lines".into(),
+        old_column_name: "Paid".into(), new_column_name: "col_4243".into(),
+    }).await.unwrap();
+    let got = service.get_table_lifecycle_policy(authenticated(reader, GetTableLifecyclePolicyRequest {
+        profile_name: fixture.profile.clone(), table_name: "order_lines".into(),
+    })).await.unwrap().into_inner();
+    assert_eq!(got.policy.unwrap().live_when_locked, ["col_4243"]);
 }
 
 fn assert_transition(
@@ -1239,11 +1252,8 @@ async fn duplicate_previews_explicit_batch_replacements_and_resets() {
         let mut args = request.clone();
         args.data.insert("Sarza".into(), input);
         let preview = service.preview_record_duplicate(authenticated(writer, args.clone())).await.unwrap().into_inner();
-        let after = if expected.is_empty() {
-            server::catalog::shared::cell::Cell::Empty.to_proto()
-        } else {
-            text(expected)
-        };
+        // Empty text is a value in a text column.
+        let after = text(expected);
         assert!(preview.rows[0].changes.iter().any(|change| change.column == "Sarza"
             && change.before == Some(text("manual")) && change.after.as_ref() == Some(&after)));
         args.preview_token = preview.preview_token;
@@ -1666,6 +1676,149 @@ async fn movement_navigation_is_bound_to_the_selected_receipt_and_saved_stream()
     assert_ne!(entries[0], entries[1]);
 }
 
+pub(super) async fn formula(f: &Fixture, table: &str, target: &str, script: &str) {
+    let table = server::catalog::shared::table_resolution::resolve_visible_table(&*f.pool, &f.profile, table).await.unwrap();
+    server::table_script::post_table_script(&f.pool, common::proto::kompress::table_script::PostTableScriptRequest {
+        table_definition_id: table.table_definition_id, target_column: target.into(), script: script.into(),
+        enforcement: common::blueprint::ScriptEnforcement::Strict.to_proto(),
+        ..Default::default()
+    }).await.unwrap();
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn price_review_binds_the_line_offer_and_followed_posting() {
+    review_price_change(false).await;
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn price_review_counts_hidden_records_and_binds_their_revisions() {
+    review_price_change(true).await;
+}
+
+async fn review_price_change(hidden: bool) {
+    use common::proto::kompress::table_definition::{ColumnDefinition, LedgerPostingDefinition, LedgerPostingDirection};
+    use common::proto::kompress::tables_data::{PutTableDataConfirmedRequest, PutTableDataRequest};
+    use crate::common::{link_cell, money_cell};
+
+    let f = Fixture::new().await;
+    let money = |name| ColumnDefinition { currency: "EUR".into(), ..column(name, "money") };
+    f.define("products", vec![money("price")]).await;
+    f.define("offers", vec![column("title", "text"), money("total"),
+        ColumnDefinition { quantity_ledger: true, ..money("posted") }]).await;
+    // A posting cannot depend on a LOOKUP. The same edit reaches the line
+    // through its live price and the posting through an independent sum.
+    let mut contribution = money("contribution");
+    contribution.ledger_postings.push(LedgerPostingDefinition {
+        link_column: "offer".into(), target_column: "posted".into(),
+        direction: LedgerPostingDirection::Add.into(), ..Default::default()
+    });
+    f.define("lines", vec![column("offer", "link(offers)"), column("product", "link(products)"),
+        money("amount"), contribution]).await;
+    f.set_policy("lines", owned_by("offer")).await.unwrap();
+    formula(&f, "lines", "amount", r#"(money-mul (steel_get_column "product" "price") 2)"#).await;
+    formula(&f, "lines", "contribution", r#"(money-mul (steel_related_aggregate "sum" "products" "price" "products") 2)"#).await;
+    formula(&f, "offers", "total", r#"(steel_related_aggregate "sum" "lines" "amount" "lines")"#).await;
+    let product = f.post("products", vec![("price", money_cell("5.00", "EUR"))]).await.unwrap();
+    let offer = f.post("offers", vec![("title", text("Draft"))]).await.unwrap();
+    let line = f.post("lines", vec![("offer", link_cell(offer)), ("product", link_cell(product))]).await.unwrap();
+    let writer = if hidden {
+        let user = actor(&f, "product_editor", "accountant").await;
+        for permission in [rbac::action::READ, rbac::action::UPDATE] {
+            grant(&f, "accountant", &rbac::table_object(&f.profile, "products"), permission).await;
+        }
+        reload_permissions(&f).await;
+        user
+    } else {
+        crate::common::data_writer(&f.pool, &f.profile).await
+    };
+    let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
+    let update = PutTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "products".into(), id: product,
+        data: common::cell_input::value_writes([("price".into(), money_cell("7.00", "EUR"))]),
+        expected_revision: f.revision("products", product).await,
+    };
+    let refused = service.put_table_data(authenticated(writer, update.clone())).await.unwrap_err();
+    assert_eq!(refused.code(), Code::FailedPrecondition);
+    assert_eq!(refused.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(), common::grpc_error::REVIEW_REQUIRED_REASON);
+    assert_eq!(f.read("products", product, "price").await, "5.00");
+    assert_eq!(f.read("lines", line, "amount").await, "10.00");
+    assert_eq!(f.read("offers", offer, "total").await, "10.00");
+    let mut request = PutTableDataConfirmedRequest {
+        update: Some(update), owner_move: Some(Default::default()), ..Default::default()
+    };
+    let preview = service.preview_owner_move(authenticated(writer, request.clone())).await.unwrap().into_inner();
+    assert!(preview.owner.is_none());
+    if hidden {
+        assert_eq!(preview.hidden_records, 2);
+        assert!(preview.records.is_empty());
+    } else {
+        assert_eq!(preview.hidden_records, 0);
+        assert_eq!(preview.records.len(), 2);
+        for (table, id, column) in [
+            ("lines", line, "amount"), ("lines", line, "contribution"),
+            ("offers", offer, "total"), ("offers", offer, "posted"),
+        ] {
+            let row = preview.records.iter().find(|row| row.table_name == table && row.id == id).unwrap();
+            assert!(row.changes.iter().any(|change| change.column == column
+                && change.before == Some(money_cell("10.00", "EUR")) && change.after == Some(money_cell("14.00", "EUR"))));
+        }
+    }
+    assert_eq!(f.read("offers", offer, "total").await, "10.00");
+    request.owner_move.as_mut().unwrap().preview_token = preview.preview_token;
+    f.put("offers", offer, vec![("title", text("Changed"))]).await.unwrap();
+    let stale = service.put_table_data_confirmed(authenticated(writer, request.clone())).await.unwrap_err();
+    assert_eq!(stale.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(), common::grpc_error::ROW_STALE_REASON);
+    request.owner_move = Some(Default::default());
+    let preview = service.preview_owner_move(authenticated(writer, request.clone())).await.unwrap().into_inner();
+    request.owner_move.as_mut().unwrap().preview_token = preview.preview_token;
+    service.put_table_data_confirmed(authenticated(writer, request)).await.unwrap();
+    assert_eq!(f.read("products", product, "price").await, "7.00");
+    assert_eq!(f.read("lines", line, "amount").await, "14.00");
+    assert_eq!(f.read("offers", offer, "total").await, "14.00");
+    assert_eq!(f.read("offers", offer, "posted").await, "14.00");
+}
+
+#[tokio::test]
+#[serial_test::serial(db)]
+async fn payment_sums_and_lookups_inside_an_invoice_save_without_review() {
+    use super::lifecycle_policy_test::integer;
+    use crate::common::link_cell;
+    let f = Fixture::new().await;
+    f.define("invoices", vec![column("title", "text"), column("amount", "int"), column("paid", "int"), column("due", "int")]).await;
+    f.define("payments", vec![column("invoice", "link(invoices)"), column("paid", "int")]).await;
+    f.define("lines", vec![column("invoice", "link(invoices)"), column("quantity", "int")]).await;
+    f.define("details", vec![column("line", "link(lines)"), column("quantity", "int")]).await;
+    f.define("reminders", vec![column("invoice", "link(invoices)"), column("due", "int"), column("title", "text")]).await;
+    f.set_policy("details", owned_by("line")).await.unwrap();
+    f.set_policy("lines", owned_by("invoice")).await.unwrap();
+    formula(&f, "invoices", "paid", r#"(steel_related_aggregate "sum" "payments" "paid" "payments")"#).await;
+    formula(&f, "invoices", "due", r#"(decimal-sub (steel_get_column "amount") (steel_get_column "paid"))"#).await;
+    formula(&f, "details", "quantity", r#"(steel_get_column "line" "quantity")"#).await;
+    formula(&f, "reminders", "due", r#"(steel_get_column "invoice" "due")"#).await;
+    formula(&f, "reminders", "title", r#"(steel_get_column "invoice" "title")"#).await;
+    let invoice = f.post("invoices", vec![("amount", integer(100)), ("title", text("Draft"))]).await.unwrap();
+    let payment = f.post("payments", vec![("invoice", link_cell(invoice)), ("paid", integer(40))]).await.unwrap();
+    let reminder = f.post("reminders", vec![("invoice", link_cell(invoice))]).await.unwrap();
+    let line = f.post("lines", vec![("invoice", link_cell(invoice)), ("quantity", integer(2))]).await.unwrap();
+    let detail = f.post("details", vec![("line", link_cell(line))]).await.unwrap();
+    f.put("payments", payment, vec![("paid", integer(55))]).await.unwrap();
+    assert_eq!(f.read("invoices", invoice, "paid").await, "55");
+    assert_eq!(f.read("invoices", invoice, "due").await, "45");
+    assert_eq!(f.read("reminders", reminder, "due").await, "45");
+    f.put("invoices", invoice, vec![("title", text("Sent"))]).await.unwrap();
+    assert_eq!(f.read("reminders", reminder, "title").await, "Sent");
+    f.put("lines", line, vec![("quantity", integer(3))]).await.unwrap();
+    assert_eq!(f.read("details", detail, "quantity").await, "3");
+
+    let other = f.post("invoices", vec![("amount", integer(50))]).await.unwrap();
+    let refused = f.put("lines", line, vec![("invoice", link_cell(other))]).await.unwrap_err();
+    assert_eq!(refused.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(), common::grpc_error::REVIEW_REQUIRED_REASON);
+    f.move_owned("lines", line, "invoice", "invoices", other).await;
+    assert_eq!(f.read("lines", line, "invoice").await, other.to_string());
+}
+
 #[tokio::test]
 #[serial_test::serial(db)]
 async fn owner_move_rechecks_destination_revision_and_copied_values_under_lock() {
@@ -1686,42 +1839,48 @@ async fn owner_move_rechecks_destination_revision_and_copied_values_under_lock()
     let writer = crate::common::data_writer(&f.pool, &f.profile).await;
     let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
     let revision = f.revision("receipts", id).await;
-    let request = |destination_revision, product: &str| authenticated(writer, PutTableDataConfirmedRequest {
+    let request = |product: &str| authenticated(writer, PutTableDataConfirmedRequest {
         update: Some(PutTableDataRequest {
             profile_name: f.profile.clone(), table_name: "receipts".into(), id,
             data: common::cell_input::value_writes([("card".into(), link_cell(next))]), expected_revision: revision,
         }),
         expected_affected_profiles: Vec::new(),
         owner_move: Some(OwnerMoveReview {
-            owner: Some(OwnerDestination { id: next, revision: destination_revision }), preview_token: String::new(),
+            preview_token: String::new(),
             expected_values: [("item".into(), text(product))].into(),
         }),
     });
-    let old = f.revision("cards", next).await;
-    let mut unreviewed = request(old, "B").into_inner();
+    let mut unreviewed = request("B").into_inner();
     unreviewed.owner_move = None;
     let ordinary = unreviewed.update.clone().unwrap();
-    assert_code(service.put_table_data(authenticated(writer, ordinary)).await, Code::FailedPrecondition);
+    let refused = service.put_table_data(authenticated(writer, ordinary)).await.unwrap_err();
+    assert_eq!(refused.code(), Code::FailedPrecondition);
+    assert_eq!(refused.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(), common::grpc_error::REVIEW_REQUIRED_REASON);
     assert_code(service.put_table_data_confirmed(authenticated(writer, unreviewed)).await, Code::FailedPrecondition);
     assert_eq!(f.revision("receipts", id).await, revision);
     assert_eq!(f.read("receipts", id, "card").await, first.to_string());
+    let preview = service.preview_owner_move(request("B")).await.unwrap().into_inner();
+    assert_eq!(preview.owner, Some(OwnerMove { table_name: "cards".into(), old_id: first, new_id: next }));
+    let mut stale = request("B");
+    stale.get_mut().owner_move.as_mut().unwrap().preview_token = preview.preview_token;
     f.put("cards", next, vec![("product", text("C"))]).await.unwrap();
-    let current = f.revision("cards", next).await;
-    assert_code(service.preview_owner_move(request(old, "B")).await, Code::Aborted);
-    assert_code(service.preview_owner_move(request(current, "B")).await, Code::Aborted);
+    f.put("cards", next, vec![("product", text("B"))]).await.unwrap();
+    assert_code(service.put_table_data_confirmed(stale).await, Code::Aborted);
+    f.put("cards", next, vec![("product", text("C"))]).await.unwrap();
+    assert_code(service.preview_owner_move(request("B")).await, Code::Aborted);
     assert_eq!(f.read("receipts", id, "item").await, "A");
-    let preview = service.preview_owner_move(request(current, "C")).await.unwrap().into_inner();
+    let preview = service.preview_owner_move(request("C")).await.unwrap().into_inner();
     assert!(preview.changes.iter().any(|change| change.column == "item"
         && change.before == Some(text("A")) && change.after == Some(text("C"))));
     assert_eq!(f.read("receipts", id, "item").await, "A");
-    assert_code(service.put_table_data_confirmed(request(current, "C")).await, Code::Aborted);
-    let mut changed = request(current, "C");
+    assert_code(service.put_table_data_confirmed(request("C")).await, Code::Aborted);
+    let mut changed = request("C");
     let review = changed.get_mut().owner_move.as_mut().unwrap();
     review.preview_token = preview.preview_token.clone();
     review.expected_values.clear();
     assert_code(service.put_table_data_confirmed(changed).await, Code::Aborted);
     assert_eq!(f.read("receipts", id, "card").await, first.to_string());
-    let mut apply = request(current, "C");
+    let mut apply = request("C");
     apply.get_mut().owner_move.as_mut().unwrap().preview_token = preview.preview_token;
     service.put_table_data_confirmed(apply).await.unwrap();
     assert_eq!(f.read("receipts", id, "item").await, "C");
@@ -1751,14 +1910,12 @@ async fn review_stock_change(owned: bool) {
     let writer = crate::common::data_writer(&f.pool, &f.profile).await;
     let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
     let expected_revision = f.revision(&receipts, id).await;
-    let destination_revision = f.revision(cards, next).await;
     let request = |count, token: &str| authenticated(writer, PutTableDataConfirmedRequest {
         update: Some(PutTableDataRequest {
             profile_name: f.profile.clone(), table_name: receipts.clone(), id, expected_revision,
             data: common::cell_input::value_writes([("goods".into(), link_cell(next)), ("count".into(), integer(count))]),
         }),
         owner_move: Some(OwnerMoveReview {
-            owner: owned.then_some(OwnerDestination { id: next, revision: destination_revision }),
             preview_token: token.into(),
             ..Default::default()
         }),
@@ -1767,15 +1924,11 @@ async fn review_stock_change(owned: bool) {
     let mut unreviewed = request(80, "");
     unreviewed.get_mut().owner_move = None;
     assert_code(service.put_table_data_confirmed(unreviewed).await, Code::FailedPrecondition);
-    if owned {
-        let mut disguised = request(80, "");
-        disguised.get_mut().owner_move.as_mut().unwrap().owner = None;
-        assert!(service.preview_owner_move(disguised).await.is_err());
-    }
     let preview = service.preview_owner_move(request(80, "")).await.unwrap().into_inner();
-    assert_eq!(preview.ledgers.len(), 2);
+    assert_eq!(preview.owner, owned.then(|| OwnerMove { table_name: cards.clone(), old_id: first, new_id: next }));
+    assert_eq!(preview.records.len(), 2);
     for (card, balance) in [(first, 0), (next, 80)] {
-        let target = preview.ledgers.iter().find(|row| row.id == card).unwrap();
+        let target = preview.records.iter().find(|row| row.id == card).unwrap();
         assert!(target.changes.iter().any(|change| change.column == "stock"
             && change.after == Some(integer(balance))));
     }

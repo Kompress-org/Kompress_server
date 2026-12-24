@@ -10,6 +10,7 @@ use crate::{
     auth::rbac::{self, action},
     db::DatabaseContext,
     search::IndexCommand,
+    tables_data::write_transaction,
 };
 use common::proto::kompress::eshop::{self as api, eshop_server::Eshop};
 use common::field_type::{FieldPrecision, FieldType};
@@ -34,7 +35,7 @@ const STOCK_SCRIPT_DESCRIPTION: &str =
 fn movement_script() -> String {
     let delta = r#"(steel_get_column "shop_delta")"#;
     format!(
-        r#"(if (>= {delta} 0) (quantity-add "shop_variant_id" "{STOCK_LEDGER}" {delta}) (quantity-subtract "shop_variant_id" "{STOCK_LEDGER}" (abs {delta})))"#
+        r#"(if (decimal-gte {delta} 0) (quantity-add "shop_variant_id" "{STOCK_LEDGER}" {delta}) (quantity-subtract "shop_variant_id" "{STOCK_LEDGER}" (decimal-abs {delta})))"#
     )
 }
 
@@ -45,6 +46,7 @@ pub(super) async fn starter_tables(
     db: &DatabaseContext,
     profile: &str,
     connection: &storage::Connection,
+    actor: Uuid,
 ) -> Result<(), Status> {
     let profile = profile.to_string();
     let mut bindings = storage::bindings(db, connection.schema).await?;
@@ -156,10 +158,13 @@ pub(super) async fn starter_tables(
                 })
             })
             .collect::<Result<Vec<_>, Status>>()?;
-        let mut tx = db.begin().await.map_err(crate::error::internal)?;
-        storage::insert_binding(&mut tx, connection.schema, &resource.name, table, &fields)
-            .await?;
-        tx.commit().await.map_err(crate::error::internal)?;
+        write_transaction::retry(|| async {
+            let mut tx = write_transaction::begin(db).await?;
+            storage::insert_binding(&mut tx, connection.schema, &resource.name, table, &fields)
+                .await?;
+            write_transaction::commit(tx, Some(actor)).await
+        })
+        .await?;
         if resource.name == MOVEMENTS {
             crate::table_script::post_table_script(
                 db,
@@ -454,6 +459,7 @@ impl Eshop for EshopService {
     ) -> Result<Response<api::Workspace>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let role = rbac::role_of(&self.db_pool, &request).await?;
+        let actor = rbac::claims(&request)?.sub;
         let input = request.into_inner();
         let schema = storage::scope(&self.db_pool, &input.profile_name).await?;
         let _lock = sync::lock(&self.db_pool, schema).await?;
@@ -470,58 +476,10 @@ impl Eshop for EshopService {
                 "server-109344d51d1a",
             ));
         }
-        let mut shop_lock = self.db_pool.begin().await.map_err(crate::error::internal)?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 486735))")
-            .bind(&manifest.instance_id)
-            .execute(&mut *shop_lock)
-            .await
-            .map_err(crate::error::internal)?;
-        let linked: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM shops WHERE instance_id = $1 AND schema_id <> $2)")
-            .bind(&manifest.instance_id).bind(schema).fetch_one(&mut *shop_lock).await.map_err(crate::error::internal)?;
-        if linked {
-            return Err(crate::i18n::status(
-                tonic::Code::FailedPrecondition,
-                "server-3e08c4b0c5d3",
-            ));
-        }
-        let current = sqlx::query(
-            "SELECT instance_id, row_revision FROM shops WHERE schema_id = $1",
-        )
-        .bind(schema)
-        .fetch_optional(&self.db_pool)
-        .await
-        .map_err(crate::error::internal)?;
-        let expected = model::number(&input.expected_revision)?;
-        if let Some(current) = current {
-            if current
-                .try_get::<i64, _>("row_revision")
-                .map_err(crate::error::internal)?
-                != expected
-            {
-                return Err(crate::i18n::status(tonic::Code::Aborted, "server-3a56786ef056"));
-            }
-            if current
-                .try_get::<String, _>("instance_id")
-                .map_err(crate::error::internal)?
-                != manifest.instance_id
-            {
-                return Err(crate::i18n::status(
-                    tonic::Code::FailedPrecondition,
-                    "server-9a95f691fd59",
-                ));
-            }
-            sqlx::query("UPDATE shops SET endpoint = $2, token = $3, manifest = $4, currency = $5, row_revision = row_revision + 1 WHERE schema_id = $1")
-                .bind(schema).bind(&input.endpoint).bind(&input.token).bind(serde_json::to_value(&manifest).map_err(crate::error::internal)?).bind(currency.iso_alpha_code)
-                .execute(&self.db_pool).await.map_err(crate::error::internal)?;
-        } else {
-            if expected != 0 {
-                return Err(crate::i18n::status(tonic::Code::Aborted, "server-3a56786ef056"));
-            }
-            sqlx::query("INSERT INTO shops (schema_id, endpoint, token, instance_id, manifest, currency) VALUES ($1, $2, $3, $4, $5, $6)")
-                .bind(schema).bind(&input.endpoint).bind(&input.token).bind(&manifest.instance_id).bind(serde_json::to_value(&manifest).map_err(crate::error::internal)?).bind(currency.iso_alpha_code)
-                .execute(&self.db_pool).await.map_err(crate::error::internal)?;
-        }
-        shop_lock.commit().await.map_err(crate::error::internal)?;
+        write_transaction::retry(|| {
+            storage::connect_attempt(&self.db_pool, schema, &input, &manifest, currency, actor)
+        })
+        .await?;
         Ok(Response::new(
             self.workspace(&input.profile_name, &role).await?,
         ))
@@ -533,10 +491,11 @@ impl Eshop for EshopService {
     ) -> Result<Response<api::Workspace>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let role = rbac::role_of(&self.db_pool, &request).await?;
+        let actor = rbac::claims(&request)?.sub;
         let profile = request.into_inner().profile_name;
         let connection = storage::connection(&self.db_pool, &profile).await?;
         let _lock = sync::lock(&self.db_pool, connection.schema).await?;
-        starter_tables(&self.db_pool, &profile, &connection).await?;
+        starter_tables(&self.db_pool, &profile, &connection, actor).await?;
         Ok(Response::new(self.workspace(&profile, &role).await?))
     }
 
@@ -721,36 +680,39 @@ impl Eshop for EshopService {
                 api::Resolution::UseShop | api::Resolution::UseErp => {
                     // Accept the shop's state as the new common ground; with UseErp the
                     // ERP values are then sent over it, guarded by the shop's version.
-                    let mut tx = self.db_pool.begin().await.map_err(crate::error::internal)?;
-                    let row_id: Option<i64> = sqlx::query_scalar(
-                        "UPDATE shop_syncs SET shop_revision = $4, baseline = $5,
-                        erp_revision = CASE WHEN $6 THEN NULL ELSE erp_revision END
-                        WHERE schema_id = $1 AND resource = $2 AND shop_key = $3 RETURNING row_id",
-                    )
-                    .bind(connection.schema)
-                    .bind(&change.resource)
-                    .bind(&change.key)
-                    .bind(version)
-                    .bind(serde_json::to_value(&change.data).map_err(crate::error::internal)?)
-                    .bind(resolution == api::Resolution::UseErp)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(crate::error::internal)?
-                    .flatten();
-                    sqlx::query("UPDATE eshop_inbox SET state = 'applied', explanation = NULL WHERE id = $1")
-                        .bind(event).execute(&mut *tx).await.map_err(crate::error::internal)?;
-                    if let (api::Resolution::UseErp, Some(row_id)) = (resolution, row_id) {
-                        sync::mark(
-                            &mut tx,
-                            connection.schema,
-                            table_id,
-                            row_id,
-                            &change.resource,
-                            Some(actor),
+                    write_transaction::retry(|| async {
+                        let mut tx = write_transaction::begin(&self.db_pool).await?;
+                        let row_id: Option<i64> = sqlx::query_scalar(
+                            "UPDATE shop_syncs SET shop_revision = $4, baseline = $5,
+                            erp_revision = CASE WHEN $6 THEN NULL ELSE erp_revision END
+                            WHERE schema_id = $1 AND resource = $2 AND shop_key = $3 RETURNING row_id",
                         )
-                        .await?;
-                    }
-                    tx.commit().await.map_err(crate::error::internal)?;
+                        .bind(connection.schema)
+                        .bind(&change.resource)
+                        .bind(&change.key)
+                        .bind(version)
+                        .bind(serde_json::to_value(&change.data).map_err(crate::error::internal)?)
+                        .bind(resolution == api::Resolution::UseErp)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .map_err(crate::error::internal)?
+                        .flatten();
+                        sqlx::query("UPDATE eshop_inbox SET state = 'applied', explanation = NULL WHERE id = $1")
+                            .bind(event).execute(&mut *tx).await.map_err(crate::error::internal)?;
+                        if let (api::Resolution::UseErp, Some(row_id)) = (resolution, row_id) {
+                            sync::mark(
+                                &mut tx,
+                                connection.schema,
+                                table_id,
+                                row_id,
+                                &change.resource,
+                                Some(actor),
+                            )
+                            .await?;
+                        }
+                        write_transaction::commit(tx, Some(actor)).await
+                    })
+                    .await?;
                 }
                 api::Resolution::Unspecified => {
                     return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6fb055c11fce"));

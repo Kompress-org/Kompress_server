@@ -2,6 +2,7 @@ use common::field_type::{AccountingField, FieldType};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tonic::Status;
 
+use super::posting::PostingOutput;
 use crate::column_types::storage::Storage;
 use crate::capabilities::contracts::{
     Capability, RowContext, RowInput, RowMutation, RowPhase, RowResponse, TableGroup,
@@ -10,7 +11,6 @@ use crate::capabilities::contracts::{
 #[derive(Clone, Copy)]
 pub(crate) struct AccountingCapability;
 
-pub(crate) struct PostingOutput(Option<i64>);
 pub(crate) struct AccountDefinitionNumber(String);
 
 pub(super) fn posting_reference(
@@ -594,6 +594,19 @@ impl Capability for AccountingCapability {
         None
     }
 
+    async fn posted_columns(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table_id: i64,
+    ) -> Result<Vec<String>, Status> {
+        let Some(fields) = super::accounting_columns(tx, table_id).await? else {
+            return Ok(Vec::new());
+        };
+        let mut posted = vec![fields.name, fields.account, fields.tax_point_date, fields.debit, fields.credit];
+        posted.extend(fields.accounting_amount);
+        Ok(posted)
+    }
+
     async fn row(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -684,35 +697,38 @@ impl Capability for AccountingCapability {
                     table.table_definition_id,
                 )
                 .await?;
-                let journal_id = if mutation == RowMutation::Insert {
+                let output = if mutation == RowMutation::Insert {
                     super::post_after_insert(
                         tx,
                         table.schema_id,
                         table.table_definition_id,
-                        table.table_name,
-                        table.qualified_table,
                         record_id()?,
                         context.revision,
-                        context.actor_id,
                     )
                     .await?
                 } else {
+                    use super::posting::SourceChange;
+                    let changed = context.changes.is_some_and(|changes| changes.iter().any(|(column, value)|
+                        !value.same_value(context.previous.and_then(|previous| previous.get(column)).unwrap_or(&crate::catalog::shared::cell::Cell::Empty))));
+                    let change = if !changed {
+                        SourceChange::Unchanged
+                    } else if context.result_refresh {
+                        SourceChange::Refresh
+                    } else {
+                        SourceChange::Edit
+                    };
                     super::repost_after_update(
                         tx,
                         table.schema_id,
                         table.table_definition_id,
-                        table.table_name,
-                        table.qualified_table,
                         record_id()?,
                         context.revision,
                         context.previous,
-                        context.changes.is_some_and(|changes| changes.iter().any(|(column, value)|
-                            !value.same_value(context.previous.and_then(|previous| previous.get(column)).unwrap_or(&crate::catalog::shared::cell::Cell::Empty)))),
-                        context.actor_id,
+                        change,
                     )
                     .await?
                 };
-                return Ok(Some(PostingOutput(journal_id)));
+                return Ok(Some(output));
             }
         }
         Ok(None)
@@ -722,10 +738,10 @@ impl Capability for AccountingCapability {
         match response {
             RowResponse::Insert(response) => response
                 .module_records
-                .extend(output.0.map(posting_reference)),
+                .extend(output.journal_id.map(posting_reference)),
             RowResponse::Update(response) => response
                 .module_records
-                .extend(output.0.map(posting_reference)),
+                .extend(output.journal_id.map(posting_reference)),
         }
     }
 }
@@ -741,7 +757,7 @@ mod tests {
         let registry = crate::capabilities::registry();
         let mut output = vec![crate::capabilities::ModuleWriteOutput::Accounting(
             AccountingCapability,
-            PostingOutput(Some(42)),
+            PostingOutput { journal_id: Some(42), changed: None },
         )];
         let mut inserted = PostTableDataResponse::default();
         let mut updated = PutTableDataResponse::default();
@@ -758,7 +774,7 @@ mod tests {
 
         output.push(crate::capabilities::ModuleWriteOutput::Accounting(
             AccountingCapability,
-            PostingOutput(None),
+            PostingOutput::default(),
         ));
         registry.decorate_response(&output, &mut RowResponse::Insert(&mut inserted));
         registry.decorate_response(&output, &mut RowResponse::Update(&mut updated));

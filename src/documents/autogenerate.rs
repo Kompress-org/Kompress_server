@@ -266,7 +266,7 @@ pub(super) async fn preserve_reviewed_sources(
     use crate::catalog::shared::table_resolution::resolve_visible_table;
     use crate::tables_data::operations::row_versioning::preserve_row_in_tx;
 
-    let stale = || crate::i18n::status(tonic::Code::Aborted, "server-eaf7a715ee6a");
+    let stale = || crate::modules::stale_change(crate::i18n::status(tonic::Code::Aborted, "server-eaf7a715ee6a"));
     let mut tables = BTreeMap::new();
     let mut locked = HashSet::new();
     for record in &draft.source_records {
@@ -725,8 +725,13 @@ fn cell(
     let name = column.physical_name.as_str();
     use crate::catalog::shared::cell::Cell;
     let include_currency = column.field_type.is_money() && matches!(money, MoneyOutput::WithCurrency);
-    if let Some(captured) = position.and_then(|p| p.cells.get(name)) {
-        return document_value(captured.read(column)?, include_currency);
+    if let Some(pin) = position {
+        if let Some(captured) = pin.cells.get(name) {
+            return document_value(captured.read(column)?, include_currency);
+        }
+        if pin.versioned.as_ref().is_some_and(|names| !names.contains(name)) {
+            return document_value(Cell::Empty, include_currency);
+        }
     }
     let currency = crate::column_types::row_currency::currency_on_row(
         row, &column.field_type, column.currency.as_deref(), &column.row_currency,

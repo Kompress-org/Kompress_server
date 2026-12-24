@@ -33,10 +33,10 @@ async fn setup_test_schema(pool: &DatabaseContext, profile_name: &str, table_nam
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
+                exchange_rate: None,
                 required: false,
                 unique: false,
                 quantity_ledger: false,
@@ -50,10 +50,10 @@ async fn setup_test_schema(pool: &DatabaseContext, profile_name: &str, table_nam
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
+                exchange_rate: None,
                 required: false,
                 unique: false,
                 quantity_ledger: false,
@@ -67,10 +67,10 @@ async fn setup_test_schema(pool: &DatabaseContext, profile_name: &str, table_nam
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
+                exchange_rate: None,
                 required: false,
                 unique: false,
                 quantity_ledger: false,
@@ -84,10 +84,10 @@ async fn setup_test_schema(pool: &DatabaseContext, profile_name: &str, table_nam
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
+                exchange_rate: None,
                 required: false,
                 unique: false,
                 quantity_ledger: false,
@@ -208,16 +208,7 @@ async fn create_initial_record(
             ); // Fixed!
         }
         ("test_put_errors", "error_test") => {
-            // For error test: we don't want to trigger the script during creation
-            // so we create without scripts first, then add scripts later. The
-            // target column 'total' is left NULL so the "column already has data"
-            // guard allows attaching the script afterwards.
-            data.insert(
-                "price".to_string(),
-                ProtoValue {
-                    kind: Some(Kind::Decimal("10.00".to_string())),
-                },
-            );
+            // Leave price empty so the division runs on the PUT, not on formula save.
             data.insert(
                 "quantity".to_string(),
                 ProtoValue {
@@ -522,10 +513,10 @@ async fn test_put_advanced_math_functions(pool: sqlx::PgPool) {
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
+                exchange_rate: None,
                 required: false,
                 unique: false,
                 quantity_ledger: false,
@@ -539,10 +530,10 @@ async fn test_put_advanced_math_functions(pool: sqlx::PgPool) {
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
+                exchange_rate: None,
                 required: false,
                 unique: false,
                 quantity_ledger: false,
@@ -556,10 +547,10 @@ async fn test_put_advanced_math_functions(pool: sqlx::PgPool) {
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
+                exchange_rate: None,
                 required: false,
                 unique: false,
                 quantity_ledger: false,
@@ -692,10 +683,10 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
+                exchange_rate: None,
                 required: false,
                 unique: false,
                 quantity_ledger: false,
@@ -709,10 +700,10 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
+                exchange_rate: None,
                 required: false,
                 unique: false,
                 quantity_ledger: false,
@@ -726,10 +717,10 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
+                exchange_rate: None,
                 required: false,
                 unique: false,
                 quantity_ledger: false,
@@ -743,10 +734,10 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
+                exchange_rate: None,
                 required: false,
                 unique: false,
                 quantity_ledger: false,
@@ -760,10 +751,10 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
+                exchange_rate: None,
                 required: false,
                 unique: false,
                 quantity_ledger: false,
@@ -941,15 +932,16 @@ async fn test_put_partial_update_with_validation(pool: sqlx::PgPool) {
         expected_revision: 1,
     };
 
-    // This should fail because script would change total value (Case B: implicit change detection)
-    let result = put_table_data(&pool, put_request, &indexer_tx).await;
-    assert!(result.is_err());
-    let error = result.unwrap_err();
-    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-    let msg = error.message();
-    assert!(msg.contains("Script for column 'total' was triggered"));
-    assert!(msg.contains("from '10.00' to '50.00'"));
-    assert!(msg.contains("include 'total' in your update request")); // Full change detection msg
+    let updated = put_table_data(&pool, put_request, &indexer_tx).await.unwrap();
+    let row = server::tables_data::get_table_data(
+        &pool,
+        common::proto::kompress::tables_data::GetTableDataRequest {
+            profile_name: "test_put_partial".into(),
+            table_name: "invoice".into(),
+            id: record_id,
+        },
+    ).await.unwrap();
+    assert_eq!(row.data["total"], "50.00");
 
     let mut failing_update_data = HashMap::new();
     failing_update_data.insert(
@@ -970,7 +962,7 @@ async fn test_put_partial_update_with_validation(pool: sqlx::PgPool) {
         table_name: "invoice".to_string(),
         id: record_id,
         data: value_writes(failing_update_data),
-        expected_revision: 1,
+        expected_revision: updated.row_revision,
     };
 
     let result = put_table_data(&pool, failing_put_request, &indexer_tx).await;
@@ -1117,10 +1109,10 @@ async fn test_decimal_precision_behavior(pool: sqlx::PgPool) {
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
+                exchange_rate: None,
                 required: false,
                 unique: false,
                 quantity_ledger: false,
@@ -1134,10 +1126,10 @@ async fn test_decimal_precision_behavior(pool: sqlx::PgPool) {
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
+                exchange_rate: None,
                 required: false,
                 unique: false,
                 quantity_ledger: false,
@@ -1151,10 +1143,10 @@ async fn test_decimal_precision_behavior(pool: sqlx::PgPool) {
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
+                exchange_rate: None,
                 required: false,
                 unique: false,
                 quantity_ledger: false,
@@ -1293,10 +1285,10 @@ async fn setup_test_schema_via_handler(
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
+                exchange_rate: None,
                 required: false,
                 unique: false,
                 quantity_ledger: false,
@@ -1310,10 +1302,10 @@ async fn setup_test_schema_via_handler(
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
+                exchange_rate: None,
                 required: false,
                 unique: false,
                 quantity_ledger: false,
@@ -1327,10 +1319,10 @@ async fn setup_test_schema_via_handler(
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
+                exchange_rate: None,
                 required: false,
                 unique: false,
                 quantity_ledger: false,
@@ -1344,10 +1336,10 @@ async fn setup_test_schema_via_handler(
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
+                exchange_rate: None,
                 required: false,
                 unique: false,
                 quantity_ledger: false,

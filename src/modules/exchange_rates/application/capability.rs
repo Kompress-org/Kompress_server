@@ -6,6 +6,7 @@ use tonic::Status;
 use crate::capabilities::contracts::{
     Capability, RowContext, RowInput, RowMutation, RowPhase, TableGroup,
 };
+use crate::column_types::exchange_rate;
 use crate::column_types::registry::ColumnTypeSpec;
 use crate::column_types::storage::Storage;
 
@@ -38,9 +39,17 @@ impl Capability for ExchangeRatesCapability {
         super::currency_sources::COLUMN_TYPES
     }
 
+    fn expand_column(
+        &self,
+        column: &crate::table_definition::models::ColumnDeclaration,
+        context: &mut crate::capabilities::contracts::ExpansionContext<'_>,
+    ) -> Result<Option<Vec<crate::table_definition::models::ExpandedColumn>>, Status> {
+        exchange_rate::expand(column, context)
+    }
+
     fn uses_definition(&self, request: &crate::table_definition::models::TableDefinitionRequest) -> bool {
         request.columns.iter().any(|column| {
-            column.conversion.is_some()
+            column.exchange_rate.is_some()
                 || self
                     .column_types()
                     .iter()
@@ -54,11 +63,6 @@ impl Capability for ExchangeRatesCapability {
 
     fn validation_type(&self, field_type: &FieldType) -> Option<Storage> {
         super::currency_sources::storage_type(field_type)
-    }
-
-    fn intrinsic_options(&self, field_type: &FieldType) -> Option<crate::capabilities::contracts::IntrinsicOptions> {
-        if *field_type != FieldType::ExchangeRates(common::field_type::ExchangeRatesField::RateMode) { return None; }
-        Some(crate::capabilities::contracts::IntrinsicOptions { values: &["none", "date", "rate", "date_and_rate"], case_insensitive: false })
     }
 
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
@@ -88,6 +92,24 @@ impl Capability for ExchangeRatesCapability {
         context: crate::capabilities::contracts::ModuleContext<'_>,
     ) -> Result<(), Status> {
         self.activate(tx, context).await
+    }
+
+    async fn validate_deactivation(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        context: crate::capabilities::contracts::ModuleContext<'_>,
+    ) -> Result<(), Status> {
+        let used = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM table_definition_columns c
+               JOIN table_definitions t ON t.id = c.table_definition_id
+               WHERE t.schema_id = $1 AND c.generated_role = $2) AS "used!""#,
+            context.schema_id, crate::table_definition::models::companion_role::EXCHANGE_RATE,
+        ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        if used {
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-de9e7412d863",
+                &[("v0", self.id().into()), ("v1", context.profile_name.into())]));
+        }
+        Ok(())
     }
 
     fn row_write_tables(&self) -> &'static [&'static str] {
@@ -156,6 +178,15 @@ impl Capability for ExchangeRatesCapability {
         connection: &mut sqlx::PgConnection,
         table_definition_id: i64,
     ) -> Result<Vec<(i64, crate::capabilities::contracts::ColumnRestrictions)>, Status> {
+        use crate::table_definition::models::companion_role::{EXCHANGE_RATE, EXCHANGE_RATE_DATE};
+        let bindings = sqlx::query!(
+            r#"SELECT parent.id, child.generated_role AS "role!"
+               FROM table_definition_columns child
+               JOIN table_definition_columns parent ON parent.table_definition_id = child.table_definition_id
+                 AND parent.physical_name = child.generated_from_physical_column
+               WHERE child.table_definition_id = $1 AND child.generated_role IN ($2, $3)"#,
+            table_definition_id, EXCHANGE_RATE, EXCHANGE_RATE_DATE,
+        ).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
         let columns = sqlx::query!(
             r#"SELECT column_definition.id, column_definition.physical_name
                    FROM table_definition_columns column_definition
@@ -196,14 +227,23 @@ impl Capability for ExchangeRatesCapability {
                     },
                 )
             })
+            .chain(bindings.into_iter().map(|binding| (binding.id, crate::capabilities::contracts::ColumnRestrictions {
+                required: binding.role == EXCHANGE_RATE_DATE,
+                remove_error: Some("server-exchange-rate-definition"),
+                ..Default::default()
+            })))
             .collect())
     }
 
     fn prepare_definition(
         &self,
         request: &mut TableDefinitionRequest,
-        _global: bool,
+        global: bool,
     ) -> Result<Option<Self::DefinitionState>, Status> {
+        let mut rates = request.columns.iter().filter(|column| column.field_type == exchange_rate::KIND);
+        if rates.next().is_some() && (global || rates.next().is_some()) {
+            return Err(exchange_rate::invalid_definition());
+        }
         if reserved(&request.table_name) {
             return Err(crate::i18n::status_args(
                 tonic::Code::FailedPrecondition,

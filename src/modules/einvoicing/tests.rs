@@ -133,11 +133,15 @@ pub(super) mod database {
     use crate::modules::xml::tests::database::{PROFILE, setup};
 
     const UBL: &str = "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2";
+    const UBL_CREDIT_NOTE: &str = "urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2";
     const CAC: &str = "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2";
     const CBC: &str = "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2";
     const FORMAT: &str = "Peppol BIS Billing 3.0 (SK eFaktúra)";
     const MAPPING: &str = "Peppol invoice";
     pub(in crate::modules::einvoicing) const CHANNEL: &str = "eFaktúra";
+    const CREDIT_NOTE_FORMAT: &str = "Peppol BIS Billing 3.0 credit note (SK eFaktúra)";
+    const CREDIT_NOTE_MAPPING: &str = "Peppol credit note";
+    const CREDIT_NOTE_CHANNEL: &str = "eFaktúra dobropis";
 
     fn node(path: &str, column: &str) -> xml_api::XmlMappingNode {
         xml_api::XmlMappingNode {
@@ -233,7 +237,14 @@ pub(super) mod database {
     fn amount(path: &str, column: &str) -> [xml_api::XmlMappingNode; 2] {
         [
             node(path, column),
-            constant(&format!("{path}/@currencyID"), "EUR"),
+            xml_api::XmlMappingNode {
+                direction: xml_api::XmlDirection::Export.into(),
+                ..if path.starts_with("cac:InvoiceLine/") || path.starts_with("cac:TaxTotal/cac:TaxSubtotal/") {
+                    linked(&format!("{path}/@currencyID"), "Invoice", "Currency code", "")
+                } else {
+                    node(&format!("{path}/@currencyID"), "Currency code")
+                }
+            },
         ]
     }
 
@@ -252,7 +263,7 @@ pub(super) mod database {
             node("cbc:DueDate", "Due date"),
             with_default("cbc:InvoiceTypeCode", "Type code", "380"),
             node("cbc:Note", "Note"),
-            with_default("cbc:DocumentCurrencyCode", "Currency code", "EUR"),
+            node("cbc:DocumentCurrencyCode", "Currency code"),
             node("cbc:BuyerReference", "Buyer reference"),
             node("cac:OrderReference/cbc:ID", "Order reference"),
             node("cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID", "Original invoice number"),
@@ -462,35 +473,114 @@ pub(super) mod database {
         }
     }
 
+    fn credit_note_path(path: &str) -> String {
+        path.replace("InvoiceLine", "CreditNoteLine")
+            .replace("InvoicedQuantity", "CreditedQuantity")
+            .replace("InvoiceTypeCode", "CreditNoteTypeCode")
+    }
+
+    /// The invoice under the names a credit note uses. Its money goes back, so
+    /// it says neither when nor where to pay.
+    fn credit_note_mapping(profile: &str) -> xml_api::XmlMapping {
+        let mut mapping = peppol_mapping(profile);
+        mapping.name = CREDIT_NOTE_MAPPING.into();
+        mapping.table_name = "einvoice_credit_notes".into();
+        mapping.root_element = "CreditNote".into();
+        mapping.namespaces[0].uri = UBL_CREDIT_NOTE.into();
+        mapping.nodes.retain(|node| {
+            !["cbc:DueDate", "cac:Delivery/", "cac:PaymentMeans/"].iter().any(|path| node.path.starts_with(path))
+        });
+        for node in &mut mapping.nodes {
+            node.path = credit_note_path(&node.path);
+            if node.path == "cbc:CreditNoteTypeCode" {
+                *node = constant("cbc:CreditNoteTypeCode", "381");
+            }
+            if node.via_column == "Invoice" {
+                node.via_column = "Credit note".into();
+            }
+            if !node.repeat_table.is_empty() {
+                node.repeat_table = node.repeat_table.replace("einvoice_", "einvoice_credit_note_");
+                node.column = "Credit note".into();
+            }
+        }
+        mapping
+    }
+
+    fn credit_note_format() -> api::Format {
+        let mut format = peppol_format();
+        format.name = CREDIT_NOTE_FORMAT.into();
+        format.description = format.description.replace("3.0 invoice", "3.0 credit note");
+        format.root_element = "CreditNote".into();
+        format.namespaces[0].uri = UBL_CREDIT_NOTE.into();
+        for rule in &mut format.rules {
+            rule.path = credit_note_path(&rule.path);
+            if rule.path == "cbc:CreditNoteTypeCode" && !rule.required {
+                *rule = super::rule(&rule.path, false, &["381"], api::Severity::Error);
+            }
+        }
+        for path in ["cac:BillingReference", "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID"] {
+            format.rules.push(api::Rule {
+                message: "A credit note must name the original invoice (§ 71(2) of the VAT Act)".into(),
+                ..super::rule(path, true, &[], api::Severity::Error)
+            });
+        }
+        // § 85o(6)(c): due 15 days after the end of the month in which the
+        // reason arose, and the document does not say when that was.
+        format.deadline_path = String::new();
+        format.deadline_days = 0;
+        format
+    }
+
     const RECEIVED: &str = "inbox_invoices";
     const RECEIVED_INVOICE: &str = "Peppol invoice (received)";
     const RECEIVED_CREDIT_NOTE: &str = "Peppol credit note (received)";
 
-    /// Every amount is in EUR and rounds to cents in its column. A unit price
-    /// may be finer than a cent, so it keeps the decimals it was given.
-    /// A column whose type is `VAT row` shows the value of that link's row.
+    /// All amounts round in the document currency except the unit price,
+    /// which keeps the decimals it was given.
+    /// A column whose type is `Link > Column` shows that value of the link's row.
+    /// A `copied link(table)` keeps the row as it was when it was picked, and the
+    /// user may type over its values. Only a link cannot be typed over.
     async fn create_table(db: &DatabaseContext, name: &str, columns: &[(&str, &str)]) {
+        use common::proto::kompress::common::CurrencyFill;
+        let (fill, link) = match name {
+            "einvoices" => (CurrencyFill::DefaultFromSource, "Seller"),
+            "einvoice_credit_notes" => (CurrencyFill::DefaultFromSource, "Original invoice"),
+            "einvoice_lines" | "einvoice_vat" => (CurrencyFill::LockedToSource, "Invoice"),
+            _ => (CurrencyFill::LockedToSource, "Credit note"),
+        };
+        let currency = || td::RowCurrencyDefinition {
+            column: "Currency code".into(),
+            fill: fill.into(),
+            source_link_column: link.into(),
+            source_column: "Currency code".into(),
+        };
         let columns = columns
             .iter()
             .map(|(name, field_type)| {
-                if *field_type == "VAT row" {
+                let mode = |copied| if copied { td::LinkMode::Copied } else { td::LinkMode::Lookup }.into();
+                if let Some((link, source)) = field_type.split_once(" > ") {
+                    let copied = link.starts_with("Original");
                     return td::ColumnDefinition {
                         name: name.to_string(),
+                        row_currency: (*name == "Unit price").then(currency),
                         linked_value: Some(td::LinkedValueDefinition {
-                            link_column: field_type.to_string(),
-                            source_column: name.to_string(),
-                            ..Default::default()
+                            link_column: link.into(),
+                            source_column: source.into(),
+                            mode: mode(copied),
+                            overridable: copied && !matches!(source, "Seller" | "Buyer"),
                         }),
                         ..Default::default()
                     };
                 }
+                let copied = field_type.strip_prefix("copied ");
                 let mut column = td::ColumnDefinition {
                     name: name.to_string(),
-                    field_type: field_type.to_string(),
+                    field_type: copied.unwrap_or(field_type).into(),
+                    link_mode: mode(copied.is_some()),
                     ..Default::default()
                 };
                 if *field_type == "money" {
-                    column.currency = "EUR".into();
+                    column.row_currency = Some(currency());
                 }
                 if *field_type == "money" && *name != "Unit price" {
                     column.rounding = td::MoneyRounding::HalfUp.into();
@@ -511,38 +601,38 @@ pub(super) mod database {
         .unwrap();
     }
 
-    /// The amount columns are in EUR, so an invoice in another currency must
-    /// not be saved as if it were.
-    async fn only_in_eur(db: &DatabaseContext) {
+    async fn require_currency(db: &DatabaseContext, table: &str) {
         use crate::table_validation::repo;
-        use common::proto::kompress::table_validation::{AllowedValues, FieldValidation};
+        use common::proto::kompress::table_validation::FieldValidation;
 
         let mut tx = db.begin().await.unwrap();
-        let table = repo::get_table_def_id(&mut *tx, PROFILE, "einvoices").await.unwrap();
+        let table = repo::get_table_def_id(&mut *tx, PROFILE, table).await.unwrap();
         let column = repo::resolve_column_alias(&mut *tx, table, "Currency code").await.unwrap().unwrap();
         let rule = FieldValidation {
             data_key: column.clone(),
-            allowed_values: Some(AllowedValues {
-                values: vec!["EUR".into()],
-                allow_empty: true,
-                case_insensitive: false,
-            }),
+            required: true,
             ..Default::default()
         };
-        repo::store_field_validation(&mut tx, table, &column, rule, repo::RequiredSettingSource::Unchanged, None)
+        repo::store_field_validation(&mut tx, table, &column, rule, repo::RequiredSettingSource::User, None)
             .await
             .unwrap();
         tx.commit().await.unwrap();
     }
 
     /// Rounding belongs to the columns, so no formula rounds.
-    const FORMULAS: [(&str, &str, &str); 6] = [
+    const FORMULAS: [(&str, &str, &str); 12] = [
         ("einvoice_lines", "Line amount", r#"(money-mul (steel_get_column "Unit price") (steel_get_column "Quantity"))"#),
         ("einvoice_vat", "Taxable amount", r#"(steel_related_aggregate "sum" "einvoice_lines" "Line amount" "einvoice_lines")"#),
         ("einvoice_vat", "Tax amount", r#"(money-mul (steel_get_column "Taxable amount") (decimal-div (steel_get_column "VAT rate") 100))"#),
         ("einvoices", "Tax exclusive total", r#"(steel_related_aggregate "sum" "einvoice_vat" "Taxable amount" "einvoice_vat")"#),
         ("einvoices", "Tax total", r#"(steel_related_aggregate "sum" "einvoice_vat" "Tax amount" "einvoice_vat")"#),
         ("einvoices", "Tax inclusive total", r#"(money-add (steel_get_column "Tax exclusive total") (steel_get_column "Tax total"))"#),
+        ("einvoice_credit_note_lines", "Line amount", r#"(money-mul (steel_get_column "Unit price") (steel_get_column "Quantity"))"#),
+        ("einvoice_credit_note_vat", "Taxable amount", r#"(steel_related_aggregate "sum" "einvoice_credit_note_lines" "Line amount" "einvoice_credit_note_lines")"#),
+        ("einvoice_credit_note_vat", "Tax amount", r#"(money-mul (steel_get_column "Taxable amount") (decimal-div (steel_get_column "VAT rate") 100))"#),
+        ("einvoice_credit_notes", "Tax exclusive total", r#"(steel_related_aggregate "sum" "einvoice_credit_note_vat" "Taxable amount" "einvoice_credit_note_vat")"#),
+        ("einvoice_credit_notes", "Tax total", r#"(steel_related_aggregate "sum" "einvoice_credit_note_vat" "Tax amount" "einvoice_credit_note_vat")"#),
+        ("einvoice_credit_notes", "Tax inclusive total", r#"(money-add (steel_get_column "Tax exclusive total") (steel_get_column "Tax total"))"#),
     ];
 
     /// Builds the SK eFaktúra setup through the generic APIs only. The bundled
@@ -553,6 +643,7 @@ pub(super) mod database {
             "einvoice_parties",
             &[
                 ("Name", "text"),
+                ("Currency code", "currency"),
                 ("Registration ID", "text"),
                 ("Tax ID", "text"),
                 ("VAT ID", "text"),
@@ -574,7 +665,6 @@ pub(super) mod database {
                 ("Due date", "date"),
                 ("Delivery date", "date"),
                 ("Type code", "text"),
-                ("Currency code", "text"),
                 ("Buyer reference", "text"),
                 ("Order reference", "text"),
                 ("Original invoice number", "text"),
@@ -617,12 +707,65 @@ pub(super) mod database {
                 ("Unit price", "money"),
                 ("Line amount", "money"),
                 ("VAT row", "link(einvoice_vat)"),
-                ("VAT category", "VAT row"),
-                ("VAT rate", "VAT row"),
+                ("VAT category", "VAT row > VAT category"),
+                ("VAT rate", "VAT row > VAT rate"),
             ],
         )
         .await;
-        only_in_eur(db).await;
+        create_table(
+            db,
+            "einvoice_credit_notes",
+            &[
+                ("Number", "text"),
+                ("Issue date", "date"),
+                ("Original invoice", "copied link(einvoices)"),
+                ("Original invoice number", "Original invoice > Number"),
+                ("Original issue date", "Original invoice > Issue date"),
+                ("Seller", "Original invoice > Seller"),
+                ("Buyer", "Original invoice > Buyer"),
+                ("Buyer reference", "Original invoice > Buyer reference"),
+                ("Order reference", "Original invoice > Order reference"),
+                ("Note", "text"),
+                ("Tax exclusive total", "money"),
+                ("Tax total", "money"),
+                ("Tax inclusive total", "money"),
+            ],
+        )
+        .await;
+        create_table(
+            db,
+            "einvoice_credit_note_vat",
+            &[
+                ("Credit note", "link(einvoice_credit_notes)"),
+                ("Original VAT row", "copied link(einvoice_vat)"),
+                ("Taxable amount", "money"),
+                ("Tax amount", "money"),
+                ("VAT category", "Original VAT row > VAT category"),
+                ("VAT rate", "Original VAT row > VAT rate"),
+                ("Exemption reason", "Original VAT row > Exemption reason"),
+            ],
+        )
+        .await;
+        create_table(
+            db,
+            "einvoice_credit_note_lines",
+            &[
+                ("Credit note", "link(einvoice_credit_notes)"),
+                ("Original line", "copied link(einvoice_lines)"),
+                ("Line ID", "Original line > Line ID"),
+                ("Item", "Original line > Item"),
+                ("Quantity", "numeric"),
+                ("Unit", "Original line > Unit"),
+                ("Unit price", "Original line > Unit price"),
+                ("Line amount", "money"),
+                ("VAT row", "link(einvoice_credit_note_vat)"),
+                ("VAT category", "VAT row > VAT category"),
+                ("VAT rate", "VAT row > VAT rate"),
+            ],
+        )
+        .await;
+        require_currency(db, "einvoices").await;
+        require_currency(db, "einvoice_credit_notes").await;
         for (table, column, script) in FORMULAS {
             let table = crate::catalog::shared::table_resolution::resolve_visible_table(db, PROFILE, table)
                 .await
@@ -644,20 +787,29 @@ pub(super) mod database {
         crate::modules::xml::service::put_mapping(db, peppol_mapping(PROFILE))
             .await
             .unwrap();
+        crate::modules::xml::service::put_mapping(db, credit_note_mapping(PROFILE))
+            .await
+            .unwrap();
         service::put_format(db, peppol_format()).await.unwrap();
-        service::put_channel(
-            db,
-            api::Channel {
-                profile_name: PROFILE.into(),
-                name: CHANNEL.into(),
-                format: FORMAT.into(),
-                mapping: MAPPING.into(),
-                protocol: api::Protocol::SapiSk as i32,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
+        service::put_format(db, credit_note_format()).await.unwrap();
+        for (name, format, mapping) in [
+            (CHANNEL, FORMAT, MAPPING),
+            (CREDIT_NOTE_CHANNEL, CREDIT_NOTE_FORMAT, CREDIT_NOTE_MAPPING),
+        ] {
+            service::put_channel(
+                db,
+                api::Channel {
+                    profile_name: PROFILE.into(),
+                    name: name.into(),
+                    format: format.into(),
+                    mapping: mapping.into(),
+                    protocol: api::Protocol::SapiSk as i32,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
     }
 
     async fn export_blueprint(db: &DatabaseContext, profile: &str) -> String {
@@ -762,7 +914,7 @@ pub(super) mod database {
         let (db, writer) = setup(&pool, &[]).await;
         let profile = "vat_invoice";
         import_blueprint(&db, profile, presets::SK_EFAKTURA, writer.actor).await;
-        let invoice = insert(&db, profile, "einvoices", &[("Number", "VAT-1")]).await;
+        let invoice = insert(&db, profile, "einvoices", &[("Number", "VAT-1"), ("Currency code", "EUR")]).await;
         assert_eq!(values(&db, profile, "einvoices", invoice, &TOTALS).await, ["0.00"; 3]);
         let id = invoice.to_string();
         // The first line rounds to 20.01. Together the two 23 % lines give 20.78, with VAT rounded to 4.78.
@@ -824,9 +976,14 @@ pub(super) mod database {
         let lines = record.tables.iter().find(|table| table.table_name == "einvoice_lines").unwrap();
         assert_eq!(values(&db, profile, "einvoice_lines", lines.inserted_ids[0], &["Line amount"]).await, ["20.00"]);
 
-        let foreign = document.replace("EUR", "USD");
-        let refused = xml::import(&db, &indexer, &writer, profile, &template, &foreign).await.unwrap();
+        let mixed = document.replace(r#"PriceAmount currencyID="EUR""#, r#"PriceAmount currencyID="USD""#);
+        let refused = xml::import(&db, &indexer, &writer, profile, &template, &mixed).await.unwrap();
         assert!(refused.record.is_none());
+
+        let foreign = document.replace("EUR", "USD");
+        let imported = xml::import(&db, &indexer, &writer, profile, &template, &foreign).await.unwrap();
+        let invoice = imported.record.unwrap().record_id;
+        assert_eq!(values(&db, profile, "einvoices", invoice, &["Currency code"]).await, ["USD"]);
     }
 
     /// An amount without its inputs is left out, because Peppol refuses an
@@ -838,7 +995,7 @@ pub(super) mod database {
         let (db, writer) = setup(&pool, &[]).await;
         let profile = "empty_amounts";
         import_blueprint(&db, profile, presets::SK_EFAKTURA, writer.actor).await;
-        let invoice = insert(&db, profile, "einvoices", &[("Number", "VAT-2")]).await;
+        let invoice = insert(&db, profile, "einvoices", &[("Number", "VAT-2"), ("Currency code", "EUR")]).await;
         insert(&db, profile, "einvoice_lines", &[
             ("Invoice", &invoice.to_string()), ("Line ID", "1"), ("Item", "Stolička"),
         ]).await;
@@ -853,6 +1010,12 @@ pub(super) mod database {
         profile: &str,
         table: &str,
         values: &[(&str, &str)],
+    ) -> i64 {
+        insert_in(db, profile, table, values, "EUR").await
+    }
+
+    async fn insert_in(
+        db: &DatabaseContext, profile: &str, table: &str, values: &[(&str, &str)], currency: &str,
     ) -> i64 {
         let table_id = crate::catalog::shared::table_resolution::resolve_visible_table(db, profile, table)
             .await.unwrap().table_definition_id;
@@ -872,7 +1035,7 @@ pub(super) mod database {
                             name.to_string(),
                             {
                                 let column = columns.iter().find(|column| column.display_name == *name).unwrap();
-                                crate::catalog::shared::cell::Cell::parse(value, &column.field_type, column.currency.as_deref(), name).unwrap().to_proto()
+                                crate::catalog::shared::cell::Cell::parse(value, &column.field_type, column.currency.as_deref().or(Some(currency)), name).unwrap().to_proto()
                             }.into(),
                         )
                     })
@@ -883,6 +1046,27 @@ pub(super) mod database {
         .await
         .unwrap()
         .inserted_id
+    }
+
+    /// Types over values that a formula or an original filled in. Empty clears.
+    async fn type_over(db: &DatabaseContext, table: &str, id: i64, typed: &[(&str, &str)]) {
+        use crate::catalog::shared::{cell::Cell, column_mapping, table_resolution};
+        use common::proto::kompress::{common::CellWrite, tables_data as data};
+
+        let table_id = table_resolution::resolve_visible_table(db, PROFILE, table).await.unwrap().table_definition_id;
+        let columns = column_mapping::load_table_column_mappings(db, table_id, &[]).await.unwrap();
+        let filled = crate::tables_data::operations::value_overrides::targets(&**db, table_id).await.unwrap();
+        let expected_revision = values(db, PROFILE, table, id, &["row_revision"]).await[0].parse().unwrap();
+        let data = typed.iter().map(|(name, value)| {
+            let column = columns.iter().find(|column| column.display_name == *name).unwrap();
+            let cell = Cell::parse(value, &column.field_type, column.currency.as_deref().or(Some("EUR")), name).unwrap().to_proto();
+            let manual = filled.contains_key(&column.physical_name);
+            (name.to_string(), if manual { CellWrite::manual(cell) } else { cell.into() })
+        }).collect();
+        let (indexer, _receiver) = mpsc::channel(64);
+        crate::tables_data::operations::put_table_data(db, data::PutTableDataRequest {
+            profile_name: PROFILE.into(), table_name: table.into(), id, expected_revision, data,
+        }, &indexer).await.unwrap();
     }
 
     async fn insert_party(db: &DatabaseContext, profile: &str, values: [&str; 9]) -> i64 {
@@ -897,7 +1081,8 @@ pub(super) mod database {
             "Country",
             "Electronic address",
         ];
-        let pairs = names.into_iter().zip(values).collect::<Vec<_>>();
+        let mut pairs = names.into_iter().zip(values).collect::<Vec<_>>();
+        pairs.push(("Currency code", "EUR"));
         insert(db, profile, "einvoice_parties", &pairs).await
     }
 
@@ -1041,6 +1226,186 @@ pub(super) mod database {
         assert!(presets::peppol_reference_issue(&super::parse(&other_contract).unwrap()).is_none());
     }
 
+    /// One chair returned from the invoice `EXPECTED` renders, in the order of
+    /// https://docs.peppol.eu/poacc/billing/3.0/syntax/ubl-creditnote/tree/
+    fn expected_credit_note() -> String {
+        let parties = EXPECTED.find("  <cac:AccountingSupplierParty>").unwrap()..EXPECTED.find("  <cac:Delivery>").unwrap();
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<CreditNote xmlns="{UBL_CREDIT_NOTE}" xmlns:cac="{CAC}" xmlns:cbc="{CBC}">
+  <cbc:CustomizationID>urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0</cbc:CustomizationID>
+  <cbc:ProfileID>urn:fdc:peppol.eu:2017:poacc:billing:01:1.0</cbc:ProfileID>
+  <cbc:ID>DB-2027-0001</cbc:ID>
+  <cbc:IssueDate>2027-02-03</cbc:IssueDate>
+  <cbc:CreditNoteTypeCode>381</cbc:CreditNoteTypeCode>
+  <cbc:DocumentCurrencyCode>EUR</cbc:DocumentCurrencyCode>
+  <cbc:BuyerReference>PO-77</cbc:BuyerReference>
+  <cac:BillingReference>
+    <cac:InvoiceDocumentReference>
+      <cbc:ID>FA-2027-0001</cbc:ID>
+      <cbc:IssueDate>2027-01-05</cbc:IssueDate>
+    </cac:InvoiceDocumentReference>
+  </cac:BillingReference>
+{parties}  <cac:TaxTotal>
+    <cbc:TaxAmount currencyID="EUR">4.60</cbc:TaxAmount>
+    <cac:TaxSubtotal>
+      <cbc:TaxableAmount currencyID="EUR">20.00</cbc:TaxableAmount>
+      <cbc:TaxAmount currencyID="EUR">4.60</cbc:TaxAmount>
+      <cac:TaxCategory>
+        <cbc:ID>S</cbc:ID>
+        <cbc:Percent>23</cbc:Percent>
+        <cac:TaxScheme>
+          <cbc:ID>VAT</cbc:ID>
+        </cac:TaxScheme>
+      </cac:TaxCategory>
+    </cac:TaxSubtotal>
+  </cac:TaxTotal>
+  <cac:LegalMonetaryTotal>
+    <cbc:LineExtensionAmount currencyID="EUR">20.00</cbc:LineExtensionAmount>
+    <cbc:TaxExclusiveAmount currencyID="EUR">20.00</cbc:TaxExclusiveAmount>
+    <cbc:TaxInclusiveAmount currencyID="EUR">24.60</cbc:TaxInclusiveAmount>
+    <cbc:PayableAmount currencyID="EUR">24.60</cbc:PayableAmount>
+  </cac:LegalMonetaryTotal>
+  <cac:CreditNoteLine>
+    <cbc:ID>3</cbc:ID>
+    <cbc:CreditedQuantity unitCode="H87">1</cbc:CreditedQuantity>
+    <cbc:LineExtensionAmount currencyID="EUR">20.00</cbc:LineExtensionAmount>
+    <cac:Item>
+      <cbc:Name>Stolička</cbc:Name>
+      <cac:ClassifiedTaxCategory>
+        <cbc:ID>S</cbc:ID>
+        <cbc:Percent>23</cbc:Percent>
+        <cac:TaxScheme>
+          <cbc:ID>VAT</cbc:ID>
+        </cac:TaxScheme>
+      </cac:ClassifiedTaxCategory>
+    </cac:Item>
+    <cac:Price>
+      <cbc:PriceAmount currencyID="EUR">20.00</cbc:PriceAmount>
+    </cac:Price>
+  </cac:CreditNoteLine>
+</CreditNote>"#,
+            parties = &EXPECTED[parties],
+        )
+    }
+
+    /// Two chairs at 20.00 are added to the invoice and one of them comes back.
+    /// Returns the invoice, its chairs, the credit note and the returned chair.
+    async fn fill_credit_note(db: &DatabaseContext) -> [i64; 4] {
+        // The invoice's VAT row is the first one in its table.
+        const VAT_ROW: &str = "1";
+        let invoice = fill_invoice(db, PROFILE, "2020123456").await;
+        let chairs = insert(db, PROFILE, "einvoice_lines", &[
+            ("Invoice", &invoice.to_string()), ("VAT row", VAT_ROW), ("Line ID", "3"), ("Item", "Stolička"),
+            ("Quantity", "2"), ("Unit", "H87"), ("Unit price", "20.00"),
+        ]).await;
+        let note = insert(db, PROFILE, "einvoice_credit_notes", &[
+            ("Number", "DB-2027-0001"), ("Issue date", "2027-02-03"), ("Original invoice", &invoice.to_string()),
+        ]).await;
+        let vat = insert(db, PROFILE, "einvoice_credit_note_vat", &[
+            ("Credit note", &note.to_string()), ("Original VAT row", VAT_ROW),
+        ]).await;
+        let line = insert(db, PROFILE, "einvoice_credit_note_lines", &[
+            ("Credit note", &note.to_string()), ("Original line", &chairs.to_string()),
+            ("VAT row", &vat.to_string()), ("Quantity", "1"),
+        ]).await;
+        [invoice, chairs, note, line]
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn a_credit_note_is_filled_from_the_invoice_and_keeps_its_values(pool: sqlx::PgPool) {
+        use crate::modules::xml::service as xml;
+
+        let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
+        build_preset(&db).await;
+        let [invoice, chairs, note, line] = fill_credit_note(&db).await;
+        let template = xml::template(&db, PROFILE, CREDIT_NOTE_MAPPING).await.unwrap();
+        assert_eq!(values(&db, PROFILE, "einvoice_credit_notes", note, &["Currency code"]).await, ["EUR"]);
+        assert_eq!(values(&db, PROFILE, "einvoice_credit_notes", note, &TOTALS).await, ["20.00", "4.60", "24.60"]);
+        assert_eq!(xml::export(&db, PROFILE, &template, note).await.unwrap(), expected_credit_note());
+
+        // Nothing changed on the original reaches the credit note.
+        let other = insert_party(&db, PROFILE, ["Iný", "1", "1", "1", "Iná", "Iná", "1", "CZ", "1"]).await.to_string();
+        type_over(&db, "einvoices", invoice, &[
+            ("Number", "FA-9"), ("Issue date", "2027-01-09"), ("Buyer reference", "PO-9"), ("Buyer", &other),
+        ]).await;
+        type_over(&db, "einvoice_lines", chairs, &[("Item", "Stôl"), ("Unit", "C62"), ("Unit price", "99.00")]).await;
+        type_over(&db, "einvoice_vat", 1, &[("VAT category", "E"), ("VAT rate", "0")]).await;
+        assert_eq!(xml::export(&db, PROFILE, &template, note).await.unwrap(), expected_credit_note());
+
+        // A later discount is typed as the difference in the price.
+        type_over(&db, "einvoice_credit_note_lines", line, &[("Quantity", "2"), ("Unit price", "1.255")]).await;
+        assert_eq!(
+            values(&db, PROFILE, "einvoice_credit_note_lines", line, &["Unit price", "Line amount"]).await,
+            ["1.255", "2.51"]
+        );
+        assert_eq!(values(&db, PROFILE, "einvoice_credit_notes", note, &TOTALS).await, ["2.51", "0.58", "3.09"]);
+    }
+
+    /// An invoice from another system has only its header here, and no lines to
+    /// link to, so the user types them.
+    #[sqlx::test(migrations = false)]
+    async fn a_credit_note_for_an_outside_invoice_has_its_lines_typed(pool: sqlx::PgPool) {
+        use crate::modules::xml::service as xml;
+
+        let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
+        build_preset(&db).await;
+        let invoice = fill_invoice(&db, PROFILE, "2020123456").await.to_string();
+        let note = insert(&db, PROFILE, "einvoice_credit_notes", &[
+            ("Number", "DB-2027-0001"), ("Issue date", "2027-02-03"), ("Original invoice", &invoice),
+        ]).await;
+        let vat = insert(&db, PROFILE, "einvoice_credit_note_vat", &[("Credit note", &note.to_string())]).await;
+        type_over(&db, "einvoice_credit_note_vat", vat, &[("VAT category", "S"), ("VAT rate", "23")]).await;
+        assert_eq!(values(&db, PROFILE, "einvoice_credit_notes", note, &["Currency code"]).await, ["EUR"]);
+        let line = insert(&db, PROFILE, "einvoice_credit_note_lines", &[
+            ("Credit note", &note.to_string()), ("VAT row", &vat.to_string()), ("Quantity", "1"),
+        ]).await;
+        type_over(&db, "einvoice_credit_note_lines", line, &[
+            ("Line ID", "3"), ("Item", "Stolička"), ("Unit", "H87"), ("Unit price", "20.00"),
+        ]).await;
+        let template = xml::template(&db, PROFILE, CREDIT_NOTE_MAPPING).await.unwrap();
+        assert_eq!(xml::export(&db, PROFILE, &template, note).await.unwrap(), expected_credit_note());
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn a_credit_note_is_sent_only_with_the_original_invoice_number(pool: sqlx::PgPool) {
+        let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
+        build_preset(&db).await;
+        let (endpoint, seen) = sapi_stub(Box::new(access_point)).await;
+        service::put_channel(&db, api::Channel {
+            name: CREDIT_NOTE_CHANNEL.into(), format: CREDIT_NOTE_FORMAT.into(), mapping: CREDIT_NOTE_MAPPING.into(),
+            ..outgoing_sapi_channel(endpoint)
+        }).await.unwrap();
+        let [.., note, _] = fill_credit_note(&db).await;
+        let send = api::SendDocumentRequest {
+            profile_name: PROFILE.into(), channel: CREDIT_NOTE_CHANNEL.into(), record_id: note, ..Default::default()
+        };
+        let today = date(2027, 2, 28);
+        for (missing, path) in [
+            (&[("Original invoice number", "")][..], "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID"),
+            (&[("Original issue date", "")][..], "cac:BillingReference"),
+        ] {
+            type_over(&db, "einvoice_credit_notes", note, missing).await;
+            let refused = service::send_document(&db, &send, None, today).await.unwrap();
+            assert!(refused.delivery.is_none());
+            let issues = refused.check.unwrap().issues;
+            assert_eq!(issues.iter().map(|issue| issue.path.as_str()).collect::<Vec<_>>(), [path]);
+        }
+        type_over(&db, "einvoice_credit_notes", note, &[
+            ("Original invoice number", "FA-2027-0001"), ("Original issue date", "2027-01-05"),
+        ]).await;
+        let sent = service::send_document(&db, &send, None, today).await.unwrap();
+        assert!(sent.check.unwrap().issues.is_empty());
+        assert_eq!(sent.delivery.unwrap().status(), api::DeliveryStatus::Accepted);
+        let request = seen.lock().unwrap().last().cloned().unwrap();
+        let body: serde_json::Value = serde_json::from_str(&request.body).unwrap();
+        assert_eq!(request.path, "/sapi/document/send");
+        assert_eq!(body["payload"], expected_credit_note());
+        assert_eq!(body["metadata"]["documentTypeId"], format!(
+            "{UBL_CREDIT_NOTE}::CreditNote##urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0::2.1"
+        ));
+    }
+
     /// Accepts one request, answers with `answer` and hands the request back
     /// as text.
     async fn endpoint(answer: &'static str) -> (String, oneshot::Receiver<String>) {
@@ -1098,6 +1463,13 @@ pub(super) mod database {
         db: &DatabaseContext, profile: &str, seller: &str, number: &str,
         original: Option<&str>, provider_id: &str,
     ) -> i64 {
+        fill_document_in(db, profile, seller, number, original, provider_id, "EUR").await
+    }
+
+    async fn fill_document_in(
+        db: &DatabaseContext, profile: &str, seller: &str, number: &str,
+        original: Option<&str>, provider_id: &str, currency: &str,
+    ) -> i64 {
         let seller = insert_party(
             db,
             profile,
@@ -1136,6 +1508,7 @@ pub(super) mod database {
             "einvoices",
             &[
                 ("Number", number),
+                ("Currency code", if currency == "EUR" { "" } else { currency }),
                 ("Type code", if original.is_some() { "384" } else { "" }),
                 ("Original invoice number", original.unwrap_or_default()),
                 ("Original issue date", if original.is_some() { "2027-01-05" } else { "" }),
@@ -1167,7 +1540,7 @@ pub(super) mod database {
             ["1", "Consulting", "10", "HUR", "12.00"],
             ["2", "Travel", "1", "", "30.00"],
         ] {
-            insert(
+            insert_in(
                 db,
                 profile,
                 "einvoice_lines",
@@ -1180,10 +1553,65 @@ pub(super) mod database {
                     ("Unit price", line[4]),
                     ("VAT row", &vat.to_string()),
                 ],
+                currency,
             )
             .await;
         }
         invoice
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn row_currency_invoices_calculate_and_export_in_the_chosen_currency(pool: sqlx::PgPool) {
+        use crate::modules::einvoicing::local_validation::LocalValidators;
+        use crate::modules::xml::service as xml;
+
+        let (db, writer) = setup(&pool, &[]).await;
+        let profile = "chosen_currency";
+        import_blueprint(&db, profile, presets::SK_EFAKTURA, writer.actor).await;
+        let template = xml::template(&db, profile, MAPPING).await.unwrap();
+        for (code, totals) in [
+            ("EUR", ["150.00", "34.50", "184.50"]),
+            ("CZK", ["150.00", "34.50", "184.50"]),
+            ("JPY", ["150", "35", "185"]),
+        ] {
+            let invoice = fill_document_in(&db, profile, "2020123456", "FA-2027-0001", None, "", code).await;
+            assert_eq!(values(&db, profile, "einvoices", invoice, &TOTALS).await, totals);
+            let document = xml::export(&db, profile, &template, invoice).await.unwrap();
+            if code == "EUR" {
+                assert_eq!(document, EXPECTED);
+            }
+            assert!(document.contains(&format!("<cbc:DocumentCurrencyCode>{code}</cbc:DocumentCurrencyCode>")));
+            assert_eq!(document.matches(&format!(r#"currencyID="{code}""#)).count(), EXPECTED.matches("currencyID=").count());
+            assert_eq!(document.matches("currencyID=").count(), EXPECTED.matches("currencyID=").count());
+            if std::env::var_os("KOMPRESS_PEPPOL_VALIDATORS").is_some() {
+                let report = LocalValidators::load(&pool).await.validate(&document).await.expect("offline validation").to_proto();
+                assert!(!report.issues.iter().any(|issue| issue.severity() == api::Severity::Error), "{code}: {report:?}");
+            }
+        }
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn row_currency_credit_note_keeps_the_invoice_currency(pool: sqlx::PgPool) {
+        use crate::modules::xml::service as xml;
+
+        let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
+        build_preset(&db).await;
+        let invoice = fill_document_in(&db, PROFILE, "2020123456", "FA-2027-0001", None, "", "JPY").await;
+        let note = insert(&db, PROFILE, "einvoice_credit_notes", &[
+            ("Number", "DB-2027-0001"), ("Issue date", "2027-02-03"), ("Original invoice", &invoice.to_string()),
+        ]).await;
+        let vat = insert(&db, PROFILE, "einvoice_credit_note_vat", &[
+            ("Credit note", &note.to_string()), ("Original VAT row", "1"),
+        ]).await;
+        insert(&db, PROFILE, "einvoice_credit_note_lines", &[
+            ("Credit note", &note.to_string()), ("Original line", "1"),
+            ("VAT row", &vat.to_string()), ("Quantity", "1"),
+        ]).await;
+        assert_eq!(values(&db, PROFILE, "einvoice_credit_notes", note, &TOTALS).await, ["12", "3", "15"]);
+        let template = xml::template(&db, PROFILE, CREDIT_NOTE_MAPPING).await.unwrap();
+        let document = xml::export(&db, PROFILE, &template, note).await.unwrap();
+        assert!(document.contains(r#"<cbc:PayableAmount currencyID="JPY">15</cbc:PayableAmount>"#));
+        assert!(!document.contains("EUR"));
     }
 
     /// The document and the archive entry a delivery keeps.
@@ -1456,7 +1884,7 @@ pub(super) mod database {
         );
 
         // An error blocks sending; nothing reaches the endpoint.
-        let incomplete = insert(&db, customer, "einvoices", &[("Number", "FA-2027-0002")]).await;
+        let incomplete = insert(&db, customer, "einvoices", &[("Number", "FA-2027-0002"), ("Currency code", "EUR")]).await;
         let blocked = service::send_document(
             &db,
             &api::SendDocumentRequest {
@@ -1908,17 +2336,17 @@ pub(super) mod database {
             next_cursor: Some("first".into()), has_more: false,
         };
         let mut result = api::ReceiveDocumentsResponse::default();
-        checkpoint(&db, schema, &channel, None, &page, &mut result).await.unwrap();
+        checkpoint(&db, schema, &channel, None, &page, uuid::Uuid::nil(), &mut result).await.unwrap();
         assert!(result.has_more);
         sqlx::query("UPDATE e_inbox SET settled_at = CURRENT_TIMESTAMP WHERE schema_id = $1 AND channel_id = $2")
             .bind(schema).bind(channel.id).execute(&pool).await.unwrap();
-        checkpoint(&db, schema, &channel, None, &page, &mut result).await.unwrap();
+        checkpoint(&db, schema, &channel, None, &page, uuid::Uuid::nil(), &mut result).await.unwrap();
         assert!(!result.has_more);
-        assert!(checkpoint(&db, schema, &channel, None, &page, &mut result).await.is_err());
+        assert!(checkpoint(&db, schema, &channel, None, &page, uuid::Uuid::nil(), &mut result).await.is_err());
         page.next_cursor = Some("second".into());
         page.items[0].updated_at = Some(jiff::Timestamp::UNIX_EPOCH);
         page.items[0].approval = Some(Approval::Pending);
-        checkpoint(&db, schema, &channel, Some("first"), &page, &mut result).await.unwrap();
+        checkpoint(&db, schema, &channel, Some("first"), &page, uuid::Uuid::nil(), &mut result).await.unwrap();
         let received = service::list_received(&db, &api::ListReceivedDocumentsRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), ..Default::default()
         }).await.unwrap();

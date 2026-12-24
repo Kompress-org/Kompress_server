@@ -22,6 +22,8 @@ use super::template::{Element, Slot, Template, Value};
 pub(crate) struct Record {
     /// Physical column to canonical text.
     pub values: HashMap<String, String>,
+    /// Each currencyID supplied beside an imported amount, by physical column.
+    pub currencies: Vec<(String, String)>,
     /// Physical link column to the linked row's values.
     pub linked: HashMap<String, HashMap<String, String>>,
     /// Child rows by scope, in row order.
@@ -128,6 +130,12 @@ fn value(slot: &Slot, record: &Record, weight: &mut Weight, text: bool) -> Optio
 fn element(template: &Element, record: &Record) -> (Option<Rendered>, Weight) {
     let mut weight = Weight::default();
     let text = value(&template.text, record, &mut weight, true);
+    // A currency attribute qualifies an amount. It cannot supply the amount.
+    if text.is_none() && template.text.export.is_some()
+        && template.attributes.iter().any(|attribute| attribute.namespace.is_none() && attribute.name.local == "currencyID")
+    {
+        return (None, weight);
+    }
     let attributes = template
         .attributes
         .iter()

@@ -123,6 +123,7 @@ fn invoice_record() -> Record {
             ("4", "20.00"),
             ("5", ""),
         ]),
+        currencies: Vec::new(),
         linked: HashMap::from([("3".to_string(), values(&[("1", "Buyer s.r.o.")]))]),
         children: HashMap::from([(
             1,

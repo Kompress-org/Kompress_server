@@ -6,7 +6,7 @@ use common::proto::kompress::accounting::{
     PostJournalRequest, SoftDeleteJournalLineRequest,
 };
 use common::proto::kompress::common::{CellValue, cell_value::Kind};
-use common::proto::kompress::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use common::proto::kompress::table_definition::{AccountingDefinition, ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::kompress::tables_data::{
     DeleteTableDataRequest, PostTableDataRequest, PostTableDataResponse, PutTableDataRequest,
     PutTableDataResponse,
@@ -15,12 +15,12 @@ use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::db::DatabaseContext;
 use server::modules::accounting::{
-    correct_journal, post_accounting_table_data_idempotent_for_timezone, post_journal,
+    correct_journal, post_journal,
     soft_delete_journal_line,
 };
 use server::search::IndexCommand;
 use server::table_definition::post_table_definition;
-use server::tables_data::{delete_table_data, put_table_data_for_actor_timezone};
+use server::tables_data::{delete_table_data, post_table_data_idempotent_for_timezone, put_table_data_for_actor_timezone};
 use tokio::sync::mpsc::{Receiver, Sender, channel};
 use uuid::Uuid;
 
@@ -79,6 +79,13 @@ impl Fixture {
                     name: "accounting".into(),
                     field_type: "accounting".into(),
                     currency: currency.into(),
+                    accounting: Some(AccountingDefinition {
+                        accounting_amount_column: "book amount".into(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }, ColumnDefinition {
+                    name: "book amount".into(), field_type: "money".into(), currency: "EUR".into(),
                     ..Default::default()
                 }],
                 row_display_columns: vec!["name".into()],
@@ -108,7 +115,7 @@ impl Fixture {
         account: &str,
         side: &str,
         amount: &str,
-        rate: Option<i64>,
+        book_amount: Option<&str>,
     ) -> PostTableDataResponse {
         let mut data = HashMap::from([
             ("name".into(), text("LEDGER")),
@@ -121,11 +128,10 @@ impl Fixture {
             ("account".into(), text(account)),
             (side.into(), money_cell(amount, self.currency)),
         ]);
-        if let Some(rate) = rate {
-            data.insert("rate mode".into(), text("rate"));
-            data.insert("rate".into(), crate::common::link_cell(rate));
+        if let Some(amount) = book_amount {
+            data.insert("book amount".into(), money_cell(amount, "EUR"));
         }
-        post_accounting_table_data_idempotent_for_timezone(
+        post_table_data_idempotent_for_timezone(
             &self.pool,
             PostTableDataRequest {
                 profile_name: self.profile.clone(),
@@ -310,13 +316,9 @@ async fn source_account_correction_starts_a_new_stream_root() {
 
 #[tokio::test]
 #[serial(db)]
-async fn foreign_source_rate_correction_records_both_currency_streams() {
+async fn foreign_source_amount_correction_records_both_currency_streams() {
     let f = Fixture::new("CZK").await;
-    let rate =
-        crate::common::saved_rate_fixture(&f.pool, &f.profile, "2026-08-12", "CZK", "25").await;
-    let next =
-        crate::common::saved_rate_fixture(&f.pool, &f.profile, "2026-08-11", "CZK", "20").await;
-    let row = f.post("311", "debit", "2500", Some(rate)).await;
+    let row = f.post("311", "debit", "2500", Some("100")).await;
     assert_history(
         &f.history(f.accounts[0], None).await,
         &[dec!(100)],
@@ -328,13 +330,7 @@ async fn foreign_source_rate_correction_records_both_currency_streams() {
         dec!(2500),
     );
     f.assert_effective_balances().await;
-    crate::common::reviewed_update(&f.pool, PutTableDataRequest {
-        profile_name: f.profile.clone(),
-        table_name: "account_ledger_rows".into(),
-        id: row.inserted_id,
-        expected_revision: row.row_revision,
-        data: value_writes([("rate".into(), crate::common::link_cell(next))]),
-    }).await.unwrap();
+    f.update(&row, HashMap::from([("book amount".into(), money_cell("125", "EUR"))])).await;
     assert_history(
         &f.history(f.accounts[0], None).await,
         &[dec!(100), dec!(-100), dec!(125)],

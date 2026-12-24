@@ -26,9 +26,6 @@ pub mod row_versioning;
 pub(crate) mod value_overrides;
 mod write_pipeline;
 
-use super::retry::{
-    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
-};
 use super::status::{
     computed_value_mismatch as computed_value_mismatch_status,
     row_id_conflict as row_id_conflict_status, row_stale as row_stale_status,
@@ -50,11 +47,9 @@ pub use get_table_data_by_position::{
     get_table_data_by_position_for_timezone_with_link_access,
 };
 pub use get_table_data_count::get_table_data_count;
-pub(crate) use post_table_data::post_table_data_server_computed;
 pub use post_table_data::{
     post_table_data, post_table_data_for_timezone, post_table_data_idempotent_for_timezone,
 };
-pub(crate) use put_table_data::put_table_data_server_computed;
 pub use put_table_data::{
     put_table_data, put_table_data_confirmed_for_actor_timezone,
     put_table_data_confirmed_for_timezone, put_table_data_for_actor_timezone,

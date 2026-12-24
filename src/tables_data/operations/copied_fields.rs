@@ -16,7 +16,6 @@ use tokio::sync::mpsc;
 use tonic::{Code, Status};
 use uuid::Uuid;
 
-use super::computed_value::ComputedValues;
 use super::link_positions::{self, LinkPosition, Positions};
 use super::link_projections::{self, LinkWrites, ProjectionWrite, StoredCopy};
 use super::{ledger_review, put_table_data, row_history};
@@ -30,6 +29,7 @@ use crate::catalog::shared::table_source::TableSource;
 use crate::error::internal;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use crate::tables_data::grpc::UserTablePreferences;
+use crate::tables_data::write_transaction;
 
 fn stale() -> Status {
     crate::i18n::status(Code::FailedPrecondition, "server-copied-fields-stale")
@@ -68,6 +68,9 @@ impl Term {
         let name = &self.source_column;
         own.ledger_entry_ids.retain(|key, _| key == name);
         own.cells.retain(|key, _| key == name);
+        if let Some(versioned) = &mut own.versioned {
+            versioned.retain(|key| key == name);
+        }
         own.links.retain(|key, _| Some(key) == self.nested_key.as_ref());
         own.label = None;
         own
@@ -164,7 +167,7 @@ pub(super) struct Plan {
     retained: BTreeMap<String, Option<StoredCopy>>,
     // Physical link versions only change on restore, never on a field refresh.
     roots: BTreeMap<String, (String, Option<i64>, Option<i64>)>,
-    positions: BTreeMap<String, Option<LinkPosition>>,
+    pub(super) positions: BTreeMap<String, Option<LinkPosition>>,
     remapped_outputs: BTreeSet<String>,
     remapped_owner: Option<(String, i64)>,
 }
@@ -277,7 +280,7 @@ async fn read(
     snapshot: &Value,
 ) -> Result<PhysicalRow<Cell>, Status> {
     let types = columns.iter().map(|c| (c.physical_name.clone(), c.field_type.clone())).collect();
-    let (select, _) = stored_row_select(conn, table, required, &types, columns, "record.").await?;
+    let select = stored_row_select(conn, table, required, &types, columns, "record.").await?;
     let relation = source.snapshot_sql("$1::jsonb");
     let row = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT {select} FROM {relation} record")))
         .bind(snapshot).fetch_one(conn).await.map_err(internal)?;
@@ -319,7 +322,15 @@ pub(super) async fn refreshed_sources(
         let Some(column) = columns.iter().find(|c| c.physical_name == name) else { return };
         let entry = |position: &LinkPosition| source.and_then(|key| position.ledger_entry_ids.get(key).copied().flatten());
         let (before_entry_id, after_entry_id) = (entry(old), entry(new));
-        if old.version == new.version && before_entry_id == after_entry_id { return }
+        let same_cells = match source {
+            Some(key) => old.cells.get(key) == new.cells.get(key),
+            // Ledger movements are reported for the field with its entry ids.
+            None => old.cells.keys().chain(new.cells.keys()).all(|key| {
+                old.ledger_entry_ids.contains_key(key) || new.ledger_entry_ids.contains_key(key)
+                    || old.cells.get(key) == new.cells.get(key)
+            }),
+        };
+        if old.version == new.version && before_entry_id == after_entry_id && same_cells { return }
         changes.push(RefreshedSource {
             column: column.display_name.clone(), source_id: new.id,
             before_version: old.version, after_version: new.version,
@@ -609,6 +620,20 @@ pub(crate) async fn run(
     role: &str,
     actor: Uuid,
     preferences: &UserTablePreferences,
+    request: CopiedFieldsRequest,
+    apply: bool,
+) -> Result<CopiedFieldsResponse, Status> {
+    write_transaction::retry(|| {
+        run_attempt(pool, indexer, role, actor, preferences, request.clone(), apply)
+    }).await
+}
+
+async fn run_attempt(
+    pool: &PgPool,
+    indexer: &mpsc::Sender<IndexCommand>,
+    role: &str,
+    actor: Uuid,
+    preferences: &UserTablePreferences,
     mut request: CopiedFieldsRequest,
     apply: bool,
 ) -> Result<CopiedFieldsResponse, Status> {
@@ -616,9 +641,7 @@ pub(crate) async fn run(
     if request.id <= 0 || request.expected_revision <= 0 || apply == confirmation.is_empty() {
         return Err(stale());
     }
-    let mut tx = pool.begin().await.map_err(internal)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-        .execute(&mut *tx).await.map_err(internal)?;
+    let mut tx = write_transaction::begin(pool).await?;
     require_data_scope(&mut *tx, &request.profile_name).await?;
     let table = super::ledger_correction::Table::for_review(
         &mut tx, role, &request.profile_name, &request.table_name,
@@ -785,12 +808,13 @@ pub(crate) async fn run(
         table_name: request.table_name.clone(),
         id, expected_revision: revision, data: HashMap::new(),
     };
-    let mut effects = ledger_review::Effects::new(role, &request.profile_name);
+    let mut effects = ledger_review::Effects::new(role, None);
     Box::pin(put_table_data::put_table_data_attempt_with_transaction(
         pool, update, indexer, &preferences.timezone, Some(&preferences.phone_country),
-        false, &[], None, Some(actor), ComputedValues::Server, Some(&mut tx),
+        false, &[], None, Some(actor), Some(&mut tx),
         put_table_data::UpdatePurpose::Refresh(&plan), None, Some(&mut effects),
     )).await?;
+    super::live_results::settle(&mut tx, Some(actor)).await?;
     let after = table.read(&mut tx, id).await?;
     for field in &result.fields {
         let name = names.physical(&field.column)?;
@@ -804,7 +828,7 @@ pub(crate) async fn run(
             return Err(unsupported());
         }
     }
-    result.changes = table.changes(id, &before, &after, false).changes;
+    result.changes = table.changes(&mut tx, id, &before, &after, false, &mut effects.conversion_proof).await?.changes;
     result.ledgers = effects.changes;
     let blocked = result.ledgers.iter().any(|target| !target.blocked_columns.is_empty());
     if !blocked {
@@ -818,6 +842,7 @@ pub(crate) async fn run(
     request.encode_length_delimited(&mut proof).map_err(internal)?;
     result.encode_length_delimited(&mut proof).map_err(internal)?;
     serde_json::to_writer(&mut proof, &plan.positions).map_err(internal)?;
+    proof.extend_from_slice(&effects.conversion_proof);
     let token = crate::digest::sha256_hex(&proof);
     if !apply {
         tx.rollback().await.map_err(internal)?;
@@ -825,7 +850,7 @@ pub(crate) async fn run(
         return Ok(result);
     }
     if blocked || token != confirmation { return Err(stale()) }
-    tx.commit().await.map_err(crate::error::database)?;
+    write_transaction::commit(tx, Some(actor)).await?;
     notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
         profile_name: request.profile_name.clone(), table_name: table.name, row_id: id,
     }));

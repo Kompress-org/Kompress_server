@@ -317,7 +317,7 @@ pub(crate) fn validate_no_target_column_self_reference(
     for dependency in dependencies {
         let DependencyType::ColumnAccess {
             column,
-            origin: ColumnAccessOrigin::OwnRow,
+            origin: ColumnAccessOrigin::OwnRow | ColumnAccessOrigin::Presence,
         } = &dependency.dependency_type
         else {
             continue;
@@ -543,7 +543,7 @@ fn resolve_column_access(
     origin: ColumnAccessOrigin,
 ) -> Result<crate::script_support::link_resolution::ResolvedLink, Status> {
     match origin {
-        ColumnAccessOrigin::OwnRow => Ok(resolver.own_table()),
+        ColumnAccessOrigin::OwnRow | ColumnAccessOrigin::Presence => Ok(resolver.own_table()),
         ColumnAccessOrigin::Link => resolver
             .resolve_stored(name_in_script)
             .map_err(Status::from),
@@ -564,20 +564,9 @@ pub(crate) async fn validate_script_column_references(
         };
         let resolved = resolve_column_access(resolver, &dependency.name_in_script, *origin)?;
         references.push((resolved.target_table.clone(), column.clone()));
-        let referenced_column = sqlx::query!(
-            "SELECT id, display_name FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2",
-            resolved.target_table_id,
-            column,
-        )
-            .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
-        // A named COPIED projection reads its captured movement like any
-        // other row value. A direct cross-table script read has no such
-        // projection and must not silently substitute the latest balance.
-        if resolved.link.is_some()
-            && let Some(column) = &referenced_column
-        {
+        if let Some(link) = resolved.link {
             crate::table_definition::operations::link_column_projection::reject_direct_ledger_input(
-                connection, column.id,
+                connection, link.column_id, column,
             ).await?;
         }
     }
@@ -768,22 +757,12 @@ fn validate_referenced_column_type(
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ScriptValueType {
     Money(Option<String>),
-    RowMoney(String),
     Decimal,
     Boolean,
     Other,
     /// What only changes a setting and gives no value, like `set-precision`
     Nothing,
     Unknown,
-}
-
-fn reject_row_money(value: ScriptValueType) -> Result<ScriptValueType, String> {
-    match value {
-        ScriptValueType::RowMoney(column) => Err(crate::i18n::text_args(
-            "server-script-row-money", &[("v0", column)],
-        )),
-        value => Ok(value),
-    }
 }
 
 fn is_generic_arithmetic(function: &str) -> bool {
@@ -918,16 +897,14 @@ fn infer_call_type(
                 .own
                 .get(&literal(1)?)
                 .cloned()
-                .ok_or_else(|| "Referenced column metadata is unavailable".to_string())
-                .and_then(reject_row_money);
+                .ok_or_else(|| "Referenced column metadata is unavailable".to_string());
         }
         "steel_get_column" => {
             return column_types
                 .linked
                 .get(&(literal(1)?, literal(2)?))
                 .cloned()
-                .ok_or_else(|| "Referenced column metadata is unavailable".to_string())
-                .and_then(reject_row_money);
+                .ok_or_else(|| "Referenced column metadata is unavailable".to_string());
         }
         "steel_related_aggregate" => {
             let operation = literal(1)?
@@ -946,8 +923,7 @@ fn infer_call_type(
                 .by_table
                 .get(&(literal(2)?, literal(3)?))
                 .cloned()
-                .ok_or_else(|| "Aggregate column metadata is unavailable".to_string())
-                .and_then(reject_row_money);
+                .ok_or_else(|| "Aggregate column metadata is unavailable".to_string());
         }
         "steel_related_count_rows" => return Ok(ScriptValueType::Decimal),
         "steel_related_exists" => return Ok(ScriptValueType::Boolean),
@@ -1214,9 +1190,9 @@ pub(crate) async fn validate_money_expression(
         .await
         .map_err(|error| crate::error::internal(format!("Invalid column metadata: {}", error)))?
         {
-            let value_type = if let Some(mapping) = mappings.iter().find(|mapping| mapping.physical_name == column.name
+            let value_type = if mappings.iter().any(|mapping| mapping.physical_name == column.name
                 && mapping.row_currency.is_row_money()) {
-                ScriptValueType::RowMoney(mapping.display_name.clone())
+                ScriptValueType::Money(None)
             } else if column.field_type.is_money() {
                 ScriptValueType::Money(Some(
                     (!column.currency.is_empty())
@@ -1283,13 +1259,10 @@ fn check_result_type(
         ));
     }
     if target_type.is_money() {
-        let expected_currency = target_currency.ok_or_else(|| {
-            crate::i18n::status(tonic::Code::FailedPrecondition, "server-1b89171a7198")
-        })?;
-        match result_type {
-            ScriptValueType::Money(None) => Ok(()),
-            ScriptValueType::Money(Some(currency)) if currency == expected_currency => Ok(()),
-            ScriptValueType::Money(Some(currency)) => Err(crate::i18n::status_args(
+        match (target_currency, result_type) {
+            (None, ScriptValueType::Money(_)) | (_, ScriptValueType::Money(None)) => Ok(()),
+            (Some(expected), ScriptValueType::Money(Some(currency))) if currency == expected => Ok(()),
+            (Some(expected_currency), ScriptValueType::Money(Some(currency))) => Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-c27753e8cc8e",
                 &[
@@ -1634,6 +1607,8 @@ mod tests {
     #[test]
     fn money_targets_check_the_currency() {
         let usd = ScriptValueType::Money(Some("USD".to_string()));
+        assert!(check_result_type(&FieldType::Money, None, usd.clone()).is_ok());
+        assert!(check_result_type(&FieldType::Money, None, ScriptValueType::Money(None)).is_ok());
         assert!(check_result_type(&FieldType::Money, Some("EUR"), usd).is_err());
         let eur = ScriptValueType::Money(Some("EUR".to_string()));
         assert!(check_result_type(&FieldType::Money, Some("EUR"), eur).is_ok());

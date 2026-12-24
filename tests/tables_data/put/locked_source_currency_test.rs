@@ -24,10 +24,10 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
         link_mode: 0,
         linked_value: None,
         row_currency: None,
-        conversion: None,
         ledger_postings: Vec::new(),
         child_reference: None,
         accounting: None,
+        exchange_rate: None,
         required: false,
         unique: false,
         name: name.to_string(),
@@ -252,7 +252,7 @@ async fn what_a_currency_depends_on_cannot_be_removed() {
 }
 
 #[tokio::test]
-async fn scripts_ignore_unrelated_row_money_but_refuse_reading_it() {
+async fn scripts_ignore_unrelated_row_money_and_read_it_only_into_money() {
     use common::proto::kompress::table_script::PostTableScriptRequest;
     let pool = setup_isolated_db().await;
     let profile_name = customers_and_invoices(&pool).await;
@@ -277,9 +277,8 @@ async fn scripts_ignore_unrelated_row_money_but_refuse_reading_it() {
         script: "(steel_get_column \"price\")".to_string(), description: String::new(),
         enforcement: Default::default(),
         display_equation: String::new(),
-    }).await.expect_err("per-row money cannot be read by scripts");
-    assert!(refused.message().contains("price"), "{}", refused.message());
-    assert!(refused.message().contains("per-row currency"), "{}", refused.message());
+    }).await.expect_err("per-row money cannot become text");
+    assert!(refused.message().contains("money target column"), "{}", refused.message());
 }
 
 #[tokio::test]

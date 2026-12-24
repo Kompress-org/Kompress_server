@@ -20,6 +20,15 @@ pub mod xml;
 
 pub mod sales;
 
+/// Replaying a request cannot renew a revision or a review the user supplied.
+pub(crate) fn stale_change(mut status: tonic::Status) -> tonic::Status {
+    status.metadata_mut().insert(
+        common::grpc_error::ERROR_REASON_METADATA_KEY,
+        tonic::metadata::MetadataValue::from_static(common::grpc_error::ROW_STALE_REASON),
+    );
+    status
+}
+
 #[cfg(feature = "custom_eshop")]
 pub mod eshop;
 

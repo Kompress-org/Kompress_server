@@ -217,10 +217,9 @@ pub(super) async fn quote(
     let current: bool = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM price_links WHERE schema_id = $1 AND id = $2 AND row_revision = $3 AND deleted = FALSE AND enabled = TRUE) AS "exists!""#,
         schema_id, binding.id, binding.revision).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if !current {
-        return Err(crate::i18n::status(
-            tonic::Code::Aborted,
-            "server-f6d18d76ea2a",
-        ));
+        return Err(crate::modules::stale_change(crate::i18n::status(
+            tonic::Code::Aborted, "server-f6d18d76ea2a",
+        )));
     }
     let assignments = match AssignmentSource::load(&mut **tx, schema_id, &binding.source).await? {
         Some(source) => source.read(&mut **tx, schema_id, binding.source.id).await?,

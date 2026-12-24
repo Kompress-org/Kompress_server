@@ -8,7 +8,7 @@ use common::field_type::FieldType;
 use common::proto::kompress::common::CellWrite;
 use common::proto::kompress::table_definition::CatalogFeature;
 use common::proto::kompress::tables_data::{
-    DeleteTableDataRequest, OwnerDestination, OwnerMoveReview, RowRestoreAction,
+    DeleteTableDataRequest, RowRestoreAction,
     PutTableDataRequest, RowRestoreChange, RowRestoreConflict, RowRestoreConflictKind,
     RowRestoreIssue, RowRestoreItem, RowRestoreKeepCurrent, RowRestoreRequest, RowRestoreResponse,
 };
@@ -31,6 +31,7 @@ use crate::table_definition::lifecycle_policy::{
     TableLifecyclePolicy, declared_ledger_projection_columns_in_tx, load_table_lifecycle_policy,
 };
 use crate::tables_data::row_locks::{self, RowMutationKind};
+use crate::tables_data::write_transaction;
 
 const MAX_ITEMS: usize = 1_000;
 
@@ -618,7 +619,7 @@ async fn recreate(
     let inserted = insert_row_in_transaction(pool, tx, TransactionalInsert {
         profile_name: request.profile_name.clone(), table_name: table.target.table_name.clone(),
         row: IncomingRow::Restore { data: PhysicalRow::from_storage(data), modes: choices, terms: &terms },
-        computed: super::computed_value::ComputedValues::Server, actor,
+        actor,
         user_timezone: "UTC".into(), phone_country: Some(phone_country.to_owned()),
     }, indexer, &mut LinkDisplayCache::default()).await?;
     let id = inserted.inserted_id;
@@ -931,6 +932,21 @@ async fn prepare(
 
 pub(crate) async fn run(
     pool: &PgPool,
+    request: RowRestoreRequest,
+    authorized_table_id: i64,
+    actor: Uuid,
+    role: &str,
+    phone_country: &str,
+    indexer: &mpsc::Sender<IndexCommand>,
+    apply: bool,
+) -> Result<RowRestoreResponse, Status> {
+    write_transaction::retry(|| run_attempt(
+        pool, request.clone(), authorized_table_id, actor, role, phone_country, indexer, apply,
+    )).await
+}
+
+async fn run_attempt(
+    pool: &PgPool,
     mut request: RowRestoreRequest,
     authorized_table_id: i64,
     actor: Uuid,
@@ -953,9 +969,7 @@ pub(crate) async fn run(
         if decision.key.is_empty() || action == RowRestoreAction::Unspecified
             || membership.requested.insert(decision.key.clone(), action).is_some() { return Err(stale()) }
     }
-    let mut tx = pool.begin().await.map_err(internal)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-        .execute(&mut *tx).await.map_err(internal)?;
+    let mut tx = write_transaction::begin(pool).await?;
     require_data_scope(&mut *tx, &request.profile_name).await?;
     let target = resolve_visible_table(&mut *tx, &request.profile_name, &request.table_name).await?;
     if target.table_definition_id != authorized_table_id { return Err(stale()) }
@@ -1045,9 +1059,7 @@ pub(crate) async fn run(
         let update = std::mem::take(&mut edit.update);
         let owner_review = if let Some((parent, id)) = &edit.member.destination {
             let revision = parent.current(&mut tx, *id).await?.revision;
-            Some(OwnerMoveReview {
-                owner: Some(OwnerDestination { id: *id, revision }), ..Default::default()
-            })
+            Some((*id, revision))
         } else { None };
         put_table_data::restore_row_in_transaction(
             pool, &mut tx, update, actor, indexer, phone_country, edit.member.version,
@@ -1107,6 +1119,7 @@ pub(crate) async fn run(
         }
     }
 
+    super::live_results::settle(&mut tx, Some(actor)).await?;
     let mut final_revision = None;
     for edit in &edits {
         let (after, changes) = edit.actual_changes(&mut tx).await?;
@@ -1129,7 +1142,7 @@ pub(crate) async fn run(
     }
     if token != digest { return Err(stale()) }
     (response.current_version, response.row_revision) = final_revision.ok_or_else(stale)?;
-    tx.commit().await.map_err(crate::error::database)?;
+    write_transaction::commit(tx, Some(actor)).await?;
     for notification in notifications { notify_indexer(indexer, notification); }
     for edit in edits {
         notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {

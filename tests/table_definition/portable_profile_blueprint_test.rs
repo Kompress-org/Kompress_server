@@ -699,6 +699,29 @@ async fn portable_import_completes_manually_created_tables_and_preserves_rows() 
     .await
     .expect("existing destination row");
     let blueprint_json = export(&source_pool, &source_profile).await;
+    let request = PlanProfileBlueprintImportRequest {
+        keep_existing_tables: Vec::new(),
+        target_profile_name: target_profile.clone(),
+        blueprint_json: blueprint_json.clone(),
+    };
+    // A formula would overwrite the value the user entered, so the plan says so.
+    let blocked = plan_profile_blueprint_import(&target_pool, request)
+        .await
+        .expect("preflight of a filled column");
+    assert!(!blocked.can_import);
+    let conflict = blocked
+        .actions
+        .iter()
+        .find(|action| action.resource.ends_with(LOCAL_TABLE))
+        .expect("table action");
+    assert!(conflict.detail.contains("column note already has values"), "{}", conflict.detail);
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE \"{}\".\"{}\" SET \"2\" = NULL",
+        target_profile, LOCAL_TABLE,
+    )))
+    .execute(&target_pool)
+    .await
+    .expect("emptied destination column");
     for expected_created in [1, 0] {
         let plan = plan_profile_blueprint_import(
             &target_pool,
@@ -730,7 +753,7 @@ async fn portable_import_completes_manually_created_tables_and_preserves_rows() 
     .fetch_one(&target_pool)
     .await
     .expect("preserved destination row");
-    assert_eq!(note, "keep me");
+    assert_eq!(note, "imported");
     let restored: serde_json::Value =
         serde_json::from_str(&export(&target_pool, &target_profile).await).unwrap();
     let table = restored["tables"]
@@ -1007,8 +1030,21 @@ async fn portable_blueprint_round_trips_lifecycle_policies_and_accepts_legacy_bl
     set_table_lifecycle_policy(&source_pool, &source_profile, "orders", order_policy.clone(), 1)
         .await
         .expect("set orders policy");
+    let lines = server::catalog::shared::table_resolution::resolve_visible_table(
+        &*source_pool, &source_profile, "order_lines",
+    ).await.unwrap();
+    server::table_script::post_table_script(
+        &source_pool,
+        common::proto::kompress::table_script::PostTableScriptRequest {
+            table_definition_id: lines.table_definition_id,
+            target_column: "Note".into(),
+            script: r#"(string-append "Issued" "")"#.into(),
+            ..Default::default()
+        },
+    ).await.unwrap();
     let line_policy = TableLifecyclePolicy {
         owner_link_column: Some("Parent Order".into()),
+        live_when_locked: ["Note".into()].into_iter().collect(),
         ..TableLifecyclePolicy::default()
     };
     set_table_lifecycle_policy(&source_pool, &source_profile, "order_lines", line_policy, 1)
@@ -1033,6 +1069,20 @@ async fn portable_blueprint_round_trips_lifecycle_policies_and_accepts_legacy_bl
         .find(|table| table.name == "order_lines")
         .unwrap();
     assert_eq!(exported_lines.lifecycle_policy.owner_link_column.as_deref(), Some("Parent Order"));
+    assert!(exported_lines.lifecycle_policy.live_when_locked.contains("Note"));
+
+    let copy = unique_profile_name();
+    server::table_definition::copy_profile(&source_pool, common::proto::kompress::table_definition::CopyProfileRequest {
+        source_profile_name: source_profile.clone(), target_profile_name: copy.clone(),
+        table_names: vec!["orders".into(), "order_lines".into()],
+    }).await.unwrap();
+    let copied = server::catalog::shared::table_resolution::resolve_visible_table(
+        &*source_pool, &copy, "order_lines",
+    ).await.unwrap();
+    assert_eq!(
+        load_table_lifecycle_policy(&source_pool, copied.table_definition_id).await.unwrap(),
+        load_table_lifecycle_policy(&source_pool, lines.table_definition_id).await.unwrap(),
+    );
 
     let plan = plan_profile_blueprint_import(
         &target_pool,
@@ -1100,6 +1150,8 @@ async fn portable_blueprint_round_trips_lifecycle_policies_and_accepts_legacy_bl
     .await
     .unwrap();
     assert_eq!(imported_line_policy.owner_link_column.as_deref(), Some(parent_physical.as_str()));
+    let note = crate::common::resolve_db_column_name(&target_pool, &target_profile, "order_lines", "Note").await;
+    assert!(imported_line_policy.live_when_locked.contains(&note));
 
     // Legacy v5 blueprints without ownership use the default policy.
     let legacy_json = serde_json::json!({
@@ -1146,4 +1198,93 @@ async fn portable_blueprint_round_trips_lifecycle_policies_and_accepts_legacy_bl
             .unwrap(),
         TableLifecyclePolicy::default()
     );
+}
+
+async fn round_trip_columns(pool: &DatabaseContext, profile: &str, columns: Vec<ColumnDefinition>) {
+    post_table_definition(pool, PostTableDefinitionRequest {
+        profile_name: profile.into(), table_name: "invoices".into(), columns, ..Default::default()
+    }).await.unwrap();
+    let blueprint_json = export(pool, profile).await;
+    let target = unique_profile_name();
+    let plan = plan_profile_blueprint_import(pool, PlanProfileBlueprintImportRequest {
+        target_profile_name: target.clone(), blueprint_json: blueprint_json.clone(), ..Default::default()
+    }).await.unwrap();
+    assert!(plan.can_import, "{:?}", plan.actions);
+    let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(pool).await.unwrap();
+    let tables = |json: &str| serde_json::from_str::<serde_json::Value>(json).unwrap()["tables"].clone();
+    let expected = tables(&blueprint_json);
+    import_profile_blueprint(pool, ImportProfileBlueprintRequest {
+        target_profile_name: target.clone(), blueprint_json, expected_plan_sha256: plan.plan_sha256,
+        ..Default::default()
+    }, actor).await.unwrap();
+    assert_eq!(tables(&export(pool, &target).await), expected);
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn portable_copied_accounting_amount_round_trips() {
+    use common::proto::kompress::table_definition::{AccountingDefinition, LinkMode, LinkedValueDefinition};
+
+    let pool = setup_isolated_db().await;
+    let profile = crate::common::test_profile_name(&pool).await;
+    crate::common::provision_accounting(&pool, &profile).await;
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "invoice_headers".into(),
+        columns: vec![
+            ColumnDefinition { currency: "EUR".into(), ..column("total", "money") },
+            column("issued", "date"), column("number", "text"),
+        ],
+        ..Default::default()
+    }).await.unwrap();
+    let linked = |name: &str, mode: LinkMode| ColumnDefinition {
+        linked_value: Some(LinkedValueDefinition {
+            link_column: "header".into(), source_column: name.into(),
+            mode: mode.into(), ..Default::default()
+        }),
+        ..column(name, "")
+    };
+    round_trip_columns(&pool, &profile, vec![
+        column("header", "link(invoice_headers)"),
+        ColumnDefinition {
+            accounting: Some(AccountingDefinition {
+                name_column: "number".into(), tax_point_date_column: "issued".into(),
+                accounting_amount_column: "total".into(),
+            }),
+            ..column("accounting", "accounting")
+        },
+        linked("total", LinkMode::Copied),
+        linked("issued", LinkMode::Lookup),
+        linked("number", LinkMode::Lookup),
+    ]).await;
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn portable_accounting_amount_with_a_ledger_posting_round_trips() {
+    use common::proto::kompress::table_definition::{AccountingDefinition, LedgerPostingDefinition, LedgerPostingDirection};
+
+    let pool = setup_isolated_db().await;
+    let profile = crate::common::test_profile_name(&pool).await;
+    crate::common::provision_accounting(&pool, &profile).await;
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "balances".into(),
+        columns: vec![ColumnDefinition { currency: "EUR".into(), quantity_ledger: true, ..column("balance", "money") }],
+        ..Default::default()
+    }).await.unwrap();
+    round_trip_columns(&pool, &profile, vec![
+        column("target", "link(balances)"),
+        ColumnDefinition {
+            currency: "EUR".into(),
+            ledger_postings: vec![LedgerPostingDefinition {
+                link_column: "target".into(), target_column: "balance".into(),
+                direction: LedgerPostingDirection::Add.into(), ..Default::default()
+            }],
+            ..column("amount", "money")
+        },
+        ColumnDefinition {
+            accounting: Some(AccountingDefinition { accounting_amount_column: "amount".into(), ..Default::default() }),
+            ..column("accounting", "accounting")
+        },
+    ]).await;
 }

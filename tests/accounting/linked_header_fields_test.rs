@@ -132,6 +132,7 @@ async fn create_body_table(pool: &DatabaseContext, profile: &str, mode: LinkMode
                     accounting: Some(AccountingDefinition {
                         name_column: "C.dokladu".into(),
                         tax_point_date_column: "Datum".into(),
+                        ..Default::default()
                     }),
                     ..Default::default()
                 },

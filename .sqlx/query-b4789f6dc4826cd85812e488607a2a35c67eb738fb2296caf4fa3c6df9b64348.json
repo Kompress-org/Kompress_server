@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT EXISTS (\n             SELECT 1 FROM table_definition_columns target\n             WHERE target.table_definition_id = $1 AND target.physical_name = $2\n               AND target.generated_role IN ($3, $4)\n         ) AS \"exists!\"",
+  "query": "SELECT EXISTS (\n             SELECT 1 FROM table_definition_columns target\n             WHERE target.table_definition_id = $1 AND target.physical_name = $2\n               AND target.generated_role IN ($3, $4, $5)\n         ) AS \"exists!\"",
   "describe": {
     "columns": [
       {
@@ -15,6 +15,7 @@
         "Int8",
         "Text",
         "Text",
+        "Text",
         "Text"
       ]
     },
@@ -22,5 +23,5 @@
       null
     ]
   },
-  "hash": "ae883a6e07487d14d5852763f8e39aca314bcb1fb0c29641d262737b4f05710c"
+  "hash": "b4789f6dc4826cd85812e488607a2a35c67eb738fb2296caf4fa3c6df9b64348"
 }

@@ -414,13 +414,14 @@ pub(crate) async fn export(
 /// One posting of a table, with its columns named physically.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LedgerPosting {
-    origin: ContributionOrigin,
+    pub(crate) origin: ContributionOrigin,
     kind: PostingKind,
     direction: LedgerPostingDirection,
-    source: String,
+    pub(crate) source: String,
     source_type: FieldType,
-    link: String,
-    target: String,
+    pub(crate) link: String,
+    pub(crate) target_table: i64,
+    pub(crate) target: String,
     date: Option<String>,
 }
 
@@ -441,7 +442,8 @@ pub(crate) async fn load(
 ) -> Result<Vec<LedgerPosting>, Status> {
     let rows = sqlx::query!(
         r#"SELECT source.id, source.physical_name AS source, source.field_type, link.physical_name AS link,
-                target.physical_name AS target, date_column.physical_name AS "date?", posting.direction
+                target.table_definition_id AS target_table, target.physical_name AS target,
+                date_column.physical_name AS "date?", posting.direction
          FROM table_definition_ledger_postings posting
          JOIN table_definition_columns source ON source.id = posting.source_column_id
          JOIN table_definition_columns link ON link.id = posting.link_column_id
@@ -468,6 +470,7 @@ pub(crate) async fn load(
                 source: row.source,
                 source_type,
                 link: row.link,
+                target_table: row.target_table,
                 target: row.target,
                 date: row.date,
             })
@@ -628,7 +631,7 @@ pub(crate) async fn repost_column(
         .iter()
         .map(|column| (column.physical_name.clone(), column.field_type.clone()))
         .collect();
-    let (columns_clause, _) = stored_row_select(
+    let columns_clause = stored_row_select(
         &mut **tx,
         table_definition_id,
         &required_columns,
@@ -682,8 +685,6 @@ pub(crate) async fn repost_column(
         }
         reposted_rows += 1;
     }
-    super::refresh::recompute_targets(tx, profile_name, &touched).await?;
-    crate::tables_data::operations::live_results::follow(tx, Vec::new(), &touched, None).await?;
     Ok(reposted_rows)
 }
 

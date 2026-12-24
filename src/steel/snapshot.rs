@@ -11,7 +11,7 @@ use tonic::Status;
 
 use crate::catalog::shared::cell::{Cell, read_cast};
 use crate::catalog::shared::row_data::PhysicalRow;
-use crate::column_types::stored_decimal;
+use crate::column_types::{row_currency, stored_decimal};
 use crate::table_script::dependencies::{RelationshipHop, ScriptDependencyContext};
 
 use super::builtins::functions::{ScriptValue, SteelContext};
@@ -39,7 +39,9 @@ pub async fn prepare_script_context(
     linked: &mut LinkedInputs,
 ) -> Result<SteelContext, Status> {
     let target = sqlx::query!(
-        r#"SELECT script.target_column_type, target_column.currency,
+        r#"SELECT script.target_column_type, target_column.currency, owner.id,
+                  target_column.currency_column, target_column.currency_fill,
+                  target_column.currency_source_link, target_column.currency_source_column,
                   target_column.rounding, target_column.physical_name
            FROM table_scripts script
            JOIN table_definitions owner ON owner.id = script.table_definitions_id AND owner.deleted = FALSE
@@ -52,13 +54,18 @@ pub async fn prepare_script_context(
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load script target: {}", error)))?;
+    let row_currency = row_currency::decode(target.currency_column, target.currency_fill,
+        target.currency_source_link, target.currency_source_column).map_err(crate::error::internal)?;
+    let table_id = target.id;
     let target = ScriptTargetMetadata {
         target_column_type: target.target_column_type.try_into().map_err(crate::error::internal)?,
         currency: target.currency,
         rounding: target.rounding.try_into().map_err(crate::error::internal)?,
         physical_name: target.physical_name,
     };
-    let target_money_currency = if target.target_column_type.is_money() {
+    let target_money_currency = if row_currency.is_row_money() {
+        row_currency::currency_for_write(tx, table_id, row_data, &row_currency).await?
+    } else if target.target_column_type.is_money() {
         Some(target.currency.ok_or_else(|| {
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-d733797fcba2")
         })?)
@@ -92,6 +99,7 @@ pub async fn prepare_script_context(
     let mut own_column_values = HashMap::new();
     let mut column_values = HashMap::new();
     let mut aggregate_values = HashMap::new();
+    let mut missing_money_sum = false;
 
     for dependency in dependencies {
         let table = dependency.table_name;
@@ -104,6 +112,7 @@ pub async fn prepare_script_context(
                 let ScriptDependencyContext::ColumnAccess {
                     column,
                     name_in_script,
+                    ..
                 } = serde_json::from_value(context).map_err(|error| {
                     crate::error::internal(format!("Invalid column dependency: {}", error))
                 })?
@@ -145,10 +154,7 @@ pub async fn prepare_script_context(
                             let link_column_id = dependency.link_column_id.ok_or_else(|| {
                                 crate::error::internal("Linked script input has no link column")
                             })?;
-                            let saved_version = saved_link_version(
-                                tx, link_column_id, row_data, current_row_id,
-                            ).await?;
-                            linked.get(tx, target_table_id, &column, row_id, saved_version).await?
+                            linked.get(tx, target_table_id, &column, row_id, link_column_id, row_data, current_row_id).await?
                                 .script_value(field_type.as_ref())?
                         }
                         None => ScriptValue::Empty,
@@ -187,8 +193,14 @@ pub async fn prepare_script_context(
                     &path,
                     field_type.as_ref(),
                     currency.as_deref(),
+                    target_money_currency.as_deref(),
                 )
                 .await?;
+                if operation == AggregateOperation::Sum && field_type.as_ref().is_some_and(FieldType::is_money)
+                    && matches!(value, ScriptValue::Empty)
+                {
+                    missing_money_sum = true;
+                }
                 aggregate_values.insert(
                     (operation, table, column.unwrap_or_default(), via_table),
                     value,
@@ -198,14 +210,16 @@ pub async fn prepare_script_context(
         }
     }
 
-    Ok(SteelContext::new(
+    let mut context = SteelContext::new(
         column_values,
         aggregate_values,
-        row_data.keys().cloned().collect::<HashSet<_>>(),
+        row_data.iter().filter(|(_, value)| !value.is_empty()).map(|(name, _)| name.clone()).collect(),
         target_money_currency,
     )
     .with_own_column_values(own_column_values)
-    .with_money_rounding(target.rounding))
+    .with_money_rounding(target.rounding);
+    context.missing_money_sum = missing_money_sum;
+    Ok(context)
 }
 
 /// The script of a column whose imported value differs from what it
@@ -257,7 +271,10 @@ async fn explain_script_reads(
     let public_script = naming.to_display(&naming.to_alias(script)?)?;
     let mut context = prepare_script_context(tx, script_id, schema_name, current_table, current_row_id, row_data, linked).await?;
     context.record_reads();
-    if decision == common::steel::presence::DerivationDecision::Empty {
+    if decision == common::steel::presence::DerivationDecision::Empty || context.missing_money_sum {
+        if context.missing_money_sum {
+            context.record_aggregate_reads();
+        }
         let own_reads = context.available_own_columns().cloned().collect::<Vec<_>>();
         for column in own_reads {
             let _ = context.steel_get_own_column(&column);
@@ -288,7 +305,7 @@ async fn explain_script_reads(
             let info = dependency.context_info.clone().ok_or_else(missing_dependency_context)?;
             let info: ScriptDependencyContext = serde_json::from_value(info).map_err(crate::error::internal)?;
             let (column, row, aggregate, aggregated_rows) = match (&read.aggregate, info) {
-                (None, ScriptDependencyContext::ColumnAccess { column, name_in_script })
+                (None, ScriptDependencyContext::ColumnAccess { column, name_in_script, .. })
                     if column == read.column
                         && if read.own_row {
                             dependency.link_column.is_none()
@@ -311,7 +328,7 @@ async fn explain_script_reads(
                 (Some((read_operation, anchor)), ScriptDependencyContext::RelatedAggregate { operation, column, via_table, path })
                     if table == read.table && operation == *read_operation && column.as_deref().unwrap_or_default() == read.column && via_table == *anchor => {
                     let count = aggregate_dependency_value(tx, schema_name, current_table, current_row_id, row_data,
-                        &table, AggregateOperation::CountRows, None, &path, None, None).await?;
+                        &table, AggregateOperation::CountRows, None, &path, None, None, None).await?;
                     let ScriptValue::Decimal(count) = count else {
                         return Err(crate::error::internal("Invalid aggregate row count"));
                     };
@@ -347,114 +364,122 @@ async fn explain_script_reads(
 /// decisions and script contexts load each linked value once.
 #[derive(Default)]
 pub(crate) struct LinkedInputs {
-    values: HashMap<(i64, String, i64, Option<i64>), Cell>,
+    // Two links to the same generation can have copied different results.
+    values: HashMap<(i64, Option<i64>, i64, String), Cell>,
+    pub(crate) refreshed: HashSet<String>,
+    pub(crate) original: Option<i64>,
+    pub(crate) restored: std::collections::BTreeMap<String, Option<crate::tables_data::operations::link_positions::LinkPosition>>,
+    /// A preview runs in a read only transaction, which cannot lock rows.
+    preview: bool,
 }
 
 impl LinkedInputs {
-    /// `saved_version` is the target version a COPIED or suspended link pinned, from
-    /// [`saved_link_version`]; `None` reads the live target row.
+    /// The inputs a save of `row_data` would read. A link sent with a version
+    /// accepts the present values of its record.
+    pub(crate) fn preview(row_data: &PhysicalRow<Cell>) -> Self {
+        let accepted = row_data.iter()
+            .filter(|(_, cell)| matches!(cell, Cell::Link { version: Some(_), .. }))
+            .map(|(name, _)| name.clone());
+        Self { refreshed: accepted.collect(), preview: true, ..Self::default() }
+    }
+
     pub(crate) async fn get(
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
         table_id: i64,
         column: &str,
         row_id: i64,
-        saved_version: Option<i64>,
+        link_column_id: i64,
+        row_data: &PhysicalRow<Cell>,
+        current_row_id: Option<i64>,
     ) -> Result<Cell, Status> {
-        let key = (table_id, column.to_owned(), row_id, saved_version);
+        let current_row_id = current_row_id.or_else(|| match row_data.get("id") {
+            Some(Cell::Integer(id)) => Some(*id),
+            _ => None,
+        });
+        let key = (link_column_id, current_row_id, row_id, column.to_owned());
         if let Some(value) = self.values.get(&key) {
             return Ok(value.clone());
         }
-        let value = match saved_version {
-            Some(version) => load_linked_input_at(tx, table_id, column, row_id, version).await?,
-            None => load_linked_input(tx, table_id, column, row_id).await?,
-        };
+        let value = self.read(tx, table_id, column, row_id, link_column_id, row_data, current_row_id).await?;
         self.values.insert(key, value.clone());
         Ok(value)
     }
-}
 
-/// A suspended LOOKUP uses the version visible at capture. A COPIED link
-/// uses the version the write names, falling back to the stored version
-/// for an unchanged target. `None` reads the live target.
-pub(crate) async fn saved_link_version(
-    tx: &mut Transaction<'_, Postgres>,
-    link_column_id: i64,
-    row_data: &PhysicalRow<Cell>,
-    current_row_id: Option<i64>,
-) -> Result<Option<i64>, Status> {
-    let link = sqlx::query!(
-        r#"SELECT link.source_table_id, link.mode, link.version_column_name,
-                  link_column.physical_name AS link_name,
-                  EXISTS (SELECT 1 FROM table_definition_link_projections projection WHERE projection.output_column_id = link.column_id) AS "virtual_link!"
-           FROM table_definition_links link
-           JOIN table_definition_columns link_column ON link_column.id = link.column_id
-           WHERE link.column_id = $1"#,
-        link_column_id,
-    )
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(crate::error::internal)?;
-    let current_row_id = current_row_id.or_else(|| match row_data.get("id") {
-        Some(Cell::Integer(id)) => Some(*id),
-        _ => None,
-    });
-    if crate::table_definition::models::parse_link_mode(link.mode)?
-        == common::proto::kompress::table_definition::LinkMode::Lookup
-    {
-        let Some(id) = current_row_id else { return Ok(None); };
-        return sqlx::query_scalar::<_, Option<i64>>(
-            "SELECT (held.lookup_values -> '$links' ->> $3::text)::bigint
-             FROM table_row_lookup_suspensions held
-             JOIN active_table_definitions owner ON owner.id = held.table_definition_id AND owner.schema_id = held.schema_id
-             WHERE held.table_definition_id = $1 AND held.row_id = $2",
+    async fn read(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table_id: i64,
+        column: &str,
+        row_id: i64,
+        link_column_id: i64,
+        row_data: &PhysicalRow<Cell>,
+        current_row_id: Option<i64>,
+    ) -> Result<Cell, Status> {
+        let link = sqlx::query!(
+            r#"SELECT link.source_table_id, link.mode, link.version_column_name,
+                      link_column.physical_name AS link_name,
+                      EXISTS (SELECT 1 FROM table_definition_link_projections p
+                              WHERE p.output_column_id = link.column_id) AS "projected!"
+               FROM table_definition_links link
+               JOIN table_definition_columns link_column ON link_column.id = link.column_id
+               WHERE link.column_id = $1"#,
+            link_column_id,
         )
-        .bind(link.source_table_id)
-        .bind(id)
-        .bind(link.version_column_name)
-        .fetch_optional(&mut **tx)
+        .fetch_one(&mut **tx)
         .await
-        .map(Option::flatten)
-        .map_err(crate::error::internal);
+        .map_err(crate::error::internal)?;
+        let copied = crate::table_definition::models::parse_link_mode(link.mode)?
+            == common::proto::kompress::table_definition::LinkMode::Copied;
+        let version = match row_data.get(&link.link_name) {
+            Some(Cell::Link { version: Some(version), .. }) => Some(*version),
+            _ => match row_data.get(&link.version_column_name) {
+                Some(Cell::Integer(version)) => Some(*version),
+                _ => None,
+            },
+        };
+        let inherited = if copied && link.projected && self.original.is_none() {
+            crate::tables_data::operations::link_positions::projected_position(
+                tx, link.source_table_id, &link.link_name, row_data, current_row_id.is_some(),
+            ).await?
+        } else {
+            None
+        };
+        let position = if copied && let Some(restored) = self.restored.get(&link.version_column_name) {
+            restored.clone()
+        } else if inherited.is_some() {
+            inherited
+        } else if copied && self.refreshed.contains(&link.link_name) {
+            // Explicit acceptance also refreshes a copy within the same version.
+            None
+        } else if let Some(id) = current_row_id.or(self.original.filter(|_| copied)) {
+            crate::tables_data::operations::link_positions::referenced_position(
+                tx, link.source_table_id, id, 0, &link.version_column_name,
+            ).await?
+        } else {
+            None
+        };
+        if let Some(pin) = position.filter(|pin| pin.table == table_id && pin.id == row_id
+            && (!copied || version.is_none_or(|v| v == pin.version)))
+        {
+            if let Some(captured) = pin.cells.get(column) {
+                let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
+                    &mut **tx, table_id, &[],
+                ).await.map_err(crate::error::internal)?;
+                let mapping = mappings.iter().find(|c| c.physical_name == column)
+                    .ok_or_else(|| crate::error::data_loss("Missing copied input column"))?;
+                return captured.read(mapping);
+            }
+            if pin.versioned.as_ref().is_some_and(|names| !names.contains(column)) {
+                return Ok(Cell::Empty);
+            }
+            return load_linked_input_at(tx, table_id, column, row_id, pin.version, !self.preview).await;
+        }
+        if copied && let Some(version) = version {
+            return load_linked_input_at(tx, table_id, column, row_id, version, !self.preview).await;
+        }
+        load_linked_input(tx, table_id, column, row_id, !self.preview).await
     }
-    let Some(Cell::Link { id, version }) = row_data.get(&link.link_name) else {
-        return Ok(None);
-    };
-    if version.is_some() {
-        return Ok(*version);
-    }
-    if let Some(Cell::Integer(version)) = row_data.get(&link.version_column_name) {
-        return Ok(Some(*version));
-    }
-    // A projected link stores no version of its own.
-    if link.virtual_link {
-        return Ok(None);
-    }
-    let Some(current_row_id) = current_row_id else {
-        return Ok(None);
-    };
-    ensure_identifier(&link.link_name, "physical column")?;
-    ensure_identifier(&link.version_column_name, "physical column")?;
-    let source = crate::catalog::shared::table_source::load(&mut **tx, link.source_table_id).await?;
-    let stored = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT \"{}\"::BIGINT AS link, \"{}\"::BIGINT AS version FROM {} WHERE id = $1 AND {}",
-        link.link_name,
-        link.version_column_name,
-        source.physical_relation(),
-        source.scope_predicate(),
-    )))
-    .bind(current_row_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(crate::error::internal)?;
-    let Some(stored) = stored else {
-        return Ok(None);
-    };
-    let stored_link: Option<i64> = stored.try_get("link").map_err(crate::error::internal)?;
-    if stored_link != Some(*id) {
-        return Ok(None);
-    }
-    stored.try_get("version").map_err(crate::error::internal)
 }
 
 async fn load_linked_input(
@@ -462,6 +487,7 @@ async fn load_linked_input(
     table_id: i64,
     column: &str,
     row_id: i64,
+    lock: bool,
 ) -> Result<Cell, Status> {
     let metadata = sqlx::query!(
         r#"SELECT c.field_type, c.currency, t.table_name
@@ -476,16 +502,24 @@ async fn load_linked_input(
     // The script's result rests on this row, so it stays locked until the
     // write commits. The read source may be a subquery that cannot be locked;
     // the physical relation it reads is a table for every kind of table.
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT 1 FROM {} WHERE id = $1 AND {} FOR SHARE",
-        source.physical_relation(),
-        source.scope_predicate(),
-    )))
-    .bind(row_id)
-    .execute(&mut **tx)
-    .await
-    .map_err(crate::error::internal)?;
-    let sql = dependency_column_sql(&source.read_sql(), column, read_cast(&field_type))?;
+    if lock {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT 1 FROM {} WHERE id = $1 AND {} FOR SHARE",
+            source.physical_relation(),
+            source.scope_predicate(),
+        )))
+        .bind(row_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+    }
+    let extra = if field_type.is_money() && metadata.currency.is_none() {
+        let (sql, _) = row_currency::input_currency_sql(tx, table_id, column, "dependency.").await?;
+        format!(", {sql} AS currency")
+    } else {
+        String::new()
+    };
+    let sql = dependency_column_sql(&source.read_sql(), column, read_cast(&field_type), &extra)?;
     let row = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(row_id).fetch_optional(&mut **tx)
         .await.map_err(crate::error::internal)?;
     let row = row.ok_or_else(|| {
@@ -495,7 +529,10 @@ async fn load_linked_input(
             &[("v0", metadata.table_name), ("v1", row_id.to_string())],
         )
     })?;
-    Cell::read(&row, "value", &field_type, metadata.currency.as_deref())
+    let currency = if extra.is_empty() { metadata.currency } else {
+        row.try_get("currency").map_err(crate::error::internal)?
+    };
+    Cell::read(&row, "value", &field_type, currency.as_deref())
 }
 
 /// Reads `column` of the target row at `version`: the live row while it is
@@ -507,13 +544,14 @@ async fn load_linked_input_at(
     column: &str,
     row_id: i64,
     version: i64,
+    lock: bool,
 ) -> Result<Cell, Status> {
     let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
     if source.history() != crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions
         && version == 1
     {
         // Without saved versions the first version is the live row.
-        return load_linked_input(tx, table_id, column, row_id).await;
+        return load_linked_input(tx, table_id, column, row_id, lock).await;
     }
     let metadata = sqlx::query!(
         r#"SELECT c.field_type, c.currency, t.table_name
@@ -525,16 +563,22 @@ async fn load_linked_input_at(
     ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     let field_type = crate::table_definition::models::parse_field_type(&metadata.field_type)?;
     ensure_identifier(column, "physical column")?;
+    let extra = if field_type.is_money() && metadata.currency.is_none() {
+        let (sql, _) = row_currency::input_currency_sql(tx, table_id, column, "frozen_row.").await?;
+        format!(", {sql} AS currency")
+    } else {
+        String::new()
+    };
     let row = if source.history() == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions {
         let at_version = crate::catalog::shared::link_paths::join_at_version(
             &source, table_id, "current_row", "$2::BIGINT", "frozen_row",
         );
         // Lock the row like a live read: the result rests on this version.
         let sql = format!(
-            "SELECT frozen_row.\"{column}\"{cast} AS value FROM {physical} current_row {at_version} \
+            "SELECT frozen_row.\"{column}\"{cast} AS value{extra} FROM {physical} current_row {at_version} \
              WHERE current_row.id = $1{scope} AND frozen_row.id IS NOT NULL \
-               AND (current_row.deleted = FALSE OR frozen_row_saved_version.id IS NOT NULL) \
-             FOR SHARE OF current_row",
+               AND (current_row.deleted = FALSE OR frozen_row_saved_version.id IS NOT NULL){lock}",
+            lock = if lock { " FOR SHARE OF current_row" } else { "" },
             cast = read_cast(&field_type),
             physical = source.physical_relation(),
             scope = source.owner_column().map(|owner| format!(
@@ -555,13 +599,16 @@ async fn load_linked_input_at(
             &[("v0", metadata.table_name), ("v1", row_id.to_string())],
         )
     })?;
-    Cell::read(&row, "value", &field_type, metadata.currency.as_deref())
+    let currency = if extra.is_empty() { metadata.currency } else {
+        row.try_get("currency").map_err(crate::error::internal)?
+    };
+    Cell::read(&row, "value", &field_type, currency.as_deref())
 }
 
-fn dependency_column_sql(source: &str, column: &str, cast: &str) -> Result<String, Status> {
+fn dependency_column_sql(source: &str, column: &str, cast: &str, extra: &str) -> Result<String, Status> {
     ensure_identifier(column, "physical column")?;
     Ok(format!(
-        "SELECT \"{column}\"{cast} AS value FROM {source} dependency \
+        "SELECT \"{column}\"{cast} AS value{extra} FROM {source} dependency \
          WHERE id = $1 AND deleted = FALSE"
     ))
 }
@@ -578,6 +625,7 @@ pub(crate) async fn aggregate_dependency_value(
     path: &[RelationshipHop],
     field_type: Option<&FieldType>,
     currency: Option<&str>,
+    result_currency: Option<&str>,
 ) -> Result<ScriptValue, Status> {
     let is_money_aggregate = field_type
         .is_some_and(|field_type| field_type.is_money())
@@ -622,29 +670,14 @@ pub(crate) async fn aggregate_dependency_value(
         ));
     }
 
-    let money_currency = if is_money_aggregate {
-        let currency_code = currency.ok_or_else(|| {
-            crate::i18n::status_args(
-                tonic::Code::FailedPrecondition,
-                "server-template-8975a0c291f7",
-                &[
-                    ("v0", format!("{}", target_table)),
-                    ("v1", format!("{}", column.unwrap_or_default())),
-                ],
-            )
-        })?;
-        money_from_decimal(Decimal::ZERO, currency_code).map_err(Status::failed_precondition)?;
-        Some(currency_code)
-    } else {
-        None
-    };
+    let money_currency = if is_money_aggregate { currency.or(result_currency) } else { None };
 
     if path.is_empty()
         && (current_row_id.is_none()
             || column.is_none()
             || column.is_some_and(|column| row_data.contains_key(column)))
     {
-        return pending_current_row_aggregate_value(operation, column, row_data, money_currency, field_type);
+        return pending_current_row_aggregate_value(operation, column, row_data, field_type);
     }
 
     let pending_link = if let Some(first) = path
@@ -691,12 +724,22 @@ pub(crate) async fn aggregate_dependency_value(
             );
         }
     }
+    let dynamic = if is_money_aggregate && currency.is_none() {
+        let target = crate::catalog::shared::table_resolution::resolve_visible_table(
+            &mut **tx, schema_name, target_table,
+        ).await?;
+        Some(row_currency::input_currency_sql(tx, target.table_definition_id, column.unwrap_or_default(),
+            &format!("t{}.", query_path.len())).await?)
+    } else {
+        None
+    };
     let reachable = reachable_rows_sql(
         schema_name,
         start_table,
         target_table,
         query_path,
         column,
+        dynamic.as_ref().map(|(sql, _)| sql.as_str()),
         &sources,
     )?;
 
@@ -704,15 +747,50 @@ pub(crate) async fn aggregate_dependency_value(
         AggregateOperation::Min | AggregateOperation::Max => field_type.map_or("", read_cast),
         _ => "",
     };
-    let sql = format!(
-        "SELECT {}{} AS value FROM ({}) reachable",
-        expression, cast, reachable
-    );
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+    let money_sum = is_money_aggregate && operation == AggregateOperation::Sum;
+    let sql = if money_sum {
+        // A missing price has no currency to add. Still reject a mixture of
+        // currencies among the amounts that are present.
+        let currencies = if dynamic.is_some() {
+            ", MIN(currency) AS currency, COUNT(DISTINCT currency) FILTER (WHERE value IS NOT NULL) > 1 AS mixed"
+        } else {
+            ""
+        };
+        format!("SELECT {expression} AS value, COUNT(value) <> COUNT(*) AS incomplete{currencies}
+                 FROM ({reachable}) reachable")
+    } else if dynamic.is_some() {
+        format!("SELECT {expression}{cast} AS value, currency FROM ({reachable}) reachable
+                 WHERE value IS NOT NULL GROUP BY currency LIMIT 2")
+    } else {
+        format!("SELECT {expression}{cast} AS value FROM ({reachable}) reachable")
+    };
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(start_row_id)
-        .fetch_one(&mut **tx)
+        .fetch_all(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Related aggregate failed: {}", error)))?;
+    let Some(row) = rows.first() else {
+        return empty_aggregate_value(operation, money_currency);
+    };
+    if let Some((_, name)) = &dynamic
+        && (rows.len() > 1 || (money_sum && row.try_get::<bool, _>("mixed").map_err(crate::error::internal)?))
+    {
+        return Err(crate::i18n::status_args(
+            tonic::Code::InvalidArgument, "server-script-mixed-currencies",
+            &[("v0", target_table.to_string()), ("v1", name.clone())],
+        ));
+    }
+    if money_sum && row.try_get::<bool, _>("incomplete").map_err(crate::error::internal)? {
+        return Ok(ScriptValue::Empty);
+    }
+    let currency = if dynamic.is_some() {
+        let Some(currency) = row.try_get::<Option<&str>, _>("currency").map_err(crate::error::internal)? else {
+            return empty_aggregate_value(operation, money_currency);
+        };
+        Some(currency)
+    } else {
+        currency
+    };
     let read_error =
         |error: sqlx::Error| crate::error::internal(format!("Related aggregate failed: {}", error));
     match operation {
@@ -728,8 +806,8 @@ pub(crate) async fn aggregate_dependency_value(
             let value: Option<bool> = row.try_get("value").map_err(read_error)?;
             Ok(value.map_or(ScriptValue::Empty, ScriptValue::Boolean))
         }
-        AggregateOperation::Sum if money_currency.is_none() => {
-            Ok(stored_decimal::read_optional(&row, "value")
+        AggregateOperation::Sum if !is_money_aggregate => {
+            Ok(stored_decimal::read_optional(row, "value")
                 .map_err(read_error)?
                 .map_or(ScriptValue::Empty, ScriptValue::Decimal))
         }
@@ -737,7 +815,7 @@ pub(crate) async fn aggregate_dependency_value(
             let field_type = field_type.ok_or_else(|| {
                 crate::error::internal("Related aggregate column has no column type")
             })?;
-            Cell::read(&row, "value", field_type, currency)?.script_value(Some(field_type))
+            Cell::read(row, "value", field_type, currency)?.script_value(Some(field_type))
         }
     }
 }
@@ -746,7 +824,6 @@ fn pending_current_row_aggregate_value(
     operation: AggregateOperation,
     column: Option<&str>,
     row_data: &PhysicalRow<Cell>,
-    money_currency: Option<&str>,
     field_type: Option<&FieldType>,
 ) -> Result<ScriptValue, Status> {
     if operation == AggregateOperation::CountRows {
@@ -759,22 +836,16 @@ fn pending_current_row_aggregate_value(
     let value = column
         .and_then(|column| row_data.get(column))
         .filter(|value| !value.is_empty());
-    match (operation, money_currency) {
-        (AggregateOperation::Count | AggregateOperation::CountDistinct, _) => Ok(
+    match operation {
+        AggregateOperation::Count | AggregateOperation::CountDistinct => Ok(
             ScriptValue::Decimal(if value.is_some() { Decimal::ONE } else { Decimal::ZERO }),
         ),
-        (AggregateOperation::Sum, Some(currency_code)) if value.is_none() => {
-            money_zero(currency_code)
-        }
-        (
-            AggregateOperation::Sum
-            | AggregateOperation::Min
-            | AggregateOperation::Max
-            | AggregateOperation::Any
-            | AggregateOperation::All,
-            _,
-        ) => value.map_or(Ok(ScriptValue::Empty), |value| value.script_value(field_type)),
-        (operation, _) => Err(crate::i18n::status_args(
+        AggregateOperation::Sum
+        | AggregateOperation::Min
+        | AggregateOperation::Max
+        | AggregateOperation::Any
+        | AggregateOperation::All => value.map_or(Ok(ScriptValue::Empty), |value| value.script_value(field_type)),
+        operation => Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
             "server-template-81cc0cd970c1",
             &[("v0", format!("{}", operation))],
@@ -818,6 +889,7 @@ fn reachable_rows_sql(
     target_table: &str,
     path: &[RelationshipHop],
     physical_column: Option<&str>,
+    currency: Option<&str>,
     sources: &HashMap<String, String>,
 ) -> Result<String, Status> {
     ensure_identifier(schema_name, "schema")?;
@@ -837,11 +909,12 @@ fn reachable_rows_sql(
             .ok_or_else(|| crate::error::internal("Missing relationship table source"))
     };
     let mut sql = format!(
-        "SELECT DISTINCT t{}.id{} FROM {} t0",
+        "SELECT DISTINCT t{}.id{}{} FROM {} t0",
         path.len(),
         physical_column
             .map(|column| format!(", t{}.\"{}\" AS value", path.len(), column))
             .unwrap_or_default(),
+        currency.map(|sql| format!(", {sql} AS currency")).unwrap_or_default(),
         source(start_table)?,
     );
     for (index, hop) in path.iter().enumerate() {
@@ -1011,7 +1084,7 @@ mod tests {
             let source = crate::catalog::shared::schema_qualifier::qualified_table_name(
                 "finance", table_name,
             );
-            let sql = dependency_column_sql(&source, "1", "")
+            let sql = dependency_column_sql(&source, "1", "", "")
                 .expect("supported table name must remain usable by Steel");
 
             assert!(sql.contains(&format!("\"finance\".\"{table_name}\"")));
@@ -1033,6 +1106,7 @@ mod tests {
             "item",
             &path,
             Some("column_2"),
+            None,
             &HashMap::from([
                 ("invoice".into(), "\"finance\".\"invoice\"".into()),
                 ("item".into(), "\"finance\".\"item\"".into()),
@@ -1073,6 +1147,7 @@ mod tests {
             "payment",
             &path,
             None,
+            None,
             &HashMap::from([
                 ("invoice".into(), "\"finance\".\"invoice\"".into()),
                 ("item".into(), "\"finance\".\"item\"".into()),
@@ -1101,7 +1176,6 @@ mod tests {
             AggregateOperation::Sum,
             Some("amount"),
             &row_data,
-            None,
             Some(&FieldType::Numeric),
         )
         .expect("pending sum should use the current value") else {
@@ -1111,7 +1185,6 @@ mod tests {
             AggregateOperation::CountRows,
             None,
             &row_data,
-            None,
             Some(&FieldType::Numeric),
         )
         .expect("pending row should count itself") else {
@@ -1120,6 +1193,15 @@ mod tests {
 
         assert_eq!(sum, Decimal::new(1250, 2));
         assert_eq!(count_rows, Decimal::ONE);
+
+        let pending = PhysicalRow::from_storage(HashMap::from([("amount".to_string(), Cell::Empty)]));
+        let sum = pending_current_row_aggregate_value(
+            AggregateOperation::Sum,
+            Some("amount"),
+            &pending,
+            Some(&FieldType::Money),
+        ).unwrap();
+        assert!(matches!(sum, ScriptValue::Empty));
     }
 
     #[test]

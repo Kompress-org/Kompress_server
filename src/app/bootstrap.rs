@@ -50,7 +50,7 @@ use common::proto::kompress::{
     tables_data::tables_data_server::TablesDataServer,
 };
 #[cfg(feature = "tantivy")]
-use search::SearcherService;
+use crate::search::SearcherService;
 use std::path::Path;
 #[cfg(feature = "tantivy")]
 use std::sync::atomic::Ordering;

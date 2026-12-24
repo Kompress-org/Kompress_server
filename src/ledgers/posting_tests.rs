@@ -1006,7 +1006,7 @@ async fn ledger_postings_and_repost_work_through_projected_link_column(pool: sql
     let before = get_table_data(&pool, receipt.clone()).await.unwrap().data;
     let refused = put_table_data(&raw_pool, relink.clone(), &indexer_tx).await.unwrap_err();
     assert_eq!(refused.code(), Code::FailedPrecondition);
-    assert_eq!(refused.metadata().get("kompress-message-key").unwrap(), "server-link-review-required");
+    assert_eq!(refused.metadata().get("kompress-message-key").unwrap(), "server-review-required");
     assert_eq!(get_table_data(&pool, receipt.clone()).await.unwrap().data, before);
     assert_eq!(read(&pool, chair, "stock").await, "9");
     assert_eq!(read(&pool, table, "stock").await, "6");
@@ -1032,9 +1032,9 @@ async fn ledger_postings_and_repost_work_through_projected_link_column(pool: sql
         request
     };
     let preview = service.preview_owner_move(request(String::new())).await.unwrap().into_inner();
-    assert_eq!(preview.ledgers.len(), 2);
+    assert_eq!(preview.records.len(), 2);
     for (id, old, new) in [(chair, 9, 0), (table, 6, 15)] {
-        let target = preview.ledgers.iter().find(|row| row.table_name == "goods" && row.id == id).unwrap();
+        let target = preview.records.iter().find(|row| row.table_name == "goods" && row.id == id).unwrap();
         assert!(target.changes.iter().any(|change| change.column == "stock"
             && change.before == Some(integer(old)) && change.after == Some(integer(new))));
     }

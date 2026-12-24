@@ -7,6 +7,48 @@ use crate::currency_conversion::{
     ConversionResult, CurrencyConversion,
 };
 
+impl ExchangeRatesCapability {
+    pub(crate) async fn record_rate(
+        &self,
+        connection: &mut PgConnection,
+        profile: &str,
+        accounting: &'static rusty_money::iso::Currency,
+        foreign: &'static rusty_money::iso::Currency,
+        basis: jiff::civil::Date,
+        publication: Option<jiff::civil::Date>,
+    ) -> Result<Option<(jiff::civil::Date, rust_decimal::Decimal)>, Status> {
+        use super::{CurrencyCode, DirectConversionContext, ExchangeRateError};
+        let accounting = CurrencyCode::from_iso(accounting);
+        let foreign = CurrencyCode::from_iso(foreign);
+        let source = match super::settings_read::resolve_profile_source(
+            connection, profile, accounting, foreign, None,
+        ).await {
+            Ok((source, _)) => source,
+            Err(ExchangeRateError::InvalidRateSelection(_)) => return Ok(None),
+            Err(cause) => return Err(error(cause)),
+        };
+        let context = match publication {
+            Some(publication_date) => DirectConversionContext::SpecificPublicationDate {
+                basis_date: publication_date, publication_date,
+            },
+            None => DirectConversionContext::OrdinaryTransaction { transaction_date: basis },
+        };
+        let observation = match super::super::rates::conversion::official_rate(
+            connection, &source, accounting, foreign, context,
+        ).await {
+            Ok(rate) => rate,
+            Err(ExchangeRateError::UnsupportedCurrencyForDate { .. }
+                | ExchangeRateError::CoverageIncomplete { .. }
+                | ExchangeRateError::InvalidDateRange { .. }) => return Ok(None),
+            Err(cause) => return Err(error(cause)),
+        };
+        let quote = observation.quote;
+        let rate = quote.foreign_units().checked_div(quote.accounting_units())
+            .ok_or_else(|| crate::error::internal("Invalid exchange rate units"))?;
+        Ok(Some((observation.rate_date, rate)))
+    }
+}
+
 impl CurrencyConversion for ExchangeRatesCapability {
     async fn record(
         &self,
@@ -27,17 +69,7 @@ impl CurrencyConversion for ExchangeRatesCapability {
         connection: &mut PgConnection,
         request: &ConversionRequest,
     ) -> Result<ConversionQuote, Status> {
-        quote(connection, request, false).await?.ok_or_else(|| {
-            crate::error::internal("A required exchange-rate quote is missing")
-        })
-    }
-
-    async fn quote_row(
-        &self,
-        connection: &mut PgConnection,
-        request: &ConversionRequest,
-    ) -> Result<Option<ConversionQuote>, Status> {
-        quote(connection, request, true).await
+        quote(connection, request).await
     }
 
     async fn validate_currency(
@@ -70,8 +102,7 @@ impl CurrencyConversion for ExchangeRatesCapability {
 async fn quote(
     connection: &mut PgConnection,
     request: &ConversionRequest,
-    waiting_allowed: bool,
-) -> Result<Option<ConversionQuote>, Status> {
+) -> Result<ConversionQuote, Status> {
     if request.original.currency() == request.target_currency && request.options.is_some() {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
@@ -87,14 +118,14 @@ async fn quote(
         connection,
         &request.profile_name,
         request.original.currency(),
-        !waiting_allowed && selection.custom_rate_record_id.is_none(),
+        selection.custom_rate_record_id.is_none(),
     )
     .await?;
     ExchangeRatesCapability.validate_currency(
         connection,
         &request.profile_name,
         request.target_currency,
-        !waiting_allowed && selection.custom_rate_record_id.is_none(),
+        selection.custom_rate_record_id.is_none(),
     )
     .await?;
     let date_rule = selection.date_rule();
@@ -106,14 +137,8 @@ async fn quote(
         super::CurrencyCode::from_iso(request.target_currency),
         selection,
     )
-    .await;
-    let conversion = match conversion {
-        Ok(conversion) => conversion,
-        Err(super::ExchangeRateError::UnsupportedCurrencyForDate { .. }
-            | super::ExchangeRateError::CoverageIncomplete { .. }
-            | super::ExchangeRateError::CustomRateNotEntered { .. }) if waiting_allowed => return Ok(None),
-        Err(cause) => return Err(error(cause)),
-    }
+    .await
+    .map_err(error)?
     .rounded(request.rounding);
     let converted = conversion.converted_money();
     if converted.currency() != request.target_currency {
@@ -124,7 +149,7 @@ async fn quote(
     }
     let official = conversion.official_observation();
     let custom = conversion.custom_rate();
-    Ok(Some(ConversionQuote {
+    Ok(ConversionQuote {
         converted,
         details: ConversionDetails {
             source_id: conversion.source_id().to_string(),
@@ -163,7 +188,7 @@ async fn quote(
                 "custom_rate_note": custom.map(|value| &value.note),
             }),
         },
-    }))
+    })
 }
 
 /// The message key and arguments of an exchange-rate error the user can act on.

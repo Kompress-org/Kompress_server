@@ -1,10 +1,14 @@
 //! Shared record write stages. The adapters keep their own authorization,
-//! transaction ownership and history policy. Only a validated row can bind
-//! storage parameters, and only that bound write can persist its overrides.
+//! transaction ownership and history policy. Followed outputs are staged in
+//! the transaction and validated together once the row is complete.
 mod evaluation;
+mod exchange_rate;
 mod storage;
 
-use std::collections::{HashMap, HashSet};
+pub(super) use exchange_rate::RateInput;
+pub(crate) use storage::ImportChanges;
+
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Instant;
 
 use common::blueprint::ScriptEnforcement;
@@ -28,16 +32,16 @@ use crate::catalog::shared::system_table::validate_user_maintained_system_table_
 use crate::catalog::shared::table_resolution::ResolvedTable;
 use crate::catalog::shared::table_source::{self, TableSource};
 use crate::column_types::storage::Storage;
-use crate::column_types::{conversion, row_currency};
+use crate::column_types::row_currency;
 use crate::error::internal;
 use crate::ledgers::posting::{self, LedgerPosting};
 use crate::steel::builtins::functions::ScriptLedgerEffects;
 use crate::table_definition::lifecycle_policy::{
     TableLifecyclePolicy, load_table_lifecycle_policy,
 };
-use crate::table_definition::models::{ColumnDeclaration, is_ledger_backed};
+use crate::table_definition::models::{ColumnDeclaration, companion_role, is_ledger_backed};
 use crate::table_script::derived::DerivedModel;
-use crate::table_validation::runtime::{load_runtime_validations, validate_post_input};
+use crate::table_validation::runtime::{load_runtime_validations, validate_post_input, validate_put_input};
 use crate::tables_data::row_locks::{self, OwnerChain};
 
 use super::link_projections::{self, LinkWrites, OverridableValue};
@@ -63,8 +67,10 @@ pub(super) struct WriteSchema {
     pub mappings: Vec<TableColumnMapping>,
     pub logical_types: HashMap<String, FieldType>,
     pub companions: CompanionColumns,
-    pub conversions: Vec<conversion::ConversionColumn>,
+    pub(super) rate: Option<crate::column_types::exchange_rate::RateColumns>,
     pub postings: Vec<LedgerPosting>,
+    pub readers: super::live_results::Readers,
+    pub deferred: BTreeSet<String>,
     pub script_fetch_ms: u128,
     storage: HashMap<String, Storage>,
     validations: HashMap<String, FieldValidation>,
@@ -75,6 +81,30 @@ pub(super) struct WriteSchema {
 
 impl WriteSchema {
     pub async fn load(
+        tx: &mut Transaction<'_, Postgres>,
+        table: &ResolvedTable,
+    ) -> Result<Self, Status> {
+        let mut schema = Self::load_for_refresh(tx, table).await?;
+        let order = schema.derived.ordered_outputs()?;
+        schema.scripts.sort_by_key(|script| {
+            order.iter().position(|output| output == &script.target_column)
+        });
+        if !schema.scripts.is_empty() {
+            let columns = schema.read_columns().into_iter().collect();
+            let later = schema.readers.deferred(tx, schema.id, columns).await?;
+            schema.deferred = schema.scripts.iter().map(|script| &script.target_column)
+                .filter(|name| later.contains(*name)).cloned().collect();
+        }
+        Ok(schema)
+    }
+
+    pub fn has_script(&self, name: &str) -> bool {
+        self.scripts.iter().any(|script| script.target_column == name)
+    }
+
+    /// The live graph orders individual outputs, including cycles broken
+    /// by a held or manually supplied value.
+    pub async fn load_for_refresh(
         tx: &mut Transaction<'_, Postgres>,
         table: &ResolvedTable,
     ) -> Result<Self, Status> {
@@ -120,13 +150,12 @@ impl WriteSchema {
         }
         let companions = CompanionColumns::from_mappings(&mappings);
         let source = table_source::load(&mut **tx, id).await?;
-        let conversions = conversion::load(&mut **tx, id, &mappings).await?;
         let validations = load_runtime_validations(&mut **tx, id).await?;
         let copies = link_projections::overridable_values(&mut **tx, id).await?;
         let postings = posting::load(&mut **tx, id).await?;
         let derived = DerivedModel::load(tx, id).await?;
         let start = Instant::now();
-        let mut scripts = sqlx::query!(
+        let scripts = sqlx::query!(
             r#"SELECT script.id, target_column.physical_name AS target_column, script.script,
                   script.enforcement
            FROM table_scripts script
@@ -150,12 +179,6 @@ impl WriteSchema {
         })
         .collect::<Result<Vec<_>, Status>>()?;
         let script_fetch_ms = start.elapsed().as_millis();
-        let order = derived.ordered_outputs()?;
-        scripts.sort_by_key(|script| {
-            order
-                .iter()
-                .position(|output| output == &script.target_column)
-        });
         Ok(Self {
             id,
             table: table.clone(),
@@ -163,11 +186,13 @@ impl WriteSchema {
             lifecycle,
             columns,
             names,
+            rate: crate::column_types::exchange_rate::RateColumns::from_mappings(&mappings)?,
             mappings,
             logical_types,
             companions,
-            conversions,
             postings,
+            readers: Default::default(),
+            deferred: BTreeSet::new(),
             script_fetch_ms,
             storage,
             validations,
@@ -177,7 +202,51 @@ impl WriteSchema {
         })
     }
 
+    /// Waiting rows validate only the new results, without business write hooks.
+    pub async fn validate_chosen(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        original: ExistingRow<'_>,
+        changes: &PhysicalRow<Cell>,
+    ) -> Result<(), Status> {
+        validate_put_input(&self.validations, &self.storage, changes)?;
+        row_currency::hold_locked_sources(tx, self.id, &self.mappings, changes, Some(original.data)).await?;
+        row_currency::guard_source_currency_change(
+            tx, self.id, original.id, &self.mappings, original.data, changes,
+        ).await
+    }
+
+    pub async fn settled<'a>(
+        &'a self,
+        tx: &mut Transaction<'_, Postgres>,
+        original: ExistingRow<'a>,
+        effective: PhysicalRow<Cell>,
+        changes: PhysicalRow<Cell>,
+    ) -> Result<EvaluatedRow<'a>, Status> {
+        evaluation::check_extensions(self, &effective)?;
+        self.derived.check_presence(
+            tx, self.id, &self.validations, &effective, &mut Default::default(),
+        ).await?;
+        Ok(EvaluatedRow {
+            row: RowWrite {
+                schema: self,
+                existing: Some(original),
+                changes,
+                effective,
+                links: LinkWrites { versions: Vec::new(), projections: Vec::new() },
+                overrides: Vec::new(),
+                stored_manual: HashSet::new(),
+                effects: Vec::new(),
+                assertions: HashMap::new(),
+            },
+            timings: Default::default(),
+        })
+    }
+
     fn target(&self, name: &str) -> Option<OverrideSource> {
+        if self.rate.as_ref().is_some_and(|columns| name == columns.rate || name == columns.date) {
+            return Some(OverrideSource::ExchangeRate);
+        }
         value_overrides::target(name, &self.copies, || {
             self.scripts
                 .iter()
@@ -244,7 +313,7 @@ pub(super) struct ExistingRow<'a> {
 
 pub(super) enum WriteTarget<'a> {
     Insert,
-    Duplicate(Option<&'a record_duplicate::OriginalTerms>),
+    Duplicate(Option<&'a (i64, record_duplicate::OriginalTerms)>),
     Update(ExistingRow<'a>),
 }
 
@@ -274,8 +343,16 @@ impl<'a> ParsedWrite<'a> {
             ));
         }
         link_projections::reject_user_writes(&mut **tx, schema.id, data).await?;
-        conversion::prepare_modes(&schema.mappings, data, insert, &schema.names)?;
-        conversion::reject_user_writes(&schema.mappings, data, &schema.names)?;
+        if let Some(link) = schema.mappings.iter().find(|column| {
+            column.generated_role.as_deref() == Some(companion_role::CONVERSION)
+                && data.contains_key(&column.physical_name)
+        }) {
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-conversion-generated",
+                &[("v0", link.display_name.clone())],
+            ));
+        }
         crate::column_types::phone_number::enrich_phone_values(
             data,
             &schema.logical_types,
@@ -340,17 +417,34 @@ impl<'a> ParsedWrite<'a> {
             _ => None,
         };
         let previous = existing.map(|row| row.data);
+        let mut linked = crate::steel::snapshot::LinkedInputs::default();
+        if existing.is_some() {
+            linked.refreshed.extend(accepted.keys().cloned());
+        }
+        // A strict value is an assertion, even when it is a link. Do not
+        // pin it or expose its projections before its formula runs.
+        let mut assertions = HashMap::new();
+        for script in &schema.scripts {
+            let name = &script.target_column;
+            if schema.deferred.contains(name) && script.enforcement.is_strict()
+                && let Some(value) = self.data.remove(name)
+            {
+                assertions.insert(name.clone(), value);
+            }
+        }
         let mut links = link_projections::resolve_writes_with_versions(
             tx, schema.id, &self.data, previous, accepted,
         )
         .await?;
         if let Some(plan) = terms {
+            linked.restored.clone_from(&plan.positions);
             plan.prepare(&mut links, &self.data, previous.unwrap_or(&self.data))?;
             plan.supply_overrides(&mut self.data, &mut self.modes);
         }
         // A calculated link must not refresh unrelated pins of the duplicate.
         let duplicate_inputs = if let WriteTarget::Duplicate(original) = target {
-            if let Some(original) = original {
+            if let Some((id, original)) = original {
+                linked.original = Some(*id);
                 original.apply(&self.data, &mut links);
             }
             Some(self.data.clone())
@@ -360,7 +454,7 @@ impl<'a> ParsedWrite<'a> {
         let mut stored_manual = HashSet::new();
         let mut stored_copies = None;
         if let Some(row) = existing {
-            if !schema.copies.is_empty()
+            if schema.rate.is_some() || !schema.copies.is_empty()
                 || schema
                     .scripts
                     .iter()
@@ -393,6 +487,20 @@ impl<'a> ParsedWrite<'a> {
                 .map(|(key, value)| (key.clone(), value.clone())),
         );
         for projection in &links.projections {
+            if projection.overridable && let Cell::Money(money) = &projection.cell
+                && let Some(mapping) = schema.mappings.iter().find(|column| {
+                    column.physical_name == projection.output_physical_name && column.row_currency.is_row_money()
+                })
+            {
+                let code = row_currency::currency_for_write(tx, schema.id, &effective, &mapping.row_currency).await?;
+                if code.as_deref() != Some(money.currency().iso_alpha_code) {
+                    return Err(crate::i18n::status_args(
+                        tonic::Code::InvalidArgument, "server-cell-money-currency",
+                        &[("v0", mapping.display_name.clone()), ("v1", code.unwrap_or_default()),
+                          ("v2", money.currency().iso_alpha_code.to_string())],
+                    ));
+                }
+            }
             effective.insert(
                 projection.output_physical_name.clone(),
                 projection.cell.clone(),
@@ -433,9 +541,11 @@ impl<'a> ParsedWrite<'a> {
             overrides,
             stored_manual,
             effects: Vec::new(),
+            assertions,
         };
         Ok(ResolvedRow {
             row,
+            linked,
             modes: self.modes,
             accepted,
             duplicate_inputs,
@@ -465,9 +575,11 @@ struct RowWrite<'a> {
     overrides: Vec<(String, Option<ManualOverride>)>,
     stored_manual: HashSet<String>,
     effects: Vec<(i64, ScriptLedgerEffects)>,
+    assertions: HashMap<String, Cell>,
 }
 
 pub(super) struct ResolvedRow<'a> {
+    linked: crate::steel::snapshot::LinkedInputs,
     row: RowWrite<'a>,
     modes: HashMap<String, OverrideWrite>,
     accepted: &'a HashMap<String, i64>,
@@ -486,21 +598,60 @@ impl<'a> EvaluatedRow<'a> {
         &self.row.changes
     }
 
-    pub async fn verify_import_assertions(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        assertions: link_projections::ImportAssertions,
-    ) -> Result<(), Status> {
-        link_projections::verify_import_assertions(tx, &self.row.links.projections, assertions)
-            .await
-    }
-
     pub async fn review_duplicate(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         review: record_duplicate::LedgerReview<'_>,
     ) -> Result<bool, Status> {
-        let row = &self.row;
+        self.row.review_duplicate(tx, review).await
+    }
+
+    pub async fn validate(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+        table: TableContext<'_>,
+        actor: Option<Uuid>,
+        options: Option<&ModuleRowOptions>,
+    ) -> Result<(ValidatedRow<'a>, Option<OwnerChain>), Status> {
+        let row = self.row;
+        let schema = row.schema;
+        let previous = row.existing.map(|stored| stored.data);
+        if schema.deferred.is_empty() {
+            row.validate_rules(tx, table, actor, options).await?;
+        } else {
+            // A module rule compares with the stored row, so it runs before the write.
+            row.module_rules(tx, table, actor, options).await?;
+        }
+        let owners =
+            row_locks::guard_write_owners(tx, schema.id, &schema.lifecycle, previous, &row.changes)
+                .await?;
+        let owner_version = link_positions::owner_version(
+            tx,
+            schema.id,
+            schema.lifecycle.owner_link_column.as_deref(),
+            owners.as_ref(),
+            &row.changes,
+            previous,
+        )
+        .await?;
+        Ok((
+            ValidatedRow {
+                row,
+                actor,
+                owner_version,
+            },
+            owners,
+        ))
+    }
+}
+
+impl RowWrite<'_> {
+    async fn review_duplicate(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        review: record_duplicate::LedgerReview<'_>,
+    ) -> Result<bool, Status> {
+        let row = self;
         let declared = posting::effects(&row.effective, &row.schema.postings)?;
         let effects = row
             .effects
@@ -512,14 +663,46 @@ impl<'a> EvaluatedRow<'a> {
             .await
     }
 
-    pub async fn validate(
-        self,
+    async fn module_rules(
+        &self,
         tx: &mut Transaction<'_, Postgres>,
         table: TableContext<'_>,
         actor: Option<Uuid>,
         options: Option<&ModuleRowOptions>,
-    ) -> Result<(ValidatedRow<'a>, Option<OwnerChain>), Status> {
-        let row = self.row;
+    ) -> Result<(), Status> {
+        let previous = self.existing.map(|stored| stored.data);
+        capabilities::registry()
+            .row(
+                tx,
+                RowPhase::BeforeWrite,
+                &RowContext {
+                    table,
+                    mutation: if previous.is_some() {
+                        RowMutation::Update
+                    } else {
+                        RowMutation::Insert
+                    },
+                    result_refresh: false,
+                    record_id: self.existing.map(|stored| stored.id),
+                    revision: self.existing.map_or(0, |stored| stored.revision),
+                    actor_id: actor,
+                    previous,
+                    changes: Some(&self.changes),
+                    options,
+                },
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn validate_rules(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table: TableContext<'_>,
+        actor: Option<Uuid>,
+        options: Option<&ModuleRowOptions>,
+    ) -> Result<(), Status> {
+        let row = self;
         let schema = row.schema;
         let previous = row.existing.map(|stored| stored.data);
         if row.existing.is_none() {
@@ -552,26 +735,10 @@ impl<'a> EvaluatedRow<'a> {
             previous,
         )
         .await?;
-        capabilities::registry()
-            .row(
-                tx,
-                RowPhase::BeforeWrite,
-                &RowContext {
-                    table,
-                    mutation: if previous.is_some() {
-                        RowMutation::Update
-                    } else {
-                        RowMutation::Insert
-                    },
-                    record_id: row.existing.map(|stored| stored.id),
-                    revision: row.existing.map_or(0, |stored| stored.revision),
-                    actor_id: actor,
-                    previous,
-                    changes: Some(&row.changes),
-                    options,
-                },
-            )
-            .await?;
+        // An update runs them again, now that its later results are known.
+        if schema.deferred.is_empty() || row.existing.is_some() {
+            row.module_rules(tx, table, actor, options).await?;
+        }
         if let Some(stored) = row.existing {
             row_currency::hold_locked_sources(
                 tx,
@@ -592,26 +759,7 @@ impl<'a> EvaluatedRow<'a> {
             .await?;
         }
 
-        let owners =
-            row_locks::guard_write_owners(tx, schema.id, &schema.lifecycle, previous, &row.changes)
-                .await?;
-        let owner_version = link_positions::owner_version(
-            tx,
-            schema.id,
-            schema.lifecycle.owner_link_column.as_deref(),
-            owners.as_ref(),
-            &row.changes,
-            previous,
-        )
-        .await?;
-        Ok((
-            ValidatedRow {
-                row,
-                actor,
-                owner_version,
-            },
-            owners,
-        ))
+        Ok(())
     }
 }
 

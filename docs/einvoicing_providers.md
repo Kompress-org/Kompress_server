@@ -59,7 +59,7 @@ and invoice number in their own fields.
 |---|---|---|
 | 1. `einvoice_parties` | Create two rows with **Name**, **Street**, **City**, **Postal code**, **Country**. A is `Kompress Sandbox A`, `Testovacia 1`, `Bratislava`, `81101`, `SK`. B is `Kompress Sandbox B`, `Testovacia 2`, `Žilina`, `01001`, `SK`. | Supplier and customer names and addresses |
 | Both party rows | From your sandbox `0245:<DIČ>`, enter the ten digits in both **Tax ID** and **Electronic address**. Set **Electronic address scheme** to `0245`, **Registration ID** (test IČO) to `12345679` and **VAT ID** to `SK<DIČ>`. | `EndpointID` uses **Electronic address** and its `schemeID`. Legal and VAT identifiers map to separate `CompanyID` elements. |
-| 2. `einvoices` | Link **Seller** to A and **Buyer** to B. Use a fresh **Number** such as `KOMPRESS-CHAIRS-1`, today for **Issue date**, **Delivery date** and **Due date**, **Type code** `380`, **Buyer reference** `SANDBOX`, **Payment means** `10`. | Invoice `ID`, parties, dates and `PaymentMeansCode` |
+| 2. `einvoices` | Link **Seller** to A and **Buyer** to B. Set **Currency code** to EUR. Use a fresh **Number** such as `KOMPRESS-CHAIRS-1`, today for **Issue date**, **Delivery date** and **Due date**, **Type code** `380`, **Buyer reference** `SANDBOX`, **Payment means** `10`. | Invoice `ID`, parties, dates and `PaymentMeansCode` |
 | 3. `einvoice_vat` | Link **Invoice** to the saved invoice. **VAT category** `S`, **VAT rate** `23`. | One `TaxSubtotal` |
 | 4. `einvoice_lines` | Link **Invoice** to the same invoice and **VAT row** to the row from step 3. **Line ID** `1`, **Item** `Stolička`, **Quantity** `2`, **Unit** `H87`, **Unit price** `10.00`. | One `InvoiceLine` with VAT category `S` and rate `23` from the linked row |
 
@@ -71,9 +71,10 @@ Create one VAT row per combination of rate, category and reason on each
 invoice. Fill in **Exemption reason** for exemptions and reverse charge.
 Leave it blank for normal rates, including the chairs. There is no reason code.
 
-This blueprint uses EUR only. **Currency code** accepts nothing else, so an
-invoice in another currency is refused on import. Leave it empty to send
-EUR. Import keeps the supplier's amounts. Link each imported line to its
+Set **Currency code** on the seller in `einvoice_parties` to prefill new
+invoices. Choose or change it on `einvoices` before adding VAT rows and
+lines. Credit notes start in the original invoice's currency. Import keeps
+the document currency and amounts. Link each imported line to its
 VAT row before sending that invoice.
 
 In **E-invoicing → Check and send**, select **eFaktúra** and enter the
@@ -202,6 +203,40 @@ from the detail panel. Status history shows up to 50 entries. Kompress
 checks stored evidence digests on retrieval. It does not validate the
 provider's XML signature or certify retention. **Keep in legal archive**
 is a separate choice for the invoice XML.
+
+## Issuing a credit note (dobropis)
+
+Use a credit note when goods come back or the price of an issued invoice
+goes down. The SK preset has its own tables and its own channel,
+**eFaktúra dobropis**. Set the channel up once with the same provider,
+Peppol ID and credentials as **eFaktúra**. Use **Receive now** only on
+**eFaktúra**. With iPoštár, receiving on both channels would store every
+incoming document twice.
+
+| Table | Enter these values | Filled from the original |
+|---|---|---|
+| 1. `einvoice_credit_notes` | **Number**, **Issue date**, **Original invoice** | Original number and date, seller, buyer, buyer and order reference |
+| 2. `einvoice_credit_note_vat` | **Credit note**, **Original VAT row** | VAT category, VAT rate, exemption reason |
+| 3. `einvoice_credit_note_lines` | **Credit note**, **Original line**, **VAT row** (from step 2), **Quantity** | Line ID, item, unit, unit price |
+
+Enter the returned quantity as a positive number. One returned chair at
+20.00 EUR gives 20.00 EUR before VAT, 4.60 EUR in VAT and 24.60 EUR in total.
+Create one VAT row for each original VAT row that is affected. The rate is
+the one from the original invoice, as section 25(7) of the VAT Act requires.
+
+Later edits of the invoice do not change the credit note. You can type over
+any filled value except the seller and buyer. For a later discount, type
+the difference as the **Unit price**. For an invoice issued outside
+Kompress, first create its row in `einvoices` with the number, issue date,
+seller, buyer and buyer reference, and do not send it. Then type the line
+and VAT values by hand.
+
+Check and send it like an invoice, on the **eFaktúra dobropis** channel. The
+original invoice number is mandatory. Send the credit note within
+**15 days after the end of the calendar month** in which the reason arose.
+For goods returned on 3 February that is 15 March. Kompress does not
+know that day, so it does not warn about this deadline. It also does not
+check that you return no more than you sold.
 
 ## Sending a Slovak non-financial correction
 

@@ -263,6 +263,7 @@ impl Fixture {
             row_id,
             "tests",
             owner_ref,
+            None,
         )
         .await?;
         tx.commit().await.unwrap();

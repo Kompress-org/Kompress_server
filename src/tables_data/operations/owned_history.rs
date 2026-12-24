@@ -12,7 +12,7 @@ use uuid::Uuid;
 use super::row_versioning::{self, SnapshotPurpose};
 use crate::catalog::shared::table_resolution::{GLOBAL_SCHEMA_NAME, ResolvedTable};
 use crate::catalog::shared::table_source::{self, TableSource, quote};
-use crate::tables_data::row_locks::{self, OwnerChain, owned_child_links};
+use crate::tables_data::row_locks::{OwnerChain, owned_child_links};
 
 pub(super) const CHILDREN: &str = "$owned_children";
 
@@ -131,7 +131,7 @@ pub(crate) async fn before_change(
     tx: &mut Transaction<'_, Postgres>,
     owners: &OwnerChain,
     actor: Uuid,
-) -> Result<bool, Status> {
+) -> Result<(), Status> {
     before_changes(tx, owners, actor, &std::collections::BTreeMap::new()).await
 }
 
@@ -142,8 +142,7 @@ pub(super) async fn before_changes(
     owners: &OwnerChain,
     actor: Uuid,
     columns: &std::collections::BTreeMap<(i64, i64), BTreeSet<String>>,
-) -> Result<bool, Status> {
-    let mut saved = false;
+) -> Result<(), Status> {
     for level in &owners.levels {
         let table_id = level.table_id;
         let target = dynamic_table(&level.source, table_id)?;
@@ -161,32 +160,8 @@ pub(super) async fn before_changes(
                 row_versioning::preserve(
                     tx, &target, &level.source, row.id, actor, SnapshotPurpose::BeforeChange,
                 ).await?;
-                saved = true;
             }
         }
     }
-    Ok(saved)
-}
-
-/// A posting still needs every owner's permission, but ledger-only changes
-/// have their own history and must not advance or reset the business clock.
-pub(crate) async fn guard_projection(
-    tx: &mut Transaction<'_, Postgres>,
-    table_id: i64,
-    row_id: i64,
-) -> Result<(), Status> {
-    let Some((parent, column)) = row_locks::owner_link(tx, table_id).await? else {
-        return Ok(());
-    };
-    let source = table_source::load(&mut **tx, table_id).await?;
-    let id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT {} FROM {} WHERE id = $1 AND {} AND NOT deleted",
-        quote(&column), source.physical_relation(), source.scope_predicate(),
-    )))
-    .bind(row_id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(crate::error::internal)?;
-    row_locks::guard_owner_chain(tx, parent, BTreeSet::from([id])).await?;
     Ok(())
 }

@@ -281,7 +281,6 @@ async fn non_default_source_override_requires_an_audited_reason() {
     let error = preview_direct_conversion(
         &pool,
         PreviewDirectConversionRequest {
-            target_currency: None,
             profile_name,
             original: Some(common::proto::kompress::common::Money { amount: "100".to_string(), currency: "USD".to_string() }),
             conversion_basis_date: "2026-08-20".to_string(),

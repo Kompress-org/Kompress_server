@@ -379,25 +379,13 @@ pub async fn get_table_structure_seen_by(
             .remove(&table_definition_id)
             .unwrap_or_default();
         for mapping in &mappings {
-            if matches!(mapping.generated_role.as_deref(), Some("rate_mode" | "rate_date" | "rate")) {
-                if let Some(behavior) = behaviors.get_mut(&mapping.display_name) {
-                    behavior.generated = true;
-                    behavior.read_only = false;
-                }
-            }
-        }
-        // The server fills a converted money column's generated columns on save.
-        for mapping in &mappings {
-            let generated_by_conversion = matches!(
-                mapping.generated_role.as_deref(),
-                Some(crate::table_definition::models::companion_role::CONVERTED)
-                    | Some(crate::table_definition::models::companion_role::CONVERSION)
-            );
-            if generated_by_conversion
+            let role = mapping.generated_role.as_deref();
+            let proof = role == Some(crate::table_definition::models::companion_role::CONVERSION);
+            if (proof || crate::column_types::exchange_rate::is_output(role))
                 && let Some(behavior) = behaviors.get_mut(&mapping.display_name)
             {
                 behavior.generated = true;
-                behavior.read_only = true;
+                behavior.read_only = proof;
             }
         }
         if mappings.is_empty() && !stored_columns.is_empty() {

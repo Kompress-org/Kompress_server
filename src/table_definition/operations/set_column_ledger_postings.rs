@@ -6,6 +6,7 @@ use tonic::{Code, Status};
 use super::post_table_definition::{
     TableIdentifierKind, is_reserved_schema, validate_profile_scope, validate_table_identifier,
 };
+use crate::tables_data::write_transaction;
 use crate::catalog::shared::{features::CatalogFeatures, table_resolution::resolve_visible_table};
 use crate::db::DatabaseContext;
 use crate::ledgers::posting;
@@ -19,6 +20,13 @@ struct PostingTable {
 }
 
 pub async fn set_column_ledger_postings(
+    db_pool: &DatabaseContext,
+    request: SetColumnLedgerPostingsRequest,
+) -> Result<SetColumnLedgerPostingsResponse, Status> {
+    write_transaction::retry(|| set_column_ledger_postings_attempt(db_pool, request.clone())).await
+}
+
+async fn set_column_ledger_postings_attempt(
     db_pool: &DatabaseContext,
     request: SetColumnLedgerPostingsRequest,
 ) -> Result<SetColumnLedgerPostingsResponse, Status> {
@@ -44,12 +52,8 @@ pub async fn set_column_ledger_postings(
     }
 
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
-    let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
-    // The row scan must see writes that committed while the definition lock was waiting.
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-        .execute(&mut *tx)
-        .await
-        .map_err(crate::error::internal)?;
+    // A row saved while this waits for the definition is a conflict, and one of the two is repeated.
+    let mut tx = write_transaction::begin(db_pool).await?;
     let resolved = resolve_visible_table(&mut *tx, &profile_name, &table_name).await?;
     let table = sqlx::query_as!(
         PostingTable,
@@ -111,6 +115,8 @@ pub async fn set_column_ledger_postings(
     .await
     .map_err(crate::error::internal)?;
     posting::record_declared(&mut tx, table.id, &declared, &columns).await?;
+    crate::table_definition::lifecycle_policy::check_live_when_locked(&mut tx, table.id).await?;
+    crate::table_script::ledger_sources::validate(&mut tx, resolved.schema_id).await?;
     let reposted_rows =
         posting::repost_column(&mut tx, &resolved.schema_name, table.id, &source, column_id)
             .await?;
@@ -122,7 +128,7 @@ pub async fn set_column_ledger_postings(
     .fetch_one(&mut *tx)
     .await
     .map_err(crate::error::internal)?;
-    schema_change.commit(tx).await.map_err(crate::error::database)?;
+    write_transaction::commit_schema(tx, None, schema_change).await?;
 
     Ok(SetColumnLedgerPostingsResponse {
         row_version,

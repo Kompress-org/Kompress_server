@@ -61,6 +61,7 @@ pub async fn get_table_scripts(
                 ScriptDependencyContext::ColumnAccess {
                     column,
                     name_in_script,
+                    ..
                 } => (
                     naming.column_to_alias(&target_table, &column)?,
                     None,

@@ -192,15 +192,19 @@ async fn lookup_projection_reads_empty_once_its_target_is_deleted() {
     };
     assert_eq!(read().await.unwrap().data["company_name"], "Acme");
 
-    // The public API refuses to delete a row a LOOKUP link uses; any other
-    // writer that soft-deletes it must not leave the live value readable.
+    // The public API refuses to delete a row a LOOKUP link uses, and the database
+    // refuses a write that does not refresh its readers. Even with both bypassed,
+    // the live value must not stay readable.
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL session_replication_role = replica").execute(&mut *tx).await.unwrap();
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE \"{profile}\".\"{companies}\" SET deleted = TRUE WHERE id = $1"
     )))
     .bind(company.inserted_id)
-    .execute(&pool)
+    .execute(&mut *tx)
     .await
     .unwrap();
+    tx.commit().await.unwrap();
     assert_eq!(read().await.unwrap().data["company_name"], "");
 }
 

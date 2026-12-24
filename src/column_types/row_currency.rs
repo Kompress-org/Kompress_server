@@ -511,6 +511,45 @@ pub(crate) fn currency_on_row(
         })
 }
 
+pub(crate) async fn currency_for_write(
+    connection: &mut sqlx::PgConnection,
+    table_id: i64,
+    row: &PhysicalRow<Cell>,
+    currency: &RowCurrency,
+) -> Result<Option<String>, Status> {
+    match currency {
+        RowCurrency::Amount { currency_column } => Ok(match row.get(currency_column) {
+            Some(Cell::Text(code)) => Some(code.clone()),
+            _ => None,
+        }),
+        RowCurrency::SourceAmount { source, .. } => {
+            let Some(id) = row.get(&source.link_column).and_then(Cell::link_id) else {
+                return Ok(None);
+            };
+            Ok(source_currency(&mut *connection, table_id, source, id).await?
+                .map(|currency| currency.iso_alpha_code.to_string()))
+        }
+        _ => Ok(None),
+    }
+}
+
+pub(crate) async fn input_currency_sql(
+    connection: &mut sqlx::PgConnection,
+    table_id: i64,
+    column: &str,
+    qualifier: &str,
+) -> Result<(String, String), Status> {
+    let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(
+        &mut *connection, table_id, &[],
+    ).await.map_err(crate::error::internal)?;
+    let mapping = columns.iter().find(|item| item.physical_name == column)
+        .ok_or_else(|| crate::error::internal("Missing money input"))?;
+    let sources = CurrencySources::load(&mut *connection, table_id, std::slice::from_ref(mapping)).await?;
+    let sql = currency_sql(&mapping.row_currency, qualifier, &sources)?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-d733797fcba2"))?;
+    Ok((sql, mapping.display_name.clone()))
+}
+
 /// The read-only fields clients see source currencies under, with the key
 /// each is selected by, once per field.
 pub(crate) fn source_currency_fields(columns: &[TableColumnMapping]) -> Vec<(&str, CurrencyKey<'_>)> {
@@ -667,6 +706,27 @@ fn settle(decision: Decision<'_>) -> Settled {
     }
 }
 
+/// Only an automatic result free of column locks will be replaced by its formula.
+async fn recalculated(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    table: i64,
+    row: Option<i64>,
+    column: &str,
+) -> Result<bool, Status> {
+    let Some(row) = row else { return Ok(false) };
+    let schema = sqlx::query_scalar(
+        "SELECT schema_id FROM table_definitions WHERE id = $1
+           AND EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = $1 AND target_column = $3)
+           AND NOT EXISTS (SELECT 1 FROM table_row_value_overrides
+                           WHERE table_definition_id = $1 AND row_id = $2 AND target_column = $3)",
+    )
+    .bind(table).bind(row).bind(column)
+    .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    let Some(schema) = schema else { return Ok(false) };
+    let held = crate::tables_data::row_locks::held_columns(tx, schema, table, row).await?;
+    Ok(!held.contains(column))
+}
+
 /// Decides each currency column of a row being written and checks the row's
 /// amounts against it. `current_row` is the row's id when updating.
 pub(crate) async fn settle_row_currencies(
@@ -802,7 +862,9 @@ pub(crate) async fn settle_row_currencies(
                     let holds_amount = current
                         .as_ref()
                         .is_some_and(|current| current.amounts.contains(&amount.physical_name));
-                    if holds_amount && currency != stored {
+                    if holds_amount && currency != stored
+                        && !recalculated(tx, table_definition_id, current_row, &amount.physical_name).await?
+                    {
                         return Err(crate::i18n::status_args(
                             Code::FailedPrecondition,
                             "server-row-currency-amount-stale",
@@ -908,7 +970,9 @@ async fn settle_source_amounts(
                     let holds_amount = current
                         .as_ref()
                         .is_some_and(|current| current.amounts.contains(&amount.physical_name));
-                    if holds_amount && currency != stored {
+                    if holds_amount && currency != stored
+                        && !recalculated(tx, table_definition_id, current_row, &amount.physical_name).await?
+                    {
                         return Err(crate::i18n::status_args(
                             Code::FailedPrecondition,
                             "server-row-currency-amount-stale",

@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use common::field_type::FieldType;
 mod blueprint;
 mod configuration;
@@ -10,7 +12,7 @@ mod tables;
 
 use crate::capabilities::contracts::{
     Capability, ColumnRestrictions, DefinitionContext, DefinitionPhase, IntrinsicOptions,
-    ModuleContext, RowContext, RowInput, RowMutation, RowPhase, TableGroup,
+    ModuleContext, RowContext, RowInput, RowMutation, RowPhase, TableContext, TableGroup,
 };
 use crate::catalog::module_tables::exposure::ExposedTable;
 use crate::catalog::shared::cell::Cell;
@@ -117,6 +119,24 @@ impl Capability for SalesCapability {
             rules::hold_document_lock(tx, phase, context).await?;
         }
         Ok(None)
+    }
+    async fn live_when_locked_changed(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table_id: i64,
+    ) -> Result<(), Status> {
+        rules::refresh_document_locks(tx, table_id).await
+    }
+    async fn held_rows(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table: &TableContext<'_>,
+        ids: &[i64],
+    ) -> Result<BTreeSet<i64>, Status> {
+        if tables::ALL.contains(&table.table_name) {
+            return Ok(BTreeSet::new());
+        }
+        rules::held_rows(tx, table, ids).await
     }
     fn storage_error(&self, error: &sqlx::Error, _state: Option<&()>) -> Option<Status> {
         let key = match error.as_database_error()?.constraint()? {

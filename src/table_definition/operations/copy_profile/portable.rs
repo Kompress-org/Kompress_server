@@ -2,9 +2,10 @@ use super::*;
 use crate::capabilities::contracts::{BlueprintActionKind, BlueprintOperation, BlueprintStep};
 use crate::capabilities::runtime::ModuleImportPlan;
 use crate::capabilities::{
-    CapabilityRegistry, ColumnContract, ConversionContract, CreatedColumn, CreatedTables,
+    CapabilityRegistry, ColumnContract, CreatedColumn, CreatedTables,
     LinkContract, ProjectionContract, ScriptContract, TableContract, ValidationContract,
 };
+use crate::catalog::shared::table_data_state::table_column_has_data_in_tx;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::digest::sha256_hex;
 use crate::script_support::naming::ScriptNaming;
@@ -225,20 +226,27 @@ pub async fn import_profile_blueprint(
     crate::db::migrate_modules(db.pool(), &blueprint.modules)
         .await
         .map_err(|error| crate::error::internal(error.to_string()))?;
+    write_transaction::retry(|| import_attempt(db, &request, actor, &target, &blueprint)).await
+}
+
+async fn import_attempt(
+    db: &DatabaseContext,
+    request: &ImportProfileBlueprintRequest,
+    actor: uuid::Uuid,
+    target: &str,
+    blueprint: &Blueprint,
+) -> Result<ImportProfileBlueprintResponse, Status> {
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db).await;
-    let mut tx = db
-        .begin()
-        .await
-        .map_err(internal("Failed to start blueprint import"))?;
+    let mut tx = write_transaction::begin(db).await?;
     crate::capabilities::runtime::configuration::lock_configuration(&mut tx).await?;
     sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
         .bind(20_260_903_i32)
-        .bind(&target)
+        .bind(target)
         .execute(&mut *tx)
         .await
         .map_err(internal("Failed to lock blueprint destination"))?;
-    lock_import_resources(&mut tx, &blueprint).await?;
-    lock_existing_destination_profile(&mut tx, &target).await?;
+    lock_import_resources(&mut tx, blueprint).await?;
+    lock_existing_destination_profile(&mut tx, target).await?;
     let names = blueprint
         .tables
         .iter()
@@ -256,8 +264,8 @@ pub async fn import_profile_blueprint(
          ORDER BY definition.id FOR UPDATE OF definition",
         &names, target,
     ).fetch_all(&mut *tx).await.map_err(internal("Failed to lock imported table definitions"))?;
-    crate::reporting::blueprint::lock(&mut tx, &target, &blueprint.reports).await?;
-    let plan = plan_in_tx(&mut tx, &target, &blueprint, &request.keep_existing_tables).await?;
+    crate::reporting::blueprint::lock(&mut tx, target, &blueprint.reports).await?;
+    let plan = plan_in_tx(&mut tx, target, blueprint, &request.keep_existing_tables).await?;
     if !plan.can_import {
         return Err(crate::i18n::status(
             tonic::Code::FailedPrecondition,
@@ -270,12 +278,9 @@ pub async fn import_profile_blueprint(
             "server-extra-cddd5dd58d2d",
         ));
     }
-    let stats = apply_blueprint(&mut tx, &target, &blueprint, &plan, actor).await?;
-    verify_applied_tables(&mut tx, &target, &blueprint, &plan).await?;
-    schema_change
-        .commit(tx)
-        .await
-        .map_err(internal("Failed to commit blueprint import"))?;
+    let stats = apply_blueprint(&mut tx, target, blueprint, &plan, actor).await?;
+    verify_applied_tables(&mut tx, target, blueprint, &plan).await?;
+    write_transaction::commit_schema(tx, Some(actor), schema_change).await?;
     Ok(ImportProfileBlueprintResponse {
         success: true,
         message: crate::i18n::text_args(
@@ -505,8 +510,15 @@ fn validate_declaration_columns(table: &TableDeclaration) -> Result<(), Status> 
         crate::column_types::money::normalize_currency_code(currency)?;
     }
     let mut names = HashSet::new();
+    let mut has_rate = false;
     for column in &table.columns {
         validate_column_alias(&column.name)?;
+        if column.exchange_rate.is_some() {
+            if table.global || has_rate || column.linked_value.is_some() {
+                return Err(crate::column_types::exchange_rate::invalid_definition());
+            }
+            has_rate = true;
+        }
         if !names.insert(canonical_alias(&column.name)) {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
@@ -787,7 +799,7 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
         {
             selected.require_modules(&[common::company_registry::DIRECTORY_MODULE])?;
         }
-        if table.columns.iter().any(|column| column.conversion.is_some()) {
+        if table.columns.iter().any(|column| column.exchange_rate.is_some()) {
             selected.require_modules(&["exchange_rates"])?;
         }
     }
@@ -1401,11 +1413,13 @@ fn declare_from_recipe(
         })?;
         *physical = column.display_name.clone();
     }
-    for physical in std::mem::take(&mut lifecycle_policy.nonnegative_ledger_columns) {
-        let column = by_physical.get(physical.as_str()).ok_or_else(|| {
-            export_error(&contract.name, format!("unknown restricted ledger column {physical}"))
-        })?;
-        lifecycle_policy.nonnegative_ledger_columns.insert(column.display_name.clone());
+    for names in [&mut lifecycle_policy.nonnegative_ledger_columns, &mut lifecycle_policy.live_when_locked] {
+        for physical in std::mem::take(names) {
+            let column = by_physical.get(physical.as_str()).ok_or_else(|| {
+                export_error(&contract.name, format!("unknown lifecycle column {physical}"))
+            })?;
+            names.insert(column.display_name.clone());
+        }
     }
     let mut qr_input_config = contract.qr_input_config.clone();
     for mapping in &mut qr_input_config.field_mappings {
@@ -1657,24 +1671,6 @@ async fn load_table_contract(
             overridable: row.overridable,
         })).collect::<Result<Vec<_>, Status>>()?;
     projections.sort();
-    let mut conversions = sqlx::query!(
-        "SELECT amount.physical_name AS amount, converted.physical_name AS converted,
-                link.physical_name AS link, date_column.physical_name AS date
-         FROM table_definition_conversions conversion
-         JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
-         JOIN table_definition_columns converted ON converted.id = conversion.converted_column_id
-         JOIN table_definition_columns link ON link.id = conversion.link_column_id
-         JOIN table_definition_columns date_column ON date_column.id = conversion.date_column_id
-         WHERE amount.table_definition_id = $1",
-        id,
-    ).fetch_all(&mut **tx).await.map_err(internal("Failed to load blueprint conversions"))?
-        .into_iter().map(|row| ConversionContract {
-            amount_physical_column: row.amount,
-            converted_physical_column: row.converted,
-            link_physical_column: row.link,
-            date_physical_column: row.date,
-        }).collect::<Vec<_>>();
-    conversions.sort();
     let validations = sqlx::query!("SELECT data_key, config, locked FROM table_validation_rules WHERE table_def_id = $1 ORDER BY data_key", id)
         .fetch_all(&mut **tx).await.map_err(internal("Failed to load blueprint validations"))?
         .into_iter().map(|row| ValidationContract { data_key: row.data_key, config: row.config, locked: row.locked }).collect();
@@ -1714,7 +1710,6 @@ async fn load_table_contract(
         columns,
         links,
         projections,
-        conversions,
         ledger_postings: crate::ledgers::posting::export(tx, id).await?,
         validations,
         scripts,
@@ -1838,7 +1833,14 @@ async fn plan_in_tx(
                         &actual,
                     );
                     match reuse_completion(&expected, &actual) {
-                        Some(completion) => (Some(completion), String::new(), None),
+                        Some(completion) => match filled_script_column(tx, id, &completion.1).await? {
+                            Some(column) => (
+                                None,
+                                format!("column {column} already has values, a formula would overwrite them"),
+                                None,
+                            ),
+                            None => (Some(completion), String::new(), None),
+                        },
                         None => (
                             None,
                             declaration_difference(&expected, &actual),
@@ -1940,35 +1942,6 @@ async fn plan_in_tx(
     let accounting_currency = prospective
         .plan_accounting_currency(tx, target_schema_id, &blueprint.profile.settings)
         .await?;
-    for table in &blueprint.tables {
-        let own_columns = table
-            .columns
-            .iter()
-            .filter(|column| column.linked_value.is_none())
-            .map(|column| models::ColumnDeclaration::from_request(column.to_definition()))
-            .collect::<Result<Vec<_>, _>>()?;
-        let declared = crate::column_types::conversion::declared(&own_columns, table.global)?;
-        if declared.is_empty() {
-            continue;
-        }
-        let aliases = models::GeneratedAliases::new(&creation_aliases(
-            table,
-            &own_columns,
-            &prospective,
-        )?)?;
-        let expanded =
-            models::expand_generated_columns_with_modules(own_columns, &aliases, &prospective)?
-                .into_iter()
-                .map(|column| column.definition)
-                .collect::<Vec<_>>();
-        for conversion in &declared {
-            crate::column_types::conversion::validate_declared(
-                conversion,
-                &expanded,
-                accounting_currency.map(|currency| currency.iso_alpha_code),
-            )?;
-        }
-    }
     let modules = prospective
         .plan_profile_blueprint(
             tx,
@@ -2457,8 +2430,8 @@ fn copy_scalar(column: &ColumnDeclaration) -> Option<&FieldType> {
     // A copy inherits a single stored value, without domain behaviour or ledger effects.
     (column.linked_value.is_none()
         && column.row_currency.is_none()
-        && column.conversion.is_none()
         && column.accounting.is_none()
+        && column.exchange_rate.is_none()
         && !column.quantity_ledger
         && column.boolean_ledger.is_none()
         && column.ledger_postings.is_empty()
@@ -2786,9 +2759,15 @@ async fn apply_blueprint(
         )
         .await?;
 
+    let mut script_changes = crate::table_script::operations::post::ScriptChanges::default();
     for table in &created {
         let id = table_id(&ids, table.global, &table.name)?;
-        store_scripts(tx, id, &table.scripts).await?;
+        store_scripts(tx, id, &table.scripts, &mut script_changes).await?;
+        if !table.lifecycle_policy.is_default() {
+            crate::table_definition::lifecycle_policy::restore_lifecycle_policy_in_tx(
+                tx, id, &table.lifecycle_policy,
+            ).await?;
+        }
     }
     // Rules name columns, so they are checked once every column exists.
     for table in &created {
@@ -2815,7 +2794,7 @@ async fn apply_blueprint(
                 )
                 .await?;
             }
-            store_scripts(tx, *id, scripts).await?;
+            store_scripts(tx, *id, scripts, &mut script_changes).await?;
             if !interactions.is_empty() {
                 let mut merged =
                     crate::table_interaction::repo::load_for_table(&mut **tx, *id).await?;
@@ -2835,11 +2814,13 @@ async fn apply_blueprint(
                 tx,
                 target_schema_id,
                 &operation.customization,
+                &mut script_changes,
             )
             .await?;
         }
     }
 
+    crate::table_script::ledger_sources::validate(tx, target_schema_id).await?;
     let after_scripts = crate::capabilities::registry()
         .execute_profile_blueprint(
             tx,
@@ -2856,6 +2837,7 @@ async fn apply_blueprint(
         .await?;
     crate::reporting::blueprint::import(tx, target_schema_id, target, &blueprint.reports, actor)
         .await?;
+    script_changes.follow(tx, Some(actor)).await?;
     Ok(ApplyStats {
         tables_created,
         globals_created,
@@ -2942,17 +2924,45 @@ async fn create_tables(
     created: &[&TableDeclaration],
     ids: &mut crate::capabilities::BlueprintTableIds,
 ) -> Result<(), Status> {
-    let independent = |column: &ColumnDeclaration| {
-        column.linked_value.is_none()
-            && column
-                .field_type
-                .as_ref()
-                .and_then(FieldType::link_target)
-                .is_none()
-            && column.ledger_postings.is_empty()
-            && column.row_currency.as_ref().is_none_or(|currency| {
-                matches!(&currency.fill, CurrencyFillDeclaration::Manual)
-            })
+    // ACCOUNTING resolves its inputs at creation. Include a linked input
+    // and its link in that request, after creating the source table.
+    let mut bindings = HashSet::new();
+    let mut sources = HashSet::new();
+    let mut needed = Vec::new();
+    for &table in created {
+        for binding in table.columns.iter().filter_map(|column| column.accounting.as_ref()) {
+            for name in [&binding.name_column, &binding.tax_point_date_column, &binding.accounting_amount_column]
+                .into_iter().flatten()
+            {
+                needed.push((table, name));
+            }
+        }
+    }
+    while let Some((table, name)) = needed.pop() {
+        let key = canonical_alias(name);
+        if !bindings.insert((table_key(table), key.clone())) { continue }
+        let Some(column) = table.columns.iter().find(|c| canonical_alias(&c.name) == key) else { continue };
+        if let Some(linked) = &column.linked_value {
+            needed.push((table, &linked.link_column));
+            let target = table.columns.iter().find(|link| canonical_alias(&link.name) == canonical_alias(&linked.link_column))
+                .and_then(|link| link.field_type.as_ref()?.link_target());
+            if let Some(&source) = created.iter().find(|t| target.is_some_and(|name| canonical_table_name(name) == canonical_table_name(&t.name))) {
+                needed.push((source, &linked.source_column));
+            }
+        }
+        if let Some(target) = column.field_type.as_ref().and_then(FieldType::link_target) {
+            sources.insert((table_key(table), canonical_table_name(target)));
+        }
+    }
+    let initial = |table: &TableDeclaration, column: &ColumnDeclaration| {
+        bindings.contains(&(table_key(table), canonical_alias(&column.name)))
+            || (column.linked_value.is_none()
+                && column.exchange_rate.is_none()
+                && column.field_type.as_ref().and_then(FieldType::link_target).is_none()
+                && column.ledger_postings.is_empty()
+                && column.row_currency.as_ref().is_none_or(|currency| {
+                    matches!(&currency.fill, CurrencyFillDeclaration::Manual)
+                }))
     };
     let registry = crate::capabilities::registry();
     let mut pending = created.to_vec();
@@ -2962,7 +2972,8 @@ async fn create_tables(
             .position(|table| {
                 pending.iter().all(|earlier| {
                     std::ptr::eq(*earlier, *table)
-                        || !registry.blueprint_creates_before(earlier, table)
+                        || (!registry.blueprint_creates_before(earlier, table)
+                            && !sources.contains(&(table_key(table), canonical_table_name(&earlier.name))))
                 })
             })
             .unwrap_or(0);
@@ -2970,7 +2981,7 @@ async fn create_tables(
         let columns = table
             .columns
             .iter()
-            .filter(|column| independent(column))
+            .filter(|column| initial(table, column) && column.linked_value.is_none())
             .cloned()
             .collect::<Vec<_>>();
         let modules = crate::capabilities::runtime::configuration::selection_for_creation_on(
@@ -2980,7 +2991,11 @@ async fn create_tables(
         .await?;
         let made = creation_columns(&columns, &|_| None)?;
         let mut request = table.to_request(target);
-        request.columns = columns.iter().map(ColumnDeclaration::to_definition).collect();
+        request.columns = table.columns.iter().filter(|column| initial(table, column)).map(|column| {
+            let mut definition = column.to_definition();
+            definition.ledger_postings.clear();
+            definition
+        }).collect();
         request.indexes = Vec::new();
         request.row_display_columns = Vec::new();
         request.generated_aliases = creation_aliases(table, &made, &modules)?;
@@ -2997,11 +3012,33 @@ async fn create_tables(
         ids.insert(table_key(table), id);
     }
 
-    for table in created {
+    // A linked currency may itself be generated when the source table's
+    // amounts are added. Add those before their dependants.
+    let mut pending = created.to_vec();
+    while !pending.is_empty() {
+        let ready = pending.iter().position(|table| {
+            table.columns.iter().all(|column| {
+                let source = match column.row_currency.as_ref().map(|currency| &currency.fill) {
+                    Some(CurrencyFillDeclaration::DefaultFromSource { source }
+                        | CurrencyFillDeclaration::LockedToSource { source }) => source,
+                    _ => return true,
+                };
+                let target = table.columns.iter()
+                    .find(|link| canonical_alias(&link.name) == canonical_alias(&source.link_column))
+                    .and_then(|link| link.field_type.as_ref()?.link_target());
+                !pending.iter().any(|other| target.is_some_and(|name| {
+                    canonical_table_name(name) == canonical_table_name(&other.name)
+                        && other.columns.iter().any(|amount| amount.row_currency.as_ref().is_some_and(|currency| {
+                            canonical_alias(&currency.column) == canonical_alias(&source.source_column)
+                        }))
+                }))
+            })
+        }).unwrap_or(0);
+        let table = pending.remove(ready);
         let columns = table
             .columns
             .iter()
-            .filter(|column| column.linked_value.is_none() && !independent(column))
+            .filter(|column| column.linked_value.is_none() && column.exchange_rate.is_none() && !initial(table, column))
             .cloned()
             .collect::<Vec<_>>();
         if !columns.is_empty() {
@@ -3014,6 +3051,8 @@ async fn create_tables(
         .flat_map(|table| {
             order_linked(&table.columns)
                 .into_iter()
+                .filter(move |column| !initial(table, column))
+                .chain(table.columns.iter().filter(|column| column.exchange_rate.is_some()))
                 .map(move |column| (*table, column))
         })
         .collect::<Vec<_>>();
@@ -3022,6 +3061,35 @@ async fn create_tables(
         let mut waiting = Vec::new();
         for (table, column) in pending {
             let id = table_id(ids, table.global, &table.name)?;
+            // Either binding may itself be generated by a linked value.
+            if let Some(rate) = &column.exchange_rate {
+                let stored = sqlx::query_scalar!("SELECT columns FROM table_definitions WHERE id = $1", id)
+                    .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+                let stored: Vec<models::ColumnDeclaration> = serde_json::from_value(stored).map_err(crate::error::internal)?;
+                let Some((currency, basis)) = crate::column_types::exchange_rate::bound_columns(rate, &stored) else {
+                    waiting.push((table, column));
+                    continue;
+                };
+                let modules = crate::capabilities::for_profile_on(&mut **tx, target).await?;
+                let made = creation_columns(std::slice::from_ref(column), &|_| None)?;
+                let aliases = creation_aliases(table, &made, &modules)?;
+                let expanded = models::expand_generated_columns_with_modules(
+                    made, &models::GeneratedAliases::new(&aliases)?, &modules,
+                )?;
+                for mut output in expanded {
+                    output.generated_from = Some(match output.generated_role {
+                        Some(models::companion_role::EXCHANGE_RATE) => currency.to_owned(),
+                        Some(models::companion_role::EXCHANGE_RATE_DATE) => basis.to_owned(),
+                        _ => return Err(crate::column_types::exchange_rate::invalid_definition()),
+                    });
+                    crate::table_definition::operations::add_table_columns::add_generated_column(
+                        tx, target, &table.name, output,
+                    ).await?;
+                }
+                recipe::record_added(tx, id, &[column.to_definition()], &aliases).await?;
+                added_any = true;
+                continue;
+            }
             let linked = column.linked_value.as_ref().unwrap();
             let source = catalog_source(tx, id, &linked.link_column, &linked.source_column).await?;
             if let Some(source) = source {
@@ -3040,6 +3108,9 @@ async fn create_tables(
         }
         pending = waiting;
         if !added_any {
+            if pending.iter().any(|(_, column)| column.exchange_rate.is_some()) {
+                return Err(crate::column_types::exchange_rate::invalid_definition());
+            }
             let (table, column) = pending[0];
             // Let creation report the missing source or dependency cycle.
             add_columns(tx, target, table, std::slice::from_ref(column), None).await?;
@@ -3049,6 +3120,20 @@ async fn create_tables(
 
     for table in created {
         let id = table_id(ids, table.global, &table.name)?;
+        // A posting can use a projected target link or date created in the last batch.
+        if table.columns.iter().any(|column| !column.ledger_postings.is_empty()) {
+            let stored = crate::catalog::repo::tables::columns_by_id(&mut **tx, id)
+                .await.and_then(crate::catalog::repo::required).map_err(crate::error::internal)?;
+            let mut columns = crate::table_script::validation::read_columns(stored)?;
+            for source in table.columns.iter().filter(|column| !column.ledger_postings.is_empty()) {
+                let column = columns.iter_mut()
+                    .find(|column| canonical_alias(&column.name) == canonical_alias(&source.name))
+                    .ok_or_else(|| crate::error::internal("Missing blueprint posting source"))?;
+                column.ledger_postings = source.to_definition().ledger_postings;
+            }
+            let postings = crate::ledgers::posting::declared(&columns, table.global)?;
+            crate::ledgers::posting::record_declared(tx, id, &postings, &columns).await?;
+        }
         restore_column_order(tx, target, table, id).await?;
         if let Some(root) = &table.root_table {
             let root_id = table_id(ids, table.global, root)?;
@@ -3238,7 +3323,11 @@ async fn add_columns(
             nonnegative_ledger_columns: Vec::new(),
             profile_name: scope.to_owned(),
             table_name: table.name.clone(),
-            columns: columns.iter().map(ColumnDeclaration::to_definition).collect(),
+            columns: columns.iter().map(|column| {
+                let mut definition = column.to_definition();
+                definition.ledger_postings.clear();
+                definition
+            }).collect(),
             indexes: Vec::new(),
             generated_aliases,
         },
@@ -3318,14 +3407,6 @@ async fn restore_declared_settings(
         let (_, physical) = physical_column(tx, table_id, &validation.column).await?;
         crate::catalog::module_tables::processing::restore_validation_changes(
             tx, table_id, &physical, validation,
-        )
-        .await?;
-    }
-    if !table.lifecycle_policy.is_default() {
-        crate::table_definition::lifecycle_policy::restore_lifecycle_policy_in_tx(
-            tx,
-            table_id,
-            &table.lifecycle_policy,
         )
         .await?;
     }
@@ -3511,12 +3592,41 @@ async fn row_revision(tx: &mut Transaction<'_, Postgres>, table_id: i64) -> Resu
         .map_err(internal("Failed to read table revision"))
 }
 
+/// The first column that holds values the user entered before the blueprint
+/// adds its formula. A formula never replaces such values.
+async fn filled_script_column<'a>(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    scripts: &'a [ScriptDeclaration],
+) -> Result<Option<&'a str>, Status> {
+    if scripts.is_empty() {
+        return Ok(None);
+    }
+    let (schema_id, schema_name, table_name): (i64, String, String) = sqlx::query_as(
+        "SELECT td.schema_id, s.name, td.table_name
+         FROM table_definitions td JOIN schemas s ON s.id = td.schema_id WHERE td.id = $1",
+    )
+    .bind(table_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(internal("Failed to read table scope"))?;
+    let naming = ScriptNaming::load(tx, schema_id, table_id).await?;
+    for script in scripts {
+        let column = naming.own_column_to_stored(&script.column)?;
+        if table_column_has_data_in_tx(tx, &schema_name, &table_name, &column).await? {
+            return Ok(Some(&script.column));
+        }
+    }
+    Ok(None)
+}
+
 /// Stores scripts written in a table's display names under the names the
 /// columns have here.
 async fn store_scripts(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
     scripts: &[ScriptDeclaration],
+    changes: &mut crate::table_script::operations::post::ScriptChanges,
 ) -> Result<(), Status> {
     if scripts.is_empty() {
         return Ok(());
@@ -3538,6 +3648,7 @@ async fn store_scripts(
                 enforcement: script.enforcement,
             },
             crate::table_script::operations::post::ScriptWritePolicy::RestoreMissing,
+            changes,
         )
         .await?;
     }
@@ -3823,7 +3934,6 @@ mod tests {
             columns,
             links: Vec::new(),
             projections: Vec::new(),
-            conversions: Vec::new(),
             ledger_postings: Vec::new(),
             validations: Vec::new(),
             scripts: Vec::new(),

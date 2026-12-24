@@ -2,12 +2,10 @@ pub(crate) mod boolean;
 pub(crate) mod enumeration;
 pub mod numeric;
 pub(crate) mod posting;
-pub(crate) mod refresh;
 #[cfg(test)]
 mod posting_tests;
 
-/// A `(target_table_definition_id, target_row_id)` pair whose ledger column
-/// changed during a write, used to recompute derived columns on that row.
+/// A posting target, including corrections that left its balance unchanged.
 pub(crate) type TouchedTarget = (i64, i64);
 
 /// Who posts a row's contributions to a ledger. A row keeps one set of

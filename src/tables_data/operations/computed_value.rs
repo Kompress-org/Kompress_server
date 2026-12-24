@@ -8,29 +8,24 @@ use crate::column_types::money::column_money;
 use crate::column_types::storage::Storage;
 use crate::steel::builtins::functions::ScriptValue;
 
-/// Who supplies the values of script-computed columns on a write.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ComputedValues {
-    /// The writer computed them, as the desktop app does; the server checks each one.
-    Supplied,
-    /// A server-side writer (the eshop exchange) has no script runtime of its
-    /// own. The server stores what the scripts compute for any value left out;
-    /// a value that is sent is still checked.
-    Server,
-    /// A value the row's scripts read has changed elsewhere. Only results that
-    /// come out different are stored.
-    Refreshed,
-}
-
 /// A script result as the value of a column of `storage`, by the rule
 /// clients preview it with: see [`ScriptValue::column_value`].
 pub(crate) fn request_value(
     storage: Storage,
     mapping: &TableColumnMapping,
+    currency: Option<&str>,
     value: ScriptValue,
 ) -> Result<Cell, Status> {
+    if mapping.row_currency.is_row_money() && currency.is_none()
+        && let ScriptValue::Money(money) = &value
+    {
+        if money.amount().is_zero() {
+            return Ok(Cell::Empty);
+        }
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d733797fcba2"));
+    }
     let value = value
-        .column_value(storage.cell_kind(), &mapping.field_type, mapping.currency.as_deref())
+        .column_value(storage.cell_kind(), &mapping.field_type, currency)
         .map_err(crate::error::internal)?;
     Cell::from_request(value, &mapping.display_name)
 }
@@ -115,7 +110,7 @@ mod tests {
 
     fn computed(field_type: FieldType, value: ScriptValue) -> Result<Cell, Status> {
         let storage = Storage::of(&field_type).unwrap();
-        request_value(storage, &mapping(field_type), value)
+        request_value(storage, &mapping(field_type), None, value)
     }
 
     #[test]
@@ -248,10 +243,8 @@ mod server_computed_tests {
         CellValue { kind: Some(Kind::Integer(value)) }.into()
     }
 
-    /// The app supplies script-computed values and the server checks them; a
-    /// server-side writer may leave them out and the server stores the result.
     #[sqlx::test(migrations = false)]
-    async fn server_side_writers_get_computed_values_filled(pool: sqlx::PgPool) {
+    async fn omitted_strict_values_are_calculated_and_explicit_values_checked(pool: sqlx::PgPool) {
         crate::db::migrate(&pool).await.unwrap();
         sqlx::query("INSERT INTO schemas (name) VALUES ('computed')")
             .execute(&pool)
@@ -324,14 +317,13 @@ mod server_computed_tests {
         assert_eq!(missing_input.code(), tonic::Code::InvalidArgument);
         assert_eq!(common::grpc_error::import_row_problem(&missing_input).unwrap().column, "quantity");
 
-        // The app's path still requires the value.
-        let missing = super::super::post_table_data(
+        let inserted = super::super::post_table_data(
             &pool,
             request(HashMap::from([("quantity".into(), integer(3))])),
             &indexer,
         )
-        .await;
-        assert_eq!(missing.unwrap_err().code(), tonic::Code::InvalidArgument);
+        .await.unwrap();
+        assert_eq!(read(inserted.inserted_id).await.unwrap().data["double"], "6");
 
         for (assertion, code) in [
             (integer(7), tonic::Code::FailedPrecondition),
@@ -346,14 +338,14 @@ mod server_computed_tests {
             assert_eq!(result.unwrap_err().code(), code);
         }
 
-        // A server-side writer gets it computed, and a value it does send is checked.
         let actor = uuid::Uuid::new_v4();
-        let id = super::super::post_table_data_server_computed(
+        let id = super::super::post_table_data_idempotent_for_timezone(
             &pool,
             request(HashMap::from([("quantity".into(), integer(3))])),
             actor,
             uuid::Uuid::new_v4(),
             &indexer,
+            "UTC",
             None,
         )
         .await
@@ -361,7 +353,7 @@ mod server_computed_tests {
         .inserted_id;
         let row = read(id).await.unwrap();
         assert_eq!(row.data["double"], "6");
-        let wrong = super::super::post_table_data_server_computed(
+        let wrong = super::super::post_table_data_idempotent_for_timezone(
             &pool,
             request(HashMap::from([
                 ("quantity".into(), integer(3)),
@@ -370,51 +362,31 @@ mod server_computed_tests {
             actor,
             uuid::Uuid::new_v4(),
             &indexer,
+            "UTC",
             None,
         )
         .await;
         // A sent value that differs from the script's result is a mismatch.
         assert_eq!(wrong.unwrap_err().code(), tonic::Code::FailedPrecondition);
 
-        // Changing an input: the app must resend the result, the server refreshes it.
         let revision: i64 = row.data["row_revision"].parse().unwrap();
-        let update = |revision: i64| PutTableDataRequest {
+        let update = PutTableDataRequest {
             profile_name: "computed".into(),
             table_name: "items".into(),
             id,
             expected_revision: revision,
             data: HashMap::from([("quantity".into(), integer(5))]),
         };
-        assert!(
-            super::super::put_table_data_for_actor_timezone(
-                &pool,
-                update(revision),
-                actor,
-                &indexer,
-                "UTC",
-                None
-            )
-            .await
-            .is_err()
-        );
-        let mut stale = update(revision);
+        let mut stale = update.clone();
         stale.data.insert("double".into(), integer(6));
         let mismatch = super::super::put_table_data_for_actor_timezone(
             &pool, stale, actor, &indexer, "UTC", None,
         ).await.unwrap_err();
         assert_eq!(mismatch.code(), tonic::Code::FailedPrecondition);
         assert_eq!(read(id).await.unwrap().data["quantity"], "3");
-        super::super::put_table_data_server_computed(
-            &pool,
-            update(revision),
-            actor,
-            &indexer,
-            false,
-            Vec::new(),
-            None,
-        )
-        .await
-        .unwrap();
+        super::super::put_table_data_for_actor_timezone(
+            &pool, update, actor, &indexer, "UTC", None,
+        ).await.unwrap();
         assert_eq!(read(id).await.unwrap().data["double"], "10");
     }
 }

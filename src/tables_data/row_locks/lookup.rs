@@ -7,7 +7,6 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
 use tonic::{Code, Status};
 
-use crate::catalog::module_tables::table_spec::HistoryPolicy;
 use crate::catalog::shared::{link_paths, table_source::{self, TableSource, quote}};
 use crate::column_types::temporal::InstantText;
 use crate::error::internal;
@@ -105,6 +104,29 @@ pub(super) async fn guard_retarget(
     Ok(())
 }
 
+/// The LOOKUP links of a row whose lookups wait to be restored, the ones
+/// [`guard_retarget`] refuses to change.
+pub(super) async fn suspended_links(
+    tx: &mut PgConnection,
+    schema_id: i64,
+    table_id: i64,
+    row_id: i64,
+) -> Result<Vec<String>, Status> {
+    sqlx::query_scalar(
+        "SELECT col.physical_name FROM table_row_lookup_suspensions held
+         JOIN table_definition_links link ON link.source_table_id = held.table_definition_id
+         JOIN table_definition_columns col ON col.id = link.column_id
+         WHERE held.schema_id = $1 AND held.table_definition_id = $2 AND held.row_id = $3 AND link.mode = $4",
+    )
+    .bind(schema_id)
+    .bind(table_id)
+    .bind(row_id)
+    .bind(LinkMode::Lookup as i16)
+    .fetch_all(tx)
+    .await
+    .map_err(internal)
+}
+
 /// Labels are keyed by the link's physical version column in storage, and
 /// by the physical link column itself for callers preparing a preview.
 struct Link {
@@ -152,11 +174,22 @@ pub(crate) async fn lookup_labels(
     Ok(labels)
 }
 
+/// A manual suspension waits for review. Module holds leave together with
+/// their document, even when a line is linked without ownership.
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LookupHold {
+    Manual,
+    Sales { table: i64, document: i64 },
+    Period(i64),
+}
+
 pub(super) async fn capture(
     tx: &mut PgConnection,
     table_id: i64,
     source: &TableSource,
     row_ids: &[i64],
+    hold: LookupHold,
 ) -> Result<(), Status> {
     let outputs = outputs(tx, table_id).await?.into_iter()
         .flat_map(|(name, version)| std::iter::once(name).chain(version))
@@ -165,6 +198,17 @@ pub(super) async fn capture(
     if outputs.is_empty() && links.is_empty() {
         return Ok(());
     }
+    // Register the additional hold before reading uncaptured rows. A
+    // concurrent release then either leaves our hold or finishes first.
+    let holds = json!([hold]);
+    sqlx::query(
+        "UPDATE table_row_lookup_suspensions
+         SET lookup_values = jsonb_set(lookup_values, '{$holds}', (lookup_values -> '$holds') || $4)
+         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = ANY($3)
+           AND NOT (lookup_values -> '$holds' @> $4)",
+    )
+    .bind(source.schema_id).bind(table_id).bind(row_ids).bind(&holds)
+    .execute(&mut *tx).await.map_err(internal)?;
     let rows = read_rows(tx, table_id, source, row_ids, &outputs, &links, true).await?;
     if rows.is_empty() {
         return Ok(());
@@ -172,17 +216,82 @@ pub(super) async fn capture(
     let (ids, values): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
     sqlx::query(
         "INSERT INTO table_row_lookup_suspensions (schema_id, table_definition_id, row_id, lookup_values)
-         SELECT $1, $2, id, value FROM UNNEST($3::bigint[], $4::jsonb[]) AS batch(id, value)
+         SELECT $1, $2, id, value || jsonb_build_object('$holds', $5::jsonb)
+         FROM UNNEST($3::bigint[], $4::jsonb[]) AS batch(id, value)
          ON CONFLICT DO NOTHING",
     )
     .bind(source.schema_id)
     .bind(table_id)
     .bind(ids)
     .bind(values)
+    .bind(holds)
     .execute(tx)
     .await
     .map_err(internal)?;
     Ok(())
+}
+
+pub(crate) async fn release_lookups(
+    tx: &mut PgConnection,
+    schema_id: i64,
+    release: &[LookupHold],
+) -> Result<Vec<(i64, Vec<i64>)>, Status> {
+    if release.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Serialize overlapping releases on the suspension itself. No other
+    // transaction can see an empty list between the update and the delete.
+    sqlx::query(
+        "UPDATE table_row_lookup_suspensions
+         SET lookup_values = jsonb_set(lookup_values, '{$holds}', (
+             SELECT COALESCE(jsonb_agg(item), '[]'::jsonb)
+             FROM jsonb_array_elements(lookup_values -> '$holds') item
+             WHERE NOT ($2::jsonb @> jsonb_build_array(item))
+         ))
+         WHERE schema_id = $1 AND EXISTS (
+             SELECT 1 FROM jsonb_array_elements(lookup_values -> '$holds') item
+             WHERE $2::jsonb @> jsonb_build_array(item)
+         )",
+    )
+    .bind(schema_id).bind(json!(release))
+    .execute(&mut *tx).await.map_err(internal)?;
+    sqlx::query_as(
+        "WITH reconnected AS (
+             DELETE FROM table_row_lookup_suspensions
+             WHERE schema_id = $1 AND lookup_values -> '$holds' = '[]'::jsonb
+             RETURNING table_definition_id, row_id
+         )
+         SELECT table_definition_id, array_agg(row_id ORDER BY row_id)
+         FROM reconnected GROUP BY table_definition_id ORDER BY table_definition_id",
+    )
+    .bind(schema_id)
+    .fetch_all(tx).await.map_err(internal)
+}
+
+pub(super) async fn holds(
+    tx: &mut PgConnection,
+    schema_id: i64,
+    table_id: i64,
+    row_id: i64,
+) -> Result<Vec<LookupHold>, Status> {
+    let holds: Option<sqlx::types::Json<Vec<LookupHold>>> = sqlx::query_scalar(
+        "SELECT lookup_values -> '$holds' FROM table_row_lookup_suspensions
+         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3",
+    )
+    .bind(schema_id).bind(table_id).bind(row_id)
+    .fetch_optional(tx).await.map_err(internal)?;
+    Ok(holds.map(|holds| holds.0).unwrap_or_default())
+}
+
+/// Read reconnected outputs in the same representation used for the hold.
+pub(crate) async fn live_lookup_values(
+    tx: &mut PgConnection,
+    table_id: i64,
+    row_ids: &[i64],
+    outputs: &[String],
+) -> Result<BTreeMap<i64, Value>, Status> {
+    let source = table_source::load(&mut *tx, table_id).await?;
+    read_rows(tx, table_id, &source, row_ids, outputs, &[], false).await
 }
 
 /// Batch per table, then per linked column, never per row. Filtering held
@@ -244,19 +353,17 @@ async fn read_rows(
         let mut versions = BTreeMap::new();
         if capture {
             let target_source = table_source::load(&mut *tx, target).await?;
-            if target_source.history() == HistoryPolicy::ManagedVersions {
-                // Register the version actually visible at lock time, which
-                // can differ from the original COPIED-through-LOOKUP pin.
-                let pinned: Vec<(i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                    "SELECT id, version FROM {} WHERE id = ANY($1) AND NOT deleted AND {} ORDER BY id FOR SHARE",
-                    target_source.physical_relation(), target_source.scope_predicate(),
-                )))
-                .bind(&ids)
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(internal)?;
-                versions.extend(pinned);
-            }
+            // Register the version actually visible at lock time, which
+            // can differ from the original COPIED-through-LOOKUP pin.
+            let pinned: Vec<(i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT id, version FROM {} src WHERE id = ANY($1) AND NOT deleted ORDER BY id FOR SHARE OF src",
+                target_source.read_sql(),
+            )))
+            .bind(&ids)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(internal)?;
+            versions.extend(pinned);
         }
         let requested = ids.into_iter().map(|id| (id, 0)).collect::<Vec<_>>();
         let labels = link_paths::label_rows(

@@ -30,6 +30,7 @@ use crate::currency_conversion::{
     ConversionContext, ConversionRequest, ConversionResult, ConversionTarget, RecordReference,
 };
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
+use crate::tables_data::write_transaction;
 
 use super::{AccountNumber, AccountSide, PostingLine, PostingPlan, ValidatedPosting};
 use crate::modules::accounting::accounts::tracking::{
@@ -53,15 +54,15 @@ pub(super) const MAX_JOURNAL_NAME_LENGTH: usize = 10;
 const DEFAULT_JOURNAL_PAGE_SIZE: i32 = 50;
 const MAX_JOURNAL_PAGE_SIZE: i32 = 500;
 
-pub(super) struct PreparedJournalAmount {
-    pub(super) amount: IsoMoney,
+struct PreparedJournalAmount {
+    amount: IsoMoney,
     conversion: Option<ConversionResult>,
-    pub(super) conversion_evidence_id: Option<i64>,
-    pub(super) conversion_table_definition_id: Option<i64>,
+    conversion_evidence_id: Option<i64>,
+    conversion_table_definition_id: Option<i64>,
 }
 
 impl PreparedJournalAmount {
-    pub(super) fn original(&self) -> Option<IsoMoney> {
+    fn original(&self) -> Option<IsoMoney> {
         self.conversion.as_ref().map(|value| value.original)
     }
 }
@@ -86,11 +87,20 @@ async fn post_journal_with_actor(
     request: PostJournalRequest,
     actor: Option<Uuid>,
 ) -> Result<Journal, Status> {
-    let profile_name = request.profile_name.clone();
-    let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
-    let journal_id = post_journal_in_transaction(&mut tx, request, actor).await?;
-    tx.commit().await.map_err(crate::error::internal)?;
-    load_journal(db_pool, &profile_name, journal_id, false).await
+    let journal_id =
+        write_transaction::retry(|| post_journal_attempt(db_pool, &request, actor)).await?;
+    load_journal(db_pool, &request.profile_name, journal_id, false).await
+}
+
+async fn post_journal_attempt(
+    db_pool: &PgPool,
+    request: &PostJournalRequest,
+    actor: Option<Uuid>,
+) -> Result<i64, Status> {
+    let mut tx = write_transaction::begin(db_pool).await?;
+    let journal_id = post_journal_in_transaction(&mut tx, request.clone(), actor).await?;
+    write_transaction::commit(tx, actor).await?;
+    Ok(journal_id)
 }
 
 async fn post_journal_in_transaction(
@@ -306,14 +316,19 @@ pub async fn close_journal(
     request: CloseJournalRequest,
     closed_by_user_id: Uuid,
 ) -> Result<Journal, Status> {
-    let mut tx = db_pool.begin().await.map_err(|error| {
-        crate::error::internal(format!("Failed to start journal transaction: {error}"))
-    })?;
-    close_journal_in_transaction(&mut tx, &request, closed_by_user_id).await?;
-    tx.commit().await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit journal transaction: {error}"))
-    })?;
+    write_transaction::retry(|| close_journal_attempt(db_pool, &request, closed_by_user_id))
+        .await?;
     load_journal(db_pool, &request.profile_name, request.journal_id, false).await
+}
+
+async fn close_journal_attempt(
+    db_pool: &PgPool,
+    request: &CloseJournalRequest,
+    closed_by_user_id: Uuid,
+) -> Result<(), Status> {
+    let mut tx = write_transaction::begin(db_pool).await?;
+    close_journal_in_transaction(&mut tx, request, closed_by_user_id).await?;
+    write_transaction::commit(tx, Some(closed_by_user_id)).await
 }
 
 pub(crate) async fn close_journal_in_transaction(
@@ -397,14 +412,17 @@ pub async fn reopen_journal(
     db_pool: &PgPool,
     request: ReopenJournalRequest,
 ) -> Result<Journal, Status> {
-    let mut tx = db_pool.begin().await.map_err(|error| {
-        crate::error::internal(format!("Failed to start journal transaction: {error}"))
-    })?;
-    reopen_journal_in_transaction(&mut tx, &request).await?;
-    tx.commit().await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit journal transaction: {error}"))
-    })?;
+    write_transaction::retry(|| reopen_journal_attempt(db_pool, &request)).await?;
     load_journal(db_pool, &request.profile_name, request.journal_id, false).await
+}
+
+async fn reopen_journal_attempt(
+    db_pool: &PgPool,
+    request: &ReopenJournalRequest,
+) -> Result<(), Status> {
+    let mut tx = write_transaction::begin(db_pool).await?;
+    reopen_journal_in_transaction(&mut tx, request).await?;
+    write_transaction::commit(tx, None).await
 }
 
 pub(crate) async fn reopen_journal_in_transaction(
@@ -752,6 +770,14 @@ pub async fn soft_delete_journal_line(
     db_pool: &PgPool,
     request: SoftDeleteJournalLineRequest,
 ) -> Result<Journal, Status> {
+    soft_delete_journal_line_with_actor(db_pool, request, None).await
+}
+
+pub(crate) async fn soft_delete_journal_line_with_actor(
+    db_pool: &PgPool,
+    request: SoftDeleteJournalLineRequest,
+    actor: Option<Uuid>,
+) -> Result<Journal, Status> {
     validate_journal_id(request.journal_id)?;
     if request.journal_line_id <= 0 {
         return Err(crate::i18n::status(
@@ -760,9 +786,16 @@ pub async fn soft_delete_journal_line(
         ));
     }
 
-    let mut tx = db_pool.begin().await.map_err(|error| {
-        crate::error::internal(format!("Failed to start journal transaction: {}", error))
-    })?;
+    write_transaction::retry(|| soft_delete_journal_line_attempt(db_pool, &request, actor)).await?;
+    load_journal(db_pool, &request.profile_name, request.journal_id, false).await
+}
+
+async fn soft_delete_journal_line_attempt(
+    db_pool: &PgPool,
+    request: &SoftDeleteJournalLineRequest,
+    actor: Option<Uuid>,
+) -> Result<(), Status> {
+    let mut tx = write_transaction::begin(db_pool).await?;
     let relations =
         resolve_accounting_relations_in_transaction(&mut tx, &request.profile_name).await?;
     lock_mutable_journal(&mut tx, &relations, request.journal_id).await?;
@@ -836,10 +869,15 @@ pub async fn soft_delete_journal_line(
         crate::error::internal(format!("Failed to persist journal indexing job: {}", error))
     })?;
 
-    tx.commit().await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit journal deletion: {}", error))
-    })?;
-    load_journal(db_pool, &request.profile_name, request.journal_id, false).await
+    write_transaction::commit(tx, actor).await
+}
+
+/// One validated line of a journal correction.
+struct LineCorrection {
+    original_line_id: i64,
+    reason: String,
+    conversion_options: Option<CurrencyConversionOptions>,
+    replacement: PostingLine,
 }
 
 pub async fn correct_journal(
@@ -915,18 +953,38 @@ pub async fn correct_journal(
         let conversion_options = replacement_input.conversion_options.clone();
         let replacement =
             validate_journal_line_input(&correction.currency, replacement_input, index + 1)?;
-        validated.push((
-            correction.journal_line_id,
-            correction_reason,
+        validated.push(LineCorrection {
+            original_line_id: correction.journal_line_id,
+            reason: correction_reason,
             conversion_options,
             replacement,
-        ));
+        });
     }
 
-    let mut tx = db_pool.begin().await.map_err(|error| {
-        crate::error::internal(format!("Failed to start journal correction: {error}"))
-    })?;
-    let relations = resolve_accounting_relations_in_transaction(&mut tx, &profile_name).await?;
+    write_transaction::retry(|| {
+        correct_journal_attempt(
+            db_pool,
+            &profile_name,
+            journal_id,
+            correction_date,
+            &validated,
+            corrected_by_user_id,
+        )
+    })
+    .await?;
+    load_journal(db_pool, &profile_name, journal_id, false).await
+}
+
+async fn correct_journal_attempt(
+    db_pool: &PgPool,
+    profile_name: &str,
+    journal_id: i64,
+    correction_date: Date,
+    corrections: &[LineCorrection],
+    corrected_by_user_id: Uuid,
+) -> Result<(), Status> {
+    let mut tx = write_transaction::begin(db_pool).await?;
+    let relations = resolve_accounting_relations_in_transaction(&mut tx, profile_name).await?;
     let journal = sqlx::query!(
         r#"SELECT currency, accounting_period_id, closed_at IS NOT NULL AS "closed!"
            FROM journal_books
@@ -970,7 +1028,8 @@ pub async fn correct_journal(
         .map_err(|error| journal_mutation_error("reopen journal for correction", error))?;
     }
 
-    let mut sorted_original_ids = original_line_ids.into_iter().collect::<Vec<_>>();
+    let mut sorted_original_ids =
+        corrections.iter().map(|correction| correction.original_line_id).collect::<Vec<_>>();
     sorted_original_ids.sort_unstable();
     for original_line_id in &sorted_original_ids {
         let source_table_definition_id = sqlx::query_scalar!(
@@ -1006,9 +1065,9 @@ pub async fn correct_journal(
 
     let first_line_number = next_line_number(&mut tx, &relations, journal_id).await?;
     let lines_definition_id = journal_lines_definition_id(&mut tx, &relations).await?;
-    for (index, (original_line_id, correction_reason, conversion_options, replacement)) in
-        validated.into_iter().enumerate()
-    {
+    for (index, correction) in corrections.iter().enumerate() {
+        let LineCorrection { original_line_id, reason, conversion_options, replacement } = correction;
+        let original_line_id = *original_line_id;
         let line_offset = i32::try_from(index)
             .map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-5c108e6e331e"))?;
         let line_number = first_line_number
@@ -1030,7 +1089,7 @@ pub async fn correct_journal(
             &replacement.money(),
             &accounting_currency,
             correction_date,
-            conversion_options,
+            conversion_options.clone(),
             Some(corrected_by_user_id),
         )
         .await?;
@@ -1079,7 +1138,7 @@ pub async fn correct_journal(
             journal_id,
             original_line_id,
             replacement_line_id,
-            correction_reason,
+            reason,
             corrected_by_user_id,
         )
         .execute(&mut *tx)
@@ -1121,7 +1180,7 @@ pub async fn correct_journal(
     }
     enqueue_search_index_job(
         &mut tx,
-        &profile_name,
+        profile_name,
         JOURNAL_TABLE_NAME,
         journal_id,
         SearchIndexOperation::Upsert,
@@ -1130,10 +1189,7 @@ pub async fn correct_journal(
     .map_err(|error| {
         crate::error::internal(format!("Failed to persist journal indexing job: {error}"))
     })?;
-    tx.commit().await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit journal correction: {error}"))
-    })?;
-    load_journal(db_pool, &profile_name, journal_id, false).await
+    write_transaction::commit(tx, Some(corrected_by_user_id)).await
 }
 
 pub(crate) async fn refresh_journal_totals(
@@ -1707,7 +1763,11 @@ fn journal_conversion_request(
     }
     // The server never picks a rate for the ledger on its own.
     let Some(conversion_options) = conversion_options else {
-        return Err(rate_selection_required(money.currency().iso_alpha_code));
+        return Err(crate::i18n::status_args(
+            tonic::Code::FailedPrecondition,
+            "server-template-c5f60a2e91d8",
+            &[("v0", money.currency().iso_alpha_code.to_string())],
+        ));
     };
     Ok(Some(ConversionRequest {
         profile_name: relations.profile_name().to_string(),
@@ -1721,18 +1781,7 @@ fn journal_conversion_request(
     }))
 }
 
-pub(super) async fn preview_journal_amount(
-    tx: &mut Transaction<'_, Postgres>, relations: &AccountingRelations,
-    money: &IsoMoney, accounting_currency: &str, date: Date,
-    options: Option<CurrencyConversionOptions>,
-) -> Result<Decimal, Status> {
-    let Some(request) = journal_conversion_request(relations, money, accounting_currency, date, options)? else {
-        return Ok(*money.amount());
-    };
-    Ok(*crate::currency_conversion::preview(tx, &request).await?.converted.amount())
-}
-
-pub(super) async fn prepare_journal_amount(
+async fn prepare_journal_amount(
     tx: &mut Transaction<'_, Postgres>,
     relations: &AccountingRelations,
     journal_lines_definition_id: i64,
@@ -1771,21 +1820,6 @@ pub(super) async fn prepare_journal_amount(
         conversion_evidence_id: Some(conversion.evidence_id),
         conversion_table_definition_id: Some(conversion.table_definition_id),
     })
-}
-
-fn rate_selection_required(currency: &str) -> Status {
-    let mut status = crate::i18n::status_args(
-        tonic::Code::FailedPrecondition,
-        "server-template-c5f60a2e91d8",
-        &[("v0", currency.to_string())],
-    );
-    status.metadata_mut().insert(
-        common::grpc_error::ERROR_REASON_METADATA_KEY,
-        tonic::metadata::MetadataValue::from_static(
-            common::grpc_error::RATE_SELECTION_REQUIRED_REASON,
-        ),
-    );
-    status
 }
 
 /// Claim the identifier of the line before inserting it, so its conversion evidence

@@ -199,6 +199,8 @@ pub struct SteelContext {
     column_values: HashMap<(String, String), ScriptValue>,
     reads: Option<Arc<Mutex<Vec<ScriptRead>>>>,
     aggregate_values: HashMap<(AggregateOperation, String, String, String), ScriptValue>,
+    /// A related money sum lacks an amount, so the script has no result.
+    pub(crate) missing_money_sum: bool,
     present_variables: HashSet<String>,
     target_money_currency: Option<String>,
     target_money_rounding: common::proto::kompress::table_definition::MoneyRounding,
@@ -277,6 +279,7 @@ impl SteelContext {
             column_values,
             reads: None,
             aggregate_values,
+            missing_money_sum: false,
             present_variables,
             target_money_currency,
             target_money_rounding: common::proto::kompress::table_definition::MoneyRounding::None,
@@ -294,6 +297,12 @@ impl SteelContext {
 
     pub(crate) fn record_reads(&mut self) {
         self.reads = Some(Arc::new(Mutex::new(Vec::new())));
+    }
+
+    pub(crate) fn record_aggregate_reads(&self) {
+        for ((operation, table, column, anchor), value) in &self.aggregate_values {
+            self.record_read(false, table, column, Some((*operation, anchor)), value);
+        }
     }
 
     pub(crate) fn recorded_reads(&self) -> Result<Vec<ScriptRead>, String> {
@@ -483,6 +492,9 @@ impl SteelContext {
     }
 
     pub fn has_variable(&self, name: &str) -> bool {
+        if let Some(value) = self.own_column_values.get(name) {
+            self.record_read(true, "", name, None, value);
+        }
         self.present_variables.contains(name)
     }
 

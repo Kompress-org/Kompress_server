@@ -1,4 +1,5 @@
 use common::field_type::FieldType;
+use crate::tables_data::write_transaction;
 use crate::catalog::shared::object_naming::{
     column_index_name, column_unique_index_name, foreign_key_index_name, foreign_key_name,
 };
@@ -85,7 +86,6 @@ pub(crate) struct PreparedAddColumns {
     columns: Vec<PreparedColumn>,
     required_modules: Vec<&'static str>,
     indexes: Vec<String>,
-    conversions: Vec<crate::column_types::conversion::DeclaredConversion>,
     ledger_postings: Vec<crate::ledgers::posting::DeclaredPosting>,
 }
 
@@ -100,9 +100,9 @@ pub async fn add_table_columns(
     {
         return super::link_column_projection::add_table_columns(db_pool, request).await;
     }
-    let prepared = prepare_add_columns(request)?;
-
-    save_added_columns(db_pool, prepared).await
+    write_transaction::retry(|| async {
+        save_added_columns(db_pool, prepare_add_columns(request.clone())?).await
+    }).await
 }
 
 async fn save_added_columns(
@@ -110,16 +110,11 @@ async fn save_added_columns(
     prepared: PreparedAddColumns,
 ) -> Result<TableDefinitionResponse, Status> {
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|e| crate::error::internal(format!("Failed to start transaction: {}", e)))?;
+    let mut tx = write_transaction::begin(db_pool).await?;
 
     match execute_add_columns(&mut tx, prepared).await {
         Ok(response) => {
-            schema_change.commit(tx).await.map_err(|e| {
-                crate::error::internal(format!("Failed to commit transaction: {}", e))
-            })?;
+            write_transaction::commit_schema(tx, None, schema_change).await?;
             Ok(response)
         }
         Err(e) => {
@@ -247,7 +242,6 @@ pub(crate) fn prepare_typed_add_columns(
     // produce are the PHONE and IBAN companions -- which carry their own
     // provenance, and so may be named by the request like any other column.
     let aliases = GeneratedAliases::new(&request.generated_aliases)?;
-    let conversions = crate::column_types::conversion::declared(&columns, false)?;
     let ledger_postings = crate::ledgers::posting::declared(&columns, false)?;
     let virtual_names = columns.iter().filter(|column| column.linked_value.as_ref().is_some_and(|linked| !linked.overridable))
         .map(|column| column.name.clone()).collect::<HashSet<_>>();
@@ -355,7 +349,6 @@ pub(crate) fn prepare_typed_add_columns(
         columns,
         required_modules,
         indexes,
-        conversions,
         ledger_postings,
     })
 }
@@ -652,9 +645,9 @@ pub(crate) async fn execute_add_columns(
             boolean_ledger: column.boolean_ledger,
             linked_value: None,
             row_currency: None,
-            conversion: None,
             ledger_postings: Vec::new(),
             accounting: None,
+            exchange_rate: None,
         });
     }
     stored_indexes.extend(prepared.indexes.iter().cloned());
@@ -863,14 +856,6 @@ pub(crate) async fn execute_add_columns(
         .map_err(|error| {
             crate::error::internal(format!("Failed to enqueue table search reindex: {error}"))
         })?;
-    crate::column_types::conversion::record_declared(
-        tx,
-        table_def.id,
-        resolved.schema_id,
-        &prepared.conversions,
-        &stored_columns,
-    )
-    .await?;
     crate::ledgers::posting::record_declared(
         tx,
         table_def.id,
@@ -897,6 +882,12 @@ pub(crate) async fn execute_add_columns(
         )
         .await?;
     crate::catalog::shared::link_paths::validate_definition(tx, table_def.id).await?;
+    // Linked values and blueprint batches are checked by their caller once complete.
+    if matches!(prepared.child_reference_creation, ChildReferenceCreation::Immediate)
+        && !prepared.recipe_columns.iter().any(super::link_column_projection::has_linked_value)
+    {
+        crate::table_script::ledger_sources::validate(tx, resolved.schema_id).await?;
+    }
     if !prepared.nonnegative_ledger_columns.is_empty() {
         let mut physical = std::collections::BTreeSet::new();
         for alias in &prepared.nonnegative_ledger_columns {

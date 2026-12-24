@@ -18,7 +18,6 @@ use crate::modules::xml::{
     tests::database::{PROFILE, create_table, insert, setup},
 };
 use crate::tables_data::{post_table_data, put_table_data};
-use crate::tables_data::operations::post_table_data::requires_serializable_insert;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Rules {
@@ -233,13 +232,6 @@ async fn a_correction_with_automatic_lines_cannot_become_ordinary_without_a_head
 ) {
     let (db, _, _) = bills(&pool, Rules::LinesOnly).await;
     let template = xml::template(&db, PROFILE, "Bills").await.unwrap();
-    {
-        let mut connection = pool.acquire().await.unwrap();
-        let header = template.scopes[0].table_id;
-        let lines = template.scopes[1].table_id;
-        assert!(!requires_serializable_insert(&mut connection, &[header]).await.unwrap());
-        assert!(requires_serializable_insert(&mut connection, &[lines]).await.unwrap());
-    }
 
     let correction = insert(&db, "forms", &[("Code", "384")]).await;
     let ordinary = insert(&db, "forms", &[("Code", "380")]).await;

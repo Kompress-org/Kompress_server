@@ -130,7 +130,7 @@ pub async fn get_table_import_descriptor(
             let required = requirements.contains_key(&column.name)
                 || mapping.is_some_and(|mapping| metadata.owner_link.as_ref() == Some(&mapping.physical_name));
             let required_by = requirements.get(&column.name).cloned().unwrap_or_default();
-            let (may_omit, accepts_null) = import_presence(writable, required, calculated || overridable, column.generated_role == common::proto::kompress::table_structure::CompanionRole::RateMode as i32);
+            let (may_omit, accepts_null) = import_presence(writable, required, calculated || overridable);
             let accepted_kinds = accepted_kinds(
                 writable,
                 CellKind::try_from(column.cell_kind).map_err(crate::error::internal)?,
@@ -244,8 +244,8 @@ async fn load_links(
     Ok(links)
 }
 
-fn import_presence(writable: bool, required: bool, calculated: bool, rate_mode: bool) -> (bool, bool) {
-    (writable && (!required || calculated || rate_mode), writable && !required)
+fn import_presence(writable: bool, required: bool, calculated: bool) -> (bool, bool) {
+    (writable && (!required || calculated), writable && !required)
 }
 
 fn system_logical_type(name: &str) -> Option<FieldType> {
@@ -282,12 +282,12 @@ mod tests {
         let derived = vec![DerivedColumn { output: "total".into(), inputs: vec![Input::SameRow("amount".into())] }];
         let optional = effective_requirements(&derived, []);
         assert!(!optional.contains_key(&Input::SameRow("total".into())));
-        assert_eq!(import_presence(true, false, true, false), (true, true));
+        assert_eq!(import_presence(true, false, true), (true, true));
         let required = effective_requirements(&derived, ["total".into()]);
         assert!(required.contains_key(&Input::SameRow("total".into())));
         assert_eq!(required[&Input::SameRow("amount".into())].iter().cloned().collect::<Vec<_>>(), vec!["total"]);
-        assert_eq!(import_presence(true, true, true, false), (true, false));
-        assert_eq!(import_presence(true, true, false, false), (false, false));
+        assert_eq!(import_presence(true, true, true), (true, false));
+        assert_eq!(import_presence(true, true, false), (false, false));
     }
 
     #[test]

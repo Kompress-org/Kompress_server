@@ -10,6 +10,7 @@ use crate::auth::rbac::{self, action};
 use crate::capabilities::contracts::OperationContext;
 use crate::catalog::shared::{table_resolution, table_source};
 use crate::column_types::money::require_iso_currency_code;
+use crate::tables_data::write_transaction;
 
 use super::calculation::{self, Dependencies, Operation};
 use super::configuration::{self, Settings};
@@ -360,9 +361,18 @@ pub(super) async fn prepare(
     request_key: Uuid,
     request: ManualRequest,
 ) -> Result<Preview, Status> {
-    let mut tx = pool.begin().await.map_err(crate::error::internal)?;
+    write_transaction::retry(|| prepare_attempt(pool, context, request_key, request.clone())).await
+}
+
+async fn prepare_attempt(
+    pool: &PgPool,
+    context: &OperationContext<'_>,
+    request_key: Uuid,
+    request: ManualRequest,
+) -> Result<Preview, Status> {
+    let mut tx = write_transaction::begin(pool).await?;
     let result = prepare_on(&mut tx, context, request_key, request, &BTreeMap::new()).await?;
-    tx.commit().await.map_err(crate::error::internal)?;
+    write_transaction::commit(tx, Some(context.actor_id)).await?;
     Ok(result)
 }
 
@@ -762,12 +772,21 @@ pub(super) async fn cancel(
     }
     let preview = get_preview(pool, context, operation_id).await?;
     authorize(pool, context, Some(preview.prepared.kind)).await?;
-    let mut tx = pool.begin().await.map_err(crate::error::internal)?;
+    write_transaction::retry(|| cancel_attempt(pool, context, operation_id, reason)).await
+}
+
+async fn cancel_attempt(
+    pool: &PgPool,
+    context: &OperationContext<'_>,
+    operation_id: i64,
+    reason: &str,
+) -> Result<(), Status> {
+    let mut tx = write_transaction::begin(pool).await?;
     let schema_id = scope(&mut tx, context.profile_name).await?;
     let state: String = sqlx::query_scalar!("SELECT state FROM stock_jobs WHERE schema_id = $1 AND actor_id = $2 AND id = $3 FOR UPDATE", schema_id, context.actor_id, operation_id).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
     match OperationState::parse(&state)? {
         OperationState::Cancelled => {
-            tx.commit().await.map_err(crate::error::internal)?;
+            write_transaction::commit(tx, Some(context.actor_id)).await?;
             return Ok(());
         }
         OperationState::Ready => {}
@@ -780,7 +799,7 @@ pub(super) async fn cancel(
     }
     sqlx::query!("UPDATE stock_calcs SET state = 'failed', failure = $1 WHERE schema_id = $2 AND operation_id = $3 AND state = 'ready'", json!({ "reason": reason, "cancelled_by": context.actor_id }), schema_id, operation_id).execute(&mut *tx).await.map_err(crate::error::internal)?;
     sqlx::query!("UPDATE stock_jobs SET state = 'cancelled', result = $1 WHERE schema_id = $2 AND id = $3", json!({ "reason": reason, "cancelled_by": context.actor_id }), schema_id, operation_id).execute(&mut *tx).await.map_err(crate::error::internal)?;
-    tx.commit().await.map_err(crate::error::internal)?;
+    write_transaction::commit(tx, Some(context.actor_id)).await?;
     Ok(())
 }
 
@@ -858,9 +877,18 @@ pub(super) async fn apply(
     operation_id: i64,
     accepted_fingerprint: &str,
 ) -> Result<AppliedOperation, Status> {
-    let mut tx = pool.begin().await.map_err(crate::error::internal)?;
+    write_transaction::retry(|| apply_attempt(pool, context, operation_id, accepted_fingerprint)).await
+}
+
+async fn apply_attempt(
+    pool: &PgPool,
+    context: &OperationContext<'_>,
+    operation_id: i64,
+    accepted_fingerprint: &str,
+) -> Result<AppliedOperation, Status> {
+    let mut tx = write_transaction::begin(pool).await?;
     let result = apply_on(&mut tx, context, operation_id, accepted_fingerprint).await?;
-    tx.commit().await.map_err(crate::error::internal)?;
+    write_transaction::commit(tx, Some(context.actor_id)).await?;
     Ok(result)
 }
 
@@ -950,26 +978,23 @@ pub(super) async fn apply_on(
         if let Some(previous) = calculation.previous_id {
             let affected = sqlx::query!("UPDATE stock_calcs SET state = 'superseded' WHERE schema_id = $1 AND pool_id = $2 AND id = $3 AND state = 'active'", schema_id, calculation.pool_id, previous).execute(&mut **tx).await.map_err(crate::error::internal)?.rows_affected();
             if affected != 1 {
-                return Err(crate::i18n::status(
-                    tonic::Code::Aborted,
-                    "server-3325ee02d0cd",
-                ));
+                return Err(crate::modules::stale_change(crate::i18n::status(
+                    tonic::Code::Aborted, "server-3325ee02d0cd",
+                )));
             }
         }
         let affected = sqlx::query!("UPDATE stock_pools SET active_calculation_id = $1, generation = $2 WHERE schema_id = $3 AND id = $4 AND generation = $5 AND active_calculation_id IS NOT DISTINCT FROM $6", calculation.id, generation, schema_id, calculation.pool_id, calculation.expected_generation, calculation.previous_id)
             .execute(&mut **tx).await.map_err(crate::error::internal)?.rows_affected();
         if affected != 1 {
-            return Err(crate::i18n::status(
-                tonic::Code::Aborted,
-                "server-983476c2d2ce",
-            ));
+            return Err(crate::modules::stale_change(crate::i18n::status(
+                tonic::Code::Aborted, "server-983476c2d2ce",
+            )));
         }
         let affected = sqlx::query!("UPDATE stock_calcs SET state = 'active', activated_at = now() WHERE schema_id = $1 AND id = $2 AND state = 'ready'", schema_id, calculation.id).execute(&mut **tx).await.map_err(crate::error::internal)?.rows_affected();
         if affected != 1 {
-            return Err(crate::i18n::status(
-                tonic::Code::Aborted,
-                "server-3686a139876a",
-            ));
+            return Err(crate::modules::stale_change(crate::i18n::status(
+                tonic::Code::Aborted, "server-3686a139876a",
+            )));
         }
         result.pools.push(AppliedPool {
             pool_id: calculation.pool_id,

@@ -822,6 +822,7 @@ pub(super) async fn undo(
         schema,
         super::ID,
         &super::match_lock_ref(match_id),
+        Some(actor),
     )
     .await?;
     storage::audit(

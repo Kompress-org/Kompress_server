@@ -1,4 +1,3 @@
-use crate::tables_data::operations::owned_history;
 use crate::table_definition::models::ColumnDeclaration;
 use common::field_type::FieldType;
 use crate::catalog::shared::cell::Cell;
@@ -432,7 +431,6 @@ async fn project_target(
         std::slice::from_ref(&target.physical_column),
     )
     .await?;
-    owned_history::guard_projection(tx, target.table_definition_id, target.row_id).await?;
     let updated = sqlx::query(sqlx::AssertSqlSafe(update))
         .bind(value)
         .bind(target.row_id)

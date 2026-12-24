@@ -25,8 +25,6 @@ pub enum ClosingRatePolicy {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ConversionPurpose {
     Posting,
-    /// Fill a table's converted money column when a row is saved.
-    RowValue,
     /// Value the original money at the request's basis date using this policy.
     ClosingValuation {
         policy: ClosingRatePolicy,
@@ -79,11 +77,6 @@ pub(crate) trait CurrencyConversion: Sync {
         connection: &mut PgConnection,
         request: &ConversionRequest,
     ) -> Result<ConversionQuote, Status>;
-    async fn quote_row(
-        &self,
-        connection: &mut PgConnection,
-        request: &ConversionRequest,
-    ) -> Result<Option<ConversionQuote>, Status>;
     async fn validate_currency(
         &self,
         connection: &mut PgConnection,
@@ -144,13 +137,17 @@ pub async fn preview(
     quote_with_provider(&mut **tx, request, module_id, &provider).await
 }
 
-pub(crate) async fn quote_row(
-    tx: &mut Transaction<'_, Postgres>,
-    request: &ConversionRequest,
-) -> Result<Option<ConversionQuote>, Status> {
-    let selected = crate::capabilities::for_profile_on(&mut **tx, &request.profile_name).await?;
+pub(crate) async fn record_rate(
+    connection: &mut PgConnection,
+    profile: &str,
+    accounting: &'static iso::Currency,
+    foreign: &'static iso::Currency,
+    basis: Date,
+    publication: Option<Date>,
+) -> Result<Option<(Date, Decimal)>, Status> {
+    let selected = crate::capabilities::for_profile_on(connection, profile).await?;
     let (_, provider) = selected.currency_conversion()?;
-    provider.quote_row(&mut **tx, request).await
+    provider.record_rate(connection, profile, accounting, foreign, basis, publication).await
 }
 
 async fn quote_with_provider(

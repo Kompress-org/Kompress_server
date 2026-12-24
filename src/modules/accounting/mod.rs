@@ -15,13 +15,8 @@ pub(crate) mod value_binding;
 pub(crate) use column_roles::AccountingColumnRole;
 mod column_restrictions;
 mod operations;
-mod record_api;
 pub mod schema;
 pub(crate) mod table_definition;
-pub use record_api::{
-    post_accounting_table_data_idempotent_for_timezone,
-    put_accounting_table_data_for_actor_timezone,
-};
 mod definition;
 pub mod grpc;
 pub(crate) mod inventory;
