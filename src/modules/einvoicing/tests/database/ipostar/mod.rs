@@ -107,7 +107,7 @@ async fn synthetic_party(
 
 #[sqlx::test(migrations = false)]
 async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPool) {
-    use common::proto::kompress::tables_data::RowFreezeState;
+    use common::proto::kompress::tables_data::{RecordDelivery, RowFreezeState};
     use digital_postman::{MlsStatus, TransferStatus::*};
     use storage::DeliveryStatus::*;
 
@@ -143,6 +143,7 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
         assert_eq!(apply(Sending, None).await, None);
         let waiting = check().await.unwrap();
         assert_eq!(waiting.freeze_state(), RowFreezeState::Frozen);
+        assert_eq!(waiting.delivery_state(), RecordDelivery::Waiting);
         assert!(!waiting.can_send);
         assert!(unlock().await.is_err());
         assert!(storage::begin_delivery(&mut conn, reserve()).await.unwrap().is_none());
@@ -167,10 +168,19 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
             let sealed = check().await.unwrap();
             assert_eq!(sealed.freeze_state(), RowFreezeState::Sealed);
             assert!(!sealed.can_send);
+            if transfer == Sent {
+                assert_eq!(sealed.delivery_state(), RecordDelivery::ReceiverRefused);
+                assert_eq!(sealed.delivery_reason, "Receiver refused");
+            } else {
+                assert_eq!(sealed.delivery_state(), RecordDelivery::Undelivered);
+                assert_eq!(sealed.delivery_reason, "Transfer failed");
+            }
             assert!(unlock().await.is_err());
             assert!(storage::begin_delivery(&mut conn, reserve()).await.unwrap().is_none());
         } else {
-            assert_eq!(check().await.unwrap().freeze_state(), RowFreezeState::Frozen);
+            let checked = check().await.unwrap();
+            assert_eq!(checked.freeze_state(), RowFreezeState::Frozen);
+            assert_eq!(checked.delivery_state(), if sandbox { RecordDelivery::Tested } else { RecordDelivery::Refused });
             unlock().await.unwrap();
             assert!(check().await.unwrap().can_send);
             for (provider_id, expected) in [("27", api::DeliveryStatus::Rejected), ("28", api::DeliveryStatus::Unconfirmed)] {

@@ -18,7 +18,7 @@ use crate::db::DatabaseContext;
 use crate::modules::xml;
 use crate::search::IndexCommand;
 use crate::tables_data::{operations::row_lifecycle, row_locks::FreezeState, write_transaction};
-use common::proto::kompress::tables_data::RowFreezeState;
+use common::proto::kompress::tables_data::{RecordDelivery, RowFreezeState};
 
 /// The profile's schema id, if both this module and XML are enabled for it.
 pub(crate) async fn require_enabled(
@@ -132,7 +132,7 @@ struct Prepared {
     checked: Checked,
     already_sent: bool,
     freeze_state: FreezeState,
-    awaiting_delivery: bool,
+    delivery: (RecordDelivery, String),
 }
 
 impl Prepared {
@@ -167,7 +167,8 @@ impl Prepared {
             already_sent: self.already_sent,
             official_validation: self.checked.official.as_ref().map(|report| report.to_proto()),
             requires_provider_validation: self.checked.requires_provider,
-            awaiting_delivery: self.awaiting_delivery,
+            delivery_state: self.delivery.0.into(),
+            delivery_reason: self.delivery.1.clone(),
             provider_findings_omitted: 0,
         };
         if self.channel.disabled {
@@ -207,8 +208,7 @@ async fn prepare(
         Operation::Check(actor) => row_lifecycle::freeze_for_check(tx, profile, &root.table_name, record_id, actor).await?,
         Operation::Send => storage::lock_source(tx, root.table_id, record_id).await?.1,
     };
-    let locks = crate::tables_data::row_locks::list_row_locks(tx, schema_id, root.table_id, record_id).await?;
-    let awaiting_delivery = freeze_state == FreezeState::Frozen && storage::awaiting_delivery(tx, &locks).await?;
+    let delivery = storage::record_delivery(tx, schema_id, root.table_id, record_id).await?;
     let source_table_ids: Vec<_> = template.scopes.iter().flat_map(|scope| {
         std::iter::once(scope.table_id).chain(scope.linked.iter().map(|(_, table)| table.id))
     }).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
@@ -239,7 +239,7 @@ async fn prepare(
         xml,
         checked,
         freeze_state,
-        awaiting_delivery,
+        delivery,
         already_sent: dispatch != StandaloneDispatch::Ready,
     })
 }

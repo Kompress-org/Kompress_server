@@ -122,7 +122,7 @@ pub(super) mod database {
     use common::proto::kompress::einvoicing as api;
     use common::proto::kompress::table_definition as td;
     use common::proto::kompress::table_script::{PostTableScriptRequest, ScriptEnforcement};
-    use common::proto::kompress::tables_data::{PostTableDataRequest, RowFreezeState};
+    use common::proto::kompress::tables_data::{PostTableDataRequest, RecordDelivery, RowFreezeState};
     use common::proto::kompress::xml as xml_api;
     use jiff::civil::date;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -2349,7 +2349,7 @@ pub(super) mod database {
             source_table_ids: &[channel.table_id], request_sha256: "test",
         }).await.unwrap().unwrap();
         drop(connection);
-        assert!(check().await.unwrap().awaiting_delivery);
+        assert_eq!(check().await.unwrap().delivery_state(), RecordDelivery::Waiting);
         for apply in [false, true] {
             let error = unlock(&db, PROFILE, "einvoices", record_id, revision().await, actor, "", None, "", apply)
                 .await.err().unwrap();
@@ -2385,7 +2385,7 @@ pub(super) mod database {
         sqlx::query("UPDATE einvoicing_deliveries SET status = 'rejected' WHERE id = $1")
             .bind(reservation.id).execute(&mut *connection).await.unwrap();
         drop(connection);
-        assert!(!check().await.unwrap().awaiting_delivery);
+        assert_eq!(check().await.unwrap().delivery_state(), RecordDelivery::Refused);
         unlock(&db, PROFILE, "einvoices", record_id, revision().await, actor, "", None, "", true).await.unwrap();
         type_over(&db, "einvoices", record_id, &[("Note", "fixed again")]).await;
         let checked = check().await.unwrap();
@@ -2410,7 +2410,7 @@ pub(super) mod database {
         drop(connection);
         assert!(unlock(&db, PROFILE, "einvoices", record_id, revision().await, actor, "", None, "", true).await.is_err());
         let sealed = check().await.unwrap();
-        assert!(!sealed.awaiting_delivery);
+        assert_eq!(sealed.delivery_state(), RecordDelivery::Accepted);
         let archived: Option<i64> = sqlx::query_scalar("SELECT archive_id FROM einvoicing_deliveries WHERE id = $1")
             .bind(reservation.id).fetch_one(&pool).await.unwrap();
         assert!(archived.is_some());
