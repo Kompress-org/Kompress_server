@@ -57,9 +57,9 @@ and invoice number in their own fields.
 
 | Table | Enter these values | UBL result |
 |---|---|---|
-| 1. `einvoice_parties` | Create two rows with **Name**, **Street**, **City**, **Postal code**, **Country**. A is `Kompress Sandbox A`, `Testovacia 1`, `Bratislava`, `81101`, `SK`. B is `Kompress Sandbox B`, `Testovacia 2`, `Žilina`, `01001`, `SK`. | Supplier and customer names and addresses |
+| 1. `einvoice_parties` | Create two rows with **Name**, **Street**, **City**, **Postal code**, **Country**. Set **Currency code** to EUR on both rows for this example. A is `Kompress Sandbox A`, `Testovacia 1`, `Bratislava`, `81101`, `SK`. B is `Kompress Sandbox B`, `Testovacia 2`, `Žilina`, `01001`, `SK`. | Supplier and customer names and addresses |
 | Both party rows | From your sandbox `0245:<DIČ>`, enter the ten digits in both **Tax ID** and **Electronic address**. Set **Electronic address scheme** to `0245`, **Registration ID** (test IČO) to `12345679` and **VAT ID** to `SK<DIČ>`. | `EndpointID` uses **Electronic address** and its `schemeID`. Legal and VAT identifiers map to separate `CompanyID` elements. |
-| 2. `einvoices` | Link **Seller** to A and **Buyer** to B. Set **Currency code** to EUR. Use a fresh **Number** such as `KOMPRESS-CHAIRS-1`, today for **Issue date**, **Delivery date** and **Due date**, **Type code** `380`, **Buyer reference** `SANDBOX`, **Payment means** `10`. | Invoice `ID`, parties, dates and `PaymentMeansCode` |
+| 2. `einvoices` | Link **Seller** to A and **Buyer** to B. Keep the seller’s default currency for this example. Use a fresh **Number** such as `KOMPRESS-CHAIRS-1`, today for **Issue date**, **Delivery date** and **Due date**, **Type code** `380`, **Buyer reference** `SANDBOX`, **Payment means** `10`. | Invoice `ID`, parties, dates and `PaymentMeansCode` |
 | 3. `einvoice_vat` | Link **Invoice** to the saved invoice. **VAT category** `S`, **VAT rate** `23`. | One `TaxSubtotal` |
 | 4. `einvoice_lines` | Link **Invoice** to the same invoice and **VAT row** to the row from step 3. **Line ID** `1`, **Item** `Stolička`, **Quantity** `2`, **Unit** `H87`, **Unit price** `10.00`. | One `InvoiceLine` with VAT category `S` and rate `23` from the linked row |
 
@@ -73,7 +73,9 @@ Leave it blank for normal rates, including the chairs. There is no reason code.
 
 Set **Currency code** on the seller in `einvoice_parties` to prefill new
 invoices. Choose or change it on `einvoices` before adding VAT rows and
-lines. Credit notes start in the original invoice's currency. Import keeps
+lines. Each invoice uses one currency throughout. Its line amounts, VAT and totals
+round to that currency’s precision, including whole yen for JPY.
+Credit notes start in the original invoice's currency. Import keeps
 the document currency and amounts. Link each imported line to its
 VAT row before sending that invoice.
 
@@ -94,16 +96,28 @@ entry with the exact XML and a link to the invoice even after a duplicate arriva
 IPOSTAR_SANDBOX_XML_PATH=chairs.xml cargo test -p server --lib modules::einvoicing::tests::database::ipostar::blueprint_chairs_xml -- --exact
 ```
 
-The optional [server test](../src/modules/einvoicing/tests/database/ipostar.rs)
-**sends one invoice**. With SQLx test database access, privately set
-`IPOSTAR_SANDBOX_API_KEY`, `IPOSTAR_SANDBOX_PARTICIPANT` and a fresh
-`IPOSTAR_SANDBOX_REFERENCE` (up to 40 ASCII letters, digits or hyphens).
-Use an empty sandbox inbox or set `IPOSTAR_SANDBOX_PREVIOUS_REFERENCE`
-to a previous copy of this example. From the workspace root run
+### Test everything against the sandbox
 
-```sh
-cargo test -p server --lib modules::einvoicing::tests::database::ipostar::sandbox_blueprint_round_trip -- --ignored --exact --nocapture
-```
+[Register a sandbox account](https://ipostar.app/zona/register?sandbox=1).
+Copy the Peppol ID from the account overview and generate a REST API key
+under **Prepojenie s ERP**. Sandbox accounts are deleted at the end of each month.
+
+Use the project’s Nix shell or install Cargo, SQLx CLI and PostgreSQL.
+In the server directory, run `make test_ipostar`. Enter the ID and key when
+prompted (the key is hidden), or supply them through
+`IPOSTAR_SANDBOX_PARTICIPANT` and `IPOSTAR_SANDBOX_API_KEY`.
+
+The test uses temporary PostgreSQL data and verifies the sandbox before
+sending. It validates EUR, CZK and JPY invoices and checks VAT, rounding
+and optional fields. After delivering an invoice for two chairs, it selects
+the original invoice and credits one chair. It validates and sends the
+dobropis (type `381`, with the original invoice number) through
+**eFaktúra dobropis** using the same Peppol ID and key as **eFaktúra**.
+
+The test also checks simulated delivery outcomes, duplicates and incoming
+supplier invoices. It compares the returned XML and table values with the
+originals. Each run uses new numbers and leaves the synthetic documents in
+the sandbox account.
 
 ### Change or rotate credentials
 
@@ -209,7 +223,7 @@ incoming document twice.
 
 | Table | Enter these values | Filled from the original |
 |---|---|---|
-| 1. `einvoice_credit_notes` | **Number**, **Issue date**, **Original invoice** | Original number and date, seller, buyer, buyer and order reference |
+| 1. `einvoice_credit_notes` | **Number**, **Issue date**, **Original invoice** | Original number and date, currency, seller, buyer, buyer and order reference |
 | 2. `einvoice_credit_note_vat` | **Credit note**, **Original VAT row** | VAT category, VAT rate, exemption reason |
 | 3. `einvoice_credit_note_lines` | **Credit note**, **Original line**, **VAT row** (from step 2), **Quantity** | Line ID, item, unit, unit price |
 
