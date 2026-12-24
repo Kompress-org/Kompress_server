@@ -264,7 +264,12 @@ async fn a_posting_passes_a_locked_result_it_does_not_change(pool: sqlx::PgPool)
 
 /// Sales with one draft document over two pieces of a product for 10 EUR.
 /// Returns the product, the document and its line.
-pub(super) async fn sale(f: &Fixture, workflow: &str) -> [i64; 3] {
+async fn sale(f: &Fixture, workflow: &str) -> [i64; 3] {
+    define_sale(f, workflow).await;
+    insert_sale(f, r#"(money-mul (steel_get_column "product" "price") (steel_get_column "quantity"))"#).await
+}
+
+pub(super) async fn define_sale(f: &Fixture, workflow: &str) {
     sqlx::query("INSERT INTO schemas (name) VALUES ($1)")
         .bind(PROFILE)
         .execute(f.pool.pool())
@@ -313,12 +318,6 @@ pub(super) async fn sale(f: &Fixture, workflow: &str) -> [i64; 3] {
     )
     .await;
     f.formula(
-        "deal_line",
-        "amount",
-        r#"(money-mul (steel_get_column "product" "price") (steel_get_column "quantity"))"#,
-    )
-    .await;
-    f.formula(
         "deal",
         "total",
         r#"(steel_related_aggregate "sum" "deal_line" "amount" "deal_line")"#,
@@ -345,7 +344,10 @@ pub(super) async fn sale(f: &Fixture, workflow: &str) -> [i64; 3] {
         ],
     )
     .await;
+}
 
+pub(super) async fn insert_sale(f: &Fixture, amount: &str) -> [i64; 3] {
+    f.formula("deal_line", "amount", amount).await;
     let anna = f.insert("customer", vec![("name", text("Anna"))]).await;
     let chair = f.insert("product", vec![("price", eur("10"))]).await;
     let deal = f.insert("deal", vec![("customer", link(anna)), ("product", link(chair))]).await;
@@ -481,10 +483,9 @@ async fn removing_sales_rules_locks_only_changed_documents(pool: sqlx::PgPool) {
 #[sqlx::test(migrations = false)]
 async fn a_confirmed_order_cannot_return_to_draft_when_its_lines_read_the_state(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
-    let [_, deal, _] = sale(&f, "order").await;
-    f.formula(
-        "deal_line",
-        "amount",
+    define_sale(&f, "order").await;
+    let [_, deal, _] = insert_sale(
+        &f,
         r#"(money-mul (steel_get_column "product" "price")
             (if (equal? (steel_get_column "deal" "approval") "cancelled") "0" (steel_get_column "quantity")))"#,
     )

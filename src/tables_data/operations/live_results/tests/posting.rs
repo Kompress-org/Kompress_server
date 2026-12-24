@@ -218,10 +218,10 @@ impl Books {
     }
 
     async fn new(f: &Fixture) -> Self {
-        Self::with(f, Vec::new()).await
+        Self::with(f, Vec::new(), false).await
     }
 
-    async fn with(f: &Fixture, more: Vec<ColumnDefinition>) -> Self {
+    async fn with(f: &Fixture, more: Vec<ColumnDefinition>, feedback: bool) -> Self {
         f.january().await;
         f.define(
             "report",
@@ -243,15 +243,23 @@ impl Books {
         ]);
         columns.extend(more);
         f.define("invoice", columns).await;
-        // Formulas require a fixed currency. Use the EUR total as the debit
-        // instead of the generated amount whose currency follows the account.
-        Self::post_debit_from(f, "total").await;
         f.define(
             "line",
             vec![column("invoice", "link(invoice)"), money("amount")],
         )
         .await;
-        f.formula("invoice", "total", DEBIT).await;
+        // Install the formula before posting starts. Connect the feedback
+        // link only once both sides of the journal are balanced.
+        if feedback {
+            f.formula("invoice", "total", &format!(
+                r#"(if (has-var? "book")
+                    (money-sub {DEBIT} (money-new "EUR" (steel_get_column "book" "balance")))
+                    {DEBIT})"#
+            )).await;
+        } else {
+            f.formula("invoice", "total", DEBIT).await;
+        }
+        Self::post_debit_from(f, "total").await;
         let (journal, credit) = Self::credit(f, "I1").await;
         let report = f
             .insert(
@@ -263,19 +271,17 @@ impl Books {
             )
             .await;
 
-        let invoice = f
-            .insert(
-                "invoice",
-                vec![
-                    ("number", text("I1")),
-                    ("issued", date()),
-                    ("account", text("311")),
-                    ("base", eur("10")),
-                    ("report", link(report)),
-                    ("book", link(journal)),
-                ],
-            )
-            .await;
+        let mut data = vec![
+            ("number", text("I1")),
+            ("issued", date()),
+            ("account", text("311")),
+            ("base", eur("10")),
+            ("report", link(report)),
+        ];
+        if !feedback {
+            data.push(("book", link(journal)));
+        }
+        let invoice = f.insert("invoice", data).await;
         let line = f
             .insert("line", vec![("invoice", link(invoice)), ("amount", eur("5"))])
             .await;
@@ -420,7 +426,7 @@ async fn independent_report_follows_a_line_and_its_posting(pool: sqlx::PgPool) {
 #[sqlx::test(migrations = false)]
 async fn invoice_can_display_its_own_journal_total_without_posting_it(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
-    let b = Books::with(&f, vec![money("posted")]).await;
+    let b = Books::with(&f, vec![money("posted")], false).await;
     f.formula(
         "invoice",
         "posted",
@@ -444,21 +450,8 @@ async fn invoice_can_display_its_own_journal_total_without_posting_it(pool: sqlx
     assert_eq!(f.read("invoice", invoice, "posted").await, "23.00");
 }
 
-async fn feedback(f: &Fixture, b: &Books) {
-    // A posted column may not read a journal, so save the formula before it posts.
-    // The engine must stop such a circle on its own.
-    Books::post_debit_from(f, "debit").await;
-    f.formula(
-        "invoice",
-        "total",
-        &format!(
-            r#"(if (money-eq (steel_get_column "base") (money-new "EUR" 0))
-            (money-new "EUR" 0)
-            (money-sub {DEBIT} (money-new "EUR" (steel_get_column "book" "balance"))))"#
-        ),
-    )
-    .await;
-    Books::post_debit_from(f, "total").await;
+async fn feedback(f: &Fixture, b: &Books, book: i64) {
+    f.update("invoice", b.invoice, vec![("book", link(book))]).await;
     let error = f
         .try_update("line", b.line, vec![("amount", eur("8"))])
         .await
@@ -479,8 +472,8 @@ async fn feedback(f: &Fixture, b: &Books) {
 #[sqlx::test(migrations = false)]
 async fn invoice_reading_its_own_posting_is_refused(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
-    let b = Books::new(&f).await;
-    feedback(&f, &b).await;
+    let b = Books::with(&f, Vec::new(), true).await;
+    feedback(&f, &b, b.journal).await;
 
     // A direct save starts the engine after its own posting.
     let error = f
@@ -497,10 +490,8 @@ async fn invoice_reading_its_own_posting_is_refused(pool: sqlx::PgPool) {
 #[sqlx::test(migrations = false)]
 async fn invoices_reading_each_others_postings_are_refused(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
-    let b = Books::new(&f).await;
+    let b = Books::with(&f, Vec::new(), true).await;
     let (other, _) = Books::credit(&f, "I2").await;
-    f.update("invoice", b.invoice, vec![("book", link(other))])
-        .await;
     f.insert(
         "invoice",
         vec![
@@ -512,5 +503,5 @@ async fn invoices_reading_each_others_postings_are_refused(pool: sqlx::PgPool) {
         ],
     )
     .await;
-    feedback(&f, &b).await;
+    feedback(&f, &b, other).await;
 }

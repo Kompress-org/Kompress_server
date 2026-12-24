@@ -262,7 +262,7 @@ pub(crate) async fn store_table_script(
         table_def.id,
         &target_physical_column,
     ).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
-    if existing.is_none()
+    if (policy == ScriptWritePolicy::Edit || existing.is_none())
         && table_column_has_data_in_tx(
             tx,
             &table_def.schema_name,

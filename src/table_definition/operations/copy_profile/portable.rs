@@ -1836,7 +1836,7 @@ async fn plan_in_tx(
                         Some(completion) => match filled_script_column(tx, id, &completion.1).await? {
                             Some(column) => (
                                 None,
-                                format!("column {column} already has values, a formula would overwrite them"),
+                                format!("column {column} already has values and cannot accept a formula"),
                                 None,
                             ),
                             None => (Some(completion), String::new(), None),
@@ -3592,8 +3592,7 @@ async fn row_revision(tx: &mut Transaction<'_, Postgres>, table_id: i64) -> Resu
         .map_err(internal("Failed to read table revision"))
 }
 
-/// The first column that holds values the user entered before the blueprint
-/// adds its formula. A formula never replaces such values.
+/// A missing formula can only be added to a column without values.
 async fn filled_script_column<'a>(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
