@@ -15,12 +15,12 @@ use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::db::DatabaseContext;
 use server::modules::accounting::{
-    correct_journal, post_accounting_table_data_idempotent_for_timezone, post_journal,
+    correct_journal, post_journal,
     soft_delete_journal_line,
 };
 use server::search::IndexCommand;
 use server::table_definition::post_table_definition;
-use server::tables_data::{delete_table_data, put_table_data_for_actor_timezone};
+use server::tables_data::{delete_table_data, post_table_data_idempotent_for_timezone, put_table_data_for_actor_timezone};
 use tokio::sync::mpsc::{Receiver, Sender, channel};
 use uuid::Uuid;
 
@@ -131,7 +131,7 @@ impl Fixture {
         if let Some(amount) = book_amount {
             data.insert("book amount".into(), money_cell(amount, "EUR"));
         }
-        post_accounting_table_data_idempotent_for_timezone(
+        post_table_data_idempotent_for_timezone(
             &self.pool,
             PostTableDataRequest {
                 profile_name: self.profile.clone(),

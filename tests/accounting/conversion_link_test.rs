@@ -11,10 +11,9 @@ use common::proto::kompress::tables_data::{
 };
 use serial_test::serial;
 use server::db::DatabaseContext;
-use server::modules::accounting::post_accounting_table_data_idempotent_for_timezone;
 use server::search::IndexCommand;
 use server::table_definition::post_table_definition;
-use server::tables_data::{get_table_data, post_table_data, put_table_data_for_actor_timezone};
+use server::tables_data::{get_table_data, post_table_data, post_table_data_idempotent_for_timezone, put_table_data_for_actor_timezone};
 use tokio::sync::mpsc::{Receiver, Sender, channel};
 use uuid::Uuid;
 
@@ -222,7 +221,7 @@ async fn source_amount_corrections_preserve_roots_and_account_balances() {
             request.data.insert("credit".into(), money_cell("100", "USD").into());
         }
         request.data.insert("book amount".into(), money_cell("50", "EUR").into());
-        let posted = post_accounting_table_data_idempotent_for_timezone(
+        let posted = post_table_data_idempotent_for_timezone(
             &f.pool, request, f.actor, Uuid::new_v4(), &f.indexer, "Europe/Bratislava", Some("SK"),
         ).await.unwrap();
         ids.push(posted.inserted_id);

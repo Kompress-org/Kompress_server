@@ -26,7 +26,6 @@ use common::proto::kompress::common::cell_value::Kind;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::db::DatabaseContext;
-use server::modules::accounting::post_accounting_table_data_idempotent_for_timezone;
 use server::modules::accounting::{
     close_journal, correct_journal, get_accounting_status, get_journal, list_unbalanced_journals,
     post_journal, post_journal_for_actor, provision_journal_system_table, reopen_journal,
@@ -721,7 +720,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
     .expect("CZK accounting source table must be created");
 
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
-    post_accounting_table_data_idempotent_for_timezone(
+    post_table_data_idempotent_for_timezone(
         &pool,
         PostTableDataRequest {
             profile_name: profile_name.clone(),
@@ -761,7 +760,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
     );
     assert_eq!(journal_line.get::<String, _>("original_currency"), "CZK");
 
-    post_accounting_table_data_idempotent_for_timezone(
+    post_table_data_idempotent_for_timezone(
         &pool,
         PostTableDataRequest {
             profile_name: profile_name.clone(),

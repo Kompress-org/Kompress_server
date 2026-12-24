@@ -130,6 +130,7 @@ pub async fn put_table_data_confirmed_for_actor_timezone(
     .await
 }
 
+#[cfg(feature = "custom_eshop")]
 pub(crate) async fn put_table_data_with_confirmation_for_timezone(
     db_pool: &PgPool,
     request: PutTableDataRequest,
