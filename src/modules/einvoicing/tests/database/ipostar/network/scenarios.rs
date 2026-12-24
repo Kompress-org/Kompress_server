@@ -53,21 +53,16 @@ impl Sandbox<'_> {
 
     async fn duplicate(&self) {
         let sent = self.build("DUP", "0245:9999999999", Case::Single).await;
-        let first = self.send(&sent, Outcome::Delivered).await;
+        let first = self.submit(&sent).await.delivery.unwrap();
+        assert_eq!(first.status(), api::DeliveryStatus::Submitted);
         let blocked = self.submit(&sent).await;
         assert!(blocked.delivery.is_none() && blocked.check.unwrap().already_sent);
         let history = checked(
             "duplicate history",
             service::list_deliveries(self.db, PROFILE, CHANNEL, sent.id).await,
         );
-        assert_eq!(history, vec![first]);
-        assert_eq!(
-            history
-                .iter()
-                .filter(|d| d.status() == api::DeliveryStatus::Accepted)
-                .count(),
-            1
-        );
+        assert_eq!(history, vec![first.clone()]);
+        track(self.db, first.id, Outcome::Delivered).await;
     }
 
     async fn inject(&self, label: &str, fixture: &str) -> api::ReceivedDocument {
@@ -178,7 +173,7 @@ pub(super) async fn run(s: Sandbox<'_>) -> bool {
     )
     .await;
     report.scenario("Invalid invoice blocked", s.invalid()).await;
-    report.scenario("Duplicate number refused", s.duplicate()).await;
+    report.scenario("Second send blocked while waiting", s.duplicate()).await;
     report.scenario("Supplier totals preserved", s.foreign()).await;
     report.scenario("USD invoice stays in USD", s.usd()).await;
     report.scenario("Receive twice", s.repeat()).await;
