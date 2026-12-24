@@ -27,7 +27,7 @@ use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::table_source::{TableSource, quote};
 use crate::table_definition::lifecycle_policy::TableLifecyclePolicy;
-use crate::tables_data::operations::live_results;
+use crate::tables_data::operations::owner_move;
 
 /// Postgres's `object_not_in_prerequisite_state`, raised by the lock triggers.
 const OBJECT_NOT_IN_PREREQUISITE_STATE: &str = "55000";
@@ -337,7 +337,7 @@ pub async fn release_row_lock(
     let released = release_row_lock_changing(
         tx, source, schema_id, table_definition_id, row_id, owner_module, owner_ref, Vec::new(), None,
     ).await?;
-    live_results::unlock(tx, released, actor, &mut Default::default()).await
+    owner_move::review_unlock(tx, released, actor, (owner_module, owner_ref, row_id), true, "").await.map(|_| ())
 }
 
 pub(crate) async fn release_row_lock_changing(
@@ -656,7 +656,7 @@ pub async fn release_locks_by_owner_in_tx(
 ) -> Result<(), Status> {
     let mut tx = tx.begin().await.map_err(crate::error::internal)?;
     let released = release_module_locks(&mut tx, schema_id, owner_module, owner_ref).await?;
-    live_results::unlock(&mut tx, released, actor, &mut Default::default()).await?;
+    owner_move::review_unlock(&mut tx, released, actor, (owner_module, owner_ref), true, "").await?;
     tx.commit().await.map_err(crate::error::internal)
 }
 

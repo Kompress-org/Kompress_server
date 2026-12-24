@@ -853,6 +853,7 @@ mod single_entry_scenarios {
                         period_id: prior.id.clone(),
                         reason: "Correction".into(),
                         expected_fingerprint: prior_closed.fingerprint.clone(),
+                        preview_token: String::new(),
                     }))
                     .await
                     .unwrap_err()

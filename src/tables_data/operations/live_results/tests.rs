@@ -289,9 +289,10 @@ impl Fixture {
         let (schema, definition) = self.ids(table).await;
         let source = table_source::load(self.pool.pool(), definition).await.unwrap();
         let mut tx = write_transaction::begin(&self.pool).await.unwrap();
-        row_locks::release_row_lock(&mut tx, &source, schema, definition, id, "test", "lock", None)
-            .await
-            .unwrap();
+        let released = row_locks::release_row_lock_changing(
+            &mut tx, &source, schema, definition, id, "test", "lock", Vec::new(), None,
+        ).await.unwrap();
+        super::unlock(&mut tx, released, None, &mut Default::default()).await.unwrap();
         write_transaction::commit(tx, None).await.unwrap();
     }
 
