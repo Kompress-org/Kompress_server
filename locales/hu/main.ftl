@@ -3219,7 +3219,6 @@ server-template-0e6012f4dc03 = Hiányzik a(z) „{ $v0 }” árazási mező
 server-27d1d4b6dceb = Ezt a bizonylatot már fogadták: az eladó, a sorszám és a kiállítási dátum foglalt
 server-receipt-too-large = A számlaszolgáltató válasza meghaladja a méretkorlátot.
 server-receipt-envelope = A szolgáltató érvénytelen XML dokumentumborítékot küldött.
-server-invoice-provider-required = A Peppol számla küldéséhez válasszon olyan csatornát, amelyen a szolgáltató ellenőrzi a számlát.
 server-postman-ipostar = Használja az iPoštár vállalati API kulcsát. A Peppol azonosítóját a kikapcsolt csatorna tesztelésével tudhatja meg.
 server-postman-config = Használja az iPoštár alapértelmezett címét egyéni fejlécek nélkül. Bekapcsolás előtt adja meg a Peppol azonosítóját.
 server-postman-disabled = A csatorna ki van kapcsolva. A dokumentumok cseréjéhez kapcsolja be.

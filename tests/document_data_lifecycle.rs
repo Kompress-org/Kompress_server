@@ -3329,8 +3329,6 @@ async fn finalized_runs_and_snapshots_are_immutable_in_database() {
     for statement in [
         "UPDATE doc_draft_cycles SET issued_output = NULL WHERE document_run_id = $1 AND schema_id = $2",
         "UPDATE doc_draft_cycles SET output_sha256 = 'tampered' WHERE document_run_id = $1 AND schema_id = $2",
-        "UPDATE doc_draft_cycles SET invoice_validation = 'tampered' WHERE document_run_id = $1 AND schema_id = $2",
-        "UPDATE doc_draft_cycles SET invoice_validation_sha256 = 'tampered' WHERE document_run_id = $1 AND schema_id = $2",
         "UPDATE doc_runs SET finalized_at = NULL WHERE id = $1 AND schema_id = $2",
         "UPDATE doc_runs SET version = version + 1 WHERE id = $1 AND schema_id = $2",
         "UPDATE doc_runs SET updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND schema_id = $2",
@@ -3605,281 +3603,26 @@ async fn lookup_refresh_preserves_the_layout_and_requires_review_before_issue() 
     edit_source(&db, &buyer, "Name", "Fifth").await;
     assert_eq!(refresh_document_draft(&db, revision(3), None, None).await.unwrap().id, issued.id);
     test_support::reviewed_unlock(&db, &profile, "invoices", invoice.record_id, locked.row_revision, false).await;
-    let restored = refresh_document_draft(&db, revision(3), None, None).await.unwrap();
+    let _restored = refresh_document_draft(&db, revision(3), None, None).await.unwrap();
     assert_eq!(restored.state, DocumentState::Draft);
     assert_eq!(restored.data["buyer"]["name"], "Fifth");
     assert_eq!(restored.template_version_id, original.id);
 }
 
 #[tokio::test]
-#[serial_test::serial]
-async fn issued_invoice_xml_preserves_the_reviewed_representation() {
+async fn template_design_changes_keep_the_bound_data() {
     use common::proto::kompress::document_data::{
-        DocumentRevisionRequest, FinalizeDocumentRequest, InvoiceXmlReview,
+        DocumentRevisionRequest, FinalizeDocumentRequest,
         document_data_service_server::DocumentDataService,
     };
-    use common::proto::kompress::einvoicing::{self as api, einvoicing_server::Einvoicing};
-    use common::proto::kompress::table_definition::LinkMode;
-    use common::proto::kompress::xml::{PutXmlMappingRequest, XmlMapping, XmlMappingNode, xml_server::Xml};
-    use server::auth::jwt::Claims;
-    use server::documents::grpc::DocumentDataServiceImpl;
-    use server::modules::{einvoicing::grpc::EinvoicingService, xml::grpc::XmlService};
-    use test_support::superadmin_request;
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-
-    fn as_writer<T>(actor: uuid::Uuid, value: T) -> tonic::Request<T> {
-        let mut request = tonic::Request::new(value);
-        request.extensions_mut().insert(Claims { sub: actor, exp: i64::MAX, iat: 0, epoch: 0 });
-        request
-    }
-
-    let db = setup_isolated_db().await;
-    let profile = unique_profile_name();
-    test_support::enable_profile_modules(&db, &profile, &["documents_text", "xml", "einvoicing"]).await;
-    let actor = test_support::data_writer(&db, &profile).await;
-    let column = |name: &str, kind: &str| ColumnDefinition {
-        name: name.into(), field_type: kind.into(), ..Default::default()
-    };
-    let table = |name: &str, columns: Vec<ColumnDefinition>| PostTableDefinitionRequest {
-        profile_name: profile.clone(), table_name: name.into(),
-        row_display_columns: vec![columns[0].name.clone()], columns, ..Default::default()
-    };
-    post_table_definition(&db, table("buyers", vec![column("Name", "text")])).await.unwrap();
-    let buyer = insert_source_row(&db, &profile, "buyers", &[("Name", Kind::Text("A & B".into()))]).await;
-    let template = register_document_template_version(&db, DocumentTemplateVersionInput {
-        template_name: format!("xml_{}", uuid::Uuid::new_v4().simple()),
-        input_table_name: "invoices".into(), format: DocumentFormat::PlainText,
-        source_code: "{{number}} {{buyer.name}} {{date}} {{currency}} {{#lines}}{{price}}{{/lines}}".into(),
-        renderer_version: common::text_template::VERSION.into(), pdf_layout: None, created_by: None,
-    }).await.unwrap();
-    let mut name = regular_binding("buyer.name", "", "Buyer");
-    name.source_table_name = "buyers".into();
-    name.source_column_name = "Name".into();
-    apply_invoice_template_table(&db, ApplyInvoiceTemplateTableRequest {
-        profile_name: profile.clone(), template_name: template.template_name.clone(),
-        template_version_id: template.id,
-        tables: vec![
-            InvoiceTemplateTableDefinition {
-                collection_path: String::new(),
-                definition: Some(table("invoices", vec![
-                    column("Number", "text"), column("Issue date", "date"), column("Currency code", "text"),
-                    ColumnDefinition { link_mode: LinkMode::Copied.into(), ..column("Buyer", "link(buyers)") },
-                    column("Private", "text"),
-                ])),
-            },
-            InvoiceTemplateTableDefinition {
-                collection_path: "lines[]".into(),
-                definition: Some(table("lines", vec![
-                    ColumnDefinition { currency: "EUR".into(), ..column("Price", "money") },
-                    ColumnDefinition { required: true, ..column("Invoice", "link(invoices)") },
-                ])),
-            },
-        ],
-        field_bindings: vec![
-            regular_binding("number", "", "Number"), name, regular_binding("date", "", "Issue date"),
-            regular_binding("currency", "", "Currency code"), regular_binding("lines[].price", "lines[]", "Price"),
-        ],
-    }).await.unwrap();
-    let invoice = insert_source_row(&db, &profile, "invoices", &[
-        ("Number", Kind::Text("FA-1".into())),
-        ("Buyer", Kind::Link(LinkValue { id: buyer.record_id, version: None })),
-        ("Issue date", Kind::Temporal("2027-01-02".into())),
-        ("Currency code", Kind::Text("USD".into())),
-    ]).await;
-    insert_source_row(&db, &profile, "lines", &[
-        ("Invoice", Kind::Link(LinkValue { id: invoice.record_id, version: None })),
-        ("Price", Kind::Money(common::proto::kompress::common::Money { amount: "10.5".into(), currency: "EUR".into() })),
-    ]).await;
-    edit_source(&db, &buyer, "Name", "Changed buyer").await;
-
-    let (indexer_tx, _receiver) = tokio::sync::mpsc::channel(8);
-    let documents = DocumentDataServiceImpl { db_pool: db.pool().clone() };
-    let xml = XmlService { db_pool: db.clone(), indexer_tx: indexer_tx.clone() };
-    let exchange = EinvoicingService { db_pool: db.clone(), indexer_tx };
-    let node = |path: &str, column: &str| XmlMappingNode {
-        path: path.into(), column: column.into(), ..Default::default()
-    };
-    let mapping = |extra| superadmin_request(PutXmlMappingRequest {
-        mapping: Some(XmlMapping {
-            profile_name: profile.clone(), name: "invoice".into(), table_name: "invoices".into(),
-            root_element: "Invoice".into(),
-            nodes: vec![
-                node("ID", "Number"), node("Date", "Issue date"),
-                XmlMappingNode { via_column: "Buyer".into(), ..node("Buyer", "Name") },
-                XmlMappingNode { repeat_table: "lines".into(), ..node("Line", "Invoice") },
-                node("Line/Price", "Price"),
-                XmlMappingNode { via_column: "Invoice".into(), ..node("Line/Price/@currencyID", "Currency code") },
-                extra,
-            ],
-            ..Default::default()
-        }),
-    });
-    let layout = |label: &str| mapping(XmlMappingNode { value: label.into(), ..node("Layout", "") });
-    xml.put_xml_mapping(layout("one")).await.unwrap();
-    exchange.put_format(superadmin_request(api::PutFormatRequest {
-        format: Some(api::Format {
-            name: "Invoice".into(), root_element: "Invoice".into(),
-            rules: vec![api::Rule {
-                path: "ID".into(), required: true, severity: api::Severity::Error.into(), ..Default::default()
-            }],
-            ..Default::default()
-        }),
-    })).await.unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    exchange.put_channel(superadmin_request(api::PutChannelRequest {
-        channel: Some(api::Channel {
-            profile_name: profile.clone(), name: "out".into(), format: "Invoice".into(), mapping: "invoice".into(),
-            protocol: api::Protocol::HttpPost.into(), endpoint: format!("http://{}", listener.local_addr().unwrap()),
-            ..Default::default()
-        }),
-    })).await.unwrap();
-    let mismatched = automatic_document(&db, &profile, &template.template_name, invoice.record_id).await;
-    let wrong = api::CheckDocumentRequest {
-        profile_name: profile.clone(), channel: "out".into(), record_id: 0,
-        document_revision: Some(DocumentRevisionRequest {
-            profile_name: profile.clone(), document_id: mismatched.document_run_id,
-            expected_version_number: mismatched.version_number,
-        }),
-    };
-    assert_eq!(exchange.check_document(as_writer(actor, wrong.clone())).await.unwrap_err().code(), tonic::Code::InvalidArgument);
-    edit_source(&db, &invoice, "Currency code", "EUR").await;
-    let draft = automatic_document(&db, &profile, &template.template_name, invoice.record_id).await;
-    assert_eq!(exchange.check_document(as_writer(actor, wrong)).await.unwrap_err().code(), tonic::Code::Aborted);
-    let revision = DocumentRevisionRequest {
-        profile_name: profile.clone(), document_id: draft.document_run_id, expected_version_number: draft.version_number,
-    };
-    let check = || as_writer(actor, api::CheckDocumentRequest {
-        profile_name: profile.clone(), channel: "out".into(), record_id: 0, document_revision: Some(revision.clone()),
-    });
-    let send = || as_writer(actor, api::SendDocumentRequest {
-        profile_name: profile.clone(), channel: "out".into(), document_revision: Some(revision.clone()), ..Default::default()
-    });
-    let finalize = |review_sha256| as_writer(actor, FinalizeDocumentRequest {
-        revision: Some(revision.clone()), pdf: None,
-        invoice_xml: Some(InvoiceXmlReview { channel: "out".into(), review_sha256 }),
-    });
-    // XML defaults do not make a field outside the reviewed contract exportable.
-    xml.put_xml_mapping(mapping(XmlMappingNode { value: "fallback".into(), ..node("Secret", "Private") })).await.unwrap();
-    assert_eq!(exchange.check_document(check()).await.unwrap_err().code(), tonic::Code::InvalidArgument);
-    let fixed = |currency: &str, default: &str| {
-        let mut request = layout("fixed");
-        let nodes = &mut request.get_mut().mapping.as_mut().unwrap().nodes;
-        nodes.iter_mut().find(|n| n.path == "Line/Price").unwrap().value = default.into();
-        let label = nodes.iter_mut().find(|n| n.path == "Line/Price/@currencyID").unwrap();
-        *label = XmlMappingNode { value: currency.into(), ..node("Line/Price/@currencyID", "") };
-        request
-    };
-    xml.put_xml_mapping(fixed("EUR", "")).await.unwrap();
-    assert!(exchange.check_document(check()).await.unwrap().into_inner().can_send);
-    xml.put_xml_mapping(fixed("USD", "")).await.unwrap();
-    assert_eq!(exchange.check_document(check()).await.unwrap_err().code(), tonic::Code::InvalidArgument);
-    xml.put_xml_mapping(fixed("EUR", "99.00")).await.unwrap();
-    assert_eq!(exchange.check_document(check()).await.unwrap_err().code(), tonic::Code::InvalidArgument);
-    xml.put_xml_mapping(layout("one")).await.unwrap();
-    let reviewed = exchange.check_document(check()).await.unwrap().into_inner();
-    assert!(reviewed.can_send);
-    assert!(reviewed.official_validation.is_none() && reviewed.issued_official_validation.is_none());
-    assert!(reviewed.correction.is_none());
-    assert!(reviewed.xml.contains("<Buyer>A &amp; B</Buyer>"));
-    assert!(reviewed.xml.contains("<Price currencyID=\"EUR\">10.50</Price>"));
-    assert!(reviewed.xml.contains("<Date>2027-01-02</Date>"));
-    assert!(!reviewed.review_sha256.is_empty());
-    let mut unversioned = check();
-    unversioned.get_mut().document_revision = None;
-    unversioned.get_mut().record_id = invoice.record_id;
-    assert!(exchange.check_document(unversioned).await.is_err());
-    let failed = tokio::time::timeout(std::time::Duration::from_secs(5), exchange.send_document(send())).await.unwrap();
-    assert_eq!(failed.unwrap_err().code(), tonic::Code::FailedPrecondition);
-    xml.put_xml_mapping(layout("two")).await.unwrap();
-    let stale = documents.finalize_document(finalize(reviewed.review_sha256.clone())).await.unwrap_err();
-    assert_eq!(stale.code(), tonic::Code::Aborted);
-    let after_error = automatic_document(&db, &profile, &template.template_name, invoice.record_id).await;
-    assert_eq!(after_error.state, DocumentState::Draft);
-    assert!(after_error.invoice_xml.is_none());
-    assert!(documents.get_document_output(as_writer(actor, revision.clone())).await.is_err());
-
-    xml.put_xml_mapping(layout("one")).await.unwrap();
-    let review = exchange.check_document(check()).await.unwrap().into_inner();
-    documents.finalize_document(finalize(review.review_sha256)).await.unwrap();
-    edit_source(&db, &invoice, "Number", "FA-2").await;
-    xml.put_xml_mapping(layout("two")).await.unwrap();
-    test_support::set_single_column_alias(&db, test_support::SingleColumnAliasChange {
-        profile_name: profile.clone(), table_name: "invoices".into(),
-        old_column_name: "Buyer".into(), new_column_name: "Customer".into(),
-    }).await.unwrap();
-    let output = documents.get_document_output(as_writer(actor, revision.clone())).await.unwrap().into_inner();
-    assert_eq!(output.content, b"FA-1 A & B 2027-01-02 EUR 10.50");
-    let issued = exchange.check_document(check()).await.unwrap().into_inner();
-    assert_eq!(issued.xml, reviewed.xml);
-    assert!(issued.official_validation.is_none() && issued.issued_official_validation.is_none());
-    assert!(issued.correction.is_none());
-    assert!(issued.xml.contains("<ID>FA-1</ID>"));
-    let latest = automatic_document(&db, &profile, &template.template_name, invoice.record_id).await;
-    let summary = latest.invoice_xml.unwrap();
-    assert_eq!(summary.channel, "out");
-    let mut denied = superadmin_request(check().into_inner());
-    denied.extensions_mut().get_mut::<server::auth::middleware::AuthenticatedUser>()
-        .unwrap().role = "no_invoice_access".into();
-    assert_eq!(exchange.check_document(denied).await.unwrap_err().code(), tonic::Code::PermissionDenied);
-
-    let received = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut input = BufReader::new(socket);
-        let mut length = None;
-        loop {
-            let mut line = String::new();
-            assert_ne!(input.read_line(&mut line).await.unwrap(), 0);
-            if line == "\r\n" { break; }
-            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                length = Some(value.trim().parse::<usize>().unwrap());
-            }
-        }
-        let mut body = vec![0; length.unwrap()];
-        input.read_exact(&mut body).await.unwrap();
-        input.get_mut().write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n").await.unwrap();
-        body
-    });
-    let delivery = exchange.send_document(send()).await.unwrap().into_inner().delivery.unwrap();
-    assert_eq!(delivery.status, api::DeliveryStatus::Accepted as i32);
-    assert_eq!(delivery.document_sha256, summary.xml_sha256);
-    assert_eq!(delivery.document_revision, Some(revision.clone()));
-    assert_eq!(received.await.unwrap(), issued.xml.as_bytes());
-    assert!(exchange.send_document(send()).await.unwrap().into_inner().delivery.is_none());
-
-    let next = latest.history.last().unwrap().last_revision;
-    assert!(next > revision.expected_version_number);
-    let mut next_check = check();
-    next_check.get_mut().document_revision.as_mut().unwrap().expected_version_number = next;
-    let changed = exchange.check_document(next_check).await.unwrap().into_inner();
-    assert!(changed.xml.contains("<ID>FA-2</ID>"));
-    assert!(changed.xml.contains("<Buyer>A &amp; B</Buyer>"));
-    let mut next_issue = finalize(changed.review_sha256);
-    next_issue.get_mut().revision.as_mut().unwrap().expected_version_number = next;
-    documents.finalize_document(next_issue).await.unwrap();
-    let original = exchange.check_document(check()).await.unwrap().into_inner();
-    assert_eq!(original.xml, issued.xml);
-    assert!(!original.can_send);
-    assert!(exchange.send_document(send()).await.unwrap().into_inner().delivery.is_none());
-}
-
-#[tokio::test]
-async fn template_design_changes_keep_the_bound_data_and_the_invoice_xml() {
-    use common::proto::kompress::document_data::{
-        DocumentRevisionRequest, FinalizeDocumentRequest, InvoiceXmlReview,
-        document_data_service_server::DocumentDataService,
-    };
-    use common::proto::kompress::einvoicing::{self as api, einvoicing_server::Einvoicing};
     use common::proto::kompress::table_definition::{
         CopyProfileRequest, ExportProfileBlueprintRequest, ImportProfileBlueprintRequest, LinkMode,
         PlanProfileBlueprintImportRequest,
     };
-    use common::proto::kompress::xml::{PutXmlMappingRequest, XmlMapping, XmlMappingNode, xml_server::Xml};
     use server::documents::{DocumentDataSnapshotRow, list_document_template_field_bindings};
-    use server::modules::{einvoicing::grpc::EinvoicingService, xml::grpc::XmlService};
     use server::table_definition::{
         copy_profile, export_profile_blueprint, import_profile_blueprint, plan_profile_blueprint_import,
     };
-    use test_support::superadmin_request;
 
     fn as_writer<T>(actor: uuid::Uuid, value: T) -> tonic::Request<T> {
         let mut request = tonic::Request::new(value);
@@ -3893,12 +3636,9 @@ async fn template_design_changes_keep_the_bound_data_and_the_invoice_xml() {
     let column = |name: &str, kind: &str| ColumnDefinition {
         name: name.into(), field_type: kind.into(), ..Default::default()
     };
-    let node = |path: &str, column: &str| XmlMappingNode {
-        path: path.into(), column: column.into(), ..Default::default()
-    };
     for format in [DocumentFormat::PlainText, DocumentFormat::Typst] {
         let profile = unique_profile_name();
-        test_support::enable_profile_modules(&db, &profile, &[format.module_id(), "xml", "einvoicing"]).await;
+        test_support::enable_profile_modules(&db, &profile, &[format.module_id()]).await;
         let writer = test_support::data_writer(&db, &profile).await;
         let table = |name: &str, columns: Vec<ColumnDefinition>| PostTableDefinitionRequest {
             profile_name: profile.clone(), table_name: name.into(),
@@ -3959,48 +3699,9 @@ async fn template_design_changes_keep_the_bound_data_and_the_invoice_xml() {
         let mapped = bindings(&profile, full.id).await;
         assert_eq!(mapped.len(), 4);
 
-        let (indexer_tx, _receiver) = tokio::sync::mpsc::channel(8);
-        let xml = XmlService { db_pool: db.clone(), indexer_tx: indexer_tx.clone() };
-        let exchange = EinvoicingService { db_pool: db.clone(), indexer_tx };
-        xml.put_xml_mapping(superadmin_request(PutXmlMappingRequest {
-            mapping: Some(XmlMapping {
-                profile_name: profile.clone(), name: "invoice".into(), table_name: "invoices".into(),
-                root_element: "Invoice".into(),
-                nodes: vec![
-                    node("ID", "Number"), node("Date", "Issue date"),
-                    XmlMappingNode { via_column: "Buyer".into(), ..node("Buyer", "Name") },
-                    XmlMappingNode { repeat_table: "lines".into(), ..node("Line", "Invoice") },
-                    node("Line/Item", "Item"),
-                ],
-                ..Default::default()
-            }),
-        })).await.unwrap();
-        let rules = format!("Design {name}");
-        exchange.put_format(superadmin_request(api::PutFormatRequest {
-            format: Some(api::Format {
-                name: rules.clone(), root_element: "Invoice".into(),
-                rules: vec![api::Rule {
-                    path: "ID".into(), required: true, severity: api::Severity::Error.into(), ..Default::default()
-                }],
-                ..Default::default()
-            }),
-        })).await.unwrap();
-        exchange.put_channel(superadmin_request(api::PutChannelRequest {
-            channel: Some(api::Channel {
-                profile_name: profile.clone(), name: "out".into(), format: rules, mapping: "invoice".into(),
-                protocol: api::Protocol::HttpPost.into(), endpoint: "http://127.0.0.1:9".into(),
-                ..Default::default()
-            }),
-        })).await.unwrap();
         let revision = |document: &DocumentDataSnapshotRow| DocumentRevisionRequest {
             profile_name: profile.clone(), document_id: document.document_run_id,
             expected_version_number: document.version_number,
-        };
-        let check = async |document: &DocumentDataSnapshotRow| {
-            exchange.check_document(as_writer(writer, api::CheckDocumentRequest {
-                profile_name: profile.clone(), channel: "out".into(), record_id: 0,
-                document_revision: Some(revision(document)),
-            })).await.unwrap().into_inner()
         };
         let invoice = async |number: &str| {
             let invoice = insert_source_row(&db, &profile, "invoices", &[
@@ -4017,9 +3718,6 @@ async fn template_design_changes_keep_the_bound_data_and_the_invoice_xml() {
         let first = invoice("FA-1").await;
         let second = invoice("FA-2").await;
         let issued = automatic_document(&db, &profile, &name, first).await;
-        let reviewed = check(&issued).await;
-        assert!(reviewed.xml.contains("<Buyer>A &amp; B</Buyer>"));
-        assert!(reviewed.xml.contains("<Item>Mouse</Item>"));
         let issue_pdf = (format == DocumentFormat::Typst).then(|| RenderInput {
             snapshot_id: issued.id, template_version_id: full.id,
             template_source: &full.source_code, data_json: &issued.data.to_string(),
@@ -4027,15 +3725,12 @@ async fn template_design_changes_keep_the_bound_data_and_the_invoice_xml() {
         let documents = server::documents::grpc::DocumentDataServiceImpl { db_pool: db.pool().clone() };
         documents.finalize_document(as_writer(writer, FinalizeDocumentRequest {
             revision: Some(revision(&issued)), pdf: issue_pdf,
-            invoice_xml: Some(InvoiceXmlReview { channel: "out".into(), review_sha256: reviewed.review_sha256.clone() }),
         })).await.unwrap();
         let output = server::documents::get_document_output(
             &db, &profile, issued.document_run_id, issued.version_number,
         ).await.unwrap().content;
         let mut draft = automatic_document(&db, &profile, &name, second).await;
         let expected_data = draft.data.clone();
-        let expected_xml = check(&draft).await.xml;
-        assert!(expected_xml.contains("<ID>FA-2</ID>"));
 
         // Remove a header field, then the linked field, then the collection.
         let mut last = full.id;
@@ -4053,13 +3748,11 @@ async fn template_design_changes_keep_the_bound_data_and_the_invoice_xml() {
             }, Some(version.id), None).await.unwrap();
             assert_eq!(draft.template_version_id, version.id);
             assert_eq!(draft.data, expected_data);
-            assert_eq!(check(&draft).await.xml, expected_xml);
             last = version.id;
         }
         let third = invoice("FA-2").await;
         let fresh = automatic_document(&db, &profile, &name, third).await;
         assert_eq!(fresh.template_version_id, last);
-        assert_eq!(check(&fresh).await.xml, expected_xml);
         if format == DocumentFormat::PlainText {
             finalize_document(&db, FinalizeDocumentInput {
                 profile_name: profile.clone(), document_run_id: fresh.document_run_id,
@@ -4080,11 +3773,10 @@ async fn template_design_changes_keep_the_bound_data_and_the_invoice_xml() {
         assert_eq!(list_enabled_document_templates(&db, &profile).await.unwrap()[0].id, last);
         assert!(bindings(&profile, unbound.id).await.is_empty());
 
-        // The issued document keeps its template, input, output and XML.
+        // The issued document keeps its template, input and output.
         let unchanged = get_latest_snapshot_for_run(&db, &profile, issued.document_run_id).await.unwrap().unwrap();
         assert_eq!((unchanged.id, unchanged.template_version_id), (issued.id, full.id));
         assert_eq!(unchanged.data, issued.data);
-        assert_eq!(check(&issued).await.xml, reviewed.xml);
         assert_eq!(server::documents::get_document_output(
             &db, &profile, issued.document_run_id, issued.version_number,
         ).await.unwrap().content, output);
@@ -4125,7 +3817,7 @@ async fn template_design_changes_keep_the_bound_data_and_the_invoice_xml() {
             profile_name: profile.clone(), document_run_id: draft.document_run_id,
             expected_version_number: draft.version_number,
         }, Some(full.id), None).await.unwrap();
-        assert_eq!(check(&restored).await.xml, expected_xml);
+        assert_eq!(restored.data, expected_data);
     }
 }
 

@@ -7,7 +7,7 @@ use tonic::{Code, Status};
 
 use super::protocol::Protocol;
 use super::storage::{self, Channel};
-use super::{invalid_channel, provider_failed, service};
+use super::{provider_failed, service};
 use crate::db::DatabaseContext;
 
 pub(super) mod inbox;
@@ -18,10 +18,7 @@ pub(super) use tracking::{Summary, decode, evidence, initial, record, sync, veri
 
 pub(super) fn capabilities(protocol: Protocol) -> Vec<i32> {
     use api::ProviderCapability::*;
-    let Some(kind) = protocol.postman() else {
-        return vec![];
-    };
-    let capabilities = kind.capabilities();
+    let capabilities = protocol.postman().capabilities();
     let mut supported = vec![Send, Receive, Validate];
     if capabilities.outgoing_status {
         supported.push(Track);
@@ -92,9 +89,6 @@ fn connector(channel: &Channel) -> Result<Provider<'_>, Status> {
             }
             Provider::ipostar(&channel.credentials["api_key"]).map_err(provider_failed)
         }
-        Protocol::HttpPost => Err(invalid_channel(
-            "an HTTP POST endpoint is tried only by sending a document",
-        )),
     }
 }
 
@@ -212,7 +206,6 @@ mod tests {
         let track = api::ProviderCapability::Track as i32;
         assert!(!capabilities(Protocol::SapiSk).contains(&track));
         assert!(capabilities(Protocol::Ipostar).contains(&track));
-        assert!(capabilities(Protocol::HttpPost).is_empty());
         assert_eq!(Protocol::Ipostar.credentials(), &["api_key"]);
         assert_eq!(
             Protocol::Ipostar,

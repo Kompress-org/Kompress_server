@@ -93,9 +93,7 @@
             {
               "allowed_values": [
                 "380",
-                "383",
-                "386",
-                "389"
+                "386"
               ],
               "path": "cbc:InvoiceTypeCode",
               "required": false,

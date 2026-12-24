@@ -6,7 +6,6 @@ use tonic::{Request, Response, Status};
 
 use super::{repo, templates};
 use crate::auth::{jwt::Claims, rbac};
-use crate::modules::einvoicing::InvoiceIssue;
 
 pub struct DocumentDataServiceImpl {
     pub db_pool: PgPool,
@@ -234,22 +233,12 @@ impl DocumentDataService for DocumentDataServiceImpl {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let actor = actor(&request)
             .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?;
-        let FinalizeDocumentRequest { revision, pdf, invoice_xml } = request.into_inner();
+        let FinalizeDocumentRequest { revision, pdf } = request.into_inner();
         let request = revision.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-22104cfc3a60"))?;
         self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number)
             .await?;
-        let invoice_xml = if let Some(review) = invoice_xml {
-            let issue = InvoiceIssue::prepare(&self.db_pool, &request, review).await;
-            if issue.requires_reauthorization() {
-                self.require_edit(&role, &request.profile_name, request.document_id, request.expected_version_number)
-                    .await?;
-            }
-            Some(issue)
-        } else {
-            None
-        };
-        let finalized_at = repo::finalize_with_outputs(
-            &self.db_pool, request.into(), actor, pdf, invoice_xml,
+        let finalized_at = repo::finalize_document(
+            &self.db_pool, request.into(), actor, pdf,
         ).await.map_err(repo::status)?;
         Ok(Response::new(FinalizeDocumentResponse {
             finalized_at: finalized_at.to_string(),
@@ -480,7 +469,6 @@ fn snapshot_to_document(
         draft_version: snapshot.draft_version,
         document_version: snapshot.document_version,
         history: snapshot.history,
-        invoice_xml: snapshot.invoice_xml,
         created_at: snapshot.created_at.to_string(),
         updated_at: snapshot.updated_at.to_string(),
         template_version_id: snapshot.template_version_id,

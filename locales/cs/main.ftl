@@ -3219,7 +3219,6 @@ server-template-0e6012f4dc03 = Chybí cenové pole „{ $v0 }“
 server-27d1d4b6dceb = Tento doklad již byl přijat: prodávající, číslo a datum vystavení jsou obsazené
 server-receipt-too-large = Odpověď od poskytovatele faktur překračuje povolenou velikost.
 server-receipt-envelope = Poskytovatel vrátil neplatnou obálku dokladu XML.
-server-invoice-provider-required = Pro odeslání faktury přes Peppol vyberte kanál s ověřením u poskytovatele.
 server-postman-ipostar = Použijte firemní klíč API z iPoštára. Své Peppol ID zjistíte otestováním vypnutého kanálu.
 server-postman-config = Použijte výchozí adresu iPoštára bez vlastních hlaviček. Před zapnutím kanálu zadejte své Peppol ID.
 server-postman-disabled = Kanál je vypnutý. Před výměnou dokladů ho zapněte.

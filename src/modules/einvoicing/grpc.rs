@@ -1,4 +1,3 @@
-use common::proto::kompress::document_data::DocumentRevisionRequest;
 use common::proto::kompress::einvoicing::{einvoicing_server::Einvoicing, *};
 use jiff::civil::Date;
 use tokio::sync::mpsc;
@@ -29,38 +28,20 @@ impl EinvoicingService {
         Ok(())
     }
 
-    /// An exact revision is authorized by its original sources even when
-    /// the channel has changed. Only editors may dispatch an issued invoice.
     async fn authorize_document<T>(
         &self,
         request: &Request<T>,
         profile: &str,
         channel: &str,
-        revision: Option<&DocumentRevisionRequest>,
-        root_action: &str,
     ) -> Result<(Uuid, Date), Status> {
-        let role = rbac::role_of(&self.db_pool, request).await?;
-        let actor = if let Some(revision) = revision {
-            if revision.profile_name != profile {
-                return Err(super::invalid_channel("the document belongs to another profile"));
-            }
-            let documents = crate::documents::grpc::DocumentDataServiceImpl {
-                db_pool: self.db_pool.pool().clone(),
-            };
-            let snapshot = documents.require_document(&role, profile, revision.document_id, revision.expected_version_number).await?;
-            let root = snapshot.source_records.first()
-                .ok_or_else(|| crate::error::internal("missing invoice source"))?;
-            authorize_table_action(&self.db_pool, request, profile, &root.table_name, root_action).await?
-        } else {
-            let mapping = service::channel_mapping(&self.db_pool, profile, channel).await?;
-            let template =
-                crate::modules::xml::service::template(&self.db_pool, profile, &mapping).await?;
-            let mut actor = None;
-            for table in template.read_tables() {
-                actor = Some(authorize_table_action(&self.db_pool, request, profile, table, action::READ).await?);
-            }
-            actor.ok_or_else(|| crate::error::internal("XML mapping has no tables"))?
-        };
+        let mapping = service::channel_mapping(&self.db_pool, profile, channel).await?;
+        let template =
+            crate::modules::xml::service::template(&self.db_pool, profile, &mapping).await?;
+        let mut actor = None;
+        for table in template.read_tables() {
+            actor = Some(authorize_table_action(&self.db_pool, request, profile, table, action::READ).await?);
+        }
+        let actor = actor.ok_or_else(|| crate::error::internal("XML mapping has no tables"))?;
         let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
         let today = jiff::Timestamp::now()
             .in_tz(&preferences.timezone)
@@ -209,8 +190,7 @@ impl Einvoicing for EinvoicingService {
     ) -> Result<Response<CheckDocumentResponse>, Status> {
         let input = request.get_ref();
         let (_, today) = self
-            .authorize_document(&request, &input.profile_name, &input.channel,
-                input.document_revision.as_ref(), action::READ)
+            .authorize_document(&request, &input.profile_name, &input.channel)
             .await?;
         Ok(Response::new(
             service::check_document(&self.db_pool, input, today).await?,
@@ -223,8 +203,7 @@ impl Einvoicing for EinvoicingService {
     ) -> Result<Response<SendDocumentResponse>, Status> {
         let input = request.get_ref();
         let (actor, today) = self
-            .authorize_document(&request, &input.profile_name, &input.channel,
-                input.document_revision.as_ref(), action::UPDATE)
+            .authorize_document(&request, &input.profile_name, &input.channel)
             .await?;
         if input.archive {
             authorize_table_action(

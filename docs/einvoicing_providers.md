@@ -8,11 +8,8 @@ never switches providers after an error.
 |---|---|---|---|
 | [iPoštár](https://ipostar.app/vyvojari) | Company REST API key | Changes since the saved cursor, including pending and rejected documents | Transfer status, MLS, evidence JSON and available AS4 receipt XML |
 | [SAPI-SK](https://www.sapi-sk.sk) | OAuth `client_id` and `client_secret` | Waiting documents with explicit acknowledgement | Submission status and provider document ID |
-| HTTP POST | Custom headers | Send only | HTTP result |
 
-Both digital postmen must validate the exact XML before submission. Use
-HTTP POST only for independent XML contracts. Peppol Billing documents
-require a digital postman.
+Both digital postmen must validate the exact XML before submission.
 
 ## Set up iPoštár
 
@@ -263,14 +260,11 @@ submission for processing. If the requested archive is still missing, use
 **Archive saved XML** in Deliveries. It reuses the saved bytes and never
 sends the invoice. Retrying an existing archive returns the same entry.
 
-An uncertain result blocks a different issued revision. A failed
-submission can reuse the original key only for the same route, record,
-revision where applicable, and identical request bytes. The retry window
-is 30 days for iPoštár, including standalone sends, and 24 hours for
-issued SAPI-SK invoices. The full 10 minute submission timeout must fit
-inside the original window. A retry has its own history row and never
-extends that window. Standalone SAPI-SK sends and plain HTTP have no such
-replay guarantee.
+An uncertain result blocks a new submission. A failed iPoštár
+submission can reuse the original key only with the same route, record
+and request bytes. The full 10 minute submission timeout must fit
+inside the original 30 day window. A retry has its own history row and never
+extends that window. SAPI-SK sends require reconciliation.
 
 For an unconfirmed attempt, check the original provider's records before
 using **Record provider confirmation**. A duplicate invoice reference
@@ -283,7 +277,7 @@ verification after 15 minutes. Time alone never releases it.
 Reconciliation requires read access to every original source and update
 access to the source root. The server records the editor, timestamp, prior
 status and evidence. Only a verified refusal releases the reservation for
-a new send. An accepted issued invoice remains protected across revisions.
+a new send. An accepted record remains protected across channels.
 
 ## Implementation and provider limits
 
@@ -339,8 +333,7 @@ Missing or mismatched identity and unknown environments block exchange.
 | Status | evidence per submission | document `state` DRAFT/TRANSIT/FAILED/SENT | none in 1.0 |
 | Receive | pull webhook queue, then `GET /received_documents/{guid}/original`, `DELETE` the webhook | paged inbox, UBL via signed URL | paged list, get, acknowledge |
 
-The existing `http_post` protocol covers independent XML formats delivered in
-one POST with static headers. Additional providers with their own protocols
+Additional providers with their own protocols
 need a typed adapter and matching configuration and capability declarations.
 
 ## Connector tests

@@ -118,7 +118,7 @@ async fn blueprint_chairs_xml(pool: sqlx::PgPool) {
         && issue.severity() == api::Severity::Error && issue.message.contains("api_key")));
     let blocked = service::send_document(&db, &api::SendDocumentRequest {
         profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: record,
-        resend: true, ..Default::default()
+        ..Default::default()
     }, None, date).await.unwrap();
     assert!(blocked.delivery.is_none());
     assert_eq!(blocked.check.unwrap().issues, check.issues);
