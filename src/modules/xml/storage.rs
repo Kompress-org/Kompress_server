@@ -218,16 +218,23 @@ pub(crate) async fn resolve(
         let via = non_empty(&node.via_column);
         let value = non_empty(&node.value);
         let source = if let Some(repeat) = non_empty(&node.repeat_table) {
-            if via.is_some() || value.is_some() {
+            if value.is_some() {
                 return Err(invalid_mapping(format!(
-                    "'{path}': a repeat takes only a table and its link column"
+                    "'{path}': a repeat cannot have a value"
                 )));
             }
             let link = column.ok_or_else(|| {
                 invalid_mapping(format!("'{path}': a repeat needs its link column"))
             })?;
+            let via = if let Some(name) = via {
+                let parent = scope_table(&path.elements[..path.elements.len().saturating_sub(1)]);
+                Some(catalog.table(connection, parent).await?.column(&name)?)
+            } else {
+                None
+            };
             let info = catalog.table_by_name(connection, &repeat).await?;
             Source::Repeat {
+                via,
                 table: info.table.clone(),
                 link: info.column(&link)?,
             }
@@ -351,7 +358,9 @@ pub(crate) async fn save(
                 default,
             } => (Some(column.id), Some(via.id), None, default.clone()),
             Source::Constant(value) => (None, None, None, Some(value.clone())),
-            Source::Repeat { table, link } => (Some(link.id), None, Some(table.id), None),
+            Source::Repeat { table, link, via } => {
+                (Some(link.id), via.as_ref().map(|column| column.id), Some(table.id), None)
+            }
         };
         sqlx::query!(
             "INSERT INTO xml_mapping_nodes
@@ -422,7 +431,11 @@ pub(crate) async fn load(
         let value: Option<String> = node.value;
         let direction: Direction = node.direction;
         let source = match (column, via, repeat) {
-            (Some(link), None, Some(table)) => Source::Repeat {
+            (Some(link), via, Some(table)) if value.is_none() => Source::Repeat {
+                via: match via {
+                    Some(id) => Some(catalog.column_by_id(connection, id).await?),
+                    None => None,
+                },
                 table: catalog.table(connection, table).await?.table.clone(),
                 link: catalog.column_by_id(connection, link).await?,
             },

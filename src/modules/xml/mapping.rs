@@ -91,8 +91,12 @@ pub(crate) enum Source {
     /// A fixed value. Export only.
     Constant(String),
     /// The element repeats once per row of `table` whose `link` points at
-    /// the enclosing scope's row.
-    Repeat { table: TableRef, link: ColumnRef },
+    /// the enclosing row or the row selected by its optional link.
+    Repeat {
+        table: TableRef,
+        link: ColumnRef,
+        via: Option<ColumnRef>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -114,13 +118,22 @@ pub(crate) struct Mapping {
 impl Mapping {
     /// Every table the mapping reads or writes.
     pub(crate) fn table_ids(&self) -> BTreeSet<i64> {
-        std::iter::once(self.table.id)
-            .chain(self.nodes.iter().filter_map(|node| match &node.source {
-                Source::Repeat { table, .. } => Some(table.id),
-                Source::Linked { column, .. } => Some(column.table_id),
-                Source::Column { .. } | Source::Constant(_) => None,
-            }))
-            .collect()
+        let mut ids = BTreeSet::from([self.table.id]);
+        for node in &self.nodes {
+            match &node.source {
+                Source::Repeat { table, via, .. } => {
+                    ids.insert(table.id);
+                    if let Some(target) = via.as_ref().and_then(|link| link.links_to.as_ref()) {
+                        ids.insert(target.id);
+                    }
+                }
+                Source::Linked { column, .. } => {
+                    ids.insert(column.table_id);
+                }
+                Source::Column { .. } | Source::Constant(_) => {}
+            }
+        }
+        ids
     }
 
     pub(crate) fn to_proto(&self, profile_name: &str) -> api::XmlMapping {
@@ -161,7 +174,10 @@ impl Mapping {
                             proto.value = default.clone().unwrap_or_default();
                         }
                         Source::Constant(value) => proto.value = value.clone(),
-                        Source::Repeat { table, link } => {
+                        Source::Repeat { table, link, via } => {
+                            if let Some(via) = via {
+                                proto.via_column = via.name.clone();
+                            }
                             proto.repeat_table = table.name.clone();
                             proto.column = link.name.clone();
                         }

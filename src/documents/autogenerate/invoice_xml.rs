@@ -294,7 +294,8 @@ impl Projection {
                 continue;
             }
             let mut matching = plan.scopes.iter().filter(|(candidate, scope)| {
-                !candidate.is_empty()
+                child.via.is_none()
+                    && !candidate.is_empty()
                     && scope.parent == path
                     && scope.table == child.table_id
                     && plan.links.get(*candidate) == child.link.as_ref()
