@@ -108,8 +108,8 @@ async fn synthetic_party(
 #[sqlx::test(migrations = false)]
 async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPool) {
     use common::proto::kompress::tables_data::{RecordDelivery, RowFreezeState};
-    use digital_postman::{MlsStatus, TransferStatus::*};
-    use storage::DeliveryStatus::*;
+    use digital_postman::{MlsStatus, TransferStatus::{Failed, Issued, Sending, Sent}};
+    use storage::DeliveryStatus::{Accepted, Rejected, Submitted, Tested, Unconfirmed};
 
     let (db, actor) = profile(&pool).await;
     let sender = "0245:1234567890";
@@ -118,11 +118,11 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
     let schema = service::require_enabled(&mut conn, PROFILE).await.unwrap();
     let channel = storage::load_channel(&mut conn, schema, CHANNEL).await.unwrap();
     let date = today();
-    for (transfer, sandbox) in [(Sent, false), (digital_postman::TransferStatus::Failed, false),
-        (Sent, true), (digital_postman::TransferStatus::Failed, true), (Issued, false)] {
+    for (transfer, sandbox) in [(Sent, false), (Failed, false),
+        (Sent, true), (Failed, true), (Issued, false)] {
         let number = format!("K-{transfer:?}-{sandbox}");
         let doc = invoice(&db, sender, sender, &number, date, Case::Single).await;
-        assert!(doc.check.can_send);
+        assert!(doc.check.can_send, "{}", report::issues(&doc.check));
         let id = doc.id;
         let reserve = || storage::BeginDelivery {
             schema_id: schema, channel: &channel, table_id: channel.table_id, record_id: id,
@@ -183,6 +183,20 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
             assert_eq!(checked.delivery_state(), if sandbox { RecordDelivery::Tested } else { RecordDelivery::Refused });
             unlock().await.unwrap();
             assert!(check().await.unwrap().can_send);
+            if sandbox && transfer == Failed {
+                let real = storage::begin_delivery(&mut conn, reserve()).await.unwrap().unwrap();
+                assert_ne!(first.key, real.key);
+                storage::finish_delivery(&db, PROFILE, None, storage::FinishDelivery {
+                    id: real.id, status: Submitted, http_status: 202, response: "QUEUED", provider_document_id: "29",
+                }).await.unwrap();
+                let result = postman::apply_test_transfer(&db, PROFILE, schema, &channel, real.id, Sent, false, None).await;
+                assert_eq!(result, Some(Accepted));
+                storage::retry_pending(&db, PROFILE).await;
+                let delivered = check().await.unwrap();
+                assert_eq!(delivered.delivery_state(), RecordDelivery::Delivered);
+                assert_eq!(delivered.freeze_state(), RowFreezeState::Sealed);
+                continue;
+            }
             for (provider_id, expected) in [("27", api::DeliveryStatus::Rejected), ("28", api::DeliveryStatus::Unconfirmed)] {
                 let next = storage::begin_delivery(&mut conn, reserve()).await.unwrap().unwrap();
                 assert_ne!(first.key, next.key);
