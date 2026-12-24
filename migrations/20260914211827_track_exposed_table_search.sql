@@ -61,7 +61,7 @@ $$;
 -- scan one another's changes. Arm one deferred check per transaction.
 CREATE FUNCTION public.note_live_change(
     definition_id BIGINT, record_id BIGINT, columns_changed TEXT[], previous_row JSONB,
-    refresh_all BOOLEAN DEFAULT FALSE
+    refresh_all BOOLEAN DEFAULT FALSE, held_values JSONB DEFAULT NULL
 ) RETURNS VOID LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 DECLARE
     old_links JSONB;
@@ -69,7 +69,7 @@ DECLARE
 BEGIN
     IF first_change AND to_regclass('pg_temp.live_changes') IS NULL THEN
         CREATE TEMP TABLE live_changes (
-            table_id BIGINT, row_id BIGINT, changed TEXT[], previous JSONB, recalculate BOOLEAN
+            table_id BIGINT, row_id BIGINT, changed TEXT[], previous JSONB, recalculate BOOLEAN, held JSONB
         ) ON COMMIT DELETE ROWS;
         CREATE CONSTRAINT TRIGGER live_results_settled AFTER INSERT ON pg_temp.live_changes
             DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
@@ -83,7 +83,7 @@ BEGIN
         JOIN table_definition_columns col ON col.id = link.column_id
         WHERE link.source_table_id = definition_id AND previous_row ->> col.physical_name IS NOT NULL;
     END IF;
-    INSERT INTO pg_temp.live_changes VALUES (definition_id, record_id, columns_changed, old_links, refresh_all);
+    INSERT INTO pg_temp.live_changes VALUES (definition_id, record_id, columns_changed, old_links, refresh_all, held_values);
     IF first_change THEN
         PERFORM set_config('kompress.live_changes', 'on', TRUE);
     END IF;
@@ -91,7 +91,7 @@ END;
 $$;
 
 CREATE FUNCTION public.take_live_changes()
-RETURNS TABLE(table_id BIGINT, row_id BIGINT, changed TEXT[], previous JSONB, recalculate BOOLEAN)
+RETURNS TABLE(table_id BIGINT, row_id BIGINT, changed TEXT[], previous JSONB, recalculate BOOLEAN, held JSONB)
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 BEGIN
     IF current_setting('kompress.live_changes', TRUE) = 'on' THEN

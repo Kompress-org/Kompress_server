@@ -221,6 +221,46 @@ async fn typed_date_requires_that_publication() {
     assert_eq!(f.read("invoices", id, "rate date").await, "2026-10-30");
 }
 
+async fn hold_column(f: &Fixture, id: i64, column: &str) -> i64 {
+    use server::tables_data::row_locks::{
+        RowLockLevel, RowLockSpec, acquire_row_locks_batch_in_tx,
+    };
+    let table = server::catalog::shared::table_resolution::resolve_visible_table(&*f.pool, &f.profile, "invoices").await.unwrap();
+    let names = crate::common::load_display_to_physical_map(&f.pool, &f.profile, "invoices").await;
+    let mut tx = f.pool.begin().await.unwrap();
+    acquire_row_locks_batch_in_tx(&mut tx, table.schema_id, table.table_definition_id, &[id], &RowLockSpec {
+        owner_module: "tests".into(), owner_ref: "hold".into(), lock_level: RowLockLevel::Columns,
+        locked_columns: vec![names[column].clone()], locked_by: None, reason: String::new(),
+    }).await.unwrap();
+    tx.commit().await.unwrap();
+    table.schema_id
+}
+
+async fn held_invoice(column: &str) -> (Fixture, i64) {
+    let f = invoices().await;
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.25").await;
+    let id = f.post("invoices", vec![
+        ("issued", temporal_cell("2026-11-02")), ("currency", text("USD")),
+    ]).await.unwrap();
+    hold_column(&f, id, column).await;
+    (f, id)
+}
+
+#[tokio::test]
+async fn held_rate_refuses_a_currency_change() {
+    let (f, id) = held_invoice("rate").await;
+    let error = f.put("invoices", id, vec![("currency", text("EUR"))]).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-row-lock-column");
+    assert_eq!(f.read("invoices", id, "currency").await, "USD");
+}
+
+#[tokio::test]
+async fn held_rate_date_still_refuses_a_zero_rate() {
+    let (f, id) = held_invoice("rate date").await;
+    let error = f.put("invoices", id, vec![("rate", manual_cell(decimal_cell("0")))]).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-009be6f5da44");
+}
+
 #[tokio::test]
 async fn missing_rate_leaves_amounts_empty_and_blocks_closing_until_the_next_save() {
     let f = invoices().await;
@@ -261,24 +301,14 @@ async fn missing_rate_leaves_amounts_empty_and_blocks_closing_until_the_next_sav
         error.message().contains(&format!("invoices #{id}")),
         "{error}"
     );
-    use server::tables_data::row_locks::{
-        RowLockLevel, RowLockSpec, acquire_row_locks_batch_in_tx, release_locks_by_owner_in_tx,
-    };
-    let table = server::catalog::shared::table_resolution::resolve_visible_table(&*f.pool, &f.profile, "invoices").await.unwrap();
-    let names = crate::common::load_display_to_physical_map(&f.pool, &f.profile, "invoices").await;
-    let mut tx = f.pool.begin().await.unwrap();
-    acquire_row_locks_batch_in_tx(&mut tx, table.schema_id, table.table_definition_id, &[id], &RowLockSpec {
-        owner_module: "tests".into(), owner_ref: "hold".into(), lock_level: RowLockLevel::Columns,
-        locked_columns: vec![names["rate"].clone()], locked_by: None, reason: String::new(),
-    }).await.unwrap();
-    tx.commit().await.unwrap();
+    let schema_id = hold_column(&f, id, "rate").await;
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.25").await;
     f.put("invoices", id, vec![("note", text("Draft"))]).await.unwrap();
     assert_eq!(f.read("invoices", id, "rate").await, "");
     assert_eq!(f.read("invoices", id, "rate date").await, "");
     assert!(close().await.unwrap_err().message().contains(&format!("invoices #{id}")));
     let mut tx = f.pool.begin().await.unwrap();
-    release_locks_by_owner_in_tx(&mut tx, table.schema_id, "tests", "hold", None).await.unwrap();
+    server::tables_data::row_locks::release_locks_by_owner_in_tx(&mut tx, schema_id, "tests", "hold", None).await.unwrap();
     tx.commit().await.unwrap();
     f.put("invoices", id, vec![("note", text("Sent"))])
         .await
@@ -627,4 +657,106 @@ async fn accounting_amount_follows_a_lookup_date_and_reviews_the_posting() {
         assert_eq!(f.read("invoices", id, "total").await, "12.50");
         assert_eq!(journal_lines(&f).await.last().unwrap().amount, crate::common::money("12.50", "EUR"));
     }
+}
+
+#[tokio::test]
+async fn moving_a_link_to_the_same_date_keeps_the_saved_rate() {
+    let f = Fixture::new().await;
+    f.define("parents", vec![column("issued", "date")]).await;
+    f.define("children", vec![
+        column("parent", "link(parents)"),
+        projected("issued", "parent", "issued", LinkMode::Lookup),
+    ]).await;
+    f.define("invoices", vec![
+        column("child", "link(children)"),
+        ColumnDefinition { required: true, ..projected("issued", "child", "issued", LinkMode::Lookup) },
+        column("currency", "currency"),
+        rate_column("currency"),
+    ]).await;
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.25").await;
+    let first = f.post("parents", vec![("issued", temporal_cell("2026-11-02"))]).await.unwrap();
+    let second = f.post("parents", vec![("issued", temporal_cell("2026-11-02"))]).await.unwrap();
+    let child = f.post("children", vec![("parent", link_cell(first))]).await.unwrap();
+    let id = f.post("invoices", vec![("child", link_cell(child)), ("currency", text("USD"))]).await.unwrap();
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2").await;
+    f.replace_link("children", child, "parent", second, None).await;
+    assert_eq!(f.read("invoices", id, "rate").await, "1.25");
+    publish_ecb_rate(&f.pool, "2026-11-02", "USD", "3").await;
+    f.put("parents", second, vec![("issued", temporal_cell("2026-11-03"))]).await.unwrap();
+    assert_eq!(f.read("invoices", id, "rate").await, "3");
+}
+
+async fn closed_header_invoices(live_currency: bool) -> (Fixture, i64, i64, uuid::Uuid) {
+    let f = header_rate(false, live_currency).await;
+    let account = sqlx::query_scalar(
+        "SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND number = '311'",
+    ).bind(&f.profile).fetch_one(&f.pool).await.unwrap();
+    f.post("fx_rules", vec![("account", link_cell(account)), ("mode", text("manual"))]).await.unwrap();
+    if !live_currency {
+        formula(&f, "invoices", "total", EUR).await;
+    }
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.25").await;
+    let header = f.post("headers", vec![
+        ("issued", temporal_cell("2026-11-02")), ("currency", text("USD")),
+    ]).await.unwrap();
+    let mut id = 0;
+    for side in ["debit", "credit"] {
+        let mut data = vec![
+            ("header", link_cell(header)), ("name", text("INV-1")),
+            ("tax_point_date", temporal_cell("2026-11-02")), ("account", text("311")),
+            (side, money_cell("25", "USD")), ("amount", money_cell("25", "USD")),
+        ];
+        if live_currency {
+            data.push(("total", money_cell("20", "EUR")));
+        } else {
+            data.push(("denomination", text("USD")));
+        }
+        id = f.post("invoices", data).await.unwrap();
+    }
+    if live_currency {
+        f.put("invoices", id, vec![
+            ("rate", manual_cell(decimal_cell("1.5"))),
+            ("rate date", manual_cell(temporal_cell("2026-10-29"))),
+        ]).await.unwrap();
+    }
+    let (journal_id, period_id, actor) = sqlx::query_as(
+        "SELECT b.id, b.accounting_period_id, u.id FROM journal_books b, users u
+         WHERE b.schema_id = (SELECT id FROM schemas WHERE name = $1)
+           AND b.journal_name = 'INV-1' AND u.username = 'superadmin'",
+    ).bind(&f.profile).fetch_one(&f.pool).await.unwrap();
+    server::modules::accounting::close_journal(&f.pool, common::proto::kompress::accounting::CloseJournalRequest {
+        profile_name: f.profile.clone(), journal_id,
+    }, actor).await.unwrap();
+    close_balance_only_fixture(&f.pool, CloseAccountingPeriodRequest {
+        period_id, ..Default::default()
+    }, actor).await.unwrap();
+    (f, id, period_id, actor)
+}
+
+#[tokio::test]
+async fn reopening_with_the_same_lookup_currency_keeps_both_overrides() {
+    let (f, id, period_id, actor) = closed_header_invoices(true).await;
+    server::modules::accounting::reopen_accounting_period(&f.pool,
+        common::proto::kompress::accounting::ReopenAccountingPeriodRequest { period_id }, actor).await.unwrap();
+    let row = server::tables_data::get_table_data(&f.pool, common::proto::kompress::tables_data::GetTableDataRequest {
+        profile_name: f.profile.clone(), table_name: "invoices".into(), id,
+    }).await.unwrap();
+    assert_eq!(row.data["rate"], "1.5");
+    assert_eq!(row.data["rate date"], "2026-10-29");
+    for name in ["rate", "rate date"] {
+        assert!(row.value_overrides.iter().any(|entry| entry.column == name));
+    }
+}
+
+#[tokio::test]
+async fn reopening_with_the_same_lookup_date_keeps_the_posted_amount() {
+    let (f, id, period_id, actor) = closed_header_invoices(false).await;
+    let before = journal_lines(&f).await;
+    assert_eq!(before.len(), 2);
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2").await;
+    server::modules::accounting::reopen_accounting_period(&f.pool,
+        common::proto::kompress::accounting::ReopenAccountingPeriodRequest { period_id }, actor).await.unwrap();
+    assert_eq!(f.read("invoices", id, "rate").await, "1.25");
+    assert_eq!(f.read("invoices", id, "total").await, "20.00");
+    assert_eq!(journal_lines(&f).await, before);
 }

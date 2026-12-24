@@ -283,6 +283,17 @@ pub(super) async fn holds(
     Ok(holds.map(|holds| holds.0).unwrap_or_default())
 }
 
+/// Read reconnected outputs in the same representation used for the hold.
+pub(crate) async fn live_lookup_values(
+    tx: &mut PgConnection,
+    table_id: i64,
+    row_ids: &[i64],
+    outputs: &[String],
+) -> Result<BTreeMap<i64, Value>, Status> {
+    let source = table_source::load(&mut *tx, table_id).await?;
+    read_rows(tx, table_id, &source, row_ids, outputs, &[], false).await
+}
+
 /// Batch per table, then per linked column, never per row. Filtering held
 /// rows before resolving targets preserves the first capture across re-locks.
 async fn read_rows(

@@ -69,10 +69,9 @@ impl<'a> ResolvedRow<'a> {
             }
             _ => HashSet::new(),
         };
-        if evaluation == Evaluation::Save && let Some(rate) = &schema.rate
-            && !held.contains(&rate.date) && !held.contains(&rate.rate)
-        {
-            self.fill_exchange_rate(tx, rate, RateInput::Unchanged).await?;
+        if evaluation == Evaluation::Save && let Some(rate) = &schema.rate {
+            let locked = held.contains(&rate.date) || held.contains(&rate.rate);
+            self.fill_exchange_rate(tx, rate, RateInput::Unchanged, locked).await?;
         }
         // A refresh that moves no result must not fail on a rule added later.
         if evaluation == Evaluation::Save && schema.deferred.is_empty() {

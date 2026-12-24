@@ -34,7 +34,7 @@ pub(super) use readers::Readers;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Local {
-    Done { unchanged_currencies: BTreeSet<String> },
+    Done { unchanged_linked_values: BTreeSet<String> },
     Inputs,
     All,
 }
@@ -69,7 +69,7 @@ impl Change {
             changed: Changed::Whole,
             previous: BTreeMap::new(),
             lookup_only: false,
-            local: Local::Done { unchanged_currencies: BTreeSet::new() },
+            local: Local::Done { unchanged_linked_values: BTreeSet::new() },
         }
     }
 
@@ -89,7 +89,7 @@ impl Change {
             changed: Changed::Columns(columns),
             previous,
             lookup_only: false,
-            local: Local::Done { unchanged_currencies: BTreeSet::new() },
+            local: Local::Done { unchanged_linked_values: BTreeSet::new() },
         }
     }
 
@@ -100,9 +100,9 @@ impl Change {
         mut self,
         tx: &mut Transaction<'_, Postgres>,
         lookup_only: bool,
-        unchanged_currencies: BTreeSet<String>,
+        unchanged_linked_values: BTreeSet<String>,
     ) -> Result<Vec<Self>, Status> {
-        self.local = Local::Done { unchanged_currencies };
+        self.local = Local::Done { unchanged_linked_values };
         self.lookup_only = lookup_only;
         let mut changes = Vec::new();
         let mut recorded = false;
@@ -181,21 +181,41 @@ pub(crate) async fn catch_up(
 /// module writes. A NULL column list means the row entered or left the table.
 async fn take(tx: &mut Transaction<'_, Postgres>) -> Result<Vec<Change>, Status> {
     type Previous = sqlx::types::Json<BTreeMap<String, i64>>;
-    let rows = sqlx::query_as::<_, (i64, i64, Option<Vec<String>>, Option<Previous>, bool)>(
+    type Held = sqlx::types::Json<BTreeMap<String, serde_json::Value>>;
+    let rows = sqlx::query_as::<_, (i64, i64, Option<Vec<String>>, Option<Previous>, bool, Option<Held>)>(
         "SELECT * FROM public.take_live_changes()",
     )
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    Ok(rows.into_iter().map(|(table, row, columns, previous, all)| Change {
-        table,
-        rows: BTreeSet::from([row]),
-        changed: columns.map_or(Changed::Whole, |names| Changed::Columns(names.into_iter().collect())),
-        previous: previous.into_iter().flat_map(|ids| ids.0)
-            .map(|(name, id)| (name, BTreeSet::from([id]))).collect(),
-        lookup_only: false,
-        local: if all { Local::All } else { Local::Inputs },
-    }).collect())
+    let mut released = BTreeMap::<_, Vec<_>>::new();
+    let mut changes = Vec::with_capacity(rows.len());
+    for (table, row, columns, previous, all, held) in rows {
+        if let Some(held) = held && !held.is_empty() {
+            released.entry(table).or_default().push((row, changes.len(), held.0));
+        }
+        changes.push(Change {
+            table,
+            rows: BTreeSet::from([row]),
+            changed: columns.map_or(Changed::Whole, |names| Changed::Columns(names.into_iter().collect())),
+            previous: previous.into_iter().flat_map(|ids| ids.0)
+                .map(|(name, id)| (name, BTreeSet::from([id]))).collect(),
+            lookup_only: false,
+            local: if all { Local::All } else { Local::Inputs },
+        });
+    }
+    for (table, rows) in released {
+        let ids = rows.iter().map(|(id, _, _)| *id).collect::<Vec<_>>();
+        let outputs = rows[0].2.keys().cloned().collect::<Vec<_>>();
+        let live = crate::tables_data::row_locks::live_lookup_values(tx, table, &ids, &outputs).await?;
+        for (id, index, held) in rows {
+            let Some(current) = live.get(&id) else { continue };
+            changes[index].changed = Changed::Columns(held.into_iter().filter_map(|(name, value)| {
+                (current.get(&name) != Some(&value)).then_some(name)
+            }).collect());
+        }
+    }
+    Ok(changes)
 }
 
 pub(crate) fn newly_live<'a, 'c: 'a>(

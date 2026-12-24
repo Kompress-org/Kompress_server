@@ -19,7 +19,7 @@ impl<'a> ResolvedRow<'a> {
         input: RateInput,
     ) -> Result<EvaluatedRow<'a>, Status> {
         let columns = self.row.schema.rate.as_ref().ok_or_else(|| internal("Missing exchange rate definition"))?;
-        self.fill_exchange_rate(tx, columns, input).await?;
+        self.fill_exchange_rate(tx, columns, input, false).await?;
         Ok(EvaluatedRow { row: self.row, timings: Default::default() })
     }
 
@@ -28,6 +28,7 @@ impl<'a> ResolvedRow<'a> {
         tx: &mut Transaction<'_, Postgres>,
         columns: &RateColumns,
         input: RateInput,
+        locked: bool,
     ) -> Result<(), Status> {
         let row = &mut self.row;
         let schema = row.schema;
@@ -55,8 +56,7 @@ impl<'a> ResolvedRow<'a> {
             && !changed(&columns.rate)
             && !mode_changed(&columns.date, &date)
             && !mode_changed(&columns.rate, &rate)
-            && !current(&columns.rate).is_empty()
-            && !current(&columns.date).is_empty()
+            && (locked || (!current(&columns.rate).is_empty() && !current(&columns.date).is_empty()))
         {
             return Ok(());
         }

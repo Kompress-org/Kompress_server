@@ -189,10 +189,9 @@ impl Readers {
             let readers = self.of(tx, change.table).await?;
             if let Changed::Columns(columns) = change.changed {
                 let mut columns = readers.with_linked(tx, change.table, columns).await?;
-                // Moving a link can select the same currency. Do not discard
-                // a reader's typed rate merely because the link changed.
-                if let Local::Done { unchanged_currencies } = &change.local {
-                    columns.retain(|name| !unchanged_currencies.contains(name));
+                // Moving a link can leave the values read through it unchanged.
+                if let Local::Done { unchanged_linked_values } = &change.local {
+                    columns.retain(|name| !unchanged_linked_values.contains(name));
                 }
                 change.changed = Changed::Columns(columns);
             }
