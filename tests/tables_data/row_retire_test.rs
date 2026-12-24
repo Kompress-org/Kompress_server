@@ -10,7 +10,7 @@ use server::table_definition::post_table_definition;
 use server::tables_data::row_locks::FreezeState;
 use server::tables_data::{
     RowLifecycleOutcome, get_adjacent_table_data, get_table_data, get_table_data_by_position,
-    get_table_data_count, retire_row, seal_row, unretire_row,
+    get_table_data_count, retire_row, unretire_row,
 };
 use tonic::Status;
 
@@ -316,19 +316,7 @@ async fn sealing_prevents_both_retirement_and_restoration() {
         .await
         .unwrap();
     retire(&fixture, &table, retired).await.unwrap();
-    for id in [active, retired] {
-        seal_row(
-            &fixture.pool,
-            &fixture.profile,
-            &table,
-            id,
-            fixture.revision(&table, id).await,
-            None,
-            "sealed",
-        )
-        .await
-        .unwrap();
-    }
+    crate::common::seal_test_rows(&fixture.pool, &fixture.profile, &table, &[active, retired]).await;
     assert_refused(retire(&fixture, &table, active).await);
     assert_refused(restore(&fixture, &table, retired).await);
 }

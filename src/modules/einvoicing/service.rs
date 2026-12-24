@@ -17,6 +17,8 @@ use super::{invalid_channel, postman, review, transport};
 use crate::db::DatabaseContext;
 use crate::modules::{legal_archive, xml};
 use crate::search::IndexCommand;
+use crate::tables_data::{operations::row_lifecycle, row_locks::FreezeState, write_transaction};
+use common::proto::kompress::tables_data::RowFreezeState;
 
 /// The profile's schema id, if both this module and XML are enabled for it.
 pub(crate) async fn require_enabled(
@@ -129,6 +131,8 @@ struct Prepared {
     xml: String,
     checked: Checked,
     already_sent: bool,
+    freeze_state: FreezeState,
+    awaiting_delivery: bool,
 }
 
 impl Prepared {
@@ -139,9 +143,14 @@ impl Prepared {
             && self.xml == other.xml
     }
 
+    fn can_send(&self) -> bool {
+        self.checked.can_send() && !self.already_sent && !self.channel.disabled
+    }
+
     fn response(&self) -> api::CheckDocumentResponse {
         let mut response = api::CheckDocumentResponse {
             xml: self.xml.clone(),
+            xml_sha256: crate::digest::sha256_hex(self.xml.as_bytes()),
             issues: self
                 .checked
                 .issues
@@ -153,14 +162,15 @@ impl Prepared {
                 .due_date
                 .map(|date| date.to_string())
                 .unwrap_or_default(),
-            can_send: self.checked.can_send() && !self.already_sent,
+            freeze_state: RowFreezeState::from(self.freeze_state).into(),
+            can_send: self.can_send(),
             already_sent: self.already_sent,
             official_validation: self.checked.official.as_ref().map(|report| report.to_proto()),
-            requires_provider_validation: true,
+            requires_provider_validation: self.checked.requires_provider,
+            awaiting_delivery: self.awaiting_delivery,
             provider_findings_omitted: 0,
         };
         if self.channel.disabled {
-            response.can_send = false;
             response.issues.push(Issue {
                 severity: Severity::Error,
                 path: self.channel.name.clone(),
@@ -173,7 +183,7 @@ impl Prepared {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Operation {
-    Check,
+    Check(Option<Uuid>),
     Send,
 }
 
@@ -192,11 +202,29 @@ async fn prepare(
     let channel = storage::load_channel(tx, schema_id, channel_name).await?;
     let (_, format) = storage::load_format(tx, &channel.format).await?;
     let (_, template) = xml::service::mapping_on(tx, schema_id, &channel.mapping).await?;
+    let root = &template.scopes[0];
+    let freeze_state = match operation {
+        Operation::Check(actor) => row_lifecycle::freeze_for_check(tx, profile, &root.table_name, record_id, actor).await?,
+        Operation::Send => storage::lock_source(tx, root.table_id, record_id).await?.1,
+    };
+    let locks = crate::tables_data::row_locks::list_row_locks(tx, schema_id, root.table_id, record_id).await?;
+    let awaiting_delivery = freeze_state == FreezeState::Frozen && storage::awaiting_delivery(tx, &locks).await?;
     let source_table_ids: Vec<_> = template.scopes.iter().flat_map(|scope| {
         std::iter::once(scope.table_id).chain(scope.linked.iter().map(|(_, table)| table.id))
     }).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
-    let (xml, table_id) = xml::service::export_template_on(tx, schema_id, &template, record_id).await?;
+    let xml::service::ExportedRecord { xml, table_id, linked_repeats } =
+        xml::service::export_template_on(tx, schema_id, &template, record_id).await?;
     let mut checked = review::validate(&channel, &format, &xml, today)?;
+    for (table, record) in linked_repeats {
+        if !storage::accepted(tx, schema_id, table, record).await? {
+            checked.issues.push(Issue {
+                severity: Severity::Error,
+                path: channel.mapping.clone(),
+                message: crate::i18n::text("server-invoice-original-required"),
+            });
+            break;
+        }
+    }
     delivery_readiness(&channel, &mut checked, Severity::Error);
     let dispatch = storage::standalone_dispatch(tx, schema_id, &channel, record_id, &xml).await?;
     if dispatch == StandaloneDispatch::Unresolved {
@@ -210,6 +238,8 @@ async fn prepare(
         record_id,
         xml,
         checked,
+        freeze_state,
+        awaiting_delivery,
         already_sent: dispatch != StandaloneDispatch::Ready,
     })
 }
@@ -217,39 +247,36 @@ async fn prepare(
 pub(crate) async fn check_document(
     db: &DatabaseContext,
     request: &api::CheckDocumentRequest,
+    actor: Option<Uuid>,
     today: Date,
 ) -> Result<api::CheckDocumentResponse, Status> {
-    let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *tx).await.map_err(crate::error::internal)?;
-    let mut prepared = prepare(&mut tx, &request.profile_name, &request.channel, request.record_id,
-        Operation::Check, today).await?;
-    tx.rollback().await.map_err(crate::error::internal)?;
-    if prepared.checked.requires_provider {
-        prepared.checked.official = super::LocalValidators::load(db).await.validate(&prepared.xml).await;
-    }
+    storage::retry_pending(db, &request.profile_name).await;
+    let mut prepared = write_transaction::retry(|| async {
+        let mut tx = write_transaction::begin(db).await?;
+        let mut prepared = prepare(&mut tx, &request.profile_name, &request.channel, request.record_id,
+            Operation::Check(actor), today).await?;
+        if prepared.can_send() && prepared.freeze_state == FreezeState::Open {
+            write_transaction::commit(tx, actor).await?;
+            prepared.freeze_state = FreezeState::Frozen;
+        } else {
+            tx.rollback().await.map_err(crate::error::internal)?;
+        }
+        Ok(prepared)
+    }).await?;
+    let validators = super::LocalValidators::load(db).await;
+    prepared.checked.official = validators.validate(&prepared.xml).await;
     Ok(prepared.response())
 }
 
 async fn prepare_send(
-    db: &DatabaseContext,
+    tx: &mut Transaction<'_, Postgres>,
     request: &api::SendDocumentRequest,
     today: Date,
-) -> Result<(Transaction<'static, Postgres>, Prepared), Status> {
-    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+) -> Result<Prepared, Status> {
     if request.archive {
-        legal_archive::service::require_enabled(&mut tx, &request.profile_name).await?;
+        legal_archive::service::require_enabled(tx, &request.profile_name).await?;
     }
-    let prepared = prepare(
-        &mut tx,
-        &request.profile_name,
-        &request.channel,
-        request.record_id,
-        Operation::Send,
-        today,
-    )
-    .await?;
-    Ok((tx, prepared))
+    prepare(tx, &request.profile_name, &request.channel, request.record_id, Operation::Send, today).await
 }
 
 /// Sends a record unless its check found errors or it was already sent.
@@ -261,8 +288,10 @@ pub(crate) async fn send_document(
     actor: Option<Uuid>,
     today: Date,
 ) -> Result<api::SendDocumentResponse, Status> {
+    storage::retry_pending(db, &request.profile_name).await;
     let unsent = |check| api::SendDocumentResponse { check: Some(check), delivery: None, archive_id: None };
-    let (mut tx, prepared) = prepare_send(db, request, today).await?;
+    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    let prepared = prepare_send(&mut tx, request, today).await?;
     let mut check = prepared.response();
     if !check.can_send {
         return Ok(unsent(check));
@@ -270,6 +299,11 @@ pub(crate) async fn send_document(
     let channel = &prepared.channel;
     let record_id = prepared.record_id;
     let document_sha256 = crate::digest::sha256_hex(prepared.xml.as_bytes());
+    // Send only what the user reviewed, even if someone unlocked, changed and
+    // locked the record again since the check.
+    if request.xml_sha256 != document_sha256 {
+        return Err(invoice_changed());
+    }
     // Everything the send needs is checked before it is recorded, so a
     // document that cannot go out leaves no pending delivery behind.
     let created = jiff::Timestamp::now().round(jiff::Unit::Millisecond).map_err(crate::error::internal)?;
@@ -291,45 +325,50 @@ pub(crate) async fn send_document(
         return Ok(unsent(check));
     }
     drop(check);
-    let (locked, current) = prepare_send(db, request, today).await?;
-    if !prepared.same_submission(&current) {
-        return Err(crate::i18n::status(tonic::Code::Aborted, "server-invoice-provider-changed"));
-    }
-    tx = locked;
-    check = current.response();
-    drop(current);
-    apply_validation(&mut check);
-    if !check.can_send {
-        return Ok(unsent(check));
-    }
     let submission = provider.submission(&metadata, &prepared.xml);
     let request_sha256 = crate::digest::sha256_hex(submission.as_bytes());
     // Bound the entire call, including OAuth, to less than the time before
     // pending attempts can be reconciled. The same budget protects key expiry.
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(600);
-    // The exact document is kept before it leaves.
-    let reservation = storage::begin_delivery(
-        &mut tx,
-        BeginDelivery {
-            channel,
-            record_id,
-            schema_id: prepared.schema_id,
-            table_id: prepared.table_id,
-            source_table_ids: &prepared.source_table_ids,
-            request_sha256: &request_sha256,
-            xml: &prepared.xml,
-            document_sha256: &document_sha256,
-            archive_requested: request.archive,
-        },
-    )
-    .await?;
+    // Retry only the reservation. A committed attempt is never submitted twice.
+    let (check, reservation) = write_transaction::retry(|| async {
+        let mut tx = write_transaction::begin(db).await?;
+        let current = prepare_send(&mut tx, request, today).await?;
+        if !prepared.same_submission(&current) {
+            return Err(invoice_changed());
+        }
+        let mut check = current.response();
+        apply_validation(&mut check);
+        if !check.can_send {
+            return Ok((check, None));
+        }
+        let reservation = storage::begin_delivery(
+            &mut tx,
+            BeginDelivery {
+                channel,
+                record_id,
+                schema_id: prepared.schema_id,
+                table_id: prepared.table_id,
+                source_table_ids: &prepared.source_table_ids,
+                request_sha256: &request_sha256,
+                xml: &prepared.xml,
+                document_sha256: &document_sha256,
+                archive_requested: request.archive,
+            },
+        )
+        .await?;
+        if reservation.is_some() {
+            write_transaction::commit(tx, actor).await?;
+        } else {
+            check.already_sent = true;
+            check.can_send = false;
+            check.issues.push(unresolved_delivery(channel).to_proto());
+        }
+        Ok((check, reservation))
+    }).await?;
     let Some(storage::Reservation { id, key, retry }) = reservation else {
-        check.already_sent = true;
-        check.can_send = false;
-        check.issues.push(unresolved_delivery(channel).to_proto());
         return Ok(unsent(check));
     };
-    tx.commit().await.map_err(crate::error::internal)?;
     let call = async {
         postman::initial(provider.send(&metadata, &submission, key, deadline).await, sandbox)
     };
@@ -346,9 +385,8 @@ pub(crate) async fn send_document(
         outcome.status = DeliveryStatus::Unconfirmed;
     }
     // Persist the external outcome before any archive or response work.
-    let mut tx = db.begin().await.map_err(crate::error::internal)?;
     storage::finish_delivery(
-        &mut tx,
+        db,
         FinishDelivery {
             id,
             status: outcome.status,
@@ -358,7 +396,6 @@ pub(crate) async fn send_document(
         },
     )
     .await?;
-    tx.commit().await.map_err(crate::error::database)?;
     if let Some(tracking) = outcome.tracking
         && let Err(error) = postman::record(db, prepared.schema_id, id, tracking).await
     {
@@ -390,6 +427,7 @@ pub(crate) async fn reconcile_delivery(
     input: &api::ReconcileDeliveryRequest,
     actor: Uuid,
 ) -> Result<api::Delivery, Status> {
+    storage::retry_pending(db, &input.profile_name).await;
     let invalid = || crate::i18n::status(tonic::Code::InvalidArgument, "server-delivery-reconciliation-invalid");
     let stale = || crate::i18n::status(tonic::Code::FailedPrecondition, "server-delivery-reconciliation-stale");
     let resolution = match api::DeliveryResolution::try_from(input.resolution) {
@@ -458,7 +496,13 @@ pub(crate) async fn reconcile_delivery(
     let updated = storage::deliveries(&mut tx, &channel, Some(record_id)).await?
         .into_iter().find(find).ok_or_else(stale)?;
     tx.commit().await.map_err(crate::error::database)?;
+    storage::settle_submission(db, input.delivery_id, resolution).await;
     Ok(updated)
+}
+
+/// Repeating the reservation cannot help, the user has to check again.
+fn invoice_changed() -> Status {
+    crate::modules::stale_change(crate::i18n::status(tonic::Code::Aborted, "server-invoice-provider-changed"))
 }
 
 fn unresolved_delivery(channel: &Channel) -> Issue {
@@ -534,6 +578,7 @@ pub(crate) async fn receive_documents(
     request: &api::ReceiveDocumentsRequest,
 ) -> Result<api::ReceiveDocumentsResponse, Status> {
     let profile = request.profile_name.as_str();
+    storage::retry_pending(db, profile).await;
     if request.archive {
         let mut connection = db.acquire().await.map_err(crate::error::internal)?;
         legal_archive::service::require_enabled(&mut connection, profile).await?;

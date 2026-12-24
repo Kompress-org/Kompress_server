@@ -554,17 +554,6 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         .unwrap()
         .into_inner();
     assert_transition(&restored, retired.row_revision, RowFreezeState::Open, false);
-    let sealed = service
-        .seal_row(authenticated(writer, action(restored.row_revision, "seal")))
-        .await
-        .unwrap()
-        .into_inner();
-    assert_transition(
-        &sealed,
-        restored.row_revision,
-        RowFreezeState::Sealed,
-        false,
-    );
     service
         .freeze_row(authenticated(
             writer,
@@ -613,7 +602,6 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         .into_inner()
         .events;
     let expected = [
-        (RowAuditEventKind::RowSealed, sealed, "seal"),
         (RowAuditEventKind::RowUnretired, restored, "restore"),
         (RowAuditEventKind::RowRetired, retired, "retire"),
         (RowAuditEventKind::RowUnfrozen, unfrozen, "amend"),
@@ -717,7 +705,7 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         .unwrap()
         .into_inner()
         .events;
-    assert_eq!(filtered, all[4..]);
+    assert_eq!(filtered, all[3..]);
 
     // Accounting audit events require journal read (or profile admin) access:
     // a role with only profile table-read cannot see them or filter for them.
@@ -810,7 +798,7 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
     assert_eq!(other.len(), 1);
     assert_eq!(other[0].event_kind(), RowAuditEventKind::RowFrozen);
     assert_eq!(other[0].row_id, Some(id));
-    assert_ne!(other[0].table_definition_id, all[4].table_definition_id);
+    assert_ne!(other[0].table_definition_id, all[3].table_definition_id);
     assert_eq!(other[0].reason, "other profile");
 }
 

@@ -41,8 +41,7 @@ impl Sandbox<'_> {
                     .iter()
                     .any(|i| i.severity() == api::Severity::Error && i.path == "cbc:BuyerReference")
         );
-        let result = self.submit(&sent).await;
-        assert!(result.delivery.is_none() && !result.check.unwrap().can_send);
+        assert_eq!(sent.check.freeze_state(), common::proto::kompress::tables_data::RowFreezeState::Open);
         assert!(
             checked(
                 "invalid history",

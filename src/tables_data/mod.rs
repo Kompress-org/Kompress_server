@@ -23,7 +23,7 @@ pub(crate) mod write_transaction;
 
 pub use operations::row_versioning::{row_version_ledger_entry_ids, verify_row_version_digest};
 pub use operations::{
-    RowLifecycleOutcome, freeze_row, retire_row, seal_row, unfreeze_row, unretire_row,
+    RowLifecycleOutcome, freeze_row, retire_row, unfreeze_row, unretire_row,
     save_row_version, delete_table_data, get_adjacent_table_data, get_last_table_data,
     get_last_table_data_for_timezone, get_table_data, get_table_data_by_position,
     get_table_data_by_position_for_timezone, get_table_data_count, get_table_data_for_timezone,

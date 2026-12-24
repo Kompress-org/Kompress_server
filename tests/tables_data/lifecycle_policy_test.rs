@@ -491,9 +491,7 @@ async fn retirement_and_sealing_suspend_nested_owned_lookups_without_locking_ref
     crate::common::reviewed_unlock(&f.pool, &f.profile, "orders", order, f.revision("orders", order).await, true).await;
     assert_eq!(f.read("parts", part, "city").await, b.to_string());
     assert_eq!(f.read("parts", part, "address").await, "Prague");
-    server::tables_data::seal_row(
-        &f.pool, &f.profile, "orders", order, f.revision("orders", order).await, None, "final",
-    ).await.unwrap();
+    crate::common::seal_test_rows(&f.pool, &f.profile, "orders", &[order]).await;
     f.put("cities", b, vec![("name", text("Budapest"))]).await.unwrap();
     assert_eq!(f.read("parts", part, "address").await, "Prague");
 }
@@ -607,9 +605,7 @@ async fn an_owner_lock_protects_grandchildren_and_both_sides_of_moves() {
     f.put("parts", part, vec![("note", text("allowed"))]).await.unwrap();
     assert_refused(f.put("parts", separate, vec![("note", text("still locked"))]).await);
     f.unfreeze("parts", separate, "independent").await.unwrap();
-    server::tables_data::seal_row(
-        &f.pool, &f.profile, "orders", a, f.revision("orders", a).await, None, "final",
-    ).await.unwrap();
+    crate::common::seal_test_rows(&f.pool, &f.profile, "orders", &[a]).await;
     assert_refused(f.put("parts", part, vec![("note", text("sealed"))]).await);
     assert_refused(f.put("parts", part, vec![("line", link_cell(second))]).await);
 }
@@ -991,9 +987,7 @@ async fn releasing_an_owner_advances_only_pinned_and_editable_generations() {
     let unpinned = f.post(&lines, line()).await.unwrap();
     let part = f.post("parts", vec![("line", link_cell(locked))]).await.unwrap();
     f.freeze(&lines, locked).await.unwrap();
-    server::tables_data::seal_row(
-        &f.pool, &f.profile, &lines, sealed, f.revision(&lines, sealed).await, None, "final",
-    ).await.unwrap();
+    crate::common::seal_test_rows(&f.pool, &f.profile, &lines, &[sealed]).await;
     f.freeze(&invoices, invoice).await.unwrap();
     for id in [editable, locked, sealed] {
         f.pin_protected_generation(&lines, id).await;
@@ -1859,9 +1853,7 @@ async fn frozen_and_sealed_invoices_keep_their_payment_results() {
     assert_eq!(f.read("invoices", id, "paid").await, "0");
     assert_eq!(f.read("invoices", id, "due").await, "100");
 
-    server::tables_data::seal_row(
-        &f.pool, &f.profile, "invoices", id, f.revision("invoices", id).await, None, "final",
-    ).await.unwrap();
+    crate::common::seal_test_rows(&f.pool, &f.profile, "invoices", &[id]).await;
     let sealed = f.revision("invoices", id).await;
     f.post("payments", payment(10)).await.unwrap();
     assert_eq!(f.revision("invoices", id).await, sealed);
@@ -1975,9 +1967,7 @@ async fn frozen_and_sealed_invoices_refuse_ledger_postings() {
     assert_eq!(fixture.read(&invoices, id, "doubled_total").await, "200");
 
     let payment = || vec![("invoice", link_cell(id)), ("amount", integer(10))];
-    server::tables_data::seal_row(
-        &fixture.pool, &fixture.profile, &invoices, id, fixture.revision(&invoices, id).await, None, "final",
-    ).await.unwrap();
+    crate::common::seal_test_rows(&fixture.pool, &fixture.profile, &invoices, &[id]).await;
     assert_refused(fixture.post(&payments, payment()).await);
     assert_eq!(fixture.read(&invoices, id, "paid_amount").await, "30");
 }
@@ -2079,7 +2069,7 @@ async fn a_locked_owner_protects_its_lines() {
 }
 
 #[tokio::test]
-async fn newly_created_rows_are_editable_until_explicitly_sealed() {
+async fn newly_created_rows_are_editable_until_sealed() {
     let fixture = Fixture::new().await;
     let events = suffixed("events");
     fixture.define(&events, vec![column("title", "text")]).await;
@@ -2089,9 +2079,7 @@ async fn newly_created_rows_are_editable_until_explicitly_sealed() {
         .unwrap();
     assert_eq!(fixture.freeze_state(&events, id).await, "open");
     fixture.put(&events, id, vec![("title", text("Reviewed"))]).await.unwrap();
-    server::tables_data::seal_row(
-        &fixture.pool, &fixture.profile, &events, id, fixture.revision(&events, id).await, None, "final",
-    ).await.unwrap();
+    crate::common::seal_test_rows(&fixture.pool, &fixture.profile, &events, &[id]).await;
     assert_eq!(fixture.freeze_state(&events, id).await, "sealed");
 
     assert_refused(

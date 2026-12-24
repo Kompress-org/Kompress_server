@@ -6,6 +6,9 @@ use common::proto::kompress::einvoicing as api;
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 use tonic::Status;
 
+use crate::catalog::shared::table_source::{self, TableSource};
+use crate::tables_data::operations::row_lifecycle;
+use crate::tables_data::row_locks::{self, FreezeState, RowLockLevel, RowLockSpec};
 use super::format::{Format, Severity};
 use super::protocol::Protocol;
 use super::{channel_not_found, format_not_found, invalid_channel};
@@ -540,6 +543,69 @@ pub(crate) struct Reservation {
     pub retry: bool,
 }
 
+pub(super) async fn lock_source(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    record_id: i64,
+) -> Result<(TableSource, FreezeState), Status> {
+    let source = table_source::load(&mut **tx, table_id).await?;
+    let Some((false, _)) = row_locks::lock_physical_row(tx, &source, record_id).await? else {
+        return Err(crate::i18n::status(tonic::Code::NotFound, "server-row-lock-row-missing"));
+    };
+    let state = row_lifecycle::invoice_state(tx, &source, record_id).await?;
+    if state == FreezeState::Open {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-invoice-check-first"));
+    }
+    Ok((source, state))
+}
+
+pub(crate) enum DeliveryHold {
+    Waiting,
+    Accepted,
+    Rejected,
+}
+
+pub(crate) async fn delivery_hold(
+    connection: &mut PgConnection,
+    lock: &row_locks::RowLockRecord,
+) -> Result<DeliveryHold, Status> {
+    let key: uuid::Uuid = lock.owner_ref.parse().map_err(crate::error::internal)?;
+    let status: String = sqlx::query_scalar(
+        "SELECT status FROM einvoicing_deliveries
+         WHERE schema_id = $1 AND idempotency_key = $2 AND NOT retried",
+    )
+    .bind(lock.schema_id).bind(key)
+    .fetch_one(connection).await.map_err(crate::error::database)?;
+    Ok(match DeliveryStatus::parse(&status)? {
+        DeliveryStatus::Accepted => DeliveryHold::Accepted,
+        DeliveryStatus::Rejected => DeliveryHold::Rejected,
+        _ => DeliveryHold::Waiting,
+    })
+}
+
+pub(crate) async fn awaiting_delivery(
+    connection: &mut PgConnection,
+    locks: &[row_locks::RowLockRecord],
+) -> Result<bool, Status> {
+    for lock in locks.iter().filter(|lock| lock.held_for_delivery()) {
+        if matches!(delivery_hold(connection, lock).await?, DeliveryHold::Waiting) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn submission_lock(key: uuid::Uuid, level: RowLockLevel) -> RowLockSpec {
+    RowLockSpec {
+        owner_module: super::ID.into(),
+        owner_ref: key.to_string(),
+        lock_level: level,
+        locked_columns: Vec::new(),
+        locked_by: None,
+        reason: String::new(),
+    }
+}
+
 /// Transfer the unique reservation only for an exact provider replay.
 /// The original key's lifetime never restarts. Allow the full send timeout
 /// before its expiry, even for an attempt that failed almost immediately.
@@ -549,6 +615,11 @@ pub(crate) async fn begin_delivery(
 ) -> Result<Option<Reservation>, Status> {
     let mut tx = sqlx::Connection::begin(connection).await.map_err(crate::error::internal)?;
     super::postman::require_active(delivery.channel)?;
+    // Always lock the source before claiming a delivery or its retry key.
+    let (source, state) = lock_source(&mut tx, delivery.table_id, delivery.record_id).await?;
+    if state != FreezeState::Sealed {
+        row_lifecycle::ensure_manual_lock(&mut tx, &source, delivery.table_id, delivery.record_id).await?;
+    }
     let replay = (delivery.channel.protocol == Protocol::Ipostar).then_some(digital_postman::Kind::Ipostar);
     let previous = if replay.is_some() {
         sqlx::query_as::<_, (uuid::Uuid, jiff_sqlx::Timestamp, bool)>(
@@ -615,6 +686,12 @@ pub(crate) async fn begin_delivery(
         tx.rollback().await.map_err(crate::error::database)?;
         return Ok(None);
     };
+    if !retry {
+        row_locks::acquire_row_lock(
+            &mut tx, &source, delivery.schema_id, delivery.table_id, delivery.record_id,
+            submission_lock(key, RowLockLevel::Frozen),
+        ).await?;
+    }
     tx.commit().await.map_err(crate::error::database)?;
     Ok(Some(Reservation { id, key, retry }))
 }
@@ -629,7 +706,7 @@ pub(crate) struct FinishDelivery<'a> {
 }
 
 pub(crate) async fn finish_delivery(
-    connection: &mut PgConnection,
+    pool: &sqlx::PgPool,
     delivery: FinishDelivery<'_>,
 ) -> Result<(), Status> {
     let updated = sqlx::query(
@@ -642,13 +719,73 @@ pub(crate) async fn finish_delivery(
     .bind(delivery.http_status)
     .bind(delivery.response)
     .bind(delivery.provider_document_id)
-    .execute(&mut *connection)
+    .execute(pool)
     .await
     .map_err(crate::error::internal)?;
     if updated.rows_affected() == 0 {
         return Err(crate::error::internal("the pending delivery is missing"));
     }
+    settle_submission(pool, delivery.id, delivery.status).await;
     Ok(())
+}
+
+/// A provider answer can outlive the process that saved it.
+pub(super) async fn retry_pending(pool: &sqlx::PgPool, profile: &str) {
+    let pending = sqlx::query_as::<_, (i64, String)>(
+        "SELECT d.id, d.status FROM einvoicing_deliveries d
+         JOIN table_row_locks l ON l.schema_id = d.schema_id AND l.table_definition_id = d.source_table_id
+              AND l.row_id = d.record_id AND l.owner_module = $2 AND l.owner_ref = d.idempotency_key::text
+         WHERE d.schema_id = (SELECT id FROM schemas WHERE name = $1)
+           AND NOT d.retried AND d.status IN ('accepted', 'rejected') AND l.lock_level = 'frozen'
+         ORDER BY d.id",
+    ).bind(profile).bind(super::ID).fetch_all(pool).await;
+    match pending {
+        Ok(rows) => for (id, status) in rows {
+            match DeliveryStatus::parse(&status) {
+                Ok(status) => settle_submission(pool, id, status).await,
+                Err(error) => tracing::warn!(id, ?error, "Invalid invoice delivery status"),
+            }
+        },
+        Err(error) => tracing::warn!(?error, "Could not list unsettled invoice deliveries"),
+    }
+}
+
+/// The outcome is already durable. Never hold a delivery row lock while
+/// waiting for the source, or lose acceptance if the seal cannot be applied.
+pub(super) async fn settle_submission(pool: &sqlx::PgPool, id: i64, status: DeliveryStatus) {
+    if !matches!(status, DeliveryStatus::Accepted | DeliveryStatus::Rejected) {
+        return;
+    }
+    if let Err(error) = crate::tables_data::write_transaction::retry(|| async {
+        let mut tx = crate::tables_data::write_transaction::begin(pool).await?;
+        let (schema, table, record, key) = sqlx::query_as::<_, (i64, i64, i64, uuid::Uuid)>(
+            "SELECT schema_id, source_table_id, record_id, idempotency_key
+             FROM einvoicing_deliveries WHERE id = $1 AND status = $2 AND NOT retried",
+        ).bind(id).bind(status.as_str()).fetch_one(&mut *tx).await.map_err(crate::error::database)?;
+        let source = table_source::load(&mut *tx, table).await?;
+        row_locks::lock_physical_row(&mut tx, &source, record).await?;
+        let locks = row_locks::list_row_locks(&mut tx, schema, table, record).await?;
+        let Some(lock) = locks.iter().find(|lock| lock.owner_module == super::ID && lock.owner_ref == key.to_string()) else {
+            if status == DeliveryStatus::Rejected {
+                return Ok(());
+            }
+            return Err(crate::error::internal("missing invoice submission lock"));
+        };
+        if lock.lock_level == RowLockLevel::Sealed {
+            return Ok(());
+        }
+        if status == DeliveryStatus::Accepted {
+            row_locks::acquire_row_lock(
+                &mut tx, &source, schema, table, record, submission_lock(key, RowLockLevel::Sealed),
+            ).await?;
+            row_lifecycle::record_seal(&mut tx, &source, table, record).await?;
+        } else {
+            row_locks::release_row_lock(&mut tx, &source, schema, table, record, super::ID, &lock.owner_ref, None).await?;
+        }
+        crate::tables_data::write_transaction::commit(tx, None).await
+    }).await {
+        tracing::error!(id, ?status, ?error, "Could not settle invoice submission lock");
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -656,6 +793,21 @@ pub(super) enum StandaloneDispatch {
     Ready,
     Accepted,
     Unresolved,
+}
+
+pub(super) async fn accepted(
+    connection: &mut PgConnection,
+    schema_id: i64,
+    table_id: i64,
+    record_id: Option<i64>,
+) -> Result<bool, Status> {
+    let Some(record_id) = record_id else { return Ok(false) };
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM einvoicing_deliveries
+                        WHERE schema_id = $1 AND source_table_id = $2 AND record_id = $3
+                          AND NOT retried AND status = 'accepted')",
+    ).bind(schema_id).bind(table_id).bind(record_id)
+    .fetch_one(connection).await.map_err(crate::error::database)
 }
 
 /// iPoštár retry uses the XML itself as the request body. The reservation

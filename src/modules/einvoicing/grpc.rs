@@ -190,11 +190,11 @@ impl Einvoicing for EinvoicingService {
         request: Request<CheckDocumentRequest>,
     ) -> Result<Response<CheckDocumentResponse>, Status> {
         let input = request.get_ref();
-        let (_, today) = self
+        let (actor, today) = self
             .authorize_document(&request, &input.profile_name, &input.channel)
             .await?;
         Ok(Response::new(
-            service::check_document(&self.db_pool, input, today).await?,
+            service::check_document(&self.db_pool, input, Some(actor), today).await?,
         ))
     }
 

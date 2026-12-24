@@ -124,6 +124,21 @@ pub async fn data_writer(pool: &sqlx::PgPool, profile: &str) -> Uuid {
     actor
 }
 
+pub async fn seal_test_rows(pool: &sqlx::PgPool, profile: &str, table: &str, rows: &[i64]) {
+    use server::tables_data::row_locks::{RowLockLevel, RowLockSpec, acquire_row_locks_batch_in_tx};
+
+    let mut tx = pool.begin().await.unwrap();
+    let target = server::catalog::shared::table_resolution::resolve_visible_table(&mut *tx, profile, table).await.unwrap();
+    acquire_row_locks_batch_in_tx(
+        &mut tx, target.schema_id, target.table_definition_id, rows,
+        &RowLockSpec {
+            owner_module: "tests".into(), owner_ref: "approval".into(), lock_level: RowLockLevel::Sealed,
+            locked_columns: Vec::new(), locked_by: None, reason: String::new(),
+        },
+    ).await.unwrap();
+    tx.commit().await.unwrap();
+}
+
 pub async fn reviewed_unlock(
     pool: &DatabaseContext, profile: &str, table: &str, id: i64, revision: i64, retired: bool,
 ) {
