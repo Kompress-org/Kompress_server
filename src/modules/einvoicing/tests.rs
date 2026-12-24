@@ -1700,9 +1700,18 @@ pub(super) mod database {
     #[sqlx::test(migrations = false)]
     async fn invoice_xml_holds_the_firm_address_until_unlock(pool: sqlx::PgPool) {
         use crate::modules::xml::service as xml;
+        use crate::auth::rbac;
         use crate::tables_data::operations::{freeze_row, row_lifecycle::unlock};
 
         let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
+        sqlx::query("UPDATE users SET role = 'accountant' WHERE id = $1")
+            .bind(writer.actor).execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, 'read'), ('accountant', $1, 'update')",
+        ).bind(rbac::profile_object(PROFILE)).execute(&pool).await.unwrap();
+        if rbac::init_rbac(&pool).await.is_err() {
+            rbac::reload(&pool).await.unwrap();
+        }
         build_preset(&db).await;
         let invoice = fill_invoice(&db, PROFILE, "2020123456").await;
         let template = xml::template(&db, PROFILE, MAPPING).await.unwrap();
