@@ -594,19 +594,6 @@ impl Capability for AccountingCapability {
         None
     }
 
-    async fn posted_columns(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        table_id: i64,
-    ) -> Result<Vec<String>, Status> {
-        let Some(fields) = super::accounting_columns(tx, table_id).await? else {
-            return Ok(Vec::new());
-        };
-        let mut posted = vec![fields.name, fields.account, fields.tax_point_date, fields.debit, fields.credit];
-        posted.extend(fields.accounting_amount);
-        Ok(posted)
-    }
-
     async fn row(
         &self,
         tx: &mut Transaction<'_, Postgres>,

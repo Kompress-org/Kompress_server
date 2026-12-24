@@ -1413,13 +1413,11 @@ fn declare_from_recipe(
         })?;
         *physical = column.display_name.clone();
     }
-    for names in [&mut lifecycle_policy.nonnegative_ledger_columns, &mut lifecycle_policy.live_when_locked] {
-        for physical in std::mem::take(names) {
-            let column = by_physical.get(physical.as_str()).ok_or_else(|| {
-                export_error(&contract.name, format!("unknown lifecycle column {physical}"))
-            })?;
-            names.insert(column.display_name.clone());
-        }
+    for physical in std::mem::take(&mut lifecycle_policy.nonnegative_ledger_columns) {
+        let column = by_physical.get(physical.as_str()).ok_or_else(|| {
+            export_error(&contract.name, format!("unknown restricted ledger column {physical}"))
+        })?;
+        lifecycle_policy.nonnegative_ledger_columns.insert(column.display_name.clone());
     }
     let mut qr_input_config = contract.qr_input_config.clone();
     for mapping in &mut qr_input_config.field_mappings {

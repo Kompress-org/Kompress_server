@@ -92,29 +92,6 @@ impl CapabilityRegistry {
         Ok(output)
     }
 
-    pub(crate) async fn posted_columns(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        table_id: i64,
-    ) -> Result<Vec<String>, Status> {
-        let mut posted = Vec::new();
-        for entry in &self.entries {
-            posted.extend(entry.posted_columns(tx, table_id).await?);
-        }
-        Ok(posted)
-    }
-
-    pub(crate) async fn live_when_locked_changed(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        table_id: i64,
-    ) -> Result<(), Status> {
-        for entry in &self.entries {
-            entry.live_when_locked_changed(tx, table_id).await?;
-        }
-        Ok(())
-    }
-
     /// The rows among `ids` that a module of the profile holds as they are.
     pub(crate) async fn held_rows(
         &self,

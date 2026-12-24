@@ -120,13 +120,6 @@ impl Capability for SalesCapability {
         }
         Ok(None)
     }
-    async fn live_when_locked_changed(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        table_id: i64,
-    ) -> Result<(), Status> {
-        rules::refresh_document_locks(tx, table_id).await
-    }
     async fn held_rows(
         &self,
         tx: &mut Transaction<'_, Postgres>,
