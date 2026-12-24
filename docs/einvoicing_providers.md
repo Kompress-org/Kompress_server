@@ -319,9 +319,10 @@ Submitted invoices stay locked until verification. You cannot record a
 result for them by hand.
 
 Desktop receives delivery changes through the record change stream.
-The record shows the latest delivery state to readers. After refusal or
-testing the button shows the lock state and the menu identifies the last
-attempt. Check omits a refusal if the XML changed. Only readers of every
+The invoice shows a delivery badge next to the lock button. A warning
+explains what to do if delivery fails, the receiver refuses the invoice
+or the outcome is unknown. A refusal by the provider refers to the last
+attempt. Check omits it if the XML changed. Only readers of every
 original source table can see the reason.
 
 Reconciliation requires read access to every original source and update
