@@ -191,12 +191,12 @@ impl Row {
         dirty: &super::order::Dirty,
         saving: Option<&mut super::Saving<'_>>,
         mut effects: Option<&mut super::super::ledger_review::Effects>,
-    ) -> Result<BTreeSet<TouchedTarget>, Status> {
+    ) -> Result<(BTreeSet<TouchedTarget>, BTreeSet<String>), Status> {
         let table = &schema.table;
         let source = &schema.source;
         let mut ledgers = BTreeSet::new();
         let Some((before, revision)) = read(tx, schema, id).await? else {
-            return Ok(ledgers);
+            return Ok((ledgers, BTreeSet::new()));
         };
         if let Output::Posting(name) = output {
             let postings = schema.postings.iter()
@@ -210,7 +210,7 @@ impl Row {
             if saving.is_none() && !ledgers.is_empty() && let Some(effects) = effects {
                 effects.references.push((schema.id, id, self.revision));
             }
-            return Ok(ledgers);
+            return Ok((ledgers, BTreeSet::new()));
         }
         let accepted = HashMap::new();
         let target = WriteTarget::Update(ExistingRow { id, revision, data: &before });
@@ -244,7 +244,7 @@ impl Row {
                 tx, table.schema_id, schema.id, id, &changed,
             ).await;
             if allowed(guard)?.is_none() {
-                return Ok(ledgers);
+                return Ok((ledgers, BTreeSet::new()));
             }
             if saving.is_none() && let Some(effects) = effects.as_deref_mut() {
                 effects.followed(tx, table, id, self.revision, &self.before).await?;
@@ -266,10 +266,11 @@ impl Row {
                 effects.references.push((schema.id, id, self.revision));
             }
         }
+        let unchanged = written.unchanged_linked_values();
         if let Some(save) = saving {
             written.collect_review(save);
         }
-        Ok(ledgers)
+        Ok((ledgers, unchanged))
     }
 
     pub(super) async fn finish(

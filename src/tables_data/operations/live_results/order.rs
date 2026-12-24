@@ -8,7 +8,7 @@ use tonic::{Code, Status};
 use uuid::Uuid;
 
 use super::super::write_pipeline::{RateInput, WriteSchema};
-use super::{Change, Changed, Readers, Review, Saving, refresh};
+use super::{Change, Changed, Local, Readers, Review, Saving, refresh};
 use crate::ledgers::TouchedTarget;
 use crate::tables_data::row_locks::ResultColumns;
 
@@ -237,7 +237,7 @@ impl Engine {
         let mut effects = review.effects.as_deref_mut()
             .filter(|_| saving.is_some() || review.document.is_some());
         let previous = std::mem::take(&mut row.changed);
-        let ledgers = row.apply(tx, schema, id, &work.output, &dirty, saving, effects.as_deref_mut()).await?;
+        let (ledgers, unchanged) = row.apply(tx, schema, id, &work.output, &dirty, saving, effects.as_deref_mut()).await?;
         if let Some(effects) = effects {
             effects.touched.extend(&ledgers);
         }
@@ -253,18 +253,24 @@ impl Engine {
         }
         row.changed.extend(previous);
         let mut changes = super::take(tx).await?;
-        // A posting breaks the path. Only the result on this row carries it on.
-        if dirty.lookup_only {
-            for change in &mut changes {
-                if change.table == table && change.rows.contains(&id) {
-                    change.lookup_only = true;
-                    if matches!(work.output, Output::Script(_))
-                        && let Changed::Columns(columns) = &change.changed
-                        && columns.iter().any(|name| schema.logical_types.get(name).is_some_and(|ty| ty.is_numeric()))
-                        && review.document != Some(row.document)
-                    {
-                        review.required = true;
-                    }
+        for change in &mut changes {
+            if change.table != table || !change.rows.contains(&id) {
+                continue;
+            }
+            // Removing the old currency's overrides resumes only readers of the
+            // new rate. Repeating the formula that moved the link would cycle.
+            if work.output == Output::Rate || !unchanged.is_empty() {
+                change.local = Local::Inputs(unchanged.clone());
+            }
+            // A posting breaks the path. Only the result on this row carries it on.
+            if dirty.lookup_only {
+                change.lookup_only = true;
+                if matches!(work.output, Output::Script(_))
+                    && let Changed::Columns(columns) = &change.changed
+                    && columns.iter().any(|name| schema.logical_types.get(name).is_some_and(|ty| ty.is_numeric()))
+                    && review.document != Some(row.document)
+                {
+                    review.required = true;
                 }
             }
         }

@@ -375,6 +375,14 @@ impl StoredRow<'_> {
         self.row.review_duplicate(tx, review).await
     }
 
+    pub fn unchanged_linked_values(&self) -> BTreeSet<String> {
+        self.row.links.projections.iter().filter_map(|projection| {
+            let name = &projection.output_physical_name;
+            self.row.existing?.data.get(name)?.same_value(self.row.effective.get(name)?)
+                .then(|| name.clone())
+        }).collect()
+    }
+
     async fn stage(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -382,12 +390,7 @@ impl StoredRow<'_> {
         lookup_only: bool,
     ) -> Result<(Vec<live_results::Change>, BTreeSet<TouchedTarget>), Status> {
         let schema = self.row.schema;
-        let unchanged_linked_values = self.row.links.projections.iter().filter_map(|projection| {
-            let name = &projection.output_physical_name;
-            self.row.existing?.data.get(name)?.same_value(self.row.effective.get(name)?)
-                .then(|| name.clone())
-        }).collect();
-        let changes = change.saved(tx, lookup_only, unchanged_linked_values).await?;
+        let changes = change.saved(tx, lookup_only, self.unchanged_linked_values()).await?;
         let balances = if !schema.deferred.is_empty() {
             self.reconcile_scripts(tx, &schema.table.schema_name).await?
         } else {

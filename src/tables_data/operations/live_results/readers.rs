@@ -190,12 +190,12 @@ impl Readers {
             if let Changed::Columns(columns) = change.changed {
                 let mut columns = readers.with_linked(tx, change.table, columns).await?;
                 // Moving a link can leave the values read through it unchanged.
-                if let Local::Done { unchanged_linked_values } = &change.local {
-                    columns.retain(|name| !unchanged_linked_values.contains(name));
+                if let Local::Done(unchanged) | Local::Inputs(unchanged) = &change.local {
+                    columns.retain(|name| !unchanged.contains(name));
                 }
                 change.changed = Changed::Columns(columns);
             }
-            if !matches!(change.local, Local::Done { .. }) {
+            if !matches!(change.local, Local::Done(_)) {
                 let mut outputs = BTreeSet::new();
                 if change.local == Local::All {
                     outputs.extend(readers.model.columns.iter()
@@ -282,7 +282,7 @@ impl Readers {
                         values.into_iter().map(|(_, output)| output.to_owned()).collect(),
                     ),
                     previous,
-                    local: Local::Inputs,
+                    local: Local::Inputs(BTreeSet::new()),
                     lookup_only: change.lookup_only,
                 });
             }

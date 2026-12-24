@@ -1,4 +1,4 @@
-use super::lifecycle_policy_test::{Fixture, column, owned_by, projected, text};
+use super::lifecycle_policy_test::{Fixture, column, integer, owned_by, projected, text};
 use super::row_lifecycle_grpc_test::formula;
 use crate::common::{
     automatic_cell, close_balance_only_fixture, decimal_cell, link_cell, manual_cell, money_cell,
@@ -759,4 +759,72 @@ async fn reopening_with_the_same_lookup_date_keeps_the_posted_amount() {
     assert_eq!(f.read("invoices", id, "rate").await, "1.25");
     assert_eq!(f.read("invoices", id, "total").await, "20.00");
     assert_eq!(journal_lines(&f).await, before);
+}
+
+async fn calculated_header(header: ColumnDefinition, other: ColumnDefinition) -> Fixture {
+    let f = Fixture::new().await;
+    let name = header.name.clone();
+    f.define("headers", vec![header]).await;
+    f.define("choices", vec![column("selected", "int")]).await;
+    f.define("invoices", vec![
+        column("choice", "link(choices)"), column("header", "link(headers)"),
+        ColumnDefinition { required: true, ..projected(&name, "header", &name, LinkMode::Lookup) },
+        other, rate_column("currency"),
+    ]).await;
+    formula(&f, "invoices", "header", r#"(steel_get_column "choice" "selected")"#).await;
+    let error = f.set_policy("invoices", common::lifecycle_policy::TableLifecyclePolicy {
+        live_when_locked: [name].into_iter().collect(),
+        ..Default::default()
+    }).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-live-locked-column");
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.25").await;
+    f
+}
+
+#[tokio::test]
+async fn calculated_link_keeps_overrides_only_for_the_same_currency() {
+    let f = calculated_header(column("currency", "currency"), ColumnDefinition {
+        required: true, ..column("issued", "date")
+    }).await;
+    publish_ecb_rate(&f.pool, "2026-10-30", "CZK", "25").await;
+    let first = f.post("headers", vec![("currency", text("USD"))]).await.unwrap();
+    let second = f.post("headers", vec![("currency", text("USD"))]).await.unwrap();
+    let third = f.post("headers", vec![("currency", text("CZK"))]).await.unwrap();
+    let choice = f.post("choices", vec![("selected", integer(first))]).await.unwrap();
+    let id = f.post("invoices", vec![
+        ("choice", link_cell(choice)), ("issued", temporal_cell("2026-11-02")),
+    ]).await.unwrap();
+    f.put("invoices", id, vec![
+        ("rate", manual_cell(decimal_cell("1.5"))),
+        ("rate date", manual_cell(temporal_cell("2026-10-29"))),
+    ]).await.unwrap();
+    for (header, rate, date, manual) in [
+        (second, "1.5", "2026-10-29", true),
+        (third, "25", "2026-10-30", false),
+    ] {
+        f.put("choices", choice, vec![("selected", integer(header))]).await.unwrap();
+        let row = server::tables_data::get_table_data(&f.pool, common::proto::kompress::tables_data::GetTableDataRequest {
+            profile_name: f.profile.clone(), table_name: "invoices".into(), id,
+        }).await.unwrap();
+        assert_eq!(row.data["header"], header.to_string());
+        assert_eq!(row.data["rate"], rate);
+        assert_eq!(row.data["rate date"], date);
+        for name in ["rate", "rate date"] {
+            assert_eq!(row.value_overrides.iter().any(|entry| entry.column == name), manual);
+        }
+    }
+}
+
+#[tokio::test]
+async fn calculated_link_to_the_same_date_keeps_the_saved_rate() {
+    let f = calculated_header(column("issued", "date"), column("currency", "currency")).await;
+    let first = f.post("headers", vec![("issued", temporal_cell("2026-11-02"))]).await.unwrap();
+    let second = f.post("headers", vec![("issued", temporal_cell("2026-11-02"))]).await.unwrap();
+    let choice = f.post("choices", vec![("selected", integer(first))]).await.unwrap();
+    let id = f.post("invoices", vec![("choice", link_cell(choice)), ("currency", text("USD"))]).await.unwrap();
+    assert_eq!(f.read("invoices", id, "rate").await, "1.25");
+    publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2").await;
+    f.put("choices", choice, vec![("selected", integer(second))]).await.unwrap();
+    assert_eq!(f.read("invoices", id, "header").await, second.to_string());
+    assert_eq!(f.read("invoices", id, "rate").await, "1.25");
 }
