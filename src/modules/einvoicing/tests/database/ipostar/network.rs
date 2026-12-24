@@ -88,11 +88,9 @@ async fn receive(
             receive_documents(
                 db,
                 actor,
-                false,
                 &api::ReceiveDocumentsRequest {
                     profile_name: PROFILE.into(),
                     channel: CHANNEL.into(),
-                    archive: false,
                 },
             )
             .await,
@@ -272,7 +270,7 @@ impl Sandbox<'_> {
             !delivery.provider_document_id.is_empty()
                 && delivery.document_sha256 == sha256_hex(xml.as_bytes())
         );
-        assert!(delivery.archive_id.is_none() && result.archive_id.is_none());
+        assert!(delivery.archive_id.is_some() && result.archive_id == delivery.archive_id);
         let attempts = checked(
             "submission history",
             service::list_deliveries(db, PROFILE, sent.channel, record_id).await,

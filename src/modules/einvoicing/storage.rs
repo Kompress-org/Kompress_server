@@ -7,6 +7,7 @@ use sqlx::{PgConnection, Postgres, Row, Transaction};
 use tonic::Status;
 
 use crate::catalog::shared::table_source::{self, TableSource};
+use crate::db::DatabaseContext;
 use crate::tables_data::row_locks::{self, FreezeState, RowLockLevel, RowLockSpec};
 use super::format::{Format, Severity};
 use super::protocol::Protocol;
@@ -533,7 +534,6 @@ pub(crate) struct BeginDelivery<'a> {
     pub xml: &'a str,
     pub document_sha256: &'a str,
     pub request_sha256: &'a str,
-    pub archive_requested: bool,
 }
 
 pub(crate) struct Reservation {
@@ -605,14 +605,14 @@ pub(crate) async fn begin_delivery(
     }
     let replay = (delivery.channel.protocol == Protocol::Ipostar).then_some(digital_postman::Kind::Ipostar);
     let previous = if replay.is_some() {
-        sqlx::query_as::<_, (uuid::Uuid, jiff_sqlx::Timestamp, bool)>(
+        sqlx::query_as::<_, (uuid::Uuid, jiff_sqlx::Timestamp)>(
             "UPDATE einvoicing_deliveries SET retried = TRUE
              WHERE schema_id = $1 AND source_table_id = $2 AND record_id = $3 AND channel_id = $4
                AND document_sha256 = $5 AND route->>'protocol' = $7 AND route->>'endpoint' = $8
                AND lower(route->>'participant_id') = lower($9)
                AND request_sha256 = $6 AND status = 'failed' AND NOT retried
                AND retry_until > clock_timestamp() + INTERVAL '10 minutes'
-             RETURNING idempotency_key, retry_until, archive_requested",
+             RETURNING idempotency_key, retry_until",
         )
         .bind(delivery.schema_id).bind(delivery.table_id).bind(delivery.record_id)
         .bind(delivery.channel.id)
@@ -624,20 +624,17 @@ pub(crate) async fn begin_delivery(
         None
     };
     let retry = previous.is_some();
-    let (key, deadline, archive) = match previous {
-        Some((key, deadline, archive)) => (key, Some(deadline), archive),
-        None => (uuid::Uuid::new_v4(), None, false),
+    let (key, deadline) = match previous {
+        Some((key, deadline)) => (key, Some(deadline)),
+        None => (uuid::Uuid::new_v4(), None),
     };
-    if archive && !delivery.archive_requested {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-postman-archive"));
-    }
     let id = sqlx::query_scalar(
         "INSERT INTO einvoicing_deliveries
-             (channel_id, record_id, status, xml, document_sha256, archive_requested,
+             (channel_id, record_id, status, xml, document_sha256,
               schema_id, source_table_id, idempotency_key, route,
               request_sha256, source_table_ids, retry_until, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-                 COALESCE($14::TIMESTAMPTZ, clock_timestamp() + $13::BIGINT * INTERVAL '1 second'),
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+                 COALESCE($13::TIMESTAMPTZ, clock_timestamp() + $12::BIGINT * INTERVAL '1 second'),
                  clock_timestamp())
          ON CONFLICT DO NOTHING RETURNING id",
     )
@@ -646,7 +643,6 @@ pub(crate) async fn begin_delivery(
     .bind(DeliveryStatus::Pending.as_str())
     .bind(delivery.xml)
     .bind(delivery.document_sha256)
-    .bind(delivery.archive_requested || archive)
     .bind(delivery.schema_id)
     .bind(delivery.table_id)
     .bind(key)
@@ -689,7 +685,9 @@ pub(crate) struct FinishDelivery<'a> {
 }
 
 pub(crate) async fn finish_delivery(
-    pool: &sqlx::PgPool,
+    db: &DatabaseContext,
+    profile: &str,
+    actor: Option<uuid::Uuid>,
     delivery: FinishDelivery<'_>,
 ) -> Result<(), Status> {
     let updated = sqlx::query(
@@ -702,24 +700,30 @@ pub(crate) async fn finish_delivery(
     .bind(delivery.http_status)
     .bind(delivery.response)
     .bind(delivery.provider_document_id)
-    .execute(pool)
+    .execute(db)
     .await
     .map_err(crate::error::internal)?;
     if updated.rows_affected() == 0 {
         return Err(crate::error::internal("the pending delivery is missing"));
     }
-    settle_submission(pool, delivery.id, delivery.status).await;
+    settle_submission(db, profile, actor, delivery.id, delivery.status).await;
     Ok(())
 }
 
 /// The outcome is already durable. Never hold a delivery row lock while
 /// waiting for the source, or lose acceptance if the seal cannot be applied.
-pub(super) async fn settle_submission(pool: &sqlx::PgPool, id: i64, status: DeliveryStatus) {
+pub(super) async fn settle_submission(
+    db: &DatabaseContext,
+    profile: &str,
+    actor: Option<uuid::Uuid>,
+    id: i64,
+    status: DeliveryStatus,
+) -> Option<i64> {
     if !matches!(status, DeliveryStatus::Accepted | DeliveryStatus::Rejected) {
-        return;
+        return None;
     }
     if let Err(error) = crate::tables_data::write_transaction::retry(|| async {
-        let mut tx = crate::tables_data::write_transaction::begin(pool).await?;
+        let mut tx = crate::tables_data::write_transaction::begin(db).await?;
         let (schema, table, record, key) = sqlx::query_as::<_, (i64, i64, i64, uuid::Uuid)>(
             "SELECT schema_id, source_table_id, record_id, idempotency_key
              FROM einvoicing_deliveries WHERE id = $1 AND status = $2 AND NOT retried",
@@ -743,6 +747,10 @@ pub(super) async fn settle_submission(pool: &sqlx::PgPool, id: i64, status: Deli
     }).await {
         tracing::error!(id, ?status, ?error, "Could not settle invoice submission lock");
     }
+    if status == DeliveryStatus::Accepted {
+        return super::archive::archive_accepted(db, profile, id, actor).await;
+    }
+    None
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -835,7 +843,6 @@ struct DeliveryRow {
     document_sha256: String,
     provider_document_id: String,
     archive_id: Option<i64>,
-    archive_requested: bool,
     idempotency_key: uuid::Uuid,
     retried: bool,
     can_reconcile: bool,
@@ -855,7 +862,7 @@ pub(crate) async fn deliveries(
 ) -> Result<Vec<api::Delivery>, Status> {
     let rows = sqlx::query_as::<_, DeliveryRow>(
         "SELECT delivery.id, record_id, status, http_status, response, document_sha256, provider_document_id,
-                archive_id, archive_requested, delivery.created_at,
+                archive_id, delivery.created_at,
                 idempotency_key, retried, previous_status, resolution_evidence, resolved_by, resolved_at,
                 delivery.route->>'protocol' AS protocol, delivery.route->>'endpoint' AS endpoint,
                 (SELECT summary FROM einvoicing_tracking WHERE delivery_id = delivery.id ORDER BY id DESC LIMIT 1) AS tracking,
@@ -883,7 +890,6 @@ pub(crate) async fn deliveries(
                 created_at: row.created_at.to_jiff().to_string(),
                 provider_document_id: row.provider_document_id,
                 archive_id: row.archive_id,
-                archive_requested: row.archive_requested,
                 retried: row.retried,
                 can_reconcile: row.can_reconcile,
                 submission_key: row.idempotency_key.to_string(),
@@ -914,7 +920,6 @@ pub(crate) struct NewReceived<'a> {
     pub provider_document_id: &'a str,
     pub metadata: &'a serde_json::Value,
     pub xml: &'a str,
-    pub archive: bool,
 }
 
 /// A reconfiguration while fetching must not attach old XML to a new route.
@@ -940,8 +945,8 @@ pub(crate) async fn keep_received(
 ) -> Result<(), Status> {
     sqlx::query(
         "INSERT INTO e_inbox (schema_id, channel_id, provider_document_id, metadata, xml, xml_sha256,
-                              archive_requested, receiver, received_by, invoice_number)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                              receiver, received_by, invoice_number)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          ON CONFLICT (channel_id, provider_document_id) DO NOTHING",
     )
     .bind(received.schema_id)
@@ -950,7 +955,6 @@ pub(crate) async fn keep_received(
     .bind(received.metadata)
     .bind(received.xml)
     .bind(crate::digest::sha256_hex(received.xml.as_bytes()))
-    .bind(received.archive)
     .bind(received.receiver)
     .bind(received.actor)
     .bind(super::received::number(received.xml))
@@ -1000,31 +1004,24 @@ pub(crate) struct Claimed {
     pub xml: String,
     pub xml_sha256: String,
     pub receiver: String,
-    pub archive: bool,
 }
 
 /// Locks a kept document that is not settled yet, for the transaction.
 /// None: it is settled, or another receive is finishing it right now.
-/// `archive` adds to what was asked when it was kept.
 pub(crate) async fn claim_received(
     connection: &mut PgConnection,
     schema_id: i64,
     channel_id: i64,
     id: i64,
-    archive: bool,
 ) -> Result<Option<Claimed>, Status> {
-    let row = sqlx::query_as::<_, Claimed>(
-        "SELECT provider_document_id, invoice_number, metadata, xml, xml_sha256, receiver, archive_requested AS archive FROM e_inbox
+    sqlx::query_as::<_, Claimed>(
+        "SELECT provider_document_id, invoice_number, metadata, xml, xml_sha256, receiver FROM e_inbox
          WHERE id = $1 AND schema_id = $2 AND channel_id = $3 AND settled_at IS NULL FOR UPDATE SKIP LOCKED",
     )
     .bind(id).bind(schema_id).bind(channel_id)
     .fetch_optional(&mut *connection)
     .await
-    .map_err(crate::error::internal)?;
-    Ok(row.map(|mut row| {
-        row.archive |= archive;
-        row
-    }))
+    .map_err(crate::error::internal)
 }
 
 /// What happened to a kept document.
@@ -1034,7 +1031,7 @@ pub(super) struct Settled<'a> {
     pub id: i64,
     pub import_id: Option<i64>,
     pub import_error: &'a str,
-    pub archive_id: Option<i64>,
+    pub archive_id: i64,
 }
 
 /// The document is settled from now on.

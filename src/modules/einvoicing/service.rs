@@ -15,7 +15,7 @@ use super::storage::{
 };
 use super::{invalid_channel, postman, review, transport};
 use crate::db::DatabaseContext;
-use crate::modules::{legal_archive, xml};
+use crate::modules::xml;
 use crate::search::IndexCommand;
 use crate::tables_data::{operations::row_lifecycle, row_locks::FreezeState, write_transaction};
 use common::proto::kompress::tables_data::RowFreezeState;
@@ -258,9 +258,6 @@ async fn prepare_send(
     today: Date,
 ) -> Result<(Transaction<'static, Postgres>, Prepared), Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    if request.archive {
-        legal_archive::service::require_enabled(&mut tx, &request.profile_name).await?;
-    }
     let prepared = prepare(
         &mut tx,
         &request.profile_name,
@@ -275,13 +272,13 @@ async fn prepare_send(
 
 /// Sends a record unless its check found errors or it was already sent.
 /// Without a delivery in the answer nothing was sent; the check says why.
-/// With `archive`, an accepted document is kept in the legal archive.
 pub(crate) async fn send_document(
     db: &DatabaseContext,
     request: &api::SendDocumentRequest,
     actor: Option<Uuid>,
     today: Date,
 ) -> Result<api::SendDocumentResponse, Status> {
+    super::archive::retry_pending(db, &request.profile_name, actor).await;
     let unsent = |check| api::SendDocumentResponse { check: Some(check), delivery: None, archive_id: None };
     let (mut tx, prepared) = prepare_send(db, request, today).await?;
     let mut check = prepared.response();
@@ -340,7 +337,6 @@ pub(crate) async fn send_document(
             request_sha256: &request_sha256,
             xml: &prepared.xml,
             document_sha256: &document_sha256,
-            archive_requested: request.archive,
         },
     )
     .await?;
@@ -369,6 +365,8 @@ pub(crate) async fn send_document(
     // Persist the external outcome before any archive or response work.
     storage::finish_delivery(
         db,
+        &request.profile_name,
+        actor,
         FinishDelivery {
             id,
             status: outcome.status,
@@ -382,11 +380,6 @@ pub(crate) async fn send_document(
         && let Err(error) = postman::record(db, prepared.schema_id, id, tracking).await
     {
         tracing::warn!(id, code = ?error.code(), "Provider tracking awaits refresh");
-    }
-    if request.archive && outcome.status == DeliveryStatus::Accepted
-        && let Err(error) = super::archive::archive_delivery(db, &request.profile_name, id, actor).await
-    {
-        tracing::warn!(id, code = ?error.code(), "Accepted invoice awaits archival");
     }
     let mut connection = db.acquire().await.map_err(crate::error::internal)?;
     let delivery = storage::deliveries(&mut connection, channel, Some(record_id))
@@ -409,6 +402,7 @@ pub(crate) async fn reconcile_delivery(
     input: &api::ReconcileDeliveryRequest,
     actor: Uuid,
 ) -> Result<api::Delivery, Status> {
+    super::archive::retry_pending(db, &input.profile_name, Some(actor)).await;
     let invalid = || crate::i18n::status(tonic::Code::InvalidArgument, "server-delivery-reconciliation-invalid");
     let stale = || crate::i18n::status(tonic::Code::FailedPrecondition, "server-delivery-reconciliation-stale");
     let resolution = match api::DeliveryResolution::try_from(input.resolution) {
@@ -474,10 +468,12 @@ pub(crate) async fn reconcile_delivery(
     if updated.rows_affected() != 1 {
         return Err(stale());
     }
-    let updated = storage::deliveries(&mut tx, &channel, Some(record_id)).await?
+    let mut updated = storage::deliveries(&mut tx, &channel, Some(record_id)).await?
         .into_iter().find(find).ok_or_else(stale)?;
     tx.commit().await.map_err(crate::error::database)?;
-    storage::settle_submission(db, input.delivery_id, resolution).await;
+    updated.archive_id = storage::settle_submission(
+        db, &input.profile_name, Some(actor), input.delivery_id, resolution,
+    ).await;
     Ok(updated)
 }
 
@@ -545,26 +541,22 @@ pub(crate) async fn test_channel(
 }
 
 /// Keep the provider payload before parsing. Acknowledge it only after
-/// its rows or import error and any requested archive have committed.
+/// its rows or import error and archive entry have committed.
 pub(crate) async fn receive_documents(
     db: &DatabaseContext,
     indexer: &mpsc::Sender<IndexCommand>,
     writer: &xml::Writer,
-    may_archive: bool,
     request: &api::ReceiveDocumentsRequest,
 ) -> Result<api::ReceiveDocumentsResponse, Status> {
     let profile = request.profile_name.as_str();
-    if request.archive {
-        let mut connection = db.acquire().await.map_err(crate::error::internal)?;
-        legal_archive::service::require_enabled(&mut connection, profile).await?;
-    }
+    super::archive::retry_pending(db, profile, Some(writer.actor)).await;
     let (schema_id, channel) = load_channel(db, profile, &request.channel).await?;
     if channel.participant_id.is_empty() {
         return Err(invalid_channel(
             "receiving needs the channel's participant id",
         ));
     }
-    postman::inbox::receive(db, indexer, writer, may_archive, request, schema_id, &channel).await
+    postman::inbox::receive(db, indexer, writer, profile, schema_id, &channel).await
 }
 
 /// Documents in a page unless the request asks for fewer; never more than
