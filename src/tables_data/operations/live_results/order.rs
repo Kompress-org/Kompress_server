@@ -234,7 +234,8 @@ impl Engine {
             for change in &mut changes {
                 if change.table == table && change.rows.contains(&id) {
                     change.lookup_only = true;
-                    if let Changed::Columns(columns) = &change.changed
+                    if matches!(work.output, Output::Script(_))
+                        && let Changed::Columns(columns) = &change.changed
                         && columns.iter().any(|name| schema.logical_types.get(name).is_some_and(|ty| ty.is_numeric()))
                         && review.document != Some(row.document)
                     {
