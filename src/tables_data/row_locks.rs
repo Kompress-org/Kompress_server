@@ -148,7 +148,8 @@ pub struct RowLockRecord {
 
 impl RowLockRecord {
     pub(crate) fn held_for_delivery(&self) -> bool {
-        self.owner_module == crate::modules::einvoicing::ID && self.lock_level == RowLockLevel::Frozen
+        self.owner_module == crate::modules::einvoicing::ID
+            && matches!(self.lock_level, RowLockLevel::Frozen | RowLockLevel::Sealed)
     }
 
     fn owner(&self) -> String {
