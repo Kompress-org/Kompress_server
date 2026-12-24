@@ -1512,7 +1512,8 @@ async fn two_links_to_one_generation_keep_separate_movements_after_unlock_and_sn
     let saved = fixture.saved_row(&observations, observation, 1).await;
     for row in [live, saved] {
         assert_eq!(row.resolved_links["picked"].saved.as_ref().unwrap().data["stock"], "3");
-        assert_eq!(row.resolved_links["reviewed"].saved.as_ref().unwrap().data["stock"], "8");
+        // The unlock reconnected this LOOKUP, so it follows the later movement.
+        assert_eq!(row.resolved_links["reviewed"].saved.as_ref().unwrap().data["stock"], "17");
     }
 }
 
