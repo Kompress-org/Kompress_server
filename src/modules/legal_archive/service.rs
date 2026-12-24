@@ -209,7 +209,7 @@ async fn store_xml_attempt(
     let schema_id = require_enabled(&mut tx, &request.profile_name).await?;
     xml::service::require_enabled(&mut tx, &request.profile_name).await?;
     let (retain_until, archived_at) = resolve_retention(&mut tx, &request.retain_until).await?;
-    let (xml, table_id) =
+    let xml::service::ExportedRecord { xml, table_id, .. } =
         xml::service::export_template_on(&mut tx, schema_id, template, request.record_id).await?;
     let title = match request.title.trim() {
         "" => format!("{} {}", template.name, request.record_id),

@@ -211,8 +211,19 @@ async fn prepare(
     let source_table_ids: Vec<_> = template.scopes.iter().flat_map(|scope| {
         std::iter::once(scope.table_id).chain(scope.linked.iter().map(|(_, table)| table.id))
     }).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
-    let (xml, table_id) = xml::service::export_template_on(tx, schema_id, &template, record_id).await?;
+    let xml::service::ExportedRecord { xml, table_id, linked_repeats } =
+        xml::service::export_template_on(tx, schema_id, &template, record_id).await?;
     let mut checked = review::validate(&channel, &format, &xml, today)?;
+    for (table, record) in linked_repeats {
+        if !storage::accepted(tx, schema_id, table, record).await? {
+            checked.issues.push(Issue {
+                severity: Severity::Error,
+                path: channel.mapping.clone(),
+                message: crate::i18n::text("server-invoice-original-required"),
+            });
+            break;
+        }
+    }
     delivery_readiness(&channel, &mut checked, Severity::Error);
     let dispatch = storage::standalone_dispatch(tx, schema_id, &channel, record_id, &xml).await?;
     if dispatch == StandaloneDispatch::Unresolved {

@@ -3230,6 +3230,7 @@ server-postman-track = Vyberte přijaté odeslání přes kanál, který podporu
 server-local-validators-invalid = Každý validátor ze seznamu vyberte nejvýše jednou. Pro místní kontrolu vyberte alespoň jeden validátor.
 server-local-validators-changed = Nastavení nebo seznam místních validátorů se změnil. Načtěte nastavení znovu a opakujte akci.
 server-invoice-retired = Před kontrolou nebo odesláním záznam obnovte.
+server-invoice-original-required = Chcete-li použít položky původní faktury, propojte fakturu, kterou poskytovatel přijal.
 server-invoice-check-first = Před odesláním záznam zkontrolujte.
 server-invoice-waiting = Záznam nelze odemknout, dokud poskytovatel nepotvrdí výsledek odeslání.
 server-invoice-provider-rejected = Poskytovatel při ověření zamítl fakturu. Faktura nebyla odeslána.

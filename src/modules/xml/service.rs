@@ -148,7 +148,14 @@ pub(crate) async fn export_record_on(
     record_id: i64,
 ) -> Result<(String, i64), Status> {
     let (_, template) = mapping_on(connection, schema_id, mapping).await?;
-    render_record_on(connection, &template, record_id).await
+    let exported = render_record_on(connection, &template, record_id).await?;
+    Ok((exported.xml, exported.table_id))
+}
+
+pub(crate) struct ExportedRecord {
+    pub xml: String,
+    pub table_id: i64,
+    pub linked_repeats: std::collections::BTreeSet<(i64, Option<i64>)>,
 }
 
 /// [`export_record_on`] through a template the caller already compiled and
@@ -159,7 +166,7 @@ pub(crate) async fn export_template_on(
     schema_id: i64,
     template: &Template,
     record_id: i64,
-) -> Result<(String, i64), Status> {
+) -> Result<ExportedRecord, Status> {
     let table_id = template.scopes[0].table_id;
     let owner = crate::catalog::repo::tables::schema_id_by_id(&mut *connection, table_id)
         .await
@@ -178,9 +185,13 @@ async fn render_record_on(
     connection: &mut PgConnection,
     template: &Template,
     record_id: i64,
-) -> Result<(String, i64), Status> {
-    let record = data::load_record(connection, template, record_id).await?;
-    Ok((render(template, &record)?, template.scopes[0].table_id))
+) -> Result<ExportedRecord, Status> {
+    let loaded = data::load_record(connection, template, record_id).await?;
+    Ok(ExportedRecord {
+        xml: render(template, &loaded.record)?,
+        table_id: template.scopes[0].table_id,
+        linked_repeats: loaded.linked_repeats,
+    })
 }
 
 pub(crate) async fn export(
@@ -191,9 +202,9 @@ pub(crate) async fn export(
 ) -> Result<String, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     require_enabled(&mut tx, profile).await?;
-    let record = data::load_record(&mut tx, template, record_id).await?;
+    let loaded = data::load_record(&mut tx, template, record_id).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
-    render(template, &record)
+    render(template, &loaded.record)
 }
 
 fn imported(template: &Template, inserted: &data::Inserted) -> api::ImportedXmlRecord {

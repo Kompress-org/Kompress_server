@@ -1504,9 +1504,38 @@ pub(super) mod database {
         try_type_over(&db, profile, table, id, &[("Buyer street", "Nová 8")]).await.unwrap();
         let error = try_type_over(&db, profile, table, id, &[("Tax total", "1.00")]).await.unwrap_err();
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
-        let checked = service::check_document(&db, &api::CheckDocumentRequest {
+        let today = date(2027, 1, 10);
+        let input = api::CheckDocumentRequest {
+            profile_name: profile.into(), channel: CORRECTION_CHANNEL.into(), record_id: id,
+        };
+        let refused = service::check_document(&db, &input, None, today).await.unwrap();
+        assert_eq!(refused.freeze_state(), RowFreezeState::Open);
+        assert!(!refused.can_send);
+        assert!(refused.issues.iter().any(|issue| issue.severity() == api::Severity::Error
+            && issue.message == crate::i18n::text("server-invoice-original-required")));
+
+        // A manual lock cannot bypass the same rule on Send.
+        let revision = values(&db, profile, table, id, &["row_revision"]).await[0].parse().unwrap();
+        let lock = crate::tables_data::freeze_row(&db, profile, table, id, revision, None, "").await.unwrap();
+        let send = service::send_document(&db, &api::SendDocumentRequest {
             profile_name: profile.into(), channel: CORRECTION_CHANNEL.into(), record_id: id, ..Default::default()
-        }, None, date(2027, 1, 10)).await.unwrap();
+        }, None, today).await.unwrap();
+        assert!(send.delivery.is_none() && !send.check.unwrap().can_send);
+        crate::tables_data::unfreeze_row(&db, profile, table, id, lock.row_revision, None, "").await.unwrap();
+
+        let (endpoint, _) = sapi_stub(Box::new(access_point)).await;
+        service::put_channel(&db, api::Channel {
+            profile_name: profile.into(), ..outgoing_sapi_channel(endpoint)
+        }).await.unwrap();
+        let original = service::check_document(&db, &api::CheckDocumentRequest {
+            profile_name: profile.into(), channel: CHANNEL.into(), record_id: invoice,
+        }, None, today).await.unwrap();
+        assert!(original.can_send, "{:?}", original.issues);
+        let sent = service::send_document(&db, &api::SendDocumentRequest {
+            profile_name: profile.into(), channel: CHANNEL.into(), record_id: invoice, ..Default::default()
+        }, None, today).await.unwrap();
+        assert_eq!(sent.delivery.unwrap().status(), api::DeliveryStatus::Accepted);
+        let checked = service::check_document(&db, &input, None, today).await.unwrap();
         assert!(checked.can_send, "{:?}", checked.issues);
         if let Some(report) = checked.official_validation {
             assert!(report.issues.iter().all(|issue| issue.severity() != api::Severity::Error), "{report:?}");

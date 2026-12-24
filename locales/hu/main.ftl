@@ -3230,6 +3230,7 @@ server-postman-track = Válasszon a szolgáltató által átvett küldeményt ol
 server-local-validators-invalid = A listán szereplő ellenőrzőprogramokat legfeljebb egyszer válassza ki. A helyi ellenőrzéshez legalább egy programot ki kell választania.
 server-local-validators-changed = A helyi ellenőrzőprogramok beállításai vagy a lista megváltozott. Töltse be újra a beállításokat, és próbálja újra.
 server-invoice-retired = Ellenőrzés vagy küldés előtt állítsa vissza a rekordot.
+server-invoice-original-required = A tételek átvételéhez kapcsoljon hozzá a szolgáltató által elfogadott eredeti számlát.
 server-invoice-check-first = Küldés előtt ellenőrizze a rekordot.
 server-invoice-waiting = A rekord zárolása nem oldható fel, amíg a szolgáltató meg nem erősíti a küldés eredményét.
 server-invoice-provider-rejected = A szolgáltató az ellenőrzés során elutasította a számlát. A számlát nem küldtük el.

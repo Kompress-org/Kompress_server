@@ -29,6 +29,10 @@ reason and use **Unlock** to correct it and send it again with the same
 number. Approval of the books also seals records permanently. You can
 still send an unsent record sealed this way, but cannot unlock it.
 
+A correction (384) reuses the original invoice’s lines and VAT. The
+provider must have accepted the original before you can check and send
+the correction. A credit note has its own lines.
+
 If the server stops after saving the provider’s answer, the next Check,
 Send, Receive or Reconcile in the profile finishes the lock change.
 

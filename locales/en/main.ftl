@@ -3230,6 +3230,7 @@ server-postman-track = Select an accepted delivery on a channel that supports tr
 server-local-validators-invalid = Select each listed validator at most once. Local checks require at least one selected validator.
 server-local-validators-changed = The local validator settings or list changed. Reload the settings and try again.
 server-invoice-retired = Restore the record before checking or sending it.
+server-invoice-original-required = Link an original invoice that the provider has accepted before reusing its lines.
 server-invoice-check-first = Check the record before sending it.
 server-invoice-waiting = You cannot unlock the record until the provider confirms the outcome.
 server-invoice-provider-rejected = The provider rejected this invoice during validation. No invoice was sent.

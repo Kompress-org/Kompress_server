@@ -795,6 +795,21 @@ pub(super) enum StandaloneDispatch {
     Unresolved,
 }
 
+pub(super) async fn accepted(
+    connection: &mut PgConnection,
+    schema_id: i64,
+    table_id: i64,
+    record_id: Option<i64>,
+) -> Result<bool, Status> {
+    let Some(record_id) = record_id else { return Ok(false) };
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM einvoicing_deliveries
+                        WHERE schema_id = $1 AND source_table_id = $2 AND record_id = $3
+                          AND NOT retried AND status = 'accepted')",
+    ).bind(schema_id).bind(table_id).bind(record_id)
+    .fetch_one(connection).await.map_err(crate::error::database)
+}
+
 /// iPoštár retry uses the XML itself as the request body. The reservation
 /// checks the same route, digests and deadline again before claiming its key.
 pub(super) async fn standalone_dispatch(
