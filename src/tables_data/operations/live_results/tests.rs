@@ -494,6 +494,51 @@ fn yen(amount: &str) -> CellWrite {
     cell(Kind::Money(Money { amount: amount.into(), currency: "JPY".into() }))
 }
 
+async fn check_locked_total(
+    f: &Fixture,
+    mut columns: Vec<ColumnDefinition>,
+    field: &str,
+    before: CellWrite,
+    after: CellWrite,
+) {
+    let mut price = row_money("price");
+    price.row_currency.as_mut().unwrap().column = "price_unit".into();
+    columns.push(price);
+    f.define("line", columns).await;
+    f.formula("line", "total", r#"(steel_get_column "price")"#).await;
+    let line = f.insert("line", vec![(field, before), ("price_unit", text("EUR")), ("price", eur("10.50"))]).await;
+    let total = f.physical("line", "total").await;
+    f.lock("line", line, RowLockLevel::Columns, vec![total]).await;
+    let error = f.try_update("line", line, vec![(field, after.clone())]).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-row-currency-amount-stale");
+    assert_eq!(f.read("line", line, "total").await, "10.50");
+
+    f.unlock("line", line).await;
+    f.update("line", line, vec![(field, after), ("price_unit", text("JPY")), ("price", yen("11"))]).await;
+    assert_eq!(f.read("line", line, "total").await, "11");
+}
+
+#[sqlx::test(migrations = false)]
+async fn changing_currency_cannot_relabel_a_locked_total(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    check_locked_total(&f, vec![row_money("total")], "denomination", text("EUR"), text("JPY")).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn changing_invoice_cannot_relabel_a_locked_total(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("invoice", vec![column("currency", "currency")]).await;
+    let euros = f.insert("invoice", vec![("currency", text("EUR"))]).await;
+    let yen = f.insert("invoice", vec![("currency", text("JPY"))]).await;
+    let mut total = row_money("total");
+    let currency = total.row_currency.as_mut().unwrap();
+    currency.fill = common::proto::kompress::common::CurrencyFill::LockedToSource.into();
+    currency.source_link_column = "invoice".into();
+    currency.source_column = "currency".into();
+    let columns = vec![column("invoice", "link(invoice)"), total];
+    check_locked_total(&f, columns, "invoice", link(euros), link(yen)).await;
+}
+
 #[sqlx::test(migrations = false)]
 async fn row_currency_aggregates_follow_edits_and_reject_mixed_rows(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
