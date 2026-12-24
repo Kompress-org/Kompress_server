@@ -78,9 +78,6 @@ CREATE TABLE einvoicing_deliveries (
     http_status INTEGER NOT NULL DEFAULT 0,
     response TEXT NOT NULL DEFAULT '',
     document_sha256 TEXT NOT NULL,
-    invoice_number_key TEXT,
-    invoice_issue_date DATE,
-    corrects_xml_sha256 TEXT,
     provider_document_id TEXT NOT NULL DEFAULT '',
     xml TEXT NOT NULL DEFAULT '',
     archive_requested BOOLEAN NOT NULL DEFAULT FALSE,
@@ -89,16 +86,6 @@ CREATE TABLE einvoicing_deliveries (
 );
 
 CREATE INDEX einvoicing_deliveries_record_idx ON einvoicing_deliveries (channel_id, record_id);
-
-CREATE INDEX einvoicing_delivery_invoice_reference
-    ON einvoicing_deliveries (schema_id, invoice_number_key, invoice_issue_date)
-    WHERE invoice_number_key IS NOT NULL;
-
--- A correction keeps its own number even when sent via another mapping or record.
-CREATE UNIQUE INDEX einvoicing_correction_send_idx
-    ON einvoicing_deliveries (schema_id, invoice_number_key)
-    WHERE corrects_xml_sha256 IS NOT NULL AND NOT retried
-      AND status IN ('pending', 'accepted', 'failed', 'unconfirmed');
 
 -- A new layout or channel is still the same invoice. Reserve the send
 -- before calling the provider, including while its answer is uncertain.

@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 use tonic::Status;
 use uuid::Uuid;
 
-use super::template::{Template, Value};
+use super::template::Template;
 use super::write::Record;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
@@ -244,30 +244,6 @@ pub(crate) async fn load_record(
         .into_iter()
         .next()
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-60de363f3674"))?;
-    let mut records = loader.records(connection, 0, vec![(id, values)]).await?;
-    Ok(records.remove(0))
-}
-
-/// Project just the direct child text of a locked row through the same
-/// links as a live export, without rereading the updated row.
-pub(crate) async fn root_text_record(
-    connection: &mut PgConnection,
-    template: &Template,
-    id: i64,
-    row: &PhysicalRow<Cell>,
-) -> Result<Record, Status> {
-    let mut loader = Loader {
-        template,
-        readers: HashMap::new(),
-    };
-    let values = template.root.children.iter().filter_map(|element| {
-        let input = match element.text.export.as_ref()? {
-            Value::Column { physical, .. } => physical,
-            Value::Linked { via, .. } => via,
-            Value::Constant(_) => return None,
-        };
-        row.get(input).map(|value| (input.clone(), value.to_string()))
-    }).collect();
     let mut records = loader.records(connection, 0, vec![(id, values)]).await?;
     Ok(records.remove(0))
 }

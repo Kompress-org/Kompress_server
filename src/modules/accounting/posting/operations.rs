@@ -1,8 +1,6 @@
 //! Automatic posting for the accounting workflow.
 
 use crate::modules::accounting::accounts::tracking::record_journal_lines;
-use crate::catalog::shared::cell::Cell;
-use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::column_types::stored_decimal::StoredDecimal;
 use jiff::civil::Date;
@@ -133,7 +131,7 @@ pub async fn post_after_insert(
         return Ok(PostingOutput::default());
     };
     post_source(tx, schema_id, table_definition_id, source_record_id, source_row_revision,
-        &definition, None, SourceChange::Edit, None).await
+        &definition, None, SourceChange::Edit).await
 }
 
 async fn post_source(
@@ -145,13 +143,7 @@ async fn post_source(
     definition: &AccountingColumns,
     original: Option<(i64, IsoMoney)>,
     change: SourceChange,
-    previous: Option<&PhysicalRow<Cell>>,
 ) -> Result<PostingOutput, Status> {
-    if crate::modules::einvoicing::nonfinancial_correction(
-        tx, schema_id, table_definition_id, source_record_id, previous,
-    ).await? {
-        return Ok(PostingOutput::default());
-    }
     let stored_columns = column_repo::by_table(&mut **tx, table_definition_id).await?;
     let resolved = ResolvedAccountingColumns::resolve(
         table_definition_id,
@@ -264,17 +256,9 @@ pub async fn repost_after_update(
     table_definition_id: i64,
     source_record_id: i64,
     source_row_revision: i64,
-    previous: Option<&PhysicalRow<Cell>>,
     change: SourceChange,
 ) -> Result<PostingOutput, Status> {
     let Some(definition) = accounting_columns(tx, table_definition_id).await? else {
-        // A header without its own posting rule can still change the
-        // accounting treatment of its lines.
-        if change != SourceChange::Unchanged {
-            crate::modules::einvoicing::nonfinancial_correction(
-                tx, schema_id, table_definition_id, source_record_id, previous,
-            ).await?;
-        }
         return Ok(PostingOutput::default());
     };
     let relations = resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
@@ -294,7 +278,7 @@ pub async fn repost_after_update(
         money_from_decimal(row.amount.0, &row.currency).map(|amount| (row.journal_book_id, amount))
     }).transpose().map_err(crate::error::internal)?;
     post_source(tx, schema_id, table_definition_id, source_record_id, source_row_revision,
-        &definition, original, change, previous).await
+        &definition, original, change).await
 }
 
 /// Rebuild a posted account's path from the id the source row references.

@@ -415,9 +415,7 @@ pub(crate) async fn invoice_revision_on(
     let frozen = sqlx::query_as::<_, FrozenInvoiceXml>(
         "SELECT invoice_xml AS xml, invoice_xml_sha256 AS xml_sha256, invoice_channel_id AS channel_id,
                 invoice_channel AS channel, invoice_routing_sha256 AS routing_sha256,
-                invoice_validation AS validation, invoice_validation_sha256 AS validation_sha256,
-                invoice_number_key AS number_key, invoice_issue_date AS issue_date, corrects_xml_sha256,
-                invoice_correction AS correction, invoice_correction_sha256 AS correction_sha256
+                invoice_validation AS validation, invoice_validation_sha256 AS validation_sha256
          FROM doc_draft_cycles
          WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3
            AND finalized_at IS NOT NULL AND discarded_at IS NULL",
@@ -494,9 +492,7 @@ async fn mark_finalized(
         "UPDATE doc_draft_cycles SET finalized_at = CURRENT_TIMESTAMP, issued_sources = $4,
              issued_output = $5, output_sha256 = $6, invoice_xml = $7, invoice_xml_sha256 = $8,
              invoice_channel_id = $9, invoice_channel = $10, invoice_routing_sha256 = $11,
-             invoice_validation = $12, invoice_validation_sha256 = $13,
-             invoice_number_key = $14, invoice_issue_date = $15, corrects_xml_sha256 = $16,
-             invoice_correction = $17, invoice_correction_sha256 = $18
+             invoice_validation = $12, invoice_validation_sha256 = $13
          WHERE schema_id = $1 AND document_run_id = $2 AND last_revision = $3
            AND finalized_at IS NULL AND discarded_at IS NULL RETURNING finalized_at",
     ).bind(context.schema_id).bind(draft.document_run_id).bind(draft.version_number)
@@ -506,11 +502,6 @@ async fn mark_finalized(
         .bind(invoice.map(|value| &value.routing_sha256))
         .bind(invoice.and_then(|value| value.validation.as_deref()))
         .bind(invoice.and_then(|value| value.validation_sha256.as_deref()))
-        .bind(invoice.and_then(|value| value.number_key.as_deref()))
-        .bind(invoice.and_then(|value| value.issue_date))
-        .bind(invoice.and_then(|value| value.corrects_xml_sha256.as_deref()))
-        .bind(invoice.and_then(|value| value.correction.as_deref()))
-        .bind(invoice.and_then(|value| value.correction_sha256.as_deref()))
         .fetch_one(&mut **tx).await?;
     // Links to doc_runs pin the issue number, independent of the number of draft saves.
     if draft.document_version == 1 {

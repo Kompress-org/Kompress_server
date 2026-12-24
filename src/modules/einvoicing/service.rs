@@ -137,7 +137,6 @@ struct Prepared {
     record_id: i64,
     xml: String,
     checked: Checked,
-    evidence: review::Evidence,
     issued_validation: Option<super::local_validation::Report>,
     already_sent: bool,
     review_sha256: String,
@@ -150,7 +149,7 @@ impl Prepared {
             && self.table_id == other.table_id && self.record_id == other.record_id
             && self.source_table_ids == other.source_table_ids
             && self.source == other.source && self.xml == other.xml
-            && self.evidence == other.evidence && self.review_sha256 == other.review_sha256
+            && self.review_sha256 == other.review_sha256
     }
 
     fn response(&self) -> api::CheckDocumentResponse {
@@ -173,7 +172,6 @@ impl Prepared {
             review_sha256: self.review_sha256.clone(),
             official_validation: self.checked.official.as_ref().map(|report| report.to_proto()),
             issued_official_validation: self.issued_validation.as_ref().map(|report| report.to_proto()),
-            correction: self.evidence.correction.as_ref().map(|correction| correction.to_proto()),
             requires_provider_validation: self.channel.as_ref()
                 .is_some_and(|channel| channel.protocol.postman().is_some()),
             provider_findings_omitted: 0,
@@ -186,8 +184,6 @@ impl Prepared {
                 message: crate::i18n::text("server-postman-disabled"),
             }.to_proto());
         }
-        // Only a draft can still be issued for download. A standalone
-        // correction review authorizes submission, never issuance.
         if self.checked.requires_provider && let Some(channel) = &self.channel
             && channel.protocol == Protocol::HttpPost
         {
@@ -218,7 +214,7 @@ fn provider_validation_follows_the_prepared_channel_for_drafts_and_issues() {
         }),
         xml: "<Invoice/>".into(),
         checked: Checked { issues: vec![], due_date: None, requires_provider: true, official: None },
-        evidence: Default::default(), issued_validation: None, already_sent: false, review_sha256: "draft".into(),
+        issued_validation: None, already_sent: false, review_sha256: "draft".into(),
         source: DocumentSource::Draft,
     };
     assert!(prepared.response().requires_provider_validation);
@@ -281,23 +277,18 @@ async fn prepare(
             // bytes survive a disabled module, deleted channel or new routing.
             let modules = crate::capabilities::for_profile_on(tx, profile).await?;
             let channel = storage::find_channel(tx, schema_id, channel_name).await?;
-            let (mut checked, evidence) = if modules.contains(super::ID) && modules.contains(xml::ID)
+            let mut checked = if modules.contains(super::ID) && modules.contains(xml::ID)
                 && let Some(channel) = &channel
                 && saved.routed_to(channel)?
             {
                 let (_, format) = storage::load_format(tx, &channel.format).await?;
-                let (mut checked, document) = review::validate(channel, &format, &saved.xml, today)?;
-                let evidence = review::evidence(tx, review::Sources {
-                    schema_id, table_id, record_id, tables: &source_table_ids,
-                }, &document, &saved.xml, &mut checked, Some(&saved),
-                    review::Records::Snapshot(&channel.mapping, &snapshot.source_records)).await?;
-                (checked, evidence)
+                review::validate(channel, &format, &saved.xml, today)?
             } else {
                 let message = "the issued invoice's delivery channel was removed or changed";
                 if operation == Operation::Send {
                     return Err(invalid_channel(message));
                 }
-                let checked = Checked {
+                Checked {
                     issues: vec![Issue {
                         severity: Severity::Error,
                         path: channel_name.to_string(),
@@ -306,8 +297,7 @@ async fn prepare(
                     due_date: None,
                     official: None,
                     requires_provider: false,
-                };
-                (checked, review::Evidence { correction: saved.saved_correction()?, ..Default::default() })
+                }
             };
             if snapshot.history.iter().any(|edition| edition.finalized && edition.last_revision > snapshot.version_number) {
                 checked.issues.push(Issue {
@@ -321,7 +311,7 @@ async fn prepare(
             }
             return Ok(Prepared {
                 schema_id, channel, table_id, source_table_ids, record_id, xml: saved.xml, checked, already_sent,
-                review_sha256: String::new(), source: DocumentSource::Issued(snapshot.finalized_at), issued_validation, evidence,
+                review_sha256: String::new(), source: DocumentSource::Issued(snapshot.finalized_at), issued_validation,
             });
         }
         if operation == Operation::Send {
@@ -335,7 +325,7 @@ async fn prepare(
         return Ok(Prepared {
             schema_id, channel: Some(channel), table_id, source_table_ids, record_id, xml: preview.invoice.xml,
             checked: preview.checked, already_sent, review_sha256: preview.review_sha256, source: DocumentSource::Draft,
-            issued_validation: None, evidence: preview.evidence,
+            issued_validation: None,
         });
     }
     let schema_id = require_enabled(tx, profile).await?;
@@ -347,16 +337,12 @@ async fn prepare(
         std::iter::once(scope.table_id).chain(scope.linked.iter().map(|(_, table)| table.id))
     }).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     let (xml, table_id) = xml::service::export_template_on(tx, schema_id, &template, record_id).await?;
-    let (mut checked, document) = review::validate(&channel, &format, &xml, today)?;
-    let evidence = review::evidence(tx, review::Sources {
-        schema_id, table_id, record_id, tables: &source_table_ids,
-    }, &document, &xml, &mut checked, None, review::Records::Live(&template)).await?;
+    let mut checked = review::validate(&channel, &format, &xml, today)?;
     delivery_readiness(&channel, &mut checked, Severity::Error);
     let dispatch = storage::standalone_dispatch(tx, schema_id, &channel, record_id, &xml).await?;
     if dispatch == StandaloneDispatch::Unresolved {
         checked.issues.push(unresolved_delivery(&channel));
     }
-    let review_sha256 = evidence.standalone_review(schema_id, record_id, &channel, &format, &xml, &checked)?;
     Ok(Prepared {
         schema_id,
         channel: Some(channel),
@@ -365,10 +351,9 @@ async fn prepare(
         record_id,
         xml,
         checked,
-        evidence,
         issued_validation: None,
         already_sent: dispatch != StandaloneDispatch::Ready,
-        review_sha256,
+        review_sha256: String::new(),
         source: DocumentSource::Standalone,
     })
 }
@@ -427,16 +412,6 @@ pub(crate) async fn send_document(
     let unsent = |check| api::SendDocumentResponse { check: Some(check), delivery: None, archive_id: None };
     let (mut tx, prepared) = prepare_send(db, request, today).await?;
     let mut check = prepared.response();
-    // Both directions matter. A live correction could have been replaced
-    // with an ordinary invoice after review, or the other way round.
-    if request.correction_review_sha256 != prepared.review_sha256 {
-        check.can_send = false;
-        check.issues.push(Issue {
-            severity: Severity::Error,
-            path: "cbc:InvoiceTypeCode".into(),
-            message: crate::i18n::text("server-correction-review"),
-        }.to_proto());
-    }
     if blocked(&check) {
         return Ok(unsent(check));
     }
@@ -504,7 +479,6 @@ pub(crate) async fn send_document(
             schema_id: prepared.schema_id,
             table_id: prepared.table_id,
             source_table_ids: &prepared.source_table_ids,
-            evidence: prepared.evidence,
             request_sha256: &request_sha256,
             revision: request.document_revision.as_ref(),
             xml: &prepared.xml,

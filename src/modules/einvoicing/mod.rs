@@ -13,7 +13,6 @@
 pub(crate) mod archive;
 mod blueprint;
 mod capability;
-mod correction;
 mod format;
 pub mod grpc;
 mod local_validation;
@@ -29,7 +28,6 @@ mod transport;
 mod ubl;
 
 pub(crate) use capability::EinvoicingCapability;
-pub(crate) use correction::posting::nonfinancial as nonfinancial_correction;
 use local_validation::LocalValidators;
 pub(crate) use review::{FrozenInvoiceXml, InvoiceIssue};
 

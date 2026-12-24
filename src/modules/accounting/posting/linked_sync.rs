@@ -233,7 +233,7 @@ async fn sync_affected_table(
     sync_headers(tx, &target, &mut repost).await?;
     for record_id in repost {
         let output = repost_after_update(tx, target.schema_id, target.table_definition_id,
-            record_id, target.rows[&record_id], None, SourceChange::Edit).await?;
+            record_id, target.rows[&record_id], SourceChange::Edit).await?;
         amounts.extend(output.changed);
     }
     Ok(())

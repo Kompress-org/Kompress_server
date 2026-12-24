@@ -11,8 +11,8 @@ never switches providers after an error.
 | HTTP POST | Custom headers | Send only | HTTP result |
 
 Both digital postmen must validate the exact XML before submission. Use
-HTTP POST only for independent XML contracts. Peppol Billing documents and
-UBL type 384 corrections require a digital postman.
+HTTP POST only for independent XML contracts. Peppol Billing documents
+require a digital postman.
 
 ## Set up iPoštár
 
@@ -245,44 +245,6 @@ original invoice number is mandatory. Send the credit note within
 For goods returned on 3 February that is 15 March. Kompress does not
 know that day, so it does not warn about this deadline. It also does not
 check that you return no more than you sold.
-
-## Sending a Slovak non-financial correction
-
-Create a separate invoice row with its own number and issue date. Set
-`Type code` to `384`, enter the 380 invoice's `Original invoice number`
-(BT-25) and optionally its `Original issue date` (BT-26). The SK preset
-maps these to the invoice document reference under `cac:BillingReference`.
-Add the same fields to custom mappings. Keep the original row intact.
-
-The optional `Payment provider ID` field (BT-86) accepts a BIC or clearing
-code. Leave it empty to omit the bank branch from the XML. The correction
-review flags changes to this field separately from the IBAN.
-
-The server uses the configured UBL mapping to keep type 384 rows and their
-mapped repeating lines out of automatic journal posting. A row already
-posted to a journal cannot be converted into a correction. The server
-also blocks conflicting outbound mappings and attempts to post an issued
-or submitted correction as an ordinary invoice. You can edit a draft
-correction and change its type while it is empty. Once it contains lines
-with automatic posting rules, changing it to an ordinary invoice would
-leave those lines unposted. Kompress blocks that change. Create a separate
-invoice instead.
-
-Kompress compares the correction against exactly one issued 380 XML or
-accepted standalone 380 send in this profile. Both parties must be Slovak
-and their electronic addresses must match. Use the same source table and
-include all original source tables in the current authorized selection.
-Missing or ambiguous originals, changed amounts and unsupported changes
-block the correction. Review each before and after value, especially any
-bank details, before issuing or sending.
-
-Issuing a document freezes the comparison and original XML digest with
-the new revision. For a standalone send, pass the checked
-`review_sha256` in `correction_review_sha256`. Changes to the XML,
-destination, format or comparison require another review. The optional local
-report cannot authorize a correction or invalidate a completed review. After
-provider validation the server checks the original and the changes again
-before reserving the delivery.
 
 ## Recovering an outgoing submission
 
