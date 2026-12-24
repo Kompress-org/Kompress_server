@@ -52,8 +52,8 @@ async fn set_column_ledger_postings_attempt(
     }
 
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
-    // The row scan must see writes that committed while the definition lock was waiting.
-    let mut tx = write_transaction::begin_read_committed(db_pool).await?;
+    // A row saved while this waits for the definition is a conflict, and one of the two is repeated.
+    let mut tx = write_transaction::begin(db_pool).await?;
     let resolved = resolve_visible_table(&mut *tx, &profile_name, &table_name).await?;
     let table = sqlx::query_as!(
         PostingTable,

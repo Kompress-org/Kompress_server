@@ -1102,6 +1102,7 @@ mod tests {
         let context = RowContext {
             table: TableContext { schema_id: schema, profile_name: "correction_books", table_definition_id: table,
                 table_name: "source", qualified_table: "correction_books.source" },
+            result_refresh: false,
             mutation: RowMutation::Update, record_id: Some(1), revision: 1, actor_id: Some(actor),
             previous: None, changes: None, options: None,
         };

@@ -43,6 +43,8 @@ struct TableReaders {
     sums: Vec<SumReader>,
     model: DerivedModel,
     rate: Option<RateColumns>,
+    /// The column each amount in the currency of its row takes that currency from.
+    currencies: Vec<(String, String)>,
     local: BTreeMap<String, BTreeSet<Output>>,
     origins: BTreeMap<Output, ContributionOrigin>,
     postings: BTreeMap<Output, Vec<Posting>>,
@@ -212,7 +214,11 @@ impl Readers {
                         dirty.lookup_only |= change.lookup_only;
                         if output == Output::Rate && let Changed::Columns(columns) = &change.changed {
                             let rate = readers.rate.as_ref().unwrap();
-                            let input = if columns.contains(&rate.currency) { RateInput::Currency } else { RateInput::Refresh };
+                            let input = if columns.contains(&rate.currency) {
+                                RateInput::Currency { date_supplied: false, rate_supplied: false }
+                            } else {
+                                RateInput::Refresh
+                            };
                             dirty.rate_input = dirty.rate_input.max(input);
                         }
                     }
@@ -327,7 +333,12 @@ impl TableReaders {
         if let Some(rate) = &self.rate {
             generated.retain(|name| columns.contains(name) || (name != &rate.rate && name != &rate.date));
         }
-        Ok(with_derived(&self.model, generated))
+        let mut columns = with_derived(&self.model, generated);
+        // The same number in another currency is another amount.
+        let amounts = self.currencies.iter().filter(|(input, _)| columns.contains(input))
+            .map(|(_, amount)| amount.clone()).collect::<Vec<_>>();
+        columns.extend(amounts);
+        Ok(with_derived(&self.model, columns))
     }
 }
 
@@ -375,12 +386,8 @@ fn with_derived(model: &DerivedModel, mut columns: BTreeSet<String>) -> BTreeSet
 }
 
 async fn load(tx: &mut Transaction<'_, Postgres>, table: i64) -> Result<TableReaders, Status> {
-    let (name, has_rate): (String, bool) = sqlx::query_as(
-        "SELECT table_name, EXISTS (SELECT 1 FROM table_definition_columns
-                                    WHERE table_definition_id = $1 AND generated_role = $2)
-         FROM active_table_definitions WHERE id = $1",
-    ).bind(table).bind(crate::table_definition::models::companion_role::EXCHANGE_RATE)
-        .fetch_one(&mut **tx).await.map_err(internal)?;
+    let name = sqlx::query_scalar("SELECT table_name FROM active_table_definitions WHERE id = $1")
+        .bind(table).fetch_one(&mut **tx).await.map_err(internal)?;
     let rows: Vec<(i64, i64, String, Option<String>, Option<String>)> = sqlx::query_as(
         "SELECT link.column_id, reader.id, link_column.physical_name,
                 dependency.context_info ->> 'column', script.target_column
@@ -439,13 +446,14 @@ async fn load(tx: &mut Transaction<'_, Postgres>, table: i64) -> Result<TableRea
     let graph = DependencyGraph::load(tx, &[table], GraphScope::Owned).await?;
     let model = graph.model(table)?;
     let mut local = BTreeMap::<String, BTreeSet<Output>>::new();
-    let mappings = if has_rate || !graph.scripts.is_empty() {
-        crate::catalog::shared::column_mapping::load_table_column_mappings(
-            &mut **tx, table, &[],
-        ).await.map_err(internal)?
-    } else {
-        Vec::new()
-    };
+    let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
+        &mut **tx, table, &[],
+    ).await.map_err(internal)?;
+    let currencies = mappings.iter().filter_map(|column| {
+        let input = column.row_currency.stored_currency_column()
+            .or_else(|| column.row_currency.amount_source().map(|source| source.link_column.as_str()))?;
+        Some((input.to_owned(), column.physical_name.clone()))
+    }).collect::<Vec<_>>();
     let rate = RateColumns::from_mappings(&mappings)?;
     if let Some(rate) = &rate {
         for input in [&rate.currency, &rate.basis] {
@@ -461,11 +469,8 @@ async fn load(tx: &mut Transaction<'_, Postgres>, table: i64) -> Result<TableRea
         let output = Output::Script(script.target_column.clone());
         origins.insert(output.clone(), ContributionOrigin::Script(script.id));
         // A result in the currency of its row is written again in another one.
-        let currency = mappings.iter().find(|column| column.physical_name == script.target_column)
-            .and_then(|column| column.row_currency.stored_currency_column()
-                .or_else(|| column.row_currency.amount_source().map(|source| source.link_column.as_str())));
-        if let Some(input) = currency {
-            local.entry(input.to_owned()).or_default().insert(output.clone());
+        if let Some((input, _)) = currencies.iter().find(|(_, amount)| *amount == script.target_column) {
+            local.entry(input.clone()).or_default().insert(output.clone());
         }
         for input in model.own_row_inputs(&script.target_column) {
             local.entry(input.to_owned()).or_default().insert(output.clone());
@@ -499,7 +504,7 @@ async fn load(tx: &mut Transaction<'_, Postgres>, table: i64) -> Result<TableRea
             link: posting.link, table: posting.target_table, column: posting.target,
         });
     }
-    Ok(TableReaders { name, links, sums, model, rate, local, origins, postings })
+    Ok(TableReaders { name, links, sums, model, rate, currencies, local, origins, postings })
 }
 
 impl LinkReader {

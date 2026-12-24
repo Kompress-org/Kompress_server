@@ -9,7 +9,7 @@ pub(in crate::tables_data::operations) enum RateInput {
     #[default]
     Unchanged,
     Refresh,
-    Currency,
+    Currency { date_supplied: bool, rate_supplied: bool },
 }
 
 impl<'a> ResolvedRow<'a> {
@@ -40,12 +40,13 @@ impl<'a> ResolvedRow<'a> {
                 old(key).filter(|_| row.stored_manual.contains(key)),
             )
         };
-        let date = manual(&columns.date)?;
         let changed = |key: &str| old(key).is_none_or(|value| !value.same_value(current(key)));
-        let currency_changed = input == RateInput::Currency || changed(&columns.currency);
-        // A typed rate belongs to the currency it was typed for.
-        let rate = manual(&columns.rate)?
-            .filter(|_| row.changes.contains_key(&columns.rate) || !currency_changed);
+        let currency_changed = matches!(input, RateInput::Currency { .. }) || changed(&columns.currency);
+        // Both overrides belong to the currency they were typed for.
+        let date = manual(&columns.date)?.filter(|_| !currency_changed || row.changes.contains_key(&columns.date)
+            || matches!(input, RateInput::Currency { date_supplied: true, .. }));
+        let rate = manual(&columns.rate)?.filter(|_| !currency_changed || row.changes.contains_key(&columns.rate)
+            || matches!(input, RateInput::Currency { rate_supplied: true, .. }));
         let mode_changed =
             |key: &str, value: &Option<Cell>| row.stored_manual.contains(key) != value.is_some();
         if input == RateInput::Unchanged && !currency_changed

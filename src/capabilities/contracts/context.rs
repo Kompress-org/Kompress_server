@@ -40,6 +40,8 @@ pub(crate) enum RowPhase {
 pub(crate) struct RowContext<'a, O> {
     pub table: TableContext<'a>,
     pub mutation: RowMutation,
+    /// The after-write hook is saving results reached from another row.
+    pub result_refresh: bool,
     pub record_id: Option<i64>,
     pub revision: i64,
     pub actor_id: Option<Uuid>,
@@ -69,6 +71,7 @@ impl<T> RowContext<'_, T> {
         RowContext {
             table: self.table,
             mutation: self.mutation,
+            result_refresh: self.result_refresh,
             record_id: self.record_id,
             revision: self.revision,
             actor_id: self.actor_id,

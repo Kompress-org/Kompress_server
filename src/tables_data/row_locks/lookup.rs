@@ -181,8 +181,6 @@ pub(crate) async fn lookup_labels(
 pub(crate) enum LookupHold {
     Manual,
     Sales { table: i64, document: i64 },
-    Journal(i64),
-    JournalHeader(i64),
     Period(i64),
 }
 
@@ -197,10 +195,7 @@ pub(super) async fn capture(
         .flat_map(|(name, version)| std::iter::once(name).chain(version))
         .collect::<Vec<_>>();
     let links = links(tx, table_id).await?;
-    // A journal also holds sources whose only live inputs are sums.
-    if outputs.is_empty() && links.is_empty()
-        && !matches!(hold, LookupHold::Journal(_) | LookupHold::JournalHeader(_))
-    {
+    if outputs.is_empty() && links.is_empty() {
         return Ok(());
     }
     // Register the additional hold before reading uncaptured rows. A
@@ -273,7 +268,7 @@ pub(crate) async fn release_lookups(
     .fetch_all(tx).await.map_err(internal)
 }
 
-pub(crate) async fn holds(
+pub(super) async fn holds(
     tx: &mut PgConnection,
     schema_id: i64,
     table_id: i64,

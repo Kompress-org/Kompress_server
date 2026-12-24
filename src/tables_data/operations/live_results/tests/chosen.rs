@@ -6,7 +6,8 @@ use common::proto::kompress::accounting::{
     ConfigureAccountingPeriodRequest,
 };
 use common::proto::kompress::table_definition::{
-    AccountingDefinition, CreateCustomExchangeRatesTableRequest, ModuleScope,
+    AccountingDefinition, CreateCustomExchangeRatesTableRequest,
+    LiveWhenLockedWarning, ModuleScope, SetTableLifecyclePolicyRequest,
     SetModuleConfigurationRequest, module_scope,
 };
 
@@ -14,7 +15,6 @@ use common::proto::kompress::table_definition::{
 enum Hold {
     Frozen,
     Owner,
-    Journal,
     Period,
     Sale,
 }
@@ -36,7 +36,7 @@ impl Fixture {
         Ok(())
     }
 
-    async fn enable(&self, modules: &[&str]) {
+    pub(super) async fn enable(&self, modules: &[&str]) {
         let mut tx = self.pool.begin().await.unwrap();
         let schema = sqlx::query_scalar(
             "INSERT INTO schemas (name, accounting_currency) VALUES ($1, 'EUR') RETURNING id",
@@ -68,7 +68,7 @@ impl Fixture {
             .unwrap();
     }
 
-    async fn january(&self) -> i64 {
+    pub(super) async fn january(&self) -> i64 {
         crate::app::install_exchange_rate_sources().unwrap();
         self.enable(&["accounting", "exchange_rates"]).await;
         post_table_definition(
@@ -130,7 +130,7 @@ impl Fixture {
 async fn invoice(pool: sqlx::PgPool, hold: Hold, chosen: bool) {
     let f = Fixture::new(pool).await;
     let period = match hold {
-        Hold::Journal | Hold::Period => Some(f.january().await),
+        Hold::Period => Some(f.january().await),
         Hold::Sale => {
             f.enable(&["sales"]).await;
             None
@@ -269,7 +269,7 @@ async fn invoice(pool: sqlx::PgPool, hold: Hold, chosen: bool) {
             f.update("invoice", id, vec![("state", text("confirmed"))])
                 .await
         }
-        Hold::Journal | Hold::Period => {
+        Hold::Period => {
             let other = f.insert("customer", vec![("name", text("B"))]).await;
             let mut credit = data(other);
             credit.extend([
@@ -278,11 +278,12 @@ async fn invoice(pool: sqlx::PgPool, hold: Hold, chosen: bool) {
                 ("credit", eur("100")),
             ]);
             f.insert("invoice", credit).await;
+            let (schema, table) = f.ids("invoice").await;
             let journal_id = sqlx::query_scalar(
                 "SELECT journal_book_id FROM journal_lines
-                 WHERE source_table_definition_id = $1 AND source_record_id = $2 AND NOT deleted LIMIT 1",
+                 WHERE schema_id = $1 AND source_table_definition_id = $2 AND source_record_id = $3 AND NOT deleted LIMIT 1",
             )
-                .bind(f.ids("invoice").await.1).bind(id).fetch_one(f.pool.pool()).await.unwrap();
+            .bind(schema).bind(table).bind(id).fetch_one(f.pool.pool()).await.unwrap();
             accounting::close_journal(
                 &f.pool,
                 CloseJournalRequest {
@@ -293,18 +294,16 @@ async fn invoice(pool: sqlx::PgPool, hold: Hold, chosen: bool) {
             )
             .await
             .unwrap();
-            if hold == Hold::Period {
-                accounting::close_accounting_period(
-                    &f.pool,
-                    CloseAccountingPeriodRequest {
-                        period_id: period.unwrap(),
-                        ..Default::default()
-                    },
-                    Uuid::nil(),
-                )
-                .await
-                .unwrap();
-            }
+            accounting::close_accounting_period(
+                &f.pool,
+                CloseAccountingPeriodRequest {
+                    period_id: period.unwrap(),
+                    ..Default::default()
+                },
+                Uuid::nil(),
+            )
+            .await
+            .unwrap();
         }
     }
     let before = f.history("invoice", id).await;
@@ -336,6 +335,16 @@ async fn invoice(pool: sqlx::PgPool, hold: Hold, chosen: bool) {
         .await;
         assert_eq!(f.read("invoice", id, "unpaid").await, "100.00");
         f.choose("invoice", &["paid"]).await.unwrap();
+        if hold == Hold::Sale {
+            let (schema, table) = f.ids("invoice").await;
+            let locked: Vec<String> = sqlx::query_scalar(
+                "SELECT locked_columns FROM table_row_locks
+                 WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3 AND owner_module = 'sales'",
+            )
+            .bind(schema).bind(table).bind(id).fetch_one(f.pool.pool()).await.unwrap();
+            assert!(locked.contains(&f.physical("invoice", "unpaid").await));
+            assert!(!locked.contains(&f.physical("invoice", "paid").await));
+        }
         f.formula("invoice", "unpaid", due).await;
         f.insert("payment", pay("10")).await;
         assert_eq!(f.read("invoice", id, "paid").await, "110.00");
@@ -351,10 +360,6 @@ async fn frozen_row(pool: sqlx::PgPool) {
 #[sqlx::test(migrations = false)]
 async fn frozen_owner(pool: sqlx::PgPool) {
     invoice(pool, Hold::Owner, true).await
-}
-#[sqlx::test(migrations = false)]
-async fn closed_journal(pool: sqlx::PgPool) {
-    invoice(pool, Hold::Journal, true).await
 }
 #[sqlx::test(migrations = false)]
 async fn closed_period(pool: sqlx::PgPool) {
@@ -438,7 +443,10 @@ async fn a_journal_column_and_the_setting_exclude_each_other(pool: sqlx::PgPool)
     .unwrap();
     tx.commit().await.unwrap();
     let refused = f.choose("entry", &["number"]).await.unwrap_err();
+    assert_eq!(refused.code(), Code::InvalidArgument);
     assert_eq!(refused.message(), error.message());
+    f.formula("entry", "title", r#"(string-append "I" "1")"#).await;
+    f.choose("entry", &["title"]).await.unwrap();
 }
 
 #[sqlx::test(migrations = false)]
@@ -517,4 +525,73 @@ async fn adding_a_ledger_effect_to_a_chosen_formula_is_refused(pool: sqlx::PgPoo
         error.message(),
         crate::i18n::status(Code::InvalidArgument, "server-live-locked-column").message()
     );
+}
+
+async fn save_choice(f: &Fixture, table: &str, names: &[&str]) -> Vec<LiveWhenLockedWarning> {
+    use crate::auth::{jwt::Claims, middleware::AuthenticatedUser, rbac};
+    use crate::table_definition::{grpc::TableDefinitionService, lifecycle_policy::lifecycle_policy_to_proto};
+    use common::proto::kompress::table_definition::table_definition_server::TableDefinition;
+
+    let _ = rbac::init_rbac(f.pool.pool()).await;
+    let revision = sqlx::query_scalar("SELECT row_revision FROM table_definitions WHERE id = $1")
+        .bind(f.ids(table).await.1)
+        .fetch_one(f.pool.pool()).await.unwrap();
+    let mut request = tonic::Request::new(SetTableLifecyclePolicyRequest {
+        profile_name: PROFILE.into(),
+        table_name: table.into(),
+        policy: Some(lifecycle_policy_to_proto(TableLifecyclePolicy {
+            live_when_locked: names.iter().map(|name| name.to_string()).collect(),
+            ..Default::default()
+        })),
+        expected_row_version: revision,
+    });
+    request.extensions_mut().insert(Claims { sub: Uuid::nil(), exp: i64::MAX, iat: 0, epoch: 0 });
+    request.extensions_mut().insert(AuthenticatedUser { id: Uuid::nil(), role: rbac::SUPERADMIN.into() });
+    TableDefinitionService::new(f.pool.clone())
+        .set_table_lifecycle_policy(request).await.unwrap().into_inner().warnings
+}
+
+#[sqlx::test(migrations = false)]
+async fn locked_inputs_are_reported_on_save_and_resave(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("invoice", vec![money("Price"), money("Total"), money("Paid"), money("Unpaid")]).await;
+    f.define("payment", vec![column("invoice", "link(invoice)"), money("amount")]).await;
+    f.formula("invoice", "Total", r#"(steel_get_column "Price")"#).await;
+    f.formula("invoice", "Paid", r#"(steel_related_aggregate "sum" "payment" "amount" "payment")"#).await;
+    f.formula("invoice", "Unpaid", r#"(money-sub (steel_get_column "Total") (steel_get_column "Paid"))"#).await;
+    let warnings = save_choice(&f, "invoice", &["Unpaid"]).await;
+    let id = f.insert("invoice", vec![("Price", eur("100"))]).await;
+    let pay = |amount| vec![("invoice", link(id)), ("amount", eur(amount))];
+    f.insert("payment", pay("0")).await;
+    f.lock("invoice", id, RowLockLevel::Frozen, vec![]).await;
+    f.insert("payment", pay("100")).await;
+    assert_eq!(f.read("invoice", id, "Paid").await, "0.00");
+    assert_eq!(f.read("invoice", id, "Unpaid").await, "100.00");
+    assert_eq!(warnings, [LiveWhenLockedWarning {
+        column: "Unpaid".into(),
+        locked_inputs: vec!["Paid".into(), "Total".into()],
+    }]);
+    assert_eq!(save_choice(&f, "invoice", &["Unpaid"]).await, warnings);
+    assert!(save_choice(&f, "invoice", &["Total", "Paid", "Unpaid"]).await.is_empty());
+    assert!(save_choice(&f, "invoice", &[]).await.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn locked_inputs_include_ledgers_and_the_record_rate(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.january().await;
+    f.define("line", vec![
+        ColumnDefinition { required: true, ..column("issued", "date") },
+        row_money("Cost"),
+        exchange_rate("issued"),
+        balance("Paid"),
+        money("Due"),
+    ]).await;
+    f.formula("line", "Due", r#"(money-sub
+        (money-new "EUR" (decimal-div (money-amount (steel_get_column "Cost") "USD") (steel_get_column "rate")))
+        (steel_get_column "Paid"))"#).await;
+    assert_eq!(save_choice(&f, "line", &["Due"]).await, [LiveWhenLockedWarning {
+        column: "Due".into(),
+        locked_inputs: vec!["Paid".into(), "rate".into()],
+    }]);
 }

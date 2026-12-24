@@ -637,8 +637,67 @@ fn row_money(name: &str) -> ColumnDefinition {
     }
 }
 
+fn exchange_rate(basis: &str) -> ColumnDefinition {
+    ColumnDefinition {
+        exchange_rate: Some(common::proto::kompress::table_definition::ExchangeRateDefinition {
+            currency_column: "denomination".into(),
+            basis_date_column: basis.into(),
+        }),
+        ..column("exchange_rate", "exchange_rate")
+    }
+}
+
+fn manual_rate(rate: &str) -> CellWrite {
+    CellWrite { operation: Some(Operation::Manual(CellValue { kind: Some(Kind::Decimal(rate.into())) })) }
+}
+
 fn yen(amount: &str) -> CellWrite {
     cell(Kind::Money(Money { amount: amount.into(), currency: "JPY".into() }))
+}
+
+async fn check_locked_total(
+    f: &Fixture,
+    mut columns: Vec<ColumnDefinition>,
+    field: &str,
+    before: CellWrite,
+    after: CellWrite,
+) {
+    let mut price = row_money("price");
+    price.row_currency.as_mut().unwrap().column = "price_unit".into();
+    columns.push(price);
+    f.define("line", columns).await;
+    f.formula("line", "total", r#"(steel_get_column "price")"#).await;
+    let line = f.insert("line", vec![(field, before), ("price_unit", text("EUR")), ("price", eur("10.50"))]).await;
+    let total = f.physical("line", "total").await;
+    f.lock("line", line, RowLockLevel::Columns, vec![total]).await;
+    let error = f.try_update("line", line, vec![(field, after.clone())]).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-row-currency-amount-stale");
+    assert_eq!(f.read("line", line, "total").await, "10.50");
+
+    f.unlock("line", line).await;
+    f.update("line", line, vec![(field, after), ("price_unit", text("JPY")), ("price", yen("11"))]).await;
+    assert_eq!(f.read("line", line, "total").await, "11");
+}
+
+#[sqlx::test(migrations = false)]
+async fn changing_currency_cannot_relabel_a_locked_total(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    check_locked_total(&f, vec![row_money("total")], "denomination", text("EUR"), text("JPY")).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn changing_invoice_cannot_relabel_a_locked_total(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("invoice", vec![column("currency", "currency")]).await;
+    let euros = f.insert("invoice", vec![("currency", text("EUR"))]).await;
+    let yen = f.insert("invoice", vec![("currency", text("JPY"))]).await;
+    let mut total = row_money("total");
+    let currency = total.row_currency.as_mut().unwrap();
+    currency.fill = common::proto::kompress::common::CurrencyFill::LockedToSource.into();
+    currency.source_link_column = "invoice".into();
+    currency.source_column = "currency".into();
+    let columns = vec![column("invoice", "link(invoice)"), total];
+    check_locked_total(&f, columns, "invoice", link(euros), link(yen)).await;
 }
 
 #[sqlx::test(migrations = false)]
@@ -678,6 +737,9 @@ async fn row_currency_aggregates_follow_edits_and_reject_mixed_rows(pool: sqlx::
     assert_eq!(f.read("basket", basket, "low").await, "3");
     assert_eq!(f.read("basket", basket, "high").await, "7");
     let error = f.try_update("item", second, vec![("denomination", text("EUR")), ("price", eur("4"))]).await.unwrap_err();
+    assert!(error.message().contains("item") && error.message().contains("price"), "{error}");
+    // The same number in another currency is also a mixed sum.
+    let error = f.try_update("item", second, vec![("denomination", text("EUR")), ("price", eur("3"))]).await.unwrap_err();
     assert!(error.message().contains("item") && error.message().contains("price"), "{error}");
     f.update("item", second, vec![("price", yen("9"))]).await;
     assert_eq!(f.read("basket", basket, "total").await, "16");
@@ -926,6 +988,11 @@ async fn formulas_that_never_settle_are_refused(pool: sqlx::PgPool) {
 mod holds;
 mod history;
 mod chosen;
+mod posting;
+mod concurrent;
+mod documents;
+mod scale;
+mod journal;
 mod random;
 
 fn posted(name: &str, targets: &[(&str, &str)]) -> ColumnDefinition {
@@ -996,4 +1063,125 @@ async fn a_result_calculated_from_a_posting_is_posted_onward(pool: sqlx::PgPool)
     f.delete("line", first).await;
     f.delete("line", second).await;
     assert_eq!(f.read("invoice", invoice, "total").await, "0.00");
+}
+
+async fn try_posted_formula(f: &Fixture, table: &str, script: &str) -> Result<(), Status> {
+    post_table_script(
+        &f.pool,
+        PostTableScriptRequest {
+            table_definition_id: f.ids(table).await.1,
+            target_column: "total".into(),
+            script: script.into(),
+            enforcement: ScriptEnforcement::Strict.into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .map(|_| ())
+}
+
+fn refused_group_posting(error: Status, posting: &str) {
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-ledger-lookup-source");
+    for name in [posting, "line.group", "line.product"] {
+        assert!(error.message().contains(name), "{error}");
+    }
+}
+
+const GROUP_SUM: &str = r#"(steel_related_aggregate "sum" "line" "amount" "line")"#;
+
+async fn grouped_lines(f: &Fixture, total: ColumnDefinition, group: ColumnDefinition) {
+    f.define("wallet", vec![column("name", "text"), balance("balance")]).await;
+    f.define("summary", vec![column("wallet", "link(wallet)"), money("unit"), total]).await;
+    f.define("product", vec![column("group", "link(summary)")]).await;
+    f.define("line", vec![column("product", "link(product)"), group, money("amount")]).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn lookup_group_cannot_select_a_posted_sum(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    grouped_lines(
+        &f,
+        posted("total", &[("wallet", "balance")]),
+        linked_value("group", "product", "group"),
+    ).await;
+    let error = try_posted_formula(&f, "summary", GROUP_SUM).await.unwrap_err();
+    refused_group_posting(error, "summary.total");
+}
+
+async fn try_posting(f: &Fixture, table: &str, name: &str) -> Result<(), Status> {
+    use common::proto::kompress::table_definition::SetColumnLedgerPostingsRequest;
+    let revision = sqlx::query_scalar("SELECT row_revision FROM table_definitions WHERE id = $1")
+        .bind(f.ids(table).await.1)
+        .fetch_one(f.pool.pool()).await.unwrap();
+    crate::table_definition::set_column_ledger_postings(
+        &f.pool,
+        SetColumnLedgerPostingsRequest {
+            profile_name: PROFILE.into(),
+            table_name: table.into(),
+            column_id: f.column_id(table, name).await,
+            expected_row_version: revision,
+            ledger_postings: posted(name, &[("wallet", "balance")]).ledger_postings,
+        },
+    ).await.map(|_| ())
+}
+
+#[sqlx::test(migrations = false)]
+async fn lookup_group_cannot_gain_a_posting(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    grouped_lines(&f, money("total"), linked_value("group", "product", "group")).await;
+    f.formula("summary", "total", GROUP_SUM).await;
+    refused_group_posting(try_posting(&f, "summary", "total").await.unwrap_err(), "summary.total");
+}
+
+#[sqlx::test(migrations = false)]
+async fn lookup_group_by_formula_cannot_select_a_posted_count(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    grouped_lines(&f, posted("total", &[("wallet", "balance")]), column("group", "link(summary)")).await;
+    f.formula("line", "group", r#"(steel_get_column "product" "group")"#).await;
+    let script = r#"(money-mul (steel_get_column "unit") (steel_related_count_rows "line" "line"))"#;
+    let error = try_posted_formula(&f, "summary", script).await.unwrap_err();
+    refused_group_posting(error, "summary.total");
+}
+
+#[sqlx::test(migrations = false)]
+async fn lookup_group_mode_alone_allows_a_posted_sum(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    grouped_lines(&f, posted("total", &[("wallet", "balance")]), column("group", "link(summary)")).await;
+    f.formula("summary", "total", GROUP_SUM).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn lookup_group_cannot_select_a_copied_posting_input(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("wallet", vec![column("name", "text"), balance("balance")]).await;
+    f.define("summary", vec![money("price")]).await;
+    f.define("product", vec![column("group", "link(summary)")]).await;
+    f.define("line", vec![
+        column("product", "link(product)"),
+        ColumnDefinition { link_mode: LinkMode::Copied.into(), ..linked_value("group", "product", "group") },
+        column("wallet", "link(wallet)"),
+        posted("total", &[("wallet", "balance")]),
+    ]).await;
+    let error = try_posted_formula(&f, "line", r#"(steel_get_column "group" "price")"#)
+        .await.unwrap_err();
+    refused_group_posting(error, "line.total");
+}
+
+#[sqlx::test(migrations = false)]
+async fn lookup_group_cannot_select_a_copied_posting(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("wallet", vec![column("name", "text"), balance("balance")]).await;
+    f.define("summary", vec![money("price")]).await;
+    f.define("product", vec![column("group", "link(summary)")]).await;
+    let mut price = linked_value("price", "group", "price");
+    price.linked_value.as_mut().unwrap().mode = LinkMode::Copied.into();
+    f.define("line", vec![
+        column("product", "link(product)"),
+        ColumnDefinition { link_mode: LinkMode::Copied.into(), ..linked_value("group", "product", "group") },
+        column("wallet", "link(wallet)"),
+        price,
+    ]).await;
+    let error = try_posting(&f, "line", "price").await.unwrap_err();
+    refused_group_posting(error, "line.price");
 }

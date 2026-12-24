@@ -1,5 +1,4 @@
 mod double_entry;
-mod holds;
 mod journal;
 mod linked_sync;
 mod operations;
@@ -16,6 +15,6 @@ pub(crate) use journal::{
 };
 pub(crate) use linked_sync::sync_after_parent_update;
 pub(crate) use operations::require_accounting_amounts_until;
-pub use operations::{AmountChange, PostingOutput, post_after_insert, repost_after_update, reverse_source_lines};
+pub use operations::{AmountChange, PostingOutput, SourceChange, post_after_insert, repost_after_update, reverse_source_lines};
 
 pub(crate) use crate::modules::accounting::accounts::AccountNumber;

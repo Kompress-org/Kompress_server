@@ -4,6 +4,7 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::DocumentFormat;
+use crate::tables_data::write_transaction;
 
 #[derive(Clone, Debug)]
 pub struct DocumentTemplateVersionInput {
@@ -65,16 +66,18 @@ pub async fn register_document_template_version(
     db: &PgPool,
     input: DocumentTemplateVersionInput,
 ) -> Result<DocumentTemplateVersionRow> {
-    let mut tx = db.begin().await?;
-    require_available(&mut tx, input.format).await?;
-    let version = register_on(&mut tx, input).await?;
-    tx.commit().await?;
-    Ok(version)
+    write_transaction::retry(|| async {
+        let mut tx = write_transaction::begin(db).await?;
+        require_available(&mut tx, input.format).await.map_err(super::repo::status)?;
+        let version = register_on(&mut tx, &input).await.map_err(super::repo::status)?;
+        write_transaction::commit(tx, input.created_by).await?;
+        Ok(version)
+    }).await.map_err(Into::into)
 }
 
 pub(crate) async fn register_on(
     connection: &mut PgConnection,
-    input: DocumentTemplateVersionInput,
+    input: &DocumentTemplateVersionInput,
 ) -> Result<DocumentTemplateVersionRow> {
     let name = input.template_name.trim();
     if name.is_empty() || name.len() > 512 {

@@ -2,6 +2,7 @@ use common::field_type::FieldType;
 use crate::table_definition::models::TableDefinitionRequest;
 use crate::capabilities::contracts::ModuleColumnRole;
 use crate::db::DatabaseContext;
+use crate::tables_data::write_transaction;
 use common::alias::{canonical_alias, canonical_table_name};
 use common::proto::kompress::table_definition::{
     ApplyInvoiceTemplateTableRequest, CreateInvoiceTemplateTableRequest,
@@ -29,6 +30,13 @@ pub async fn apply_invoice_template_table(
     db_pool: &DatabaseContext,
     request: ApplyInvoiceTemplateTableRequest,
 ) -> Result<CreateInvoiceTemplateTableResponse, Status> {
+    write_transaction::retry(|| apply_invoice_template_table_attempt(db_pool, request.clone())).await
+}
+
+async fn apply_invoice_template_table_attempt(
+    db_pool: &DatabaseContext,
+    request: ApplyInvoiceTemplateTableRequest,
+) -> Result<CreateInvoiceTemplateTableResponse, Status> {
     let selected_template_name = request.template_name.trim();
     if selected_template_name.is_empty() {
         return Err(crate::i18n::status(
@@ -43,10 +51,7 @@ pub async fn apply_invoice_template_table(
         ));
     }
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
+    let mut tx = write_transaction::begin(db_pool).await?;
     let profile_name =
         crate::table_definition::operations::post_table_definition::validate_user_profile(
             &request.profile_name,
@@ -79,7 +84,7 @@ pub async fn apply_invoice_template_table(
     let contract = format.fields(&template.source_code)?;
     if request.tables.is_empty() && request.field_bindings.is_empty() {
         apply_layout_revision(&mut tx, &profile_name, &template, &contract).await?;
-        schema_change.commit(tx).await.map_err(crate::error::internal)?;
+        write_transaction::commit_schema(tx, None, schema_change).await?;
         return Ok(CreateInvoiceTemplateTableResponse {
             success: true,
             tables: Vec::new(),
@@ -175,9 +180,7 @@ pub async fn apply_invoice_template_table(
     )
     .await?;
 
-    schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
-    })?;
+    write_transaction::commit_schema(tx, None, schema_change).await?;
     Ok(CreateInvoiceTemplateTableResponse {
         success: true,
         tables,

@@ -250,6 +250,7 @@ pub(super) struct Saving<'a> {
     outputs: BTreeSet<Output>,
     readers: &'a Readers,
     rate_supplied: bool,
+    date_supplied: bool,
     pub(super) changed: BTreeSet<String>,
     pub(super) effects: Vec<(i64, crate::steel::builtins::functions::ScriptLedgerEffects)>,
     pub(super) projections: Vec<super::link_projections::ProjectionWrite>,
@@ -267,6 +268,7 @@ impl<'a> Saving<'a> {
         }
         Self {
             row: (schema.id, id), outputs, readers: &schema.readers,
+            date_supplied: schema.rate.as_ref().is_some_and(|rate| changes.contains_key(&rate.date)),
             rate_supplied: schema.rate.as_ref().is_some_and(|rate| changes.contains_key(&rate.rate)),
             changed: BTreeSet::new(), effects: Vec::new(), projections: Vec::new(),
         }

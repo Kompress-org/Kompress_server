@@ -27,6 +27,7 @@ use crate::error::internal;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use crate::table_definition::lifecycle_policy::load_table_lifecycle_policy;
 use crate::table_definition::managed_table::ManagedTableKind;
+use crate::table_definition::models::companion_role;
 use crate::tables_data::grpc::UserTablePreferences;
 use crate::tables_data::write_transaction;
 
@@ -176,7 +177,10 @@ impl Table {
         ).await
     }
 
-    pub(super) fn changes(&self, id: i64, before: &Snapshot, after: &Snapshot, target: bool) -> DuplicateSourceRow {
+    pub(super) async fn changes(
+        &self, tx: &mut Transaction<'_, Postgres>, id: i64, before: &Snapshot, after: &Snapshot,
+        target: bool, proof: &mut Vec<u8>,
+    ) -> Result<DuplicateSourceRow, Status> {
         let mut row = DuplicateSourceRow { table_name: self.name.clone(), id, ..Default::default() };
         for column in &self.columns {
             let name = &column.physical_name;
@@ -184,9 +188,20 @@ impl Table {
             if target && self.ledgers.contains(name) {
                 continue;
             }
+            // The preview rolls back this link's destination. Bind the conversion itself.
+            if column.generated_role.as_deref() == Some(companion_role::CONVERSION)
+                && let Some(new_id) = new.link_id()
+                && old.link_id() != Some(new_id)
+            {
+                let evidence = crate::modules::exchange_rates::application::review_evidence(
+                    tx, &self.source.schema, new_id,
+                ).await?;
+                serde_json::to_writer(&mut *proof, &(self.id, id, column.id, old.link_id(), evidence)).map_err(internal)?;
+                continue;
+            }
             row.changes.extend(value_change(column, old, new, before.mode(name), after.mode(name)));
         }
-        row
+        Ok(row)
     }
 }
 
@@ -412,7 +427,7 @@ async fn correct_attempt(
     for (selection, before) in planned.values() {
         let table = &tables[&selection.table_name];
         let after = table.read(&mut tx, selection.id).await?;
-        let mut row = table.changes(selection.id, before, &after, false);
+        let mut row = table.changes(&mut tx, selection.id, before, &after, false, &mut proof).await?;
         row.underlying_copies = super::copied_fields::underlying_changes(&table.columns, &before.copies, &after.copies);
         row.movements = contributions(&mut tx, &target, ids[1], table, selection.id, &after).await?
             .remove(&selection.link_column).ok_or_else(unsupported)?;
@@ -430,7 +445,7 @@ async fn correct_attempt(
                 blocked: policy.nonnegative_ledger_columns.contains(name) && negative(value),
             });
         }
-        let changed = target.changes(id, &before, &after, true);
+        let changed = target.changes(&mut tx, id, &before, &after, true, &mut proof).await?;
         if !changed.changes.is_empty() { result.rows.push(changed) }
     }
     result.encode_length_delimited(&mut proof).map_err(internal)?;

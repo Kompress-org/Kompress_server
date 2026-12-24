@@ -1406,6 +1406,13 @@ pub(crate) async fn lock_schema_periods_shared(
         .map_err(|error| {
             crate::error::internal(format!("Failed to coordinate period posting: {error}"))
         })?;
+    // The transaction may have read before it got the lock. A period closed or
+    // reopened in between is then a conflict, and the save starts again.
+    sqlx::query("SELECT id FROM periods WHERE schema_id = $1 ORDER BY id FOR SHARE")
+        .bind(schema_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(period_row_error)?;
     Ok(())
 }
 

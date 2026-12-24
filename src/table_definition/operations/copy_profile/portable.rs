@@ -5,6 +5,7 @@ use crate::capabilities::{
     CapabilityRegistry, ColumnContract, CreatedColumn, CreatedTables,
     LinkContract, ProjectionContract, ScriptContract, TableContract, ValidationContract,
 };
+use crate::catalog::shared::table_data_state::table_column_has_data_in_tx;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::digest::sha256_hex;
 use crate::script_support::naming::ScriptNaming;
@@ -1832,7 +1833,14 @@ async fn plan_in_tx(
                         &actual,
                     );
                     match reuse_completion(&expected, &actual) {
-                        Some(completion) => (Some(completion), String::new(), None),
+                        Some(completion) => match filled_script_column(tx, id, &completion.1).await? {
+                            Some(column) => (
+                                None,
+                                format!("column {column} already has values, a formula would overwrite them"),
+                                None,
+                            ),
+                            None => (Some(completion), String::new(), None),
+                        },
                         None => (
                             None,
                             declaration_difference(&expected, &actual),
@@ -3549,6 +3557,34 @@ async fn row_revision(tx: &mut Transaction<'_, Postgres>, table_id: i64) -> Resu
         .await
         .and_then(crate::catalog::repo::required)
         .map_err(internal("Failed to read table revision"))
+}
+
+/// The first column that holds values the user entered before the blueprint
+/// adds its formula. A formula never replaces such values.
+async fn filled_script_column<'a>(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    scripts: &'a [ScriptDeclaration],
+) -> Result<Option<&'a str>, Status> {
+    if scripts.is_empty() {
+        return Ok(None);
+    }
+    let (schema_id, schema_name, table_name): (i64, String, String) = sqlx::query_as(
+        "SELECT td.schema_id, s.name, td.table_name
+         FROM table_definitions td JOIN schemas s ON s.id = td.schema_id WHERE td.id = $1",
+    )
+    .bind(table_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(internal("Failed to read table scope"))?;
+    let naming = ScriptNaming::load(tx, schema_id, table_id).await?;
+    for script in scripts {
+        let column = naming.own_column_to_stored(&script.column)?;
+        if table_column_has_data_in_tx(tx, &schema_name, &table_name, &column).await? {
+            return Ok(Some(&script.column));
+        }
+    }
+    Ok(None)
 }
 
 /// Stores scripts written in a table's display names under the names the

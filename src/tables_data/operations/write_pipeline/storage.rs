@@ -695,7 +695,7 @@ impl ImportChanges {
                 link_projections::verify_import_assertions(tx, &row.links.projections, pending.linked).await?;
                 let revision = StoredRow::read_revision(tx, &read, id).await?;
                 live_results::run_callbacks(tx, &RowContext {
-                    table, mutation: RowMutation::Insert, record_id: Some(id), revision,
+                    table, mutation: RowMutation::Insert, result_refresh: false, record_id: Some(id), revision,
                     actor_id: Some(actor), previous: None, changes: None, options: None,
                 }, &mut Default::default()).await?;
                 Ok(())

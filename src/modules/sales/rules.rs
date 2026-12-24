@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use super::{model, storage};
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase, TableContext};
 use crate::catalog::shared::cell::Cell;
@@ -65,11 +67,11 @@ impl LineRule {
 
 /// A document past its draft keeps its results and those of its lines. An
 /// offer sent at one price does not follow the price list.
-pub(super) async fn holds_row(
+pub(super) async fn held_rows(
     tx: &mut Transaction<'_, Postgres>,
     context: &TableContext<'_>,
-    record_id: i64,
-) -> Result<bool, Status> {
+    ids: &[i64],
+) -> Result<BTreeSet<i64>, Status> {
     let schema = context.schema_id;
     let table = context.table_definition_id;
     let rows = ResolvedTable::from_context(context);
@@ -81,38 +83,30 @@ pub(super) async fn holds_row(
     .fetch_optional(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    let (documents, document, state_column) = if let Some(id) = state_column {
-        (rows, record_id, storage::state_column(&mut **tx, table, id).await?)
+    let sql = if let Some(id) = state_column {
+        let state = storage::state_column(&mut **tx, table, id).await?;
+        format!("SELECT live.id, {} FROM {} live WHERE live.id = ANY($1)", state.qualified("live"), rows.relation())
     } else if let Some(line) = LineRule::load(tx, schema, table).await? {
-        let parent = typed_column::read_cell(
-            &mut **tx,
-            &rows,
-            record_id,
-            &line.link,
-            RowVisibility::Any,
-            RowLock::None,
+        format!(
+            "SELECT live.id, {} FROM {} live JOIN {} document ON document.id = {} WHERE live.id = ANY($1)",
+            line.state_column.qualified("document"), rows.relation(), line.documents.relation(),
+            line.link.qualified("live"),
         )
-        .await?;
-        let Some(parent) = parent.flatten() else {
-            return Ok(false);
-        };
-        (line.documents, parent, line.state_column)
     } else {
-        return Ok(false);
+        return Ok(BTreeSet::new());
     };
-    let state = typed_column::read_cell(
-        &mut **tx,
-        &documents,
-        document,
-        &state_column,
-        RowVisibility::Any,
-        RowLock::None,
-    )
-    .await?;
-    match state.flatten() {
-        Some(state) => Ok(model::state(&state)? != SaleState::Draft),
-        None => Ok(false),
+    let states: Vec<(i64, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(ids)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+    let mut held = BTreeSet::new();
+    for (id, state) in states {
+        if let Some(state) = state && model::state(&state)? != SaleState::Draft {
+            held.insert(id);
+        }
     }
+    Ok(held)
 }
 
 pub(super) async fn guard(
@@ -205,7 +199,7 @@ pub(super) async fn guard(
         return Ok(());
     };
     let LineRule { link, documents, state_column } = line;
-    let mut parents = std::collections::BTreeSet::new();
+    let mut parents = BTreeSet::new();
     if context.mutation != RowMutation::Insert {
         let record_id = context
             .record_id
@@ -342,7 +336,7 @@ async fn business_lock_columns(
 
 /// Keep the generated Sales lock in step with policy edits on issued documents.
 /// Locks set explicitly by other owners still take precedence.
-pub(crate) async fn refresh_document_locks(
+pub(super) async fn refresh_document_locks(
     tx: &mut Transaction<'_, Postgres>,
     table: i64,
 ) -> Result<(), Status> {

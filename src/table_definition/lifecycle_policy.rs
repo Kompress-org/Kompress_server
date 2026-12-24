@@ -89,6 +89,34 @@ pub(crate) async fn declared_ledger_projection_columns_in_tx(
 
     // Same-row reads only: a derived column reading a linked row does not
     // change when this row's ledger columns do.
+    let inputs_by_output = same_row_inputs(tx, table_definition_id).await?;
+    loop {
+        let reached = inputs_by_output
+            .iter()
+            .filter(|(output, inputs)| {
+                !projected.contains(*output) && inputs.iter().any(|input| projected.contains(input))
+            })
+            .map(|(output, _)| output.clone())
+            .collect::<Vec<_>>();
+        if reached.is_empty() {
+            break;
+        }
+        projected.extend(reached);
+    }
+    let physical = mappings
+        .iter()
+        .map(|mapping| mapping.physical_name.as_str())
+        .collect::<BTreeSet<_>>();
+    Ok(projected
+        .into_iter()
+        .filter(|column| physical.contains(column.as_str()))
+        .collect())
+}
+
+async fn same_row_inputs(
+    tx: &mut sqlx::PgConnection,
+    table_definition_id: i64,
+) -> Result<BTreeMap<String, BTreeSet<String>>, Status> {
     let reads: Vec<(String, serde_json::Value)> = sqlx::query_as(
         "SELECT script.target_column, dependency.context_info
          FROM table_scripts script
@@ -116,27 +144,7 @@ pub(crate) async fn declared_ledger_projection_columns_in_tx(
             inputs_by_output.entry(output).or_default().insert(column);
         }
     }
-    loop {
-        let reached = inputs_by_output
-            .iter()
-            .filter(|(output, inputs)| {
-                !projected.contains(*output) && inputs.iter().any(|input| projected.contains(input))
-            })
-            .map(|(output, _)| output.clone())
-            .collect::<Vec<_>>();
-        if reached.is_empty() {
-            break;
-        }
-        projected.extend(reached);
-    }
-    let physical = mappings
-        .iter()
-        .map(|mapping| mapping.physical_name.as_str())
-        .collect::<BTreeSet<_>>();
-    Ok(projected
-        .into_iter()
-        .filter(|column| physical.contains(column.as_str()))
-        .collect())
+    Ok(inputs_by_output)
 }
 
 /// The link `physical` declares on the table, when it is a stored link.
@@ -180,10 +188,10 @@ pub async fn set_table_lifecycle_policy(
     policy: TableLifecyclePolicy,
     expected_row_version: i64,
 ) -> Result<(TableLifecyclePolicy, i64), Status> {
-    let (policy, row_revision, _) =
+    let saved =
         save_lifecycle_policy(db_pool, profile_name, table_name, policy, expected_row_version)
             .await?;
-    Ok((policy, row_revision))
+    Ok((saved.stored, saved.revision))
 }
 
 pub(crate) async fn set_table_lifecycle_policy_public(
@@ -192,11 +200,11 @@ pub(crate) async fn set_table_lifecycle_policy_public(
     table_name: &str,
     policy: TableLifecyclePolicy,
     expected_row_version: i64,
-) -> Result<(TableLifecyclePolicy, i64), Status> {
-    let (_, row_revision, policy) =
+) -> Result<(TableLifecyclePolicy, i64, Vec<proto::LiveWhenLockedWarning>), Status> {
+    let saved =
         save_lifecycle_policy(db_pool, profile_name, table_name, policy, expected_row_version)
             .await?;
-    Ok((policy, row_revision))
+    Ok((saved.public, saved.revision, saved.warnings))
 }
 
 pub(crate) async fn resolve_lifecycle_policy_table(
@@ -295,13 +303,20 @@ async fn resolve_policy_aliases(
     Ok(public)
 }
 
+struct SavedLifecyclePolicy {
+    stored: TableLifecyclePolicy,
+    public: TableLifecyclePolicy,
+    revision: i64,
+    warnings: Vec<proto::LiveWhenLockedWarning>,
+}
+
 async fn save_lifecycle_policy(
     db_pool: &DatabaseContext,
     profile_name: &str,
     table_name: &str,
     policy: TableLifecyclePolicy,
     expected_row_version: i64,
-) -> Result<(TableLifecyclePolicy, i64, TableLifecyclePolicy), Status> {
+) -> Result<SavedLifecyclePolicy, Status> {
     write_transaction::retry(|| {
         save_lifecycle_policy_attempt(db_pool, profile_name, table_name, policy.clone(), expected_row_version)
     })
@@ -314,7 +329,7 @@ async fn save_lifecycle_policy_attempt(
     table_name: &str,
     mut policy: TableLifecyclePolicy,
     expected_row_version: i64,
-) -> Result<(TableLifecyclePolicy, i64, TableLifecyclePolicy), Status> {
+) -> Result<SavedLifecyclePolicy, Status> {
     if expected_row_version < 1 {
         return Err(crate::i18n::status(
             Code::InvalidArgument,
@@ -323,8 +338,8 @@ async fn save_lifecycle_policy_attempt(
     }
 
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
-    // Newly chosen columns calculate rows that committed while the definition lock was waiting.
-    let mut tx = write_transaction::begin_read_committed(db_pool).await?;
+    // A row saved while this waits for the definition is a conflict, and one of the two is repeated.
+    let mut tx = write_transaction::begin(db_pool).await?;
     let resolved = resolve_lifecycle_policy_table(&mut *tx, profile_name, table_name).await?;
     // Serialize competing ownership edges before locking individual definitions.
     // Creation already locks its schema and only adds new tables.
@@ -374,8 +389,10 @@ async fn save_lifecycle_policy_attempt(
     let row_version = store_lifecycle_policy(&mut tx, resolved.table_definition_id, &policy)
         .await?
         .unwrap_or(row_revision);
+    let warnings =
+        live_when_locked_warnings(&mut tx, resolved.table_definition_id, &policy.live_when_locked).await?;
     write_transaction::commit_schema(tx, None, schema_change).await?;
-    Ok((policy, row_version, public))
+    Ok(SavedLifecyclePolicy { stored: policy, public, revision: row_version, warnings })
 }
 
 /// Column restrictions must be removed before their columns can be removed.
@@ -646,16 +663,76 @@ async fn validate_live_when_locked(
     .fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     eligible.extend(columns.into_iter().filter(crate::table_definition::models::is_ledger_backed)
         .map(|column| column.name));
-    if crate::capabilities::for_table_on(tx, table_id).await?.contains("accounting")
-        && let Some(fields) = crate::modules::accounting::accounting_columns(tx, table_id).await?
-    {
-        let posted = [fields.name, fields.account, fields.tax_point_date, fields.debit, fields.credit];
-        eligible.retain(|name| !posted.contains(name) && fields.accounting_amount.as_ref() != Some(name));
-    }
+    let modules = crate::capabilities::for_table_on(tx, table_id).await?;
+    let posted = modules.posted_columns(tx, table_id).await?;
+    eligible.retain(|name| !posted.contains(name));
     if live.iter().any(|name| !eligible.contains(name)) {
         return Err(crate::i18n::status(Code::InvalidArgument, "server-live-locked-column"));
     }
     Ok(())
+}
+
+async fn live_when_locked_warnings(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    live: &BTreeSet<String>,
+) -> Result<Vec<proto::LiveWhenLockedWarning>, Status> {
+    use crate::catalog::shared::column_mapping::load_table_column_mappings;
+    use crate::error::internal;
+    use crate::table_definition::models::{column_semantics, companion_role, is_ledger_backed};
+
+    if live.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mappings = load_table_column_mappings(&mut **tx, table_id, &[]).await.map_err(internal)?;
+    let names = ColumnNames::from_mappings(&mappings)?;
+    let columns = sqlx::query_scalar("SELECT columns FROM table_definitions WHERE id = $1")
+        .bind(table_id).fetch_one(&mut **tx).await.map_err(internal)?;
+    let declarations = crate::table_script::validation::read_columns(columns)?;
+    let mut calculated = BTreeSet::new();
+    for column in declarations.iter().filter(|column| is_ledger_backed(column)) {
+        calculated.insert(names.physical(&column.name)?.to_owned());
+    }
+    let formulas: Vec<String> = sqlx::query_scalar(
+        "SELECT target_column FROM table_scripts WHERE table_definitions_id = $1",
+    )
+    .bind(table_id).fetch_all(&mut **tx).await.map_err(internal)?;
+    calculated.extend(formulas);
+    let linked = crate::catalog::shared::link_paths::virtual_columns(tx, table_id).await?;
+    for column in &mappings {
+        let name = &column.physical_name;
+        let parent = column.generated_from_physical_column.as_deref();
+        if column.field_type.link_target().is_some() || linked.contains(name) {
+            calculated.remove(name);
+        } else if column_semantics(&column.field_type, parent).read_only
+            || matches!(
+                column.generated_role.as_deref(),
+                Some(companion_role::EXCHANGE_RATE | companion_role::EXCHANGE_RATE_DATE)
+            )
+        {
+            calculated.insert(name.clone());
+        }
+    }
+
+    let inputs = same_row_inputs(tx, table_id).await?;
+    let mut warnings = Vec::new();
+    for output in live {
+        let mut locked_inputs = Vec::new();
+        for input in inputs.get(output).into_iter().flatten() {
+            if calculated.contains(input) && !live.contains(input) {
+                locked_inputs.push(names.alias(input)?.to_owned());
+            }
+        }
+        if !locked_inputs.is_empty() {
+            locked_inputs.sort();
+            warnings.push(proto::LiveWhenLockedWarning {
+                column: names.alias(output)?.to_owned(),
+                locked_inputs,
+            });
+        }
+    }
+    warnings.sort_by(|a, b| a.column.cmp(&b.column));
+    Ok(warnings)
 }
 
 /// Stores a validated policy. Returns the definition's new revision, or
@@ -684,9 +761,8 @@ async fn store_lifecycle_policy(
     .await
     .map_err(crate::error::internal)?;
     if previous.live_when_locked != policy.live_when_locked {
-        if crate::capabilities::for_table_on(tx, table_definition_id).await?.contains(crate::modules::sales::ID) {
-            crate::modules::sales::refresh_document_locks(tx, table_definition_id).await?;
-        }
+        let modules = crate::capabilities::for_table_on(tx, table_definition_id).await?;
+        modules.live_when_locked_changed(tx, table_definition_id).await?;
         let added = policy.live_when_locked.difference(&previous.live_when_locked).cloned().collect();
         crate::tables_data::operations::live_results::newly_live(tx, table_definition_id, added).await?;
     }

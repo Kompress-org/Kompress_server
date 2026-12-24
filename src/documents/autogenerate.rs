@@ -266,7 +266,7 @@ pub(super) async fn preserve_reviewed_sources(
     use crate::catalog::shared::table_resolution::resolve_visible_table;
     use crate::tables_data::operations::row_versioning::preserve_row_in_tx;
 
-    let stale = || crate::i18n::status(tonic::Code::Aborted, "server-eaf7a715ee6a");
+    let stale = || crate::modules::stale_change(crate::i18n::status(tonic::Code::Aborted, "server-eaf7a715ee6a"));
     let mut tables = BTreeMap::new();
     let mut locked = HashSet::new();
     for record in &draft.source_records {

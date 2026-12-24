@@ -770,6 +770,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         &crate::capabilities::RowContext {
             table: capability_table,
             mutation: crate::capabilities::RowMutation::Update,
+            result_refresh: false,
             record_id: Some(updated_id),
             revision: row_revision,
             actor_id: selected_by_user_id,
