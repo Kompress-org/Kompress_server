@@ -772,11 +772,6 @@ async fn calculated_header(header: ColumnDefinition, other: ColumnDefinition) ->
         other, rate_column("currency"),
     ]).await;
     formula(&f, "invoices", "header", r#"(steel_get_column "choice" "selected")"#).await;
-    let error = f.set_policy("invoices", common::lifecycle_policy::TableLifecyclePolicy {
-        live_when_locked: [name].into_iter().collect(),
-        ..Default::default()
-    }).await.unwrap_err();
-    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-live-locked-column");
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "1.25").await;
     f
 }

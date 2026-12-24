@@ -1067,7 +1067,7 @@ async fn formulas_that_never_settle_are_refused(pool: sqlx::PgPool) {
 
 mod holds;
 mod history;
-mod chosen;
+mod invoices;
 mod posting;
 mod concurrent;
 mod documents;

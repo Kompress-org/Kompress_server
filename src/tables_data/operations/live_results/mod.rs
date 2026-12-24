@@ -7,7 +7,7 @@
 //! to the transaction of the first change, so no reader sees a stale result.
 //!
 //! COPIED links keep the values they were given. A locked row or column keeps
-//! its result too, except for columns chosen to stay live on a locked row.
+//! its result too.
 
 mod hooks;
 mod order;
@@ -314,14 +314,6 @@ async fn take(tx: &mut Transaction<'_, Postgres>) -> Result<Vec<Change>, Status>
         }
     }
     Ok(changes)
-}
-
-pub(crate) fn newly_live<'a, 'c: 'a>(
-    tx: &'a mut Transaction<'c, Postgres>,
-    table: i64,
-    added: BTreeSet<String>,
-) -> Pin<Box<dyn Future<Output = Result<(), Status>> + Send + 'a>> {
-    Box::pin(order::newly_live(tx, table, added))
 }
 
 pub(crate) async fn settle(

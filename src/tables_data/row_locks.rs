@@ -855,71 +855,21 @@ pub(crate) async fn held_columns(
     Ok(held)
 }
 
-/// The results of a row that follow their sources.
-pub(crate) enum ResultColumns {
-    Open,
-    /// The row waits. Only the columns its table chose stay live.
-    Chosen(BTreeSet<String>),
-}
-
-impl ResultColumns {
-    pub(crate) fn allows(&self, name: &str) -> bool {
-        match self {
-            Self::Open => true,
-            Self::Chosen(columns) => columns.contains(name),
-        }
-    }
-
-    pub(crate) async fn guard(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        schema_id: i64,
-        table_id: i64,
-        row_id: i64,
-        changed: &[String],
-    ) -> Result<(), Status> {
-        if matches!(self, Self::Open) {
-            return guard_row_mutation(tx, schema_id, table_id, row_id, changed, RowMutationKind::Update).await;
-        }
-        if changed.iter().any(|name| !self.allows(name)) {
-            return Err(crate::i18n::status(Code::FailedPrecondition, "server-row-lock-immutable"));
-        }
-        lookup::guard_retarget(tx, schema_id, table_id, row_id, changed).await
-    }
-}
-
-/// The caller holds the row lock. Decide before evaluation so unselected
-/// inputs keep their stored values, even for later scripts on this row.
-/// The owners are missing when one of them is frozen.
-pub(crate) async fn result_columns(
+/// Check the row and its owners before evaluating any results.
+pub(crate) async fn guard_result_refresh(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
     table_id: i64,
     row_id: i64,
     policy: &TableLifecyclePolicy,
-) -> Result<(ResultColumns, Option<OwnerChain>), Status> {
+) -> Result<Option<OwnerChain>, Status> {
     let locks = list_row_locks(tx, schema_id, table_id, row_id).await?;
-    if policy.live_when_locked.is_empty() || locks.iter().any(|lock| lock.lock_level == RowLockLevel::Sealed) {
-        reject_frozen(&locks)?;
+    reject_frozen(&locks)?;
+    if policy.owner_link_column.is_none() {
+        return Ok(None);
     }
-    let mut frozen = locks.iter().any(|lock| lock.lock_level == RowLockLevel::Frozen);
-    let mut owners = None;
-    if let Some(column) = &policy.owner_link_column {
-        let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
-        let id = stored_parent(tx, &source, column, row_id).await?.ok_or_else(missing_owner)?;
-        let (parent, _) = owner_link(tx, table_id).await?.ok_or_else(missing_owner)?;
-        let access = if policy.live_when_locked.is_empty() { OwnerAccess::Change } else { OwnerAccess::Recalculate };
-        owners = lock_owners(tx, parent, BTreeSet::from([id]), access).await?;
-        frozen |= owners.is_none();
-    }
-    if !frozen {
-        return Ok((ResultColumns::Open, owners));
-    }
-    let mut live = policy.live_when_locked.clone();
-    for lock in locks.into_iter().filter(|lock| lock.lock_level == RowLockLevel::Columns) {
-        live.retain(|name| !lock.locked_columns.contains(name));
-    }
-    Ok((ResultColumns::Chosen(live), owners))
+    let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
+    guard_stored_owners(tx, &source, table_id, policy, row_id).await
 }
 
 pub(crate) async fn guard_ledger_projection(
@@ -934,8 +884,8 @@ pub(crate) async fn guard_ledger_projection(
     .bind(table_definition_id)
     .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     let policy = crate::table_definition::lifecycle_policy::read_lifecycle_policy(table_definition_id, value)?;
-    let (columns, _) = result_columns(tx, schema_id, table_definition_id, row_id, &policy).await?;
-    columns.guard(tx, schema_id, table_definition_id, row_id, target_physical_columns).await
+    guard_result_refresh(tx, schema_id, table_definition_id, row_id, &policy).await?;
+    guard_row_mutation(tx, schema_id, table_definition_id, row_id, target_physical_columns, RowMutationKind::Update).await
 }
 
 /// Explains a write the row lock triggers refused.
@@ -1174,7 +1124,6 @@ enum OwnerAccess {
     Change,
     Reference,
     CheckEditable,
-    Recalculate,
 }
 
 /// Walk live owner IDs even when the link's display values are COPIED.
@@ -1186,7 +1135,6 @@ async fn lock_owners(
     access: OwnerAccess,
 ) -> Result<Option<OwnerChain>, Status> {
     let mut levels = Vec::new();
-    let mut frozen = false;
     let mut seen = BTreeSet::new();
     loop {
         if !seen.insert(table_id) {
@@ -1205,7 +1153,7 @@ async fn lock_owners(
         // Serialize changes to the same tree, but allow independent references
         // to coexist with each other and with ledger balance updates.
         let lock = match access {
-            OwnerAccess::Change | OwnerAccess::CheckEditable | OwnerAccess::Recalculate => "NO KEY UPDATE",
+            OwnerAccess::Change | OwnerAccess::CheckEditable => "NO KEY UPDATE",
             OwnerAccess::Reference => "KEY SHARE",
         };
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1235,10 +1183,7 @@ async fn lock_owners(
             let state = FreezeState::parse(
                 row.try_get("freeze_state").map_err(crate::error::internal)?,
             )?;
-            if access == OwnerAccess::Recalculate && state == FreezeState::Frozen && !retired {
-                // Keep walking: a more distant owner may be sealed.
-                frozen = true;
-            } else if retired || (access != OwnerAccess::Reference && state != FreezeState::Open) {
+            if retired || (access != OwnerAccess::Reference && state != FreezeState::Open) {
                 if access == OwnerAccess::CheckEditable {
                     return Ok(None);
                 }
@@ -1272,7 +1217,7 @@ async fn lock_owners(
             levels.push(OwnerLevel { table_id, source, rows: members });
         }
         let Some((parent_table, _)) = parent else {
-            return Ok((!frozen).then_some(OwnerChain { levels }));
+            return Ok(Some(OwnerChain { levels }));
         };
         table_id = parent_table;
         ids = next;

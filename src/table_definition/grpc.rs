@@ -375,7 +375,7 @@ impl TableDefinition for TableDefinitionService {
             args.expected_row_version,
         )
         .await;
-        let (policy, table_revision, warnings) = match result {
+        let (policy, table_revision) = match result {
             Err(mut status) if status.metadata().get_bin(common::grpc_error::NEGATIVE_BALANCE_BLOCKERS_KEY).is_some() => {
                 let role = rbac::role_of(&self.db_pool, &request).await?;
                 if !rbac::may_read_table(&self.db_pool, &role, &args.profile_name, &args.table_name).await? {
@@ -388,7 +388,6 @@ impl TableDefinition for TableDefinitionService {
         Ok(Response::new(SetTableLifecyclePolicyResponse {
             policy: Some(lifecycle_policy_to_proto(policy)),
             table_revision,
-            warnings,
         }))
     }
 
