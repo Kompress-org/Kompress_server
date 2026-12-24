@@ -17,13 +17,6 @@ pub struct ExchangeRateServiceImpl {
 
 #[tonic::async_trait]
 impl ExchangeRateService for ExchangeRateServiceImpl {
-    async fn list_waiting_conversions(
-        &self,
-        request: Request<common::proto::kompress::exchange_rates::WaitingConversionsRequest>,
-    ) -> Result<Response<common::proto::kompress::exchange_rates::ListWaitingConversionsResponse>, Status> {
-        Ok(Response::new(super::waiting::list(&self.db_pool, request).await?))
-    }
-
     async fn list_rate_sources(
         &self,
         request: Request<Empty>,

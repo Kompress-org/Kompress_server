@@ -112,7 +112,7 @@ DECLARE
     record_id BIGINT := COALESCE(NEW.row_id, OLD.row_id);
     changed TEXT[];
     previous_values JSONB;
-    current_values JSONB;
+    held_values JSONB;
     resume BOOLEAN := FALSE;
 BEGIN
     IF NOT public.has_live_readers(definition_id) THEN RETURN NULL; END IF;
@@ -121,15 +121,16 @@ BEGIN
         changed := ARRAY[COALESCE(NEW.target_column, OLD.target_column)];
         resume := TG_OP = 'DELETE';
     ELSIF TG_TABLE_NAME = 'table_row_lookup_suspensions' THEN
-        previous_values := OLD.lookup_values - '$holds';
-        current_values := NEW.lookup_values - '$holds';
-        IF previous_values IS NOT DISTINCT FROM current_values THEN RETURN NULL; END IF;
-        SELECT ARRAY(
-            SELECT output.physical_name FROM table_definition_link_projections projection
-            JOIN table_definition_columns output ON output.id = projection.output_column_id
-            WHERE output.table_definition_id = definition_id AND projection.mode = 0
-        ) INTO changed;
-        resume := TG_OP = 'DELETE';
+        -- Capture changes no value. On release Rust compares the captured
+        -- outputs with the live ones once all rows have reconnected.
+        SELECT COALESCE(jsonb_object_agg(output.physical_name, OLD.lookup_values -> output.physical_name), '{}'::jsonb)
+        INTO held_values
+        FROM table_definition_link_projections projection
+        JOIN table_definition_columns output ON output.id = projection.output_column_id
+        WHERE output.table_definition_id = definition_id AND projection.mode = 0;
+        previous_values := held_values;
+        changed := '{}';
+        resume := TRUE;
     ELSE
         IF OLD.positions IS NOT DISTINCT FROM NEW.positions THEN RETURN NULL; END IF;
         -- The shared pin belongs to the link. A selective refresh can
@@ -158,7 +159,7 @@ BEGIN
         ) pins;
         IF changed IS NULL THEN RETURN NULL; END IF;
     END IF;
-    PERFORM public.note_live_change(definition_id, record_id, changed, previous_values, resume);
+    PERFORM public.note_live_change(definition_id, record_id, changed, previous_values, resume, held_values);
     RETURN NULL;
 END;
 $$;
@@ -169,5 +170,5 @@ FOR EACH ROW EXECUTE FUNCTION public.track_live_values();
 CREATE TRIGGER track_link_position_change AFTER INSERT OR UPDATE OR DELETE ON table_row_link_positions
 FOR EACH ROW EXECUTE FUNCTION public.track_live_values();
 
-CREATE TRIGGER track_lookup_change AFTER INSERT OR UPDATE OR DELETE ON table_row_lookup_suspensions
+CREATE TRIGGER track_lookup_change AFTER DELETE ON table_row_lookup_suspensions
 FOR EACH ROW EXECUTE FUNCTION public.track_live_values();

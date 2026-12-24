@@ -5,7 +5,7 @@ use sqlx::{Arguments, postgres::PgArguments};
 
 use super::super::{
     cell_binding::{BoundColumn, RawTemporal, bind_cell},
-    live_results, put_table_data::EditHistory, row_id_conflict_status,
+    live_results, row_id_conflict_status,
 };
 use super::*;
 use crate::capabilities::ModuleWriteState;
@@ -131,8 +131,6 @@ impl<'a> BoundWrite<'a> {
         self.assignments.is_empty() && self.row.overrides.is_empty()
     }
 
-    /// A waiting conversion can acquire its rate on an otherwise empty
-    /// save. Leave the revision alone until a value actually moves.
     pub fn unchanged(self) -> Result<StoredRow<'a>, Status> {
         let stored = self.row.existing.ok_or_else(|| internal("Missing row for update"))?;
         Ok(StoredRow {
@@ -199,7 +197,7 @@ impl<'a> BoundWrite<'a> {
         let relation = source.physical_relation();
         let update = row.existing.is_some();
         let sql = if update {
-            // Rate-only, mode-only and source pin changes require a revision,
+            // Mode-only and source pin changes require a revision,
             // even when the displayed values stay identical.
             let assignments = if self.assignments.is_empty() {
                 "\"row_revision\" = \"row_revision\"".to_string()
@@ -334,8 +332,8 @@ fn storage_error(
     }
 }
 
-/// This revision identifies the source of ledger effects. Settlement and
-/// module callbacks can still advance it before the response is produced.
+/// This revision identifies the source of ledger effects. Module
+/// callbacks can still advance it before the response is produced.
 pub(in crate::tables_data::operations) struct StoredRow<'a> {
     pub id: i64,
     pub revision: i64,
@@ -377,15 +375,23 @@ impl StoredRow<'_> {
         self.row.review_duplicate(tx, review).await
     }
 
+    pub fn unchanged_linked_values(&self) -> BTreeSet<String> {
+        self.row.links.projections.iter().filter_map(|projection| {
+            let name = &projection.output_physical_name;
+            self.row.existing?.data.get(name)?.same_value(self.row.effective.get(name)?)
+                .then(|| name.clone())
+        }).collect()
+    }
+
     async fn stage(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         change: live_results::Change,
         lookup_only: bool,
     ) -> Result<(Vec<live_results::Change>, BTreeSet<TouchedTarget>), Status> {
-        let changes = change.saved(tx, lookup_only).await?;
         let schema = self.row.schema;
-        let balances = if schema.needs_settlement() {
+        let changes = change.saved(tx, lookup_only, self.unchanged_linked_values()).await?;
+        let balances = if !schema.deferred.is_empty() {
             self.reconcile_scripts(tx, &schema.table.schema_name).await?
         } else {
             self.reconcile(tx, &schema.table.schema_name).await?
@@ -400,11 +406,8 @@ impl StoredRow<'_> {
         table: TableContext<'_>,
         actor: Option<Uuid>,
         options: Option<&ModuleRowOptions>,
-        before: &[conversion::SavedConversion],
-        history: Option<&EditHistory<'_>>,
-        wrote_data: bool,
         review: &mut live_results::Review<'_>,
-    ) -> Result<(BTreeSet<ledgers::TouchedTarget>, bool), Status> {
+    ) -> Result<BTreeSet<ledgers::TouchedTarget>, Status> {
         let schema = self.row.schema;
         // This save must wait for its sources before checking assertions,
         // validating the row and reporting its ledger effects to the caller.
@@ -412,16 +415,13 @@ impl StoredRow<'_> {
         if let Some(effects) = review.effects.as_deref_mut() {
             effects.touched.extend(&balances);
         }
-        let save = live_results::Saving::new(
-            schema, self.id, before, history, wrote_data,
-        );
+        let save = live_results::Saving::new(schema, self.id, &self.row.changes);
         let key = (schema.id, self.id);
         let mut saves = BTreeMap::from([(key, save)]);
         let touched = live_results::Saving::follow(&mut saves, tx, changes, &balances, actor, review).await?;
         let save = saves.remove(&key).unwrap();
-        let settled = save.settled;
         self.row.complete(tx, self.id, save, table, actor, options).await?;
-        Ok((touched, settled))
+        Ok(touched)
     }
 }
 
@@ -677,7 +677,7 @@ impl ImportChanges {
         let Self { schema, rows, changes, balances } = std::mem::take(self);
         let Some(schema) = schema else { return Ok(()) };
         let mut saves = rows.iter().map(|row| {
-            ((schema.id, row.id), live_results::Saving::new(&schema, row.id, &[], None, true))
+            ((schema.id, row.id), live_results::Saving::new(&schema, row.id, &row.changes))
         }).collect::<BTreeMap<_, _>>();
         live_results::Saving::follow(
             &mut saves, tx, changes, &balances, Some(actor), &mut Default::default(),
@@ -705,7 +705,7 @@ impl ImportChanges {
                 live_results::run_callbacks(tx, &RowContext {
                     table, mutation: RowMutation::Insert, result_refresh: false, record_id: Some(id), revision,
                     actor_id: Some(actor), previous: None, changes: None, options: None,
-                }).await?;
+                }, &mut Default::default()).await?;
                 Ok(())
             }.await;
             result.map_err(|status| crate::tables_data::import::import_row_failure(status, pending.index))?;

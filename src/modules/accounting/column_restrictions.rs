@@ -52,7 +52,8 @@ pub(crate) async fn load(
                             posting.account_physical_column,
                             posting.tax_point_date_physical_column,
                             posting.debit_physical_column,
-                            posting.credit_physical_column
+                            posting.credit_physical_column,
+                            posting.accounting_amount_physical_column
                         )
                   ) AS "posting_column!",
                   EXISTS (

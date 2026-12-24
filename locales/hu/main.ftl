@@ -779,7 +779,6 @@ server-58499f9e8286 = A könyvelési tétel létrehozásakor a név kötelező
 server-f7d4cb894b48 = A könyvelési tétel azonosítójának pozitívnak kell lennie
 server-25e03c45c4b1 = A page_token értéke érvénytelen
 server-e246419892b9 = A conversion_options csak akkor engedélyezett, ha a sor pénznemátváltást igényel
-server-30a56175b207 = A conversion_options csak engedélyezett ACCOUNTING funkciójú táblához használható
 server-d9d3478376df = A beszúrt könyvelési sor nem érhető el
 server-0bbc41a123e2 = A könyvelési név nem lehet üres, és nem tartalmazhat kezdő vagy záró szóközt
 server-51c4bc11fac5 = Az adóteljesítés dátuma kötelező
@@ -1316,7 +1315,6 @@ server-f3280b1a34bd = A művelet régebbi a megengedett 24 óránál
 server-0085437c4245 = A művelet létrehozási ideje több mint egy órával a jövőben van
 server-eef4a543bd2b = A bejelentkezett felhasználó nem található
 server-4c80be225b13 = A könyvelési forrássor kötelező
-server-626549e9da69 = A conversion_options mező kötelező
 server-2a721fbefb6f = Az import nem tartalmaz előkészített sorokat
 server-f474cd7e646b = A könyvelési forrás frissítése kötelező
 server-b1aac18444bd = Megerősített frissítés szükséges
@@ -2641,25 +2639,15 @@ server-row-currency-invalid = A(z) '{ $v0 }' oszlop pénznem-beállítása érv�
 
 server-row-currency-other-column = A(z) '{ $v0 }' oszlop pénzneme soronként van megadva, ezért csak a saját pénznemoszlopát használhatja.
 
-server-conversion-not-money = Csak pénzoszlopok válthatók át: '{ $v0 }'.
-server-conversion-global = A globális táblák nem válthatnak át pénzt: '{ $v0 }'.
-server-conversion-date = A(z) '{ $v0 }' átváltása a(z) '{ $v1 }' dátumát használja, amelynek a tábla kötelező dátumoszlopának kell lennie.
-server-conversion-target = A(z) '{ $v0 }' nem váltható át { $v2 } pénznemre: az összegnek vagy a célnak a(z) { $v1 } számviteli pénznemben kell lennie.
 server-conversion-no-rate-pair = A(z) { $v0 } nem váltható át { $v1 } pénznemre: az egyiknek a(z) { $v2 } számviteli pénznemnek kell lennie.
 server-conversion-generated = A(z) '{ $v0 }' oszlopot a szerver tölti ki a sor mentésekor.
-server-conversion-no-date = A(z) '{ $v0 }' átváltásához dátum kell a(z) '{ $v1 }' oszlopban.
-server-conversion-removal = A(z) '{ $v0 }' nem távolítható el: a(z) '{ $v1 }' átváltása függ tőle.
-server-conversion-final = A(z) { $v0 } árfolyama már rögzítve van (bizonylat: #{ $v1 }). A rögzített átváltás nem módosítható; vigyen fel új sort.
+server-exchange-rate-definition = A profil táblájában legfeljebb egy EXCHANGE_RATE mezőt használjon. Rendelje hozzá a sor pénznemét tartalmazó oszlopot és egy kötelező dátumoszlopot.
 server-conversion-close-without-rate = Az időszak végéig { $v0 } sornak még nincs árfolyama: { $v1 }. Zárás előtt válasszon nekik árfolyamot.
 
-server-conversion-rate-mode = A(z) { $v0 } oszlop árfolyammódja érvénytelen.
-server-conversion-choice-required = A(z) { $v0 } oszlop kötelező a(z) { $v1 } oszlopban megadott módhoz.
-server-conversion-choice-empty = A(z) { $v0 } oszlopnak üresnek kell lennie a(z) { $v1 } oszlopban megadott módhoz.
 server-conversion-choice-future = A(z) { $v0 } oszlop árfolyamának dátuma nem lehet a sor alapdátuma után.
 server-conversion-choice-rate = A(z) { $v0 } oszlopnak létező mentett árfolyamra kell hivatkoznia.
 server-conversion-choice-pair = A(z) { $v0 } oszlop mentett árfolyamának devizapárja eltér.
 server-conversion-choice-date-mismatch = A(z) { $v0 } oszlop dátumának meg kell egyeznie a(z) { $v1 } oszlop mentett árfolyamának dátumával.
-server-conversion-choice-publication = A(z) { $v0 } oszlopnak valós közzétételi napot kell tartalmaznia.
 
 server-quantity-ledger-invalid-correction = A helyesbítésnek ugyanazon profil és mennyiségi adatfolyam eredeti bejegyzésére kell hivatkoznia.
 
@@ -3475,3 +3463,5 @@ server-correction-mapping-conflict = A számlaleképezések eltérően jelzik, h
 server-correction-reclassified = A kiállított vagy elküldött helyesbítő számla nem könyvelhető normál számlaként. Hozzon létre külön számlarekordot.
 server-correction-unposted-lines = Ha ezt a helyesbítő számlát normál számlává alakítja, a meglévő tételek könyveletlenek maradnának. Hozzon létre külön számlát.
 server-postman-remote-evidence = A szolgáltató érvénytelen átviteli igazolást adott, vagy az AS4-nyugta nem kapcsolható ehhez az átvitelhez.
+server-accounting-amount-column = Devizaszámlára történő könyveléshez állítsa be az accounting_amount_column mezőben a könyvelés pénznemében megadott MONEY oszlopot.
+server-accounting-amount-missing = Az időszak végéig { $v0 } rekordnak nincs összege a könyvelési pénznemben, ezért nincs lekönyvelve: { $v1 }. Zárás előtt adja meg az összeget.

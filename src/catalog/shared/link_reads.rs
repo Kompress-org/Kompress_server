@@ -88,8 +88,7 @@ pub(crate) async fn load(
     Ok(LinkReads { label, values })
 }
 
-/// Adds the columns generated from `changed` ones (converted amounts, rates,
-/// currency companions): they change with their source.
+/// Generated columns such as rates and currency companions change with their source.
 pub(crate) async fn with_generated(
     connection: &mut PgConnection,
     table_definition_id: i64,

@@ -173,7 +173,7 @@ impl HistoryColumns {
         let mut selected = self.required.clone();
         selected.extend(versions.iter().cloned());
         selected.extend(["version", "row_revision", "created_at"].map(str::to_owned));
-        let (sql, _) = stored_row_select(conn, table, &selected, &self.types, columns, qualifier).await?;
+        let sql = stored_row_select(conn, table, &selected, &self.types, columns, qualifier).await?;
         Ok(sql)
     }
 

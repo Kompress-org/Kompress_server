@@ -10,7 +10,7 @@
 //! profiles.
 
 mod lookup;
-pub(crate) use lookup::{LookupHold, lock_owned_children, lookup_columns, lookup_labels, release_lookups};
+pub(crate) use lookup::{LookupHold, live_lookup_values, lock_owned_children, lookup_columns, lookup_labels, release_lookups};
 
 use std::collections::{BTreeSet, HashSet};
 

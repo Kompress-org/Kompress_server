@@ -63,6 +63,16 @@ impl<'a> ResolvedRow<'a> {
         // Every entry point checks inherited requirements against the same
         // effective row and uses this cache throughout the evaluation.
         let mut linked = std::mem::take(&mut self.linked);
+        let held = match self.row.existing {
+            Some(stored) if schema.rate.is_some() || !schema.scripts.is_empty() => {
+                row_locks::held_columns(tx, schema.table.schema_id, schema.id, stored.id).await?
+            }
+            _ => HashSet::new(),
+        };
+        if evaluation == Evaluation::Save && let Some(rate) = &schema.rate {
+            let locked = held.contains(&rate.date) || held.contains(&rate.rate);
+            self.fill_exchange_rate(tx, rate, RateInput::Unchanged, locked).await?;
+        }
         // A refresh that moves no result must not fail on a rule added later.
         if evaluation == Evaluation::Save && schema.deferred.is_empty() {
             schema
@@ -77,12 +87,6 @@ impl<'a> ResolvedRow<'a> {
                 .await?;
         }
         let mut timings = ScriptTimings::default();
-        let held = match self.row.existing {
-            Some(stored) if !schema.scripts.is_empty() => {
-                row_locks::held_columns(tx, schema.table.schema_id, schema.id, stored.id).await?
-            }
-            _ => HashSet::new(),
-        };
         for script in &schema.scripts {
             if schema.deferred.contains(&script.target_column)
                 || matches!(evaluation, Evaluation::Output(name) if name != script.target_column)

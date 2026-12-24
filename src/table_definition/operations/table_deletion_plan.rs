@@ -142,12 +142,6 @@ pub(crate) async fn build(
              LEFT JOIN table_definition_columns script_column
                ON script_column.table_definition_id = script.table_definitions_id AND script_column.physical_name = script.target_column
              WHERE contribution.target_table_definition_id = $1
-             UNION ALL
-             SELECT 4, amount.table_definition_id, amount.id
-             FROM table_definition_conversions conversion
-             JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
-             JOIN table_definition_columns dependency ON dependency.id IN (conversion.converted_column_id, conversion.link_column_id, conversion.date_column_id)
-             WHERE dependency.table_definition_id = $1
          ) dependency
          JOIN table_definitions owner ON owner.id = dependency.owner_id
          JOIN schemas profile ON profile.id = owner.schema_id

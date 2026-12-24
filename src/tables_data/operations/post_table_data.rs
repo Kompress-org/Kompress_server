@@ -526,7 +526,7 @@ async fn post_table_data_attempt(
     }
     let evaluated = resolved_row.evaluate(tx).await?;
     let timings = evaluated.timings;
-    if !table_def.needs_settlement() {
+    if table_def.deferred.is_empty() {
         if let Some(review) = duplicate_review.take()
             && evaluated.review_duplicate(tx, review).await?
         {
@@ -572,9 +572,9 @@ async fn post_table_data_attempt(
         return Ok(PostTableDataResponse { success: true, inserted_id, ..Default::default() });
     }
     let quantity_reconciliation_started = Instant::now();
-    let (mut touched_ledger_targets, _) = stored.settle_and_follow(
+    let mut touched_ledger_targets = stored.settle_and_follow(
         tx, super::live_results::Change::whole(table_def.id, inserted_id),
-        capability_table, selected_by_user_id, capability_values, &[], None, true, &mut Default::default(),
+        capability_table, selected_by_user_id, capability_values, &mut Default::default(),
     ).await?;
     if let Some(review) = duplicate_review {
         let omit = stored.review_duplicate(tx, review).await?;

@@ -96,6 +96,7 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
         || !column.currency.trim().is_empty()
         || column.boolean_ledger != 0
         || column.accounting.is_some()
+        || column.exchange_rate.is_some()
     {
         return Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,
@@ -575,9 +576,9 @@ async fn resolve_source_column(
                     ..Default::default()
                 }
             })),
-            conversion: None,
             ledger_postings: projection.ledger_postings,
             accounting: None,
+            exchange_rate: None,
         },
     })
 }
@@ -638,7 +639,7 @@ async fn register_projection(
             AND source.generated_from_physical_column = $4
             AND source.generated_role = output.generated_role
            WHERE parent.table_definition_id = $1 AND parent.display_name = $2
-             AND output.generated_role <> 'currency'"#,
+             AND output.generated_role NOT IN ('currency', 'exchange_rate', 'exchange_rate_date')"#,
         source_table_id,
         &projection.definition.name,
         projection.source_table_id,
@@ -825,7 +826,6 @@ mod tests {
                 ..Default::default()
             }),
             row_currency: None,
-            conversion: None,
             ledger_postings: Vec::new(),
             ..Default::default()
         })
@@ -865,7 +865,6 @@ mod tests {
                 ..Default::default()
             }),
             row_currency: None,
-            conversion: None,
             ledger_postings: Vec::new(),
             ..Default::default()
         };
@@ -894,14 +893,12 @@ mod tests {
                 ..Default::default()
             }),
             row_currency: None,
-            conversion: None,
             ledger_postings: Vec::new(),
             ..Default::default()
         };
         let mut invalid = vec![ColumnDefinition {
             linked_value: None,
             row_currency: None,
-            conversion: None,
             ledger_postings: Vec::new(),
             ..valid.clone()
         }];
@@ -941,7 +938,6 @@ mod tests {
                     ..Default::default()
                 }),
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 ..valid.clone()
             });

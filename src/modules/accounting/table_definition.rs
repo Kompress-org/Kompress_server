@@ -39,6 +39,7 @@ pub(crate) struct AccountingDefinition {
 pub(crate) struct AccountingColumnNames {
     pub(crate) name: String,
     pub(crate) tax_point_date: String,
+    pub(crate) accounting_amount: Option<String>,
     pub(crate) debit: String,
     pub(crate) credit: String,
     pub(crate) account: String,
@@ -49,6 +50,7 @@ impl AccountingColumnNames {
         Self {
             name: aliases.of(ACCOUNTING_NAME_COLUMN).to_string(),
             tax_point_date: aliases.of(ACCOUNTING_TAX_POINT_DATE_COLUMN).to_string(),
+            accounting_amount: None,
             debit: aliases.of(ACCOUNTING_DEBIT_COLUMN).to_string(),
             credit: aliases.of(ACCOUNTING_CREDIT_COLUMN).to_string(),
             account: aliases.of(ACCOUNT_API_COLUMN).to_string(),
@@ -180,6 +182,10 @@ pub(crate) fn prepare_definition(
                 }
                 accounting_columns.tax_point_date = target.name.clone();
                 tax_point_date_bound = true;
+            }
+            if !binding.accounting_amount_column.is_empty() {
+                let target = find_bound_column(&request.columns, &binding.accounting_amount_column, "accounting_amount")?;
+                accounting_columns.accounting_amount = Some(target.name.clone());
             }
         }
         // Asking for the definition row as a display column means asking for
@@ -380,6 +386,17 @@ pub(crate) async fn definition(
                     ))
                 })
         };
+        let amount = if let Some(name) = &accounting_columns.accounting_amount {
+            let currency = crate::catalog::repo::profiles::accounting_currency_by_id(&mut **tx, schema_id)
+                .await.map_err(crate::error::internal)?.flatten();
+            let column = columns.iter().find(|column| column.display_name == *name
+                && column.field_type == FieldType::Money
+                && column.currency.is_some() && column.currency == currency)
+                .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-accounting-amount-column"))?;
+            Some(column.physical_name.as_str())
+        } else {
+            None
+        };
         register_accounting_definition(
             tx,
             table_definition_id,
@@ -388,6 +405,7 @@ pub(crate) async fn definition(
             physical_column(&accounting_columns.tax_point_date)?,
             physical_column(&accounting_columns.debit)?,
             physical_column(&accounting_columns.credit)?,
+            amount,
         )
         .await?;
     }

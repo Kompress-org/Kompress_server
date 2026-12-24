@@ -447,7 +447,7 @@ async fn plan(
             }
         }
         let required = types.keys().cloned().chain(["id".to_owned()]).collect::<HashSet<_>>();
-        let (select, _) = stored_row_select(tx, table_id, &required, &types, &columns, "live.").await?;
+        let select = stored_row_select(tx, table_id, &required, &types, &columns, "live.").await?;
         let overrides = link_projections::overridable_values(tx, table_id).await?;
         let stored_copies = link_projections::stored_copies(tx, table_id, &overrides, &ids).await?;
         let live_rows = sqlx::query(sqlx::AssertSqlSafe(format!(

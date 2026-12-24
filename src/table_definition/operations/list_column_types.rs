@@ -88,7 +88,9 @@ fn generated_columns(spec: &ColumnTypeSpec) -> Result<Vec<GeneratedColumn>, Stat
 
     // Ask without a fixed currency; amounts taking their currency from a row
     // or a linked source do not inherit one or need a generated currency column.
-    let definition_row = ColumnDeclaration::new(spec.kind.name(), spec.kind.clone());
+    let mut definition_row = ColumnDeclaration::new(spec.kind.name(), spec.kind.clone());
+    // Only the names are asked for, so the bindings may stay empty here.
+    definition_row.exchange_rate = (spec.kind == crate::column_types::exchange_rate::KIND).then(Default::default);
     // The default names, which is what this catalog reports: an alias is the
     // declaring client's choice, made per table rather than per type.
     let expanded = expand_generated_columns(vec![definition_row], &GeneratedAliases::default())
@@ -186,7 +188,7 @@ mod tests {
     #[tokio::test]
     async fn compound_types_are_creation_only_and_have_no_sql_type() {
         let types = column_types().await;
-        for name in ["accounting"] {
+        for name in ["accounting", "exchange_rate"] {
             let entry = find(&types, name);
             assert!(entry.compound, "`{name}` should be compound");
             assert!(entry.creation_only, "`{name}` should be creation-only");
@@ -243,10 +245,6 @@ mod tests {
                 ("debit", "money", false),
                 ("credit", "money", false),
                 ("account", "link(ledger_accounts)", false),
-                ("conversion", "link(conversions)", false),
-                ("rate mode", "exchange_rate_mode", false),
-                ("rate date", "date", false),
-                ("rate", "link(custom_rates)", false),
             ]
         );
     }

@@ -637,6 +637,20 @@ fn row_money(name: &str) -> ColumnDefinition {
     }
 }
 
+fn exchange_rate(basis: &str) -> ColumnDefinition {
+    ColumnDefinition {
+        exchange_rate: Some(common::proto::kompress::table_definition::ExchangeRateDefinition {
+            currency_column: "denomination".into(),
+            basis_date_column: basis.into(),
+        }),
+        ..column("exchange_rate", "exchange_rate")
+    }
+}
+
+fn manual_rate(rate: &str) -> CellWrite {
+    CellWrite { operation: Some(Operation::Manual(CellValue { kind: Some(Kind::Decimal(rate.into())) })) }
+}
+
 fn yen(amount: &str) -> CellWrite {
     cell(Kind::Money(Money { amount: amount.into(), currency: "JPY".into() }))
 }

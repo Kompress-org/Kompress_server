@@ -7,7 +7,6 @@ use common::proto::kompress::table_definition::LinkMode;
 use common::search::JOURNAL_TABLE_NAME;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
-use uuid::Uuid;
 
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
@@ -19,7 +18,7 @@ use crate::modules::accounting::periods::lifecycle::{
 use crate::modules::accounting::relations::resolve_accounting_relations_for_schema_id;
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 
-use super::operations::{SourceChange, closed_source, load_source_name_and_date, repost_after_update};
+use super::operations::{AmountChange, SourceChange, closed_source, load_source_name_and_date, repost_after_update};
 
 struct IncomingLink {
     column_id: i64,
@@ -36,14 +35,20 @@ struct AffectedAccountingTable {
     date_affected: bool,
 }
 
-pub async fn sync_after_parent_update(
+pub(crate) async fn sync_after_parent_update(
     tx: &mut Transaction<'_, Postgres>,
     parent_table_id: i64,
     parent_record_id: i64,
     previous: &PhysicalRow<Cell>,
     changes: &PhysicalRow<Cell>,
-    actor_id: Option<Uuid>,
-) -> Result<(), Status> {
+    output: &mut [crate::capabilities::ModuleWriteOutput],
+) -> Result<Vec<AmountChange>, Status> {
+    let mut amounts = Vec::new();
+    for entry in output {
+        if let crate::capabilities::ModuleWriteOutput::Accounting(_, posting) = entry {
+            amounts.extend(posting.changed.take());
+        }
+    }
     let changed = changes
         .iter()
         .filter(|(column, value)| {
@@ -52,7 +57,7 @@ pub async fn sync_after_parent_update(
         .map(|(column, _)| column.clone())
         .collect::<BTreeSet<_>>();
     if changed.is_empty() {
-        return Ok(());
+        return Ok(amounts);
     }
 
     let mut affected = BTreeMap::<i64, AffectedAccountingTable>::new();
@@ -68,9 +73,9 @@ pub async fn sync_after_parent_update(
     .await?;
 
     for target in affected.into_values() {
-        sync_affected_table(tx, target, actor_id).await?;
+        sync_affected_table(tx, target, &mut amounts).await?;
     }
-    Ok(())
+    Ok(amounts)
 }
 
 async fn load_live_incoming_links(
@@ -222,12 +227,24 @@ fn walk_live_dependents<'a, 'c: 'a>(
 async fn sync_affected_table(
     tx: &mut Transaction<'_, Postgres>,
     target: AffectedAccountingTable,
-    actor_id: Option<Uuid>,
+    amounts: &mut Vec<AmountChange>,
+) -> Result<(), Status> {
+    let mut repost = BTreeSet::new();
+    sync_headers(tx, &target, &mut repost).await?;
+    for record_id in repost {
+        let output = repost_after_update(tx, target.schema_id, target.table_definition_id,
+            record_id, target.rows[&record_id], None, SourceChange::Edit).await?;
+        amounts.extend(output.changed);
+    }
+    Ok(())
+}
+
+async fn sync_headers(
+    tx: &mut Transaction<'_, Postgres>,
+    target: &AffectedAccountingTable,
+    repost: &mut BTreeSet<i64>,
 ) -> Result<(), Status> {
     let row_ids = target.rows.keys().copied().collect::<Vec<_>>();
-    if row_ids.is_empty() {
-        return Ok(());
-    }
     let relations = resolve_accounting_relations_for_schema_id(tx, target.schema_id).await?;
     let active_rows = sqlx::query_as::<_, (i64, i64, jiff_sqlx::Date)>(
         "SELECT DISTINCT line.journal_book_id, line.source_record_id, line.posting_date
@@ -439,20 +456,7 @@ async fn sync_affected_table(
         }
 
         if needs_repost {
-            for (record_id, _, _) in resolved_headers {
-                let revision = *target.rows.get(&record_id).unwrap_or(&1);
-                repost_after_update(
-                    tx,
-                    target.schema_id,
-                    target.table_definition_id,
-                    record_id,
-                    revision,
-                    None,
-                    SourceChange::Edit,
-                    actor_id,
-                )
-                .await?;
-            }
+            repost.extend(resolved_headers.into_iter().map(|(record_id, _, _)| record_id));
         }
     }
 

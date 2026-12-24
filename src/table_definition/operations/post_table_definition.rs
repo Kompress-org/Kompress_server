@@ -41,7 +41,6 @@ pub(crate) struct PreparedTableDefinition {
     capability_state: Vec<crate::capabilities::ModuleDefinition>,
     required_modules: Vec<&'static str>,
     prepared_modules: Vec<&'static str>,
-    conversions: Vec<crate::column_types::conversion::DeclaredConversion>,
     ledger_postings: Vec<crate::ledgers::posting::DeclaredPosting>,
     table_kind: ManagedTableKind,
     pub(super) recipe_columns: Vec<common::proto::kompress::table_definition::ColumnDefinition>,
@@ -377,7 +376,7 @@ fn prepare_table_definition_with_scope(
     global: bool,
     modules: &crate::capabilities::CapabilityRegistry,
 ) -> Result<PreparedTableDefinition, Status> {
-    let recipe_columns = request.columns.iter().map(ColumnDeclaration::to_request).collect();
+    let recipe_columns = request.columns.iter().map(ColumnDeclaration::to_request).collect::<Vec<_>>();
     let recipe_aliases = request.generated_aliases.clone();
     let default_currency = if request.accounting_currency.is_empty() {
         None
@@ -422,7 +421,6 @@ fn prepare_table_definition_with_scope(
         .map(|column| column.name.clone())
         .collect::<HashSet<_>>();
     modules.definition_column_names(&capability_state, &mut requested_column_names);
-    let conversions = crate::column_types::conversion::declared(&request.columns, global)?;
     let ledger_postings = crate::ledgers::posting::declared(&request.columns, global)?;
     let virtual_names = request.columns.iter().filter(|column| column.linked_value.as_ref().is_some_and(|linked| !linked.overridable))
         .map(|column| column.name.clone()).collect::<HashSet<_>>();
@@ -508,7 +506,8 @@ fn prepare_table_definition_with_scope(
         }
         sql_columns.push(SqlColumnDefinition {
             virtual_value: virtual_names.contains(&col_name)
-                || generated_from.as_ref().is_some_and(|parent| virtual_names.contains(parent)),
+                || (!crate::column_types::exchange_rate::is_output(generated_role)
+                    && generated_from.as_ref().is_some_and(|parent| virtual_names.contains(parent))),
             ordinal: (idx + 1) as i32,
             display_name: col_name.clone(),
             // Resolved from a display name to the parent's physical column
@@ -543,15 +542,19 @@ fn prepare_table_definition_with_scope(
             boolean_ledger: col_def.boolean_ledger,
             linked_value: None,
             row_currency: None,
-            conversion: None,
             ledger_postings: Vec::new(),
             accounting: None,
+            exchange_rate: None,
         });
     }
 
     let mut column_names = crate::catalog::shared::row_data::ColumnNames::default();
     for column in &sql_columns {
         column_names.insert(&column.display_name, &column.physical_name)?;
+    }
+    for rate in recipe_columns.iter().filter_map(|column| column.exchange_rate.as_ref()) {
+        crate::column_types::exchange_rate::bound_columns(rate, &stored_columns)
+            .ok_or_else(crate::column_types::exchange_rate::invalid_definition)?;
     }
     for column in &mut sql_columns {
         if let Some(parent) = &column.generated_from_physical_column {
@@ -642,7 +645,6 @@ fn prepare_table_definition_with_scope(
         capability_state,
         required_modules,
         prepared_modules: modules.ids(),
-        conversions,
         ledger_postings,
         table_kind: ManagedTableKind::Dynamic,
         recipe_columns,
@@ -734,7 +736,6 @@ pub(crate) async fn execute_table_definition(
         capability_state,
         required_modules,
         prepared_modules,
-        conversions,
         ledger_postings,
         table_kind,
         recipe_columns,
@@ -916,14 +917,6 @@ pub(crate) async fn execute_table_definition(
         )
         .await?;
     }
-    crate::column_types::conversion::record_declared(
-        tx,
-        created_table.table_definition_id,
-        schema_id,
-        &conversions,
-        &managed_table.stored_columns,
-    )
-    .await?;
     crate::ledgers::posting::record_declared(
         tx,
         created_table.table_definition_id,
@@ -1037,9 +1030,9 @@ mod tests {
                 unique: false,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 accounting: None,
+                exchange_rate: None,
             }],
             ..Default::default()
         }
@@ -1074,9 +1067,9 @@ mod tests {
                 unique: false,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 accounting: None,
+                exchange_rate: None,
             }],
             ..money_request()
         })
@@ -1243,9 +1236,9 @@ mod tests {
                 unique: false,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 accounting: None,
+                exchange_rate: None,
             }],
             ..Default::default()
         })
@@ -1272,9 +1265,9 @@ mod tests {
                 unique: false,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 accounting: None,
+                exchange_rate: None,
             }],
             ..Default::default()
         })
@@ -1512,9 +1505,9 @@ mod tests {
                 unique: false,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 accounting: None,
+                exchange_rate: None,
             }],
             ..money_request()
         })
@@ -1581,9 +1574,9 @@ mod tests {
                 unique: false,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 accounting: None,
+                exchange_rate: None,
             }],
             generated_aliases: vec![
                 GeneratedColumnAlias {
@@ -1624,8 +1617,6 @@ mod tests {
             prepared.links,
             vec![
                 (LEDGER_ACCOUNTS_TABLE_NAME.to_string(), "ucet".to_string()),
-                ("conversions".to_string(), "conversion".to_string()),
-                ("custom_rates".to_string(), "rate".to_string()),
             ]
         );
         let account = prepared
@@ -1666,9 +1657,9 @@ mod tests {
                 unique: false,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 accounting: None,
+                exchange_rate: None,
             }],
             generated_aliases: vec![GeneratedColumnAlias {
                 generated_name: "balance".into(),
@@ -1704,9 +1695,9 @@ mod tests {
                 unique: false,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 accounting: None,
+                exchange_rate: None,
             }],
             ..Default::default()
         })
@@ -1720,8 +1711,6 @@ mod tests {
                     LEDGER_ACCOUNTS_TABLE_NAME.to_string(),
                     ACCOUNT_API_COLUMN.to_string()
                 ),
-                ("conversions".to_string(), "conversion".to_string()),
-                ("custom_rates".to_string(), "rate".to_string()),
             ]
         );
         let account = prepared
@@ -1759,9 +1748,9 @@ mod tests {
                     unique: false,
                     linked_value: None,
                     row_currency: None,
-                    conversion: None,
                     ledger_postings: Vec::new(),
                     accounting: None,
+                    exchange_rate: None,
                 }],
                 indexes: vec![definition_name.into()],
                 ..Default::default()
@@ -1794,9 +1783,9 @@ mod tests {
                     unique: false,
                     linked_value: None,
                     row_currency: None,
-                    conversion: None,
                     ledger_postings: Vec::new(),
                     accounting: None,
+                    exchange_rate: None,
                 },
                 ColumnDeclaration {
                     link_mode: common::proto::kompress::table_definition::LinkMode::Copied,
@@ -1810,9 +1799,9 @@ mod tests {
                     unique: false,
                     linked_value: None,
                     row_currency: None,
-                    conversion: None,
                     ledger_postings: Vec::new(),
                     accounting: None,
+                    exchange_rate: None,
                 },
             ],
             ..Default::default()
@@ -1843,9 +1832,9 @@ mod tests {
                 unique: false,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 accounting: None,
+                exchange_rate: None,
             }],
             ..Default::default()
         })
@@ -1873,9 +1862,9 @@ mod tests {
                     unique: false,
                     linked_value: None,
                     row_currency: None,
-                    conversion: None,
                     ledger_postings: Vec::new(),
                     accounting: None,
+                    exchange_rate: None,
                 },
                 ColumnDeclaration {
                     link_mode: common::proto::kompress::table_definition::LinkMode::Copied,
@@ -1889,9 +1878,9 @@ mod tests {
                     unique: false,
                     linked_value: None,
                     row_currency: None,
-                    conversion: None,
                     ledger_postings: Vec::new(),
                     accounting: None,
+                    exchange_rate: None,
                 },
             ],
             ..Default::default()
@@ -1920,9 +1909,9 @@ mod tests {
                 unique: false,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 accounting: None,
+                exchange_rate: None,
             }],
             ..Default::default()
         })
@@ -1949,9 +1938,9 @@ mod tests {
                 unique: false,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 accounting: None,
+                exchange_rate: None,
             }],
             ..Default::default()
         })
@@ -1981,9 +1970,9 @@ mod tests {
                 unique: false,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 accounting: None,
+                exchange_rate: None,
             }],
             ..Default::default()
         })
@@ -2024,9 +2013,9 @@ mod tests {
                 unique: false,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 accounting: None,
+                exchange_rate: None,
             }],
             ..Default::default()
         })
@@ -2051,9 +2040,9 @@ mod tests {
             unique: false,
             linked_value: None,
             row_currency: None,
-            conversion: None,
             ledger_postings: Vec::new(),
             accounting: None,
+            exchange_rate: None,
         }
     }
 

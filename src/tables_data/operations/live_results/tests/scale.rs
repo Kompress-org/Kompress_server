@@ -2,33 +2,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
-use common::proto::kompress::table_definition::ConversionDefinition;
 use rust_decimal::Decimal;
 use tracing_subscriber::layer::SubscriberExt;
-
-/// One euro is two dollars.
-pub(super) async fn usd_rate(f: &Fixture) -> i64 {
-    f.set_up(
-        "rate_sources",
-        vec![
-            ("foreign_currency", text("USD")),
-            ("source_id", text("ecb")),
-            ("is_default", cell(Kind::Boolean(true))),
-        ],
-    )
-    .await;
-    f.set_up(
-        "custom_rates",
-        vec![
-            ("rate_date", super::posting::date()),
-            ("accounting_currency", text("EUR")),
-            ("accounting_units", cell(Kind::Decimal("1".into()))),
-            ("foreign_currency", text("USD")),
-            ("foreign_units", cell(Kind::Decimal("2".into()))),
-        ],
-    )
-    .await
-}
 
 /// Counts the statements sqlx reports on this thread, where a test runs all its queries.
 #[derive(Clone, Default)]
@@ -51,7 +26,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Statements {
 async fn statements_grow_in_step_with_the_lines_that_move(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     f.january().await;
-    let rate = usd_rate(&f).await;
+    f.set_up("rate_sources", vec![("foreign_currency", text("USD")), ("source_id", text("ecb")), ("is_default", cell(Kind::Boolean(true)))]).await;
     f.define("product", vec![money("price")]).await;
     f.define(
         "category",
@@ -66,23 +41,20 @@ async fn statements_grow_in_step_with_the_lines_that_move(pool: sqlx::PgPool) {
     .await;
     let old = f.insert("category", vec![("name", text("A"))]).await;
     let new = f.insert("category", vec![("name", text("B"))]).await;
-    // Only accounting sources may replace a written conversion.
     let mut columns = super::posting::entry();
     columns.extend([
         column("product", "link(product)"),
         column("category", "link(category)"),
-        ColumnDefinition {
-            conversion: Some(ConversionDefinition {
-                column: String::new(),
-                target_currency: "USD".into(),
-                date_column: "issued".into(),
-            }),
-            ..money("amount")
-        },
+        money("amount"),
+        column("denomination", "currency"),
+        exchange_rate("issued"),
+        ColumnDefinition { currency: "USD".into(), ..money("amount in USD") },
     ]);
     f.define("line", columns).await;
     f.formula("line", "amount", r#"(steel_get_column "product" "price")"#)
         .await;
+    f.formula("line", "amount in USD", r#"(money-new "USD"
+        (decimal-mul (money-amount (steel_get_column "amount") "EUR") (steel_get_column "rate")))"#).await;
     f.formula(
         "line",
         "category",
@@ -112,8 +84,8 @@ async fn statements_grow_in_step_with_the_lines_that_move(pool: sqlx::PgPool) {
                     ("number", text(&format!("I{size}-{number}"))),
                     ("account", text("311")),
                     ("debit", eur("1")),
-                    ("amount in USD rate mode", text("rate")),
-                    ("amount in USD rate", link(rate)),
+                    ("denomination", text("USD")),
+                    ("rate", manual_rate("2")),
                 ],
             )
             .await;

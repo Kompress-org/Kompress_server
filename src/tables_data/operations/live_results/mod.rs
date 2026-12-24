@@ -30,13 +30,12 @@ use crate::catalog::shared::row_data::PhysicalRow;
 use crate::ledgers::TouchedTarget;
 pub(super) use hooks::{after_write, run as run_callbacks};
 use order::{Output, Work};
-use super::put_table_data::EditHistory;
 pub(super) use readers::Readers;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Local {
-    Done,
-    Inputs,
+    Done(BTreeSet<String>),
+    Inputs(BTreeSet<String>),
     All,
 }
 
@@ -70,7 +69,7 @@ impl Change {
             changed: Changed::Whole,
             previous: BTreeMap::new(),
             lookup_only: false,
-            local: Local::Done,
+            local: Local::Done(BTreeSet::new()),
         }
     }
 
@@ -90,14 +89,20 @@ impl Change {
             changed: Changed::Columns(columns),
             previous,
             lookup_only: false,
-            local: Local::Done,
+            local: Local::Done(BTreeSet::new()),
         }
     }
 
     /// The save has already evaluated its local inputs. Keep its virtual
     /// columns and old links, and let the database tell us about restores
     /// and other rows written in the same step. Postings come afterwards.
-    pub(super) async fn saved(mut self, tx: &mut Transaction<'_, Postgres>, lookup_only: bool) -> Result<Vec<Self>, Status> {
+    pub(super) async fn saved(
+        mut self,
+        tx: &mut Transaction<'_, Postgres>,
+        lookup_only: bool,
+        unchanged_linked_values: BTreeSet<String>,
+    ) -> Result<Vec<Self>, Status> {
+        self.local = Local::Done(unchanged_linked_values);
         self.lookup_only = lookup_only;
         let mut changes = Vec::new();
         let mut recorded = false;
@@ -123,7 +128,7 @@ impl Change {
     }
 
     fn inputs(table: i64, row: i64, columns: BTreeSet<String>, before: &PhysicalRow<Cell>) -> Self {
-        Self { local: Local::Inputs, ..Self::updated(table, row, columns, before) }
+        Self { local: Local::Inputs(BTreeSet::new()), ..Self::updated(table, row, columns, before) }
     }
 
     fn balance((table, row, column): (i64, i64, String)) -> Self {
@@ -133,7 +138,7 @@ impl Change {
             changed: Changed::Columns(BTreeSet::from([column])),
             previous: BTreeMap::new(),
             lookup_only: false,
-            local: Local::Inputs,
+            local: Local::Inputs(BTreeSet::new()),
         }
     }
 }
@@ -176,21 +181,41 @@ pub(crate) async fn catch_up(
 /// module writes. A NULL column list means the row entered or left the table.
 async fn take(tx: &mut Transaction<'_, Postgres>) -> Result<Vec<Change>, Status> {
     type Previous = sqlx::types::Json<BTreeMap<String, i64>>;
-    let rows = sqlx::query_as::<_, (i64, i64, Option<Vec<String>>, Option<Previous>, bool)>(
+    type Held = sqlx::types::Json<BTreeMap<String, serde_json::Value>>;
+    let rows = sqlx::query_as::<_, (i64, i64, Option<Vec<String>>, Option<Previous>, bool, Option<Held>)>(
         "SELECT * FROM public.take_live_changes()",
     )
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    Ok(rows.into_iter().map(|(table, row, columns, previous, all)| Change {
-        table,
-        rows: BTreeSet::from([row]),
-        changed: columns.map_or(Changed::Whole, |names| Changed::Columns(names.into_iter().collect())),
-        previous: previous.into_iter().flat_map(|ids| ids.0)
-            .map(|(name, id)| (name, BTreeSet::from([id]))).collect(),
-        lookup_only: false,
-        local: if all { Local::All } else { Local::Inputs },
-    }).collect())
+    let mut released = BTreeMap::<_, Vec<_>>::new();
+    let mut changes = Vec::with_capacity(rows.len());
+    for (table, row, columns, previous, all, held) in rows {
+        if let Some(held) = held && !held.is_empty() {
+            released.entry(table).or_default().push((row, changes.len(), held.0));
+        }
+        changes.push(Change {
+            table,
+            rows: BTreeSet::from([row]),
+            changed: columns.map_or(Changed::Whole, |names| Changed::Columns(names.into_iter().collect())),
+            previous: previous.into_iter().flat_map(|ids| ids.0)
+                .map(|(name, id)| (name, BTreeSet::from([id]))).collect(),
+            lookup_only: false,
+            local: if all { Local::All } else { Local::Inputs(BTreeSet::new()) },
+        });
+    }
+    for (table, rows) in released {
+        let ids = rows.iter().map(|(id, _, _)| *id).collect::<Vec<_>>();
+        let outputs = rows[0].2.keys().cloned().collect::<Vec<_>>();
+        let live = crate::tables_data::row_locks::live_lookup_values(tx, table, &ids, &outputs).await?;
+        for (id, index, held) in rows {
+            let Some(current) = live.get(&id) else { continue };
+            changes[index].changed = Changed::Columns(held.into_iter().filter_map(|(name, value)| {
+                (current.get(&name) != Some(&value)).then_some(name)
+            }).collect());
+        }
+    }
+    Ok(changes)
 }
 
 pub(crate) fn newly_live<'a, 'c: 'a>(
@@ -222,6 +247,7 @@ pub(super) struct Review<'a> {
     pub document: Option<TouchedTarget>,
     pub effects: Option<&'a mut super::ledger_review::Effects>,
     pub required: bool,
+    pub rate_changes: Option<Vec<crate::modules::accounting::posting::AmountChange>>,
 }
 
 /// Keep the same engine through the last callback so its cycle check spans
@@ -243,16 +269,14 @@ pub(super) fn follow<'a, 'c: 'a>(
     })
 }
 
-/// Keep the original write's history check and final callbacks while its
+/// Keep the original write's final callbacks while its
 /// deferred results and their readers are calculated in dependency order.
 pub(super) struct Saving<'a> {
     row: TouchedTarget,
     outputs: BTreeSet<Output>,
     readers: &'a Readers,
-    before: &'a [crate::column_types::conversion::SavedConversion],
-    history: Option<&'a EditHistory<'a>>,
-    wrote_data: bool,
-    pub(super) settled: bool,
+    rate_supplied: bool,
+    date_supplied: bool,
     pub(super) changed: BTreeSet<String>,
     pub(super) effects: Vec<(i64, crate::steel::builtins::functions::ScriptLedgerEffects)>,
     pub(super) projections: Vec<super::link_projections::ProjectionWrite>,
@@ -262,18 +286,17 @@ impl<'a> Saving<'a> {
     pub(super) fn new(
         schema: &'a super::write_pipeline::WriteSchema,
         id: i64,
-        before: &'a [crate::column_types::conversion::SavedConversion],
-        history: Option<&'a EditHistory<'a>>,
-        wrote_data: bool,
+        changes: &PhysicalRow<Cell>,
     ) -> Self {
         let mut outputs = schema.deferred.iter().cloned().map(Output::Script).collect::<BTreeSet<_>>();
-        if schema.needs_settlement() {
-            outputs.extend((0..schema.conversions.len()).map(Output::Convert));
+        if !schema.deferred.is_empty() {
             outputs.extend(schema.postings.iter().map(|posting| Output::Posting(posting.source.clone())));
         }
         Self {
-            row: (schema.id, id), outputs, readers: &schema.readers, before, history, wrote_data,
-            settled: false, changed: BTreeSet::new(), effects: Vec::new(), projections: Vec::new(),
+            row: (schema.id, id), outputs, readers: &schema.readers,
+            date_supplied: schema.rate.as_ref().is_some_and(|rate| changes.contains_key(&rate.date)),
+            rate_supplied: schema.rate.as_ref().is_some_and(|rate| changes.contains_key(&rate.rate)),
+            changed: BTreeSet::new(), effects: Vec::new(), projections: Vec::new(),
         }
     }
 
@@ -299,6 +322,6 @@ pub(super) async fn current_values(
     schema: &super::write_pipeline::WriteSchema,
     id: i64,
 ) -> Result<PhysicalRow<Cell>, Status> {
-    refresh::read(tx, schema, id).await?.map(|(values, _, _)| values)
+    refresh::read(tx, schema, id).await?.map(|(values, _)| values)
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-60de363f3674"))
 }

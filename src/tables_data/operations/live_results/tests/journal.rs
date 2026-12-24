@@ -62,6 +62,7 @@ impl Closed {
                 accounting: Some(AccountingDefinition {
                     name_column: "number".into(),
                     tax_point_date_column: "issued".into(),
+                    accounting_amount_column: if currency == "EUR" { String::new() } else { "book amount".into() },
                 }),
                 ..column("accounting", "accounting")
             },
@@ -98,7 +99,14 @@ impl Closed {
             columns.extend([column("number", "text"), column("issued", "date")]);
             None
         };
+        if currency != "EUR" {
+            columns.iter_mut().find(|c| c.name == "issued").unwrap().required = true;
+            columns.extend([column("denomination", "currency"), exchange_rate("issued"), money("book amount")]);
+        }
         f.define("document", columns).await;
+        if currency != "EUR" {
+            f.formula("document", "book amount", r#"(money-new "EUR" (decimal-div 100 (steel_get_column "rate")))"#).await;
+        }
         f.formula("document", "estimate", PRICE).await;
         if matches!(number, NumberSource::Formula) {
             f.formula(
@@ -118,6 +126,9 @@ impl Closed {
                     currency: currency.into(),
                 }))),
             ];
+            if currency != "EUR" {
+                data.push(("denomination", text(currency)));
+            }
             if let Some(id) = header {
                 data.push(("number", link(id)));
             } else {
@@ -271,6 +282,7 @@ async fn lookup_refresh_keeps_the_posted_rate_in_closed_and_open_journals(pool: 
         assert_eq!(c.snapshot().await.0["closed"], closed);
         c.f.update("product", c.product, vec![("price", eur(price))]).await;
         assert_eq!(c.f.read("document", c.debit, "estimate").await, expected);
+        assert_eq!(c.f.read("document", c.debit, "rate").await, "2");
         assert_eq!(c.snapshot().await.1, lines);
     }
 }
@@ -411,7 +423,12 @@ async fn entries(pool: sqlx::PgPool) -> Fixture {
     f.january().await;
     f.define(
         "product",
-        vec![money("price"), column("account", "link(chart_of_accounts)")],
+        vec![
+            money("price"), column("account", "link(chart_of_accounts)"),
+            column("denomination", "currency"),
+            ColumnDefinition { required: true, ..column("issued", "date") },
+            exchange_rate("issued"),
+        ],
     )
     .await;
     f.define(
@@ -433,7 +450,7 @@ async fn entries(pool: sqlx::PgPool) -> Fixture {
     f
 }
 
-async fn register(f: &Fixture) -> Result<(), Status> {
+async fn register(f: &Fixture, amount: Option<&str>) -> Result<(), Status> {
     let id = f.ids("entry").await.1;
     let name = f.physical("entry", "number").await;
     let account = f.physical("entry", "account").await;
@@ -442,7 +459,7 @@ async fn register(f: &Fixture) -> Result<(), Status> {
     let credit = f.physical("entry", "credit").await;
     let mut tx = f.pool.begin().await.unwrap();
     accounting::register_accounting_definition(
-        &mut tx, id, &name, &account, &date, &debit, &credit,
+        &mut tx, id, &name, &account, &date, &debit, &credit, amount,
     )
     .await?;
     tx.commit().await.unwrap();
@@ -466,13 +483,33 @@ fn refused_lookup(error: Status, target: &str) {
 async fn lookup_debit_blocks_registration(pool: sqlx::PgPool) {
     let f = entries(pool).await;
     f.formula("entry", "debit", PRICE).await;
-    refused_lookup(register(&f).await.unwrap_err(), "debit");
+    refused_lookup(register(&f, None).await.unwrap_err(), "debit");
+}
+
+#[sqlx::test(migrations = false)]
+async fn only_the_accounting_amount_can_look_up_a_record_rate(pool: sqlx::PgPool) {
+    let f = entries(pool).await;
+    let amount = f.physical("entry", "line total").await;
+    f.formula("entry", "line total", r#"(money-mul (steel_get_column "product" "price")
+        (steel_get_column "product" "rate"))"#).await;
+    refused_lookup(register(&f, Some(&amount)).await.unwrap_err(), "line total");
+    f.formula("entry", "line total", r#"(money-mul (steel_get_column "base")
+        (steel_get_column "product" "rate"))"#).await;
+    register(&f, Some(&amount)).await.unwrap();
+    let error = post_table_script(&f.pool, PostTableScriptRequest {
+        table_definition_id: f.ids("entry").await.1,
+        target_column: "debit".into(),
+        script: r#"(steel_get_column "line total")"#.into(),
+        enforcement: ScriptEnforcement::Strict.into(),
+        ..Default::default()
+    }).await.unwrap_err();
+    refused_lookup(error, "debit");
 }
 
 #[sqlx::test(migrations = false)]
 async fn journal_inputs_refuse_direct_and_indirect_lookups(pool: sqlx::PgPool) {
     let f = entries(pool).await;
-    register(&f).await.unwrap();
+    register(&f, None).await.unwrap();
     f.formula("entry", "line total", PRICE).await;
     for (target, script) in [
         ("debit", PRICE),
@@ -505,7 +542,7 @@ async fn journal_allows_typed_sums_and_copied_prices(pool: sqlx::PgPool) {
         r#"(money-add (steel_get_column "base") (steel_get_column "tax"))"#,
     )
     .await;
-    register(&f).await.unwrap();
+    register(&f, None).await.unwrap();
     f.formula(
         "entry",
         "credit",
@@ -532,6 +569,7 @@ async fn a_formula_fills_debit_only_from_typed_amounts(pool: sqlx::PgPool) {
                 accounting: Some(AccountingDefinition {
                     name_column: "number".into(),
                     tax_point_date_column: "issued".into(),
+                    ..Default::default()
                 }),
                 ..column("accounting", "accounting")
             },

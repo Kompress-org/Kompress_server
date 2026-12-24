@@ -779,7 +779,6 @@ server-58499f9e8286 = Při vytváření zápisu je vyžadován název
 server-f7d4cb894b48 = Identifikátor zápisu musí být kladný
 server-25e03c45c4b1 = Hodnota page_token je neplatná
 server-e246419892b9 = Pole conversion_options je povoleno pouze tehdy, když řádek vyžaduje měnový převod
-server-30a56175b207 = Pole conversion_options je povoleno pouze pro tabulku s povoleným ACCOUNTING
 server-d9d3478376df = Vložený účetní řádek není dostupný
 server-0bbc41a123e2 = Účetní název nesmí být prázdný ani mít mezery na začátku či konci
 server-51c4bc11fac5 = Datum uskutečnění zdanitelného plnění je povinné
@@ -1316,7 +1315,6 @@ server-f3280b1a34bd = Operace je starší než povolených 24 hodin
 server-0085437c4245 = Čas vytvoření operace je více než hodinu v budoucnosti
 server-eef4a543bd2b = Přihlášený uživatel nenalezen
 server-4c80be225b13 = Účetní zdrojový řádek je povinný
-server-626549e9da69 = Pole conversion_options je povinné
 server-2a721fbefb6f = Import neobsahuje připravené řádky
 server-f474cd7e646b = Aktualizace účetního zdroje je povinná
 server-b1aac18444bd = Potvrzená aktualizace je povinná
@@ -2641,25 +2639,15 @@ server-row-currency-invalid = Sloupec '{ $v0 }' má neplatné nastavení měny.
 
 server-row-currency-other-column = Sloupec '{ $v0 }' má měnu v každém řádku, může tedy používat pouze vlastní sloupec měny.
 
-server-conversion-not-money = Přepočítat lze jen peněžní sloupce: '{ $v0 }'.
-server-conversion-global = Globální tabulky nemohou přepočítávat peníze: '{ $v0 }'.
-server-conversion-date = '{ $v0 }' se přepočítává podle data v '{ $v1 }', což musí být povinný datumový sloupec této tabulky.
-server-conversion-target = '{ $v0 }' nelze přepočítat na { $v2 }: částka nebo cíl musí být v účetní měně { $v1 }.
 server-conversion-no-rate-pair = { $v0 } nelze přepočítat na { $v1 }: jedna z měn musí být účetní měna { $v2 }.
 server-conversion-generated = '{ $v0 }' vyplňuje server při uložení řádku.
-server-conversion-no-date = '{ $v0 }' potřebuje k přepočtu datum v '{ $v1 }'.
-server-conversion-removal = '{ $v0 }' nelze odstranit: závisí na něm přepočet sloupce '{ $v1 }'.
-server-conversion-final = { $v0 } už má svůj směnný kurz (doklad č. { $v1 }). Zapsaný přepočet nelze změnit; zadejte nový řádek.
+server-exchange-rate-definition = V tabulce profilu použijte nejvýše jeden EXCHANGE_RATE. Přiřaďte mu sloupec měny řádku a povinný sloupec data.
 server-conversion-close-without-rate = { $v0 } řádků do konce období stále nemá kurz: { $v1 }. Před uzavřením jim zvolte kurz.
 
-server-conversion-rate-mode = Sloupec { $v0 } obsahuje neplatný režim kurzu.
-server-conversion-choice-required = Sloupec { $v0 } je povinný pro režim ve sloupci { $v1 }.
-server-conversion-choice-empty = Sloupec { $v0 } musí být prázdný pro režim ve sloupci { $v1 }.
 server-conversion-choice-future = Datum kurzu ve sloupci { $v0 } nesmí být pozdější než rozhodné datum řádku.
 server-conversion-choice-rate = Sloupec { $v0 } musí odkazovat na existující uložený kurz.
 server-conversion-choice-pair = Uložený kurz ve sloupci { $v0 } má jiný měnový pár.
 server-conversion-choice-date-mismatch = Datum ve sloupci { $v0 } se musí shodovat s datem uloženého kurzu ve sloupci { $v1 }.
-server-conversion-choice-publication = Sloupec { $v0 } musí obsahovat skutečný den zveřejnění kurzu.
 
 server-quantity-ledger-invalid-correction = Oprava musí odkazovat na původní záznam ve stejném profilu a množstevním toku.
 
@@ -3475,3 +3463,5 @@ server-correction-mapping-conflict = Mapování faktur se neshodují v tom, zda 
 server-correction-reclassified = Vystavenou nebo odeslanou opravnou fakturu nelze zaúčtovat jako běžnou fakturu. Vytvořte samostatný záznam faktury.
 server-correction-unposted-lines = Po změně této opravné faktury na běžnou fakturu by stávající položky zůstaly nezaúčtované. Vytvořte samostatnou fakturu.
 server-postman-remote-evidence = Poskytovatel vrátil neplatný doklad o přenosu nebo potvrzení AS4, které se nepodařilo přiřadit k tomuto přenosu.
+server-accounting-amount-column = Chcete-li účtovat na účet v cizí měně, nastavte accounting_amount_column na sloupec MONEY v účetní měně.
+server-accounting-amount-missing = { $v0 } záznamů do konce období nemá částku v účetní měně a není zaúčtováno: { $v1 }. Před uzavřením částku doplňte.

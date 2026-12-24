@@ -1,7 +1,7 @@
 //! A posting must keep the facts it was made from. Only reads through LOOKUP
 //! start a dependency here. Balances and aggregates are not themselves LOOKUPs.
 
-use std::collections::{BTreeMap, HashMap, VecDeque, btree_map::Entry};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque, btree_map::Entry};
 
 use common::alias::canonical_table_name;
 use common::proto::kompress::table_definition::LinkMode;
@@ -81,10 +81,12 @@ pub(crate) async fn validate(
     .map_err(internal)?;
     // Number and date may follow a linked header. Header edits are checked
     // against the posted journal when the header changes.
-    let journal_inputs: Vec<i64> = sqlx::query_scalar(
-        "SELECT source.id FROM table_accounting_definitions journal
+    let journal_inputs: Vec<(i64, bool)> = sqlx::query_as(
+        "SELECT source.id, source.physical_name IS NOT DISTINCT FROM journal.accounting_amount_physical_column
+         FROM table_accounting_definitions journal
          JOIN table_definition_columns source ON source.table_definition_id = journal.table_definition_id
-           AND source.physical_name IN (journal.debit_physical_column, journal.credit_physical_column, journal.account_physical_column)
+           AND source.physical_name IN (journal.debit_physical_column, journal.credit_physical_column,
+                                        journal.account_physical_column, journal.accounting_amount_physical_column)
          WHERE journal.table_definition_id = ANY($1) ORDER BY source.id",
     )
     .bind(&tables)
@@ -114,7 +116,7 @@ pub(crate) async fn validate(
     let mut sources = Sources::default();
     let mut modes = HashMap::new();
     let columns = sqlx::query!(
-        r#"SELECT c.id, c.table_definition_id, c.generated_from_physical_column,
+        r#"SELECT c.id, c.table_definition_id, c.generated_from_physical_column, c.generated_role,
                   c.currency_column, c.currency_source_link, link.mode AS "link_mode?", p.mode AS "projection_mode?"
            FROM table_definition_columns c
            LEFT JOIN table_definition_links link ON link.column_id = c.id
@@ -123,6 +125,7 @@ pub(crate) async fn validate(
         &tables,
     ).fetch_all(&mut **tx).await.map_err(internal)?;
     let mut projections = HashMap::new();
+    let mut rates = HashMap::<_, [Option<i64>; 2]>::new();
     for column in columns {
         if let Some(mode) = column.link_mode {
             modes.insert(column.id, parse_link_mode(mode)?);
@@ -131,6 +134,11 @@ pub(crate) async fn validate(
             projections.insert(column.id, parse_link_mode(mode)?);
         }
         let table = column.table_definition_id;
+        match column.generated_role.as_deref() {
+            Some(companion_role::EXCHANGE_RATE) => rates.entry(table).or_default()[0] = Some(column.id),
+            Some(companion_role::EXCHANGE_RATE_DATE) => rates.entry(table).or_default()[1] = Some(column.id),
+            _ => {}
+        }
         if let Some(parent) = column.generated_from_physical_column {
             sources.reads(column.id, column_id(table, &parent)?);
         }
@@ -138,42 +146,34 @@ pub(crate) async fn validate(
             sources.reads(column.id, column_id(table, &currency)?);
         }
     }
+    let mut rate_ids = HashSet::new();
+    let mut rate_dates = Vec::new();
+    for columns in rates.into_values() {
+        let [Some(rate), Some(date)] = columns else { continue };
+        rate_ids.insert(rate);
+        rate_dates.push((rate, date));
+        sources.reads(date, rate);
+    }
+    let mut rate_reads = Vec::new();
+    let mut lookup = |sources: &mut Sources, output, value, link| {
+        if rate_ids.contains(&value) {
+            rate_reads.push((output, Lookup { value, link }));
+            sources.reads(output, link);
+            sources.reads(output, value);
+        } else {
+            sources.live.insert(output, Lookup { value, link });
+        }
+    };
     for projection in &graph.projections {
         let mode = projections
             .get(&projection.output_column_id)
             .ok_or_else(|| internal("Missing linked value mode"))?;
         if *mode == LinkMode::Lookup {
-            sources.live.insert(
-                projection.output_column_id,
-                Lookup {
-                    value: projection.source_column_id,
-                    link: projection.link_column_id,
-                },
-            );
+            lookup(&mut sources, projection.output_column_id, projection.source_column_id, projection.link_column_id);
         } else {
             // A different link selects a different copy.
             sources.reads(projection.output_column_id, projection.link_column_id);
         }
-    }
-
-    // Conversions also read the date and the user's rate selection.
-    let conversions = sqlx::query!(
-        "SELECT conversion.date_column_id, companion.id AS input, output.id AS output
-         FROM table_definition_conversions conversion
-         JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
-         JOIN table_definition_columns companion ON companion.table_definition_id = amount.table_definition_id
-           AND companion.generated_from_physical_column = amount.physical_name
-           AND companion.generated_role IN ($2, $3, $4)
-         JOIN table_definition_columns output ON output.table_definition_id = amount.table_definition_id
-           AND output.generated_from_physical_column = amount.physical_name
-           AND output.generated_role IN ($3, $5, $6)
-         WHERE amount.table_definition_id = ANY($1)",
-        &tables, companion_role::RATE_MODE, companion_role::RATE_DATE, companion_role::RATE,
-        companion_role::CONVERTED, companion_role::CONVERSION,
-    ).fetch_all(&mut **tx).await.map_err(internal)?;
-    for conversion in conversions {
-        sources.reads(conversion.output, conversion.date_column_id);
-        sources.reads(conversion.output, conversion.input);
     }
 
     let mut outputs = HashMap::new();
@@ -194,7 +194,7 @@ pub(crate) async fn validate(
                         .get(&link)
                         .ok_or_else(|| internal("Missing script link mode"))?;
                     if *mode == LinkMode::Lookup {
-                        sources.live.insert(output, Lookup { value, link });
+                        lookup(&mut sources, output, value, link);
                     } else {
                         sources.reads(output, link);
                     }
@@ -228,23 +228,43 @@ pub(crate) async fn validate(
             .into_iter()
             .map(|p| (p.source_column_id, Some(p.link_column_id), p.date_column_id)),
     );
-    pushes.extend(journal_inputs.into_iter().map(|column| (column, None, None)));
+    // An accounting amount may follow a rate and its basis date, but
+    // the currency and the link selecting the rate must already be stable.
     sources.follow();
+    for (column, amount) in journal_inputs {
+        if amount {
+            check(&graph, &sources, column, column)?;
+        } else {
+            pushes.push((column, None, None));
+        }
+    }
+    if !rate_dates.is_empty() {
+        for (rate, date) in rate_dates {
+            sources.reads(rate, date);
+        }
+        sources.live.extend(rate_reads);
+        sources.follow();
+    }
     for (push, link, date) in pushes {
         for input in [Some(push), link, date].into_iter().flatten() {
-            if let Some(lookup) = sources.live.get(&input) {
-                let value = if input == push { lookup.value } else { input };
-                return Err(crate::i18n::status_args(
-                    Code::FailedPrecondition,
-                    "server-ledger-lookup-source",
-                    &[
-                        ("push", label(&graph, push)?),
-                        ("value", label(&graph, value)?),
-                        ("link", label(&graph, lookup.link)?),
-                    ],
-                ));
-            }
+            check(&graph, &sources, push, input)?;
         }
+    }
+    Ok(())
+}
+
+fn check(graph: &DependencyGraph, sources: &Sources, push: i64, input: i64) -> Result<(), Status> {
+    if let Some(lookup) = sources.live.get(&input) {
+        let value = if input == push { lookup.value } else { input };
+        return Err(crate::i18n::status_args(
+            Code::FailedPrecondition,
+            "server-ledger-lookup-source",
+            &[
+                ("push", label(graph, push)?),
+                ("value", label(graph, value)?),
+                ("link", label(graph, lookup.link)?),
+            ],
+        ));
     }
     Ok(())
 }

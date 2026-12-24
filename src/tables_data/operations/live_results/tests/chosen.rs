@@ -6,7 +6,7 @@ use common::proto::kompress::accounting::{
     ConfigureAccountingPeriodRequest,
 };
 use common::proto::kompress::table_definition::{
-    AccountingDefinition, ConversionDefinition, CreateCustomExchangeRatesTableRequest,
+    AccountingDefinition, CreateCustomExchangeRatesTableRequest,
     LiveWhenLockedWarning, ModuleScope, SetTableLifecyclePolicyRequest,
     SetModuleConfigurationRequest, module_scope,
 };
@@ -159,6 +159,7 @@ async fn invoice(pool: sqlx::PgPool, hold: Hold, chosen: bool) {
                 accounting: Some(AccountingDefinition {
                     name_column: "number".into(),
                     tax_point_date_column: "issued".into(),
+                    ..Default::default()
                 }),
                 ..column("accounting", "accounting")
             },
@@ -424,7 +425,7 @@ async fn a_journal_column_and_the_setting_exclude_each_other(pool: sqlx::PgPool)
     f.choose("entry", &["number"]).await.unwrap();
     let mut tx = f.pool.begin().await.unwrap();
     let error = accounting::register_accounting_definition(
-        &mut tx, id, &name, &account, &date, &debit, &credit,
+        &mut tx, id, &name, &account, &date, &debit, &credit, None,
     )
     .await
     .unwrap_err();
@@ -436,7 +437,7 @@ async fn a_journal_column_and_the_setting_exclude_each_other(pool: sqlx::PgPool)
     f.choose("entry", &[]).await.unwrap();
     let mut tx = f.pool.begin().await.unwrap();
     accounting::register_accounting_definition(
-        &mut tx, id, &name, &account, &date, &debit, &credit,
+        &mut tx, id, &name, &account, &date, &debit, &credit, None,
     )
     .await
     .unwrap();
@@ -569,86 +570,28 @@ async fn locked_inputs_are_reported_on_save_and_resave(pool: sqlx::PgPool) {
     assert_eq!(warnings, [LiveWhenLockedWarning {
         column: "Unpaid".into(),
         locked_inputs: vec!["Paid".into(), "Total".into()],
-        locked_conversion: None,
     }]);
     assert_eq!(save_choice(&f, "invoice", &["Unpaid"]).await, warnings);
     assert!(save_choice(&f, "invoice", &["Total", "Paid", "Unpaid"]).await.is_empty());
     assert!(save_choice(&f, "invoice", &[]).await.is_empty());
 }
 
-async fn converted_line(f: &Fixture) {
+#[sqlx::test(migrations = false)]
+async fn locked_inputs_include_ledgers_and_the_record_rate(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
     f.january().await;
-    f.define("product", vec![ColumnDefinition { currency: "USD".into(), ..money("price") }]).await;
     f.define("line", vec![
-        column("product", "link(product)"),
         ColumnDefinition { required: true, ..column("issued", "date") },
-        ColumnDefinition {
-            currency: "USD".into(),
-            conversion: Some(ConversionDefinition {
-                column: String::new(),
-                target_currency: "EUR".into(),
-                date_column: "issued".into(),
-            }),
-            ..money("Cost")
-        },
+        row_money("Cost"),
+        exchange_rate("issued"),
         balance("Paid"),
         money("Due"),
     ]).await;
-    f.formula("line", "Cost", r#"(steel_get_column "product" "price")"#).await;
-    f.formula("line", "Due", r#"(money-sub (steel_get_column "Cost in EUR") (steel_get_column "Paid"))"#).await;
-}
-
-#[sqlx::test(migrations = false)]
-async fn locked_inputs_include_ledgers_and_conversions(pool: sqlx::PgPool) {
-    let f = Fixture::new(pool).await;
-    converted_line(&f).await;
-    assert_eq!(save_choice(&f, "line", &["Due", "Cost"]).await, [
-        LiveWhenLockedWarning {
-            column: "Cost".into(),
-            locked_inputs: vec![],
-            locked_conversion: Some("Cost in EUR".into()),
-        },
-        LiveWhenLockedWarning {
-            column: "Due".into(),
-            locked_inputs: vec!["Cost in EUR".into(), "Paid".into()],
-            locked_conversion: None,
-        },
-    ]);
-}
-
-#[sqlx::test(migrations = false)]
-async fn recorded_conversion_names_the_line_blocking_a_price_edit(pool: sqlx::PgPool) {
-    let f = Fixture::new(pool).await;
-    converted_line(&f).await;
-    f.set_up("rate_sources", vec![
-        ("foreign_currency", text("USD")),
-        ("source_id", text("ecb")),
-        ("is_default", cell(Kind::Boolean(true))),
-    ]).await;
-    let date = |day: &str| cell(Kind::Temporal(day.into()));
-    let usd = |amount: &str| cell(Kind::Money(Money { amount: amount.into(), currency: "USD".into() }));
-    let rate = f.insert("custom_rates", vec![
-        ("rate_date", date("2026-01-09")),
-        ("accounting_currency", text("EUR")),
-        ("accounting_units", cell(Kind::Decimal("1".into()))),
-        ("foreign_currency", text("USD")),
-        ("foreign_units", cell(Kind::Decimal("1.10".into()))),
-    ]).await;
-    let product = f.insert("product", vec![("price", usd("110"))]).await;
-    let line = f.insert("line", vec![
-        ("product", link(product)),
-        ("issued", date("2026-01-10")),
-        ("Cost in EUR rate mode", text("rate")),
-        ("Cost in EUR rate", link(rate)),
-    ]).await;
-    assert_eq!(f.read("line", line, "Cost in EUR").await, "100.00");
-    let direct = f.try_update("line", line, vec![("issued", date("2026-01-11"))]).await.unwrap_err();
-    assert_eq!(direct.metadata().get("kompress-message-key").unwrap(), "server-conversion-final");
-    let error = f.try_update("product", product, vec![("price", usd("220"))]).await.unwrap_err();
-    assert_eq!(error.code(), Code::FailedPrecondition);
-    assert_eq!(error.message(), crate::i18n::status_args(
-        error.code(), "server-live-result-refused",
-        &[("table", "line".into()), ("row", line.to_string()), ("reason", direct.message().into())],
-    ).message());
-    assert_eq!(f.read("product", product, "price").await, "110.00");
+    f.formula("line", "Due", r#"(money-sub
+        (money-new "EUR" (decimal-div (money-amount (steel_get_column "Cost") "USD") (steel_get_column "rate")))
+        (steel_get_column "Paid"))"#).await;
+    assert_eq!(save_choice(&f, "line", &["Due"]).await, [LiveWhenLockedWarning {
+        column: "Due".into(),
+        locked_inputs: vec!["Paid".into(), "rate".into()],
+    }]);
 }

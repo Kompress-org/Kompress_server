@@ -2,6 +2,7 @@ use common::field_type::{AccountingField, FieldType};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tonic::Status;
 
+use super::posting::PostingOutput;
 use crate::column_types::storage::Storage;
 use crate::capabilities::contracts::{
     Capability, RowContext, RowInput, RowMutation, RowPhase, RowResponse, TableGroup,
@@ -10,7 +11,6 @@ use crate::capabilities::contracts::{
 #[derive(Clone, Copy)]
 pub(crate) struct AccountingCapability;
 
-pub(crate) struct PostingOutput(Option<i64>);
 pub(crate) struct AccountDefinitionNumber(String);
 
 pub(super) fn posting_reference(
@@ -602,7 +602,9 @@ impl Capability for AccountingCapability {
         let Some(fields) = super::accounting_columns(tx, table_id).await? else {
             return Ok(Vec::new());
         };
-        Ok(vec![fields.name, fields.account, fields.tax_point_date, fields.debit, fields.credit])
+        let mut posted = vec![fields.name, fields.account, fields.tax_point_date, fields.debit, fields.credit];
+        posted.extend(fields.accounting_amount);
+        Ok(posted)
     }
 
     async fn row(
@@ -695,14 +697,13 @@ impl Capability for AccountingCapability {
                     table.table_definition_id,
                 )
                 .await?;
-                let journal_id = if mutation == RowMutation::Insert {
+                let output = if mutation == RowMutation::Insert {
                     super::post_after_insert(
                         tx,
                         table.schema_id,
                         table.table_definition_id,
                         record_id()?,
                         context.revision,
-                        context.actor_id,
                     )
                     .await?
                 } else {
@@ -724,11 +725,10 @@ impl Capability for AccountingCapability {
                         context.revision,
                         context.previous,
                         change,
-                        context.actor_id,
                     )
                     .await?
                 };
-                return Ok(Some(PostingOutput(journal_id)));
+                return Ok(Some(output));
             }
         }
         Ok(None)
@@ -738,10 +738,10 @@ impl Capability for AccountingCapability {
         match response {
             RowResponse::Insert(response) => response
                 .module_records
-                .extend(output.0.map(posting_reference)),
+                .extend(output.journal_id.map(posting_reference)),
             RowResponse::Update(response) => response
                 .module_records
-                .extend(output.0.map(posting_reference)),
+                .extend(output.journal_id.map(posting_reference)),
         }
     }
 }
@@ -757,7 +757,7 @@ mod tests {
         let registry = crate::capabilities::registry();
         let mut output = vec![crate::capabilities::ModuleWriteOutput::Accounting(
             AccountingCapability,
-            PostingOutput(Some(42)),
+            PostingOutput { journal_id: Some(42), changed: None },
         )];
         let mut inserted = PostTableDataResponse::default();
         let mut updated = PutTableDataResponse::default();
@@ -774,7 +774,7 @@ mod tests {
 
         output.push(crate::capabilities::ModuleWriteOutput::Accounting(
             AccountingCapability,
-            PostingOutput(None),
+            PostingOutput::default(),
         ));
         registry.decorate_response(&output, &mut RowResponse::Insert(&mut inserted));
         registry.decorate_response(&output, &mut RowResponse::Update(&mut updated));

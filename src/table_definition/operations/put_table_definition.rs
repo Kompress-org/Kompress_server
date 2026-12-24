@@ -621,7 +621,6 @@ async fn remove_columns(
 
     reject_managed_or_scripted_columns(tx, table.id, &remove_ids).await?;
     crate::column_types::row_currency::guard_column_removal(tx, remove_column_ids).await?;
-    crate::column_types::conversion::guard_column_removal(tx, remove_column_ids).await?;
     crate::ledgers::posting::guard_column_removal(tx, remove_column_ids).await?;
     let removed = remove_ids.iter().map(|id| by_id[id]).collect::<Vec<_>>();
     let removed_names = removed

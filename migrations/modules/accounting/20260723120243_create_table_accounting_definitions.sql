@@ -6,6 +6,7 @@ CREATE TABLE table_accounting_definitions (
     name_physical_column TEXT NOT NULL,
     account_physical_column TEXT NOT NULL,
     tax_point_date_physical_column TEXT NOT NULL,
+    accounting_amount_physical_column TEXT,
     debit_physical_column TEXT NOT NULL,
     credit_physical_column TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,

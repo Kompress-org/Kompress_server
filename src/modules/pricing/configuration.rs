@@ -463,7 +463,7 @@ pub(crate) async fn ensure_conversion_links(
                         ..ColumnDeclaration::new(
                             name,
                             FieldType::Link(
-                                crate::column_types::conversion::CONVERSIONS_TABLE.to_owned(),
+                                crate::modules::exchange_rates::application::storage::CONVERSIONS.to_owned(),
                             ),
                         )
                     },

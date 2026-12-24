@@ -934,10 +934,10 @@ mod tests {
             boolean_ledger: 0,
             linked_value: None,
             row_currency: None,
-            conversion: None,
             ledger_postings: Vec::new(),
             child_reference: None,
             accounting: None,
+            exchange_rate: None,
         }
     }
 

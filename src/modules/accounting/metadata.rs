@@ -120,7 +120,8 @@ pub(super) async fn column_metadata(
              accounting.account_physical_column,
              accounting.tax_point_date_physical_column,
              accounting.debit_physical_column,
-             accounting.credit_physical_column
+             accounting.credit_physical_column,
+             accounting.accounting_amount_physical_column
          )
         WHERE accounting.table_definition_id = ANY($1)
           AND NOT EXISTS (

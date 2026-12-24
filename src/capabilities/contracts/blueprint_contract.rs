@@ -25,7 +25,6 @@ pub(crate) struct TableContract {
     pub columns: Vec<ColumnContract>,
     pub links: Vec<LinkContract>,
     pub projections: Vec<ProjectionContract>,
-    pub conversions: Vec<ConversionContract>,
     pub ledger_postings: Vec<LedgerPostingContract>,
     pub validations: Vec<ValidationContract>,
     pub scripts: Vec<ScriptContract>,
@@ -70,14 +69,6 @@ pub(crate) struct ProjectionContract {
     pub mode: LinkMode,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub overridable: bool,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
-pub(crate) struct ConversionContract {
-    pub amount_physical_column: String,
-    pub converted_physical_column: String,
-    pub link_physical_column: String,
-    pub date_physical_column: String,
 }
 
 /// A column posting into a ledger column of the table one of its links

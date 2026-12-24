@@ -86,7 +86,6 @@ pub(crate) struct PreparedAddColumns {
     columns: Vec<PreparedColumn>,
     required_modules: Vec<&'static str>,
     indexes: Vec<String>,
-    conversions: Vec<crate::column_types::conversion::DeclaredConversion>,
     ledger_postings: Vec<crate::ledgers::posting::DeclaredPosting>,
 }
 
@@ -243,7 +242,6 @@ pub(crate) fn prepare_typed_add_columns(
     // produce are the PHONE and IBAN companions -- which carry their own
     // provenance, and so may be named by the request like any other column.
     let aliases = GeneratedAliases::new(&request.generated_aliases)?;
-    let conversions = crate::column_types::conversion::declared(&columns, false)?;
     let ledger_postings = crate::ledgers::posting::declared(&columns, false)?;
     let virtual_names = columns.iter().filter(|column| column.linked_value.as_ref().is_some_and(|linked| !linked.overridable))
         .map(|column| column.name.clone()).collect::<HashSet<_>>();
@@ -351,7 +349,6 @@ pub(crate) fn prepare_typed_add_columns(
         columns,
         required_modules,
         indexes,
-        conversions,
         ledger_postings,
     })
 }
@@ -648,9 +645,9 @@ pub(crate) async fn execute_add_columns(
             boolean_ledger: column.boolean_ledger,
             linked_value: None,
             row_currency: None,
-            conversion: None,
             ledger_postings: Vec::new(),
             accounting: None,
+            exchange_rate: None,
         });
     }
     stored_indexes.extend(prepared.indexes.iter().cloned());
@@ -859,14 +856,6 @@ pub(crate) async fn execute_add_columns(
         .map_err(|error| {
             crate::error::internal(format!("Failed to enqueue table search reindex: {error}"))
         })?;
-    crate::column_types::conversion::record_declared(
-        tx,
-        table_def.id,
-        resolved.schema_id,
-        &prepared.conversions,
-        &stored_columns,
-    )
-    .await?;
     crate::ledgers::posting::record_declared(
         tx,
         table_def.id,

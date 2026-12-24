@@ -8,6 +8,9 @@ use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use super::{Change, Changed, Local, Output, Work};
+use super::order::Dirty;
+use super::super::write_pipeline::RateInput;
+use crate::column_types::exchange_rate::RateColumns;
 use crate::catalog::shared::link_reads::{self, LinkReads};
 use crate::catalog::shared::schema_qualifier::{qualify_table_name_for_data, quote_identifier};
 use crate::catalog::shared::{link_paths, table_source};
@@ -39,7 +42,7 @@ struct TableReaders {
     links: Vec<LinkReader>,
     sums: Vec<SumReader>,
     model: DerivedModel,
-    converted: Vec<[String; 3]>,
+    rate: Option<RateColumns>,
     /// The column each amount in the currency of its row takes that currency from.
     currencies: Vec<(String, String)>,
     local: BTreeMap<String, BTreeSet<Output>>,
@@ -73,7 +76,7 @@ impl Readers {
 
     /// Start with every possible change of the saved row, but cross a row
     /// boundary before marking any of its own scripts. A local input alone
-    /// is already available before storage. Conversion proofs need a row id.
+    /// is already available before storage.
     pub(in crate::tables_data::operations) async fn deferred(
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
@@ -83,7 +86,16 @@ impl Readers {
         let root = self.of(tx, saved).await?;
         let mut pending = BTreeMap::<i64, BTreeSet<String>>::new();
         root.other_rows(columns, true, &mut pending);
-        pending.entry(saved).or_default().extend(root.converted.iter().flatten().cloned());
+        // A calculated link can supply the date or currency only after it moves.
+        if let Some(rate) = &root.rate {
+            for input in [&rate.currency, &rate.basis] {
+                for link in root.model.own_row_inputs(input) {
+                    if root.origins.contains_key(&Output::Script(link.to_owned())) {
+                        pending.entry(saved).or_default().insert(link.to_owned());
+                    }
+                }
+            }
+        }
 
         // Each (table, column) propagates once. Only the row plan can tell
         // whether a path back to this table is a cycle in the actual data.
@@ -101,8 +113,9 @@ impl Readers {
                     Output::Script(name) => {
                         pending.entry(table).or_default().insert(name.clone());
                     }
-                    Output::Convert(index) => {
-                        pending.entry(table).or_default().extend(readers.converted[*index].iter().cloned());
+                    Output::Rate => {
+                        let rate = readers.rate.as_ref().unwrap();
+                        pending.entry(table).or_default().extend([rate.date.clone(), rate.rate.clone()]);
                     }
                     Output::Posting(_) => readers.post_into(output, &mut pending),
                 }
@@ -167,17 +180,22 @@ impl Readers {
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
         changes: Vec<Change>,
-    ) -> Result<BTreeMap<Work, bool>, Status> {
+    ) -> Result<BTreeMap<Work, Dirty>, Status> {
         // Keep an uninterrupted LOOKUP path even if a sum reaches the same output.
-        let mut stale = BTreeMap::new();
+        let mut stale = BTreeMap::<Work, Dirty>::new();
         let mut seen = BTreeSet::<(i64, i64, Changed, bool)>::new();
         let mut pending = merged(changes);
         while let Some(mut change) = pending.pop() {
             let readers = self.of(tx, change.table).await?;
             if let Changed::Columns(columns) = change.changed {
-                change.changed = Changed::Columns(readers.with_linked(tx, change.table, columns).await?);
+                let mut columns = readers.with_linked(tx, change.table, columns).await?;
+                // Moving a link can leave the values read through it unchanged.
+                if let Local::Done(unchanged) | Local::Inputs(unchanged) = &change.local {
+                    columns.retain(|name| !unchanged.contains(name));
+                }
+                change.changed = Changed::Columns(columns);
             }
-            if change.local != Local::Done {
+            if !matches!(change.local, Local::Done(_)) {
                 let mut outputs = BTreeSet::new();
                 if change.local == Local::All {
                     outputs.extend(readers.model.columns.iter()
@@ -197,7 +215,17 @@ impl Readers {
                 for output in outputs {
                     for &row in &change.rows {
                         let work = Work { row: (change.table, row), output: output.clone() };
-                        *stale.entry(work).or_insert(false) |= change.lookup_only;
+                        let dirty = stale.entry(work).or_default();
+                        dirty.lookup_only |= change.lookup_only;
+                        if output == Output::Rate && let Changed::Columns(columns) = &change.changed {
+                            let rate = readers.rate.as_ref().unwrap();
+                            let input = if columns.contains(&rate.currency) {
+                                RateInput::Currency { date_supplied: false, rate_supplied: false }
+                            } else {
+                                RateInput::Refresh
+                            };
+                            dirty.rate_input = dirty.rate_input.max(input);
+                        }
                     }
                 }
             }
@@ -210,7 +238,7 @@ impl Readers {
                     let owners = sum.owners(tx, position, &change).await?;
                     for row in owners {
                         let work = Work { row: (sum.owner, row), output: Output::Script(sum.output.clone()) };
-                        stale.entry(work).or_insert(false);
+                        stale.entry(work).or_default();
                     }
                 }
             }
@@ -234,7 +262,7 @@ impl Readers {
                     if columns.contains(input) {
                         for &row in &rows {
                             let work = Work { row: (link.table, row), output: Output::Script(output.clone()) };
-                            *stale.entry(work).or_insert(false) |= change.lookup_only;
+                            stale.entry(work).or_default().lookup_only |= change.lookup_only;
                         }
                     }
                 }
@@ -254,7 +282,7 @@ impl Readers {
                         values.into_iter().map(|(_, output)| output.to_owned()).collect(),
                     ),
                     previous,
-                    local: Local::Inputs,
+                    local: Local::Inputs(BTreeSet::new()),
                     lookup_only: change.lookup_only,
                 });
             }
@@ -306,8 +334,10 @@ impl TableReaders {
     ) -> Result<BTreeSet<String>, Status> {
         let mut generated =
             link_reads::with_generated(&mut **tx, table, columns.clone()).await.map_err(internal)?;
-        // Conversion companions are stored by a separate graph node.
-        generated.retain(|name| columns.contains(name) || !self.converted.iter().any(|outputs| outputs.contains(name)));
+        // The rate and publication date change only when their calculation writes them.
+        if let Some(rate) = &self.rate {
+            generated.retain(|name| columns.contains(name) || (name != &rate.rate && name != &rate.date));
+        }
         let mut columns = with_derived(&self.model, generated);
         // The same number in another currency is another amount.
         let amounts = self.currencies.iter().filter(|(input, _)| columns.contains(input))
@@ -321,7 +351,7 @@ impl TableReaders {
 fn merged(changes: Vec<Change>) -> Vec<Change> {
     let mut groups = BTreeMap::<(i64, Changed, Local, bool), Change>::new();
     for change in changes {
-        match groups.entry((change.table, change.changed.clone(), change.local, change.lookup_only)) {
+        match groups.entry((change.table, change.changed.clone(), change.local.clone(), change.lookup_only)) {
             std::collections::btree_map::Entry::Vacant(slot) => {
                 slot.insert(change);
             }
@@ -361,13 +391,8 @@ fn with_derived(model: &DerivedModel, mut columns: BTreeSet<String>) -> BTreeSet
 }
 
 async fn load(tx: &mut Transaction<'_, Postgres>, table: i64) -> Result<TableReaders, Status> {
-    let (name, converts): (String, bool) = sqlx::query_as(
-        "SELECT table_name, EXISTS (
-             SELECT 1 FROM table_definition_conversions conversion
-             JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
-             WHERE amount.table_definition_id = $1
-         ) FROM active_table_definitions WHERE id = $1",
-    ).bind(table).fetch_one(&mut **tx).await.map_err(internal)?;
+    let name = sqlx::query_scalar("SELECT table_name FROM active_table_definitions WHERE id = $1")
+        .bind(table).fetch_one(&mut **tx).await.map_err(internal)?;
     let rows: Vec<(i64, i64, String, Option<String>, Option<String>)> = sqlx::query_as(
         "SELECT link.column_id, reader.id, link_column.physical_name,
                 dependency.context_info ->> 'column', script.target_column
@@ -426,7 +451,6 @@ async fn load(tx: &mut Transaction<'_, Postgres>, table: i64) -> Result<TableRea
     let graph = DependencyGraph::load(tx, &[table], GraphScope::Owned).await?;
     let model = graph.model(table)?;
     let mut local = BTreeMap::<String, BTreeSet<Output>>::new();
-    let mut converted = Vec::new();
     let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
         &mut **tx, table, &[],
     ).await.map_err(internal)?;
@@ -435,16 +459,10 @@ async fn load(tx: &mut Transaction<'_, Postgres>, table: i64) -> Result<TableRea
             .or_else(|| column.row_currency.amount_source().map(|source| source.link_column.as_str()))?;
         Some((input.to_owned(), column.physical_name.clone()))
     }).collect::<Vec<_>>();
-    if converts {
-        let conversions = crate::column_types::conversion::load(&mut **tx, table, &mappings).await?;
-        for (index, conversion) in conversions.iter().enumerate() {
-            let outputs = conversion.outputs();
-            converted.push(outputs.map(str::to_owned));
-            // The chosen date is also the date settlement records. Writing
-            // the actual rate date must not start another conversion.
-            for input in conversion.inputs().filter(|input| !outputs.contains(input)) {
-                local.entry(input.to_owned()).or_default().insert(Output::Convert(index));
-            }
+    let rate = RateColumns::from_mappings(&mappings)?;
+    if let Some(rate) = &rate {
+        for input in [&rate.currency, &rate.basis] {
+            local.entry(input.clone()).or_default().insert(Output::Rate);
         }
     }
     let mut origins = graph.metadata.iter()
@@ -491,7 +509,7 @@ async fn load(tx: &mut Transaction<'_, Postgres>, table: i64) -> Result<TableRea
             link: posting.link, table: posting.target_table, column: posting.target,
         });
     }
-    Ok(TableReaders { name, links, sums, model, converted, currencies, local, origins, postings })
+    Ok(TableReaders { name, links, sums, model, rate, currencies, local, origins, postings })
 }
 
 impl LinkReader {

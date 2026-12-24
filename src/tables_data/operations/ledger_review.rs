@@ -98,6 +98,48 @@ impl Effects {
         Ok(())
     }
 
+    async fn capture_target(
+        &mut self,
+        tx: &mut Transaction<'_, Postgres>,
+        target: i64,
+        id: i64,
+    ) -> Result<(), Status> {
+        if self.before.contains_key(&(target, id)) || self.hidden.contains_key(&(target, id)) { return Ok(()) }
+        let (profile, name): (String, String) = sqlx::query_as(
+            "SELECT s.name, t.table_name FROM table_definitions t JOIN schemas s ON s.id = t.schema_id
+             WHERE t.id = $1 AND NOT t.deleted",
+        ).bind(target).fetch_one(&mut **tx).await.map_err(internal)?;
+        if self.readable(tx, &profile, &name, target).await? {
+            self.before.insert((target, id), self.tables[&target].read(tx, id).await?);
+        } else {
+            let source = table_source::load(&mut **tx, target).await?;
+            let revision = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT row_revision FROM {} live WHERE id = $1", source.read_sql(),
+            ))).bind(id).fetch_one(&mut **tx).await.map_err(internal)?;
+            self.hidden.insert((target, id), revision);
+        }
+        Ok(())
+    }
+
+    // A LOOKUP already reads the new value. Use the first amount posted
+    // before recalculation, even when the row settled in several steps.
+    pub(super) async fn posted(
+        &mut self,
+        tx: &mut Transaction<'_, Postgres>,
+        amounts: Vec<crate::modules::accounting::posting::AmountChange>,
+    ) -> Result<(), Status> {
+        for amount in amounts.into_iter().rev() {
+            let target = (amount.table, amount.record);
+            if self.edited == Some(target) { continue }
+            self.touched.insert(target);
+            self.capture_target(tx, amount.table, amount.record).await?;
+            if let Some(before) = self.before.get_mut(&target) {
+                before.values.insert(amount.column, Cell::Money(amount.before));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn capture(
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
@@ -132,19 +174,7 @@ impl Effects {
             }
         }
         for (target, id) in targets {
-            if self.before.contains_key(&(target, id)) || self.hidden.contains_key(&(target, id)) { continue }
-            let name: String = sqlx::query_scalar(
-                "SELECT table_name FROM table_definitions WHERE id = $1 AND NOT deleted",
-            ).bind(target).fetch_one(&mut **tx).await.map_err(internal)?;
-            if self.readable(tx, &source.schema_name, &name, target).await? {
-                self.before.insert((target, id), self.tables[&target].read(tx, id).await?);
-            } else {
-                let source = table_source::load(&mut **tx, target).await?;
-                let revision = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                    "SELECT row_revision FROM {} live WHERE id = $1", source.read_sql(),
-                ))).bind(id).fetch_one(&mut **tx).await.map_err(internal)?;
-                self.hidden.insert((target, id), revision);
-            }
+            self.capture_target(tx, target, id).await?;
         }
         Ok(())
     }

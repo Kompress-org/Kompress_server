@@ -128,7 +128,7 @@ pub(crate) async fn stored_row_select(
     logical_types: &HashMap<String, FieldType>,
     column_mappings: &[TableColumnMapping],
     qualifier: &str,
-) -> Result<(String, CurrencySources), Status> {
+) -> Result<String, Status> {
     let columns_clause = required_columns
         .iter()
         .map(|name| {
@@ -150,7 +150,7 @@ pub(crate) async fn stored_row_select(
     .into_iter()
     .map(|item| format!(", {item}"))
     .collect::<String>();
-    Ok((format!("{columns_clause}{required_currencies}"), sources))
+    Ok(format!("{columns_clause}{required_currencies}"))
 }
 
 pub(crate) fn read_stored_row(

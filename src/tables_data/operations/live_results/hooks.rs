@@ -11,8 +11,9 @@ use crate::ledgers::TouchedTarget;
 pub(in crate::tables_data::operations) async fn run(
     tx: &mut Transaction<'_, Postgres>,
     context: &RowContext<'_>,
+    review: &mut super::Review<'_>,
 ) -> Result<Vec<ModuleWriteOutput>, Status> {
-    let output = capabilities::registry()
+    let mut output = capabilities::registry()
         .row(tx, RowPhase::AfterWrite, context)
         .await?;
     if let (RowMutation::Update, Some(id), Some(previous), Some(changes)) = (
@@ -21,15 +22,18 @@ pub(in crate::tables_data::operations) async fn run(
         context.previous,
         context.changes,
     ) {
-        crate::modules::accounting::posting::sync_after_parent_update(
+        let amounts = crate::modules::accounting::posting::sync_after_parent_update(
             tx,
             context.table.table_definition_id,
             id,
             previous,
             changes,
-            context.actor_id,
+            &mut output,
         )
         .await?;
+        if let Some(changes) = &mut review.rate_changes {
+            changes.extend(amounts);
+        }
     }
     Ok(output)
 }
@@ -40,7 +44,7 @@ pub(in crate::tables_data::operations) async fn after_write(
     touched: &mut BTreeSet<TouchedTarget>,
     review: &mut super::Review<'_>,
 ) -> Result<Vec<ModuleWriteOutput>, Status> {
-    let output = run(tx, context).await?;
+    let output = run(tx, context, review).await?;
     let source = context.record_id.map(|id| (context.table.table_definition_id, id));
     touched.extend(super::follow(tx, Vec::new(), &BTreeSet::new(), context.actor_id, source, review).await?);
     Ok(output)

@@ -26,7 +26,6 @@ use common::proto::kompress::common::cell_value::Kind;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::db::DatabaseContext;
-use server::modules::accounting::post_accounting_table_data_idempotent_for_timezone;
 use server::modules::accounting::{
     close_journal, correct_journal, get_accounting_status, get_journal, list_unbalanced_journals,
     post_journal, post_journal_for_actor, provision_journal_system_table, reopen_journal,
@@ -182,10 +181,10 @@ async fn create_accounting_table(pool: &DatabaseContext, profile_name: &str, tab
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
+                exchange_rate: None,
                 required: false,
                 unique: false,
                 quantity_ledger: false,
@@ -214,7 +213,7 @@ async fn create_accounting_table(pool: &DatabaseContext, profile_name: &str, tab
     .fetch_one(pool)
     .await
     .expect("generic link metadata must be readable");
-    assert_eq!(generic_link_count, 3);
+    assert_eq!(generic_link_count, 1);
 
     let account_target = sqlx::query_scalar::<_, String>(
         r#"SELECT constraint_usage.table_name
@@ -694,10 +693,13 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
-                accounting: None,
+                accounting: Some(common::proto::kompress::table_definition::AccountingDefinition {
+                    accounting_amount_column: "book amount".into(),
+                    ..Default::default()
+                }),
+                exchange_rate: None,
                 required: false,
                 unique: false,
                 quantity_ledger: false,
@@ -706,6 +708,9 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
                 field_type: "accounting".to_string(),
                 rounding: MoneyRounding::None.into(),
                 currency: "CZK".to_string(),
+            }, ColumnDefinition {
+                name: "book amount".into(), field_type: "money".into(), currency: "EUR".into(),
+                ..Default::default()
             }],
             row_display_columns: vec!["name".to_string()],
             ..Default::default()
@@ -714,10 +719,8 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
     .await
     .expect("CZK accounting source table must be created");
 
-    let rate_date = Date::new(2026, 7, 3).expect("valid Friday");
-    import_ecb_rate(&pool, rate_date, "CZK", dec!(25)).await;
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
-    post_accounting_table_data_idempotent_for_timezone(
+    post_table_data_idempotent_for_timezone(
         &pool,
         PostTableDataRequest {
             profile_name: profile_name.clone(),
@@ -727,6 +730,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
                 ("tax_point_date".to_string(), temporal_value("2026-07-06")),
                 ("account".to_string(), text_value(&account.account)),
                 ("debit".to_string(), crate::common::money_cell("2500", "CZK")),
+                ("book amount".into(), crate::common::money_cell("100", "EUR")),
             ]),
         },
         accountant_id,
@@ -736,51 +740,27 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
         Some("SK"),
     )
     .await
-    .expect("CZK source amount must be converted and posted");
+    .expect("CZK source amount must post");
 
-    let journal_line = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT journal.currency, line.amount, line.original_amount,
-                  line.original_currency, metadata.basis_date AS conversion_basis_date,
-                  metadata.rate_date, metadata.source_units AS foreign_units,
-                  history_table.table_name AS conversion_table
-           FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) line
-           JOIN (SELECT * FROM public.journal_books WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) journal
-             ON journal.id = line.journal_book_id
-           JOIN (SELECT * FROM public.conversions WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) evidence
-             ON evidence.id = line.conversion_evidence_id
-           JOIN (SELECT * FROM public.rate_evidence WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) metadata
-             ON metadata.id = evidence.metadata_id
-           JOIN table_definitions history_table
-             ON history_table.id = line.conversion_table_definition_id
-           WHERE journal.journal_name = 'CZKREC'"#
-    )))
+    let journal_line = sqlx::query(
+        "SELECT journal.currency, line.amount, line.original_amount, line.original_currency
+         FROM journal_lines line
+         JOIN journal_books journal ON journal.schema_id = line.schema_id AND journal.id = line.journal_book_id
+         WHERE line.schema_id = (SELECT id FROM schemas WHERE name = $1) AND journal.journal_name = 'CZKREC'",
+    )
+    .bind(&profile_name)
     .fetch_one(&pool)
     .await
-    .expect("converted journal line and evidence must exist");
+    .expect("foreign journal line must exist");
     assert_eq!(journal_line.get::<String, _>("currency"), "EUR");
-    assert_eq!(
-        journal_line.get::<String, _>("conversion_table"),
-        "conversions"
-    );
     assert_eq!(journal_line.get::<Decimal, _>("amount"), dec!(100));
     assert_eq!(
         journal_line.get::<Decimal, _>("original_amount"),
         dec!(2500)
     );
     assert_eq!(journal_line.get::<String, _>("original_currency"), "CZK");
-    assert_eq!(
-        journal_line
-            .get::<jiff_sqlx::Date, _>("conversion_basis_date")
-            .to_jiff(),
-        jiff::civil::date(2026, 7, 6)
-    );
-    assert_eq!(
-        journal_line.get::<jiff_sqlx::Date, _>("rate_date").to_jiff(),
-        jiff::civil::date(2026, 7, 3)
-    );
-    assert_eq!(journal_line.get::<Decimal, _>("foreign_units"), dec!(25));
 
-    post_accounting_table_data_idempotent_for_timezone(
+    post_table_data_idempotent_for_timezone(
         &pool,
         PostTableDataRequest {
             profile_name: profile_name.clone(),
@@ -790,6 +770,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
                 ("tax_point_date".to_string(), temporal_value("2026-07-06")),
                 ("account".to_string(), text_value(&account.account)),
                 ("debit".to_string(), crate::common::money_cell("2500", "CZK")),
+                ("book amount".into(), crate::common::money_cell("100", "EUR")),
             ]),
         },
         accountant_id,
@@ -848,10 +829,10 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
+                exchange_rate: None,
                 required: false,
                 unique: false,
                 quantity_ledger: false,
@@ -1001,10 +982,10 @@ async fn account_catalog_provisions_books_before_accounting_uses_them() {
                 link_mode: 0,
                 linked_value: None,
                 row_currency: None,
-                conversion: None,
                 ledger_postings: Vec::new(),
                 child_reference: None,
                 accounting: None,
+                exchange_rate: None,
                 required: false,
                 unique: false,
                 quantity_ledger: false,
@@ -1055,7 +1036,7 @@ async fn account_catalog_provisions_books_before_accounting_uses_them() {
     .fetch_one(&pool)
     .await
     .expect("generic links must be readable");
-    assert_eq!(generic_link_count, 3);
+    assert_eq!(generic_link_count, 1);
 
     let account_target = sqlx::query_scalar::<_, String>(
         r#"SELECT constraint_usage.table_name

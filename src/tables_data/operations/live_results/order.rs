@@ -7,8 +7,8 @@ use sqlx::{Postgres, Transaction};
 use tonic::{Code, Status};
 use uuid::Uuid;
 
-use super::super::write_pipeline::WriteSchema;
-use super::{Change, Changed, Readers, Review, Saving, refresh};
+use super::super::write_pipeline::{RateInput, WriteSchema};
+use super::{Change, Changed, Local, Readers, Review, Saving, refresh};
 use crate::ledgers::TouchedTarget;
 use crate::tables_data::row_locks::ResultColumns;
 
@@ -16,7 +16,13 @@ use crate::tables_data::row_locks::ResultColumns;
 pub(super) enum Output {
     Script(String),
     Posting(String),
-    Convert(usize),
+    Rate,
+}
+
+#[derive(Default)]
+pub(super) struct Dirty {
+    pub(super) lookup_only: bool,
+    pub(super) rate_input: RateInput,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -68,7 +74,7 @@ impl Causes {
         self.follow(Cause::Output(work.clone()), inputs)
     }
 
-    fn posted(&mut self, row: TouchedTarget, inputs: BTreeSet<usize>, readers: &BTreeMap<Work, bool>) -> Option<()> {
+    fn posted(&mut self, row: TouchedTarget, inputs: BTreeSet<usize>, readers: &BTreeMap<Work, Dirty>) -> Option<()> {
         let run = self.follow(Cause::Posted(row), inputs)?;
         for reader in readers.keys() {
             self.pending.entry(reader.clone()).or_default().insert(run);
@@ -103,7 +109,7 @@ struct Engine {
     editing: BTreeSet<TouchedTarget>,
     schemas: HashMap<i64, WriteSchema>,
     rows: BTreeMap<TouchedTarget, Option<refresh::Row>>,
-    dirty: BTreeMap<Work, bool>,
+    dirty: BTreeMap<Work, Dirty>,
     causes: Causes,
     touched: BTreeSet<TouchedTarget>,
 }
@@ -136,7 +142,11 @@ impl Engine {
         };
         Ok(match &work.output {
             Output::Script(name) => row.scope.allows(name) && !row.held.contains(name),
-            Output::Posting(_) | Output::Convert(_) => matches!(row.scope, ResultColumns::Open),
+            Output::Posting(_) => matches!(row.scope, ResultColumns::Open),
+            Output::Rate => matches!(row.scope, ResultColumns::Open)
+                && self.schemas[&table].rate.as_ref().is_some_and(|rate| {
+                    !row.held.contains(&rate.date) && !row.held.contains(&rate.rate)
+                }),
         })
     }
 
@@ -163,6 +173,20 @@ impl Engine {
             let (table, id) = work.row;
             let row = self.rows[&work.row].as_ref().unwrap();
             let schema = &self.schemas[&table];
+            // A missing quote can become available between two saves.
+            if work.output != Output::Rate && !self.editing.contains(&work.row)
+                && let Some(cause) = self.dirty.get(&work)
+                && let Some(rate) = &schema.rate
+                && (row.before[&rate.rate].is_empty()
+                    || (row.manual.contains(&rate.rate) && row.before[&rate.date].is_empty()))
+            {
+                let rate = Work { row: work.row, output: Output::Rate };
+                if !self.causes.seen.contains(&Cause::Output(rate.clone())) {
+                    let lookup_only = cause.lookup_only;
+                    self.dirty.entry(rate.clone()).or_default().lookup_only |= lookup_only;
+                    pending.insert(rate);
+                }
+            }
             let mut possible = if matches!(row.scope, ResultColumns::Open) {
                 self.readers.targets(tx, &work).await?
             } else {
@@ -176,12 +200,9 @@ impl Engine {
                     }
                     possible.push(Change::inputs(table, id, columns, &row.before));
                 }
-                Output::Convert(index) => {
-                    plan.links.insert(work.clone());
-                    let columns = schema.conversions[*index]
-                        .outputs()
-                        .map(str::to_owned)
-                        .into();
+                Output::Rate => {
+                    let rate = schema.rate.as_ref().unwrap();
+                    let columns = BTreeSet::from([rate.date.clone(), rate.rate.clone()]);
                     possible.push(Change::inputs(table, id, columns, &row.before));
                 }
                 _ => {}
@@ -204,10 +225,9 @@ impl Engine {
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
         work: &Work,
-        actor: Option<Uuid>,
         saving: Option<&mut Saving<'_>>,
         review: &mut Review<'_>,
-        lookup_only: bool,
+        dirty: Dirty,
     ) -> Result<bool, Status> {
         let run = self.causes.start(work).ok_or_else(|| self.cycle(work.row))?;
         let (table, id) = work.row;
@@ -217,36 +237,50 @@ impl Engine {
         let mut effects = review.effects.as_deref_mut()
             .filter(|_| saving.is_some() || review.document.is_some());
         let previous = std::mem::take(&mut row.changed);
-        let ledgers = row.apply(tx, schema, id, &work.output, actor, saving, effects.as_deref_mut()).await?;
+        let (ledgers, unchanged) = row.apply(tx, schema, id, &work.output, &dirty, saving, effects.as_deref_mut()).await?;
         if let Some(effects) = effects {
             effects.touched.extend(&ledgers);
         }
         self.touched.extend(ledgers);
+        if work.output == Output::Rate && review.document.is_some()
+            && let Some(rate) = &schema.rate
+            && row.changed.contains(&rate.rate) && !row.before[&rate.rate].is_empty()
+        {
+            review.rate_changes.get_or_insert_default();
+        }
         if !row.changed.is_empty() && !self.editing.contains(&work.row) {
             self.causes.changed.entry(work.row).or_default().insert(run);
         }
         row.changed.extend(previous);
         let mut changes = super::take(tx).await?;
-        // A posting breaks the path. Only the result on this row carries it on.
-        if lookup_only {
-            for change in &mut changes {
-                if change.table == table && change.rows.contains(&id) {
-                    change.lookup_only = true;
-                    if matches!(work.output, Output::Script(_))
-                        && let Changed::Columns(columns) = &change.changed
-                        && columns.iter().any(|name| schema.logical_types.get(name).is_some_and(|ty| ty.is_numeric()))
-                        && review.document != Some(row.document)
-                    {
-                        review.required = true;
-                    }
+        for change in &mut changes {
+            if change.table != table || !change.rows.contains(&id) {
+                continue;
+            }
+            // Removing the old currency's overrides resumes only readers of the
+            // new rate. Repeating the formula that moved the link would cycle.
+            if work.output == Output::Rate || !unchanged.is_empty() {
+                change.local = Local::Inputs(unchanged.clone());
+            }
+            // A posting breaks the path. Only the result on this row carries it on.
+            if dirty.lookup_only {
+                change.lookup_only = true;
+                if matches!(work.output, Output::Script(_))
+                    && let Changed::Columns(columns) = &change.changed
+                    && columns.iter().any(|name| schema.logical_types.get(name).is_some_and(|ty| ty.is_numeric()))
+                    && review.document != Some(row.document)
+                {
+                    review.required = true;
                 }
             }
         }
         let changed = !changes.is_empty();
-        for (reader, lookup) in self.readers.stale(tx, changes).await? {
+        for (reader, cause) in self.readers.stale(tx, changes).await? {
             if self.open(tx, &reader).await? {
                 self.causes.pending.entry(reader.clone()).or_default().insert(run);
-                *self.dirty.entry(reader).or_default() |= lookup;
+                let dirty = self.dirty.entry(reader).or_default();
+                dirty.lookup_only |= cause.lookup_only;
+                dirty.rate_input = dirty.rate_input.max(cause.rate_input);
             }
         }
         Ok(changed)
@@ -357,7 +391,7 @@ pub(super) async fn newly_live(
             engine.rows.insert((table, id), Some(row));
             engine.dirty.extend(added.iter().map(|name| (Work {
                 row: (table, id), output: Output::Script(name.clone()),
-            }, false)));
+            }, Dirty::default())));
         }
     }
     engine.schemas.insert(table, schema);
@@ -383,7 +417,7 @@ async fn settle(
             engine.dirty.entry(Work {
                 row: save.row,
                 output: output.clone(),
-            }).or_insert(review.document.is_some());
+            }).or_insert_with(|| Dirty { lookup_only: review.document.is_some(), ..Default::default() });
         }
     }
 
@@ -399,13 +433,13 @@ async fn settle(
                     break;
                 }
                 let Some(work) = ready.or_else(|| plan.new_contribution(&engine, &sums)) else {
-                    let (work, lookup) = engine.dirty.pop_first().unwrap();
+                    let (work, dirty) = engine.dirty.pop_first().unwrap();
                     // Adding an empty contribution can leave a recursive sum
                     // exactly as it was. No input changed around that loop.
                     if sums.remove(&work)
                         && matches!(work.output, Output::Script(_))
                         && !engine
-                            .apply(tx, &work, actor, saves.get_mut(&work.row), review, lookup)
+                            .apply(tx, &work, saves.get_mut(&work.row), review, dirty)
                             .await?
                     {
                         plan.remove(&work);
@@ -415,9 +449,9 @@ async fn settle(
                 };
                 let link = plan.links.contains(&work);
                 plan.remove(&work);
-                if let Some(lookup) = engine.dirty.remove(&work)
+                if let Some(dirty) = engine.dirty.remove(&work)
                     && engine
-                        .apply(tx, &work, actor, saves.get_mut(&work.row), review, lookup)
+                        .apply(tx, &work, saves.get_mut(&work.row), review, dirty)
                         .await?
                 {
                     replan = replan || link
@@ -435,7 +469,7 @@ async fn settle(
         };
         let row = engine.rows.remove(&key).unwrap().unwrap();
         let inputs = engine.causes.changed.remove(&key).unwrap();
-        row.finish(tx, &engine.schemas[&table], id, actor).await?;
+        row.finish(tx, &engine.schemas[&table], id, actor, review).await?;
         let posted = super::take(tx).await?;
         if !posted.is_empty() {
             sums.clear();

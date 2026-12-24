@@ -130,6 +130,7 @@ pub async fn put_table_data_confirmed_for_actor_timezone(
     .await
 }
 
+#[cfg(feature = "custom_eshop")]
 pub(crate) async fn put_table_data_with_confirmation_for_timezone(
     db_pool: &PgPool,
     request: PutTableDataRequest,
@@ -269,7 +270,7 @@ async fn enforce_version_impact(
     Ok(())
 }
 
-pub(super) struct EditHistory<'a> {
+struct EditHistory<'a> {
     owners: Option<crate::tables_data::row_locks::OwnerChain>,
     target: &'a ResolvedTable,
     source: &'a TableSource,
@@ -285,13 +286,12 @@ pub(super) struct EditHistory<'a> {
 }
 
 impl EditHistory<'_> {
-    /// Called with the live row locked. A snapshot advances the row revision
-    /// before the edit, which any pending conversion must know.
+    /// Called with the live row locked.
     async fn before_write(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         changed: BTreeSet<String>,
-    ) -> Result<Option<i64>, Status> {
+    ) -> Result<(), Status> {
         let table_id = self.target.table_definition_id;
         if self.source.history() == HistoryPolicy::CurrentOnly {
             enforce_version_impact(
@@ -304,62 +304,20 @@ impl EditHistory<'_> {
                 self.expected_affected_profiles,
             )
             .await?;
-            return Ok(None);
+            return Ok(());
         }
 
-        let mut revision = None;
         if super::row_versioning::needs_snapshot_before_change(
             tx, table_id, self.record_id, self.row_version, self.data_since, self.shared || self.restore_from.is_some(), changed,
         ).await? && !self.already_preserved {
             // A parent restored in this transaction may already have saved
             // this child. Keep the edit clock update above in both cases.
-            let saved = super::row_versioning::save_before_edit(
+            super::row_versioning::save_before_edit(
                 tx, self.target, self.source, self.record_id, self.actor, self.restore_from,
             ).await?;
-            revision = Some(saved.row_revision);
         }
-        // An owner snapshot may also advance this row. A conversion must
-        // start at the revision after all of the pre-edit snapshots.
-        if let Some(owners) = &self.owners
-            && super::owned_history::before_change(tx, owners, self.actor).await?
-        {
-            revision = Some(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT row_revision FROM {} WHERE id = $1 AND {}",
-                self.source.physical_relation(), self.source.scope_predicate(),
-            )))
-            .bind(self.record_id)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(crate::error::internal)?);
-        }
-        Ok(revision)
-    }
-
-    pub(super) async fn before_settlement(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        plan: &mut crate::column_types::conversion::SettlementPlan<'_>,
-        wrote_data: bool,
-    ) -> Result<(), Status> {
-        if plan.changed_columns().is_empty() {
-            return Ok(());
-        }
-        let settled_columns = plan.changed_columns().iter().cloned().collect::<Vec<_>>();
-        crate::tables_data::row_locks::guard_row_mutation(
-            tx,
-            self.target.schema_id,
-            self.target.table_definition_id,
-            self.record_id,
-            &settled_columns,
-            crate::tables_data::row_locks::RowMutationKind::Update,
-        )
-        .await?;
-        // A managed row's earlier edit already accounted for the conversion.
-        // Current-only storage still checks the exact impact before settlement.
-        if (!wrote_data || self.source.history() == HistoryPolicy::CurrentOnly)
-            && let Some(revision) = self.before_write(tx, plan.changed_columns().clone()).await?
-        {
-            plan.after_snapshot(revision);
+        if let Some(owners) = &self.owners {
+            super::owned_history::before_change(tx, owners, self.actor).await?;
         }
         Ok(())
     }
@@ -505,7 +463,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
 
     parsed.require_known_columns()?;
     let required_columns = table_def.read_columns();
-    let (columns_clause, sources) = stored_row_select(
+    let columns_clause = stored_row_select(
         &mut **tx,
         table_def.id,
         &required_columns,
@@ -616,8 +574,6 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         ).await?;
     #[cfg(not(feature = "custom_eshop"))]
     let shared = false;
-    let saved_conversions =
-        crate::column_types::conversion::read_saved(&mut tx, &table_def.conversions, &sources, source, record_id).await?;
 
     // Explicit automatic choices on calculated links need the same review
     // as selected links, even though their destinations are computed later.
@@ -747,13 +703,6 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         // still move after the UPDATE. Only actual changes wake readers.
         let mut history_columns = affected.clone();
         history_columns.extend(table_def.deferred.iter().cloned());
-        let outputs = crate::column_types::conversion::outputs_reached(
-            &table_def.conversions,
-            &saved_conversions,
-            &history_columns,
-            source.history() == HistoryPolicy::ManagedVersions,
-        );
-        history_columns.extend(outputs);
         history.before_write(&mut tx, history_columns).await?;
     }
 
@@ -777,16 +726,21 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     }
     stored.save_temporal_inputs(tx).await?;
 
+    let rate_changed = document.is_some() && table_def.rate.as_ref().is_some_and(|columns| {
+        current_row_data.get(&columns.rate).is_some_and(|old| !old.is_empty()
+            && stored.changes().get(&columns.rate).is_some_and(|new| !old.same_value(new)))
+    });
     let mut follow_review = super::live_results::Review {
+        rate_changes: rate_changed.then(Vec::new),
         document, effects: effects_review, required: false,
     };
-    let (mut touched_ledger_targets, _settled) = if empty && !table_def.needs_settlement() {
-        (BTreeSet::new(), false)
+    let mut touched_ledger_targets = if empty && table_def.deferred.is_empty() {
+        BTreeSet::new()
     } else {
         stored.settle_and_follow(
             tx, super::live_results::Change::updated(table_def.id, updated_id, affected, &current_row_data),
             capability_table, selected_by_user_id, capability_values,
-            &saved_conversions, Some(&history), wrote_data, &mut follow_review,
+            &mut follow_review,
         ).await?
     };
     if empty && stored.changes().is_empty() && touched_ledger_targets.is_empty() {
@@ -806,7 +760,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     }
 
     #[cfg(feature = "custom_eshop")]
-    if shared && !wrote_data && !_settled {
+    if shared && !wrote_data {
         crate::modules::eshop::unchanged(
             &mut tx, schema_id, table_def.id, record_id, current_revision, stored.revision,
         ).await?;
@@ -855,7 +809,10 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             tx, Vec::new(), &BTreeSet::new(), selected_by_user_id, None, &mut follow_review,
         ).await?;
     }
+    let amounts = follow_review.rate_changes.unwrap_or_default();
+    follow_review.required |= !amounts.is_empty();
     if let Some(effects) = follow_review.effects {
+        effects.posted(tx, amounts).await?;
         effects.required |= follow_review.required;
         effects.finish(tx).await?;
     } else if follow_review.required {
@@ -879,7 +836,6 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             }
         }
     }
-    // Posting can set the row's conversion link.
     let committed = stored.finish(tx, &profile_name).await?;
     if let TransactionScope::Owned(tx) = transaction {
         write_transaction::commit(tx, selected_by_user_id).await?;

@@ -114,7 +114,7 @@ impl LedgerPosition {
         let types = mappings.iter().filter(|col| columns.contains(&col.physical_name))
             .map(|col| (col.physical_name.clone(), col.field_type.clone())).collect();
         let names = columns.into_iter().collect();
-        let (fields, _) = stored_row_select(tx, table, &names, &types, &mappings, "src.").await?;
+        let fields = stored_row_select(tx, table, &names, &types, &mappings, "src.").await?;
         let data = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT version, {fields} FROM {} src WHERE src.id = $1 AND NOT src.deleted",
             source.read_sql(),

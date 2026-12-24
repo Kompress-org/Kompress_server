@@ -698,14 +698,6 @@ async fn live_when_locked_warnings(
     )
     .bind(table_id).fetch_all(&mut **tx).await.map_err(internal)?;
     calculated.extend(formulas);
-    let conversions: Vec<(String, String)> = sqlx::query_as(
-        "SELECT amount.physical_name, converted.physical_name FROM table_definition_conversions conversion
-         JOIN table_definition_columns amount ON amount.id = conversion.amount_column_id
-         JOIN table_definition_columns converted ON converted.id = conversion.converted_column_id
-         WHERE amount.table_definition_id = $1",
-    )
-    .bind(table_id).fetch_all(&mut **tx).await.map_err(internal)?;
-    let conversions = conversions.into_iter().collect::<HashMap<_, _>>();
     let linked = crate::catalog::shared::link_paths::virtual_columns(tx, table_id).await?;
     for column in &mappings {
         let name = &column.physical_name;
@@ -715,7 +707,7 @@ async fn live_when_locked_warnings(
         } else if column_semantics(&column.field_type, parent).read_only
             || matches!(
                 column.generated_role.as_deref(),
-                Some(companion_role::CONVERTED | companion_role::RATE_DATE)
+                Some(companion_role::EXCHANGE_RATE | companion_role::EXCHANGE_RATE_DATE)
             )
         {
             calculated.insert(name.clone());
@@ -731,14 +723,11 @@ async fn live_when_locked_warnings(
                 locked_inputs.push(names.alias(input)?.to_owned());
             }
         }
-        let locked_conversion = conversions.get(output)
-            .map(|name| names.alias(name).map(str::to_owned)).transpose()?;
-        if !locked_inputs.is_empty() || locked_conversion.is_some() {
+        if !locked_inputs.is_empty() {
             locked_inputs.sort();
             warnings.push(proto::LiveWhenLockedWarning {
                 column: names.alias(output)?.to_owned(),
                 locked_inputs,
-                locked_conversion,
             });
         }
     }

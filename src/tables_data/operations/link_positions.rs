@@ -487,7 +487,7 @@ async fn capture(
         let selection = if types.is_empty() {
             String::new()
         } else {
-            let (columns, _) = stored_row_select(conn, table, &required, &types, &mappings, "src.").await?;
+            let columns = stored_row_select(conn, table, &required, &types, &mappings, "src.").await?;
             format!(", {columns}")
         };
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -553,6 +553,8 @@ async fn captured_fields(
     )
     .bind(table).fetch_all(&mut *conn).await.map_err(internal)?;
     fields.extend(derived);
+    fields.extend(mappings.iter().filter(|c| crate::column_types::exchange_rate::is_output(c.generated_role.as_deref()))
+        .map(|c| c.physical_name.clone()));
     // Even an empty amount carries a currency. A missing fact would suppress
     // both the amount and its currency when a copied value is read.
     fields.extend(mappings.iter().filter(|c| c.row_currency.is_row_money())

@@ -1199,3 +1199,92 @@ async fn portable_blueprint_round_trips_lifecycle_policies_and_accepts_legacy_bl
         TableLifecyclePolicy::default()
     );
 }
+
+async fn round_trip_columns(pool: &DatabaseContext, profile: &str, columns: Vec<ColumnDefinition>) {
+    post_table_definition(pool, PostTableDefinitionRequest {
+        profile_name: profile.into(), table_name: "invoices".into(), columns, ..Default::default()
+    }).await.unwrap();
+    let blueprint_json = export(pool, profile).await;
+    let target = unique_profile_name();
+    let plan = plan_profile_blueprint_import(pool, PlanProfileBlueprintImportRequest {
+        target_profile_name: target.clone(), blueprint_json: blueprint_json.clone(), ..Default::default()
+    }).await.unwrap();
+    assert!(plan.can_import, "{:?}", plan.actions);
+    let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(pool).await.unwrap();
+    let tables = |json: &str| serde_json::from_str::<serde_json::Value>(json).unwrap()["tables"].clone();
+    let expected = tables(&blueprint_json);
+    import_profile_blueprint(pool, ImportProfileBlueprintRequest {
+        target_profile_name: target.clone(), blueprint_json, expected_plan_sha256: plan.plan_sha256,
+        ..Default::default()
+    }, actor).await.unwrap();
+    assert_eq!(tables(&export(pool, &target).await), expected);
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn portable_copied_accounting_amount_round_trips() {
+    use common::proto::kompress::table_definition::{AccountingDefinition, LinkMode, LinkedValueDefinition};
+
+    let pool = setup_isolated_db().await;
+    let profile = crate::common::test_profile_name(&pool).await;
+    crate::common::provision_accounting(&pool, &profile).await;
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "invoice_headers".into(),
+        columns: vec![
+            ColumnDefinition { currency: "EUR".into(), ..column("total", "money") },
+            column("issued", "date"), column("number", "text"),
+        ],
+        ..Default::default()
+    }).await.unwrap();
+    let linked = |name: &str, mode: LinkMode| ColumnDefinition {
+        linked_value: Some(LinkedValueDefinition {
+            link_column: "header".into(), source_column: name.into(),
+            mode: mode.into(), ..Default::default()
+        }),
+        ..column(name, "")
+    };
+    round_trip_columns(&pool, &profile, vec![
+        column("header", "link(invoice_headers)"),
+        ColumnDefinition {
+            accounting: Some(AccountingDefinition {
+                name_column: "number".into(), tax_point_date_column: "issued".into(),
+                accounting_amount_column: "total".into(),
+            }),
+            ..column("accounting", "accounting")
+        },
+        linked("total", LinkMode::Copied),
+        linked("issued", LinkMode::Lookup),
+        linked("number", LinkMode::Lookup),
+    ]).await;
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn portable_accounting_amount_with_a_ledger_posting_round_trips() {
+    use common::proto::kompress::table_definition::{AccountingDefinition, LedgerPostingDefinition, LedgerPostingDirection};
+
+    let pool = setup_isolated_db().await;
+    let profile = crate::common::test_profile_name(&pool).await;
+    crate::common::provision_accounting(&pool, &profile).await;
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "balances".into(),
+        columns: vec![ColumnDefinition { currency: "EUR".into(), quantity_ledger: true, ..column("balance", "money") }],
+        ..Default::default()
+    }).await.unwrap();
+    round_trip_columns(&pool, &profile, vec![
+        column("target", "link(balances)"),
+        ColumnDefinition {
+            currency: "EUR".into(),
+            ledger_postings: vec![LedgerPostingDefinition {
+                link_column: "target".into(), target_column: "balance".into(),
+                direction: LedgerPostingDirection::Add.into(), ..Default::default()
+            }],
+            ..column("amount", "money")
+        },
+        ColumnDefinition {
+            accounting: Some(AccountingDefinition { accounting_amount_column: "amount".into(), ..Default::default() }),
+            ..column("accounting", "accounting")
+        },
+    ]).await;
+}

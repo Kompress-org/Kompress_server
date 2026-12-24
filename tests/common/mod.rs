@@ -573,6 +573,49 @@ pub async fn configure_accounting_dates_fixture(
     .expect("test profile accounting dates must configure");
 }
 
+pub async fn publish_ecb_rate(pool: &DatabaseContext, date: &str, currency: &str, units_per_eur: &str) {
+    use jiff_sqlx::ToSqlx;
+    let payload_hash = "a".repeat(64);
+    let date = date.parse::<jiff::civil::Date>().unwrap().to_sqlx();
+    let batch: i64 = sqlx::query_scalar(
+        "INSERT INTO rate_imports (source_id, requested_from, requested_through, endpoint)
+         VALUES ('ecb', $1, $1, 'test') RETURNING id",
+    )
+    .bind(date)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO official_rates (
+             source_id, rate_date, accounting_currency, accounting_units,
+             foreign_currency, foreign_units, source_record_key,
+             source_payload_hash, observation_hash, import_batch_id
+         )
+         VALUES ('ecb', $1, 'EUR', 1, $2, $3, $1::TEXT || ':' || $2, $4, $5, $6)",
+    )
+    .bind(date)
+    .bind(currency)
+    .bind(units_per_eur.parse::<rust_decimal::Decimal>().unwrap())
+    .bind(&payload_hash)
+    .bind(format!("{batch:064x}"))
+    .bind(batch)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE rate_imports
+         SET status = 'succeeded', completed_at = CURRENT_TIMESTAMP,
+             verified_through_date = requested_through, source_payload_hash = $2,
+             observation_count = 1, inserted_observation_count = 1
+         WHERE id = $1",
+    )
+    .bind(batch)
+    .bind(payload_hash)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 /// Writes currency sources through the ordinary record API, skipping ones the
 /// profile already uses as its default.
 pub async fn configure_rate_sources_fixture(pool: &DatabaseContext, profile_name: &str) {

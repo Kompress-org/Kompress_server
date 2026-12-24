@@ -15,6 +15,7 @@ use crate::catalog::shared::link_paths::copied_column;
 use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow, read_stored_row, stored_row_select};
 use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use crate::error::internal;
+use crate::table_definition::models::companion_role::{EXCHANGE_RATE, EXCHANGE_RATE_DATE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OverrideWrite {
@@ -63,19 +64,26 @@ pub(crate) fn physical_write_cells(
 pub(crate) async fn targets(
     executor: impl PgExecutor<'_>, table_id: i64,
 ) -> Result<HashMap<String, OverrideSource>, Status> {
-    let names = sqlx::query_as::<_, (String, bool)>(
-        r#"SELECT target_column, FALSE FROM table_scripts WHERE table_definitions_id = $1 AND enforcement = $2
+    let names = sqlx::query_as::<_, (String, i32)>(
+        r#"SELECT target_column, $3::int FROM table_scripts WHERE table_definitions_id = $1 AND enforcement = $2
            UNION ALL
-           SELECT target.physical_name, TRUE FROM table_definition_link_projections projection
+           SELECT target.physical_name, $4 FROM table_definition_link_projections projection
            JOIN table_definition_columns target ON target.id = projection.output_column_id
-           WHERE target.table_definition_id = $1 AND projection.overridable"#,
+           WHERE target.table_definition_id = $1 AND projection.overridable
+           UNION ALL
+           SELECT physical_name, $5 FROM table_definition_columns
+           WHERE table_definition_id = $1 AND generated_role IN ($6, $7)"#,
     )
     .bind(table_id)
     .bind(common::blueprint::ScriptEnforcement::Overridable.as_db())
+    .bind(OverrideSource::Script as i32)
+    .bind(OverrideSource::CopiedLinkedValue as i32)
+    .bind(OverrideSource::ExchangeRate as i32)
+    .bind(EXCHANGE_RATE).bind(EXCHANGE_RATE_DATE)
     .fetch_all(executor).await.map_err(crate::error::internal)?;
-    Ok(names.into_iter().map(|(name, copied)| {
-        (name, if copied { OverrideSource::CopiedLinkedValue } else { OverrideSource::Script })
-    }).collect())
+    names.into_iter().map(|(name, source)| {
+        Ok((name, OverrideSource::try_from(source).map_err(internal)?))
+    }).collect()
 }
 
 pub(super) fn target(
@@ -284,7 +292,7 @@ pub(super) async fn records(
     let columns = load_table_column_mappings(&mut *connection, table_definition_id, &[]).await.map_err(internal)?;
     let names = ColumnNames::from_mappings(&columns)?;
     let types = columns.iter().map(|c| (c.physical_name.clone(), c.field_type.clone())).collect();
-    let (select, _) = stored_row_select(connection, table_definition_id, &required, &types, &columns, "live.").await?;
+    let select = stored_row_select(connection, table_definition_id, &required, &types, &columns, "live.").await?;
     let source = crate::catalog::shared::table_source::load(&mut *connection, table_definition_id).await?;
     let relation = source.overrides_sql().map(str::to_owned).unwrap_or_else(|| source.read_sql());
     let copies = by_row.values().flatten().filter(|e| e.source_column.is_some())
@@ -316,7 +324,12 @@ pub(super) async fn records(
                     (OverrideSource::CopiedLinkedValue,
                         Cell::read(&row, &copied_column(name), &column.field_type, currency.as_deref())?)
                 }
-                (None, Some(Json(cell))) => (OverrideSource::Script, Cell::from_request(cell, names.alias(name)?)?),
+                (None, Some(Json(cell))) => {
+                    let source = if columns.iter().any(|c| c.physical_name == *name
+                        && crate::column_types::exchange_rate::is_output(c.generated_role.as_deref()))
+                    { OverrideSource::ExchangeRate } else { OverrideSource::Script };
+                    (source, Cell::from_request(cell, names.alias(name)?)?)
+                }
                 _ => return Err(crate::error::data_loss("Override baseline disagrees with its column")),
             };
             let warning = ValueOverride {

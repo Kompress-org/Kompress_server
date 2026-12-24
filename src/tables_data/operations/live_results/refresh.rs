@@ -8,17 +8,14 @@ use uuid::Uuid;
 
 use super::Output;
 use crate::capabilities::{self, RowContext, RowMutation, TableContext};
-use crate::catalog::module_tables::table_spec::HistoryPolicy;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::{PhysicalRow, read_stored_row, stored_row_select};
 use crate::catalog::shared::table_resolution::{GLOBAL_SCHEMA_NAME, ResolvedTable};
-use crate::column_types::conversion::{self, SaveContext};
-use crate::column_types::row_currency::CurrencySources;
 use crate::error::internal;
 use crate::ledgers::{TouchedTarget, posting};
-use crate::tables_data::operations::write_pipeline::{ExistingRow, WriteSchema, WriteTarget};
+use crate::tables_data::operations::write_pipeline::{ExistingRow, RateInput, WriteSchema, WriteTarget};
 use crate::tables_data::operations::link_positions;
-use crate::tables_data::row_locks::{self, ResultColumns, RowMutationKind};
+use crate::tables_data::row_locks::{self, ResultColumns};
 
 pub(super) struct Row {
     pub(super) document: TouchedTarget,
@@ -27,8 +24,6 @@ pub(super) struct Row {
     revision: i64,
     pub(super) held: HashSet<String>,
     pub(super) manual: Vec<String>,
-    saved: Vec<conversion::SavedConversion>,
-    currencies: CurrencySources,
     pub(super) changed: BTreeSet<String>,
 }
 
@@ -82,10 +77,10 @@ pub(super) async fn read(
     tx: &mut Transaction<'_, Postgres>,
     schema: &WriteSchema,
     id: i64,
-) -> Result<Option<(PhysicalRow<Cell>, i64, CurrencySources)>, Status> {
+) -> Result<Option<(PhysicalRow<Cell>, i64)>, Status> {
     let source = &schema.source;
     let columns = schema.read_columns();
-    let (selection, currencies) = stored_row_select(
+    let selection = stored_row_select(
         &mut **tx, schema.id, &columns, &schema.logical_types, &schema.mappings, "current_source.",
     )
     .await?;
@@ -103,7 +98,7 @@ pub(super) async fn read(
     let before = read_stored_row(&stored, &columns, &schema.logical_types, &schema.mappings)?;
     let revision: i64 = stored.try_get("row_revision").map_err(internal)?;
 
-    Ok(Some((before, revision, currencies)))
+    Ok(Some((before, revision)))
 }
 
 fn context<'a>(schema: &'a WriteSchema, read: &'a str) -> TableContext<'a> {
@@ -162,7 +157,7 @@ pub(super) async fn open(
     id: i64,
     editing: bool,
 ) -> Result<Option<Row>, Status> {
-    let Some((before, revision, currencies)) = read(tx, schema, id).await? else {
+    let Some((before, revision)) = read(tx, schema, id).await? else {
         return Ok(None);
     };
     let table = &schema.table;
@@ -181,123 +176,75 @@ pub(super) async fn open(
         return Ok(None);
     }
     let document = super::document(schema.id, id, owners.as_ref());
-    let saved = if matches!(scope, ResultColumns::Open) {
-        conversion::read_saved(tx, &schema.conversions, &currencies, source, id).await?
-    } else {
-        Vec::new()
-    };
     let held = row_locks::held_columns(tx, table.schema_id, schema.id, id).await?;
     let manual = super::super::value_overrides::overridden_columns(&mut **tx, schema.id, id).await?;
-    Ok(Some(Row { document, scope, before, revision, held, manual, saved, currencies, changed: BTreeSet::new() }))
+    Ok(Some(Row { document, scope, before, revision, held, manual, changed: BTreeSet::new() }))
 }
 
 impl Row {
-    pub(super) fn conversions(&self, schema: &WriteSchema, columns: &BTreeSet<String>) -> BTreeSet<String> {
-        if !matches!(self.scope, ResultColumns::Open) {
-            return BTreeSet::new();
-        }
-        conversion::outputs_reached(
-            &schema.conversions, &self.saved, columns, schema.source.history() == HistoryPolicy::ManagedVersions,
-        )
-    }
-
     pub(super) async fn apply(
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
         schema: &WriteSchema,
         id: i64,
         output: &Output,
-        actor: Option<Uuid>,
+        dirty: &super::order::Dirty,
         saving: Option<&mut super::Saving<'_>>,
         mut effects: Option<&mut super::super::ledger_review::Effects>,
-    ) -> Result<BTreeSet<TouchedTarget>, Status> {
+    ) -> Result<(BTreeSet<TouchedTarget>, BTreeSet<String>), Status> {
         let table = &schema.table;
         let source = &schema.source;
         let mut ledgers = BTreeSet::new();
-        let Some((before, revision, _)) = read(tx, schema, id).await? else {
-            return Ok(ledgers);
+        let Some((before, revision)) = read(tx, schema, id).await? else {
+            return Ok((ledgers, BTreeSet::new()));
         };
-        let name = match output {
-            Output::Posting(name) => {
-                let postings = schema.postings.iter()
-                    .filter(|posting| posting.source == *name).cloned().collect::<Vec<_>>();
-                if let Some(effects) = effects.as_deref_mut() {
-                    effects.capture(tx, table, id, &before).await?;
-                }
-                posting::reconcile(
-                    tx, &table.schema_name, schema.id, id, revision, &before, &postings, &mut ledgers,
-                ).await?;
-                if saving.is_none() && !ledgers.is_empty() && let Some(effects) = effects {
-                    effects.references.push((schema.id, id, self.revision));
-                }
-                return Ok(ledgers);
+        if let Output::Posting(name) = output {
+            let postings = schema.postings.iter()
+                .filter(|posting| posting.source == *name).cloned().collect::<Vec<_>>();
+            if let Some(effects) = effects.as_deref_mut() {
+                effects.capture(tx, table, id, &before).await?;
             }
-            Output::Convert(index) => {
-                let context = SaveContext {
-                    profile_name: &table.schema_name,
-                    table_definition_id: schema.id, source, names: &schema.names, record_id: id, actor,
-                };
-                let saved = saving.as_ref().map_or(self.saved.as_slice(), |save| save.before);
-                let editing = saving.is_some();
-                let explain = |status| if editing { status } else { refused(schema, id, status) };
-                let mut plan = conversion::plan_settlement(
-                    tx, std::slice::from_ref(&schema.conversions[*index]), &self.currencies,
-                    &context, saved.get(*index).map(std::slice::from_ref),
-                ).await.map_err(explain)?;
-                if let Some(save) = saving {
-                    if let Some(history) = save.history {
-                        history.before_settlement(tx, &mut plan, save.wrote_data).await?;
-                    }
-                    if !plan.is_empty() {
-                        save.wrote_data = true;
-                        save.settled = true;
-                    }
-                } else {
-                    let columns = plan.changed_columns().iter().cloned().collect::<Vec<_>>();
-                    let guard = row_locks::guard_row_mutation(
-                        tx, table.schema_id, schema.id, id, &columns, RowMutationKind::Update,
-                    ).await;
-                    if allowed(guard)?.is_none() {
-                        return Ok(ledgers);
-                    }
-                    if !plan.is_empty() && let Some(effects) = effects {
-                        effects.followed(tx, table, id, self.revision, &self.before).await?;
-                    }
-                }
-                if !plan.changed_columns().is_empty() {
-                    self.changed.extend(plan.changed_columns().iter().cloned());
-                }
-                conversion::apply_settlement(tx, plan, &context).await.map_err(explain)?;
-                return Ok(ledgers);
+            posting::reconcile(
+                tx, &table.schema_name, schema.id, id, revision, &before, &postings, &mut ledgers,
+            ).await?;
+            if saving.is_none() && !ledgers.is_empty() && let Some(effects) = effects {
+                effects.references.push((schema.id, id, self.revision));
             }
-            Output::Script(name) => name,
-        };
+            return Ok((ledgers, BTreeSet::new()));
+        }
         let accepted = HashMap::new();
         let target = WriteTarget::Update(ExistingRow { id, revision, data: &before });
-        let evaluated = schema
+        let resolved = schema
             .parse((PhysicalRow::from_storage(HashMap::new()), HashMap::new()))?
             .resolve(tx, target, &accepted, None)
-            .await?
-            .evaluate_output(tx, name)
-            .await
-            .map_err(|status| refused(schema, id, status))?;
+            .await?;
+        let evaluated = match output {
+            Output::Rate => {
+                let input = match (dirty.rate_input, &saving) {
+                    (RateInput::Currency { .. }, Some(save)) => RateInput::Currency {
+                        date_supplied: save.date_supplied, rate_supplied: save.rate_supplied,
+                    },
+                    (input, _) => input,
+                };
+                resolved.evaluate_rate(tx, input).await
+            }
+            Output::Script(name) => resolved.evaluate_output(tx, name).await,
+            Output::Posting(_) => unreachable!(),
+        }.map_err(|status| refused(schema, id, status))?;
         let bound = evaluated.bind_result()?;
         let changed = bound.differences(tx).await?;
         // Even an unchanged result can have lost its last ledger effect.
         let written = if changed.is_empty() {
             bound.keep(tx).await?
         } else {
-            if schema.lifecycle.owner_link_column.as_ref() == Some(name) {
+            if schema.lifecycle.owner_link_column.as_ref().is_some_and(|name| changed.contains(name)) {
                 return Err(crate::i18n::status(Code::FailedPrecondition, "server-owner-refresh"));
             }
-            let columns = changed.iter().cloned().collect::<BTreeSet<_>>();
-            let converted = self.conversions(schema, &columns);
-            let affected = columns.iter().chain(&converted).cloned().collect::<Vec<_>>();
             let guard = self.scope.guard(
-                tx, table.schema_id, schema.id, id, &affected,
+                tx, table.schema_id, schema.id, id, &changed,
             ).await;
             if allowed(guard)?.is_none() {
-                return Ok(ledgers);
+                return Ok((ledgers, BTreeSet::new()));
             }
             if saving.is_none() && let Some(effects) = effects.as_deref_mut() {
                 effects.followed(tx, table, id, self.revision, &self.before).await?;
@@ -319,10 +266,11 @@ impl Row {
                 effects.references.push((schema.id, id, self.revision));
             }
         }
+        let unchanged = written.unchanged_linked_values();
         if let Some(save) = saving {
             written.collect_review(save);
         }
-        Ok(ledgers)
+        Ok((ledgers, unchanged))
     }
 
     pub(super) async fn finish(
@@ -331,11 +279,12 @@ impl Row {
         schema: &WriteSchema,
         id: i64,
         actor: Option<Uuid>,
+        review: &mut super::Review<'_>,
     ) -> Result<(), Status> {
         let table = &schema.table;
         let read_sql = schema.source.read_sql();
         let context = context(schema, &read_sql);
-        let Some((effective, revision, _)) = read(tx, schema, id).await? else {
+        let Some((effective, revision)) = read(tx, schema, id).await? else {
             return Ok(());
         };
         let changes = PhysicalRow::from_storage(self.changed.iter()
@@ -353,6 +302,7 @@ impl Row {
                     table: context, mutation: RowMutation::Update, record_id: Some(id), revision,
                     actor_id: actor, previous: Some(&self.before), changes: Some(validated.changes()), options: None,
                 },
+                review,
             ).await.map_err(|status| refused(schema, id, status))?;
         } else {
             schema.validate_chosen(tx, original, &changes).await

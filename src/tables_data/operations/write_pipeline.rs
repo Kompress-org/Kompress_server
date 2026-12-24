@@ -2,8 +2,10 @@
 //! transaction ownership and history policy. Followed outputs are staged in
 //! the transaction and validated together once the row is complete.
 mod evaluation;
+mod exchange_rate;
 mod storage;
 
+pub(super) use exchange_rate::RateInput;
 pub(crate) use storage::ImportChanges;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -30,14 +32,14 @@ use crate::catalog::shared::system_table::validate_user_maintained_system_table_
 use crate::catalog::shared::table_resolution::ResolvedTable;
 use crate::catalog::shared::table_source::{self, TableSource};
 use crate::column_types::storage::Storage;
-use crate::column_types::{conversion, row_currency};
+use crate::column_types::row_currency;
 use crate::error::internal;
 use crate::ledgers::posting::{self, LedgerPosting};
 use crate::steel::builtins::functions::ScriptLedgerEffects;
 use crate::table_definition::lifecycle_policy::{
     TableLifecyclePolicy, load_table_lifecycle_policy,
 };
-use crate::table_definition::models::{ColumnDeclaration, is_ledger_backed};
+use crate::table_definition::models::{ColumnDeclaration, companion_role, is_ledger_backed};
 use crate::table_script::derived::DerivedModel;
 use crate::table_validation::runtime::{load_runtime_validations, validate_post_input, validate_put_input};
 use crate::tables_data::row_locks::{self, OwnerChain};
@@ -65,7 +67,7 @@ pub(super) struct WriteSchema {
     pub mappings: Vec<TableColumnMapping>,
     pub logical_types: HashMap<String, FieldType>,
     pub companions: CompanionColumns,
-    pub conversions: Vec<conversion::ConversionColumn>,
+    pub(super) rate: Option<crate::column_types::exchange_rate::RateColumns>,
     pub postings: Vec<LedgerPosting>,
     pub readers: super::live_results::Readers,
     pub deferred: BTreeSet<String>,
@@ -98,10 +100,6 @@ impl WriteSchema {
 
     pub fn has_script(&self, name: &str) -> bool {
         self.scripts.iter().any(|script| script.target_column == name)
-    }
-
-    pub fn needs_settlement(&self) -> bool {
-        !self.conversions.is_empty() || !self.deferred.is_empty()
     }
 
     /// The live graph orders individual outputs, including cycles broken
@@ -152,7 +150,6 @@ impl WriteSchema {
         }
         let companions = CompanionColumns::from_mappings(&mappings);
         let source = table_source::load(&mut **tx, id).await?;
-        let conversions = conversion::load(&mut **tx, id, &mappings).await?;
         let validations = load_runtime_validations(&mut **tx, id).await?;
         let copies = link_projections::overridable_values(&mut **tx, id).await?;
         let postings = posting::load(&mut **tx, id).await?;
@@ -189,10 +186,10 @@ impl WriteSchema {
             lifecycle,
             columns,
             names,
+            rate: crate::column_types::exchange_rate::RateColumns::from_mappings(&mappings)?,
             mappings,
             logical_types,
             companions,
-            conversions,
             postings,
             readers: Default::default(),
             deferred: BTreeSet::new(),
@@ -247,6 +244,9 @@ impl WriteSchema {
     }
 
     fn target(&self, name: &str) -> Option<OverrideSource> {
+        if self.rate.as_ref().is_some_and(|columns| name == columns.rate || name == columns.date) {
+            return Some(OverrideSource::ExchangeRate);
+        }
         value_overrides::target(name, &self.copies, || {
             self.scripts
                 .iter()
@@ -343,8 +343,16 @@ impl<'a> ParsedWrite<'a> {
             ));
         }
         link_projections::reject_user_writes(&mut **tx, schema.id, data).await?;
-        conversion::prepare_modes(&schema.mappings, data, insert, &schema.names)?;
-        conversion::reject_user_writes(&schema.mappings, data, &schema.names)?;
+        if let Some(link) = schema.mappings.iter().find(|column| {
+            column.generated_role.as_deref() == Some(companion_role::CONVERSION)
+                && data.contains_key(&column.physical_name)
+        }) {
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-conversion-generated",
+                &[("v0", link.display_name.clone())],
+            ));
+        }
         crate::column_types::phone_number::enrich_phone_values(
             data,
             &schema.logical_types,
@@ -446,7 +454,7 @@ impl<'a> ParsedWrite<'a> {
         let mut stored_manual = HashSet::new();
         let mut stored_copies = None;
         if let Some(row) = existing {
-            if !schema.copies.is_empty()
+            if schema.rate.is_some() || !schema.copies.is_empty()
                 || schema
                     .scripts
                     .iter()
