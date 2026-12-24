@@ -1,4 +1,4 @@
-//! Manual lock, unlock, seal and retirement actions. Unlock and restore
+//! Manual lock, unlock and retirement actions. Unlock and restore
 //! release only their own lock, leaving independent locks intact.
 
 use crate::tables_data::audit_events::{RowAuditEventKind, RowAuditEventSpec, record_row_audit_event};
@@ -23,7 +23,6 @@ use crate::tables_data::write_transaction;
 
 const MANUAL_OWNER: &str = "manual";
 const FREEZE_REF: &str = "freeze";
-const SEAL_REF: &str = "seal";
 const RETIRED_REF: &str = "retired";
 
 /// The row after a lifecycle change.
@@ -115,41 +114,6 @@ pub async fn unfreeze_row(
 ) -> Result<RowLifecycleOutcome, Status> {
     unlock(db_pool, profile_name, table_name, row_id, expected_revision, actor_id, reason,
         None, "", true).await.map(|(outcome, _)| outcome)
-}
-
-/// Seals the row permanently.
-pub async fn seal_row(
-    db_pool: &PgPool,
-    profile_name: &str,
-    table_name: &str,
-    row_id: i64,
-    expected_revision: i64,
-    actor_id: Option<Uuid>,
-    reason: &str,
-) -> Result<RowLifecycleOutcome, Status> {
-    write_transaction::retry(|| async {
-        let (mut tx, row) =
-            open_row(db_pool, profile_name, table_name, row_id, expected_revision).await?;
-        row_locks::acquire_row_lock(
-            &mut tx,
-            &row.source,
-            row.target.schema_id,
-            row.target.table_definition_id,
-            row_id,
-            RowLockSpec {
-                owner_module: MANUAL_OWNER.into(),
-                owner_ref: SEAL_REF.into(),
-                lock_level: RowLockLevel::Sealed,
-                locked_columns: Vec::new(),
-                locked_by: actor_id,
-                reason: reason.trim().to_string(),
-            },
-        )
-        .await?;
-        let event = audit_event(&row, row_id, RowAuditEventKind::RowSealed, actor_id, reason);
-        finish(tx, &row, row_id, event, None).await
-    })
-    .await
 }
 
 /// Retires an active row and holds a manual lock until it is restored.

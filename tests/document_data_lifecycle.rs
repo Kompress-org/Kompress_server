@@ -3204,10 +3204,7 @@ async fn archiving_a_document_revision_again_returns_the_stored_entry() {
                 profile_name: profile.clone(), table_name: "invoices".into(), id: second.record_id,
             },
         );
-        let row = read_second().await.unwrap();
-        server::tables_data::seal_row(
-            &pool, &profile, "invoices", second.record_id, row.data["row_revision"].parse().unwrap(), None, "final",
-        ).await.unwrap();
+        test_support::seal_test_rows(&pool, &profile, "invoices", &[second.record_id]).await;
         let sealed = read_second().await.unwrap().data;
         finalize_document(&pool, FinalizeDocumentInput {
             profile_name: profile.clone(),
