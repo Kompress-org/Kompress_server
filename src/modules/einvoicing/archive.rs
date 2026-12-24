@@ -27,7 +27,7 @@ pub(super) async fn archive_accepted(
     actor: Option<Uuid>,
 ) -> Option<i64> {
     match archive_delivery(db, profile, id, actor).await {
-        Ok(entry) => Some(entry.archive_id),
+        Ok(id) => Some(id),
         Err(error) => {
             tracing::warn!(id, code = ?error.code(), "Accepted invoice awaits archival");
             None
@@ -42,7 +42,7 @@ pub(crate) async fn archive_delivery(
     profile: &str,
     delivery_id: i64,
     actor: Option<Uuid>,
-) -> Result<api::ArchiveDeliveryResponse, Status> {
+) -> Result<i64, Status> {
     write_transaction::retry(|| archive_delivery_attempt(db, profile, delivery_id, actor)).await
 }
 
@@ -51,7 +51,7 @@ async fn archive_delivery_attempt(
     profile: &str,
     delivery_id: i64,
     actor: Option<Uuid>,
-) -> Result<api::ArchiveDeliveryResponse, Status> {
+) -> Result<i64, Status> {
     let mut tx = write_transaction::begin(db).await?;
     let schema_id = require_enabled(&mut tx, profile).await?;
     legal_archive::service::require_enabled(&mut tx, profile).await?;
@@ -71,10 +71,7 @@ async fn archive_delivery_attempt(
     .ok_or_else(delivery_not_found)?;
     if let Some(archive_id) = row.get::<Option<i64>, _>("archive_id") {
         tx.rollback().await.map_err(crate::error::internal)?;
-        return Ok(api::ArchiveDeliveryResponse {
-            archive_id,
-            already_archived: true,
-        });
+        return Ok(archive_id);
     }
     let record_id: i64 = row.get("record_id");
     let table_id: i64 = row.get("source_table_id");
@@ -136,11 +133,9 @@ async fn archive_delivery_attempt(
         .execute(&mut *tx)
         .await
         .map_err(crate::error::internal)?;
+    storage::notify_delivery(&mut tx, delivery_id).await?;
     write_transaction::commit(tx, actor).await?;
-    Ok(api::ArchiveDeliveryResponse {
-        archive_id,
-        already_archived: false,
-    })
+    Ok(archive_id)
 }
 
 /// Archive the receipt itself, independently of any mutable XML mappings.

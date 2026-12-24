@@ -13,8 +13,11 @@ use crate::db::DatabaseContext;
 pub(super) mod inbox;
 pub(super) mod routing;
 mod tracking;
+pub(crate) use tracking::poll::spawn_tracking;
 
-pub(super) use tracking::{Summary, decode, evidence, initial, record, sync, verify_submission};
+#[cfg(test)]
+pub(super) use tracking::{apply_test_transfer, poll::poll, sync};
+pub(super) use tracking::{Summary, decode, evidence, initial, record, verify_submission};
 
 pub(super) fn capabilities(protocol: Protocol) -> Vec<i32> {
     use api::ProviderCapability::*;

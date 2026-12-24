@@ -111,15 +111,17 @@ async fn receive(
 }
 
 async fn track(db: &DatabaseContext, delivery_id: i64, expected: Outcome) {
-    let input = api::SyncDeliveryRequest {
-        profile_name: PROFILE.into(),
-        delivery_id,
-    };
     timeout(Duration::from_secs(60), async {
         loop {
-            let delivery = checked("sandbox tracking", postman::sync(db, &input).await);
-            assert_eq!(delivery.status(), api::DeliveryStatus::Accepted, "{}", delivery.response);
-            let tracking = delivery.tracking.expect("Missing delivery tracking");
+            let delivery = checked("sandbox tracking", postman::sync(db, PROFILE, delivery_id).await);
+            assert!(delivery.archive_id.is_none());
+            let tracking = delivery.tracking.as_ref().expect("Missing delivery tracking");
+            let status = match tracking.transfer() {
+                api::TransferStatus::Queued | api::TransferStatus::Sending => api::DeliveryStatus::Submitted,
+                api::TransferStatus::Sent | api::TransferStatus::Failed => api::DeliveryStatus::Tested,
+                _ => panic!("Unexpected sandbox transfer state"),
+            };
+            assert_eq!(delivery.status(), status, "{}", delivery.response);
             assert_eq!(tracking.environment(), api::ProviderEnvironment::Sandbox);
             match tracking.transfer() {
                 api::TransferStatus::Failed => {
@@ -255,7 +257,7 @@ impl Sandbox<'_> {
         )
     }
 
-    async fn send(&self, sent: &Document, expected: Outcome) -> api::Delivery {
+    async fn send(&self, sent: &Document, expected: Outcome) {
         let db = self.db;
         let record_id = sent.id;
         let xml = &sent.check.xml;
@@ -266,12 +268,12 @@ impl Sandbox<'_> {
         let delivery = result
             .delivery
             .expect("Provider validation blocked submission");
-        assert_eq!(delivery.status(), api::DeliveryStatus::Accepted, "{}", delivery.response);
+        assert_eq!(delivery.status(), api::DeliveryStatus::Submitted, "{}", delivery.response);
         assert!(
             !delivery.provider_document_id.is_empty()
                 && delivery.document_sha256 == sha256_hex(xml.as_bytes())
         );
-        assert!(delivery.archive_id.is_some() && result.archive_id == delivery.archive_id);
+        assert!(delivery.archive_id.is_none() && result.archive_id.is_none());
         let attempts = checked(
             "submission history",
             service::list_deliveries(db, PROFILE, sent.channel, record_id).await,
@@ -283,6 +285,13 @@ impl Sandbox<'_> {
             "stored delivery",
             service::list_deliveries(db, PROFILE, sent.channel, record_id).await,
         );
+        assert_eq!(saved[0].status(), api::DeliveryStatus::Tested);
+        assert!(saved[0].archive_id.is_none());
+        let check = service::check_document(db, &api::CheckDocumentRequest {
+            profile_name: PROFILE.into(), channel: sent.channel.into(), record_id,
+        }, Some(self.actor), self.date).await.unwrap();
+        assert_eq!(check.freeze_state(), common::proto::kompress::tables_data::RowFreezeState::Frozen);
+        assert!(check.can_send);
         let tracking = saved[0].tracking.as_ref().unwrap();
         match expected {
             Outcome::Delivered => assert_eq!(tracking.transfer(), api::TransferStatus::Sent),
@@ -295,7 +304,6 @@ impl Sandbox<'_> {
                     && !tracking.mls_reason.trim().is_empty()
             ),
         }
-        delivery
     }
 
     async fn inbox(&self, number: &str) -> api::ReceivedDocument {

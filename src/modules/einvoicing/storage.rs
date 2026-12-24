@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use common::proto::kompress::einvoicing as api;
+use common::proto::kompress::tables_data::RecordDelivery;
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 use tonic::Status;
 
@@ -465,6 +466,8 @@ pub(crate) async fn delete_channel(
 pub(crate) enum DeliveryStatus {
     /// Recorded before the send; what the endpoint answered is not known yet.
     Pending,
+    Submitted,
+    Tested,
     Accepted,
     Rejected,
     Failed,
@@ -476,6 +479,8 @@ impl DeliveryStatus {
     pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::Pending => "pending",
+            Self::Submitted => "submitted",
+            Self::Tested => "tested",
             Self::Accepted => "accepted",
             Self::Rejected => "rejected",
             Self::Failed => "failed",
@@ -486,6 +491,8 @@ impl DeliveryStatus {
     pub(super) fn parse(value: &str) -> Result<Self, Status> {
         match value {
             "pending" => Ok(Self::Pending),
+            "submitted" => Ok(Self::Submitted),
+            "tested" => Ok(Self::Tested),
             "accepted" => Ok(Self::Accepted),
             "rejected" => Ok(Self::Rejected),
             "failed" => Ok(Self::Failed),
@@ -499,6 +506,8 @@ impl DeliveryStatus {
     fn to_proto(self) -> api::DeliveryStatus {
         match self {
             Self::Pending => api::DeliveryStatus::Pending,
+            Self::Submitted => api::DeliveryStatus::Submitted,
+            Self::Tested => api::DeliveryStatus::Tested,
             Self::Accepted => api::DeliveryStatus::Accepted,
             Self::Rejected => api::DeliveryStatus::Rejected,
             Self::Failed => api::DeliveryStatus::Failed,
@@ -578,21 +587,85 @@ pub(crate) async fn delivery_hold(
     .fetch_one(connection).await.map_err(crate::error::database)?;
     Ok(match DeliveryStatus::parse(&status)? {
         DeliveryStatus::Accepted => DeliveryHold::Accepted,
-        DeliveryStatus::Rejected => DeliveryHold::Rejected,
+        DeliveryStatus::Rejected | DeliveryStatus::Tested => DeliveryHold::Rejected,
         _ => DeliveryHold::Waiting,
     })
 }
 
-pub(crate) async fn awaiting_delivery(
-    connection: &mut PgConnection,
-    locks: &[row_locks::RowLockRecord],
-) -> Result<bool, Status> {
-    for lock in locks.iter().filter(|lock| lock.held_for_delivery()) {
-        if matches!(delivery_hold(connection, lock).await?, DeliveryHold::Waiting) {
-            return Ok(true);
+#[derive(Default)]
+pub(crate) struct RecordAttempt {
+    pub state: RecordDelivery,
+    pub document_sha256: String,
+    id: i64,
+    reason: String,
+}
+
+impl RecordAttempt {
+    pub(crate) async fn reason_for(self, db: &DatabaseContext, role: &str, profile: &str) -> Result<String, Status> {
+        if self.reason.is_empty() || delivery_sources(db, role, profile, &[self.id]).await?
+            .remove(&self.id).flatten().is_none()
+        {
+            return Ok(String::new());
         }
+        Ok(self.reason)
     }
-    Ok(false)
+}
+
+pub(crate) async fn record_delivery(
+    connection: &mut PgConnection,
+    schema: i64,
+    table: i64,
+    record: i64,
+) -> Result<RecordAttempt, Status> {
+    #[derive(sqlx::FromRow)]
+    struct Attempt {
+        id: i64,
+        document_sha256: String,
+        status: String,
+        protocol: String,
+        http_status: i32,
+        provider_document_id: String,
+        response: String,
+        summary: Option<Vec<u8>>,
+        expired: bool,
+    }
+
+    let latest = sqlx::query_as::<_, Attempt>(
+        "SELECT id, document_sha256, status, route->>'protocol' AS protocol, http_status, provider_document_id, response,
+                (SELECT summary FROM einvoicing_tracking WHERE delivery_id = d.id ORDER BY id DESC LIMIT 1) AS summary,
+                created_at < clock_timestamp() - INTERVAL '15 minutes' AS expired
+         FROM einvoicing_deliveries d
+         WHERE schema_id = $1 AND source_table_id = $2 AND record_id = $3 AND NOT retried
+         ORDER BY id DESC LIMIT 1",
+    ).bind(schema).bind(table).bind(record).fetch_optional(connection).await.map_err(crate::error::database)?;
+    let Some(row) = latest else { return Ok(RecordAttempt::default()) };
+    let status = DeliveryStatus::parse(&row.status)?;
+    let protocol = Protocol::parse(&row.protocol)?;
+    let tracking = row.summary.as_deref().map(super::postman::decode).transpose()?.unwrap_or_default();
+    let empty = String::new();
+    let (state, reason) = match status {
+        DeliveryStatus::Pending if row.expired => (RecordDelivery::Unknown, empty),
+        DeliveryStatus::Pending | DeliveryStatus::Submitted => (RecordDelivery::Waiting, empty),
+        DeliveryStatus::Unconfirmed | DeliveryStatus::Failed => (RecordDelivery::Unknown, row.response),
+        DeliveryStatus::Rejected => {
+            let reason = if tracking.failure.is_empty() {
+                delivery_response(status, protocol, row.http_status, &row.provider_document_id, row.response)
+            } else {
+                tracking.failure
+            };
+            (RecordDelivery::Refused, reason)
+        }
+        DeliveryStatus::Tested => (RecordDelivery::Tested,
+            if tracking.failure.is_empty() { tracking.mls_reason } else { tracking.failure }),
+        DeliveryStatus::Accepted if tracking.transfer() == api::TransferStatus::Failed =>
+            (RecordDelivery::Undelivered, tracking.failure),
+        DeliveryStatus::Accepted if tracking.mls() == api::MlsStatus::Rejected =>
+            (RecordDelivery::ReceiverRefused, tracking.mls_reason),
+        DeliveryStatus::Accepted if tracking.transfer() == api::TransferStatus::Sent =>
+            (RecordDelivery::Delivered, empty),
+        DeliveryStatus::Accepted => (RecordDelivery::Accepted, empty),
+    };
+    Ok(RecordAttempt { id: row.id, state, reason, document_sha256: row.document_sha256 })
 }
 
 fn submission_lock(key: uuid::Uuid, level: RowLockLevel) -> RowLockSpec {
@@ -604,6 +677,12 @@ fn submission_lock(key: uuid::Uuid, level: RowLockLevel) -> RowLockSpec {
         locked_by: None,
         reason: String::new(),
     }
+}
+
+pub(super) async fn notify_delivery(connection: &mut PgConnection, id: i64) -> Result<(), Status> {
+    sqlx::query("SELECT public.notify_record_change(source_table_id, record_id) FROM einvoicing_deliveries WHERE id = $1")
+        .bind(id).execute(connection).await.map_err(crate::error::database)?;
+    Ok(())
 }
 
 /// Transfer the unique reservation only for an exact provider replay.
@@ -688,6 +767,7 @@ pub(crate) async fn begin_delivery(
             submission_lock(key, RowLockLevel::Frozen),
         ).await?;
     }
+    notify_delivery(&mut tx, id).await?;
     tx.commit().await.map_err(crate::error::database)?;
     Ok(Some(Reservation { id, key, retry }))
 }
@@ -707,23 +787,37 @@ pub(crate) async fn finish_delivery(
     actor: Option<uuid::Uuid>,
     delivery: FinishDelivery<'_>,
 ) -> Result<(), Status> {
-    let updated = sqlx::query(
-        "UPDATE einvoicing_deliveries
-         SET status = $2, http_status = $3, response = $4, provider_document_id = $5
-         WHERE id = $1 AND status = 'pending'",
+    // A duplicate reference is the only iPoštár conflict carrying a document ID.
+    // Identify it in the write that saves the original provider answer.
+    let duplicate = delivery.status == DeliveryStatus::Unconfirmed
+        && delivery.http_status == 409 && !delivery.provider_document_id.is_empty();
+    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    let status: String = sqlx::query_scalar(
+        "UPDATE einvoicing_deliveries d
+         SET status = CASE WHEN $6 AND d.route->>'protocol' = $7 AND EXISTS (
+                 SELECT 1 FROM einvoicing_deliveries old
+                 WHERE old.schema_id = d.schema_id AND old.source_table_id = d.source_table_id
+                   AND old.record_id = d.record_id AND old.id < d.id AND old.provider_document_id = $5
+                   AND old.channel_id = d.channel_id AND old.route->>'protocol' = $7
+                   AND EXISTS (SELECT 1 FROM einvoicing_tracking WHERE delivery_id = old.id)
+                   AND lower(old.route->>'participant_id') = lower(d.route->>'participant_id')
+                   AND old.status IN ('rejected', 'tested')
+             ) THEN 'rejected' ELSE $2 END,
+             http_status = $3, response = $4, provider_document_id = $5
+         WHERE d.id = $1 AND d.status = 'pending' RETURNING status",
     )
     .bind(delivery.id)
     .bind(delivery.status.as_str())
     .bind(delivery.http_status)
     .bind(delivery.response)
     .bind(delivery.provider_document_id)
-    .execute(db)
+    .bind(duplicate).bind(Protocol::Ipostar.as_str())
+    .fetch_one(&mut *tx)
     .await
     .map_err(crate::error::internal)?;
-    if updated.rows_affected() == 0 {
-        return Err(crate::error::internal("the pending delivery is missing"));
-    }
-    settle_submission(db, profile, actor, delivery.id, delivery.status).await;
+    notify_delivery(&mut tx, delivery.id).await?;
+    tx.commit().await.map_err(crate::error::database)?;
+    settle_submission(db, profile, actor, delivery.id, DeliveryStatus::parse(&status)?).await;
     Ok(())
 }
 
@@ -735,7 +829,7 @@ pub(super) async fn retry_pending(db: &DatabaseContext, profile: &str) {
          LEFT JOIN table_row_locks l ON l.schema_id = d.schema_id AND l.table_definition_id = d.source_table_id
               AND l.row_id = d.record_id AND l.owner_module = $2 AND l.owner_ref = d.idempotency_key::text
          WHERE d.schema_id = (SELECT id FROM schemas WHERE name = $1)
-           AND NOT d.retried AND d.status IN ('accepted', 'rejected')
+           AND NOT d.retried AND d.status IN ('accepted', 'rejected', 'tested')
            AND (l.lock_level = 'frozen' OR (d.status = 'accepted' AND d.archive_id IS NULL))
          ORDER BY d.id",
     ).bind(profile).bind(super::ID).fetch_all(db).await;
@@ -759,7 +853,7 @@ pub(super) async fn settle_submission(
     id: i64,
     status: DeliveryStatus,
 ) -> Option<i64> {
-    if !matches!(status, DeliveryStatus::Accepted | DeliveryStatus::Rejected) {
+    if !matches!(status, DeliveryStatus::Accepted | DeliveryStatus::Rejected | DeliveryStatus::Tested) {
         return None;
     }
     if let Err(error) = crate::tables_data::write_transaction::retry(|| async {
@@ -772,7 +866,7 @@ pub(super) async fn settle_submission(
         row_locks::lock_physical_row(&mut tx, &source, record).await?;
         let locks = row_locks::list_row_locks(&mut tx, schema, table, record).await?;
         let Some(lock) = locks.iter().find(|lock| lock.owner_module == super::ID && lock.owner_ref == key.to_string()) else {
-            if status == DeliveryStatus::Rejected {
+            if status != DeliveryStatus::Accepted {
                 return Ok(());
             }
             return Err(crate::error::internal("missing invoice submission lock"));
@@ -788,6 +882,7 @@ pub(super) async fn settle_submission(
         } else {
             row_locks::release_row_lock(&mut tx, &source, schema, table, record, super::ID, &lock.owner_ref, None).await?;
         }
+        notify_delivery(&mut tx, id).await?;
         crate::tables_data::write_transaction::commit(tx, None).await
     }).await {
         tracing::error!(id, ?status, ?error, "Could not settle invoice submission lock");
@@ -810,13 +905,15 @@ pub(super) async fn accepted(
     schema_id: i64,
     table_id: i64,
     record_id: Option<i64>,
+    channel: &Channel,
 ) -> Result<bool, Status> {
     let Some(record_id) = record_id else { return Ok(false) };
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM einvoicing_deliveries
                         WHERE schema_id = $1 AND source_table_id = $2 AND record_id = $3
-                          AND NOT retried AND status = 'accepted')",
-    ).bind(schema_id).bind(table_id).bind(record_id)
+                          AND NOT retried AND (status = 'accepted' OR (status = 'tested' AND
+                              EXISTS (SELECT 1 FROM einvoicing_channels WHERE schema_id = $1 AND id = $4 AND sandbox))))",
+    ).bind(schema_id).bind(table_id).bind(record_id).bind(channel.id)
     .fetch_one(connection).await.map_err(crate::error::database)
 }
 
@@ -833,7 +930,7 @@ pub(super) async fn standalone_dispatch(
         .then(|| crate::digest::sha256_hex(xml.as_bytes()));
     let (accepted, unresolved) = sqlx::query_as::<_, (bool, bool)>(
         "SELECT COALESCE(bool_or(status = 'accepted'), FALSE),
-                COALESCE(bool_or(status IN ('pending', 'unconfirmed') OR
+                COALESCE(bool_or(status IN ('pending', 'submitted', 'unconfirmed') OR
                     (status = 'failed' AND (
                         channel_id = $2 AND document_sha256 = $5 AND request_sha256 = $5
                         AND route->>'protocol' = $6 AND route->>'endpoint' = $7
@@ -915,6 +1012,14 @@ struct DeliveryRow {
     created_at: jiff_sqlx::Timestamp,
 }
 
+fn delivery_response(status: DeliveryStatus, protocol: Protocol, http: i32, provider_id: &str, response: String) -> String {
+    if status == DeliveryStatus::Rejected && protocol == Protocol::Ipostar && http == 409 && !provider_id.is_empty() {
+        crate::i18n::text("server-postman-number-taken")
+    } else {
+        response
+    }
+}
+
 pub(crate) async fn deliveries(
     connection: &mut PgConnection,
     channel: &Channel,
@@ -939,13 +1044,16 @@ pub(crate) async fn deliveries(
     .map_err(crate::error::internal)?;
     rows.into_iter()
         .map(|row| {
+            let status = DeliveryStatus::parse(&row.status)?;
+            let protocol = Protocol::parse(&row.protocol)?;
+            let response = delivery_response(status, protocol, row.http_status, &row.provider_document_id, row.response);
             Ok(api::Delivery {
                 id: row.id,
                 channel: channel.name.clone(),
                 record_id: row.record_id,
-                status: DeliveryStatus::parse(&row.status)?.to_proto() as i32,
+                status: status.to_proto() as i32,
                 http_status: row.http_status,
-                response: row.response,
+                response,
                 document_sha256: row.document_sha256,
                 created_at: row.created_at.to_jiff().to_string(),
                 provider_document_id: row.provider_document_id,
@@ -953,7 +1061,7 @@ pub(crate) async fn deliveries(
                 retried: row.retried,
                 can_reconcile: row.can_reconcile,
                 submission_key: row.idempotency_key.to_string(),
-                protocol: Protocol::parse(&row.protocol)?.to_proto() as i32,
+                protocol: protocol.to_proto() as i32,
                 tracking: row.tracking.as_deref().map(super::postman::decode).transpose()?,
                 submission_origin: reqwest::Url::parse(&row.endpoint)
                     .map(|url| url.origin().ascii_serialization()).unwrap_or_default(),

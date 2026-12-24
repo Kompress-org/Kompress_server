@@ -17,6 +17,7 @@ mod format;
 pub mod grpc;
 mod local_validation;
 mod postman;
+pub(crate) use postman::spawn_tracking;
 mod presets;
 mod protocol;
 mod providers;
@@ -29,7 +30,7 @@ mod ubl;
 
 pub(crate) use capability::EinvoicingCapability;
 use local_validation::LocalValidators;
-pub(crate) use storage::{DeliveryHold, awaiting_delivery, delivery_hold};
+pub(crate) use storage::{DeliveryHold, delivery_hold, record_delivery};
 
 pub(crate) const ID: &str = "einvoicing";
 

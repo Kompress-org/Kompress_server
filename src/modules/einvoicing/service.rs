@@ -18,7 +18,7 @@ use crate::db::DatabaseContext;
 use crate::modules::xml;
 use crate::search::IndexCommand;
 use crate::tables_data::{operations::row_lifecycle, row_locks::FreezeState, write_transaction};
-use common::proto::kompress::tables_data::RowFreezeState;
+use common::proto::kompress::tables_data::{RecordDelivery, RowFreezeState};
 
 /// The profile's schema id, if both this module and XML are enabled for it.
 pub(crate) async fn require_enabled(
@@ -132,7 +132,7 @@ struct Prepared {
     checked: Checked,
     already_sent: bool,
     freeze_state: FreezeState,
-    awaiting_delivery: bool,
+    delivery: storage::RecordAttempt,
 }
 
 impl Prepared {
@@ -167,9 +167,13 @@ impl Prepared {
             already_sent: self.already_sent,
             official_validation: self.checked.official.as_ref().map(|report| report.to_proto()),
             requires_provider_validation: self.checked.requires_provider,
-            awaiting_delivery: self.awaiting_delivery,
+            delivery_state: self.delivery.state.into(),
+            delivery_reason: String::new(),
             provider_findings_omitted: 0,
         };
+        if self.delivery.state == RecordDelivery::Refused && self.delivery.document_sha256 != response.xml_sha256 {
+            response.delivery_state = RecordDelivery::None.into();
+        }
         if self.channel.disabled {
             response.issues.push(Issue {
                 severity: Severity::Error,
@@ -207,8 +211,7 @@ async fn prepare(
         Operation::Check(actor) => row_lifecycle::freeze_for_check(tx, profile, &root.table_name, record_id, actor).await?,
         Operation::Send => storage::lock_source(tx, root.table_id, record_id).await?.1,
     };
-    let locks = crate::tables_data::row_locks::list_row_locks(tx, schema_id, root.table_id, record_id).await?;
-    let awaiting_delivery = freeze_state == FreezeState::Frozen && storage::awaiting_delivery(tx, &locks).await?;
+    let delivery = storage::record_delivery(tx, schema_id, root.table_id, record_id).await?;
     let source_table_ids: Vec<_> = template.scopes.iter().flat_map(|scope| {
         std::iter::once(scope.table_id).chain(scope.linked.iter().map(|(_, table)| table.id))
     }).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
@@ -216,7 +219,7 @@ async fn prepare(
         xml::service::export_template_on(tx, schema_id, &template, record_id).await?;
     let mut checked = review::validate(&channel, &format, &xml, today)?;
     for (table, record) in linked_repeats {
-        if !storage::accepted(tx, schema_id, table, record).await? {
+        if !storage::accepted(tx, schema_id, table, record, &channel).await? {
             checked.issues.push(Issue {
                 severity: Severity::Error,
                 path: channel.mapping.clone(),
@@ -239,17 +242,42 @@ async fn prepare(
         xml,
         checked,
         freeze_state,
-        awaiting_delivery,
+        delivery,
         already_sent: dispatch != StandaloneDispatch::Ready,
     })
 }
 
+#[cfg(test)]
 pub(crate) async fn check_document(
     db: &DatabaseContext,
     request: &api::CheckDocumentRequest,
     actor: Option<Uuid>,
     today: Date,
 ) -> Result<api::CheckDocumentResponse, Status> {
+    Ok(prepare_check(db, request, actor, today).await?.response())
+}
+
+pub(crate) async fn check_document_for_role(
+    db: &DatabaseContext,
+    request: &api::CheckDocumentRequest,
+    actor: Option<Uuid>,
+    today: Date,
+    role: &str,
+) -> Result<api::CheckDocumentResponse, Status> {
+    let prepared = prepare_check(db, request, actor, today).await?;
+    let mut response = prepared.response();
+    if response.delivery_state() != RecordDelivery::None {
+        response.delivery_reason = prepared.delivery.reason_for(db, role, &request.profile_name).await?;
+    }
+    Ok(response)
+}
+
+async fn prepare_check(
+    db: &DatabaseContext,
+    request: &api::CheckDocumentRequest,
+    actor: Option<Uuid>,
+    today: Date,
+) -> Result<Prepared, Status> {
     storage::retry_pending(db, &request.profile_name).await;
     let mut prepared = write_transaction::retry(|| async {
         let mut tx = write_transaction::begin(db).await?;
@@ -265,7 +293,7 @@ pub(crate) async fn check_document(
     }).await?;
     let validators = super::LocalValidators::load(db).await;
     prepared.checked.official = validators.validate(&prepared.xml).await;
-    Ok(prepared.response())
+    Ok(prepared)
 }
 
 async fn prepare_send(
@@ -422,7 +450,7 @@ pub(crate) async fn reconcile_delivery(
     storage::retry_pending(db, &input.profile_name).await;
     let invalid = || crate::i18n::status(tonic::Code::InvalidArgument, "server-delivery-reconciliation-invalid");
     let stale = || crate::i18n::status(tonic::Code::FailedPrecondition, "server-delivery-reconciliation-stale");
-    let resolution = match api::DeliveryResolution::try_from(input.resolution) {
+    let mut resolution = match api::DeliveryResolution::try_from(input.resolution) {
         Ok(api::DeliveryResolution::Accepted) => DeliveryStatus::Accepted,
         Ok(api::DeliveryResolution::NotAccepted) => DeliveryStatus::Rejected,
         _ => return Err(invalid()),
@@ -471,6 +499,7 @@ pub(crate) async fn reconcile_delivery(
             return Err(stale());
         }
         storage::lock_receiver(&mut tx, schema, &channel).await?;
+        resolution = report.status();
         report.save(&mut tx, input.delivery_id).await?;
     }
     let updated = sqlx::query(
@@ -485,6 +514,7 @@ pub(crate) async fn reconcile_delivery(
     if updated.rows_affected() != 1 {
         return Err(stale());
     }
+    storage::notify_delivery(&mut tx, input.delivery_id).await?;
     let mut updated = storage::deliveries(&mut tx, &channel, Some(record_id)).await?
         .into_iter().find(find).ok_or_else(stale)?;
     tx.commit().await.map_err(crate::error::database)?;

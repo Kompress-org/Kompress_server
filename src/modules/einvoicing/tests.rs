@@ -122,7 +122,7 @@ pub(super) mod database {
     use common::proto::kompress::einvoicing as api;
     use common::proto::kompress::table_definition as td;
     use common::proto::kompress::table_script::{PostTableScriptRequest, ScriptEnforcement};
-    use common::proto::kompress::tables_data::{PostTableDataRequest, RowFreezeState};
+    use common::proto::kompress::tables_data::{PostTableDataRequest, RecordDelivery, RowFreezeState};
     use common::proto::kompress::xml as xml_api;
     use jiff::civil::date;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -2177,9 +2177,7 @@ pub(super) mod database {
             profile_name: PROFILE.into(), channel: CHANNEL.into(),
         }).await.unwrap_err();
         assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-postman-disabled");
-        let error = crate::modules::einvoicing::postman::sync(&db, &api::SyncDeliveryRequest {
-            profile_name: PROFILE.into(), delivery_id: retry.id,
-        }).await.unwrap_err();
+        let error = crate::modules::einvoicing::postman::sync(&db, PROFILE, retry.id).await.unwrap_err();
         assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-postman-disabled");
         channel.participant_id = "0245:1111111111".into();
         assert!(service::put_channel(&db, channel).await.is_err());
@@ -2349,7 +2347,7 @@ pub(super) mod database {
             source_table_ids: &[channel.table_id], request_sha256: "test",
         }).await.unwrap().unwrap();
         drop(connection);
-        assert!(check().await.unwrap().awaiting_delivery);
+        assert_eq!(check().await.unwrap().delivery_state(), RecordDelivery::Waiting);
         for apply in [false, true] {
             let error = unlock(&db, PROFILE, "einvoices", record_id, revision().await, actor, "", None, "", apply)
                 .await.err().unwrap();
@@ -2372,11 +2370,13 @@ pub(super) mod database {
         tx.commit().await.unwrap();
         let reviewed = check().await.unwrap();
         assert!(reviewed.can_send);
+        assert_eq!(reviewed.delivery_state(), RecordDelivery::None);
+        assert!(reviewed.delivery_reason.is_empty());
         // The server stopped after saving a refusal, before releasing its lock.
         let mut connection = db.acquire().await.unwrap();
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
             channel: &channel, schema_id, table_id: channel.table_id, record_id,
-            xml: EXPECTED, document_sha256: &hash,
+            xml: &reviewed.xml, document_sha256: &reviewed.xml_sha256,
             source_table_ids: &[channel.table_id], request_sha256: "test",
         }).await.unwrap().unwrap();
         let mut tx = crate::tables_data::write_transaction::begin(&db).await.unwrap();
@@ -2385,11 +2385,12 @@ pub(super) mod database {
         sqlx::query("UPDATE einvoicing_deliveries SET status = 'rejected' WHERE id = $1")
             .bind(reservation.id).execute(&mut *connection).await.unwrap();
         drop(connection);
-        assert!(!check().await.unwrap().awaiting_delivery);
+        assert_eq!(check().await.unwrap().delivery_state(), RecordDelivery::Refused);
         unlock(&db, PROFILE, "einvoices", record_id, revision().await, actor, "", None, "", true).await.unwrap();
         type_over(&db, "einvoices", record_id, &[("Note", "fixed again")]).await;
         let checked = check().await.unwrap();
         assert!(checked.can_send);
+        assert_eq!(checked.delivery_state(), RecordDelivery::None);
         // Someone changed and locked the record again after the earlier review.
         let calls = seen.lock().unwrap().len();
         let error = service::send_document(&db, &api::SendDocumentRequest {
@@ -2410,7 +2411,7 @@ pub(super) mod database {
         drop(connection);
         assert!(unlock(&db, PROFILE, "einvoices", record_id, revision().await, actor, "", None, "", true).await.is_err());
         let sealed = check().await.unwrap();
-        assert!(!sealed.awaiting_delivery);
+        assert_eq!(sealed.delivery_state(), RecordDelivery::Accepted);
         let archived: Option<i64> = sqlx::query_scalar("SELECT archive_id FROM einvoicing_deliveries WHERE id = $1")
             .bind(reservation.id).fetch_one(&pool).await.unwrap();
         assert!(archived.is_some());
@@ -3987,8 +3988,7 @@ pub(super) mod database {
         assert!(repeated.delivery.is_none());
         let archived = kept_delivery(&pool, delivery.id).await.1.unwrap();
         let again = archive::archive_delivery(&db, PROFILE, delivery.id, Some(writer.actor)).await.unwrap();
-        assert!(again.already_archived);
-        assert_eq!(archived, again.archive_id);
+        assert_eq!(archived, again);
         assert_eq!(seen.lock().unwrap().iter().filter(|request| request.path == "/sapi/document/send").count(), 1);
     }
 
@@ -4042,8 +4042,7 @@ pub(super) mod database {
         let again = archive::archive_delivery(&db, PROFILE, delivery.id, Some(writer.actor))
             .await
             .unwrap();
-        assert_eq!(again.archive_id, archived);
-        assert!(again.already_archived);
+        assert_eq!(again, archived);
     }
 
     /// Only a document the endpoint accepted is archived afterwards.

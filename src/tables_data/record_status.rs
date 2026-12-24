@@ -91,6 +91,7 @@ pub(super) async fn get_record_status(
     let mut tx = db.begin().await.map_err(internal)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *tx).await.map_err(internal)?;
     let mut result = RecordStatus::default();
+    let mut attempt = None;
     let mut seen = BTreeSet::new();
     let mut table_id = target.table_definition_id;
     let mut id = args.id;
@@ -117,9 +118,22 @@ pub(super) async fn get_record_status(
         let state = FreezeState::parse(&row.1)?;
         if table_id == target.table_definition_id {
             result.supported = true;
-            result.dynamic = source.storage.is_none() && sqlx::query_scalar::<_, bool>(
-                "SELECT table_kind = 'dynamic' FROM table_definitions WHERE id = $1"
-            ).bind(table_id).fetch_one(&mut *tx).await.map_err(internal)?;
+            if source.storage.is_none() {
+                let (dynamic, invoicing) = sqlx::query_as::<_, (bool, bool)>(
+                    "SELECT table_kind = 'dynamic',
+                            EXISTS (SELECT 1 FROM profile_modules WHERE scope_name = $2 AND module_id = $3)
+                     FROM table_definitions WHERE id = $1",
+                ).bind(table_id).bind(&args.profile_name).bind(crate::modules::einvoicing::ID)
+                    .fetch_one(&mut *tx).await.map_err(internal)?;
+                result.dynamic = dynamic;
+                if invoicing {
+                    let delivery = crate::modules::einvoicing::record_delivery(
+                        &mut tx, source.schema_id, table_id, id,
+                    ).await?;
+                    result.delivery_state = delivery.state.into();
+                    attempt = Some(delivery);
+                }
+            }
             result.row_revision = row.0;
             result.freeze_state = RowFreezeState::from(state).into();
             result.retired_at = row.2.map(|ts| record_timestamp(ts.to_jiff()));
@@ -134,7 +148,6 @@ pub(super) async fn get_record_status(
                     &mut tx, source.schema_id, table_id, id,
                 ).await?;
                 result.manually_locked = locks.iter().any(|lock| lock.owner_module == "manual" && lock.owner_ref == "freeze");
-                result.awaiting_delivery = crate::modules::einvoicing::awaiting_delivery(&mut tx, &locks).await?;
             }
         } else {
             if disclose {
@@ -158,6 +171,9 @@ pub(super) async fn get_record_status(
         table_id = next;
     }
     tx.commit().await.map_err(internal)?;
+    if let Some(delivery) = attempt {
+        result.delivery_reason = delivery.reason_for(db, role, &args.profile_name).await?;
+    }
     Ok(result)
 }
 
