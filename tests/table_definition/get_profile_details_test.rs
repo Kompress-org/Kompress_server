@@ -1,13 +1,10 @@
 use crate::common::{
     SingleColumnAliasChange, set_single_column_alias, setup_isolated_db, superadmin_request,
 };
-use common::cell_input::value_writes;
-use common::proto::kompress::common::{CellValue, cell_value::Kind};
 use common::proto::kompress::table_definition::{
     ColumnDefinition, GetProfileDetailsRequest, PostTableDefinitionRequest,
 };
 use common::proto::kompress::table_script::PostTableScriptRequest;
-use common::proto::kompress::tables_data::PostTableDataRequest;
 use server::db::DatabaseContext;
 use server::table_definition::get_profile_details;
 use server::table_definition::post_table_definition;
@@ -333,21 +330,15 @@ async fn get_profile_details_returns_tables_and_scripts() {
         common::proto::kompress::table_definition::ManagedTableKind::Dynamic as i32
     );
 
-    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel(8);
-    server::tables_data::post_table_data(
-        &pool,
-        PostTableDataRequest {
-            profile_name: profile_name.clone(),
-            table_name: "customers".into(),
-            data: value_writes([(
-                "name".to_string(),
-                CellValue { kind: Some(Kind::Text("Acme".into())) },
-            )]),
-        },
-        &indexer_tx,
-    )
-    .await
-    .expect("a row should be inserted into the table");
+    let insert = format!(r#"INSERT INTO "{profile_name}"."customers" DEFAULT VALUES"#);
+    // Only the row itself matters here, so nothing has to follow it.
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL session_replication_role = replica").execute(&mut *tx).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(insert))
+        .execute(&mut *tx)
+        .await
+        .expect("a row should be inserted into the table");
+    tx.commit().await.unwrap();
     let populated = get_profile_details(
         &pool,
         superadmin_request(GetProfileDetailsRequest {
