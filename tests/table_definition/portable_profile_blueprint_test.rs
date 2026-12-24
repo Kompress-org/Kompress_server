@@ -699,6 +699,29 @@ async fn portable_import_completes_manually_created_tables_and_preserves_rows() 
     .await
     .expect("existing destination row");
     let blueprint_json = export(&source_pool, &source_profile).await;
+    let request = PlanProfileBlueprintImportRequest {
+        keep_existing_tables: Vec::new(),
+        target_profile_name: target_profile.clone(),
+        blueprint_json: blueprint_json.clone(),
+    };
+    // A formula would overwrite the value the user entered, so the plan says so.
+    let blocked = plan_profile_blueprint_import(&target_pool, request)
+        .await
+        .expect("preflight of a filled column");
+    assert!(!blocked.can_import);
+    let conflict = blocked
+        .actions
+        .iter()
+        .find(|action| action.resource.ends_with(LOCAL_TABLE))
+        .expect("table action");
+    assert!(conflict.detail.contains("column note already has values"), "{}", conflict.detail);
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE \"{}\".\"{}\" SET \"2\" = NULL",
+        target_profile, LOCAL_TABLE,
+    )))
+    .execute(&target_pool)
+    .await
+    .expect("emptied destination column");
     for expected_created in [1, 0] {
         let plan = plan_profile_blueprint_import(
             &target_pool,
@@ -730,7 +753,7 @@ async fn portable_import_completes_manually_created_tables_and_preserves_rows() 
     .fetch_one(&target_pool)
     .await
     .expect("preserved destination row");
-    assert_eq!(note, "keep me");
+    assert_eq!(note, "imported");
     let restored: serde_json::Value =
         serde_json::from_str(&export(&target_pool, &target_profile).await).unwrap();
     let table = restored["tables"]
