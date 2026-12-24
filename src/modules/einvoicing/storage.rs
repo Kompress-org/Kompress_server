@@ -727,8 +727,9 @@ pub(crate) async fn finish_delivery(
     Ok(())
 }
 
-/// A provider answer can outlive the process that saved it.
-pub(super) async fn retry_pending(db: &DatabaseContext, profile: &str, actor: Option<uuid::Uuid>) {
+/// A provider answer can outlive the process that saved it. The system finishes
+/// it, not the user whose request happens to run next.
+pub(super) async fn retry_pending(db: &DatabaseContext, profile: &str) {
     let pending = sqlx::query_as::<_, (i64, String)>(
         "SELECT d.id, d.status FROM einvoicing_deliveries d
          LEFT JOIN table_row_locks l ON l.schema_id = d.schema_id AND l.table_definition_id = d.source_table_id
@@ -741,7 +742,7 @@ pub(super) async fn retry_pending(db: &DatabaseContext, profile: &str, actor: Op
     match pending {
         Ok(rows) => for (id, status) in rows {
             match DeliveryStatus::parse(&status) {
-                Ok(status) => { settle_submission(db, profile, actor, id, status).await; }
+                Ok(status) => { settle_submission(db, profile, None, id, status).await; }
                 Err(error) => tracing::warn!(id, ?error, "Invalid invoice delivery status"),
             }
         },

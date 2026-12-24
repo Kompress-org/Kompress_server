@@ -250,7 +250,7 @@ pub(crate) async fn check_document(
     actor: Option<Uuid>,
     today: Date,
 ) -> Result<api::CheckDocumentResponse, Status> {
-    storage::retry_pending(db, &request.profile_name, actor).await;
+    storage::retry_pending(db, &request.profile_name).await;
     let mut prepared = write_transaction::retry(|| async {
         let mut tx = write_transaction::begin(db).await?;
         let mut prepared = prepare(&mut tx, &request.profile_name, &request.channel, request.record_id,
@@ -284,7 +284,7 @@ pub(crate) async fn send_document(
     actor: Option<Uuid>,
     today: Date,
 ) -> Result<api::SendDocumentResponse, Status> {
-    storage::retry_pending(db, &request.profile_name, actor).await;
+    storage::retry_pending(db, &request.profile_name).await;
     let unsent = |check| api::SendDocumentResponse { check: Some(check), delivery: None, archive_id: None };
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let prepared = prepare_send(&mut tx, request, today).await?;
@@ -419,7 +419,7 @@ pub(crate) async fn reconcile_delivery(
     input: &api::ReconcileDeliveryRequest,
     actor: Uuid,
 ) -> Result<api::Delivery, Status> {
-    storage::retry_pending(db, &input.profile_name, Some(actor)).await;
+    storage::retry_pending(db, &input.profile_name).await;
     let invalid = || crate::i18n::status(tonic::Code::InvalidArgument, "server-delivery-reconciliation-invalid");
     let stale = || crate::i18n::status(tonic::Code::FailedPrecondition, "server-delivery-reconciliation-stale");
     let resolution = match api::DeliveryResolution::try_from(input.resolution) {
@@ -571,7 +571,7 @@ pub(crate) async fn receive_documents(
     request: &api::ReceiveDocumentsRequest,
 ) -> Result<api::ReceiveDocumentsResponse, Status> {
     let profile = request.profile_name.as_str();
-    storage::retry_pending(db, profile, Some(writer.actor)).await;
+    storage::retry_pending(db, profile).await;
     let (schema_id, channel) = load_channel(db, profile, &request.channel).await?;
     if channel.participant_id.is_empty() {
         return Err(invalid_channel(
