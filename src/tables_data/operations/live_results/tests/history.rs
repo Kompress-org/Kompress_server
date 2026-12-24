@@ -1,6 +1,6 @@
 use super::*;
 use crate::auth::rbac;
-use crate::tables_data::operations::{owner_move, row_history, row_versioning};
+use crate::tables_data::operations::{owner_move, put_table_data::put_table_data_attempt, row_history, row_versioning};
 use common::proto::kompress::tables_data::{
     GetTableDataVersionRequest, OwnerMoveReview, SaveRowVersionRequest, TableUpdateImpactRequest,
 };
@@ -371,4 +371,104 @@ async fn followed_outputs_include_chains_but_stop_at_copied_links(pool: sqlx::Pg
                 .unwrap();
         assert_eq!(followed, expected, "{table}");
     }
+}
+
+fn usd(amount: &str) -> CellWrite {
+    cell(Kind::Money(Money { amount: amount.into(), currency: "USD".into() }))
+}
+
+fn converted_amount(date: &str) -> ColumnDefinition {
+    ColumnDefinition {
+        currency: "USD".into(),
+        conversion: Some(common::proto::kompress::table_definition::ConversionDefinition {
+            column: String::new(),
+            target_currency: "EUR".into(),
+            date_column: date.into(),
+        }),
+        ..money("amount")
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn lookup_conversion_can_be_confirmed_with_the_preview_token(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.january().await;
+    let rate = super::scale::usd_rate(&f).await;
+    f.define("product", vec![ColumnDefinition { currency: "USD".into(), ..money("price") }]).await;
+    let mut columns = super::posting::entry();
+    columns.extend([column("product", "link(product)"), converted_amount("issued")]);
+    f.define("quote", columns).await;
+    f.formula("quote", "amount", r#"(steel_get_column "product" "price")"#).await;
+    let product = f.insert("product", vec![("price", usd("10"))]).await;
+    let quote = f.insert("quote", vec![
+        ("number", text("Q1")), ("issued", super::posting::date()), ("account", text("311")),
+        ("debit", eur("1")), ("product", link(product)),
+        ("amount in EUR rate mode", text("rate")), ("amount in EUR rate", link(rate)),
+    ]).await;
+    let actor = editor(&f).await;
+    let edit = PutTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "product".into(), id: product,
+        expected_revision: f.revision("product", product).await,
+        data: [("price".into(), usd("20"))].into(),
+    };
+    let error = put_table_data_attempt(
+        &f.pool, edit.clone(), &f.indexer, "UTC", None, false, &[], None, Some(actor), None,
+    ).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-review-required");
+    let run = |review, apply| owner_move::run(
+        &f.pool, &f.indexer, edit.clone(), actor, "UTC", None, false, &[], None, review, apply,
+    );
+    let (_, preview) = run(OwnerMoveReview::default(), false).await.unwrap();
+    let row = preview.records.iter().find(|row| row.table_name == "quote" && row.id == quote).unwrap();
+    assert!(row.changes.iter().any(|change| change.column == "amount in EUR"));
+    assert_eq!(f.read("quote", quote, "amount in EUR").await, "5.00");
+    run(OwnerMoveReview { preview_token: preview.preview_token, ..Default::default() }, true).await.unwrap();
+    assert!(row.changes.iter().all(|change| change.column != "amount in EUR conversion"));
+    assert_eq!(f.read("quote", quote, "amount").await, "20.00");
+    assert_eq!(f.read("quote", quote, "amount in EUR").await, "10.00");
+}
+
+#[sqlx::test(migrations = false)]
+async fn lookup_conversion_follows_the_rate_date_without_review(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.january().await;
+    f.set_up("rate_sources", vec![
+        ("foreign_currency", text("USD")), ("source_id", text("ecb")), ("is_default", cell(Kind::Boolean(true))),
+    ]).await;
+    sqlx::query(
+        "UPDATE exchange_rate_coverage SET status = 'complete', completed_at = CURRENT_TIMESTAMP,
+             verified_from_date = DATE '2026-01-09', verified_through_date = DATE '2026-01-09'
+         WHERE source_id = 'ecb' AND accounting_currency = 'EUR' AND foreign_currency = 'USD'",
+    ).execute(f.pool.pool()).await.unwrap();
+    sqlx::query(
+        "WITH batch AS (
+             INSERT INTO rate_imports (source_id, requested_from, requested_through, endpoint, status,
+                 completed_at, verified_through_date, source_payload_hash, observation_count, inserted_observation_count)
+             VALUES ('ecb', DATE '2026-01-09', DATE '2026-01-09', 'test', 'succeeded',
+                 CURRENT_TIMESTAMP, DATE '2026-01-09', repeat('a', 64), 1, 1) RETURNING id
+         )
+         INSERT INTO official_rates (source_id, rate_date, accounting_currency, accounting_units,
+             foreign_currency, foreign_units, source_record_key, source_payload_hash, observation_hash, import_batch_id)
+         SELECT 'ecb', DATE '2026-01-09', 'EUR', 1, 'USD', 4, '2026-01-09:USD', repeat('a', 64), repeat('b', 64), id
+         FROM batch",
+    ).execute(f.pool.pool()).await.unwrap();
+    f.define("invoice", vec![column("issued", "date")]).await;
+    f.define("quote", vec![
+        column("invoice", "link(invoice)"),
+        ColumnDefinition { required: true, ..linked_value("basis", "invoice", "issued") },
+        converted_amount("basis"),
+    ]).await;
+    let invoice = f.insert("invoice", vec![("issued", cell(Kind::Temporal("2026-01-09".into())))]).await;
+    let quote = f.insert("quote", vec![("invoice", link(invoice)), ("amount", usd("20"))]).await;
+    // The ninth has no previous publication. The tenth can use the rate from the ninth.
+    assert_eq!(f.read("quote", quote, "amount in EUR").await, "");
+    let edit = PutTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "invoice".into(), id: invoice,
+        expected_revision: f.revision("invoice", invoice).await,
+        data: [("issued".into(), super::posting::date())].into(),
+    };
+    put_table_data_attempt(
+        &f.pool, edit, &f.indexer, "UTC", None, false, &[], None, Some(Uuid::nil()), None,
+    ).await.unwrap();
+    assert_eq!(f.read("quote", quote, "amount in EUR").await, "5.00");
 }

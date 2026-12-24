@@ -48,6 +48,7 @@ pub(super) struct Effects {
     pub(super) touched: BTreeSet<TouchedTarget>,
     pub(super) hidden_records: u32,
     pub(super) changes: Vec<RecordChange>,
+    pub(super) conversion_proof: Vec<u8>,
 }
 
 impl Effects {
@@ -55,7 +56,7 @@ impl Effects {
         Self {
             role: role.to_owned(), edited, references: Vec::new(),
             tables: BTreeMap::new(), before: BTreeMap::new(), hidden: BTreeMap::new(), changes: Vec::new(),
-            required: false, owner: None, touched: BTreeSet::new(), hidden_records: 0,
+            conversion_proof: Vec::new(), required: false, owner: None, touched: BTreeSet::new(), hidden_records: 0,
         }
     }
 
@@ -170,7 +171,7 @@ impl Effects {
                 .map(|column| column.display_name.clone()).collect();
             self.changes.push(RecordChange {
                 table_name: table.name.clone(), id, blocked_columns,
-                changes: table.changes(id, before, &after, false).changes,
+                changes: table.changes(tx, id, before, &after, false, &mut self.conversion_proof).await?.changes,
             });
         }
         Ok(())

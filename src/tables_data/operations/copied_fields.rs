@@ -828,7 +828,7 @@ async fn run_attempt(
             return Err(unsupported());
         }
     }
-    result.changes = table.changes(id, &before, &after, false).changes;
+    result.changes = table.changes(&mut tx, id, &before, &after, false, &mut effects.conversion_proof).await?.changes;
     result.ledgers = effects.changes;
     let blocked = result.ledgers.iter().any(|target| !target.blocked_columns.is_empty());
     if !blocked {
@@ -842,6 +842,7 @@ async fn run_attempt(
     request.encode_length_delimited(&mut proof).map_err(internal)?;
     result.encode_length_delimited(&mut proof).map_err(internal)?;
     serde_json::to_writer(&mut proof, &plan.positions).map_err(internal)?;
+    proof.extend_from_slice(&effects.conversion_proof);
     let token = crate::digest::sha256_hex(&proof);
     if !apply {
         tx.rollback().await.map_err(internal)?;
