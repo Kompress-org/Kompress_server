@@ -1252,11 +1252,8 @@ async fn duplicate_previews_explicit_batch_replacements_and_resets() {
         let mut args = request.clone();
         args.data.insert("Sarza".into(), input);
         let preview = service.preview_record_duplicate(authenticated(writer, args.clone())).await.unwrap().into_inner();
-        let after = if expected.is_empty() {
-            server::catalog::shared::cell::Cell::Empty.to_proto()
-        } else {
-            text(expected)
-        };
+        // Empty text is a value in a text column.
+        let after = text(expected);
         assert!(preview.rows[0].changes.iter().any(|change| change.column == "Sarza"
             && change.before == Some(text("manual")) && change.after.as_ref() == Some(&after)));
         args.preview_token = preview.preview_token;
