@@ -419,6 +419,30 @@ impl Module {
         }
     }
 
+    pub(crate) fn required_modules(&self) -> &'static [&'static str] {
+        match self {
+            Self::Accounting(module) => module.required_modules(),
+            Self::ExchangeRates(module) => module.required_modules(),
+            Self::DocumentsTypst(module) => module.required_modules(),
+            Self::DocumentsText(module) => module.required_modules(),
+            Self::FinancialReports(module) => module.required_modules(),
+            Self::PostingTemplates(module) => module.required_modules(),
+            Self::CarryManual(module) => module.required_modules(),
+            Self::CarryAccounts(module) => module.required_modules(),
+            Self::LegalArchive(module) => module.required_modules(),
+            Self::Xml(module) => module.required_modules(),
+            Self::Einvoicing(module) => module.required_modules(),
+            Self::Eshop(module) => module.required_modules(),
+            Self::BankReconciliation(module) => module.required_modules(),
+            Self::SingleEntryAccounting(module) => module.required_modules(),
+            Self::Sales(module) => module.required_modules(),
+            Self::Companies(module) => module.required_modules(),
+            Self::CompanyDirectory(module) => module.required_modules(),
+            Self::InventoryValuation(module) => module.required_modules(),
+            Self::Pricing(module) => module.required_modules(),
+        }
+    }
+
     pub(crate) fn requested_data(&self) -> &'static [DataExportId] {
         match self {
             Self::Accounting(module) => module.requested_data(),

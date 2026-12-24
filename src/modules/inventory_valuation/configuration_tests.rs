@@ -138,7 +138,7 @@ fn inventory_registration_has_no_mandatory_pricing_or_accounting_dependency() {
         .selected(&["inventory_valuation".into()])
         .unwrap();
     selected.validate().unwrap();
-    selected.validate_data_dependencies().unwrap();
+    selected.validate_dependencies().unwrap();
     assert_eq!(selected.ids(), vec!["inventory_valuation"]);
     assert!(
         selected

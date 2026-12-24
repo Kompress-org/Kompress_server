@@ -618,9 +618,9 @@ fn manual_carry_owns_its_tables_and_requires_accounting() {
     assert!(!accounting.contains("carry_manual"));
     assert!(accounting.system_table_policy("carryovers").is_none());
     let carry = installed.selected(&["carry_manual".into()]).unwrap();
-    assert_eq!(carry.validate_data_dependencies().unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(carry.validate_dependencies().unwrap_err().code(), Code::FailedPrecondition);
     let selected = installed.selected(&["accounting".into(), "carry_manual".into()]).unwrap();
-    selected.validate_data_dependencies().unwrap();
+    selected.validate_dependencies().unwrap();
     for table in ["carryovers", "carryover_lines", "carryover_conditions"] {
         assert!(selected.system_table_policy(table).is_some());
     }

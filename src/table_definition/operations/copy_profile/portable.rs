@@ -1764,7 +1764,7 @@ async fn plan_in_tx(
         }
     }
     let prospective = crate::capabilities::registry().selected(&module_ids)?;
-    prospective.validate_data_dependencies()?;
+    prospective.validate_dependencies()?;
     let mut actions = Vec::new();
     let enable_modules = blueprint
         .modules

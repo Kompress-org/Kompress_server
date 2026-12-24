@@ -955,7 +955,7 @@ pub(super) mod database {
     /// `UPDATE_EINVOICING_PRESETS=1` to rewrite it after changing the recipe.
     #[sqlx::test(migrations = false)]
     async fn the_bundled_preset_is_the_recipe(pool: sqlx::PgPool) {
-        let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
+        let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         // `setup` inserts the profile directly, while an import into a new
         // profile provisions the quantity ledger as a real profile has it.
         let schema: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
@@ -1433,7 +1433,7 @@ pub(super) mod database {
     async fn a_credit_note_is_filled_from_the_invoice_and_keeps_its_values(pool: sqlx::PgPool) {
         use crate::modules::xml::service as xml;
 
-        let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
+        let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
         let [invoice, chairs, note, line] = fill_credit_note(&db).await;
         let template = xml::template(&db, PROFILE, CREDIT_NOTE_MAPPING).await.unwrap();
@@ -1465,7 +1465,7 @@ pub(super) mod database {
     async fn a_credit_note_for_an_outside_invoice_has_its_lines_typed(pool: sqlx::PgPool) {
         use crate::modules::xml::service as xml;
 
-        let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
+        let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
         let invoice = fill_invoice(&db, PROFILE, "2020123456").await.to_string();
         let note = insert(&db, PROFILE, "einvoice_credit_notes", &[
@@ -1562,7 +1562,7 @@ pub(super) mod database {
 
     #[sqlx::test(migrations = false)]
     async fn a_credit_note_is_sent_only_with_the_original_invoice_number(pool: sqlx::PgPool) {
-        let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
+        let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
         let (endpoint, seen) = sapi_stub(Box::new(access_point)).await;
         service::put_channel(&db, api::Channel {
@@ -1703,7 +1703,7 @@ pub(super) mod database {
         use crate::auth::rbac;
         use crate::tables_data::operations::{freeze_row, row_lifecycle::unlock};
 
-        let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
+        let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         sqlx::query("UPDATE users SET role = 'accountant' WHERE id = $1")
             .bind(writer.actor).execute(&pool).await.unwrap();
         sqlx::query(
@@ -1769,7 +1769,7 @@ pub(super) mod database {
     async fn row_currency_credit_note_keeps_the_invoice_currency(pool: sqlx::PgPool) {
         use crate::modules::xml::service as xml;
 
-        let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
+        let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
         let invoice = fill_document_in(&db, PROFILE, "2020123456", "JPY").await;
         let note = insert(&db, PROFILE, "einvoice_credit_notes", &[
@@ -1996,7 +1996,7 @@ pub(super) mod database {
 
     #[sqlx::test(migrations = false)]
     async fn channel_reports_saved_credentials_and_preserves_participant_spelling(pool: sqlx::PgPool) {
-        let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
+        let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
         let mut channel = service::list_channels(&db, PROFILE).await.unwrap().remove(0);
         assert!(channel.credentials.is_empty());
@@ -2022,7 +2022,7 @@ pub(super) mod database {
 
     #[sqlx::test(migrations = false)]
     async fn standalone_readiness_allows_only_an_exact_native_retry(pool: sqlx::PgPool) {
-        let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
+        let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
         let record_id = fill_invoice(&db, PROFILE, "2020123456").await;
         service::put_channel(&db, api::Channel {
@@ -2082,7 +2082,7 @@ pub(super) mod database {
 
     #[sqlx::test(migrations = false)]
     async fn native_setup_keeps_secrets_local_and_preserves_history_when_disabled(pool: sqlx::PgPool) {
-        let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
+        let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
         let mut channel = service::put_channel(&db, api::Channel {
             profile_name: PROFILE.into(), name: CHANNEL.into(), format: FORMAT.into(), mapping: MAPPING.into(),
@@ -2151,7 +2151,7 @@ pub(super) mod database {
     async fn native_inbox_checkpoints_only_settled_pages_and_keeps_provider_approval(pool: sqlx::PgPool) {
         use crate::modules::einvoicing::postman::inbox::checkpoint;
         use digital_postman::{Approval, InboxItem, Page};
-        let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
+        let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
         service::put_channel(&db, api::Channel {
             profile_name: PROFILE.into(), name: CHANNEL.into(), format: FORMAT.into(), mapping: MAPPING.into(),
@@ -2210,7 +2210,7 @@ pub(super) mod database {
     async fn invoice_locks_follow_check_refusal_and_acceptance(pool: sqlx::PgPool) {
         use crate::tables_data::operations::row_lifecycle::unlock;
 
-        let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
+        let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
         let (endpoint, seen) = sapi_stub(Box::new(access_point)).await;
         service::put_channel(&db, outgoing_sapi_channel(endpoint)).await.unwrap();
@@ -2284,7 +2284,7 @@ pub(super) mod database {
     #[sqlx::test(migrations = false)]
     async fn only_provider_validation_of_the_payload_can_authorize_sapi_dispatch(pool: sqlx::PgPool) {
         const ID: &str = "7f6527e8-47d7-41db-89ba-96819284aac2";
-        let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
+        let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
         let invoice = fill_invoice(&db, PROFILE, "2020123456").await;
         let (endpoint, seen) = sapi_stub(Box::new(|request, earlier| {
@@ -2365,7 +2365,7 @@ pub(super) mod database {
 
     #[sqlx::test(migrations = false)]
     async fn changed_channel_during_validation_requires_a_fresh_send(pool: sqlx::PgPool) {
-        let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
+        let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
         let invoice = fill_invoice(&db, PROFILE, "2020123456").await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2419,7 +2419,7 @@ pub(super) mod database {
 
     #[sqlx::test(migrations = false)]
     async fn interrupted_send_requires_staleness_and_verified_provider_evidence(pool: sqlx::PgPool) {
-        let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
+        let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
         let record_id = locked_invoice(&db).await;
         let mut connection = db.acquire().await.unwrap();
@@ -2472,7 +2472,7 @@ pub(super) mod database {
 
     #[sqlx::test(migrations = false)]
     async fn malformed_sapi_envelopes_are_neither_stored_nor_acknowledged(pool: sqlx::PgPool) {
-        let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
+        let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
         let (endpoint, seen) = sapi_stub(Box::new(|request, before| {
             let body = match request.path.as_str() {
@@ -3401,7 +3401,7 @@ pub(super) mod database {
     async fn switching_the_module_on_creates_the_received_tables(pool: sqlx::PgPool) {
         use crate::modules::xml::service as xml_service;
 
-        let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
+        let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         let tables: Vec<String> = sqlx::query_scalar(
             "SELECT definition.table_name FROM active_table_definitions definition
              JOIN schemas profile ON profile.id = definition.schema_id
@@ -3502,8 +3502,11 @@ pub(super) mod database {
                 },
             )
         };
+        let error = configure(&["xml", "einvoicing"]).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        assert!(error.message().contains("einvoicing") && error.message().contains("legal_archive"));
         configure(&["xml"]).await.unwrap();
-        configure(&["xml", "einvoicing"]).await.unwrap();
+        configure(&["xml", "einvoicing", "legal_archive"]).await.unwrap();
         let kept = xml_service::get_mapping(&db, PROFILE, RECEIVED_INVOICE)
             .await
             .unwrap();
@@ -3526,7 +3529,7 @@ pub(super) mod database {
     async fn received_tables_take_every_peppol_value(pool: sqlx::PgPool) {
         use crate::modules::xml::service as xml_service;
 
-        let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
+        let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
         let (indexer, _receiver) = mpsc::channel(64);
         let import = |mapping: &'static str, xml: String| {
@@ -3677,7 +3680,7 @@ pub(super) mod database {
     #[sqlx::test(migrations = false)]
     #[ignore = "reaches https://www.sapi-sk.sk"]
     async fn the_sapi_sk_test_service_answers(pool: sqlx::PgPool) {
-        let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
+        let (db, writer) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
         let provider = crate::modules::einvoicing::providers::all()
             .into_iter()
@@ -3786,7 +3789,7 @@ pub(super) mod database {
 
     #[sqlx::test(migrations = false)]
     async fn an_incomplete_invoice_is_reported_and_not_sent(pool: sqlx::PgPool) {
-        let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
+        let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
         let (endpoint, _) = sapi_stub(Box::new(access_point)).await;
         service::put_channel(&db, outgoing_sapi_channel(endpoint)).await.unwrap();

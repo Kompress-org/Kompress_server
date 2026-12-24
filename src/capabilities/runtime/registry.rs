@@ -216,21 +216,24 @@ impl CapabilityRegistry {
         Ok(())
     }
 
-    pub(crate) fn validate_data_dependencies(&self) -> Result<(), Status> {
+    pub(crate) fn validate_dependencies(&self) -> Result<(), Status> {
         let exports = super::data_exports::ExportRegistry::installed(&super::registry())?;
         for module in &self.entries {
-            for requested in module.requested_data() {
-                let export = exports.get(*requested)?;
-                if !self.contains(export.id().provider()) {
-                    return Err(crate::i18n::status_args(
-                        tonic::Code::FailedPrecondition,
-                        "server-extra-7faf312f4171",
-                        &[
-                            ("v0", format!("{}", module.id())),
-                            ("v1", format!("{}", export.id().provider())),
-                        ],
-                    ));
+            let require = |id: &str| {
+                if self.contains(id) {
+                    return Ok(());
                 }
+                Err(crate::i18n::status_args(
+                    tonic::Code::FailedPrecondition,
+                    "server-extra-7faf312f4171",
+                    &[("v0", module.id().to_string()), ("v1", id.to_string())],
+                ))
+            };
+            for required in module.required_modules() {
+                require(required)?;
+            }
+            for requested in module.requested_data() {
+                require(exports.get(*requested)?.id().provider())?;
             }
         }
         Ok(())
