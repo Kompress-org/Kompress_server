@@ -199,7 +199,7 @@ impl Effects {
             let policy = load_table_lifecycle_policy(&mut **tx, target).await?;
             let blocked_columns = table.columns.iter()
                 .filter(|column| policy.nonnegative_ledger_columns.contains(&column.physical_name)
-                    && negative(&after.values[&column.physical_name]))
+                    && negative(after.balance(&column.physical_name)))
                 .map(|column| column.display_name.clone()).collect();
             let mut changes = table.changes(tx, id, before, &after, false, &mut self.conversion_proof).await?.changes;
             changes.extend(self.labels.remove(&(target, id)).unwrap_or_default());

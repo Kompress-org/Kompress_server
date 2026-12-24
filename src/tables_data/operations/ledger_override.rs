@@ -22,6 +22,7 @@ impl Head {
         &self,
         original: &Self,
         actual: &Cell,
+        rounding: common::money::MoneyRounding,
     ) -> Option<common::proto::kompress::common::Money> {
         use crate::ledgers::numeric::ledger::exact_quantity_add;
         let Cell::Money(manual) = actual else {
@@ -35,9 +36,9 @@ impl Head {
         }
         let difference = exact_quantity_add(*manual.amount(), -*original.balance.amount())?;
         let amount = exact_quantity_add(*self.balance.amount(), difference)?;
-        Some(money_to_proto(&IsoMoney::from_decimal(
-            amount,
-            manual.currency(),
+        let amount = IsoMoney::from_decimal(amount, manual.currency());
+        Some(money_to_proto(&common::iso_money::round_money(
+            amount, rounding,
         )))
     }
 

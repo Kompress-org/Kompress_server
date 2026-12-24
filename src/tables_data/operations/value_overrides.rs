@@ -334,7 +334,9 @@ pub(super) async fn records(
                     let (original, current) = super::ledger_override::evidence(
                         connection, table_definition_id, id, name, decision, &values[name],
                     ).await?;
-                    keep_difference = current.carry(&original, &values[name]);
+                    let mapping = columns.iter().find(|c| c.id == entry.column_id)
+                        .ok_or_else(|| internal("Missing ledger column metadata"))?;
+                    keep_difference = current.carry(&original, &values[name], mapping.rounding);
                     ledger_decision = Some(original.point());
                     ledger_current = Some(current.point());
                     (OverrideSource::QuantityLedger, Cell::Money(current.balance))

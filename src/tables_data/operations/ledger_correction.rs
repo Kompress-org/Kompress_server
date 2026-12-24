@@ -62,6 +62,7 @@ pub(super) struct Snapshot {
     pub(super) values: PhysicalRow<Cell>,
     pub(super) copies: HashMap<String, super::link_projections::StoredCopy>,
     manual: BTreeMap<String, bool>,
+    underlying: HashMap<String, Cell>,
 }
 
 impl Snapshot {
@@ -70,9 +71,14 @@ impl Snapshot {
     ) -> Result<Self, Status> {
         Ok(Self {
             revision, values,
+            underlying: HashMap::new(),
             manual: super::value_overrides::manual_modes(tx, table, id).await?,
             copies: super::copied_fields::overrides(tx, table, id).await?,
         })
+    }
+
+    pub(super) fn balance(&self, name: &str) -> &Cell {
+        self.underlying.get(name).unwrap_or_else(|| &self.values[name])
     }
 
     fn mode(&self, name: &str) -> RecordValueMode {
@@ -174,10 +180,19 @@ impl Table {
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {} FROM {} live WHERE id = $1 AND NOT deleted", self.select, self.source.read_sql(),
         ))).bind(id).fetch_optional(&mut **tx).await.map_err(internal)?.ok_or_else(row_history::missing)?;
-        Snapshot::capture(
+        let mut snapshot = Snapshot::capture(
             tx, self.id, id, row.try_get("row_revision").map_err(internal)?,
             read_stored_row(&row, &self.required, &self.types, &self.columns)?,
-        ).await
+        ).await?;
+        for name in &self.ledgers {
+            if snapshot.manual.get(name) != Some(&true) { continue }
+            let Cell::Money(value) = &snapshot.values[name] else { return Err(unsupported()) };
+            let head = super::ledger_override::head(
+                tx, self.schema, self.id, id, name, value.currency().iso_alpha_code,
+            ).await?;
+            snapshot.underlying.insert(name.clone(), Cell::Money(head.balance));
+        }
+        Ok(snapshot)
     }
 
     pub(super) async fn changes(
@@ -200,6 +215,15 @@ impl Table {
                     tx, &self.source.schema, new_id,
                 ).await?;
                 serde_json::to_writer(&mut *proof, &(self.id, id, column.id, old.link_id(), evidence)).map_err(internal)?;
+                continue;
+            }
+            if old == new && before.underlying.contains_key(name) && after.underlying.contains_key(name) {
+                if let Some(mut change) = value_change(
+                    column, before.balance(name), after.balance(name), RecordValueMode::Calculated, RecordValueMode::Calculated,
+                ) {
+                    change.retained_manual = Some(new.to_proto());
+                    row.changes.push(change);
+                }
                 continue;
             }
             row.changes.extend(value_change(column, old, new, before.mode(name), after.mode(name)));
@@ -441,10 +465,10 @@ async fn correct_attempt(
         for column in &target.columns {
             let name = &column.physical_name;
             if !target.ledgers.contains(name) { continue }
-            let value = &after.values[name];
+            let value = after.balance(name);
             result.balances.push(LedgerBalanceChange {
                 id, column: column.display_name.clone(),
-                before: Some(before.values[name].to_proto()), after: Some(value.to_proto()),
+                before: Some(before.balance(name).to_proto()), after: Some(value.to_proto()),
                 blocked: policy.nonnegative_ledger_columns.contains(name) && negative(value),
             });
         }
