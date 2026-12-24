@@ -154,7 +154,7 @@ impl LinkLabels<'_> {
                 if read.is_some_and(|link| link.label.is_some()) {
                     return None;
                 }
-                let version = if !super::frozen_link(link.mode, frozen) { 0 }
+                let version = if !super::frozen_link(link.mode, frozen) && !read.is_some_and(|link| link.held) { 0 }
                     else { read?.version };
                 Some((id, version))
             };

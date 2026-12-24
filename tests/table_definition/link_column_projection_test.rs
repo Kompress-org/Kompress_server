@@ -1739,7 +1739,7 @@ async fn deletion_checks_lookup_references_at_any_version(
 #[case(LinkMode::Copied, false)]
 #[case(LinkMode::Copied, true)]
 #[tokio::test]
-async fn script_inputs_require_copied_links(
+async fn script_inputs_accept_live_and_copied_links(
     #[future] pool: DatabaseContext,
     #[case] mode: LinkMode,
     #[case] forward: bool,
@@ -1772,14 +1772,7 @@ async fn script_inputs_require_copied_links(
             display_equation: String::new(),
         },
     ).await;
-    match mode {
-        LinkMode::Lookup => {
-            let error = result.unwrap_err();
-            assert_eq!(error.code(), tonic::Code::InvalidArgument);
-            assert!(error.message().contains("COPIED"));
-        }
-        LinkMode::Copied => assert!(result.is_ok(), "{result:?}"),
-    }
+    assert!(result.is_ok(), "{result:?}");
 }
 
 #[rstest]
@@ -2117,7 +2110,7 @@ async fn lookup_ledger_follows_postings_while_copied_paths_keep_their_own_moveme
 #[case("boolean", false, 1)]
 #[case("enum_ledger(expected, received)", false, 0)]
 #[tokio::test]
-async fn ledger_kinds_allow_both_link_modes_and_refuse_unpinned_script_inputs(
+async fn ledger_kinds_allow_direct_script_inputs_only_through_lookup_links(
     #[future] pool: DatabaseContext,
     #[case] field_type: &str,
     #[case] quantity_ledger: bool,
@@ -2172,10 +2165,8 @@ async fn ledger_kinds_allow_both_link_modes_and_refuse_unpinned_script_inputs(
                 enforcement: Default::default(),
                 display_equation: String::new(),
             }).await;
-            if direct {
+            if direct && mode == LinkMode::Copied {
                 assert_eq!(result.unwrap_err().metadata().get("kompress-message-key").unwrap(), "server-copied-ledger-column");
-            } else if mode == LinkMode::Lookup {
-                assert_eq!(result.unwrap_err().metadata().get("kompress-message-key").unwrap(), "server-input-requires-copied");
             } else {
                 result.unwrap();
             }
@@ -2344,7 +2335,7 @@ async fn copied_linked_value_reads_the_saved_version_through_a_lookup_link(#[fut
     assert_eq!(error.code(), tonic::Code::InvalidArgument);
     assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-copied-link-lookup-value");
 
-    // Only the pinned value may feed a script.
+    // Both the live and the pinned value may feed a script.
     let script = |input: &str| server::table_script::post_table_script(&pool,
         common::proto::kompress::table_script::PostTableScriptRequest {
             table_definition_id: items.id, target_column: "result".into(),
@@ -2352,9 +2343,7 @@ async fn copied_linked_value_reads_the_saved_version_through_a_lookup_link(#[fut
             enforcement: Default::default(),
             display_equation: String::new(),
         });
-    let error = script("card_name").await.unwrap_err();
-    assert_eq!(error.code(), tonic::Code::InvalidArgument);
-    assert!(error.message().contains("COPIED"));
+    script("card_name").await.unwrap();
     script("pinned_price").await.unwrap();
 
     let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);

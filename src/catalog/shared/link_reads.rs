@@ -35,6 +35,17 @@ impl LinkReads {
             .collect()
     }
 
+    /// The source and linked-value columns that follow a change at once.
+    pub(crate) fn changed_live_values(
+        &self,
+        changed: &BTreeSet<String>,
+    ) -> impl Iterator<Item = (&str, &str)> {
+        self.values
+            .iter()
+            .filter(|(source, _, copied)| !*copied && changed.contains(source))
+            .map(|(source, output, _)| (source.as_str(), output.as_str()))
+    }
+
     /// The COPIED linked-value columns that change when `changed` target columns change.
     pub(crate) fn changed_copied_values(&self, changed: &BTreeSet<String>) -> BTreeSet<String> {
         self.values

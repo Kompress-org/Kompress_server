@@ -111,6 +111,8 @@ pub async fn set_column_ledger_postings(
     .await
     .map_err(crate::error::internal)?;
     posting::record_declared(&mut tx, table.id, &declared, &columns).await?;
+    crate::table_definition::lifecycle_policy::check_live_when_locked(&mut tx, table.id).await?;
+    crate::table_script::ledger_sources::validate(&mut tx, resolved.schema_id).await?;
     let reposted_rows =
         posting::repost_column(&mut tx, &resolved.schema_name, table.id, &source, column_id)
             .await?;

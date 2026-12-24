@@ -897,6 +897,12 @@ pub(crate) async fn execute_add_columns(
         )
         .await?;
     crate::catalog::shared::link_paths::validate_definition(tx, table_def.id).await?;
+    // Linked values and blueprint batches are checked by their caller once complete.
+    if matches!(prepared.child_reference_creation, ChildReferenceCreation::Immediate)
+        && !prepared.recipe_columns.iter().any(super::link_column_projection::has_linked_value)
+    {
+        crate::table_script::ledger_sources::validate(tx, resolved.schema_id).await?;
+    }
     if !prepared.nonnegative_ledger_columns.is_empty() {
         let mut physical = std::collections::BTreeSet::new();
         for alias in &prepared.nonnegative_ledger_columns {

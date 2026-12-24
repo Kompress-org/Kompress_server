@@ -68,6 +68,9 @@ impl Term {
         let name = &self.source_column;
         own.ledger_entry_ids.retain(|key, _| key == name);
         own.cells.retain(|key, _| key == name);
+        if let Some(versioned) = &mut own.versioned {
+            versioned.retain(|key| key == name);
+        }
         own.links.retain(|key, _| Some(key) == self.nested_key.as_ref());
         own.label = None;
         own
@@ -164,7 +167,7 @@ pub(super) struct Plan {
     retained: BTreeMap<String, Option<StoredCopy>>,
     // Physical link versions only change on restore, never on a field refresh.
     roots: BTreeMap<String, (String, Option<i64>, Option<i64>)>,
-    positions: BTreeMap<String, Option<LinkPosition>>,
+    pub(super) positions: BTreeMap<String, Option<LinkPosition>>,
     remapped_outputs: BTreeSet<String>,
     remapped_owner: Option<(String, i64)>,
 }
@@ -319,7 +322,15 @@ pub(super) async fn refreshed_sources(
         let Some(column) = columns.iter().find(|c| c.physical_name == name) else { return };
         let entry = |position: &LinkPosition| source.and_then(|key| position.ledger_entry_ids.get(key).copied().flatten());
         let (before_entry_id, after_entry_id) = (entry(old), entry(new));
-        if old.version == new.version && before_entry_id == after_entry_id { return }
+        let same_cells = match source {
+            Some(key) => old.cells.get(key) == new.cells.get(key),
+            // Ledger movements are reported for the field with its entry ids.
+            None => old.cells.keys().chain(new.cells.keys()).all(|key| {
+                old.ledger_entry_ids.contains_key(key) || new.ledger_entry_ids.contains_key(key)
+                    || old.cells.get(key) == new.cells.get(key)
+            }),
+        };
+        if old.version == new.version && before_entry_id == after_entry_id && same_cells { return }
         changes.push(RefreshedSource {
             column: column.display_name.clone(), source_id: new.id,
             before_version: old.version, after_version: new.version,

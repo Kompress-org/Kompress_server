@@ -5,6 +5,7 @@ use crate::capabilities::{
     CapabilityRegistry, ColumnContract, ConversionContract, CreatedColumn, CreatedTables,
     LinkContract, ProjectionContract, ScriptContract, TableContract, ValidationContract,
 };
+use crate::catalog::shared::table_data_state::table_column_has_data_in_tx;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::digest::sha256_hex;
 use crate::script_support::naming::ScriptNaming;
@@ -1401,11 +1402,13 @@ fn declare_from_recipe(
         })?;
         *physical = column.display_name.clone();
     }
-    for physical in std::mem::take(&mut lifecycle_policy.nonnegative_ledger_columns) {
-        let column = by_physical.get(physical.as_str()).ok_or_else(|| {
-            export_error(&contract.name, format!("unknown restricted ledger column {physical}"))
-        })?;
-        lifecycle_policy.nonnegative_ledger_columns.insert(column.display_name.clone());
+    for names in [&mut lifecycle_policy.nonnegative_ledger_columns, &mut lifecycle_policy.live_when_locked] {
+        for physical in std::mem::take(names) {
+            let column = by_physical.get(physical.as_str()).ok_or_else(|| {
+                export_error(&contract.name, format!("unknown lifecycle column {physical}"))
+            })?;
+            names.insert(column.display_name.clone());
+        }
     }
     let mut qr_input_config = contract.qr_input_config.clone();
     for mapping in &mut qr_input_config.field_mappings {
@@ -1838,7 +1841,14 @@ async fn plan_in_tx(
                         &actual,
                     );
                     match reuse_completion(&expected, &actual) {
-                        Some(completion) => (Some(completion), String::new(), None),
+                        Some(completion) => match filled_script_column(tx, id, &completion.1).await? {
+                            Some(column) => (
+                                None,
+                                format!("column {column} already has values, a formula would overwrite them"),
+                                None,
+                            ),
+                            None => (Some(completion), String::new(), None),
+                        },
                         None => (
                             None,
                             declaration_difference(&expected, &actual),
@@ -2786,9 +2796,15 @@ async fn apply_blueprint(
         )
         .await?;
 
+    let mut script_changes = crate::table_script::operations::post::ScriptChanges::default();
     for table in &created {
         let id = table_id(&ids, table.global, &table.name)?;
-        store_scripts(tx, id, &table.scripts).await?;
+        store_scripts(tx, id, &table.scripts, &mut script_changes).await?;
+        if !table.lifecycle_policy.is_default() {
+            crate::table_definition::lifecycle_policy::restore_lifecycle_policy_in_tx(
+                tx, id, &table.lifecycle_policy,
+            ).await?;
+        }
     }
     // Rules name columns, so they are checked once every column exists.
     for table in &created {
@@ -2815,7 +2831,7 @@ async fn apply_blueprint(
                 )
                 .await?;
             }
-            store_scripts(tx, *id, scripts).await?;
+            store_scripts(tx, *id, scripts, &mut script_changes).await?;
             if !interactions.is_empty() {
                 let mut merged =
                     crate::table_interaction::repo::load_for_table(&mut **tx, *id).await?;
@@ -2835,11 +2851,13 @@ async fn apply_blueprint(
                 tx,
                 target_schema_id,
                 &operation.customization,
+                &mut script_changes,
             )
             .await?;
         }
     }
 
+    crate::table_script::ledger_sources::validate(tx, target_schema_id).await?;
     let after_scripts = crate::capabilities::registry()
         .execute_profile_blueprint(
             tx,
@@ -2856,6 +2874,7 @@ async fn apply_blueprint(
         .await?;
     crate::reporting::blueprint::import(tx, target_schema_id, target, &blueprint.reports, actor)
         .await?;
+    script_changes.follow(tx, Some(actor)).await?;
     Ok(ApplyStats {
         tables_created,
         globals_created,
@@ -3049,6 +3068,20 @@ async fn create_tables(
 
     for table in created {
         let id = table_id(ids, table.global, &table.name)?;
+        // A posting can use a projected target link or date created in the last batch.
+        if table.columns.iter().any(|column| !column.ledger_postings.is_empty()) {
+            let stored = crate::catalog::repo::tables::columns_by_id(&mut **tx, id)
+                .await.and_then(crate::catalog::repo::required).map_err(crate::error::internal)?;
+            let mut columns = crate::table_script::validation::read_columns(stored)?;
+            for source in table.columns.iter().filter(|column| !column.ledger_postings.is_empty()) {
+                let column = columns.iter_mut()
+                    .find(|column| canonical_alias(&column.name) == canonical_alias(&source.name))
+                    .ok_or_else(|| crate::error::internal("Missing blueprint posting source"))?;
+                column.ledger_postings = source.to_definition().ledger_postings;
+            }
+            let postings = crate::ledgers::posting::declared(&columns, table.global)?;
+            crate::ledgers::posting::record_declared(tx, id, &postings, &columns).await?;
+        }
         restore_column_order(tx, target, table, id).await?;
         if let Some(root) = &table.root_table {
             let root_id = table_id(ids, table.global, root)?;
@@ -3238,7 +3271,11 @@ async fn add_columns(
             nonnegative_ledger_columns: Vec::new(),
             profile_name: scope.to_owned(),
             table_name: table.name.clone(),
-            columns: columns.iter().map(ColumnDeclaration::to_definition).collect(),
+            columns: columns.iter().map(|column| {
+                let mut definition = column.to_definition();
+                definition.ledger_postings.clear();
+                definition
+            }).collect(),
             indexes: Vec::new(),
             generated_aliases,
         },
@@ -3318,14 +3355,6 @@ async fn restore_declared_settings(
         let (_, physical) = physical_column(tx, table_id, &validation.column).await?;
         crate::catalog::module_tables::processing::restore_validation_changes(
             tx, table_id, &physical, validation,
-        )
-        .await?;
-    }
-    if !table.lifecycle_policy.is_default() {
-        crate::table_definition::lifecycle_policy::restore_lifecycle_policy_in_tx(
-            tx,
-            table_id,
-            &table.lifecycle_policy,
         )
         .await?;
     }
@@ -3511,12 +3540,41 @@ async fn row_revision(tx: &mut Transaction<'_, Postgres>, table_id: i64) -> Resu
         .map_err(internal("Failed to read table revision"))
 }
 
+/// The first column that holds values the user entered before the blueprint
+/// adds its formula. A formula never replaces such values.
+async fn filled_script_column<'a>(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    scripts: &'a [ScriptDeclaration],
+) -> Result<Option<&'a str>, Status> {
+    if scripts.is_empty() {
+        return Ok(None);
+    }
+    let (schema_id, schema_name, table_name): (i64, String, String) = sqlx::query_as(
+        "SELECT td.schema_id, s.name, td.table_name
+         FROM table_definitions td JOIN schemas s ON s.id = td.schema_id WHERE td.id = $1",
+    )
+    .bind(table_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(internal("Failed to read table scope"))?;
+    let naming = ScriptNaming::load(tx, schema_id, table_id).await?;
+    for script in scripts {
+        let column = naming.own_column_to_stored(&script.column)?;
+        if table_column_has_data_in_tx(tx, &schema_name, &table_name, &column).await? {
+            return Ok(Some(&script.column));
+        }
+    }
+    Ok(None)
+}
+
 /// Stores scripts written in a table's display names under the names the
 /// columns have here.
 async fn store_scripts(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
     scripts: &[ScriptDeclaration],
+    changes: &mut crate::table_script::operations::post::ScriptChanges,
 ) -> Result<(), Status> {
     if scripts.is_empty() {
         return Ok(());
@@ -3538,6 +3596,7 @@ async fn store_scripts(
                 enforcement: script.enforcement,
             },
             crate::table_script::operations::post::ScriptWritePolicy::RestoreMissing,
+            changes,
         )
         .await?;
     }

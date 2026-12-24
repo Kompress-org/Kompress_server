@@ -647,6 +647,7 @@ pub(super) async fn reopen(
         schema,
         super::ID,
         &period_lock_ref(id),
+        Some(actor),
     )
     .await?;
     storage::periods(connection, schema)

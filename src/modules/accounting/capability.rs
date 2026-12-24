@@ -594,6 +594,17 @@ impl Capability for AccountingCapability {
         None
     }
 
+    async fn posted_columns(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table_id: i64,
+    ) -> Result<Vec<String>, Status> {
+        let Some(fields) = super::accounting_columns(tx, table_id).await? else {
+            return Ok(Vec::new());
+        };
+        Ok(vec![fields.name, fields.account, fields.tax_point_date, fields.debit, fields.credit])
+    }
+
     async fn row(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -689,25 +700,30 @@ impl Capability for AccountingCapability {
                         tx,
                         table.schema_id,
                         table.table_definition_id,
-                        table.table_name,
-                        table.qualified_table,
                         record_id()?,
                         context.revision,
                         context.actor_id,
                     )
                     .await?
                 } else {
+                    use super::posting::SourceChange;
+                    let changed = context.changes.is_some_and(|changes| changes.iter().any(|(column, value)|
+                        !value.same_value(context.previous.and_then(|previous| previous.get(column)).unwrap_or(&crate::catalog::shared::cell::Cell::Empty))));
+                    let change = if !changed {
+                        SourceChange::Unchanged
+                    } else if context.result_refresh {
+                        SourceChange::Refresh
+                    } else {
+                        SourceChange::Edit
+                    };
                     super::repost_after_update(
                         tx,
                         table.schema_id,
                         table.table_definition_id,
-                        table.table_name,
-                        table.qualified_table,
                         record_id()?,
                         context.revision,
                         context.previous,
-                        context.changes.is_some_and(|changes| changes.iter().any(|(column, value)|
-                            !value.same_value(context.previous.and_then(|previous| previous.get(column)).unwrap_or(&crate::catalog::shared::cell::Cell::Empty)))),
+                        change,
                         context.actor_id,
                     )
                     .await?

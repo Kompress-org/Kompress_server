@@ -179,7 +179,7 @@ pub(crate) async fn run_locked(
         Some((parent, old, destination.id, destination.revision))
     } else { None };
     let mut proof = serde_json::to_vec(&(
-        match computed { ComputedValues::Supplied => "move", ComputedValues::Server => "computed-move" },
+        match computed { ComputedValues::Supplied => "move", ComputedValues::Server | ComputedValues::Refreshed => "computed-move" },
         actor, &profile, table.id, table.revision, id, request.expected_revision,
         owner,
         request.data.iter().collect::<BTreeMap<_, _>>(),

@@ -325,7 +325,7 @@ pub(crate) struct ConversionColumn {
 
 impl ConversionColumn {
     /// The row's columns a settlement reads.
-    fn inputs(&self) -> impl Iterator<Item = &str> {
+    pub(crate) fn inputs(&self) -> impl Iterator<Item = &str> {
         let currency = match &self.row_currency {
             RowCurrency::Amount { currency_column } => Some(currency_column.as_str()),
             RowCurrency::SourceAmount { source, .. } => Some(source.link_column.as_str()),
@@ -338,7 +338,7 @@ impl ConversionColumn {
     }
 
     /// The row's columns a settlement writes.
-    fn outputs(&self) -> [&str; 3] {
+    pub(crate) fn outputs(&self) -> [&str; 3] {
         [self.converted.as_str(), self.link.as_str(), self.rate_date.as_str()]
     }
 }
@@ -585,7 +585,7 @@ async fn read_row(
     Ok((revision, saved))
 }
 
-/// The row as it stands before an update, for [`settle`] to compare with.
+/// The row as it stands before an update, for [`plan_settlement`] to compare with.
 pub(crate) async fn read_saved(
     tx: &mut Transaction<'_, Postgres>,
     conversions: &[ConversionColumn],
@@ -828,19 +828,6 @@ pub(crate) async fn apply_settlement(
             .unwrap_or_else(|| crate::error::internal(error))
     })?;
     Ok(())
-}
-
-/// Fills the generated columns of a row just written. Runs in the save's
-/// transaction, so a row never has a value without its proof.
-pub(crate) async fn settle(
-    tx: &mut Transaction<'_, Postgres>,
-    conversions: &[ConversionColumn],
-    currency_sources: &CurrencySources,
-    context: SaveContext<'_>,
-    before: Option<Vec<SavedConversion>>,
-) -> Result<(), Status> {
-    let plan = plan_settlement(tx, conversions, currency_sources, &context, before.as_deref()).await?;
-    apply_settlement(tx, plan, &context).await
 }
 
 fn validate_choice_inputs(mode: RateMode, date: Option<Date>, rate: Option<i64>, mode_alias: &str, date_alias: &str, rate_alias: &str) -> Result<(), Status> {

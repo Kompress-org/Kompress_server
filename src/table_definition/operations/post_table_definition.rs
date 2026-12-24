@@ -928,6 +928,9 @@ pub(crate) async fn execute_table_definition(
         &managed_table.stored_columns,
     )
     .await?;
+    if !ledger_postings.is_empty() && !recipe_columns.iter().any(super::link_column_projection::has_linked_value) {
+        crate::table_script::ledger_sources::validate(tx, schema_id).await?;
+    }
     crate::column_types::row_currency::validate_table(
         &mut **tx,
         created_table.table_definition_id,

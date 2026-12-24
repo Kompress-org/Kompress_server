@@ -244,6 +244,7 @@ async fn delete_table_data_attempt_with_transaction(
             qualified_table: &qualified_table,
         },
         mutation: crate::capabilities::RowMutation::Delete,
+        result_refresh: false,
         record_id: Some(request.record_id),
         revision: current_revision,
         actor_id,
@@ -282,26 +283,14 @@ async fn delete_table_data_attempt_with_transaction(
         .execute(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
-    // Retain suspended values in any snapshot taken above, then release
-    // this live consumer's temporary pins as part of the same transaction.
-    sqlx::query(
-        "DELETE FROM table_row_lookup_suspensions
-         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3",
-    )
-    .bind(resolved.schema_id)
-    .bind(resolved.table_definition_id)
-    .bind(request.record_id)
-    .execute(&mut **tx)
-    .await
-    .map_err(crate::error::internal)?;
 
-    let mut touched_ledger_targets = std::collections::BTreeSet::new();
+    let mut balances = std::collections::BTreeSet::new();
     crate::ledgers::boolean::reverse_row_effects(
         &mut tx,
         &request.profile_name,
         resolved.table_definition_id,
         request.record_id,
-        &mut touched_ledger_targets,
+        &mut balances,
     )
     .await?;
     crate::ledgers::enumeration::reverse_row_effects(
@@ -309,7 +298,7 @@ async fn delete_table_data_attempt_with_transaction(
         &request.profile_name,
         resolved.table_definition_id,
         request.record_id,
-        &mut touched_ledger_targets,
+        &mut balances,
     )
     .await?;
 
@@ -395,27 +384,34 @@ async fn delete_table_data_attempt_with_transaction(
             resolved.table_definition_id,
             request.record_id,
             source_row_revision,
-            &mut touched_ledger_targets,
+            &mut balances,
         )
         .await?;
+        let mut touched_ledger_targets = super::live_results::follow(
+            tx,
+            vec![super::live_results::Change::whole(resolved.table_definition_id, request.record_id)],
+            &balances,
+            actor_id,
+        )
+        .await?;
+        super::live_results::after_write(tx, &capability_context, &mut touched_ledger_targets).await?;
         if matches!(purpose, DeletePurpose::Restore) && !touched_ledger_targets.is_empty() {
             return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-ledger"));
         }
-        crate::ledgers::refresh::recompute_targets(
-            &mut tx,
-            &request.profile_name,
-            &touched_ledger_targets,
-        )
-        .await?;
-
-        crate::capabilities::registry()
-            .row(
-                &mut tx,
-                crate::capabilities::RowPhase::AfterWrite,
-                &capability_context,
-            )
-            .await?;
     }
+    // Retain suspended values in any snapshot taken above, and until the sums
+    // that counted the row under them have dropped it. Then release this live
+    // consumer's temporary pins as part of the same transaction.
+    sqlx::query(
+        "DELETE FROM table_row_lookup_suspensions
+         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3",
+    )
+    .bind(resolved.schema_id)
+    .bind(resolved.table_definition_id)
+    .bind(request.record_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
     if success && source.storage.is_none() {
         enqueue_search_index_job(
             &mut tx,

@@ -696,6 +696,7 @@ async fn guard_locked_row(
                     qualified_table: &read_sql,
                 },
                 mutation: crate::capabilities::RowMutation::Update,
+                result_refresh: false,
                 record_id: Some(row_id),
                 revision,
                 actor_id: Some(actor_id),

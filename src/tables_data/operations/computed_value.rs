@@ -17,6 +17,9 @@ pub(crate) enum ComputedValues {
     /// own. The server stores what the scripts compute for any value left out;
     /// a value that is sent is still checked.
     Server,
+    /// A value the row's scripts read has changed elsewhere. Only results that
+    /// come out different are stored.
+    Refreshed,
 }
 
 /// A script result as the value of a column of `storage`, by the rule

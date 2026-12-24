@@ -490,7 +490,7 @@ async fn freeze_posted_sources(
     .fetch_all(&mut **tx)
     .await
     .map_err(period_row_error)?;
-    crate::tables_data::row_locks::freeze_rows_in_tx(
+    crate::tables_data::row_locks::freeze_with_lookups(
         tx,
         schema_id,
         &sources,
@@ -498,6 +498,7 @@ async fn freeze_posted_sources(
         &period_lock_ref(period_id),
         Some(closed_by_user_id),
         "accounting_period_closed",
+        crate::tables_data::row_locks::LookupHold::Period(period_id),
     )
     .await
 }
@@ -666,11 +667,16 @@ pub async fn reopen_accounting_period(
     .await
     .map_err(period_row_error)?;
     for period_id in reopened {
-        crate::tables_data::row_locks::release_locks_by_owner_in_tx(
+        let reconnected = crate::tables_data::row_locks::release_lookups(
+            &mut tx, schema_id, &[crate::tables_data::row_locks::LookupHold::Period(period_id)],
+        ).await?;
+        crate::tables_data::row_locks::release_module_locks(
             &mut tx,
             schema_id,
             "accounting",
             &period_lock_ref(period_id),
+            Some(reopened_by_user_id),
+            reconnected,
         )
         .await?;
     }

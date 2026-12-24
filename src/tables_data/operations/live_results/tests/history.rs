@@ -1,0 +1,375 @@
+use super::*;
+use crate::auth::rbac;
+use crate::tables_data::operations::{owner_move, row_history, row_versioning};
+use common::proto::kompress::tables_data::{
+    GetTableDataVersionRequest, OwnerMoveReview, SaveRowVersionRequest, TableUpdateImpactRequest,
+};
+
+#[derive(Debug, PartialEq)]
+pub(super) struct History {
+    version: i64,
+    saved: i64,
+    changed: Option<jiff::Timestamp>,
+}
+
+impl Fixture {
+    pub(super) async fn history(&self, table: &str, id: i64) -> History {
+        let definition = self.ids(table).await.1;
+        let source = table_source::load(self.pool.pool(), definition)
+            .await
+            .unwrap();
+        let (version, saved, changed): (i64, i64, Option<jiff_sqlx::Timestamp>) =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT version,
+                        (SELECT COUNT(*) FROM table_row_versions WHERE table_definition_id = $1 AND source_row_id = $2),
+                        (SELECT changed_at FROM table_row_data_changes WHERE table_definition_id = $1 AND row_id = $2)
+                 FROM {} WHERE id = $2",
+                source.physical_relation(),
+            )))
+            .bind(definition).bind(id).fetch_one(self.pool.pool()).await.unwrap();
+        History {
+            version,
+            saved,
+            changed: changed.map(|t| t.to_jiff()),
+        }
+    }
+
+    pub(super) async fn save(&self, table: &str, id: i64) -> i64 {
+        row_versioning::save_row_version(
+            &self.pool,
+            SaveRowVersionRequest {
+                profile_name: PROFILE.into(),
+                table_name: table.into(),
+                id,
+                expected_revision: self.revision(table, id).await,
+            },
+            Uuid::nil(),
+        )
+        .await
+        .unwrap()
+        .saved_version
+    }
+
+    async fn saved_int(&self, table: &str, id: i64, version: i64, column: &str) -> i64 {
+        let history = row_history::get(
+            &self.pool,
+            GetTableDataVersionRequest {
+                profile_name: PROFILE.into(),
+                table_name: table.into(),
+                id,
+                version,
+            },
+            self.ids(table).await.1,
+            &Default::default(),
+        )
+        .await
+        .unwrap();
+        let field = history
+            .fields
+            .iter()
+            .find(|field| field.name == column)
+            .unwrap();
+        let Some(Kind::Integer(value)) = field.value.as_ref().unwrap().kind else {
+            panic!("{field:?}")
+        };
+        value
+    }
+
+    async fn order(&self, sum: bool) -> [i64; 3] {
+        self.define("product", vec![column("price", "int")]).await;
+        self.define(
+            "orders",
+            vec![column("name", "text"), column("total", "int")],
+        )
+        .await;
+        self.define(
+            "line",
+            vec![
+                column("orders", "link(orders)"),
+                column("product", "link(product)"),
+                linked_value("price", "product", "price"),
+                column("quantity", "int"),
+                column("amount", "int"),
+            ],
+        )
+        .await;
+        self.own("line", "orders").await;
+        self.formula(
+            "line",
+            "amount",
+            r#"(decimal-mul (steel_get_column "price") (steel_get_column "quantity"))"#,
+        )
+        .await;
+        if sum {
+            self.formula(
+                "orders",
+                "total",
+                r#"(steel_related_aggregate "sum" "line" "amount" "line")"#,
+            )
+            .await;
+        }
+        let product = self.insert("product", vec![("price", int(10))]).await;
+        let order = self.insert("orders", vec![("name", text("A"))]).await;
+        let line = self
+            .insert(
+                "line",
+                vec![
+                    ("orders", link(order)),
+                    ("product", link(product)),
+                    ("quantity", int(2)),
+                ],
+            )
+            .await;
+        // Pin both rows so any business edit must preserve them.
+        self.define(
+            "pins",
+            vec![
+                copied("orders", "link(orders)"),
+                copied("line", "link(line)"),
+            ],
+        )
+        .await;
+        self.insert("pins", vec![("orders", link(order)), ("line", link(line))])
+            .await;
+        [product, order, line]
+    }
+
+    async fn price_change(&self, [product, order, line]: [i64; 3]) {
+        let owner = self.history("orders", order).await;
+        let child = self.history("line", line).await;
+        assert_eq!(self.read("line", line, "amount").await, "20");
+        let preview = row_versioning::table_update_impact(
+            &self.pool,
+            TableUpdateImpactRequest {
+                profile_name: PROFILE.into(),
+                table_name: "product".into(),
+                id: product,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(preview.affected_profiles.is_empty());
+        self.update("product", product, vec![("price", int(12))])
+            .await;
+        assert_eq!(self.read("line", line, "price").await, "12");
+        assert_eq!(self.read("line", line, "amount").await, "24");
+        assert_eq!(self.history("line", line).await, child);
+        assert_eq!(self.history("orders", order).await, owner);
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn price_and_amount_follow_without_changing_business_history(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.price_change(f.order(false).await).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn saving_the_owner_captures_the_settled_line_once(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    let rows @ [_, order, line] = f.order(true).await;
+    f.price_change(rows).await;
+    assert_eq!(f.read("orders", order, "total").await, "24");
+    let version = f.save("orders", order).await;
+    assert_eq!(f.saved_int("orders", order, version, "total").await, 24);
+    assert_eq!(f.saved_int("line", line, 1, "price").await, 12);
+    assert_eq!(f.saved_int("line", line, 1, "amount").await, 24);
+    f.save("orders", order).await;
+    assert_eq!(f.history("line", line).await.saved, 1);
+}
+
+#[sqlx::test(migrations = false)]
+async fn quantity_edit_preserves_the_line_and_owner_once(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    let rows @ [_, order, line] = f.order(true).await;
+    f.price_change(rows).await;
+    f.update("line", line, vec![("quantity", int(3))]).await;
+    for (table, id) in [("line", line), ("orders", order)] {
+        let history = f.history(table, id).await;
+        assert_eq!((history.version, history.saved), (2, 1));
+        assert!(history.changed.is_some());
+    }
+    assert_eq!(f.saved_int("line", line, 1, "amount").await, 24);
+    assert_eq!(f.saved_int("orders", order, 1, "total").await, 24);
+    assert_eq!(f.read("orders", order, "total").await, "36");
+}
+
+pub(super) async fn editor(f: &Fixture) -> Uuid {
+    let actor = sqlx::query_scalar(
+        "INSERT INTO users (username, role, phone_country) VALUES ('editor', 'accountant', 'SK') RETURNING id",
+    ).fetch_one(f.pool.pool()).await.unwrap();
+    sqlx::query(
+        "INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, 'read'), ('accountant', $1, 'update')",
+    ).bind(rbac::profile_object(PROFILE)).execute(f.pool.pool()).await.unwrap();
+    if rbac::init_rbac(&f.pool).await.is_err() {
+        rbac::reload(&f.pool).await.unwrap();
+    }
+    actor
+}
+
+async fn review(f: &Fixture, actor: Uuid, id: i64, order: i64) {
+    let link = cell(Kind::Link(LinkValue {
+        id: order,
+        version: Some(f.history("orders", order).await.version),
+    }));
+    let request = PutTableDataRequest {
+        profile_name: PROFILE.into(),
+        table_name: "receipt".into(),
+        id,
+        expected_revision: f.revision("receipt", id).await,
+        data: [("orders".into(), link)].into(),
+    };
+    let mut review = OwnerMoveReview::default();
+    for apply in [false, true] {
+        let (_, preview) = owner_move::run_locked(
+            owner_move::begin_review(&f.pool).await.unwrap(),
+            &f.pool,
+            &f.indexer,
+            request.clone(),
+            actor,
+            "UTC",
+            None,
+            false,
+            &[],
+            None,
+            ComputedValues::Server,
+            review.clone(),
+            apply,
+        )
+        .await
+        .unwrap();
+        review.preview_token = preview.preview_token;
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn copied_total_stays_on_its_edge_until_review(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    let rows @ [product, order, _] = f.order(true).await;
+    let mut total = linked_value("copied", "orders", "total");
+    total.linked_value.as_mut().unwrap().mode = LinkMode::Copied.into();
+    f.define(
+        "receipt",
+        vec![
+            copied("orders", "link(orders)"),
+            total,
+            column("fee", "int"),
+            column("due", "int"),
+        ],
+    )
+    .await;
+    f.formula(
+        "receipt",
+        "due",
+        r#"(decimal-add (steel_get_column "orders" "total") (steel_get_column "fee"))"#,
+    )
+    .await;
+    let id = f
+        .insert("receipt", vec![("orders", link(order)), ("fee", int(1))])
+        .await;
+    f.price_change(rows).await;
+    f.update("receipt", id, vec![("fee", int(2))]).await;
+    let row = get_table_data(
+        &f.pool,
+        GetTableDataRequest {
+            profile_name: PROFILE.into(),
+            table_name: "receipt".into(),
+            id,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(row.data["copied"], "20");
+    assert_eq!(row.data["due"], "22");
+    assert_eq!(
+        row.resolved_links["orders"].saved.as_ref().unwrap().data["total"],
+        "20"
+    );
+    let saved = f.save("receipt", id).await;
+    let actor = editor(&f).await;
+    review(&f, actor, id, order).await;
+    assert_eq!(f.read("receipt", id, "copied").await, "24");
+    assert_eq!(f.read("receipt", id, "due").await, "26");
+    f.update("product", product, vec![("price", int(15))]).await;
+    f.save("orders", order).await;
+    f.update("receipt", id, vec![("fee", int(3))]).await;
+    assert_eq!(f.read("receipt", id, "copied").await, "24");
+    assert_eq!(f.read("receipt", id, "due").await, "27");
+    assert_eq!(f.saved_int("receipt", id, saved, "copied").await, 20);
+    assert_eq!(f.saved_int("receipt", id, saved, "due").await, 22);
+    review(&f, actor, id, order).await;
+    assert_eq!(f.read("receipt", id, "copied").await, "30");
+    assert_eq!(f.read("receipt", id, "due").await, "33");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_first_formula_cannot_fill_a_field_that_was_empty_when_copied(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("product", vec![column("price", "int")]).await;
+    f.define(
+        "offer",
+        vec![column("product", "link(product)"), column("price", "int")],
+    )
+    .await;
+    let mut price = linked_value("price", "offer", "price");
+    price.linked_value.as_mut().unwrap().mode = LinkMode::Copied.into();
+    f.define(
+        "receipt",
+        vec![
+            copied("offer", "link(offer)"),
+            price,
+            column("fee", "int"),
+            column("due", "int"),
+        ],
+    )
+    .await;
+    f.formula(
+        "receipt",
+        "due",
+        r#"(decimal-add (steel_get_column "offer" "price") (steel_get_column "fee"))"#,
+    )
+    .await;
+    let product = f.insert("product", vec![("price", int(10))]).await;
+    let offer = f.insert("offer", vec![("product", link(product))]).await;
+    let receipt = f
+        .insert("receipt", vec![("offer", link(offer)), ("fee", int(1))])
+        .await;
+    f.formula("offer", "price", r#"(steel_get_column "product" "price")"#)
+        .await;
+    f.update("product", product, vec![("price", int(12))]).await;
+    assert_eq!(f.read("offer", offer, "price").await, "12");
+    f.update("receipt", receipt, vec![("fee", int(2))]).await;
+    assert_eq!(f.read("receipt", receipt, "price").await, "");
+    assert_eq!(f.read("receipt", receipt, "due").await, "");
+}
+
+#[sqlx::test(migrations = false)]
+async fn followed_outputs_include_chains_but_stop_at_copied_links(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.invoices().await;
+    f.define(
+        "receipt",
+        vec![copied("invoice", "link(invoice)"), money("due")],
+    )
+    .await;
+    f.formula("receipt", "due", r#"(steel_get_column "invoice" "total")"#)
+        .await;
+    for (table, columns) in [
+        ("line", vec!["amount"]),
+        ("vat_row", vec!["base", "vat"]),
+        ("invoice", vec!["base", "vat", "total"]),
+        ("receipt", vec![]),
+    ] {
+        let mut expected = std::collections::BTreeSet::new();
+        for column in columns {
+            expected.insert(f.physical(table, column).await);
+        }
+        let table_id = f.ids(table).await.1;
+        let mut conn = f.pool.pool().acquire().await.unwrap();
+        let followed =
+            crate::table_script::derived::followed_script_outputs(&mut conn, table_id, &[])
+                .await
+                .unwrap();
+        assert_eq!(followed, expected, "{table}");
+    }
+}

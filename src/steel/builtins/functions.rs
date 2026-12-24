@@ -483,6 +483,9 @@ impl SteelContext {
     }
 
     pub fn has_variable(&self, name: &str) -> bool {
+        if let Some(value) = self.own_column_values.get(name) {
+            self.record_read(true, "", name, None, value);
+        }
         self.present_variables.contains(name)
     }
 

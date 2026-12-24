@@ -1,0 +1,859 @@
+//! Every test changes one row and reads the results stored elsewhere, without
+//! saving the rows that hold them.
+
+use common::proto::kompress::common::cell_write::Operation;
+use common::proto::kompress::common::{CellValue, CellWrite, LinkValue, Money, cell_value::Kind};
+use common::proto::kompress::table_definition::{
+    ColumnDefinition, LedgerPostingDefinition, LedgerPostingDirection, LinkMode,
+    LinkedValueDefinition, MoneyRounding, PostTableDefinitionRequest,
+};
+use common::proto::kompress::table_script::{PostTableScriptRequest, ScriptEnforcement};
+use common::proto::kompress::tables_data::{
+    DeleteTableDataRequest, GetTableDataRequest, LookupRestoreRequest, PutTableDataRequest,
+};
+use tokio::sync::mpsc;
+use tonic::{Code, Status};
+use uuid::Uuid;
+
+use crate::capabilities::{ModuleRowOptions, RowOptions};
+use crate::catalog::shared::table_source;
+use crate::db::DatabaseContext;
+use crate::search::IndexCommand;
+use crate::table_definition::post_table_definition;
+use crate::table_script::post_table_script;
+use crate::tables_data::operations::computed_value::ComputedValues;
+use crate::tables_data::operations::lookup_restore::{preview_lookup_restore, restore_lookups};
+use crate::tables_data::operations::post_table_data::{IncomingRow, TransactionalInsert};
+use crate::tables_data::operations::row_batch::RowBatch;
+use crate::tables_data::row_locks::{self, RowLockLevel, RowLockSpec};
+use crate::tables_data::{delete_table_data, get_table_data};
+
+const PROFILE: &str = "live_results";
+
+fn cell(kind: Kind) -> CellWrite {
+    CellWrite { operation: Some(Operation::Value(CellValue { kind: Some(kind) })) }
+}
+
+fn link(id: i64) -> CellWrite {
+    cell(Kind::Link(LinkValue { id, version: None }))
+}
+
+fn int(value: i64) -> CellWrite {
+    cell(Kind::Integer(value))
+}
+
+fn text(value: &str) -> CellWrite {
+    cell(Kind::Text(value.into()))
+}
+
+fn eur(amount: &str) -> CellWrite {
+    cell(Kind::Money(Money { amount: amount.into(), currency: "EUR".into() }))
+}
+
+fn column(name: &str, field_type: &str) -> ColumnDefinition {
+    ColumnDefinition { name: name.into(), field_type: field_type.into(), ..Default::default() }
+}
+
+/// Rounded to cents by the column, never by the formula.
+fn money(name: &str) -> ColumnDefinition {
+    ColumnDefinition {
+        currency: "EUR".into(),
+        rounding: MoneyRounding::HalfUp.into(),
+        ..column(name, "money")
+    }
+}
+
+fn copied(name: &str, target: &str) -> ColumnDefinition {
+    ColumnDefinition { link_mode: LinkMode::Copied.into(), ..column(name, target) }
+}
+
+fn linked_value(name: &str, link: &str, source: &str) -> ColumnDefinition {
+    ColumnDefinition {
+        name: name.into(),
+        linked_value: Some(LinkedValueDefinition {
+            link_column: link.into(),
+            source_column: source.into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+struct Fixture {
+    pool: DatabaseContext,
+    indexer: mpsc::Sender<IndexCommand>,
+}
+
+impl Fixture {
+    async fn new(pool: sqlx::PgPool) -> Self {
+        crate::db::migrate(&pool).await.unwrap();
+        let (indexer, mut commands) = mpsc::channel(100);
+        tokio::spawn(async move { while commands.recv().await.is_some() {} });
+        Self { pool: DatabaseContext::uncached(pool), indexer }
+    }
+
+    async fn define(&self, table: &str, columns: Vec<ColumnDefinition>) {
+        post_table_definition(
+            &self.pool,
+            PostTableDefinitionRequest {
+                profile_name: PROFILE.into(),
+                table_name: table.into(),
+                columns,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn ids(&self, table: &str) -> (i64, i64) {
+        sqlx::query_as(
+            "SELECT profile.id, definition.id FROM active_table_definitions definition
+             JOIN schemas profile ON profile.id = definition.schema_id
+             WHERE profile.name = $1 AND definition.table_name = $2",
+        )
+        .bind(PROFILE)
+        .bind(table)
+        .fetch_one(self.pool.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn formula(&self, table: &str, target: &str, script: &str) {
+        self.formula_with(table, target, script, ScriptEnforcement::Strict).await;
+    }
+
+    async fn formula_with(
+        &self,
+        table: &str,
+        target: &str,
+        script: &str,
+        enforcement: ScriptEnforcement,
+    ) {
+        post_table_script(
+            &self.pool,
+            PostTableScriptRequest {
+                table_definition_id: self.ids(table).await.1,
+                target_column: target.into(),
+                script: script.into(),
+                enforcement: enforcement.into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn batch(&self) -> RowBatch<'_> {
+        let options = RowOptions::new(ModuleRowOptions::default(), Vec::new());
+        RowBatch::begin(&self.pool, &self.indexer, options).await.unwrap()
+    }
+
+    /// Leaves the calculated columns to the server.
+    async fn insert(&self, table: &str, data: Vec<(&str, CellWrite)>) -> i64 {
+        let mut batch = self.batch().await;
+        let id = batch
+            .insert(TransactionalInsert {
+                profile_name: PROFILE.into(),
+                table_name: table.into(),
+                row: IncomingRow::Public(
+                    data.into_iter().map(|(name, value)| (name.to_owned(), value)).collect(),
+                ),
+                computed: ComputedValues::Server,
+                actor: Uuid::nil(),
+                user_timezone: "UTC".into(),
+                phone_country: None,
+            })
+            .await
+            .unwrap();
+        batch.commit().await.unwrap();
+        id
+    }
+
+    async fn try_update(
+        &self,
+        table: &str,
+        id: i64,
+        data: Vec<(&str, CellWrite)>,
+    ) -> Result<(), Status> {
+        let expected_revision = self.revision(table, id).await;
+        let mut batch = self.batch().await;
+        batch
+            .update(
+                PutTableDataRequest {
+                    profile_name: PROFILE.into(),
+                    table_name: table.into(),
+                    id,
+                    data: data.into_iter().map(|(name, value)| (name.to_owned(), value)).collect(),
+                    expected_revision,
+                },
+                Uuid::nil(),
+                "UTC",
+                None,
+                false,
+                &[],
+                ComputedValues::Server,
+            )
+            .await?;
+        batch.commit().await
+    }
+
+    async fn update(&self, table: &str, id: i64, data: Vec<(&str, CellWrite)>) {
+        self.try_update(table, id, data).await.unwrap();
+    }
+
+    async fn delete(&self, table: &str, id: i64) {
+        delete_table_data(
+            &self.pool,
+            DeleteTableDataRequest {
+                profile_name: PROFILE.into(),
+                table_name: table.into(),
+                record_id: id,
+                expected_revision: self.revision(table, id).await,
+            },
+            &self.indexer,
+            None,
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn revision(&self, table: &str, id: i64) -> i64 {
+        let source = table_source::load(self.pool.pool(), self.ids(table).await.1).await.unwrap();
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT row_revision FROM {} WHERE id = $1",
+            source.physical_relation(),
+        )))
+        .bind(id)
+        .fetch_one(self.pool.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn read(&self, table: &str, id: i64, name: &str) -> String {
+        get_table_data(
+            &self.pool,
+            GetTableDataRequest { profile_name: PROFILE.into(), table_name: table.into(), id },
+        )
+        .await
+        .unwrap()
+        .data[name]
+            .clone()
+    }
+
+    async fn lock(&self, table: &str, id: i64, level: RowLockLevel, columns: Vec<String>) {
+        let (schema, definition) = self.ids(table).await;
+        let source = table_source::load(self.pool.pool(), definition).await.unwrap();
+        let spec = RowLockSpec {
+            owner_module: "test".into(),
+            owner_ref: "lock".into(),
+            lock_level: level,
+            locked_columns: columns,
+            locked_by: None,
+            reason: String::new(),
+        };
+        let mut tx = self.pool.begin().await.unwrap();
+        row_locks::acquire_row_lock(&mut tx, &source, schema, definition, id, spec).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    async fn unlock(&self, table: &str, id: i64) {
+        let (schema, definition) = self.ids(table).await;
+        let source = table_source::load(self.pool.pool(), definition).await.unwrap();
+        let mut tx = self.pool.begin().await.unwrap();
+        row_locks::release_row_lock(&mut tx, &source, schema, definition, id, "test", "lock", None)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    async fn physical(&self, table: &str, name: &str) -> String {
+        sqlx::query_scalar(
+            "SELECT physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND display_name = $2",
+        )
+        .bind(self.ids(table).await.1)
+        .bind(name)
+        .fetch_one(self.pool.pool())
+        .await
+        .unwrap()
+    }
+
+    /// Invoice, its VAT rows and their lines, each summing the level below.
+    async fn invoices(&self) {
+        self.define("product", vec![money("price"), column("name", "text")]).await;
+        self.define(
+            "invoice",
+            vec![column("number", "text"), money("base"), money("vat"), money("total")],
+        )
+        .await;
+        self.define(
+            "vat_row",
+            vec![
+                column("invoice", "link(invoice)"),
+                column("rate", "int"),
+                money("base"),
+                money("vat"),
+            ],
+        )
+        .await;
+        self.define(
+            "line",
+            vec![
+                column("vat_row", "link(vat_row)"),
+                column("product", "link(product)"),
+                column("quantity", "int"),
+                money("amount"),
+            ],
+        )
+        .await;
+        for (table, target, script) in [
+            (
+                "line",
+                "amount",
+                r#"(money-mul (steel_get_column "product" "price") (steel_get_column "quantity"))"#,
+            ),
+            ("vat_row", "base", r#"(steel_related_aggregate "sum" "line" "amount" "line")"#),
+            (
+                "vat_row",
+                "vat",
+                r#"(money-mul (steel_get_column "base") (decimal-div (steel_get_column "rate") 100))"#,
+            ),
+            ("invoice", "base", r#"(steel_related_aggregate "sum" "vat_row" "base" "vat_row")"#),
+            ("invoice", "vat", r#"(steel_related_aggregate "sum" "vat_row" "vat" "vat_row")"#),
+            (
+                "invoice",
+                "total",
+                r#"(money-add (steel_get_column "base") (steel_get_column "vat"))"#,
+            ),
+        ] {
+            self.formula(table, target, script).await;
+        }
+    }
+
+    async fn invoice(&self, number: &str) -> i64 {
+        self.insert("invoice", vec![("number", text(number))]).await
+    }
+
+    async fn vat_row(&self, invoice: i64, rate: i64) -> i64 {
+        self.insert("vat_row", vec![("invoice", link(invoice)), ("rate", int(rate))]).await
+    }
+
+    async fn line(&self, vat_row: i64, product: i64, quantity: i64) -> i64 {
+        self.insert(
+            "line",
+            vec![
+                ("vat_row", link(vat_row)),
+                ("product", link(product)),
+                ("quantity", int(quantity)),
+            ],
+        )
+        .await
+    }
+
+    async fn totals(&self, invoice: i64) -> [String; 3] {
+        [
+            self.read("invoice", invoice, "base").await,
+            self.read("invoice", invoice, "vat").await,
+            self.read("invoice", invoice, "total").await,
+        ]
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn invoice_totals_follow_their_lines_and_product_prices(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.invoices().await;
+    let bolt = f.insert("product", vec![("price", eur("0.77"))]).await;
+    let chair = f.insert("product", vec![("price", eur("100"))]).await;
+    let first = f.invoice("1").await;
+    let second = f.invoice("2").await;
+    let standard = f.vat_row(first, 23).await;
+    let reduced = f.vat_row(first, 19).await;
+    let other = f.vat_row(second, 23).await;
+    assert_eq!(f.totals(first).await, ["0.00", "0.00", "0.00"]);
+
+    // 0.77 at 23 % is 0.1771, and the column rounds it.
+    let bolts = f.line(standard, bolt, 1).await;
+    let chairs = f.line(reduced, chair, 2).await;
+    assert_eq!(f.read("vat_row", standard, "vat").await, "0.18");
+    assert_eq!(f.totals(first).await, ["200.77", "38.18", "238.95"]);
+
+    f.update("line", bolts, vec![("quantity", int(3))]).await;
+    assert_eq!(f.totals(first).await, ["202.31", "38.53", "240.84"]);
+
+    // The price reaches the invoice through the line and its VAT row.
+    f.update("product", chair, vec![("price", eur("50"))]).await;
+    assert_eq!(f.read("line", chairs, "amount").await, "100.00");
+    assert_eq!(f.totals(first).await, ["102.31", "19.53", "121.84"]);
+
+    // A line that moves leaves one invoice and joins the other.
+    f.update("line", chairs, vec![("vat_row", link(other))]).await;
+    assert_eq!(f.totals(first).await, ["2.31", "0.53", "2.84"]);
+    assert_eq!(f.totals(second).await, ["100.00", "23.00", "123.00"]);
+
+    f.update("vat_row", other, vec![("rate", int(5))]).await;
+    assert_eq!(f.totals(second).await, ["100.00", "5.00", "105.00"]);
+
+    f.delete("line", chairs).await;
+    assert_eq!(f.totals(second).await, ["0.00", "0.00", "0.00"]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_change_nothing_reads_leaves_other_rows_alone(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.invoices().await;
+    let chair = f.insert("product", vec![("price", eur("100")), ("name", text("Chair"))]).await;
+    let invoice = f.invoice("1").await;
+    let vat_row = f.vat_row(invoice, 23).await;
+    let line = f.line(vat_row, chair, 1).await;
+    let before = [f.revision("line", line).await, f.revision("invoice", invoice).await];
+
+    f.update("product", chair, vec![("name", text("Stool"))]).await;
+    assert_eq!([f.revision("line", line).await, f.revision("invoice", invoice).await], before);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_sum_over_linked_values_follows_their_source(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("product", vec![column("price", "int")]).await;
+    f.define(
+        "basket",
+        vec![column("name", "text"), column("total", "int"), column("doubled", "int")],
+    )
+    .await;
+    f.define(
+        "item",
+        vec![
+            column("basket", "link(basket)"),
+            column("product", "link(product)"),
+            linked_value("price", "product", "price"),
+        ],
+    )
+    .await;
+    // The item has no script of its own. Its price is only looked up.
+    f.formula("basket", "total", r#"(steel_related_aggregate "sum" "item" "price" "item")"#).await;
+    f.formula("basket", "doubled", r#"(decimal-mul (steel_get_column "total") 2)"#).await;
+    let pen = f.insert("product", vec![("price", int(3))]).await;
+    let basket = f.insert("basket", vec![("name", text("School"))]).await;
+    let item = f.insert("item", vec![("basket", link(basket)), ("product", link(pen))]).await;
+    f.insert("item", vec![("basket", link(basket)), ("product", link(pen))]).await;
+    assert_eq!(f.read("basket", basket, "total").await, "6");
+
+    f.update("product", pen, vec![("price", int(4))]).await;
+    assert_eq!(f.read("basket", basket, "total").await, "8");
+    assert_eq!(f.read("basket", basket, "doubled").await, "16");
+
+    f.delete("item", item).await;
+    assert_eq!(f.read("basket", basket, "total").await, "4");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_sum_over_a_looked_up_link_drops_the_row_that_moved(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("customer", vec![column("name", "text"), column("bought", "int")]).await;
+    f.define("sale", vec![column("customer", "link(customer)")]).await;
+    f.define(
+        "sale_line",
+        vec![
+            column("sale", "link(sale)"),
+            linked_value("buyer", "sale", "customer"),
+            column("amount", "int"),
+        ],
+    )
+    .await;
+    f.formula(
+        "customer",
+        "bought",
+        r#"(steel_related_aggregate "sum" "sale_line" "amount" "sale_line")"#,
+    )
+    .await;
+    let anna = f.insert("customer", vec![("name", text("Anna"))]).await;
+    let boris = f.insert("customer", vec![("name", text("Boris"))]).await;
+    let sale = f.insert("sale", vec![("customer", link(anna))]).await;
+    f.insert("sale_line", vec![("sale", link(sale)), ("amount", int(7))]).await;
+    assert_eq!(f.read("customer", anna, "bought").await, "7");
+
+    f.update("sale", sale, vec![("customer", link(boris))]).await;
+    assert_eq!(f.read("customer", anna, "bought").await, "");
+    assert_eq!(f.read("customer", boris, "bought").await, "7");
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_copied_value_stays_and_so_do_the_results_from_it(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("product", vec![column("price", "int")]).await;
+    f.define(
+        "order_line",
+        vec![
+            copied("product", "link(product)"),
+            column("quantity", "int"),
+            column("amount", "int"),
+        ],
+    )
+    .await;
+    f.formula(
+        "order_line",
+        "amount",
+        r#"(decimal-mul (steel_get_column "product" "price") (steel_get_column "quantity"))"#,
+    )
+    .await;
+    let pen = f.insert("product", vec![("price", int(3))]).await;
+    let line = f.insert("order_line", vec![("product", link(pen)), ("quantity", int(2))]).await;
+    let revision = f.revision("order_line", line).await;
+
+    f.update("product", pen, vec![("price", int(9))]).await;
+    assert_eq!(f.read("order_line", line, "amount").await, "6");
+    assert_eq!(f.revision("order_line", line).await, revision);
+}
+
+#[sqlx::test(migrations = false)]
+async fn locked_results_stay_until_the_lookups_are_restored(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.invoices().await;
+    let chair = f.insert("product", vec![("price", eur("10"))]).await;
+    let invoice = f.invoice("1").await;
+    let vat_row = f.vat_row(invoice, 23).await;
+    let frozen = f.line(vat_row, chair, 1).await;
+    let columns = f.line(vat_row, chair, 1).await;
+    f.lock("line", frozen, RowLockLevel::Frozen, Vec::new()).await;
+    let amount = f.physical("line", "amount").await;
+    f.lock("line", columns, RowLockLevel::Columns, vec![amount]).await;
+
+    f.update("product", chair, vec![("price", eur("20"))]).await;
+    assert_eq!(f.read("line", frozen, "amount").await, "10.00");
+    assert_eq!(f.read("line", columns, "amount").await, "10.00");
+    assert_eq!(f.read("vat_row", vat_row, "base").await, "20.00");
+
+    f.unlock("line", frozen).await;
+    f.update("product", chair, vec![("price", eur("30"))]).await;
+    assert_eq!(f.read("line", frozen, "amount").await, "10.00");
+
+    let mut request = LookupRestoreRequest {
+        profile_name: PROFILE.into(),
+        table_name: "line".into(),
+        ids: vec![frozen],
+        preview_token: String::new(),
+    };
+    let preview =
+        preview_lookup_restore(&f.pool, request.clone(), Uuid::nil(), None).await.unwrap();
+    request.preview_token = preview.preview_token;
+    restore_lookups(&f.pool, request, Uuid::nil(), None, &f.indexer).await.unwrap();
+    assert_eq!(f.read("line", frozen, "amount").await, "30.00");
+    assert_eq!(f.totals(invoice).await, ["40.00", "9.20", "49.20"]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_manual_value_stays_and_an_automatic_one_follows(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("product", vec![column("price", "int")]).await;
+    f.define("offer", vec![column("product", "link(product)"), column("price", "int")]).await;
+    f.formula_with(
+        "offer",
+        "price",
+        r#"(steel_get_column "product" "price")"#,
+        ScriptEnforcement::Overridable,
+    )
+    .await;
+    let pen = f.insert("product", vec![("price", int(3))]).await;
+    let automatic = f.insert("offer", vec![("product", link(pen))]).await;
+    let own = CellWrite {
+        operation: Some(Operation::Manual(CellValue { kind: Some(Kind::Integer(1)) })),
+    };
+    let manual = f.insert("offer", vec![("product", link(pen)), ("price", own)]).await;
+
+    f.update("product", pen, vec![("price", int(5))]).await;
+    assert_eq!(f.read("offer", automatic, "price").await, "5");
+    assert_eq!(f.read("offer", manual, "price").await, "1");
+}
+
+#[sqlx::test(migrations = false)]
+async fn stock_moved_by_a_posting_reaches_the_results_that_read_it(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define(
+        "product",
+        vec![
+            column("price", "int"),
+            ColumnDefinition { quantity_ledger: true, ..column("stock", "int") },
+            column("worth", "int"),
+        ],
+    )
+    .await;
+    f.define(
+        "movement",
+        vec![
+            column("product", "link(product)"),
+            ColumnDefinition {
+                ledger_postings: vec![LedgerPostingDefinition {
+                    link_column: "product".into(),
+                    target_column: "stock".into(),
+                    direction: LedgerPostingDirection::Add.into(),
+                    ..Default::default()
+                }],
+                ..column("quantity", "int")
+            },
+        ],
+    )
+    .await;
+    f.define("shelf", vec![column("product", "link(product)"), column("worth", "int")]).await;
+    f.formula(
+        "product",
+        "worth",
+        r#"(decimal-mul (steel_get_column "price") (steel_get_column "stock"))"#,
+    )
+    .await;
+    f.formula("shelf", "worth", r#"(steel_get_column "product" "worth")"#).await;
+    let pen = f.insert("product", vec![("price", int(3))]).await;
+    let shelf = f.insert("shelf", vec![("product", link(pen))]).await;
+
+    let movement =
+        f.insert("movement", vec![("product", link(pen)), ("quantity", int(5))]).await;
+    assert_eq!(f.read("shelf", shelf, "worth").await, "15");
+    f.delete("movement", movement).await;
+    assert_eq!(f.read("shelf", shelf, "worth").await, "0");
+}
+
+/// Tables may read each other as long as their rows settle.
+#[sqlx::test(migrations = false)]
+async fn a_line_can_read_the_total_it_belongs_to(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("offer", vec![column("name", "text"), column("total", "int")]).await;
+    f.define(
+        "part",
+        vec![column("offer", "link(offer)"), column("amount", "int"), column("others", "int")],
+    )
+    .await;
+    f.formula("offer", "total", r#"(steel_related_aggregate "sum" "part" "amount" "part")"#).await;
+    f.formula(
+        "part",
+        "others",
+        r#"(decimal-sub (steel_get_column "offer" "total") (steel_get_column "amount"))"#,
+    )
+    .await;
+    let offer = f.insert("offer", vec![("name", text("Roof"))]).await;
+    let first = f.insert("part", vec![("offer", link(offer)), ("amount", int(3))]).await;
+    let second = f.insert("part", vec![("offer", link(offer)), ("amount", int(4))]).await;
+    assert_eq!(f.read("part", first, "others").await, "4");
+    assert_eq!(f.read("part", second, "others").await, "3");
+}
+
+#[sqlx::test(migrations = false)]
+async fn formulas_that_never_settle_are_refused(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("wheel", vec![column("name", "text"), money("turns")]).await;
+    f.define(
+        "spoke",
+        vec![column("wheel", "link(wheel)"), money("start"), money("turns")],
+    )
+    .await;
+    f.formula("wheel", "turns", r#"(steel_related_aggregate "sum" "spoke" "turns" "spoke")"#).await;
+    f.formula(
+        "spoke",
+        "turns",
+        r#"(money-add (steel_get_column "wheel" "turns") (steel_get_column "start"))"#,
+    )
+    .await;
+    let wheel = f.insert("wheel", vec![("name", text("Front"))]).await;
+    let spoke = f.insert("spoke", vec![("wheel", link(wheel)), ("start", eur("0"))]).await;
+
+    // Every round would add the start once more.
+    let error = f.try_update("spoke", spoke, vec![("start", eur("1"))]).await.unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert_eq!(f.read("spoke", spoke, "start").await, "0.00");
+}
+
+mod holds;
+mod history;
+mod chosen;
+mod journal;
+mod random;
+
+fn posted(name: &str, targets: &[(&str, &str)]) -> ColumnDefinition {
+    let posting = |&(link, target): &(&str, &str)| LedgerPostingDefinition {
+        link_column: link.into(),
+        target_column: target.into(),
+        ..Default::default()
+    };
+    ColumnDefinition { ledger_postings: targets.iter().map(posting).collect(), ..money(name) }
+}
+
+fn balance(name: &str) -> ColumnDefinition {
+    ColumnDefinition { quantity_ledger: true, ..money(name) }
+}
+
+/// The tax is calculated from a posted base and is itself posted onward.
+#[sqlx::test(migrations = false)]
+async fn a_result_calculated_from_a_posting_is_posted_onward(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("invoice", vec![column("number", "text"), balance("total")]).await;
+    f.define(
+        "vat",
+        vec![
+            column("invoice", "link(invoice)"),
+            column("rate", "int"),
+            balance("base"),
+            posted("tax", &[("invoice", "total")]),
+        ],
+    )
+    .await;
+    f.define(
+        "line",
+        vec![
+            column("invoice", "link(invoice)"),
+            column("vat", "link(vat)"),
+            posted("amount", &[("vat", "base"), ("invoice", "total")]),
+        ],
+    )
+    .await;
+    f.formula(
+        "vat",
+        "tax",
+        r#"(money-mul (steel_get_column "base") (decimal-div (steel_get_column "rate") 100))"#,
+    )
+    .await;
+    let invoice = f.insert("invoice", vec![("number", text("1"))]).await;
+    let vat = |rate| vec![("invoice", link(invoice)), ("rate", int(rate))];
+    let low = f.insert("vat", vat(5)).await;
+    let high = f.insert("vat", vat(23)).await;
+    let line = |vat, amount| {
+        vec![("invoice", link(invoice)), ("vat", link(vat)), ("amount", eur(amount))]
+    };
+
+    let first = f.insert("line", line(high, "10.00")).await;
+    assert_eq!(f.read("vat", high, "tax").await, "2.30");
+    assert_eq!(f.read("invoice", invoice, "total").await, "12.30");
+    let second = f.insert("line", line(high, "20.00")).await;
+    assert_eq!(f.read("invoice", invoice, "total").await, "36.90");
+    f.update("line", first, vec![("amount", eur("30.00"))]).await;
+    assert_eq!(f.read("invoice", invoice, "total").await, "61.50");
+    f.delete("line", second).await;
+    let second = f.insert("line", line(low, "20.00")).await;
+    assert_eq!(f.read("vat", high, "tax").await, "6.90");
+    assert_eq!(f.read("vat", low, "tax").await, "1.00");
+    assert_eq!(f.read("invoice", invoice, "total").await, "57.90");
+    f.update("vat", high, vec![("rate", int(19))]).await;
+    assert_eq!(f.read("invoice", invoice, "total").await, "56.70");
+    f.delete("line", first).await;
+    f.delete("line", second).await;
+    assert_eq!(f.read("invoice", invoice, "total").await, "0.00");
+}
+
+async fn try_posted_formula(f: &Fixture, table: &str, script: &str) -> Result<(), Status> {
+    post_table_script(
+        &f.pool,
+        PostTableScriptRequest {
+            table_definition_id: f.ids(table).await.1,
+            target_column: "total".into(),
+            script: script.into(),
+            enforcement: ScriptEnforcement::Strict.into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .map(|_| ())
+}
+
+fn refused_group_posting(error: Status, posting: &str) {
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-ledger-lookup-source");
+    for name in [posting, "line.group", "line.product"] {
+        assert!(error.message().contains(name), "{error}");
+    }
+}
+
+const GROUP_SUM: &str = r#"(steel_related_aggregate "sum" "line" "amount" "line")"#;
+
+async fn grouped_lines(f: &Fixture, total: ColumnDefinition, group: ColumnDefinition) {
+    f.define("wallet", vec![column("name", "text"), balance("balance")]).await;
+    f.define("summary", vec![column("wallet", "link(wallet)"), money("unit"), total]).await;
+    f.define("product", vec![column("group", "link(summary)")]).await;
+    f.define("line", vec![column("product", "link(product)"), group, money("amount")]).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn lookup_group_cannot_select_a_posted_sum(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    grouped_lines(
+        &f,
+        posted("total", &[("wallet", "balance")]),
+        linked_value("group", "product", "group"),
+    ).await;
+    let error = try_posted_formula(&f, "summary", GROUP_SUM).await.unwrap_err();
+    refused_group_posting(error, "summary.total");
+}
+
+async fn try_posting(f: &Fixture, table: &str, name: &str) -> Result<(), Status> {
+    use common::proto::kompress::table_definition::SetColumnLedgerPostingsRequest;
+    let revision = sqlx::query_scalar("SELECT row_revision FROM table_definitions WHERE id = $1")
+        .bind(f.ids(table).await.1)
+        .fetch_one(f.pool.pool()).await.unwrap();
+    crate::table_definition::set_column_ledger_postings(
+        &f.pool,
+        SetColumnLedgerPostingsRequest {
+            profile_name: PROFILE.into(),
+            table_name: table.into(),
+            column_id: f.column_id(table, name).await,
+            expected_row_version: revision,
+            ledger_postings: posted(name, &[("wallet", "balance")]).ledger_postings,
+        },
+    ).await.map(|_| ())
+}
+
+#[sqlx::test(migrations = false)]
+async fn lookup_group_cannot_gain_a_posting(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    grouped_lines(&f, money("total"), linked_value("group", "product", "group")).await;
+    f.formula("summary", "total", GROUP_SUM).await;
+    refused_group_posting(try_posting(&f, "summary", "total").await.unwrap_err(), "summary.total");
+}
+
+#[sqlx::test(migrations = false)]
+async fn lookup_group_by_formula_cannot_select_a_posted_count(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    grouped_lines(&f, posted("total", &[("wallet", "balance")]), column("group", "link(summary)")).await;
+    f.formula("line", "group", r#"(steel_get_column "product" "group")"#).await;
+    let script = r#"(money-mul (steel_get_column "unit") (steel_related_count_rows "line" "line"))"#;
+    let error = try_posted_formula(&f, "summary", script).await.unwrap_err();
+    refused_group_posting(error, "summary.total");
+}
+
+#[sqlx::test(migrations = false)]
+async fn lookup_group_mode_alone_allows_a_posted_sum(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    grouped_lines(&f, posted("total", &[("wallet", "balance")]), column("group", "link(summary)")).await;
+    f.formula("summary", "total", GROUP_SUM).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn lookup_group_cannot_select_a_copied_posting_input(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("wallet", vec![column("name", "text"), balance("balance")]).await;
+    f.define("summary", vec![money("price")]).await;
+    f.define("product", vec![column("group", "link(summary)")]).await;
+    f.define("line", vec![
+        column("product", "link(product)"),
+        ColumnDefinition { link_mode: LinkMode::Copied.into(), ..linked_value("group", "product", "group") },
+        column("wallet", "link(wallet)"),
+        posted("total", &[("wallet", "balance")]),
+    ]).await;
+    let error = try_posted_formula(&f, "line", r#"(steel_get_column "group" "price")"#)
+        .await.unwrap_err();
+    refused_group_posting(error, "line.total");
+}
+
+#[sqlx::test(migrations = false)]
+async fn lookup_group_cannot_select_a_copied_posting(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("wallet", vec![column("name", "text"), balance("balance")]).await;
+    f.define("summary", vec![money("price")]).await;
+    f.define("product", vec![column("group", "link(summary)")]).await;
+    let mut price = linked_value("price", "group", "price");
+    price.linked_value.as_mut().unwrap().mode = LinkMode::Copied.into();
+    f.define("line", vec![
+        column("product", "link(product)"),
+        ColumnDefinition { link_mode: LinkMode::Copied.into(), ..linked_value("group", "product", "group") },
+        column("wallet", "link(wallet)"),
+        price,
+    ]).await;
+    let error = try_posting(&f, "line", "price").await.unwrap_err();
+    refused_group_posting(error, "line.price");
+}

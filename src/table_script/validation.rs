@@ -317,7 +317,7 @@ pub(crate) fn validate_no_target_column_self_reference(
     for dependency in dependencies {
         let DependencyType::ColumnAccess {
             column,
-            origin: ColumnAccessOrigin::OwnRow,
+            origin: ColumnAccessOrigin::OwnRow | ColumnAccessOrigin::Presence,
         } = &dependency.dependency_type
         else {
             continue;
@@ -543,7 +543,7 @@ fn resolve_column_access(
     origin: ColumnAccessOrigin,
 ) -> Result<crate::script_support::link_resolution::ResolvedLink, Status> {
     match origin {
-        ColumnAccessOrigin::OwnRow => Ok(resolver.own_table()),
+        ColumnAccessOrigin::OwnRow | ColumnAccessOrigin::Presence => Ok(resolver.own_table()),
         ColumnAccessOrigin::Link => resolver
             .resolve_stored(name_in_script)
             .map_err(Status::from),
@@ -564,31 +564,9 @@ pub(crate) async fn validate_script_column_references(
         };
         let resolved = resolve_column_access(resolver, &dependency.name_in_script, *origin)?;
         references.push((resolved.target_table.clone(), column.clone()));
-        let referenced_column = sqlx::query!(
-            "SELECT id, display_name FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2",
-            resolved.target_table_id,
-            column,
-        )
-            .fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
-        let input = format!("{}.{}",
-            resolved.link.as_ref().map(|link| link.display_name.as_str()).unwrap_or(&resolved.target_table),
-            referenced_column.as_ref().map(|row| row.display_name.as_str()).unwrap_or(column),
-        );
-        // A named COPIED projection reads its captured movement like any
-        // other row value. A direct cross-table script read has no such
-        // projection and must not silently substitute the latest balance.
         if let Some(link) = resolved.link {
-            if let Some(column) = &referenced_column {
-                crate::table_definition::operations::link_column_projection::reject_direct_ledger_input(
-                    connection, column.id,
-                ).await?;
-            }
-            crate::table_definition::operations::link_column_projection::require_copied_input(
-                connection, link.column_id, true, &input,
-            ).await?;
-        } else if let Some(column) = referenced_column {
-            crate::table_definition::operations::link_column_projection::require_copied_input(
-                connection, column.id, false, &input,
+            crate::table_definition::operations::link_column_projection::reject_direct_ledger_input(
+                connection, link.column_id, column,
             ).await?;
         }
     }

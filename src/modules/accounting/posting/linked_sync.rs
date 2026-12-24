@@ -1,5 +1,5 @@
 //! Keeps open accounting journals in sync when a live-linked header row changes,
-//! and blocks header edits that would drift a closed journal or closed period.
+//! stopping at suspended LOOKUPs even on intermediate rows.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,28 +12,25 @@ use uuid::Uuid;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
+use crate::modules::accounting::periods::PeriodStatus;
 use crate::modules::accounting::periods::lifecycle::{
     ensure_journal_period_mutable, resolve_accounting_period,
 };
 use crate::modules::accounting::relations::resolve_accounting_relations_for_schema_id;
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 
-use super::operations::{load_source_name_and_date, repost_after_update};
+use super::operations::{SourceChange, closed_source, load_source_name_and_date, repost_after_update};
 
 struct IncomingLink {
     column_id: i64,
     source_table_id: i64,
     schema_id: i64,
-    schema_name: String,
-    table_name: String,
     link_physical_name: String,
 }
 
 struct AffectedAccountingTable {
     schema_id: i64,
     table_definition_id: i64,
-    table_name: String,
-    qualified_table: String,
     rows: BTreeMap<i64, i64>,
     name_affected: bool,
     date_affected: bool,
@@ -84,13 +81,10 @@ async fn load_live_incoming_links(
         r#"SELECT link.column_id,
                   link.source_table_id,
                   source_table.schema_id,
-                  source_schema.name AS schema_name,
-                  source_table.table_name,
                   link_col.physical_name AS link_physical_name
            FROM table_definition_links link
            JOIN table_definitions source_table
              ON source_table.id = link.source_table_id AND source_table.deleted = FALSE
-           JOIN schemas source_schema ON source_schema.id = source_table.schema_id
            JOIN table_definition_columns link_col ON link_col.id = link.column_id
            WHERE link.linked_table_id = $1 AND link.mode = $2"#,
         target_table_id,
@@ -105,8 +99,6 @@ async fn load_live_incoming_links(
             column_id: row.column_id,
             source_table_id: row.source_table_id,
             schema_id: row.schema_id,
-            schema_name: row.schema_name,
-            table_name: row.table_name,
             link_physical_name: row.link_physical_name,
         })
         .collect())
@@ -158,9 +150,11 @@ fn walk_live_dependents<'a, 'c: 'a>(
                 crate::catalog::shared::link_paths::load(&mut **tx, link.source_table_id, false, None)
                     .await?;
             let referencing: Vec<(i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                "SELECT id, row_revision FROM {} WHERE {} = ANY($1::BIGINT[]) AND NOT deleted ORDER BY id",
+                "SELECT id, row_revision FROM {} reader
+                 WHERE {} = ANY($1::BIGINT[]) AND NOT deleted AND {} IS NULL ORDER BY id",
                 source.read_sql(),
                 quote_identifier(&link.link_physical_name),
+                crate::catalog::shared::link_paths::suspension_sql(link.schema_id, link.source_table_id, "reader.id"),
             )))
             .bind(&row_ids)
             .fetch_all(&mut **tx)
@@ -188,18 +182,11 @@ fn walk_live_dependents<'a, 'c: 'a>(
                     || live_values.contains(&accounting.name_physical_column);
                 let date_affected = live_values.contains(&accounting.tax_point_date_physical_column);
                 if name_affected || date_affected {
-                    let qualified_table = format!(
-                        "{}.{}",
-                        quote_identifier(&link.schema_name),
-                        quote_identifier(&link.table_name),
-                    );
                     let entry = affected
                         .entry(link.source_table_id)
                         .or_insert_with(|| AffectedAccountingTable {
                             schema_id: link.schema_id,
                             table_definition_id: link.source_table_id,
-                            table_name: link.table_name.clone(),
-                            qualified_table,
                             rows: BTreeMap::new(),
                             name_affected: false,
                             date_affected: false,
@@ -242,8 +229,8 @@ async fn sync_affected_table(
         return Ok(());
     }
     let relations = resolve_accounting_relations_for_schema_id(tx, target.schema_id).await?;
-    let active_rows = sqlx::query!(
-        r#"SELECT DISTINCT line.journal_book_id, line.source_record_id AS "source_record_id!"
+    let active_rows = sqlx::query_as::<_, (i64, i64, jiff_sqlx::Date)>(
+        "SELECT DISTINCT line.journal_book_id, line.source_record_id, line.posting_date
            FROM journal_lines line
            WHERE line.schema_id = $1
              AND NOT line.deleted
@@ -254,11 +241,11 @@ async fn sync_affected_table(
              )
              AND line.source_table_definition_id = $2
              AND line.source_record_id = ANY($3::BIGINT[])
-           ORDER BY line.journal_book_id, line.source_record_id"#,
-        relations.schema_id(),
-        target.table_definition_id,
-        &row_ids,
+           ORDER BY line.journal_book_id, line.source_record_id",
     )
+    .bind(relations.schema_id())
+    .bind(target.table_definition_id)
+    .bind(&row_ids)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
@@ -268,20 +255,19 @@ async fn sync_affected_table(
         return Ok(());
     }
 
-    let mut rows_by_journal = BTreeMap::<i64, Vec<i64>>::new();
-    for row in active_rows {
-        rows_by_journal
-            .entry(row.journal_book_id)
-            .or_default()
-            .push(row.source_record_id);
+    let mut rows_by_journal = BTreeMap::<_, Vec<_>>::new();
+    for (journal_id, row, date) in active_rows {
+        rows_by_journal.entry(journal_id).or_default().push((row, date.to_jiff()));
     }
 
-    for (journal_id, journal_row_ids) in rows_by_journal {
+    for (journal_id, rows) in rows_by_journal {
         let journal = sqlx::query!(
-            r#"SELECT journal_name, accounting_period_id, closed_at IS NOT NULL AS "closed!"
-               FROM journal_books
-               WHERE schema_id = $1 AND id = $2
-               FOR UPDATE"#,
+            r#"SELECT journal.journal_name, journal.accounting_period_id, journal.closed_at IS NOT NULL AS "closed!",
+                      period.status AS "period_status: PeriodStatus"
+               FROM journal_books journal
+               JOIN periods period ON period.schema_id = journal.schema_id AND period.id = journal.accounting_period_id
+               WHERE journal.schema_id = $1 AND journal.id = $2
+               FOR UPDATE OF journal"#,
             relations.schema_id(),
             journal_id,
         )
@@ -290,14 +276,23 @@ async fn sync_affected_table(
         .map_err(|error| {
             crate::error::internal(format!("Failed to lock affected journal: {error}"))
         })?;
-        ensure_journal_period_mutable(tx, &relations, journal_id).await?;
-        if journal.closed {
-            return Err(crate::i18n::status_args(
-                tonic::Code::FailedPrecondition,
-                "server-template-591cdb409f97",
-                &[("v0", journal_id.to_string())],
-            ));
+        if journal.period_status != PeriodStatus::Open {
+            continue;
         }
+        if journal.closed {
+            for (record_id, date) in rows {
+                if let Some((name, issued)) =
+                    load_source_name_and_date(tx, target.table_definition_id, record_id).await?
+                    && ((target.name_affected && name != journal.journal_name)
+                        || (target.date_affected && issued != date))
+                {
+                    return Err(closed_source(journal_id));
+                }
+            }
+            continue;
+        }
+        let journal_row_ids = rows.into_iter().map(|(row, _)| row).collect::<Vec<_>>();
+        ensure_journal_period_mutable(tx, &relations, journal_id).await?;
 
         let has_other_active_lines = sqlx::query_scalar!(
             r#"SELECT EXISTS (
@@ -450,12 +445,10 @@ async fn sync_affected_table(
                     tx,
                     target.schema_id,
                     target.table_definition_id,
-                    &target.table_name,
-                    &target.qualified_table,
                     record_id,
                     revision,
                     None,
-                    true,
+                    SourceChange::Edit,
                     actor_id,
                 )
                 .await?;

@@ -375,6 +375,34 @@ pub(crate) trait Capability {
         Ok(None)
     }
 
+    /// Physical columns whose values this module posts.
+    async fn posted_columns(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        _table_id: i64,
+    ) -> Result<Vec<String>, Status> {
+        Ok(Vec::new())
+    }
+
+    async fn live_when_locked_changed(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        _table_id: i64,
+    ) -> Result<(), Status> {
+        Ok(())
+    }
+
+    /// Whether the module holds a stored row as it is, so its results stop
+    /// following the values they read. [`Self::row`] still refuses an edit.
+    async fn holds_row(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        _table: &super::TableContext<'_>,
+        _record_id: i64,
+    ) -> Result<bool, Status> {
+        Ok(false)
+    }
+
     /// Runs after every row hook and before the commit of record writes made
     /// with this module's row options. Row hooks that leave cross-row checks
     /// to the end of the writes make them here, so no commit can skip them.

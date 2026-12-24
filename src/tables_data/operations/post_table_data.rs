@@ -4,7 +4,7 @@ use common::proto::kompress::common::CellWrite;
 use common::proto::kompress::tables_data::{PostTableDataRequest, PostTableDataResponse};
 use prost::Message;
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Connection, PgPool, Postgres, Transaction};
 use std::collections::HashMap;
 use std::time::Instant;
 use tonic::Status;
@@ -44,7 +44,10 @@ impl<'pool, 'borrow> TransactionScope<'pool, 'borrow> {
 /// Also checks whether rows of any of `table_definition_ids` feed a script's related
 /// aggregate: as the scripted table, the aggregated table or a table on the
 /// aggregate's path. Such writes run SERIALIZABLE, so that concurrent writes
-/// cannot each validate an aggregate that misses the other's row.
+/// cannot each validate an aggregate that misses the other's row. So do rows
+/// whose scripts can read through a LOOKUP: a concurrent change of the row they
+/// read has to find them. So do rows that post into a ledger column other rows
+/// read: a reader added meanwhile has to see the new balance.
 ///
 /// A path names its tables, not their ids, so a same-named table of another
 /// profile matches too; that only costs it the stricter isolation.
@@ -52,10 +55,14 @@ pub(crate) async fn requires_serializable_insert(
     connection: &mut sqlx::PgConnection,
     table_definition_ids: &[i64],
 ) -> Result<bool, Status> {
-    let (required, invoice_candidate) = sqlx::query_as::<_, (bool, bool)>(
+    let (required, invoice_candidate, posted) = sqlx::query_as::<_, (bool, bool, Vec<i64>)>(
         r#"SELECT EXISTS (
                SELECT 1 FROM table_definitions WHERE id = ANY($1)
                  AND lifecycle_policy->>'owner_link_column' IS NOT NULL
+           ) OR EXISTS (
+               SELECT 1 FROM table_definition_links link
+               JOIN table_scripts script ON script.table_definitions_id = link.source_table_id
+               WHERE link.source_table_id = ANY($1) AND link.mode = $3
            ) OR EXISTS (
                SELECT 1 FROM script_dependencies dependency
                JOIN table_definitions written ON written.id = ANY($1)
@@ -71,17 +78,37 @@ pub(crate) async fn requires_serializable_insert(
                WHERE written.id = ANY($1) AND p.module_id = ANY($2::TEXT[])
                  AND EXISTS (SELECT 1 FROM table_definition_links WHERE source_table_id = written.id)
                GROUP BY written.id HAVING count(*) = cardinality($2)
+           ), ARRAY(
+               SELECT target.table_definition_id FROM table_definition_ledger_postings posting
+               JOIN table_definition_columns source ON source.id = posting.source_column_id
+               JOIN table_definition_columns target ON target.id = posting.target_column_id
+               WHERE source.table_definition_id = ANY($1)
+               UNION
+               SELECT target_table_id FROM script_dependencies
+               WHERE dependency_type = 'quantity_effect' AND source_table_id = ANY($1)
            )"#,
     )
     .bind(table_definition_ids)
     .bind(&crate::modules::einvoicing::POSTING_MODULES[..])
+    .bind(common::proto::kompress::table_definition::LinkMode::Lookup as i16)
     .fetch_one(&mut *connection)
     .await
     .map_err(|error| {
         crate::error::internal(format!("Failed to determine insert isolation: {error}"))
     })?;
-    if required || !invoice_candidate {
-        return Ok(required);
+    if required {
+        return Ok(true);
+    }
+    if !posted.is_empty() {
+        let mut tx = connection.begin().await.map_err(crate::error::internal)?;
+        let followed = super::live_results::postings_are_followed(&mut tx, &posted).await?;
+        tx.rollback().await.map_err(crate::error::internal)?;
+        if followed {
+            return Ok(true);
+        }
+    }
+    if !invoice_candidate {
+        return Ok(false);
     }
     crate::modules::einvoicing::inserts_invoice_lines(connection, table_definition_ids).await
 }
@@ -507,7 +534,7 @@ async fn post_table_data_attempt(
         }
         IncomingRow::MappedInputs(data) => table_def.mapped_inputs(data)?,
     };
-    let import_assertions = if import_links.is_some() {
+    let mut import_assertions = if import_links.is_some() {
         if owns_transaction {
             return Err(crate::error::internal("Import requires a transaction"));
         }
@@ -561,10 +588,6 @@ async fn post_table_data_attempt(
     )
     .await?;
 
-    let currency_sources = crate::column_types::row_currency::CurrencySources::load(
-        &mut **tx, table_def.id, &table_def.mappings,
-    ).await?;
-
     crate::column_types::row_currency::settle_row_currencies(
         &mut *tx,
         table_def.id,
@@ -597,7 +620,7 @@ async fn post_table_data_attempt(
         .await?;
     let accepted = super::link_projections::extract_accepted_versions(&mut parsed.data, &table_def.columns)?;
     let target = if duplicate_review.is_some() {
-        WriteTarget::Duplicate(duplicate_terms.as_ref().map(|(_, terms)| terms))
+        WriteTarget::Duplicate(duplicate_terms.as_ref())
     } else {
         WriteTarget::Insert
     };
@@ -670,15 +693,20 @@ async fn post_table_data_attempt(
     }
     let evaluated = resolved_row.evaluate(tx, computed).await?;
     let timings = evaluated.timings;
-    if let Some(assertions) = import_assertions {
-        evaluated.verify_import_assertions(tx, assertions).await?;
-    }
-    // Both passes use the calculated row, including script outputs and the
-    // selected COPIED terms. Omitted posting branches stop before insertion.
-    if let Some(review) = duplicate_review
-        && evaluated.review_duplicate(tx, review).await?
-    {
-        return Ok(PostTableDataResponse::default());
+    if !table_def.needs_settlement() {
+        if let Some(assertions) = import_assertions.take() {
+            evaluated.verify_import_assertions(tx, assertions).await?;
+        }
+        if let Some(review) = duplicate_review.take()
+            && evaluated.review_duplicate(tx, review).await?
+        {
+            return Ok(PostTableDataResponse::default());
+        }
+    } else if duplicate_review.is_some() {
+        // Review postings only after their inputs settle. An omitted child
+        // must leave neither its row nor any of its effects.
+        sqlx::query("SAVEPOINT duplicate_settlement")
+            .execute(&mut **tx).await.map_err(crate::error::internal)?;
     }
     let (validated, owners) = evaluated.validate(
         tx, capability_table, selected_by_user_id, capability_values,
@@ -691,7 +719,7 @@ async fn post_table_data_attempt(
 
     let bound = validated.bind(user_timezone, Some(&inherited_instants))?;
     let phase_start = Instant::now();
-    let stored = bound.persist(tx, &capability_state).await?;
+    let mut stored = bound.persist(tx, &capability_state).await?;
     let insert_ms = phase_start.elapsed().as_millis();
     let inserted_id = stored.id;
     if stored.writes_links() {
@@ -705,55 +733,56 @@ async fn post_table_data_attempt(
         plan.save(tx, table_def.id, inserted_id).await?;
     }
 
-    let quantity_reconciliation_started = Instant::now();
     #[cfg(feature = "custom_eshop")]
     let stock = crate::modules::eshop::StockTarget::lock(&mut **tx, capability_values).await?;
-    let touched_ledger_targets = stored.reconcile(tx, &profile_name).await?;
+    stored.save_temporal_inputs(tx).await?;
+    let quantity_reconciliation_started = Instant::now();
+    let (mut touched_ledger_targets, _) = stored.settle_and_follow(
+        tx, super::live_results::Change::whole(table_def.id, inserted_id),
+        capability_table, selected_by_user_id, capability_values, &[], None, true,
+    ).await?;
+    if let Some(assertions) = import_assertions {
+        stored.verify_import_assertions(tx, assertions).await?;
+    }
+    if let Some(review) = duplicate_review {
+        let omit = stored.review_duplicate(tx, review).await?;
+        if omit {
+            sqlx::query("ROLLBACK TO SAVEPOINT duplicate_settlement")
+                .execute(&mut **tx).await.map_err(crate::error::internal)?;
+        }
+        sqlx::query("RELEASE SAVEPOINT duplicate_settlement")
+            .execute(&mut **tx).await.map_err(crate::error::internal)?;
+        if omit {
+            return Ok(PostTableDataResponse::default());
+        }
+    }
+    let row_revision = stored.revision(tx).await?;
+    let capability_output = super::live_results::after_write(
+        tx,
+        &crate::capabilities::RowContext {
+            table: capability_table,
+            mutation: crate::capabilities::RowMutation::Insert,
+            result_refresh: false,
+            record_id: Some(inserted_id),
+            revision: row_revision,
+            actor_id: selected_by_user_id,
+            previous: None,
+            changes: None,
+            options: capability_values,
+        },
+        &mut touched_ledger_targets,
+    )
+    .await?;
+
     if restore_terms.is_some() && !touched_ledger_targets.is_empty() {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-ledger"));
     }
-    crate::ledgers::refresh::recompute_targets(&mut *tx, &profile_name, &touched_ledger_targets)
-        .await?;
     #[cfg(feature = "custom_eshop")]
     if let Some(stock) = stock {
         stock.finish(&mut **tx, &touched_ledger_targets).await?;
     }
     let quantity_reconciliation_ms = quantity_reconciliation_started.elapsed().as_millis();
 
-    stored.save_temporal_inputs(tx).await?;
-    crate::column_types::conversion::settle(
-        &mut *tx,
-        &table_def.conversions,
-        &currency_sources,
-        crate::column_types::conversion::SaveContext {
-            profile_name: &profile_name,
-            table_definition_id: table_def.id,
-            source: &table_def.source,
-            names: &table_def.names,
-            record_id: inserted_id,
-            actor: selected_by_user_id,
-        },
-        None,
-    )
-    .await?;
-
-    let row_revision = stored.revision(tx).await?;
-    let capability_output = crate::capabilities::registry()
-        .row(
-            &mut *tx,
-            crate::capabilities::RowPhase::AfterWrite,
-            &crate::capabilities::RowContext {
-                table: capability_table,
-                mutation: crate::capabilities::RowMutation::Insert,
-                record_id: Some(inserted_id),
-                revision: row_revision,
-                actor_id: selected_by_user_id,
-                previous: None,
-                changes: None,
-                options: capability_values,
-            },
-        )
-        .await?;
     let committed = stored.finish(tx, &profile_name).await?;
     let row_revision = committed.revision;
     if let Some(idempotency) = &idempotency {

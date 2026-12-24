@@ -4,7 +4,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::proto::kompress::common::CellValue;
+use common::proto::kompress::common::{CellValue, cell_value::Kind};
 use common::proto::kompress::tables_data::{
     LookupRestoreChange, LookupRestoreRequest, LookupRestoreResponse, LookupRestoreRow,
 };
@@ -215,6 +215,12 @@ async fn run(
         batch.reconnect(&mut tx).await?;
         batch.record(&mut tx, actor).await?;
     }
+    let reconnected = batches.iter()
+        .map(|batch| super::live_results::Change::reconnected(
+            batch.table_id, &batch.ids, batch.outputs.clone(), batch.held_links(),
+        ))
+        .collect();
+    super::live_results::follow(&mut tx, reconnected, &BTreeSet::new(), Some(actor)).await?;
     tx.commit().await.map_err(internal)?;
     for batch in batches {
         for row_id in batch.ids {
@@ -268,6 +274,17 @@ impl Batch {
             return Err(stale());
         }
         Ok(values)
+    }
+
+    /// Rows the linked values pointed to while they were held, by column.
+    fn held_links(&self) -> BTreeMap<String, BTreeSet<i64>> {
+        let mut links = BTreeMap::<String, BTreeSet<i64>>::new();
+        for (name, value) in self.before.values().flatten() {
+            if let Some(Kind::Link(link)) = value.cell.as_ref().and_then(|cell| cell.kind.as_ref()) {
+                links.entry(name.clone()).or_default().insert(link.id);
+            }
+        }
+        links
     }
 
     async fn guard(&self, tx: &mut Transaction<'_, Postgres>) -> Result<(), Status> {
@@ -373,7 +390,7 @@ async fn preserve(
         // edit policy, including the impact check for current-only storage.
         if batch.source.storage.is_some() {
             for (&id, fields) in &batch.before {
-                super::put_table_data::before_module_restore(
+                super::put_table_data::before_server_edit(
                     tx, root, &batch.source, id, fields.keys().cloned().collect(), actor,
                 ).await?;
             }
