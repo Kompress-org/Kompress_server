@@ -87,29 +87,6 @@ pub fn validate_post_input(
     Ok(())
 }
 
-pub fn validate_put_input(
-    validations: &HashMap<String, FieldValidation>,
-    column_types: &HashMap<String, Storage>,
-    request_data: &HashMap<String, Cell>,
-) -> Result<(), Status> {
-    for (field_name, value) in request_data {
-        let Some(validation) = validations.get(field_name) else {
-            continue;
-        };
-
-        let storage = *column_types.get(field_name).ok_or_else(|| {
-            crate::error::internal(format!(
-                "Validation config references unknown column '{}'",
-                field_name
-            ))
-        })?;
-
-        validate_field_value(&validation.data_key, storage, value, validation)?;
-    }
-
-    Ok(())
-}
-
 fn validate_field_value(
     field_name: &str,
     storage: Storage,
