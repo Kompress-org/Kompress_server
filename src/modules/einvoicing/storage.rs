@@ -1021,9 +1021,7 @@ pub(crate) async fn deliveries(
                 delivery.route->>'protocol' AS protocol, delivery.route->>'endpoint' AS endpoint,
                 (SELECT summary FROM einvoicing_tracking WHERE delivery_id = delivery.id ORDER BY id DESC LIMIT 1) AS tracking,
                 NOT retried AND (status IN ('failed', 'unconfirmed')
-                    OR (status = 'pending' AND delivery.created_at < clock_timestamp() - INTERVAL '15 minutes')
-                    OR (status = 'submitted' AND delivery.created_at < clock_timestamp() - INTERVAL '24 hours'
-                        AND EXISTS (SELECT 1 FROM einvoicing_channels WHERE id = delivery.channel_id AND sandbox IS FALSE))) AS can_reconcile
+                    OR (status = 'pending' AND delivery.created_at < clock_timestamp() - INTERVAL '15 minutes')) AS can_reconcile
          FROM einvoicing_deliveries delivery
          WHERE channel_id = $1 AND ($2::BIGINT IS NULL OR record_id = $2)
          ORDER BY delivery.id DESC",

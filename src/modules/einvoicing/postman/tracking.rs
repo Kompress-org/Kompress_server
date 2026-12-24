@@ -10,7 +10,7 @@ use tonic::{Code, Status};
 
 use super::super::storage::{self, Channel, DeliveryStatus};
 use super::super::{archive, provider_failed, service, transport};
-use super::{Protocol, VerificationError, changed, environment, routing, wrong_account};
+use super::{Protocol, changed, environment, routing, wrong_account};
 use crate::db::DatabaseContext;
 use crate::digest::sha256_hex;
 use crate::modules::xml;
@@ -264,7 +264,7 @@ impl Report {
         self.summary.status()
     }
 
-    async fn save(
+    pub(in crate::modules::einvoicing) async fn save(
         &self,
         connection: &mut PgConnection,
         delivery: i64,
@@ -305,7 +305,7 @@ async fn lock_latest(
 }
 
 /// Persist the initial observation separately from the durable submission.
-/// An immediate manual refresh may already have recorded a newer status.
+/// A background check may already have recorded a newer status.
 pub(in crate::modules::einvoicing) async fn record(
     db: &DatabaseContext,
     schema: i64,
@@ -334,19 +334,19 @@ pub(in crate::modules::einvoicing) async fn verify_submission(
     channel: &Channel,
     id: &str,
     xml: &str,
-) -> Result<Report, VerificationError> {
+) -> Result<Report, Status> {
     if channel.protocol != Protocol::Ipostar || id.is_empty() {
-        return Err(wrong_account().into());
+        return Err(wrong_account());
     }
     let metadata =
         routing::Metadata::for_sender(&xml::parse(xml)?, Timestamp::now(), &channel.participant_id)
             .map_err(xml::invalid_document)?;
     let (provider, sandbox) = super::connect(db, profile, schema, channel).await?;
     let sandbox = sandbox.ok_or_else(wrong_account)?;
-    if provider.outgoing_xml(id).await? != xml {
-        return Err(wrong_account().into());
+    if provider.outgoing_xml(id).await.map_err(provider_failed)? != xml {
+        return Err(wrong_account());
     }
-    let status = provider.status(id).await?;
+    let status = provider.status(id).await.map_err(provider_failed)?;
     if status.id != id
         || status.sandbox != Some(sandbox)
         || status
@@ -354,7 +354,7 @@ pub(in crate::modules::einvoicing) async fn verify_submission(
             .as_deref()
             .is_some_and(|number| number != metadata.document_id)
     {
-        return Err(wrong_account().into());
+        return Err(wrong_account());
     }
     let (evidence, receipt, received) = match fetch_evidence(&provider, id, &metadata, sandbox, status.status).await {
         Ok(files) => files,
@@ -428,10 +428,9 @@ struct Target {
 
 pub(in crate::modules::einvoicing) async fn sync(
     db: &DatabaseContext,
-    input: &api::SyncDeliveryRequest,
+    profile: &str,
+    delivery: i64,
 ) -> Result<api::Delivery, Status> {
-    let profile = &input.profile_name;
-    let delivery = input.delivery_id;
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema = service::require_enabled(&mut tx, profile).await?;
     let target = sqlx::query_as::<_, Target>(
@@ -462,7 +461,7 @@ pub(in crate::modules::einvoicing) async fn sync(
     )
     .await?;
 
-    if let Some(status) = apply_report(db, input, schema, &channel, target.previous, report).await? {
+    if let Some(status) = apply_report(db, profile, delivery, schema, &channel, target.previous, report).await? {
         storage::settle_submission(db, profile, None, delivery, status).await;
     }
     let mut connection = db.acquire().await.map_err(crate::error::internal)?;
@@ -476,21 +475,20 @@ pub(in crate::modules::einvoicing) async fn sync(
 // Commit the observation and the outcome together before touching the source row.
 async fn apply_report(
     db: &DatabaseContext,
-    input: &api::SyncDeliveryRequest,
+    profile: &str,
+    delivery: i64,
     schema: i64,
     channel: &Channel,
     previous: Option<i64>,
     report: Report,
 ) -> Result<Option<DeliveryStatus>, Status> {
-    let profile = &input.profile_name;
-    let delivery = input.delivery_id;
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     if service::require_enabled(&mut tx, profile).await? != schema {
         return Err(changed());
     }
     storage::lock_receiver(&mut tx, schema, channel).await?;
     let status = report.status();
-    save_observation(&mut tx, schema, delivery, previous, Some(report)).await?;
+    save_observation(&mut tx, schema, delivery, previous, report).await?;
     let settled = status != DeliveryStatus::Submitted && sqlx::query(
         "UPDATE einvoicing_deliveries SET status = $2 WHERE id = $1 AND status = 'submitted'",
     ).bind(delivery).bind(status.as_str()).execute(&mut *tx).await
@@ -499,18 +497,17 @@ async fn apply_report(
     Ok(settled.then_some(status))
 }
 
-pub(in crate::modules::einvoicing) async fn save_observation(
+async fn save_observation(
     connection: &mut PgConnection,
     schema: i64,
     delivery: i64,
     previous: Option<i64>,
-    report: Option<Report>,
+    mut report: Report,
 ) -> Result<(), Status> {
     let (status, latest) = lock_latest(connection, schema, delivery).await?;
     if latest.as_ref().map(|(id, _)| *id) != previous {
         return Err(changed());
     }
-    let Some(mut report) = report else { return Ok(()) };
     let unchanged = match latest {
         Some((id, bytes)) => {
             let mut last = Summary::read(&bytes)?;
@@ -603,12 +600,11 @@ pub(in crate::modules::einvoicing) async fn apply_test_transfer(
         report.summary.receipt_sha256 = digest(&report.receipt);
         report.summary.receipt_received = Some(true);
     }
-    let input = api::SyncDeliveryRequest { profile_name: profile.into(), delivery_id: delivery };
-    apply_report(db, &input, schema, channel, previous.map(|(id, _)| id), report).await.unwrap()
+    apply_report(db, profile, delivery, schema, channel, previous.map(|(id, _)| id), report).await.unwrap()
 }
 
 #[cfg(test)]
-pub(in crate::modules::einvoicing) fn test_report(
+fn test_report(
     transfer: TransferStatus, sandbox: bool, mls: Option<MlsStatus>,
 ) -> Report {
     Report {

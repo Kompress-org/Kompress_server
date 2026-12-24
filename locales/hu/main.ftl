@@ -3240,7 +3240,6 @@ server-invoice-provider-unavailable = A szolgáltató nem igazolta a számla ér
 server-invoice-provider-changed = A számla vagy a csatorna az ellenőrzés óta megváltozott. Küldés előtt ellenőrizze újra a számlát.
 server-receipt-checksum = Az XML nem egyezik meg a számlaszolgáltatótól kapott ellenőrzőösszeggel.
 server-66739c16a360 = A kézbesítés nem található
-server-delivery-already-issued = A szolgáltató már átvette a számlát. Csak az átvételt erősítheti meg.
 server-delivery-reconciliation-invalid = Válassza ki az ellenőrzött eredményt és adja meg az igazolást. Ha a szolgáltató átvette a dokumentumot, a szolgáltatói dokumentumazonosító is szükséges.
 server-delivery-reconciliation-stale = A beküldés folyamatban van, megváltozott vagy már lezárult. Frissítse a kézbesítési előzményeket.
 server-delivery-unresolved = Egy korábbi küldés még folyamatban van vagy az eredménye ismeretlen. Újabb küldés előtt ellenőrizze a kézbesítési előzményeket.

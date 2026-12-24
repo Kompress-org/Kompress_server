@@ -111,13 +111,9 @@ async fn receive(
 }
 
 async fn track(db: &DatabaseContext, delivery_id: i64, expected: Outcome) {
-    let input = api::SyncDeliveryRequest {
-        profile_name: PROFILE.into(),
-        delivery_id,
-    };
     timeout(Duration::from_secs(60), async {
         loop {
-            let delivery = checked("sandbox tracking", postman::sync(db, &input).await);
+            let delivery = checked("sandbox tracking", postman::sync(db, PROFILE, delivery_id).await);
             assert!(delivery.archive_id.is_none());
             let tracking = delivery.tracking.as_ref().expect("Missing delivery tracking");
             let status = match tracking.transfer() {

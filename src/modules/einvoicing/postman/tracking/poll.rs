@@ -4,7 +4,7 @@ use std::time::Duration;
 use jiff::{SignedDuration, Timestamp};
 use tokio::time::{Instant, sleep};
 
-use super::{DatabaseContext, DeliveryStatus, Protocol, Summary, TransferStatus, api, storage, sync};
+use super::{DatabaseContext, DeliveryStatus, Protocol, Summary, TransferStatus, storage, sync};
 use crate::modules::{einvoicing, xml};
 
 #[derive(sqlx::FromRow)]
@@ -51,7 +51,7 @@ fn due(
     candidates: Vec<Candidate>,
     failures: &mut HashMap<i64, Timestamp>,
     now: Timestamp,
-) -> Vec<api::SyncDeliveryRequest> {
+) -> Vec<(String, i64)> {
     let mut previous = std::mem::take(failures);
     let mut ready = Vec::new();
     for candidate in candidates {
@@ -61,9 +61,7 @@ fn due(
             failures.insert(id, at);
         }
         match candidate.priority(now, failed) {
-            Ok(Some(key)) => ready.push((key, api::SyncDeliveryRequest {
-                profile_name: candidate.profile, delivery_id: id,
-            })),
+            Ok(Some(key)) => ready.push((key, (candidate.profile, id))),
             Ok(None) => {}
             Err(error) => {
                 failures.insert(id, now);
@@ -106,16 +104,15 @@ pub(in crate::modules::einvoicing) async fn poll(
            AND (d.status = 'submitted' OR (d.status IN ('accepted', 'tested')
                 AND d.created_at > CURRENT_TIMESTAMP - INTERVAL '168 hours'))",
     ).bind(&profiles).bind(Protocol::Ipostar.as_str()).fetch_all(db.pool()).await?;
-    for input in due(candidates, failures, Timestamp::now()) {
-        let id = input.delivery_id;
+    for (profile, id) in due(candidates, failures, Timestamp::now()) {
         failures.remove(&id);
-        if let Err(error) = sync(db, &input).await {
+        if let Err(error) = sync(db, &profile, id).await {
             failures.insert(id, Timestamp::now());
             if error.code() != tonic::Code::Aborted {
                 tracing::warn!(id, code = ?error.code(), "Could not refresh iPoštár delivery");
             }
         }
-        // The connector also spaces individual requests, including manual refreshes.
+        // The connector also spaces individual requests.
         sleep(Duration::from_secs(2)).await;
     }
     Ok(())
@@ -157,9 +154,9 @@ mod tests {
             candidate(18, Submitted, 9), candidate(19, Submitted, 100)]);
         let mut failures = HashMap::from([(19, ago(24))]);
         let ready = due(candidates, &mut failures, now);
-        assert_eq!(ready.iter().map(|r| r.delivery_id).collect::<Vec<_>>(),
+        assert_eq!(ready.iter().map(|(_, id)| *id).collect::<Vec<_>>(),
             [17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6]);
-        assert_ne!(ready[0].profile_name, ready[1].profile_name);
+        assert_ne!(ready[0].0, ready[1].0);
         assert_eq!(failures[&19], ago(24));
         assert_eq!(due(vec![candidate(19, Submitted, 100)], &mut failures, now + SignedDuration::from_secs(2)).len(), 1);
         for status in [Submitted, Accepted, Tested, Rejected] {

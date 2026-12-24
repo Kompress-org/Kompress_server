@@ -219,8 +219,7 @@ with a minimum of ten seconds. Each round checks waiting invoices across
 all profiles first, then up to ten settled transfers, least recently checked
 first. Checks continue until settlement. For seven days from submission
 the server also checks for missing MLS responses, evidence and receipts.
-A failed transfer has no AS4 receipt. You can also choose **Refresh provider status now**
-under **Deliveries → Transfer and evidence**. Refreshing never resends XML.
+A failed transfer has no AS4 receipt. Tracking never resends XML.
 SAPI-SK has no status endpoint. Its acceptance still seals and archives the invoice.
 
 | Signal | Interpretation |
@@ -298,9 +297,8 @@ note or a 384 correction using a new number. After immediate refusal you can
 unlock, correct, check and manually send again. If the provider reports a
 duplicate pointing to a refusal or test tracked by iPoštár on the same
 record and channel, assign a new number. A manual decision alone leaves
-the duplicate unconfirmed. The server retries incomplete settlement automatically. **Retry archiving**
-in Deliveries also retries immediately. Both use the saved XML without
-sending the invoice again.
+the duplicate unconfirmed. The server retries incomplete settlement
+automatically using the saved XML without sending the invoice again.
 
 An uncertain result blocks a new submission. An iPoštár
 submission with an unknown transport outcome can reuse the original key only with the same route, record
@@ -316,13 +314,8 @@ iPoštár, Kompress also retrieves and matches the original XML and routing
 before applying the verified transfer result. A pending attempt becomes eligible for
 verification after 15 minutes. Time alone never releases it.
 
-After 24 hours you can confirm acceptance of a **Submitted** production
-invoice with supporting evidence. The provider has already taken it, so
-you cannot record a refusal. Kompress tries verification first. A verified
-result takes precedence, including a transfer still in progress. A mismatch
-blocks the decision. If the provider is unavailable, refuses the key or no
-longer has the document, Kompress seals and archives the invoice using the
-recorded acceptance. This does not confirm delivery to the buyer.
+Submitted invoices stay locked until verification. You cannot record a
+result for them by hand.
 
 The record shows the latest delivery state to readers. After refusal or
 testing the button shows the lock state and the menu identifies the last
@@ -346,7 +339,7 @@ identity, review integration, inbox checkpoints and delivery tracking.
 `PROTOCOL_SAPI_SK` with `client_id` and `client_secret`. Pass
 `disabled = true` explicitly when saving a channel for discovery.
 `TestChannel` returns the participant, environment and inbox access.
-`SyncDelivery` refreshes one submitted, accepted or tested delivery. `GetDeliveryEvidence`
+`GetDeliveryEvidence`
 reads stored data without contacting the provider.
 
 The [iPoštár API guide](https://ipostar.app/vyvojari) does not give a

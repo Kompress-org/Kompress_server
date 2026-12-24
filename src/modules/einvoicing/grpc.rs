@@ -234,15 +234,6 @@ impl Einvoicing for EinvoicingService {
         Ok(Response::new(ListDeliveriesResponse { deliveries }))
     }
 
-    async fn sync_delivery(
-        &self,
-        request: Request<SyncDeliveryRequest>,
-    ) -> Result<Response<Delivery>, Status> {
-        let input = request.get_ref();
-        self.delivery_source(&request, &input.profile_name, input.delivery_id).await?;
-        Ok(Response::new(postman::sync(&self.db_pool, input).await?))
-    }
-
     async fn get_delivery_evidence(
         &self,
         request: Request<GetDeliveryEvidenceRequest>,
@@ -320,33 +311,6 @@ impl Einvoicing for EinvoicingService {
             .await?;
         Ok(Response::new(
             service::get_received(&self.db_pool, input).await?,
-        ))
-    }
-
-    /// Retrying archival of a sent document takes `insert` on the archive and
-    /// `read` on the table of the record it sent.
-    async fn archive_delivery(
-        &self,
-        request: Request<ArchiveDeliveryRequest>,
-    ) -> Result<Response<ArchiveDeliveryResponse>, Status> {
-        let input = request.get_ref();
-        let actor = authorize_table_action(
-            &self.db_pool,
-            &request,
-            &input.profile_name,
-            crate::modules::legal_archive::TABLE,
-            action::INSERT,
-        )
-        .await?;
-        self.delivery_source(&request, &input.profile_name, input.delivery_id).await?;
-        Ok(Response::new(
-            archive::archive_delivery(
-                &self.db_pool,
-                &input.profile_name,
-                input.delivery_id,
-                Some(actor),
-            )
-            .await?,
         ))
     }
 

@@ -2177,9 +2177,7 @@ pub(super) mod database {
             profile_name: PROFILE.into(), channel: CHANNEL.into(),
         }).await.unwrap_err();
         assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-postman-disabled");
-        let error = crate::modules::einvoicing::postman::sync(&db, &api::SyncDeliveryRequest {
-            profile_name: PROFILE.into(), delivery_id: retry.id,
-        }).await.unwrap_err();
+        let error = crate::modules::einvoicing::postman::sync(&db, PROFILE, retry.id).await.unwrap_err();
         assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-postman-disabled");
         channel.participant_id = "0245:1111111111".into();
         assert!(service::put_channel(&db, channel).await.is_err());
@@ -3990,8 +3988,7 @@ pub(super) mod database {
         assert!(repeated.delivery.is_none());
         let archived = kept_delivery(&pool, delivery.id).await.1.unwrap();
         let again = archive::archive_delivery(&db, PROFILE, delivery.id, Some(writer.actor)).await.unwrap();
-        assert!(again.already_archived);
-        assert_eq!(archived, again.archive_id);
+        assert_eq!(archived, again);
         assert_eq!(seen.lock().unwrap().iter().filter(|request| request.path == "/sapi/document/send").count(), 1);
     }
 
@@ -4045,8 +4042,7 @@ pub(super) mod database {
         let again = archive::archive_delivery(&db, PROFILE, delivery.id, Some(writer.actor))
             .await
             .unwrap();
-        assert_eq!(again.archive_id, archived);
-        assert!(again.already_archived);
+        assert_eq!(again, archived);
     }
 
     /// Only a document the endpoint accepted is archived afterwards.

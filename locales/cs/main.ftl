@@ -3240,7 +3240,6 @@ server-invoice-provider-unavailable = Poskytovatel nepotvrdil platnost faktury. 
 server-invoice-provider-changed = Faktura nebo kanál se po kontrole změnily. Před odesláním fakturu znovu zkontrolujte.
 server-receipt-checksum = Soubor XML neodpovídá kontrolnímu součtu od poskytovatele faktur.
 server-66739c16a360 = Doručení nebylo nalezeno
-server-delivery-already-issued = Poskytovatel již fakturu převzal. Můžete potvrdit pouze její přijetí.
 server-delivery-reconciliation-invalid = Vyberte ověřený výsledek a uveďte doklad. Pokud poskytovatel dokument přijal, uveďte jeho ID u poskytovatele.
 server-delivery-reconciliation-stale = Odeslání probíhá, změnilo se nebo již bylo vyřešeno. Obnovte historii doručení.
 server-delivery-unresolved = Předchozí odeslání stále probíhá nebo jeho výsledek není znám. Před dalším odesláním zkontrolujte historii doručení.

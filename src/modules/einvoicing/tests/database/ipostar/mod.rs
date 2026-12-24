@@ -251,27 +251,8 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
     sqlx::query("UPDATE einvoicing_deliveries SET created_at = CURRENT_TIMESTAMP - INTERVAL '25 hours' WHERE id = $1")
         .bind(pending.id).execute(&pool).await.unwrap();
     let stale = history().await.unwrap().remove(0);
-    assert!(stale.can_reconcile);
-    let refusal = service::reconcile_delivery(&db, &super::not_accepted(PROFILE, &stale), actor).await.unwrap_err();
-    assert_eq!(refusal.metadata().get("kompress-message-key").unwrap(), "server-delivery-already-issued");
-    let mismatch = service::reconcile_with(&db, &decision, actor, async |_, _, _, _| {
-        Err(tonic::Status::failed_precondition("wrong XML").into())
-    }).await;
-    assert!(mismatch.is_err());
-    let waiting = service::reconcile_with(&db, &decision, actor, async |_, _, _, _| {
-        Ok(postman::test_report(Sending, false, None))
-    }).await.unwrap();
-    assert_eq!(waiting.status(), api::DeliveryStatus::Submitted);
-    assert!(waiting.reconciliation.is_none());
-    let issued = service::reconcile_with(&db, &decision, actor, async |_, _, _, _| {
-        Err(digital_postman::Failure {
-            kind: digital_postman::FailureKind::Http, http_status: 401, message: "Unauthorized".into(),
-            retryable: false, retry_after_seconds: None,
-        }.into())
-    }).await.unwrap();
-    assert_eq!(issued.status(), api::DeliveryStatus::Accepted);
-    assert_eq!(issued.reconciliation.unwrap().evidence, decision.evidence);
-    assert!(issued.archive_id.is_some());
+    assert!(!stale.can_reconcile);
+    assert!(service::reconcile_delivery(&db, &decision, actor).await.is_err());
 }
 
 #[sqlx::test(migrations = false)]

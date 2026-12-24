@@ -447,17 +447,6 @@ pub(crate) async fn reconcile_delivery(
     input: &api::ReconcileDeliveryRequest,
     actor: Uuid,
 ) -> Result<api::Delivery, Status> {
-    reconcile_with(db, input, actor, async |schema, channel, id, xml| {
-        postman::verify_submission(db, &input.profile_name, schema, channel, id, xml).await
-    }).await
-}
-
-pub(super) async fn reconcile_with(
-    db: &DatabaseContext,
-    input: &api::ReconcileDeliveryRequest,
-    actor: Uuid,
-    verify: impl AsyncFnOnce(i64, &Channel, &str, &str) -> Result<postman::Report, postman::VerificationError>,
-) -> Result<api::Delivery, Status> {
     storage::retry_pending(db, &input.profile_name).await;
     let invalid = || crate::i18n::status(tonic::Code::InvalidArgument, "server-delivery-reconciliation-invalid");
     let stale = || crate::i18n::status(tonic::Code::FailedPrecondition, "server-delivery-reconciliation-stale");
@@ -475,9 +464,8 @@ pub(super) async fn reconcile_with(
     }
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema = require_enabled(&mut tx, &input.profile_name).await?;
-    let (name, record_id, xml, protocol, status, previous) = sqlx::query_as::<_, (String, i64, String, String, String, Option<i64>)>(
-        "SELECT channel.name, delivery.record_id, delivery.xml, delivery.route->>'protocol', delivery.status,
-                (SELECT MAX(id) FROM einvoicing_tracking WHERE delivery_id = delivery.id)
+    let (name, record_id, xml, protocol, status) = sqlx::query_as::<_, (String, i64, String, String, String)>(
+        "SELECT channel.name, delivery.record_id, delivery.xml, delivery.route->>'protocol', delivery.status
          FROM einvoicing_deliveries delivery
          JOIN einvoicing_channels channel ON channel.id = delivery.channel_id AND channel.schema_id = delivery.schema_id
          WHERE delivery.schema_id = $1 AND delivery.id = $2 FOR UPDATE OF delivery",
@@ -498,10 +486,6 @@ pub(super) async fn reconcile_with(
         return Err(crate::error::data_loss("Delivered invoice XML digest mismatch"));
     }
     let protocol = Protocol::parse(&protocol)?;
-    let status = DeliveryStatus::parse(&status)?;
-    if status == DeliveryStatus::Submitted && resolution != DeliveryStatus::Accepted {
-        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-delivery-already-issued"));
-    }
     if (!delivery.provider_document_id.is_empty() && provider_id != delivery.provider_document_id)
         || (resolution == DeliveryStatus::Accepted && provider_id.is_empty())
     {
@@ -509,26 +493,14 @@ pub(super) async fn reconcile_with(
     }
     if protocol == Protocol::Ipostar && resolution == DeliveryStatus::Accepted {
         tx.rollback().await.map_err(crate::error::internal)?;
-        let report = match verify(schema, &channel, provider_id, &xml).await {
-            Ok(report) => {
-                resolution = report.status();
-                Some(report)
-            }
-            Err(error) if status == DeliveryStatus::Submitted && error.unavailable() => None,
-            Err(error) => return Err(error.into()),
-        };
+        let report = postman::verify_submission(db, &input.profile_name, schema, &channel, provider_id, &xml).await?;
         tx = db.begin().await.map_err(crate::error::internal)?;
         if require_enabled(&mut tx, &input.profile_name).await? != schema {
             return Err(stale());
         }
         storage::lock_receiver(&mut tx, schema, &channel).await?;
-        postman::save_observation(&mut tx, schema, input.delivery_id, previous, report).await?;
-        if status == DeliveryStatus::Submitted && resolution == DeliveryStatus::Submitted {
-            let waiting = storage::deliveries(&mut tx, &channel, Some(record_id)).await?
-                .into_iter().find(find).ok_or_else(stale)?;
-            tx.commit().await.map_err(crate::error::database)?;
-            return Ok(waiting);
-        }
+        resolution = report.status();
+        report.save(&mut tx, input.delivery_id).await?;
     }
     let updated = sqlx::query(
         "UPDATE einvoicing_deliveries
@@ -537,7 +509,7 @@ pub(super) async fn reconcile_with(
          WHERE schema_id = $1 AND id = $2 AND NOT retried AND status = $7 AND document_sha256 = $8",
     )
     .bind(schema).bind(input.delivery_id).bind(resolution.as_str()).bind(evidence).bind(actor).bind(provider_id)
-    .bind(status.as_str()).bind(&input.document_sha256)
+    .bind(DeliveryStatus::parse(&status)?.as_str()).bind(&input.document_sha256)
     .execute(&mut *tx).await.map_err(crate::error::database)?;
     if updated.rows_affected() != 1 {
         return Err(stale());
