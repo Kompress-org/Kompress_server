@@ -55,11 +55,11 @@ pub(crate) fn typed_linked_value(
             mode: value.mode as i32,
             overridable: value.overridable,
         }),
-        row_currency: source.row_money.then(|| RowCurrencyDefinition {
+        row_currency: column.row_currency.as_ref().map(|currency| currency.to_definition()).or_else(|| source.row_money.then(|| RowCurrencyDefinition {
             column: format!("{}_currency", column.name),
             fill: common::proto::kompress::common::CurrencyFill::Manual as i32,
             ..Default::default()
-        }),
+        })),
         conversion: None,
         ledger_postings: Vec::new(),
         accounting: None,

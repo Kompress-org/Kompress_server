@@ -3020,7 +3020,29 @@ async fn create_tables(
         ids.insert(table_key(table), id);
     }
 
-    for table in created {
+    // A linked currency may itself be generated when the source table's
+    // amounts are added. Add those before their dependants.
+    let mut pending = created.to_vec();
+    while !pending.is_empty() {
+        let ready = pending.iter().position(|table| {
+            table.columns.iter().all(|column| {
+                let source = match column.row_currency.as_ref().map(|currency| &currency.fill) {
+                    Some(CurrencyFillDeclaration::DefaultFromSource { source }
+                        | CurrencyFillDeclaration::LockedToSource { source }) => source,
+                    _ => return true,
+                };
+                let target = table.columns.iter()
+                    .find(|link| canonical_alias(&link.name) == canonical_alias(&source.link_column))
+                    .and_then(|link| link.field_type.as_ref()?.link_target());
+                !pending.iter().any(|other| target.is_some_and(|name| {
+                    canonical_table_name(name) == canonical_table_name(&other.name)
+                        && other.columns.iter().any(|amount| amount.row_currency.as_ref().is_some_and(|currency| {
+                            canonical_alias(&currency.column) == canonical_alias(&source.source_column)
+                        }))
+                }))
+            })
+        }).unwrap_or(0);
+        let table = pending.remove(ready);
         let columns = table
             .columns
             .iter()

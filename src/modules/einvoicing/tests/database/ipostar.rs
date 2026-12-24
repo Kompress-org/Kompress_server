@@ -122,24 +122,30 @@ async fn mapped_invoice(
         "einvoices",
         &[
             ("Number", reference),
+            ("Currency code", "EUR"),
             ("Type code", "380"),
             ("Issue date", &day),
             ("Due date", &day),
             ("Delivery date", &day),
-            ("Currency code", "EUR"),
             ("Buyer reference", "SANDBOX"),
             ("Seller", &seller.to_string()),
             ("Buyer", &buyer.to_string()),
             ("Payment means", "10"),
-            ("Line total", "20.00"),
-            ("Tax exclusive total", "20.00"),
-            ("Tax total", "4.60"),
-            ("Tax inclusive total", "24.60"),
-            ("Payable amount", "24.60"),
         ],
     )
     .await;
     let link = record_id.to_string();
+    let vat = insert(
+        db,
+        PROFILE,
+        "einvoice_vat",
+        &[
+            ("Invoice", &link),
+            ("VAT category", "S"),
+            ("VAT rate", "23"),
+        ],
+    )
+    .await;
     insert(
         db,
         PROFILE,
@@ -151,22 +157,7 @@ async fn mapped_invoice(
             ("Quantity", "2"),
             ("Unit", "H87"),
             ("Unit price", "10.00"),
-            ("Line amount", "20.00"),
-            ("VAT category", "S"),
-            ("VAT rate", "23"),
-        ],
-    )
-    .await;
-    insert(
-        db,
-        PROFILE,
-        "einvoice_vat",
-        &[
-            ("Invoice", &link),
-            ("Taxable amount", "20.00"),
-            ("Tax amount", "4.60"),
-            ("VAT category", "S"),
-            ("VAT rate", "23"),
+            ("VAT row", &vat.to_string()),
         ],
     )
     .await;

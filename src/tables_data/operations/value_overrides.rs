@@ -310,8 +310,11 @@ pub(super) async fn records(
                 (Some(_), None) => {
                     let column = columns.iter().find(|c| c.physical_name == *name)
                         .ok_or_else(|| internal("Missing copied field metadata"))?;
+                    let currency = crate::column_types::row_currency::currency_on_row(
+                        &row, &column.field_type, column.currency.as_deref(), &column.row_currency,
+                    )?;
                     (OverrideSource::CopiedLinkedValue,
-                        Cell::read(&row, &copied_column(name), &column.field_type, column.currency.as_deref())?)
+                        Cell::read(&row, &copied_column(name), &column.field_type, currency.as_deref())?)
                 }
                 (None, Some(Json(cell))) => (OverrideSource::Script, Cell::from_request(cell, names.alias(name)?)?),
                 _ => return Err(crate::error::data_loss("Override baseline disagrees with its column")),

@@ -421,6 +421,12 @@ fn fill(
         match template.attributes.iter().find(|attribute| {
             name.namespace == attribute.namespace && name.local == attribute.name.local
         }) {
+            Some(attribute) if name.namespace.is_none() && name.local == "currencyID"
+                && attribute.slot.import.is_none()
+                && matches!(attribute.slot.export, Some(Value::Column { .. } | Value::Linked { .. }))
+                && template.text.import.is_some() => {
+                record.currencies.push((template.text.import.clone().unwrap(), value.trim().to_owned()));
+            }
             Some(attribute) => take(&attribute.slot, value, &at, record, misfits),
             None => take(&Slot::default(), value, &at, record, misfits),
         }

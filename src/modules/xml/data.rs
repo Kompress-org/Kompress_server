@@ -81,11 +81,7 @@ impl TableReader {
         };
         Ok(Self {
             expressions: expressions.join(", "),
-            from: format!(
-                "FROM {} xml_row WHERE {live} AND {}",
-                source.physical_relation(),
-                source.scope_predicate()
-            ),
+            from: format!("FROM {} xml_row WHERE {live}", source.read_sql()),
             columns,
         })
     }
@@ -338,23 +334,39 @@ impl Inserter<'_> {
             }
         };
         // The file holds text; each value is read as an import reads it.
-        let mut data = record
-            .values
-            .iter()
-            .map(|(column, value)| {
-                let mapping = columns.get(column).ok_or_else(|| {
-                    crate::error::internal(format!("XML template column '{column}' is not in its table"))
-                })?;
-                let cell = Cell::parse_import(
-                    value,
-                    &mapping.field_type,
-                    mapping.currency.as_deref(),
-                    &mapping.display_name,
-                    text_inputs.contains(column),
-                )?;
-                Ok((column.clone(), cell))
-            })
-            .collect::<Result<HashMap<_, _>, Status>>()?;
+        let mut data = HashMap::new();
+        for (column, value) in &record.values {
+            let mapping = columns.get(column).ok_or_else(|| {
+                crate::error::internal(format!("XML template column '{column}' is not in its table"))
+            })?;
+            let currency = match (&mapping.row_currency, parent) {
+                (common::row_currency::RowCurrency::Amount { currency_column }, _) => {
+                    record.values.get(currency_column).map(String::as_str)
+                }
+                (common::row_currency::RowCurrency::SourceAmount { source, .. }, Some(id))
+                    if scope_def.link.as_ref() == Some(&source.link_column) => {
+                    crate::column_types::row_currency::source_currency(
+                        &mut **tx, scope_def.table_id, source, id,
+                    ).await?.map(|currency| currency.iso_alpha_code)
+                }
+                _ => mapping.currency.as_deref(),
+            };
+            let cell = Cell::parse_import(
+                value, &mapping.field_type, currency, &mapping.display_name, text_inputs.contains(column),
+            )?;
+            if let Cell::Money(amount) = &cell
+                && let Some((_, code)) = record.currencies.iter().find(|(name, code)| {
+                    name == column && code != amount.currency().iso_alpha_code
+                })
+            {
+                return Err(crate::i18n::status_args(
+                    tonic::Code::InvalidArgument, "server-cell-money-currency",
+                    &[("v0", mapping.display_name.clone()), ("v1", amount.currency().iso_alpha_code.to_string()),
+                      ("v2", code.clone())],
+                ));
+            }
+            data.insert(column.clone(), cell);
+        }
         if let (Some(link), Some(parent)) = (&scope_def.link, parent) {
             data.insert(link.clone(), Cell::Link { id: parent, version: None });
         }

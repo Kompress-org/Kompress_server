@@ -1257,7 +1257,6 @@ server-38102dbef8da = Pre tento stĺpec už existuje skript
 server-1a81b9827071 = Skript nesmie byť prázdny
 server-fa6f5bf40efd = Skript musí začínať otváracou zátvorkou '('
 server-f36c06d3ef3c = Cieľ peňažného prevodu musí vrátiť peniaze označené menou
-server-1b89171a7198 = Cieľový peňažný stĺpec nemá menu
 server-690affce408e = Peňažný cieľ musí vrátiť hodnotu vytvorenú funkciou money-* alebo peňažným stĺpcom
 server-58b70d15fc48 = Peňažný výsledok možno uložiť iba do peňažného cieľového stĺpca
 server-script-number-target = Číselný cieľový stĺpec musí dostať číslo, nie text ani hodnotu áno/nie
@@ -1831,7 +1830,6 @@ server-template-d5e270f228e9 = Deklarovaný vstup skriptu „{ $v0 }.{ $v1 }“ 
 server-template-8222f13d0e36 = Požadovaný riadok „{ $v0 }.{ $v1 }“ je odstránený alebo neexistuje
 server-template-ccab61f615df = Agregácia „{ $v0 }“ neprijíma stĺpec
 server-template-81cc0cd970c1 = Nepodporovaná súvisiaca agregačná operácia „{ $v0 }“
-server-template-8975a0c291f7 = Vstup peňažnej agregácie „{ $v0 }.{ $v1 }“ nemá menu
 server-template-910e1ce262c8 = Uložené { $v0 } „{ $v1 }“ nie je bezpečný identifikátor SQL
 server-template-6a6afc04b21d = Uložená tabuľka „{ $v0 }“ nie je platný identifikátor tabuľky
 server-template-25d8b0f138ea = Indexový stĺpec „{ $v0 }“ sa nenašiel
@@ -1912,7 +1910,6 @@ server-template-b81de7f579aa = Závislosť skriptu „{ $v0 }.{ $v1 }“ nemá v
 server-template-cdcdd9a658d7 = Závislosť skriptu „{ $v0 }.{ $v1 }“ nemá mapovanie na fyzický stĺpec
 server-template-68cae9cc5cd7 = Závislosť skriptu „{ $v0 }.{ $v1 }“ nemá typ poľa
 server-template-056f531ca69d = Uložený agregačný stĺpec tabuľky „{ $v0 }“ nemá mapovanie na fyzický stĺpec
-server-template-c2889b96fb8c = Peňažná závislosť „{ $v0 }.{ $v1 }“ nemá základnú menu
 server-template-4522195289f1 = Spracovanie skriptu zlyhalo: { $detail0 }
 server-template-294fd4d93c2b = Stĺpec „{ $v0 }“ je iba na čítanie
 server-template-9b6485ad9906 = Prepojený projekčný stĺpec „{ $v0 }“ nemôže mať skript Steel
@@ -2640,7 +2637,7 @@ server-row-currency-shared = Peňažné stĺpce so spoločným stĺpcom meny „
 server-copied-ledger-column = Ak chcete čítať stĺpec denníka „{ $v0 }“ cez prepojenie COPIED, pridajte prepojenú hodnotu COPIED a použite ju v skripte.
 server-link-history-limit = Záznam má príliš veľa prepojených záznamov na bezpečné uloženie histórie.
 
-server-script-row-money = Stĺpec '{ $v0 }' používa menu riadka a skripty ho nemôžu čítať.
+server-script-mixed-currencies = V stĺpci '{ $v0 }.{ $v1 }' nemožno kombinovať rôzne meny.
 
 server-row-currency-invalid = Stĺpec '{ $v0 }' má neplatné nastavenie meny.
 

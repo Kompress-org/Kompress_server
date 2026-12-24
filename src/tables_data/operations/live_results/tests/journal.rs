@@ -513,3 +513,129 @@ async fn journal_allows_typed_sums_and_copied_prices(pool: sqlx::PgPool) {
     )
     .await;
 }
+
+/// Here a formula fills the generated Debit, whose currency follows the account.
+#[sqlx::test(migrations = false)]
+async fn a_formula_fills_debit_only_from_typed_amounts(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.january().await;
+    f.define("product", vec![money("price")]).await;
+    f.define(
+        "entry",
+        vec![
+            column("number", "text"),
+            column("issued", "date"),
+            column("product", "link(product)"),
+            money("base"),
+            money("estimate"),
+            ColumnDefinition {
+                accounting: Some(AccountingDefinition {
+                    name_column: "number".into(),
+                    tax_point_date_column: "issued".into(),
+                }),
+                ..column("accounting", "accounting")
+            },
+        ],
+    )
+    .await;
+    f.define(
+        "item",
+        vec![column("entry", "link(entry)"), money("amount")],
+    )
+    .await;
+    f.formula("entry", "estimate", PRICE).await;
+    for script in [PRICE, r#"(steel_get_column "estimate")"#] {
+        let error = post_table_script(
+            &f.pool,
+            PostTableScriptRequest {
+                table_definition_id: f.ids("entry").await.1,
+                target_column: "debit".into(),
+                script: script.into(),
+                enforcement: ScriptEnforcement::Strict.into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        refused_lookup(error, "debit");
+    }
+    f.formula(
+        "entry",
+        "debit",
+        r#"(money-add (steel_get_column "base")
+            (steel_related_aggregate "sum" "item" "amount" "item"))"#,
+    )
+    .await;
+
+    let product = f.insert("product", vec![("price", eur("100"))]).await;
+    let row = |account, base| {
+        vec![
+            ("number", text("I1")),
+            ("issued", date("2026-01-10")),
+            ("product", link(product)),
+            ("account", text(account)),
+            ("base", eur(base)),
+        ]
+    };
+    let entry = f.insert("entry", row("311", "10")).await;
+    let item = f
+        .insert("item", vec![("entry", link(entry)), ("amount", eur("5"))])
+        .await;
+    let mut credit = row("221", "0");
+    credit.push(("credit", eur("15")));
+    f.insert("entry", credit).await;
+    let (schema, table) = f.ids("entry").await;
+    let (book, posted): (i64, rust_decimal::Decimal) = sqlx::query_as(
+        "SELECT book.id, book.total_debit FROM journal_books book
+         WHERE book.schema_id = $1 AND EXISTS (SELECT 1 FROM journal_lines line WHERE line.schema_id = $1
+             AND line.journal_book_id = book.id AND line.source_table_definition_id = $2 AND line.source_record_id = $3)",
+    )
+    .bind(schema)
+    .bind(table)
+    .bind(entry)
+    .fetch_one(f.pool.pool())
+    .await
+    .unwrap();
+    assert_eq!(posted, rust_decimal::Decimal::from(15));
+
+    accounting::close_journal(
+        &f.pool,
+        CloseJournalRequest {
+            profile_name: PROFILE.into(),
+            journal_id: book,
+        },
+        Uuid::nil(),
+    )
+    .await
+    .unwrap();
+    f.update("product", product, vec![("price", eur("150"))])
+        .await;
+    assert_eq!(f.read("entry", entry, "estimate").await, "150.00");
+    let error = f
+        .try_update("item", item, vec![("amount", eur("9"))])
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition, "{error}");
+    assert_eq!(f.read("entry", entry, "debit").await, "15.00");
+
+    accounting::reopen_journal(
+        &f.pool,
+        ReopenJournalRequest {
+            profile_name: PROFILE.into(),
+            journal_id: book,
+        },
+    )
+    .await
+    .unwrap();
+    f.update("item", item, vec![("amount", eur("9"))]).await;
+    assert_eq!(f.read("entry", entry, "debit").await, "19.00");
+    let posted: rust_decimal::Decimal = sqlx::query_scalar(
+        "SELECT total_debit FROM journal_books WHERE schema_id = $1 AND id = $2",
+    )
+    .bind(schema)
+    .bind(book)
+    .fetch_one(f.pool.pool())
+    .await
+    .unwrap();
+    assert_eq!(posted, rust_decimal::Decimal::from(19));
+}

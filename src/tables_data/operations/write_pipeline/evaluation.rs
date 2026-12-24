@@ -181,6 +181,7 @@ impl<'a> ResolvedRow<'a> {
                     linked,
                 )
                 .await?;
+                let currency = context.target_money_currency().map(str::to_owned);
                 timings.context_ms += start.elapsed().as_millis();
                 let engine_start = Instant::now();
                 let result =
@@ -199,7 +200,7 @@ impl<'a> ResolvedRow<'a> {
                 let value = output
                     .pop()
                     .ok_or_else(|| internal("Script returned no values"))?;
-                (request_value(storage, mapping, value)?, effects)
+                (request_value(storage, mapping, currency.as_deref(), value)?, effects)
             }
         };
         row.effects.push((script.id, effects));
@@ -235,6 +236,8 @@ impl<'a> ResolvedRow<'a> {
                 if let Some(stored) = row.existing
                     && mode.is_none()
                     && computed != ComputedValues::Refreshed
+                    && !mapping.row_currency.stored_currency_column().is_some_and(|key| self.changed.contains(key))
+                    && !mapping.row_currency.amount_source().is_some_and(|source| self.changed.contains(&source.link_column))
                     && !schema.derived.own_row_inputs(name).iter().any(|key| {
                         self.changed.contains(*key)
                             || row

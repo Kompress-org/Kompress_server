@@ -478,6 +478,140 @@ async fn a_sum_over_a_looked_up_link_drops_the_row_that_moved(pool: sqlx::PgPool
     assert_eq!(f.read("customer", boris, "bought").await, "7");
 }
 
+fn row_money(name: &str) -> ColumnDefinition {
+    ColumnDefinition {
+        row_currency: Some(common::proto::kompress::table_definition::RowCurrencyDefinition {
+            column: "denomination".into(),
+            fill: common::proto::kompress::common::CurrencyFill::Manual.into(),
+            ..Default::default()
+        }),
+        rounding: MoneyRounding::HalfUp.into(),
+        ..column(name, "money")
+    }
+}
+
+fn yen(amount: &str) -> CellWrite {
+    cell(Kind::Money(Money { amount: amount.into(), currency: "JPY".into() }))
+}
+
+async fn check_locked_total(
+    f: &Fixture,
+    mut columns: Vec<ColumnDefinition>,
+    field: &str,
+    before: CellWrite,
+    after: CellWrite,
+) {
+    let mut price = row_money("price");
+    price.row_currency.as_mut().unwrap().column = "price_unit".into();
+    columns.push(price);
+    f.define("line", columns).await;
+    f.formula("line", "total", r#"(steel_get_column "price")"#).await;
+    let line = f.insert("line", vec![(field, before), ("price_unit", text("EUR")), ("price", eur("10.50"))]).await;
+    let total = f.physical("line", "total").await;
+    f.lock("line", line, RowLockLevel::Columns, vec![total]).await;
+    let error = f.try_update("line", line, vec![(field, after.clone())]).await.unwrap_err();
+    assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-row-currency-amount-stale");
+    assert_eq!(f.read("line", line, "total").await, "10.50");
+
+    f.unlock("line", line).await;
+    f.update("line", line, vec![(field, after), ("price_unit", text("JPY")), ("price", yen("11"))]).await;
+    assert_eq!(f.read("line", line, "total").await, "11");
+}
+
+#[sqlx::test(migrations = false)]
+async fn changing_currency_cannot_relabel_a_locked_total(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    check_locked_total(&f, vec![row_money("total")], "denomination", text("EUR"), text("JPY")).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn changing_invoice_cannot_relabel_a_locked_total(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("invoice", vec![column("currency", "currency")]).await;
+    let euros = f.insert("invoice", vec![("currency", text("EUR"))]).await;
+    let yen = f.insert("invoice", vec![("currency", text("JPY"))]).await;
+    let mut total = row_money("total");
+    let currency = total.row_currency.as_mut().unwrap();
+    currency.fill = common::proto::kompress::common::CurrencyFill::LockedToSource.into();
+    currency.source_link_column = "invoice".into();
+    currency.source_column = "currency".into();
+    let columns = vec![column("invoice", "link(invoice)"), total];
+    check_locked_total(&f, columns, "invoice", link(euros), link(yen)).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn row_currency_aggregates_follow_edits_and_reject_mixed_rows(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("basket", vec![column("name", "text"), row_money("total"), row_money("low"), row_money("high")]).await;
+    f.define("item", vec![column("basket", "link(basket)"), row_money("price")]).await;
+    for (name, operation) in [("total", "sum"), ("low", "min"), ("high", "max")] {
+        f.formula("basket", name, &format!(r#"(steel_related_aggregate "{operation}" "item" "price" "item")"#)).await;
+    }
+    let basket = f.insert("basket", vec![("name", text("School"))]).await;
+    assert_eq!(f.read("basket", basket, "total").await, "");
+    f.update("basket", basket, vec![("denomination", text("JPY"))]).await;
+    assert_eq!(f.read("basket", basket, "total").await, "0");
+    f.update("basket", basket, vec![("denomination", text("EUR"))]).await;
+    assert_eq!(f.read("basket", basket, "total").await, "0.00");
+    f.update("basket", basket, vec![("denomination", text("JPY"))]).await;
+    let first = f.insert("item", vec![("basket", link(basket)), ("denomination", text("JPY")), ("price", yen("7"))]).await;
+    let second = f.insert("item", vec![("basket", link(basket)), ("denomination", text("JPY")), ("price", yen("3"))]).await;
+    assert_eq!(f.read("basket", basket, "total").await, "10");
+    assert_eq!(f.read("basket", basket, "low").await, "3");
+    assert_eq!(f.read("basket", basket, "high").await, "7");
+    let error = f.try_update("item", second, vec![("denomination", text("EUR")), ("price", eur("4"))]).await.unwrap_err();
+    assert!(error.message().contains("item") && error.message().contains("price"), "{error}");
+    // The same number in another currency is also a mixed sum.
+    let error = f.try_update("item", second, vec![("denomination", text("EUR")), ("price", eur("3"))]).await.unwrap_err();
+    assert!(error.message().contains("item") && error.message().contains("price"), "{error}");
+    f.update("item", second, vec![("price", yen("9"))]).await;
+    assert_eq!(f.read("basket", basket, "total").await, "16");
+    f.delete("item", first).await;
+    f.delete("item", second).await;
+    assert_eq!(f.read("basket", basket, "total").await, "0");
+}
+
+#[sqlx::test(migrations = false)]
+async fn row_currency_of_a_copied_price_is_pinned(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("product", vec![row_money("price")]).await;
+    f.define("order_line", vec![copied("product", "link(product)"), column("quantity", "int"), row_money("amount")]).await;
+    f.formula("order_line", "amount", r#"(money-mul (steel_get_column "product" "price") (steel_get_column "quantity"))"#).await;
+    let product = f.insert("product", vec![("denomination", text("JPY")), ("price", yen("3"))]).await;
+    let line = f.insert("order_line", vec![("product", link(product)), ("denomination", text("JPY")), ("quantity", int(2))]).await;
+    f.update("product", product, vec![("denomination", text("EUR")), ("price", eur("9"))]).await;
+    f.update("order_line", line, vec![("quantity", int(3))]).await;
+    assert_eq!(f.read("order_line", line, "amount").await, "9");
+
+    let inputs = crate::table_script::hydrate_script_dependencies(
+        f.pool.pool(),
+        common::proto::kompress::table_script::HydrateScriptDependenciesRequest {
+            profile_name: PROFILE.into(),
+            table_name: "order_line".into(),
+            row_id: line,
+            row_data: std::collections::HashMap::from([("product".into(), CellValue {
+                kind: Some(Kind::Link(LinkValue { id: product, version: None })),
+            })]),
+        },
+    ).await.unwrap();
+    let Some(Kind::Money(price)) = inputs.columns[0].value.as_ref().unwrap().kind.as_ref() else {
+        panic!("missing pinned price");
+    };
+    assert_eq!(price.currency, "JPY");
+    assert_eq!(price.amount, "3");
+}
+
+#[sqlx::test(migrations = false)]
+async fn row_currency_and_fixed_amounts_must_agree_at_runtime(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.define("sale", vec![money("fee"), row_money("amount"), row_money("total")]).await;
+    f.formula("sale", "total", r#"(money-add (steel_get_column "amount") (steel_get_column "fee"))"#).await;
+    let sale = f.insert("sale", vec![("denomination", text("EUR")), ("amount", eur("7")), ("fee", eur("1"))]).await;
+    assert_eq!(f.read("sale", sale, "total").await, "8.00");
+    let error = f.try_update("sale", sale, vec![("denomination", text("JPY")), ("amount", yen("7"))]).await.unwrap_err();
+    assert!(error.message().contains("Currency mismatch"), "{error}");
+}
+
 #[sqlx::test(migrations = false)]
 async fn a_copied_value_stays_and_so_do_the_results_from_it(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;

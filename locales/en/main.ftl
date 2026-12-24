@@ -1257,7 +1257,6 @@ server-38102dbef8da = Script already exists for this column
 server-1a81b9827071 = Script cannot be empty
 server-fa6f5bf40efd = Script must start with an opening parenthesis '('
 server-f36c06d3ef3c = Transfer money target must return currency-tagged money
-server-1b89171a7198 = Money target column has no currency
 server-690affce408e = Money target must return a value created by a money-* function or money column
 server-58b70d15fc48 = A money result can only be stored in a money target column
 server-script-number-target = A number target column must receive a number, not text or a yes/no value
@@ -1831,7 +1830,6 @@ server-template-d5e270f228e9 = Declared script input '{ $v0 }.{ $v1 }' no longer
 server-template-8222f13d0e36 = Required row '{ $v0 }.{ $v1 }' is deleted or does not exist
 server-template-ccab61f615df = Aggregate '{ $v0 }' does not accept a column
 server-template-81cc0cd970c1 = Unsupported related aggregate operation '{ $v0 }'
-server-template-8975a0c291f7 = Money aggregate input '{ $v0 }.{ $v1 }' has no currency
 server-template-910e1ce262c8 = Stored { $v0 } '{ $v1 }' is not a safe SQL identifier
 server-template-6a6afc04b21d = Stored table '{ $v0 }' is not a valid table identifier
 server-template-25d8b0f138ea = Index column '{ $v0 }' not found
@@ -1912,7 +1910,6 @@ server-template-b81de7f579aa = Script dependency '{ $v0 }.{ $v1 }' has no resolv
 server-template-cdcdd9a658d7 = Script dependency '{ $v0 }.{ $v1 }' has no physical column mapping
 server-template-68cae9cc5cd7 = Script dependency '{ $v0 }.{ $v1 }' has no field type
 server-template-056f531ca69d = A stored aggregate column in table '{ $v0 }' has no physical column mapping
-server-template-c2889b96fb8c = Money dependency '{ $v0 }.{ $v1 }' has no base currency
 server-template-4522195289f1 = Script parsing failed: { $detail0 }
 server-template-294fd4d93c2b = Column '{ $v0 }' is read-only
 server-template-9b6485ad9906 = Linked projection column '{ $v0 }' cannot have a Steel script
@@ -2640,7 +2637,7 @@ server-row-currency-shared = Money columns sharing the currency column '{ $v0 }'
 server-copied-ledger-column = To read ledger column '{ $v0 }' through a COPIED link, add a COPIED linked value and use it in the script.
 server-link-history-limit = The record has too many linked records to preserve safely.
 
-server-script-row-money = Column '{ $v0 }' uses per-row currency and cannot be read by scripts.
+server-script-mixed-currencies = Cannot combine different currencies in '{ $v0 }.{ $v1 }'.
 
 server-row-currency-invalid = Column '{ $v0 }' has an invalid currency setup.
 

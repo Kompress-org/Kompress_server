@@ -15,6 +15,7 @@ use std::collections::HashSet;
 use tonic::Status;
 
 struct RequestedAggregate {
+    result_column: String,
     operation: AggregateOperation,
     target_table: String,
     column: Option<String>,
@@ -34,7 +35,6 @@ struct RequestedColumnDependency {
     column: String,
     physical_name: String,
     field_type: FieldType,
-    currency: Option<String>,
 }
 
 pub async fn hydrate_script_dependencies(
@@ -85,7 +85,7 @@ pub async fn hydrate_script_dependencies(
     request.table_name = resolved.table_name;
 
     let dependency_rows = sqlx::query!(
-        r#"SELECT target.table_name AS target_table, dependency.dependency_type,
+        r#"SELECT target.table_name AS target_table, script.target_column, dependency.dependency_type,
                   dependency.context_info, column_meta.physical_name AS "physical_name?",
                   column_meta.field_type AS "field_type?", column_meta.currency,
                   column_meta.physical_name AS "physical_column?",
@@ -186,7 +186,6 @@ pub async fn hydrate_script_dependencies(
                         column,
                         physical_name,
                         field_type,
-                        currency,
                     });
                 }
             }
@@ -217,6 +216,7 @@ pub async fn hydrate_script_dependencies(
                 );
                 if seen_aggregates.insert(key) {
                     requested_aggregates.push(RequestedAggregate {
+                        result_column: row.target_column,
                         operation,
                         target_table,
                         column,
@@ -238,6 +238,13 @@ pub async fn hydrate_script_dependencies(
     }
     let mut aggregates = Vec::with_capacity(requested_aggregates.len());
     for aggregate in requested_aggregates {
+        let result_currency = match mappings.iter().find(|m| m.physical_name == aggregate.result_column) {
+            Some(mapping) if mapping.row_currency.is_row_money() => crate::column_types::row_currency::currency_for_write(
+                &mut transaction, resolved.table_definition_id, &row_data, &mapping.row_currency,
+            ).await?,
+            Some(mapping) => mapping.currency.clone(),
+            None => None,
+        };
         let value = aggregate_dependency_value(
             &mut transaction,
             &request.profile_name,
@@ -250,6 +257,7 @@ pub async fn hydrate_script_dependencies(
             &aggregate.path,
             aggregate.field_type.as_ref(),
             aggregate.currency.as_deref(),
+            result_currency.as_deref(),
         )
         .await?;
         let counts = matches!(
@@ -314,16 +322,6 @@ async fn hydrate_column_values(
                 &[("v0", format!("{}", column.link_column))],
             )
         })?;
-        if column.field_type.is_money() && column.currency.is_none() {
-            return Err(crate::i18n::status_args(
-                tonic::Code::FailedPrecondition,
-                "server-template-c2889b96fb8c",
-                &[
-                    ("v0", format!("{}", column.target_table)),
-                    ("v1", format!("{}", column.column)),
-                ],
-            ));
-        }
         let value = linked
             .get(
                 transaction,

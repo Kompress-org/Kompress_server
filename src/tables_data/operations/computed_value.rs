@@ -27,10 +27,19 @@ pub(crate) enum ComputedValues {
 pub(crate) fn request_value(
     storage: Storage,
     mapping: &TableColumnMapping,
+    currency: Option<&str>,
     value: ScriptValue,
 ) -> Result<Cell, Status> {
+    if mapping.row_currency.is_row_money() && currency.is_none()
+        && let ScriptValue::Money(money) = &value
+    {
+        if money.amount().is_zero() {
+            return Ok(Cell::Empty);
+        }
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d733797fcba2"));
+    }
     let value = value
-        .column_value(storage.cell_kind(), &mapping.field_type, mapping.currency.as_deref())
+        .column_value(storage.cell_kind(), &mapping.field_type, currency)
         .map_err(crate::error::internal)?;
     Cell::from_request(value, &mapping.display_name)
 }
@@ -115,7 +124,7 @@ mod tests {
 
     fn computed(field_type: FieldType, value: ScriptValue) -> Result<Cell, Status> {
         let storage = Storage::of(&field_type).unwrap();
-        request_value(storage, &mapping(field_type), value)
+        request_value(storage, &mapping(field_type), None, value)
     }
 
     #[test]
