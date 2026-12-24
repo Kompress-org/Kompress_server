@@ -266,18 +266,18 @@ pub(super) fn is_terminal(kind: DocumentKind, state: SaleState) -> bool {
     .all(|to| to == state || model::transition(kind, state, to).is_err())
 }
 
-/// The live lines of a document, by table.
-async fn lines(
+/// The live lines of the selected documents, by table.
+pub(crate) async fn lines(
     tx: &mut Transaction<'_, Postgres>,
     schema: i64,
     table: i64,
-    document: i64,
+    documents: &[i64],
 ) -> Result<Vec<(i64, Vec<i64>)>, Status> {
     let links: Vec<(i64, String)> = sqlx::query_as(
         "SELECT link.table_definition_id, link.physical_name FROM sales_line_rules l
          JOIN table_definition_columns link ON link.id = l.link_column_id
          JOIN sales_rules b ON b.id = l.binding_id AND NOT b.deleted
-         WHERE l.schema_id = $1 AND NOT l.deleted AND b.table_id = $2",
+         WHERE l.schema_id = $1 AND NOT l.deleted AND b.table_id = $2 ORDER BY link.table_definition_id",
     )
     .bind(schema)
     .bind(table)
@@ -288,11 +288,11 @@ async fn lines(
     for (line_table, link) in links {
         let source = storage::ordinary(&mut **tx, schema, line_table).await?;
         let rows = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT id FROM {} WHERE {} = $1 AND NOT deleted ORDER BY id",
+            "SELECT id FROM {} WHERE {} = ANY($1) AND NOT deleted ORDER BY id",
             source.physical_relation(),
             quote_identifier(&link),
         )))
-        .bind(document)
+        .bind(documents)
         .fetch_all(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
@@ -423,7 +423,7 @@ pub(super) async fn hold_document_lock(
         Some(spec) => {
             row_locks::acquire_with_lookups(tx, schema, table, &[record_id], &spec, hold).await?;
             // Sales lines need not declare the document as their owner.
-            for (line_table, ids) in lines(tx, schema, table, record_id).await? {
+            for (line_table, ids) in lines(tx, schema, table, &[record_id]).await? {
                 row_locks::hold_lookups(tx, schema, line_table, &ids, hold).await?;
             }
         }
@@ -435,7 +435,7 @@ pub(super) async fn hold_document_lock(
             if held {
                 let source = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
                 let mut released = row_locks::release_lookups(tx, schema, &[hold]).await?;
-                released.extend(lines(tx, schema, table, record_id).await?);
+                released.extend(lines(tx, schema, table, &[record_id]).await?);
                 row_locks::release_row_lock_changing(
                     tx, &source, schema, table, record_id, super::ID, LOCK_REF,
                     context.actor_id, released, None,

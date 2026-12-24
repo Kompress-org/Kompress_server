@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 use tonic::{Code, Status};
 use uuid::Uuid;
 
-use super::owned_history;
+use super::{live_results, owned_history};
 use crate::auth::rbac::{self, action};
 use crate::catalog::shared::column_mapping::{TableColumnMapping, load_table_column_mappings};
 use crate::catalog::shared::table_resolution::{require_data_scope, resolve_visible_table};
@@ -23,6 +23,7 @@ use crate::catalog::shared::cell::{Cell, read_cast};
 use crate::column_types::row_currency::{CurrencySources, currency_on_row, currency_select_items};
 use crate::db::DatabaseContext;
 use crate::error::internal;
+use crate::modules::sales;
 use crate::search::{IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer};
 use crate::tables_data::audit_events::{RowAuditEventKind, RowAuditEventSpec, record_row_audit_event};
 use crate::tables_data::row_locks::{self, FreezeState, OwnerChain, RowMutationKind};
@@ -37,7 +38,14 @@ struct ProjectedValue {
 
 type Values = BTreeMap<i64, BTreeMap<String, ProjectedValue>>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Preview {
+    Lookups,
+    Results,
+}
+
 struct Batch {
+    kind: Preview,
     table_id: i64,
     source: TableSource,
     ids: Vec<i64>,
@@ -98,16 +106,29 @@ async fn run_attempt(
     let mut tx = write_transaction::begin(database).await?;
     require_data_scope(&mut *tx, &request.profile_name).await?;
     let root = resolve_visible_table(&mut *tx, &request.profile_name, &request.table_name).await?;
+    if let Some(role) = role {
+        for permission in [action::READ, action::UPDATE] {
+            rbac::authorize_catalogue_on(&mut tx, role, root.table_definition_id, permission).await?;
+        }
+    }
     let mut pending = vec![(root.table_definition_id, request.ids.clone())];
+    let mut sales_lines = BTreeMap::new();
     let mut visited = BTreeSet::new();
     let mut batches = Vec::new();
+    let mut reviewed = Vec::new();
     let mut response = LookupRestoreResponse::default();
     let mut digest = Sha256::new();
     digest.update(serde_json::to_vec(&(
         actor, &request.profile_name, root.schema_id, root.table_definition_id, &request.ids,
     )).map_err(internal)?);
 
-    while let Some((table_id, ids)) = pending.pop() {
+    // Visit owned descendants first, merging any sales lines reached on the way.
+    while let Some((table_id, mut ids)) = pending.pop().or_else(|| sales_lines.pop_last()) {
+        if let Some(lines) = sales_lines.remove(&table_id) {
+            ids.extend(lines);
+            ids.sort_unstable();
+            ids.dedup();
+        }
         if !visited.insert(table_id) {
             return Err(crate::table_definition::lifecycle_policy::invalid_owner());
         }
@@ -117,12 +138,6 @@ async fn run_attempt(
             || (source.storage.is_some() && !row_locks::supports_row_locks(&mut tx, &source).await?)
         {
             return Err(crate::i18n::status(Code::FailedPrecondition, "server-row-lock-unsupported"));
-        }
-        // Ownership grants no implicit permission to read or edit a child.
-        if let Some(role) = role {
-            for permission in [action::READ, action::UPDATE] {
-                rbac::authorize_catalogue_on(&mut tx, role, table_id, permission).await?;
-            }
         }
         let owner = if table_id == root.table_definition_id {
             row_locks::owner_link(&mut tx, table_id).await?
@@ -172,15 +187,64 @@ async fn run_attempt(
         }
         if !active.is_empty() && source.storage.is_none() {
             pending.extend(row_locks::lock_owned_children(&mut tx, root.schema_id, table_id, &active).await?);
+            if table_id == root.table_definition_id
+                && crate::capabilities::for_table_on(&mut tx, table_id).await?.contains(sales::ID)
+            {
+                let lines = sales::lines(&mut tx, root.schema_id, table_id, &active).await?;
+                sales_lines.extend(lines.into_iter().filter(|(_, ids)| !ids.is_empty()));
+            }
         }
-        if suspended.is_empty() {
+        // Restoring a child still requires edit access. A row included only
+        // for its results needs read access and may be omitted.
+        if let Some(role) = role && table_id != root.table_definition_id && !suspended.is_empty() {
+            for permission in [action::READ, action::UPDATE] {
+                rbac::authorize_catalogue_on(&mut tx, role, table_id, permission).await?;
+            }
+        }
+        if !suspended.is_empty() {
+            let outputs = row_locks::lookup_columns(&mut tx, table_id).await?;
+            batches.push(Batch::capture(
+                &mut tx, Preview::Lookups, table_id, source.clone(), suspended, outputs,
+            ).await?);
+        }
+        if !active.is_empty() {
+            reviewed.push((table_id, source, active));
+        }
+        if let Some((parent, _)) = owner {
+            let ids = eligibility.into_iter().filter_map(|(id, open)| open.then_some(id)).collect::<BTreeSet<_>>();
+            if !ids.is_empty() {
+                let chain = row_locks::guard_owner_chain(&mut tx, parent, ids).await?;
+                for level in chain.levels {
+                    reviewed.push((level.table_id, level.source, level.rows.into_iter().map(|row| row.id).collect()));
+                }
+            }
+        }
+    }
+
+    if batches.is_empty() {
+        tx.rollback().await.map_err(internal)?;
+        return if indexer.is_some() { Err(stale()) } else { Ok(response) };
+    }
+    let mut results = Vec::new();
+    for (table_id, source, ids) in reviewed {
+        if let Some(role) = role
+            && let Err(error) = rbac::authorize_catalogue_on(&mut tx, role, table_id, action::READ).await
+        {
+            if error.code() == Code::PermissionDenied {
+                continue;
+            }
+            return Err(error);
+        }
+        let scripts: Vec<String> = sqlx::query_scalar(
+            "SELECT s.target_column FROM table_scripts s
+             JOIN table_definition_columns c ON c.table_definition_id = s.table_definitions_id
+               AND c.physical_name = s.target_column
+             WHERE s.table_definitions_id = $1 AND NOT c.hidden_from_forms",
+        ).bind(table_id).fetch_all(&mut *tx).await.map_err(internal)?;
+        if scripts.is_empty() {
             continue;
         }
-        let outputs = row_locks::lookup_columns(&mut tx, table_id).await?.into_iter().collect();
-        let columns = load_table_column_mappings(&mut *tx, table_id, &[]).await.map_err(internal)?;
-        let mut batch = Batch { table_id, source, ids: suspended, columns, outputs, before: Values::new() };
-        batch.before = batch.values(&mut tx).await?;
-        batches.push(batch);
+        results.push(Batch::capture(&mut tx, Preview::Results, table_id, source, ids, scripts).await?);
     }
 
     // Removing all holds inside one savepoint exercises the normal link
@@ -188,6 +252,10 @@ async fn run_attempt(
     let mut probe = tx.begin().await.map_err(internal)?;
     for batch in &batches {
         batch.reconnect(&mut probe).await?;
+    }
+    live_results::settle(&mut probe, Some(actor)).await?;
+    for batch in &results {
+        batch.preview(&batch.values(&mut probe).await?, &mut response)?;
     }
     for batch in &mut batches {
         let after = batch.values(&mut probe).await?;
@@ -206,16 +274,14 @@ async fn run_attempt(
     for batch in &batches {
         batch.guard(&mut tx).await?;
     }
-    digest.update(serde_json::to_vec(&response.rows).map_err(internal)?);
+    digest.update(serde_json::to_vec(&(&response.rows, &response.results)).map_err(internal)?);
     let token = format!("{:x}", digest.finalize());
     let Some(indexer) = indexer else {
         tx.rollback().await.map_err(internal)?;
-        if !response.rows.is_empty() {
-            response.preview_token = token;
-        }
+        response.preview_token = token;
         return Ok(response);
     };
-    if response.rows.is_empty() || token != request.preview_token {
+    if token != request.preview_token {
         return Err(stale());
     }
 
@@ -238,8 +304,35 @@ async fn run_attempt(
 }
 
 impl Batch {
+    async fn capture(
+        tx: &mut Transaction<'_, Postgres>,
+        kind: Preview,
+        table_id: i64,
+        source: TableSource,
+        ids: Vec<i64>,
+        outputs: Vec<String>,
+    ) -> Result<Self, Status> {
+        let columns = load_table_column_mappings(&mut **tx, table_id, &[]).await.map_err(internal)?;
+        let mut outputs = outputs.into_iter().collect::<BTreeSet<_>>();
+        if kind == Preview::Results {
+            let visible = crate::capabilities::for_table_on(tx, table_id).await?
+                .column_visibility(&source.relation, &columns)?;
+            for column in &columns {
+                if !visible.is_visible(&column.display_name) {
+                    outputs.remove(&column.physical_name);
+                }
+            }
+        }
+        let mut batch = Self { kind, table_id, source, ids, columns, outputs, before: Values::new() };
+        batch.before = batch.values(tx).await?;
+        Ok(batch)
+    }
+
     async fn values(&self, tx: &mut Transaction<'_, Postgres>) -> Result<Values, Status> {
-        let labels = row_locks::lookup_labels(tx, self.table_id, &self.ids).await?;
+        let labels = match self.kind {
+            Preview::Lookups => row_locks::lookup_labels(tx, self.table_id, &self.ids).await?,
+            Preview::Results => BTreeMap::new(),
+        };
         let outputs = self.columns.iter().filter(|col| self.outputs.contains(&col.physical_name));
         let currencies = CurrencySources::load(tx, self.table_id, &self.columns).await?;
         let mut select = vec!["live.id".to_owned()];
@@ -328,7 +421,12 @@ impl Batch {
                     });
                 }
             }
-            response.rows.push(LookupRestoreRow {
+            let rows = match self.kind {
+                Preview::Lookups => &mut response.rows,
+                Preview::Results if changes.is_empty() => continue,
+                Preview::Results => &mut response.results,
+            };
+            rows.push(LookupRestoreRow {
                 table_name: self.source.relation.clone(), id, changes,
             });
         }

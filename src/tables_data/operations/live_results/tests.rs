@@ -839,6 +839,61 @@ async fn a_copied_value_stays_and_so_do_the_results_from_it(pool: sqlx::PgPool) 
 }
 
 #[sqlx::test(migrations = false)]
+async fn restore_preview_shows_line_vat_and_invoice_results_without_saving(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.invoices().await;
+    f.own("vat_row", "invoice").await;
+    f.own("line", "vat_row").await;
+    sqlx::query("UPDATE table_definition_columns SET hidden_from_forms = TRUE WHERE id = $1")
+        .bind(f.column_id("invoice", "base").await).execute(f.pool.pool()).await.unwrap();
+    // The price itself can change without advancing the product version.
+    f.define("component", vec![column("product", "link(product)"), money("cost")]).await;
+    f.formula("product", "price", r#"(steel_related_aggregate "sum" "component" "cost" "component")"#).await;
+    let product = f.insert("product", vec![("name", text("Chair"))]).await;
+    let component = f.insert("component", vec![("product", link(product)), ("cost", eur("100"))]).await;
+    let invoice = f.invoice("1").await;
+    let vat = f.vat_row(invoice, 20).await;
+    let line = f.line(vat, product, 2).await;
+    f.lock("invoice", invoice, RowLockLevel::Frozen, vec![]).await;
+    let product_history = f.history("product", product).await;
+    f.update("component", component, vec![("cost", eur("120"))]).await;
+    assert_eq!(f.history("product", product).await, product_history);
+    f.unlock("invoice", invoice).await;
+    let history = f.history("invoice", invoice).await;
+    for (table, id) in [("invoice", invoice), ("line", line)] {
+        let request = LookupRestoreRequest {
+            profile_name: PROFILE.into(), table_name: table.into(), ids: vec![id],
+            ..Default::default()
+        };
+        let preview = preview_lookup_restore(&f.pool, request, Uuid::nil(), None).await.unwrap();
+        assert_eq!(preview.rows.len(), 1);
+        assert_eq!(preview.rows[0].table_name, "line");
+        assert_eq!(preview.results.len(), 3);
+        for (name, row_id, column, before, after) in [
+            ("line", line, "amount", "200.00", "240.00"),
+            ("vat_row", vat, "vat", "40.00", "48.00"),
+            ("invoice", invoice, "total", "240.00", "288.00"),
+        ] {
+            let row = preview.results.iter().find(|r| r.table_name == name && r.id == row_id).unwrap();
+            let change = row.changes.iter().find(|c| c.column == column).unwrap();
+            for (value, amount) in [(&change.before, before), (&change.after, after)] {
+                assert_eq!(value.as_ref().unwrap().kind, Some(Kind::Money(Money {
+                    amount: amount.into(), currency: "EUR".into(),
+                })));
+            }
+            if name == "invoice" {
+                assert!(!row.changes.iter().any(|c| c.column == "base"));
+            }
+        }
+        assert_eq!(f.read("line", line, "amount").await, "200.00");
+        assert_eq!(f.totals(invoice).await, ["200.00", "40.00", "240.00"]);
+        assert_eq!(f.history("invoice", invoice).await, history);
+    }
+    assert!(f.restore("line", line).await);
+    assert_eq!(f.totals(invoice).await, ["240.00", "48.00", "288.00"]);
+}
+
+#[sqlx::test(migrations = false)]
 async fn locked_results_stay_until_the_lookups_are_restored(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     f.invoices().await;

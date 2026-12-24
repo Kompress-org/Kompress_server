@@ -10,6 +10,8 @@ mod schema;
 mod storage;
 mod tables;
 
+pub(crate) use rules::lines;
+
 use crate::capabilities::contracts::{
     Capability, ColumnRestrictions, DefinitionContext, DefinitionPhase, IntrinsicOptions,
     ModuleContext, RowContext, RowInput, RowMutation, RowPhase, TableContext, TableGroup,

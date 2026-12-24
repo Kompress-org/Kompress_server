@@ -855,11 +855,16 @@ async fn lookup_restore_reviews_explicit_rows_and_rejects_stale_or_replayed_prev
     assert_code(service.preview_lookup_restore(authenticated(reader, request.clone())).await, Code::PermissionDenied);
     assert_code(service.restore_lookups(authenticated(writer, request.clone())).await, Code::FailedPrecondition);
     let unchanged = service.preview_lookup_restore(authenticated(writer, request.clone())).await.unwrap().into_inner();
-    assert_eq!(unchanged.rows.len(), 2);
-    assert!(unchanged.rows.iter().all(|row| row.changes.is_empty()));
+    assert!(unchanged.rows.is_empty() && unchanged.preview_token.is_empty());
     assert_eq!(unchanged.skipped_count, 1);
 
+    for &id in &ids[..2] {
+        f.freeze("orders", id).await.unwrap();
+    }
     f.put("customers", customer, vec![("city", text("Prague"))]).await.unwrap();
+    for &id in &ids[..2] {
+        f.unfreeze("orders", id, "amend").await.unwrap();
+    }
     let revision = f.revision("orders", ids[0]).await;
     let preview = service.preview_lookup_restore(authenticated(writer, request.clone())).await.unwrap().into_inner();
     assert_eq!(preview.rows.iter().map(|row| row.id).collect::<Vec<_>>(), ids[..2]);
@@ -906,11 +911,14 @@ async fn restoring_an_owner_requires_permission_on_each_affected_table() {
 
     let f = Fixture::new().await;
     f.define("orders", vec![column("title", "text")]).await;
-    f.define("lines", vec![column("order", "link(orders)")]).await;
+    f.define("products", vec![column("name", "text")]).await;
+    f.define("lines", vec![column("order", "link(orders)"), column("product", "link(products)")]).await;
+    let product = f.post("products", vec![("name", text("first"))]).await.unwrap();
     f.set_policy("lines", owned_by("order")).await.unwrap();
     let id = f.post("orders", vec![("title", text("first"))]).await.unwrap();
-    let line = f.post("lines", vec![("order", link_cell(id))]).await.unwrap();
+    let line = f.post("lines", vec![("order", link_cell(id)), ("product", link_cell(product))]).await.unwrap();
     f.freeze("orders", id).await.unwrap();
+    f.put("products", product, vec![("name", text("second"))]).await.unwrap();
     let writer = crate::common::data_writer(&f.pool, &f.profile).await;
     let editor = actor(&f, "restore_editor", "accountant").await;
     for permission in [rbac::action::READ, rbac::action::UPDATE] {

@@ -4,12 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use common::proto::kompress::table_definition::LinkMode;
 use serde_json::{Value, json};
-use sqlx::{PgConnection, Row};
+use sqlx::{Connection, PgConnection, Row};
 use tonic::{Code, Status};
 
 use crate::catalog::shared::{link_paths, table_source::{self, TableSource, quote}};
 use crate::column_types::temporal::InstantText;
 use crate::error::internal;
+use crate::tables_data::operations::link_positions::LinkPosition;
 
 type Labels = BTreeMap<String, Vec<String>>;
 
@@ -160,7 +161,7 @@ pub(crate) async fn lookup_labels(
         return Ok(BTreeMap::new());
     }
     let source = table_source::load(&mut *tx, table_id).await?;
-    let rows = read_rows(tx, table_id, &source, row_ids, &[], &links, false).await?;
+    let rows = read_rows(tx, table_id, &source, row_ids, &[], &links, Read::Current).await?;
     let mut labels = BTreeMap::new();
     for (id, values) in rows {
         let mut row = Labels::new();
@@ -174,14 +175,19 @@ pub(crate) async fn lookup_labels(
     Ok(labels)
 }
 
-/// A manual suspension waits for review. Module holds leave together with
-/// their document, even when a line is linked without ownership.
+/// The last module hold becomes manual so changed LOOKUPs wait for review.
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum LookupHold {
     Manual,
     Sales { table: i64, document: i64 },
     Period(i64),
+}
+
+async fn captured_outputs(tx: &mut PgConnection, table_id: i64) -> Result<Vec<String>, Status> {
+    Ok(outputs(tx, table_id).await?.into_iter()
+        .flat_map(|(name, version)| std::iter::once(name).chain(version))
+        .collect())
 }
 
 pub(super) async fn capture(
@@ -191,9 +197,7 @@ pub(super) async fn capture(
     row_ids: &[i64],
     hold: LookupHold,
 ) -> Result<(), Status> {
-    let outputs = outputs(tx, table_id).await?.into_iter()
-        .flat_map(|(name, version)| std::iter::once(name).chain(version))
-        .collect::<Vec<_>>();
+    let outputs = captured_outputs(tx, table_id).await?;
     let links = links(tx, table_id).await?;
     if outputs.is_empty() && links.is_empty() {
         return Ok(());
@@ -209,7 +213,7 @@ pub(super) async fn capture(
     )
     .bind(source.schema_id).bind(table_id).bind(row_ids).bind(&holds)
     .execute(&mut *tx).await.map_err(internal)?;
-    let rows = read_rows(tx, table_id, source, row_ids, &outputs, &links, true).await?;
+    let rows = read_rows(tx, table_id, source, row_ids, &outputs, &links, Read::Capture).await?;
     if rows.is_empty() {
         return Ok(());
     }
@@ -239,33 +243,135 @@ pub(crate) async fn release_lookups(
     if release.is_empty() {
         return Ok(Vec::new());
     }
-    // Serialize overlapping releases on the suspension itself. No other
-    // transaction can see an empty list between the update and the delete.
-    sqlx::query(
-        "UPDATE table_row_lookup_suspensions
-         SET lookup_values = jsonb_set(lookup_values, '{$holds}', (
-             SELECT COALESCE(jsonb_agg(item), '[]'::jsonb)
-             FROM jsonb_array_elements(lookup_values -> '$holds') item
-             WHERE NOT ($2::jsonb @> jsonb_build_array(item))
-         ))
-         WHERE schema_id = $1 AND EXISTS (
-             SELECT 1 FROM jsonb_array_elements(lookup_values -> '$holds') item
-             WHERE $2::jsonb @> jsonb_build_array(item)
-         )",
-    )
-    .bind(schema_id).bind(json!(release))
-    .execute(&mut *tx).await.map_err(internal)?;
     sqlx::query_as(
-        "WITH reconnected AS (
-             DELETE FROM table_row_lookup_suspensions
-             WHERE schema_id = $1 AND lookup_values -> '$holds' = '[]'::jsonb
-             RETURNING table_definition_id, row_id
+        "WITH released AS (
+             UPDATE table_row_lookup_suspensions
+             SET lookup_values = jsonb_set(lookup_values, '{$holds}', (
+                 SELECT COALESCE(jsonb_agg(item), $3::jsonb)
+                 FROM jsonb_array_elements(lookup_values -> '$holds') item
+                 WHERE NOT ($2::jsonb @> jsonb_build_array(item))
+             ))
+             WHERE schema_id = $1 AND EXISTS (
+                 SELECT 1 FROM jsonb_array_elements(lookup_values -> '$holds') item
+                 WHERE $2::jsonb @> jsonb_build_array(item)
+             )
+             RETURNING table_definition_id, row_id, lookup_values
          )
          SELECT table_definition_id, array_agg(row_id ORDER BY row_id)
-         FROM reconnected GROUP BY table_definition_id ORDER BY table_definition_id",
+         FROM released WHERE lookup_values -> '$holds' = $3
+         GROUP BY table_definition_id ORDER BY table_definition_id",
     )
-    .bind(schema_id)
+    .bind(schema_id).bind(json!(release)).bind(json!([LookupHold::Manual]))
     .fetch_all(tx).await.map_err(internal)
+}
+
+/// Probe without a suspension so the normal resolver reads live values.
+/// Roll back even the deletion triggers for rows that must stay suspended.
+pub(super) async fn resume_unchanged(
+    tx: &mut PgConnection,
+    schema: i64,
+    released: &super::TreeRows,
+) -> Result<(), Status> {
+    let mut tables = BTreeMap::<i64, BTreeSet<i64>>::new();
+    for (table, ids) in released {
+        tables.entry(*table).or_default().extend(ids);
+    }
+    for (table, ids) in tables {
+        type Positions = sqlx::types::Json<BTreeMap<String, LinkPosition>>;
+        let held: Vec<(i64, Value, Option<Positions>)> = sqlx::query_as(
+            "SELECT row_id, lookup_values - '$holds' - '$pins' - '$link_positions',
+                    lookup_values -> '$link_positions'
+             FROM table_row_lookup_suspensions
+             WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = ANY($3)
+               AND lookup_values -> '$holds' = $4
+               AND EXISTS (SELECT 1 FROM active_table_definitions WHERE id = $2)
+               AND NOT EXISTS (SELECT 1 FROM table_row_locks l
+                               WHERE l.schema_id = $1 AND l.table_definition_id = $2
+                                 AND l.row_id = table_row_lookup_suspensions.row_id)
+             ORDER BY row_id FOR UPDATE",
+        )
+        .bind(schema).bind(table).bind(ids.into_iter().collect::<Vec<_>>()).bind(json!([LookupHold::Manual]))
+        .fetch_all(&mut *tx).await.map_err(internal)?;
+        if held.is_empty() {
+            continue;
+        }
+        let source = table_source::load(&mut *tx, table).await?;
+        let ids = held.iter().map(|(id, ..)| *id).collect::<Vec<_>>();
+        let ids = super::open_rows(tx, &source, table, &ids).await?;
+        if ids.is_empty() {
+            continue;
+        }
+        let mut probe = tx.begin().await.map_err(internal)?;
+        let remove = "DELETE FROM table_row_lookup_suspensions
+                      WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = ANY($3)";
+        sqlx::query(remove).bind(schema).bind(table).bind(&ids)
+            .execute(&mut *probe).await.map_err(internal)?;
+        let outputs = captured_outputs(&mut probe, table).await?;
+        let links = links(&mut probe, table).await?;
+        let live = read_rows(&mut probe, table, &source, &ids, &outputs, &links, Read::Compare).await?;
+        let mut unchanged = BTreeSet::new();
+        let mut targets = BTreeMap::<i64, Vec<(i64, LinkPosition)>>::new();
+        for (id, values, positions) in held {
+            if live.get(&id) != Some(&values) {
+                continue;
+            }
+            unchanged.insert(id);
+            if let Some(positions) = positions {
+                for pin in positions.0.into_values().filter(|pin| !pin.cells.is_empty()) {
+                    targets.entry(pin.table).or_default().push((id, pin));
+                }
+            }
+        }
+        for (target, pins) in targets {
+            compare_inputs(&mut probe, target, pins, &mut unchanged).await?;
+        }
+        probe.rollback().await.map_err(internal)?;
+        if !unchanged.is_empty() {
+            sqlx::query(remove).bind(schema).bind(table).bind(unchanged.into_iter().collect::<Vec<_>>())
+                .execute(&mut *tx).await.map_err(internal)?;
+        }
+    }
+    Ok(())
+}
+
+/// A formula can read a linked balance or result that changed without
+/// advancing the linked row's version.
+async fn compare_inputs(
+    tx: &mut PgConnection,
+    table: i64,
+    pins: Vec<(i64, LinkPosition)>,
+    unchanged: &mut BTreeSet<i64>,
+) -> Result<(), Status> {
+    use crate::catalog::shared::{
+        column_mapping::load_table_column_mappings, row_data::{read_stored_row, stored_row_select},
+    };
+    let source = table_source::load(&mut *tx, table).await?;
+    let columns = load_table_column_mappings(&mut *tx, table, &[]).await.map_err(internal)?;
+    let names = pins.iter().flat_map(|(_, pin)| pin.cells.keys()).collect::<BTreeSet<_>>();
+    let types = columns.iter().filter(|c| names.contains(&c.physical_name))
+        .map(|c| (c.physical_name.clone(), c.field_type.clone())).collect::<std::collections::HashMap<_, _>>();
+    let required = types.keys().cloned().collect();
+    let mut live = BTreeMap::new();
+    if !types.is_empty() {
+        let select = stored_row_select(tx, table, &required, &types, &columns, "src.").await?;
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT src.id, {select} FROM {} src WHERE src.id = ANY($1)", source.read_sql(),
+        )))
+        .bind(pins.iter().map(|(_, pin)| pin.id).collect::<Vec<_>>())
+        .fetch_all(tx).await.map_err(internal)?;
+        for row in rows {
+            let id: i64 = row.try_get("id").map_err(internal)?;
+            live.insert(id, read_stored_row(&row, &required, &types, &columns)?);
+        }
+    }
+    for (row, pin) in pins {
+        if pin.cells.iter().any(|(name, saved)| {
+            live.get(&pin.id).and_then(|cells| cells.get(name)).is_none_or(|cell| cell.to_proto() != saved.value)
+        }) {
+            unchanged.remove(&row);
+        }
+    }
+    Ok(())
 }
 
 pub(super) async fn holds(
@@ -291,7 +397,14 @@ pub(crate) async fn live_lookup_values(
     outputs: &[String],
 ) -> Result<BTreeMap<i64, Value>, Status> {
     let source = table_source::load(&mut *tx, table_id).await?;
-    read_rows(tx, table_id, &source, row_ids, outputs, &[], false).await
+    read_rows(tx, table_id, &source, row_ids, outputs, &[], Read::Current).await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Read {
+    Current,
+    Capture,
+    Compare,
 }
 
 /// Batch per table, then per linked column, never per row. Filtering held
@@ -303,7 +416,7 @@ async fn read_rows(
     row_ids: &[i64],
     outputs: &[String],
     links: &[Link],
-    capture: bool,
+    mode: Read,
 ) -> Result<BTreeMap<i64, Value>, Status> {
     let selection = links.iter().map(|link| format!(", live.{}", quote(&link.column))).collect::<String>();
     let projected = if outputs.is_empty() {
@@ -325,7 +438,7 @@ async fn read_rows(
     .bind(source.schema_id)
     .bind(table_id)
     .bind(row_ids)
-    .bind(capture)
+    .bind(mode == Read::Capture)
     .fetch_all(&mut *tx)
     .await
     .map_err(internal)?;
@@ -345,13 +458,15 @@ async fn read_rows(
         }
         fields["$labels"] = json!({});
         fields["$links"] = json!({});
-        fields["$pins"] = json!([]);
+        if mode == Read::Capture {
+            fields["$pins"] = json!([]);
+        }
         values.insert(id, fields);
     }
     for (target, references) in targets {
         let ids = references.iter().map(|(_, _, id)| *id).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
         let mut versions = BTreeMap::new();
-        if capture {
+        if mode != Read::Current {
             let target_source = table_source::load(&mut *tx, target).await?;
             // Register the version actually visible at lock time, which
             // can differ from the original COPIED-through-LOOKUP pin.
@@ -375,6 +490,9 @@ async fn read_rows(
             fields["$labels"][key] = json!(labels.get(&(id, 0)).cloned().unwrap_or_default());
             if let Some(version) = versions.get(&id) {
                 fields["$links"][key] = json!(version);
+                if mode == Read::Compare {
+                    continue;
+                }
                 fields["$pins"].as_array_mut().expect("lookup pins").push(json!({"table": target, "id": id, "version": version}));
                 crate::tables_data::operations::link_positions::suspend(
                     tx, table_id, row, key, target, id, *version, fields,

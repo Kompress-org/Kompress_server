@@ -76,7 +76,7 @@ impl Groups {
     }
 }
 
-async fn quote(f: &Fixture) -> (Groups, i64) {
+async fn quote(f: &Fixture) -> (Groups, i64, i64) {
     f.enable(&["sales"]).await;
     let groups = Groups::new(f).await;
     f.define("customer", vec![column("name", "text")]).await;
@@ -104,7 +104,7 @@ async fn quote(f: &Fixture) -> (Groups, i64) {
         )
         .await;
     Groups::define_lines(f).await;
-    groups.line(f, invoice).await;
+    let line = groups.line(f, invoice).await;
     let rules = f
         .set_up(
             "sales_rules",
@@ -129,18 +129,20 @@ async fn quote(f: &Fixture) -> (Groups, i64) {
         ],
     )
     .await;
-    (groups, invoice)
+    (groups, invoice, line)
 }
 
 #[sqlx::test(migrations = false)]
-async fn quote_returned_to_draft_moves_both_sums(pool: sqlx::PgPool) {
+async fn restoring_a_quote_line_after_return_to_draft_moves_both_sums(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
-    let (groups, invoice) = quote(&f).await;
+    let (groups, invoice, line) = quote(&f).await;
     f.update("invoice", invoice, vec![("state", text("sent"))])
         .await;
     groups.move_product(&f).await;
     f.update("invoice", invoice, vec![("state", text("draft"))])
         .await;
+    assert_eq!(groups.totals(&f).await, ["5.00", "0.00"]);
+    assert!(f.restore("line", line).await);
     assert_eq!(groups.totals(&f).await, ["0.00", "5.00"]);
 }
 

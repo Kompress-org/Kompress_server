@@ -559,7 +559,6 @@ async fn ownership_is_explicit_and_never_orphans_live_rows() {
     f.freeze(&lines, line).await.unwrap();
     assert_refused(f.put(&lines, line, vec![("invoice", link_cell(second))]).await);
     f.unfreeze(&lines, line, "reopen").await.unwrap();
-    reconnect(&f, &lines, line).await;
     f.move_owned(&lines, line, "invoice", &orders, second).await;
     assert_eq!(f.read(&lines, line, "invoice").await, second.to_string());
     f.delete(&orders, first).await.unwrap();

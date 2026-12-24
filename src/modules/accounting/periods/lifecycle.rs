@@ -690,7 +690,7 @@ async fn reopen_accounting_period_attempt(
     .await
     .map_err(period_row_error)?;
     for period_id in reopened {
-        let reconnected = crate::tables_data::row_locks::release_lookups(
+        let released = crate::tables_data::row_locks::release_lookups(
             &mut tx, schema_id, &[crate::tables_data::row_locks::LookupHold::Period(period_id)],
         ).await?;
         crate::tables_data::row_locks::release_module_locks(
@@ -699,7 +699,7 @@ async fn reopen_accounting_period_attempt(
             "accounting",
             &period_lock_ref(period_id),
             Some(reopened_by_user_id),
-            reconnected,
+            released,
         )
         .await?;
     }
