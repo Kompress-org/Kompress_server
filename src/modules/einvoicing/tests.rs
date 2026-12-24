@@ -188,44 +188,33 @@ pub(super) mod database {
         }
     }
 
-    fn party(element: &str, via: &str) -> Vec<xml_api::XmlMappingNode> {
+    const PARTY_FIELDS: [&str; 9] = [
+        "Name", "Street", "City", "Postal code", "Country", "Registration ID", "VAT ID",
+        "Electronic address", "Electronic address scheme",
+    ];
+
+    fn party_column(party: &str, field: &str) -> String {
+        format!("{party} {}", field.to_lowercase())
+    }
+
+    fn party(element: &str, party: &str) -> Vec<xml_api::XmlMappingNode> {
         let path = |rest: &str| format!("cac:{element}/cac:Party/{rest}");
+        // As with linked nodes, imports leave the firm's own data alone.
+        let field = |rest: &str, name: &str, default: &str| xml_api::XmlMappingNode {
+            direction: xml_api::XmlDirection::Export.into(),
+            ..with_default(&path(rest), &party_column(party, name), default)
+        };
         vec![
-            linked(&path("cbc:EndpointID"), via, "Electronic address", ""),
-            linked(
-                &path("cbc:EndpointID/@schemeID"),
-                via,
-                "Electronic address scheme",
-                "0245",
-            ),
-            linked(&path("cac:PostalAddress/cbc:StreetName"), via, "Street", ""),
-            linked(&path("cac:PostalAddress/cbc:CityName"), via, "City", ""),
-            linked(
-                &path("cac:PostalAddress/cbc:PostalZone"),
-                via,
-                "Postal code",
-                "",
-            ),
-            linked(
-                &path("cac:PostalAddress/cac:Country/cbc:IdentificationCode"),
-                via,
-                "Country",
-                "",
-            ),
-            linked(&path("cac:PartyTaxScheme/cbc:CompanyID"), via, "VAT ID", ""),
+            field("cbc:EndpointID", "Electronic address", ""),
+            field("cbc:EndpointID/@schemeID", "Electronic address scheme", "0245"),
+            field("cac:PostalAddress/cbc:StreetName", "Street", ""),
+            field("cac:PostalAddress/cbc:CityName", "City", ""),
+            field("cac:PostalAddress/cbc:PostalZone", "Postal code", ""),
+            field("cac:PostalAddress/cac:Country/cbc:IdentificationCode", "Country", ""),
+            field("cac:PartyTaxScheme/cbc:CompanyID", "VAT ID", ""),
             constant(&path("cac:PartyTaxScheme/cac:TaxScheme/cbc:ID"), "VAT"),
-            linked(
-                &path("cac:PartyLegalEntity/cbc:RegistrationName"),
-                via,
-                "Name",
-                "",
-            ),
-            linked(
-                &path("cac:PartyLegalEntity/cbc:CompanyID"),
-                via,
-                "Registration ID",
-                "",
-            ),
+            field("cac:PartyLegalEntity/cbc:RegistrationName", "Name", ""),
+            field("cac:PartyLegalEntity/cbc:CompanyID", "Registration ID", ""),
         ]
     }
 
@@ -486,11 +475,6 @@ pub(super) mod database {
             } else if !node.repeat_table.is_empty() {
                 node.via_column = "Original invoice".into();
                 node.direction = xml_api::XmlDirection::Export.into();
-            } else if matches!(node.via_column.as_str(), "Seller" | "Buyer")
-                && matches!(node.column.as_str(), "Name" | "Street" | "City" | "Postal code")
-            {
-                node.column = format!("{} {}", node.via_column, node.column.to_lowercase());
-                node.via_column.clear();
             }
         }
         mapping
@@ -605,7 +589,7 @@ pub(super) mod database {
             source_link_column: link.into(),
             source_column: "Currency code".into(),
         };
-        let columns = columns
+        let mut columns: Vec<_> = columns
             .iter()
             .map(|(name, field_type)| {
                 let mode = |copied| if copied { td::LinkMode::Copied } else { td::LinkMode::Lookup }.into();
@@ -639,6 +623,20 @@ pub(super) mod database {
                 column
             })
             .collect();
+        if matches!(name, "einvoices" | "einvoice_credit_notes") {
+            for party in ["Seller", "Buyer"] {
+                for field in PARTY_FIELDS {
+                    columns.push(td::ColumnDefinition {
+                        name: party_column(party, field),
+                        linked_value: Some(td::LinkedValueDefinition {
+                            link_column: party.into(), source_column: field.into(),
+                            mode: td::LinkMode::Lookup.into(), overridable: false,
+                        }),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
         crate::table_definition::post_table_definition(
             db,
             td::PostTableDefinitionRequest {
@@ -683,8 +681,10 @@ pub(super) mod database {
             copy(name, "Original invoice", name, true);
         }
         for party in ["Seller", "Buyer"] {
-            for field in ["Name", "Street", "City", "Postal code"] {
-                copy(&format!("{party} {}", field.to_lowercase()), party, field, true);
+            for field in PARTY_FIELDS {
+                let name = party_column(party, field);
+                let editable = matches!(field, "Name" | "Street" | "City" | "Postal code");
+                copy(&name, "Original invoice", &name, editable);
             }
         }
         crate::table_definition::post_table_definition(db, td::PostTableDefinitionRequest {
@@ -967,6 +967,13 @@ pub(super) mod database {
         let mut exported: serde_json::Value =
             serde_json::from_str(&export_blueprint(&db, PROFILE).await).unwrap();
         exported["source_profile"] = "sk_efaktura".into();
+        for mapping in exported["profile"]["xml_mappings"].as_array().unwrap() {
+            if matches!(mapping["name"].as_str(), Some(MAPPING | CREDIT_NOTE_MAPPING | CORRECTION_MAPPING)) {
+                assert!(mapping["nodes"].as_array().unwrap().iter().any(|node| {
+                    node["column"] == "Buyer street" && node["direction"] == "export"
+                }));
+            }
+        }
         let channels = exported["profile"]["einvoicing"]["channels"].as_array().unwrap();
         assert_eq!(channels.iter().map(|channel| channel["name"].as_str().unwrap()).collect::<Vec<_>>(),
             [CHANNEL, CREDIT_NOTE_CHANNEL, CORRECTION_CHANNEL]);
@@ -1665,6 +1672,44 @@ pub(super) mod database {
             .await;
         }
         invoice
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn invoice_xml_holds_the_firm_address_until_unlock(pool: sqlx::PgPool) {
+        use crate::modules::xml::service as xml;
+        use crate::auth::rbac;
+        use crate::tables_data::operations::{freeze_row, row_lifecycle::unlock};
+
+        let (db, writer) = setup(&pool, &["xml", "einvoicing"]).await;
+        sqlx::query("UPDATE users SET role = 'accountant' WHERE id = $1")
+            .bind(writer.actor).execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO role_permissions (role, object, action) VALUES ('accountant', $1, 'read'), ('accountant', $1, 'update')",
+        ).bind(rbac::profile_object(PROFILE)).execute(&pool).await.unwrap();
+        if rbac::init_rbac(&pool).await.is_err() {
+            rbac::reload(&pool).await.unwrap();
+        }
+        build_preset(&db).await;
+        let invoice = fill_invoice(&db, PROFILE, "2020123456").await;
+        let template = xml::template(&db, PROFILE, MAPPING).await.unwrap();
+        let row = values(&db, PROFILE, "einvoices", invoice, &["row_revision", "Buyer"]).await;
+        let actor = Some(writer.actor);
+        let lock = freeze_row(&db, PROFILE, "einvoices", invoice, row[0].parse().unwrap(), actor, "").await.unwrap();
+        type_over(&db, "einvoice_parties", row[1].parse().unwrap(), &[("Street", "Nová 8")]).await;
+        assert_eq!(xml::export(&db, PROFILE, &template, invoice).await.unwrap(), EXPECTED);
+        let correction = insert(&db, PROFILE, "einvoice_corrections", &[
+            ("Number", "OP-1"), ("Issue date", "2027-01-10"), ("Original invoice", &invoice.to_string()),
+        ]).await;
+        let (_, preview) = unlock(&db, PROFILE, "einvoices", invoice, lock.row_revision, actor, "", None, "", false)
+            .await.unwrap();
+        unlock(&db, PROFILE, "einvoices", invoice, lock.row_revision, actor, "", None, &preview.preview_token, true)
+            .await.unwrap();
+        let live = xml::export(&db, PROFILE, &template, invoice).await.unwrap();
+        assert_eq!(live, EXPECTED.replace("Dlhá 2", "Nová 8"));
+        assert_eq!(values(&db, PROFILE, "einvoice_corrections", correction, &["Buyer street"]).await, ["Dlhá 2"]);
+        let (indexer, _receiver) = mpsc::channel(64);
+        let imported = xml::import(&db, &indexer, &writer, PROFILE, &template, &live).await.unwrap();
+        assert!(imported.record.is_some());
     }
 
     #[sqlx::test(migrations = false)]
