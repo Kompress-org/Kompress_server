@@ -213,41 +213,19 @@ async fn insert_during_save(
     assert_eq!(f.read("report", id, "total").await, "10.00");
 }
 
-async fn customer_with_report(f: &Fixture, table: &str, amount: ColumnDefinition) -> i64 {
+#[sqlx::test(migrations = false)]
+async fn report_inserted_while_saving_column_postings_sees_the_reposted_sum(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
     f.define("customer", vec![column("name", "text")]).await;
-    f.define(table, vec![column("customer", "link(customer)"), amount.clone()]).await;
+    f.define("wallet", vec![column("customer", "link(customer)"), balance("balance")]).await;
     f.define("report", vec![column("customer", "link(customer)"), money("total")]).await;
     f.formula(
         "report",
         "total",
-        &format!(r#"(steel_related_aggregate "sum" "{table}" "{}" "customer")"#, amount.name),
+        r#"(steel_related_aggregate "sum" "wallet" "balance" "customer")"#,
     )
     .await;
-    f.insert("customer", vec![("name", text("Alice"))]).await
-}
-
-#[sqlx::test(migrations = false)]
-async fn report_inserted_while_saving_live_when_locked_sees_the_caught_up_sum(pool: sqlx::PgPool) {
-    let f = Fixture::new(pool).await;
-    let customer = customer_with_report(&f, "invoice", money("paid")).await;
-    f.define("payment", vec![column("invoice", "link(invoice)"), money("amount")]).await;
-    f.formula(
-        "invoice",
-        "paid",
-        r#"(steel_related_aggregate "sum" "payment" "amount" "payment")"#,
-    )
-    .await;
-    let invoice = f.insert("invoice", vec![("customer", link(customer))]).await;
-    f.lock("invoice", invoice, RowLockLevel::Frozen, vec![]).await;
-    f.insert("payment", vec![("invoice", link(invoice)), ("amount", eur("10"))]).await;
-    assert_eq!(f.read("invoice", invoice, "paid").await, "0.00");
-    insert_during_save(&f, customer, f.choose("invoice", &["paid"])).await;
-}
-
-#[sqlx::test(migrations = false)]
-async fn report_inserted_while_saving_column_postings_sees_the_reposted_sum(pool: sqlx::PgPool) {
-    let f = Fixture::new(pool).await;
-    let customer = customer_with_report(&f, "wallet", balance("balance")).await;
+    let customer = f.insert("customer", vec![("name", text("Alice"))]).await;
     f.define("payment", vec![column("wallet", "link(wallet)"), money("amount")]).await;
     let wallet = f.insert("wallet", vec![("customer", link(customer))]).await;
     f.insert("payment", vec![("wallet", link(wallet)), ("amount", eur("10"))]).await;

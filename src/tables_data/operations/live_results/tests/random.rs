@@ -166,10 +166,9 @@ fn verify(before: &Rows, after: &Rows, step: Option<Step>) {
             let previous = before.get(&(table, id));
             let old = |name: &str| previous.unwrap().get(name);
             let check = |name: &str, expected: Option<i64>| {
-                let waits = row.frozen && !(table == Invoice && matches!(name, "paid" | "unpaid"));
                 assert_eq!(
                     row.get(name),
-                    if waits { old(name) } else { expected },
+                    if row.frozen { old(name) } else { expected },
                     "{table:?} {id} {name}"
                 );
             };
@@ -355,7 +354,6 @@ async fn schema(f: &Fixture) {
         r#"(decimal-sub (steel_get_column "total") (steel_get_column "paid"))"#,
     )
     .await;
-    f.choose("invoice", &["paid", "unpaid"]).await.unwrap();
     let root = f.insert("root", vec![("number", int(1))]).await;
     for i in 1..=3 {
         let product = f.insert("product", vec![("price", int(i * 100))]).await;
@@ -424,11 +422,17 @@ fn generate(rng: &mut Rng, rows: &Rows, missing: &BTreeMap<i64, i64>) -> Step {
     use Step::*;
     let ids = |table| active(rows, table).map(|(id, _)| id).collect::<Vec<_>>();
     let lines = ids(Line);
-    let payments = ids(Payment);
+    let payments = active(rows, Payment)
+        .filter(|(_, payment)| !rows[&(Invoice, payment.input("invoice"))].frozen)
+        .map(|(id, _)| id)
+        .collect::<Vec<_>>();
     let leaves = ids(Leaf);
     let value = rng.next(9) as i64 + 1;
     let line = rng.pick(&lines);
-    let invoice = rng.pick(&ids(Invoice));
+    let invoices = active(rows, Invoice)
+        .filter(|(_, row)| !row.frozen)
+        .map(|(id, _)| id)
+        .collect::<Vec<_>>();
     let vat = rng.pick(&ids(Vat));
     let product = rng.pick(&ids(Product));
     let mut steps = vec![
@@ -437,8 +441,10 @@ fn generate(rng: &mut Rng, rows: &Rows, missing: &BTreeMap<i64, i64>) -> Step {
         Edit(Line, line, value),
         Edit(Vat, vat, 5 * value),
         Manual(line, 100 * value),
-        Pay(invoice, value * 20),
     ];
+    if !invoices.is_empty() {
+        steps.push(Pay(rng.pick(&invoices), value * 20));
+    }
     if lines.len() < 12 {
         steps.push(AddLine(vat, product, value));
     }
