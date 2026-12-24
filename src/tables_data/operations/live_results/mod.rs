@@ -34,8 +34,8 @@ pub(super) use readers::Readers;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Local {
-    Done { unchanged_linked_values: BTreeSet<String> },
-    Inputs,
+    Done(BTreeSet<String>),
+    Inputs(BTreeSet<String>),
     All,
 }
 
@@ -69,7 +69,7 @@ impl Change {
             changed: Changed::Whole,
             previous: BTreeMap::new(),
             lookup_only: false,
-            local: Local::Done { unchanged_linked_values: BTreeSet::new() },
+            local: Local::Done(BTreeSet::new()),
         }
     }
 
@@ -89,7 +89,7 @@ impl Change {
             changed: Changed::Columns(columns),
             previous,
             lookup_only: false,
-            local: Local::Done { unchanged_linked_values: BTreeSet::new() },
+            local: Local::Done(BTreeSet::new()),
         }
     }
 
@@ -102,7 +102,7 @@ impl Change {
         lookup_only: bool,
         unchanged_linked_values: BTreeSet<String>,
     ) -> Result<Vec<Self>, Status> {
-        self.local = Local::Done { unchanged_linked_values };
+        self.local = Local::Done(unchanged_linked_values);
         self.lookup_only = lookup_only;
         let mut changes = Vec::new();
         let mut recorded = false;
@@ -128,7 +128,7 @@ impl Change {
     }
 
     fn inputs(table: i64, row: i64, columns: BTreeSet<String>, before: &PhysicalRow<Cell>) -> Self {
-        Self { local: Local::Inputs, ..Self::updated(table, row, columns, before) }
+        Self { local: Local::Inputs(BTreeSet::new()), ..Self::updated(table, row, columns, before) }
     }
 
     fn balance((table, row, column): (i64, i64, String)) -> Self {
@@ -138,7 +138,7 @@ impl Change {
             changed: Changed::Columns(BTreeSet::from([column])),
             previous: BTreeMap::new(),
             lookup_only: false,
-            local: Local::Inputs,
+            local: Local::Inputs(BTreeSet::new()),
         }
     }
 }
@@ -201,7 +201,7 @@ async fn take(tx: &mut Transaction<'_, Postgres>) -> Result<Vec<Change>, Status>
             previous: previous.into_iter().flat_map(|ids| ids.0)
                 .map(|(name, id)| (name, BTreeSet::from([id]))).collect(),
             lookup_only: false,
-            local: if all { Local::All } else { Local::Inputs },
+            local: if all { Local::All } else { Local::Inputs(BTreeSet::new()) },
         });
     }
     for (table, rows) in released {
