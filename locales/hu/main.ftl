@@ -2624,6 +2624,7 @@ server-row-currency-source-changed = A(z) „{ $v0 }” pénzneme mentés közbe
 server-row-currency-source-final = A(z) „{ $v0 }” nem módosítható: a(z) „{ $v1 }” sorai már ezt a pénznemet használják. Hozzon létre új sort.
 server-row-currency-removal = A(z) „{ $v0 }” nem távolítható el: a(z) „{ $v1 }” tábla „{ $v2 }” oszlopa a pénzneme miatt függ tőle. A kaszkádolt törlés még nem támogatott.
 server-row-currency-not-text = A(z) „{ $v0 }” értékének pénznemkódnak kell lennie.
+server-ledger-group = A tételnek és az áfasorának ugyanahhoz a bizonylathoz kell tartoznia.
 server-ledger-override-type = Kézi összeg csak pénzösszegeket tartalmazó naplóhoz adható meg.
 server-ledger-decision-stale = A napló megváltozott. Töltse be újra a sort, és ellenőrizze az egyenleget.
 server-ledger-decision-money = Adja meg az összeget a napló pénznemében, vagy válassza az automatikus számítást.

@@ -524,6 +524,11 @@ impl<'a> ParsedWrite<'a> {
                 None => row_currency::currency_for_write(tx, schema.id, &effective, &mapping.row_currency)
                     .await?.ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-1fe38155b1a7"))?,
             };
+            if let Some(old) = existing && let Some(source) = mapping.row_currency.amount_source()
+                && old.data.get(&source.link_column).and_then(Cell::link_id) != effective.get(&source.link_column).and_then(Cell::link_id)
+            {
+                posting::guard_group_move(tx, schema.id, old.id, &source.link_column).await?;
+            }
             if let Some(Cell::Money(old)) = previous.and_then(|row| row.get(name))
                 && old.currency().iso_alpha_code != currency
             {

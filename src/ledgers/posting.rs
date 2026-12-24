@@ -196,6 +196,19 @@ pub(crate) async fn record_declared(
             ));
         }
 
+        if definition.same_currency_source {
+            let from = source_row_currency.amount_source().ok_or_else(group_error)?;
+            let mappings = load_table_column_mappings(&mut **tx, link.linked_table_id, &[])
+                .await.map_err(crate::error::internal)?;
+            let to = mappings.iter().find(|c| c.id == target_column.id)
+                .and_then(|c| c.row_currency.amount_source()).ok_or_else(group_error)?;
+            if from.source_column != to.source_column
+                || crate::column_types::row_currency::linked_table_of(&mut **tx, table_definition_id, &from.link_column).await?
+                    != crate::column_types::row_currency::linked_table_of(&mut **tx, link.linked_table_id, &to.link_column).await?
+            {
+                return Err(group_error());
+            }
+        }
         let date_id = if posting.kind == PostingKind::Enum {
             let date = definition.date_column.as_str();
             let usable = columns.iter().any(|column| {
@@ -228,13 +241,14 @@ pub(crate) async fn record_declared(
 
         sqlx::query!(
             "INSERT INTO table_definition_ledger_postings
-                 (source_column_id, link_column_id, target_column_id, date_column_id, direction)
-             VALUES ($1, $2, $3, $4, $5)",
+                 (source_column_id, link_column_id, target_column_id, date_column_id, direction, same_currency_source)
+             VALUES ($1, $2, $3, $4, $5, $6)",
             source_id,
             link.column_id,
             target_column.id,
             date_id,
             posting.direction.as_str(),
+            definition.same_currency_source,
         )
         .execute(&mut **tx)
         .await
@@ -284,8 +298,8 @@ pub(crate) async fn copy_tables(
     let (originals, copies): (Vec<i64>, Vec<i64>) = tables.iter().copied().unzip();
     sqlx::query!(
         "INSERT INTO table_definition_ledger_postings
-             (source_column_id, link_column_id, target_column_id, date_column_id, direction)
-         SELECT copy_source.id, copy_link.id, copy_target.id, copy_date.id, posting.direction
+             (source_column_id, link_column_id, target_column_id, date_column_id, direction, same_currency_source)
+         SELECT copy_source.id, copy_link.id, copy_target.id, copy_date.id, posting.direction, posting.same_currency_source
          FROM table_definition_ledger_postings posting
          JOIN table_definition_columns source ON source.id = posting.source_column_id
          JOIN table_definition_columns link ON link.id = posting.link_column_id
@@ -348,7 +362,7 @@ pub(crate) async fn details(
 ) -> Result<HashMap<(i64, String), Vec<LedgerPostingDefinition>>, Status> {
     let rows = sqlx::query!(
         r#"SELECT source.table_definition_id, source.display_name AS source_column, link.display_name AS link_column,
-                target.display_name AS target_column, date_column.display_name AS "date_column?", posting.direction
+                target.display_name AS target_column, date_column.display_name AS "date_column?", posting.direction, posting.same_currency_source
          FROM table_definition_ledger_postings posting
          JOIN table_definition_columns source ON source.id = posting.source_column_id
          JOIN table_definition_columns link ON link.id = posting.link_column_id
@@ -370,6 +384,7 @@ pub(crate) async fn details(
             link_column: row.link_column,
             target_column: row.target_column,
             date_column: row.date_column.unwrap_or_default(),
+            same_currency_source: row.same_currency_source,
             direction,
         });
     }
@@ -384,7 +399,7 @@ pub(crate) async fn export(
 ) -> Result<Vec<LedgerPostingContract>, Status> {
     let rows = sqlx::query!(
         r#"SELECT source.display_name AS source_column, link.display_name AS link_column, target.display_name AS target_column,
-                date_column.display_name AS "date_column?", posting.direction
+                date_column.display_name AS "date_column?", posting.direction, posting.same_currency_source
          FROM table_definition_ledger_postings posting
          JOIN table_definition_columns source ON source.id = posting.source_column_id
          JOIN table_definition_columns link ON link.id = posting.link_column_id
@@ -400,6 +415,7 @@ pub(crate) async fn export(
     rows.into_iter()
         .map(|row| {
             Ok(LedgerPostingContract {
+                same_currency_source: row.same_currency_source,
                 source_column: row.source_column,
                 link_column: row.link_column,
                 target_column: row.target_column,
@@ -423,12 +439,13 @@ pub(crate) struct LedgerPosting {
     pub(crate) target_table: i64,
     pub(crate) target: String,
     date: Option<String>,
+    shared_parent: Option<(String, String)>,
 }
 
 impl LedgerPosting {
     /// The columns of the posting row it reads.
     pub(crate) fn row_columns(&self) -> impl Iterator<Item = &str> {
-        [Some(&self.source), Some(&self.link), self.date.as_ref()]
+        [Some(&self.source), Some(&self.link), self.date.as_ref(), self.shared_parent.as_ref().map(|(link, _)| link)]
             .into_iter()
             .flatten()
             .map(String::as_str)
@@ -443,7 +460,8 @@ pub(crate) async fn load(
     let rows = sqlx::query!(
         r#"SELECT source.id, source.physical_name AS source, source.field_type, link.physical_name AS link,
                 target.table_definition_id AS target_table, target.physical_name AS target,
-                date_column.physical_name AS "date?", posting.direction
+                date_column.physical_name AS "date?", posting.direction, posting.same_currency_source,
+                source.currency_source_link AS "source_parent?", target.currency_source_link AS "target_parent?"
          FROM table_definition_ledger_postings posting
          JOIN table_definition_columns source ON source.id = posting.source_column_id
          JOIN table_definition_columns link ON link.id = posting.link_column_id
@@ -464,6 +482,11 @@ pub(crate) async fn load(
             let direction =
                 LedgerPostingDirection::parse_str(&row.direction).map_err(crate::error::internal)?;
             Ok(LedgerPosting {
+                shared_parent: if row.same_currency_source {
+                    Some(row.source_parent.zip(row.target_parent).ok_or_else(group_error)?)
+                } else {
+                    None
+                },
                 origin: ContributionOrigin::Posting(row.id),
                 kind,
                 direction,
@@ -543,6 +566,34 @@ pub(crate) fn effects(row: &PhysicalRow<Cell>, postings: &[LedgerPosting]) -> Re
     Ok(effects)
 }
 
+fn group_error() -> Status {
+    crate::i18n::status(Code::FailedPrecondition, "server-ledger-group")
+}
+
+/// The intermediate row may not move away from its lines. This includes
+/// draft lines whose empty or zero amount has no contribution yet.
+pub(crate) async fn guard_group_move(
+    tx: &mut Transaction<'_, Postgres>, table: i64, row: i64, parent: &str,
+) -> Result<(), Status> {
+    let links: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT DISTINCT link.table_definition_id, link.physical_name
+         FROM table_definition_ledger_postings p
+         JOIN table_definition_columns link ON link.id = p.link_column_id
+         JOIN table_definition_columns target ON target.id = p.target_column_id
+         WHERE p.same_currency_source AND target.table_definition_id = $1 AND target.currency_source_link = $2",
+    ).bind(table).bind(parent).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    for (source, link) in links {
+        let relation = crate::catalog::shared::table_source::load(&mut **tx, source).await?;
+        let sql = format!("SELECT EXISTS (SELECT 1 FROM {} WHERE {} = $1 AND NOT deleted)",
+            relation.read_sql(), crate::catalog::shared::schema_qualifier::quote_identifier(&link));
+        if sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql)).bind(row)
+            .fetch_one(&mut **tx).await.map_err(crate::error::internal)? {
+            return Err(group_error());
+        }
+    }
+    Ok(())
+}
+
 async fn reconcile_column(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
@@ -555,6 +606,18 @@ async fn reconcile_column(
     postings: &[LedgerPosting],
     touched: &mut BTreeSet<TouchedTarget>,
 ) -> Result<(), Status> {
+    for posting in postings {
+        let Some((source, target)) = &posting.shared_parent else { continue };
+        let Some(id) = row.get(&posting.link).and_then(Cell::link_id) else { continue };
+        let owner = row.get(source).and_then(Cell::link_id).ok_or_else(group_error)?;
+        let relation = crate::catalog::shared::table_source::load(&mut **tx, posting.target_table).await?;
+        let sql = format!("SELECT {} FROM {} WHERE id = $1 AND NOT deleted AND ({}) FOR KEY SHARE",
+            crate::catalog::shared::schema_qualifier::quote_identifier(target),
+            relation.physical_relation(), relation.scope_predicate());
+        let target_owner = sqlx::query_scalar::<_, Option<i64>>(sqlx::AssertSqlSafe(sql))
+            .bind(id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?.flatten();
+        if target_owner != Some(owner) { return Err(group_error()) }
+    }
     let effects = effects(row, postings)?;
     match kind {
         PostingKind::Quantity => {

@@ -507,6 +507,7 @@ mod tests {
             },
         });
         amount.ledger_postings.push(LedgerPostingDeclaration {
+            same_currency_source: false,
             link_column: "Date".into(), target_column: "Date".into(), date_column: Some("Date".into()),
             direction: Default::default(),
         });

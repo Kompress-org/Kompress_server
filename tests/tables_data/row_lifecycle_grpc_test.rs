@@ -1971,6 +1971,7 @@ async fn correcting_a_receipt_and_selected_sales_checks_only_the_final_balances(
         projected("product", "goods", "name", LinkMode::Copied),
         ColumnDefinition {
             ledger_postings: vec![LedgerPostingDefinition {
+                same_currency_source: false,
                 link_column: "goods".into(), target_column: "stock".into(),
                 direction: LedgerPostingDirection::Subtract.into(), date_column: String::new(),
             }],

@@ -4165,6 +4165,7 @@ async fn issued_lines_keep_distinct_movements_for_the_same_product_version() {
         column("goods", "link(goods)"),
         ColumnDefinition {
             ledger_postings: vec![LedgerPostingDefinition {
+                same_currency_source: false,
                 link_column: "goods".into(), target_column: "stock".into(),
                 date_column: String::new(), direction: LedgerPostingDirection::Add.into(),
             }],

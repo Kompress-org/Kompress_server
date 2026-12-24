@@ -75,6 +75,7 @@ pub(crate) struct ProjectionContract {
 /// points at, in display names; the target is named within that table.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 pub(crate) struct LedgerPostingContract {
+    pub same_currency_source: bool,
     pub source_column: String,
     pub link_column: String,
     pub target_column: String,

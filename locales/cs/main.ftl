@@ -2624,6 +2624,7 @@ server-row-currency-source-changed = Měna ve sloupci „{ $v0 }“ se během uk
 server-row-currency-source-final = Sloupec „{ $v0 }“ nelze změnit: řádky v tabulce „{ $v1 }“ už tuto měnu používají. Vytvořte nový řádek.
 server-row-currency-removal = „{ $v0 }“ nelze odstranit: sloupec „{ $v2 }“ v tabulce „{ $v1 }“ na něm závisí kvůli měně. Kaskádové mazání zatím není podporováno.
 server-row-currency-not-text = Měna ve sloupci „{ $v0 }“ musí být kód měny.
+server-ledger-group = Položka a její řádek DPH musí patřit ke stejnému dokladu.
 server-ledger-override-type = Ruční částku lze zadat pouze u peněžního deníku.
 server-ledger-decision-stale = Deník se změnil. Znovu načtěte řádek a zkontrolujte zůstatek.
 server-ledger-decision-money = Zadejte částku v měně deníku nebo vyberte automatický výpočet.

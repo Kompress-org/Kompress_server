@@ -2624,6 +2624,7 @@ server-row-currency-source-changed = The currency in '{ $v0 }' changed while sav
 server-row-currency-source-final = '{ $v0 }' cannot change: rows in '{ $v1 }' already use this currency. Create a new row instead.
 server-row-currency-removal = Cannot remove '{ $v0 }': '{ $v2 }' in table '{ $v1 }' depends on it for its currency. Cascade delete is not supported yet.
 server-row-currency-not-text = The currency in '{ $v0 }' must be a currency code.
+server-ledger-group = The line and its VAT row must belong to the same document.
 server-ledger-override-type = Manual ledger amounts require a money ledger.
 server-ledger-decision-stale = The ledger has changed. Reload the row and review the balance again.
 server-ledger-decision-money = Enter an amount in the ledger currency or choose Automatic.

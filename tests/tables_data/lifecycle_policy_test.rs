@@ -662,6 +662,7 @@ async fn delivery_can_reference_a_locked_line_but_cannot_post_into_its_owned_sto
             column(link, &format!("link({target})")),
             ColumnDefinition {
                 ledger_postings: vec![LedgerPostingDefinition {
+                    same_currency_source: false,
                     link_column: link.into(),
                     target_column: balance.into(),
                     date_column: String::new(),
@@ -983,6 +984,7 @@ async fn ledger_movements_keep_the_owners_business_clock_and_history_unchanged()
         column("bin", "link(bins)"),
         ColumnDefinition {
             ledger_postings: vec![LedgerPostingDefinition {
+                same_currency_source: false,
                 link_column: "bin".into(),
                 target_column: "stock".into(),
                 date_column: String::new(),
@@ -1383,6 +1385,7 @@ pub(super) async fn ledger_goods(fixture: &Fixture) -> (ResolvedTable, String, i
     let ledger = |item: ColumnDefinition| ColumnDefinition { quantity_ledger: true, ..item };
     let posting = |item: ColumnDefinition, target: &str| ColumnDefinition {
         ledger_postings: vec![LedgerPostingDefinition {
+            same_currency_source: false,
             link_column: "goods".into(),
             target_column: target.into(),
             date_column: String::new(),
@@ -1757,6 +1760,7 @@ async fn locking_and_unlocking_do_not_create_versions_or_allow_locked_postings()
                 column("goods", &format!("link({goods})")),
                 ColumnDefinition {
                     ledger_postings: vec![LedgerPostingDefinition {
+                        same_currency_source: false,
                         link_column: "goods".to_string(),
                         target_column: "stock".to_string(),
                         date_column: String::new(),
@@ -1968,6 +1972,7 @@ async fn frozen_invoice_ledger_requires_selected_columns() {
                 column("invoice", &format!("link({invoices})")),
                 ColumnDefinition {
                     ledger_postings: vec![LedgerPostingDefinition {
+                        same_currency_source: false,
                         link_column: "invoice".to_string(),
                         target_column: "paid_amount".to_string(),
                         date_column: String::new(),

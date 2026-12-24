@@ -36,6 +36,7 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
 fn posting(name: &str, field_type: &str, target: &str, date: &str) -> ColumnDefinition {
     ColumnDefinition {
         ledger_postings: vec![LedgerPostingDefinition {
+            same_currency_source: false,
             link_column: "goods".to_string(),
             target_column: target.to_string(),
             date_column: date.to_string(),
@@ -425,6 +426,7 @@ async fn one_column_posts_into_several_ledgers(pool: sqlx::PgPool) {
     .await
     .unwrap();
     let into = |target: &str| LedgerPostingDefinition {
+        same_currency_source: false,
         link_column: "goods".to_string(),
         target_column: target.to_string(),
         date_column: String::new(),
@@ -578,6 +580,7 @@ async fn postings_are_checked_when_declared(pool: sqlx::PgPool) {
                 date(true),
                 ColumnDefinition {
                     ledger_postings: vec![LedgerPostingDefinition {
+                        same_currency_source: false,
                         link_column: "goods".to_string(),
                         target_column: "state".to_string(),
                         date_column: "moved_on".to_string(),
@@ -593,6 +596,7 @@ async fn postings_are_checked_when_declared(pool: sqlx::PgPool) {
                 link(),
                 ColumnDefinition {
                     ledger_postings: vec![LedgerPostingDefinition {
+                        same_currency_source: false,
                         link_column: "goods".to_string(),
                         target_column: "stock".to_string(),
                         date_column: String::new(),
@@ -662,6 +666,7 @@ async fn subtract_posting_flips_sign_and_recomputes_target_derived_columns(pool:
 
     let card_link = || column("card", "link(card)");
     let posting_to = |target: &str, direction: LedgerPostingDirection| LedgerPostingDefinition {
+        same_currency_source: false,
         link_column: "card".to_string(),
         target_column: target.to_string(),
         date_column: String::new(),
@@ -962,6 +967,7 @@ async fn ledger_postings_and_repost_work_through_projected_link_column(pool: sql
             column_id,
             expected_row_version: row_version,
             ledger_postings: vec![LedgerPostingDefinition {
+                same_currency_source: false,
                 link_column: "goods".to_string(),
                 target_column: "stock".to_string(),
                 date_column: String::new(),

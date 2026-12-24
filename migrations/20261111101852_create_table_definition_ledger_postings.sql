@@ -10,6 +10,7 @@ CREATE TABLE table_definition_ledger_postings (
     date_column_id BIGINT REFERENCES table_definition_columns(id),
     -- Quantity ledger targets only: 'add' posts x, 'subtract' posts -x.
     direction TEXT NOT NULL DEFAULT 'add' CHECK (direction IN ('add', 'subtract')),
+    same_currency_source BOOLEAN NOT NULL DEFAULT FALSE,
     PRIMARY KEY (source_column_id, link_column_id, target_column_id)
 );
 

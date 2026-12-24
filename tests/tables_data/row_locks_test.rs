@@ -473,6 +473,7 @@ async fn goods_and_moves(fixture: &Fixture) -> (String, String) {
                 column("goods", &format!("link({goods})")),
                 ColumnDefinition {
                     ledger_postings: vec![LedgerPostingDefinition {
+                        same_currency_source: false,
                         link_column: "goods".to_string(),
                         target_column: "stock".to_string(),
                         date_column: String::new(),
