@@ -21,7 +21,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
 
-use sqlx::{Postgres, Transaction};
+use sqlx::{Acquire, Postgres, Transaction};
+use crate::error::internal;
+use crate::tables_data::row_locks::{self, TreeRows};
 use tonic::Status;
 use uuid::Uuid;
 
@@ -150,6 +152,102 @@ pub(crate) async fn catch_up(
     released: Vec<(i64, Vec<i64>)>,
     actor: Option<Uuid>,
 ) -> Result<(), Status> {
+    calculate(tx, released, actor, &mut Review::default()).await
+}
+
+/// Reconnect every eligible row together. Probe the normal suspension trigger
+/// first so version history can still read the old values of changed rows.
+pub(crate) async fn unlock(
+    tx: &mut Transaction<'_, Postgres>,
+    released: TreeRows,
+    actor: Option<Uuid>,
+    review: &mut Review<'_>,
+) -> Result<(), Status> {
+    let mut groups = BTreeMap::<i64, BTreeSet<i64>>::new();
+    for (table, ids) in released {
+        groups.entry(table).or_default().extend(ids);
+    }
+    let mut held = Vec::new();
+    let mut released = Vec::new();
+    for (table, ids) in groups {
+        let ids = ids.into_iter().collect::<Vec<_>>();
+        let rows: Vec<i64> = sqlx::query_scalar(
+            "SELECT row_id FROM table_row_lookup_suspensions h
+             WHERE table_definition_id = $1 AND row_id = ANY($2)
+               AND (lookup_values -> '$holds' <@ $3)
+               AND EXISTS (SELECT 1 FROM active_table_definitions WHERE id = $1 AND schema_id = h.schema_id)
+               AND NOT EXISTS (SELECT 1 FROM table_row_locks l
+                               WHERE l.schema_id = h.schema_id AND l.table_definition_id = $1 AND l.row_id = h.row_id)
+             ORDER BY row_id FOR UPDATE",
+        ).bind(table).bind(&ids).bind(serde_json::json!([row_locks::LookupHold::Manual]))
+            .fetch_all(&mut **tx).await.map_err(internal)?;
+        if !rows.is_empty() {
+            let source = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
+            let open = row_locks::open_rows(tx, &source, table, &rows).await?;
+            if !open.is_empty() {
+                held.push((table, open));
+            }
+        }
+        released.push((table, ids));
+    }
+    if !held.is_empty() {
+        let mut saved = BTreeMap::new();
+        for (table, ids) in &held {
+            saved.insert(*table, row_locks::lookup_values(tx, *table, ids).await?);
+        }
+        let mut probe = tx.begin().await.map_err(internal)?;
+        sqlx::query("SELECT * FROM public.take_live_changes()").execute(&mut *probe).await.map_err(internal)?;
+        reconnect(&mut probe, &held).await?;
+        let mut columns = BTreeMap::new();
+        // A formula can read a linked field directly, with no projected column.
+        let mut probe_review = Review { changed: Some(&mut columns), ..Default::default() };
+        follow(&mut probe, Vec::new(), &BTreeSet::new(), actor, None, &mut probe_review).await?;
+        let mut renamed = BTreeMap::new();
+        for (table, ids) in &held {
+            let live = row_locks::lookup_values(&mut probe, *table, ids).await?;
+            for (key, before) in &saved[table].outputs {
+                if live.outputs.get(key) != Some(before) {
+                    columns.entry((*table, key.0)).or_default().insert(key.1.clone());
+                }
+            }
+            for (key, before) in &saved[table].labels {
+                let Some(after) = live.labels.get(key) else { continue };
+                if before != after {
+                    let (id, name, target) = key;
+                    columns.entry((*table, *id)).or_default().insert(name.clone());
+                    renamed.entry((*table, *id)).or_insert_with(Vec::new)
+                        .push((name.clone(), *target, before.clone(), after.clone()));
+                }
+            }
+        }
+        probe.rollback().await.map_err(internal)?;
+        columns.retain(|(table, id), _| held.iter().any(|(t, ids)| t == table && ids.binary_search(id).is_ok()));
+        if !columns.is_empty() {
+            review.required = true;
+            Box::pin(super::ledger_review::before_unlock(tx, &columns, renamed, actor, review.effects.as_deref_mut())).await?;
+        }
+        reconnect(tx, &held).await?;
+    }
+    review.unlocking = true;
+    let result = calculate(tx, released, actor, review).await;
+    review.unlocking = false;
+    result
+}
+
+async fn reconnect(tx: &mut Transaction<'_, Postgres>, held: &TreeRows) -> Result<(), Status> {
+    for (table, ids) in held {
+        sqlx::query("DELETE FROM table_row_lookup_suspensions WHERE table_definition_id = $1 AND row_id = ANY($2)")
+            .bind(table).bind(ids).execute(&mut **tx).await.map_err(internal)?;
+    }
+    Ok(())
+}
+
+async fn calculate(
+    tx: &mut Transaction<'_, Postgres>,
+    released: TreeRows,
+    actor: Option<Uuid>,
+    review: &mut Review<'_>,
+) -> Result<(), Status> {
     let tables = released.iter().map(|(table, _)| *table).collect::<Vec<_>>();
     let active: Vec<i64> = sqlx::query_scalar(
         "SELECT id FROM active_table_definitions WHERE id = ANY($1)",
@@ -174,7 +272,7 @@ pub(crate) async fn catch_up(
             local: Local::All,
         });
     }
-    follow(tx, changes, &BTreeSet::new(), actor, None, &mut Review::default()).await.map(|_| ())
+    follow(tx, changes, &BTreeSet::new(), actor, None, review).await.map(|_| ())
 }
 
 /// Drain exactly the writes made since the last step, including trigger and
@@ -243,10 +341,12 @@ pub(super) fn document(table: i64, row: i64, owners: Option<&crate::tables_data:
 /// One edit may run the graph again after a callback. Keep its decision and
 /// first snapshots through the last round.
 #[derive(Default)]
-pub(super) struct Review<'a> {
+pub(crate) struct Review<'a> {
     pub document: Option<TouchedTarget>,
-    pub effects: Option<&'a mut super::ledger_review::Effects>,
+    pub(super) effects: Option<&'a mut super::ledger_review::Effects>,
     pub required: bool,
+    pub(super) unlocking: bool,
+    pub(super) changed: Option<&'a mut BTreeMap<TouchedTarget, BTreeSet<String>>>,
     pub rate_changes: Option<Vec<crate::modules::accounting::posting::AmountChange>>,
 }
 

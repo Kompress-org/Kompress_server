@@ -370,6 +370,7 @@ async fn financial_reports_use_catalogue_fields_and_preserve_saved_sources_after
         &pool,
         ReopenAccountingPeriodRequest {
             period_id: period.id,
+            ..Default::default()
         },
         actor,
     )
@@ -938,7 +939,7 @@ async fn financial_reports_combine_months_and_track_every_saved_period_generatio
     );
     reopen_accounting_period(
         &pool,
-        ReopenAccountingPeriodRequest { period_id: last.id },
+        ReopenAccountingPeriodRequest { period_id: last.id, ..Default::default() },
         actor,
     )
     .await
@@ -1134,6 +1135,7 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
     };
     let reopen = ReopenAccountingPeriodRequest {
         period_id: annual.id,
+        ..Default::default()
     };
     let request = query(&profile, annual.id);
     service
@@ -1573,6 +1575,7 @@ async fn all_zero_profit_loss_balances_record_a_run_without_empty_journals() {
         &pool,
         ReopenAccountingPeriodRequest {
             period_id: annual.id,
+            ..Default::default()
         },
         actor,
     )
@@ -1737,6 +1740,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
         &pool,
         ReopenAccountingPeriodRequest {
             period_id: annual.id,
+            ..Default::default()
         },
         accountant,
     )
@@ -1841,6 +1845,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
         &pool,
         ReopenAccountingPeriodRequest {
             period_id: annual.id,
+            ..Default::default()
         },
         accountant,
     )

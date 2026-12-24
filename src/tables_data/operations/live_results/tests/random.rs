@@ -153,7 +153,6 @@ enum Step {
     Delete(Table, i64),
     Lock(Table, i64),
     Unlock(Table, i64),
-    RestoreLookups(i64),
     Manual(i64, i64),
     Automatic(i64),
     RemoveLeaf(i64, i64),
@@ -185,7 +184,8 @@ fn verify(before: &Rows, after: &Rows, step: Option<Step>) {
                 Product | Payment | Leaf => {}
                 Quote | Line => {
                     let current = after[&(Product, row.input("product"))].input("price");
-                    let price = if row.held || table == Quote && previous.is_some() {
+                    if table == Line { assert_eq!(row.held, row.frozen, "line {id}"); }
+                    let price = if row.frozen || table == Quote && previous.is_some() {
                         old("price").unwrap()
                     } else {
                         current
@@ -467,10 +467,6 @@ fn generate(rng: &mut Rng, rows: &Rows, missing: &BTreeMap<i64, i64>) -> Step {
     if !manual.is_empty() {
         steps.push(Automatic(rng.pick(&manual)));
     }
-    let held = candidates(|r| r.held && !r.frozen);
-    if !held.is_empty() {
-        steps.push(RestoreLookups(rng.pick(&held)));
-    }
     for table in [Invoice, Vat, Line, Root] {
         let id = rng.pick(&ids(table));
         steps.push(if rows[&(table, id)].frozen {
@@ -530,7 +526,6 @@ async fn apply(f: &Fixture, step: Step, missing: &mut BTreeMap<i64, i64>) -> Res
         Delete(table, id) => f.delete(table.name(), id).await,
         Lock(table, id) => f.lock(table.name(), id, RowLockLevel::Frozen, vec![]).await,
         Unlock(table, id) => f.unlock(table.name(), id).await,
-        RestoreLookups(id) => assert!(f.restore("line", id).await),
         Manual(id, value) => {
             let input = CellWrite {
                 operation: Some(Operation::Manual(CellValue {

@@ -420,7 +420,7 @@ async fn period_close_freezes_posted_sources_and_reopen_keeps_other_holders() {
     fixture.hold("invoices", held, "holder").await;
     reopen_accounting_period(
         &fixture.pool,
-        ReopenAccountingPeriodRequest { period_id: period },
+        ReopenAccountingPeriodRequest { period_id: period, ..Default::default() },
         actor,
     )
     .await

@@ -133,16 +133,16 @@ async fn quote(f: &Fixture) -> (Groups, i64, i64) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn restoring_a_quote_line_after_return_to_draft_moves_both_sums(pool: sqlx::PgPool) {
+async fn returning_a_quote_to_draft_moves_both_sums(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
-    let (groups, invoice, line) = quote(&f).await;
+    let (groups, invoice, _) = quote(&f).await;
     f.update("invoice", invoice, vec![("state", text("sent"))])
         .await;
     groups.move_product(&f).await;
-    f.update("invoice", invoice, vec![("state", text("draft"))])
-        .await;
+    let actor = history::editor(&f).await;
+    let preview = f.draft("invoice", invoice, "state", actor, "").await;
     assert_eq!(groups.totals(&f).await, ["5.00", "0.00"]);
-    assert!(f.restore("line", line).await);
+    f.draft("invoice", invoice, "state", actor, &preview.preview_token).await;
     assert_eq!(groups.totals(&f).await, ["0.00", "5.00"]);
 }
 

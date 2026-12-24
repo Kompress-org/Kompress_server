@@ -28,22 +28,17 @@ pub(super) fn row<'a>(table: &str, data: Vec<(&str, CellWrite)>) -> Transactiona
 }
 
 impl Fixture {
-    /// Previews and applies a restore. Returns false when nothing is offered.
-    pub(super) async fn restore(&self, table: &str, id: i64) -> bool {
-        let mut request = LookupRestoreRequest {
-            profile_name: PROFILE.into(),
-            table_name: table.into(),
-            ids: vec![id],
-            preview_token: String::new(),
+    pub(super) async fn draft(&self, table: &str, id: i64, column: &str, actor: Uuid, token: &str)
+        -> common::proto::kompress::tables_data::OwnerMovePreview
+    {
+        let request = PutTableDataRequest {
+            profile_name: PROFILE.into(), table_name: table.into(), id,
+            data: [(column.to_owned(), text("draft"))].into(),
+            expected_revision: self.revision(table, id).await,
         };
-        let preview =
-            preview_lookup_restore(&self.pool, request.clone(), Uuid::nil(), None).await.unwrap();
-        if preview.rows.is_empty() {
-            return false;
-        }
-        request.preview_token = preview.preview_token;
-        restore_lookups(&self.pool, request, Uuid::nil(), None, &self.indexer).await.unwrap();
-        true
+        owner_move::run(&self.pool, &self.indexer, request, actor, "UTC", None, false, &[], None,
+            OwnerMoveReview { preview_token: token.into(), ..Default::default() }, !token.is_empty(),
+        ).await.unwrap().1
     }
 
     /// Module setup rows accept no unknown user, so none is named.
@@ -108,7 +103,7 @@ impl Fixture {
     }
 
     /// A line of Anna's sale that was locked while the sale moved to Boris,
-    /// and unlocked afterwards. Its lookups are not restored yet.
+    /// then unlocked.
     async fn moved_while_locked(&self) -> [i64; 3] {
         self.define("customer", vec![column("name", "text"), column("bought", "int")]).await;
         self.define("sale", vec![column("customer", "link(customer)")]).await;
@@ -133,8 +128,8 @@ impl Fixture {
         let line = self.insert("sale_line", vec![("sale", link(sale)), ("amount", int(7))]).await;
         self.lock("sale_line", line, RowLockLevel::Frozen, Vec::new()).await;
         self.update("sale", sale, vec![("customer", link(boris))]).await;
-        self.unlock("sale_line", line).await;
         assert_eq!(self.bought([anna, boris]).await, ["7", ""]);
+        self.unlock("sale_line", line).await;
         [anna, boris, line]
     }
 
@@ -147,15 +142,14 @@ impl Fixture {
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_restored_line_leaves_the_old_sum(pool: sqlx::PgPool) {
+async fn an_unlocked_line_leaves_the_old_sum(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
-    let [anna, boris, line] = f.moved_while_locked().await;
-    assert!(f.restore("sale_line", line).await);
+    let [anna, boris, _] = f.moved_while_locked().await;
     assert_eq!(f.bought([anna, boris]).await, ["", "7"]);
 }
 
 #[sqlx::test(migrations = false)]
-async fn a_deleted_line_leaves_the_old_sum_without_a_restore(pool: sqlx::PgPool) {
+async fn a_deleted_line_leaves_the_new_sum_after_unlock(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     let [anna, boris, line] = f.moved_while_locked().await;
     f.delete("sale_line", line).await;
@@ -380,41 +374,36 @@ async fn a_price_can_change_after_an_order_is_confirmed(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn returning_to_draft_keeps_header_and_unowned_line_prices(pool: sqlx::PgPool) {
+async fn returning_to_draft_reviews_header_and_unowned_line_prices(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     let [chair, deal, line] = sale(&f, "quote").await;
     f.update("product", chair, vec![("price", eur("100"))]).await;
     f.update("deal", deal, vec![("approval", text("sent"))]).await;
     f.update("product", chair, vec![("price", eur("120"))]).await;
-    f.update("deal", deal, vec![("approval", text("draft"))]).await;
+    let actor = history::editor(&f).await;
+    assert_review(&f.try_update("deal", deal, vec![("approval", text("draft"))]).await.unwrap_err());
+    let preview = f.draft("deal", deal, "approval", actor, "").await;
+    assert_eq!(f.read("deal", deal, "approval").await, "sent");
     assert_eq!(f.read("deal", deal, "price").await, "100.00");
     assert_eq!(f.read("deal_line", line, "price").await, "100.00");
     assert_eq!(f.read("deal_line", line, "amount").await, "200.00");
     assert_eq!(f.read("deal", deal, "total").await, "200.00");
 
-    let mut request = LookupRestoreRequest {
-        profile_name: PROFILE.into(), table_name: "deal".into(), ids: vec![deal],
-        ..Default::default()
-    };
-    let preview = preview_lookup_restore(&f.pool, request.clone(), Uuid::nil(), None).await.unwrap();
-    assert_eq!(preview.rows.len(), 2);
-    assert_eq!(preview.results.len(), 2);
-    for (rows, table, id, column, before, after) in [
-        (&preview.rows, "deal", deal, "price", "100.00", "120.00"),
-        (&preview.rows, "deal_line", line, "price", "100.00", "120.00"),
-        (&preview.results, "deal_line", line, "amount", "200.00", "240.00"),
-        (&preview.results, "deal", deal, "total", "200.00", "240.00"),
+    let child = preview.records.iter().find(|r| r.table_name == "deal_line" && r.id == line).unwrap();
+    for (changes, column, before, after) in [
+        (&preview.changes, "price", "100.00", "120.00"),
+        (&child.changes, "price", "100.00", "120.00"),
+        (&child.changes, "amount", "200.00", "240.00"),
+        (&preview.changes, "total", "200.00", "240.00"),
     ] {
-        let row = rows.iter().find(|row| row.table_name == table && row.id == id).unwrap();
-        let change = row.changes.iter().find(|c| c.column == column).unwrap();
+        let change = changes.iter().find(|c| c.column == column).unwrap();
         for (value, amount) in [(&change.before, before), (&change.after, after)] {
             assert_eq!(value.as_ref().unwrap().kind, Some(Kind::Money(Money {
                 amount: amount.into(), currency: "EUR".into(),
             })));
         }
     }
-    request.preview_token = preview.preview_token;
-    restore_lookups(&f.pool, request, Uuid::nil(), None, &f.indexer).await.unwrap();
+    f.draft("deal", deal, "approval", actor, &preview.preview_token).await;
     assert_eq!(f.read("deal", deal, "price").await, "120.00");
     assert_eq!(f.read("deal_line", line, "price").await, "120.00");
     assert_eq!(f.read("deal_line", line, "amount").await, "240.00");
@@ -425,8 +414,8 @@ async fn returning_to_draft_keeps_header_and_unowned_line_prices(pool: sqlx::PgP
 async fn unchanged_lookups_resume_after_manual_and_sales_unlock(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     let [chair, deal, _] = sale(&f, "quote").await;
-    f.lock("deal", deal, RowLockLevel::Frozen, vec![]).await;
-    f.unlock("deal", deal).await;
+    let lock = row_lifecycle::freeze_row(&f.pool, PROFILE, "deal", deal, f.revision("deal", deal).await, None, "").await.unwrap();
+    row_lifecycle::unfreeze_row(&f.pool, PROFILE, "deal", deal, lock.row_revision, None, "").await.unwrap();
     f.update("product", chair, vec![("price", eur("11"))]).await;
     assert_eq!(f.read("deal", deal, "price").await, "11.00");
     f.update("deal", deal, vec![("approval", text("sent"))]).await;
@@ -440,15 +429,51 @@ async fn another_lock_keeps_the_line_suspended(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     let [chair, deal, line] = sale(&f, "quote").await;
     f.own("deal_line", "deal").await;
+    f.update("product", chair, vec![("price", eur("100"))]).await;
     f.update("deal", deal, vec![("approval", text("sent"))]).await;
     f.lock("deal_line", line, RowLockLevel::Frozen, vec![]).await;
-    f.update("deal", deal, vec![("approval", text("draft"))]).await;
-    f.update("product", chair, vec![("price", eur("12"))]).await;
-    assert_eq!(f.read("deal_line", line, "price").await, "10.00");
+    f.update("product", chair, vec![("price", eur("120"))]).await;
+    let actor = history::editor(&f).await;
+    let preview = f.draft("deal", deal, "approval", actor, "").await;
+    assert!(!preview.records.iter().any(|row| row.table_name == "deal_line"));
+    f.draft("deal", deal, "approval", actor, &preview.preview_token).await;
+    assert_eq!(f.read("deal_line", line, "price").await, "100.00");
     f.unlock("deal_line", line).await;
-    assert_eq!(f.read("deal_line", line, "price").await, "10.00");
-    assert!(f.restore("deal", deal).await);
-    assert_eq!(f.read("deal_line", line, "price").await, "12.00");
+    assert_eq!(f.read("deal_line", line, "price").await, "120.00");
+}
+
+#[sqlx::test(migrations = false)]
+async fn removing_sales_rules_locks_only_changed_documents(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    let [chair, deal, line] = sale(&f, "quote").await;
+    f.update("product", chair, vec![("price", eur("100"))]).await;
+    let other = f.insert("product", vec![("price", eur("15"))]).await;
+    let customer = f.insert("customer", vec![("name", text("Boris"))]).await;
+    let unchanged = f.insert("deal", vec![("customer", link(customer)), ("product", link(other))]).await;
+    f.insert("deal_line", vec![("deal", link(unchanged)), ("product", link(other)), ("quantity", int(2))]).await;
+    for id in [deal, unchanged] {
+        f.update("deal", id, vec![("approval", text("sent"))]).await;
+    }
+    f.update("product", chair, vec![("price", eur("120"))]).await;
+    let rule = sqlx::query_scalar("SELECT id FROM sales_rules WHERE table_id = $1")
+        .bind(f.ids("deal").await.1).fetch_one(f.pool.pool()).await.unwrap();
+    let line_rule = sqlx::query_scalar("SELECT id FROM sales_line_rules WHERE binding_id = $1")
+        .bind(rule).fetch_one(f.pool.pool()).await.unwrap();
+    f.delete("sales_line_rules", line_rule).await;
+    f.delete("sales_rules", rule).await;
+    let locks: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT row_id, owner_module FROM table_row_locks WHERE table_definition_id = $1",
+    ).bind(f.ids("deal").await.1).fetch_all(f.pool.pool()).await.unwrap();
+    assert_eq!(locks, [(deal, "manual".to_string())]);
+    assert_eq!(f.read("deal_line", line, "price").await, "100.00");
+    f.update("product", other, vec![("price", eur("17"))]).await;
+    assert_eq!(f.read("deal", unchanged, "price").await, "17.00");
+    let actor = history::editor(&f).await;
+    let revision = f.revision("deal", deal).await;
+    let unlock = |apply, token| row_lifecycle::unlock(&f.pool, PROFILE, "deal", deal, revision, Some(actor), "", None, token, apply);
+    let (_, preview) = unlock(false, "").await.unwrap();
+    unlock(true, &preview.preview_token).await.unwrap();
+    assert_eq!(f.read("deal_line", line, "price").await, "120.00");
 }
 
 /// The lines read the state, so the total of the order is known only after the
