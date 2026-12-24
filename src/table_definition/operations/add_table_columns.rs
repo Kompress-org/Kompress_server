@@ -1,4 +1,5 @@
 use common::field_type::FieldType;
+use crate::tables_data::write_transaction;
 use crate::catalog::shared::object_naming::{
     column_index_name, column_unique_index_name, foreign_key_index_name, foreign_key_name,
 };
@@ -100,9 +101,9 @@ pub async fn add_table_columns(
     {
         return super::link_column_projection::add_table_columns(db_pool, request).await;
     }
-    let prepared = prepare_add_columns(request)?;
-
-    save_added_columns(db_pool, prepared).await
+    write_transaction::retry(|| async {
+        save_added_columns(db_pool, prepare_add_columns(request.clone())?).await
+    }).await
 }
 
 async fn save_added_columns(
@@ -110,16 +111,11 @@ async fn save_added_columns(
     prepared: PreparedAddColumns,
 ) -> Result<TableDefinitionResponse, Status> {
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|e| crate::error::internal(format!("Failed to start transaction: {}", e)))?;
+    let mut tx = write_transaction::begin(db_pool).await?;
 
     match execute_add_columns(&mut tx, prepared).await {
         Ok(response) => {
-            schema_change.commit(tx).await.map_err(|e| {
-                crate::error::internal(format!("Failed to commit transaction: {}", e))
-            })?;
+            write_transaction::commit_schema(tx, None, schema_change).await?;
             Ok(response)
         }
         Err(e) => {

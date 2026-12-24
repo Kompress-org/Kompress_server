@@ -11,7 +11,7 @@ use super::*;
 use crate::capabilities::ModuleWriteState;
 use crate::catalog::shared::column_mapping::{dangling_link_status, duplicate_value_status};
 use crate::catalog::shared::table_source::quote;
-use crate::ledgers::{self, Balance, ContributionOrigin};
+use crate::ledgers::{self, ContributionOrigin, TouchedTarget};
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 
 /// The SQL and the comparison before an edit use the very same parameters.
@@ -397,6 +397,9 @@ impl StoredRow<'_> {
         wrote_data: bool,
     ) -> Result<(BTreeSet<ledgers::TouchedTarget>, bool), Status> {
         let schema = self.row.schema;
+        // This save must wait for its sources before checking assertions,
+        // validating the row and reporting its ledger effects to the caller.
+        let changes = change.saved(tx).await?;
         let balances = if !schema.needs_settlement() {
             self.reconcile(tx, table.profile_name).await?
         } else {
@@ -405,7 +408,7 @@ impl StoredRow<'_> {
         let mut save = live_results::Saving::new(
             schema, self.id, before, history, wrote_data,
         );
-        let touched = save.follow(tx, change, &balances, actor).await?;
+        let touched = save.follow(tx, changes, &balances, actor).await?;
         self.row.links.projections.extend(save.projections);
         for (id, effect) in save.effects {
             self.row.effects.retain(|(script, _)| *script != id);
@@ -438,7 +441,7 @@ impl StoredRow<'_> {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         profile: &str,
-    ) -> Result<BTreeSet<Balance>, Status> {
+    ) -> Result<BTreeSet<TouchedTarget>, Status> {
         let mut touched = self.reconcile_scripts(tx, profile).await?;
         posting::reconcile(
             tx, profile, self.row.schema.id, self.id, self.revision,
@@ -452,7 +455,7 @@ impl StoredRow<'_> {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         profile: &str,
-    ) -> Result<BTreeSet<Balance>, Status> {
+    ) -> Result<BTreeSet<TouchedTarget>, Status> {
         let mut touched = BTreeSet::new();
         let table = self.row.schema.id;
         let effective = &self.row.effective;

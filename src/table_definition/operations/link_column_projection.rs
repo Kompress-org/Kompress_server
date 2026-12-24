@@ -1,3 +1,4 @@
+use crate::tables_data::write_transaction;
 use crate::db::DatabaseContext;
 use common::alias::{canonical_alias, canonical_table_name};
 use common::proto::kompress::table_definition::{
@@ -132,17 +133,20 @@ pub(crate) async fn post_table_definition(
     definition: PostTableDefinitionRequest,
     policy: Option<common::lifecycle_policy::TableLifecyclePolicy>,
 ) -> Result<TableDefinitionResponse, Status> {
+    write_transaction::retry(|| post_table_definition_attempt(db_pool, definition.clone(), policy.clone())).await
+}
+
+async fn post_table_definition_attempt(
+    db_pool: &DatabaseContext,
+    definition: PostTableDefinitionRequest,
+    policy: Option<common::lifecycle_policy::TableLifecyclePolicy>,
+) -> Result<TableDefinitionResponse, Status> {
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
+    let mut tx = write_transaction::begin(db_pool).await?;
     let response = execute_post_table_definition_with_projections(
         &mut tx, definition, policy,
     ).await?;
-    schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
-    })?;
+    write_transaction::commit_schema(tx, None, schema_change).await?;
     Ok(response)
 }
 
@@ -224,18 +228,20 @@ pub(crate) async fn add_table_columns(
     db_pool: &DatabaseContext,
     request: AddTableColumnsRequest,
 ) -> Result<TableDefinitionResponse, Status> {
+    write_transaction::retry(|| add_table_columns_attempt(db_pool, request.clone())).await
+}
+
+async fn add_table_columns_attempt(
+    db_pool: &DatabaseContext,
+    request: AddTableColumnsRequest,
+) -> Result<TableDefinitionResponse, Status> {
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
+    let mut tx = write_transaction::begin(db_pool).await?;
     let response = execute_add_table_columns_with_projections(
         &mut tx, request, ChildReferenceCreation::Immediate,
     )
     .await?;
-    schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
-    })?;
+    write_transaction::commit_schema(tx, None, schema_change).await?;
     Ok(response)
 }
 

@@ -6,7 +6,7 @@ use sqlx::{Postgres, Row as _, Transaction};
 use tonic::{Code, Status};
 use uuid::Uuid;
 
-use super::{Change, Output};
+use super::Output;
 use crate::capabilities::{self, RowContext, RowMutation, TableContext};
 use crate::catalog::module_tables::table_spec::HistoryPolicy;
 use crate::catalog::shared::cell::Cell;
@@ -15,7 +15,7 @@ use crate::catalog::shared::table_resolution::{GLOBAL_SCHEMA_NAME, ResolvedTable
 use crate::column_types::conversion::{self, SaveContext};
 use crate::column_types::row_currency::CurrencySources;
 use crate::error::internal;
-use crate::ledgers::{Balance, posting};
+use crate::ledgers::{TouchedTarget, posting};
 use crate::tables_data::operations::computed_value::ComputedValues;
 use crate::tables_data::operations::write_pipeline::{ExistingRow, WriteSchema, WriteTarget};
 use crate::tables_data::operations::link_positions;
@@ -116,6 +116,46 @@ fn context<'a>(schema: &'a WriteSchema, read: &'a str) -> TableContext<'a> {
     }
 }
 
+/// Narrows the scan before `open` locks a row. `open` checks each of them again.
+pub(super) async fn waiting_rows(
+    tx: &mut Transaction<'_, Postgres>,
+    schema: &WriteSchema,
+) -> Result<BTreeSet<i64>, Status> {
+    use crate::catalog::shared::table_source::{self, quote};
+
+    let mut frozen = "EXISTS (SELECT 1 FROM table_row_locks WHERE schema_id = $1 AND table_definition_id = $2
+             AND row_id = live.id AND lock_level = 'frozen')".to_owned();
+    let mut joins = String::new();
+    let mut child = "live".to_owned();
+    let mut table = schema.id;
+    let mut seen = BTreeSet::new();
+    while let Some((parent, column)) = row_locks::owner_link(tx, table).await? {
+        if !seen.insert(table) {
+            return Err(crate::table_definition::lifecycle_policy::invalid_owner());
+        }
+        let source = table_source::load(&mut **tx, parent).await?;
+        let owner = format!("owner_{}", seen.len());
+        joins.push_str(&format!(
+            " LEFT JOIN {} {owner} ON {owner}.id = {child}.{}",
+            source.physical_relation(), quote(&column),
+        ));
+        frozen.push_str(&format!(" OR {owner}.freeze_state = 'frozen'"));
+        table = parent;
+        child = owner;
+    }
+    let read = schema.source.read_sql();
+    let rows: Vec<(i64, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT live.id, COALESCE({frozen}, FALSE) FROM {read} live{joins} WHERE NOT live.deleted",
+    )))
+    .bind(schema.table.schema_id)
+    .bind(schema.id)
+    .fetch_all(&mut **tx).await.map_err(internal)?;
+    let ids = rows.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+    let mut waiting = capabilities::registry().held_rows(tx, &context(schema, &read), &ids).await?;
+    waiting.extend(rows.into_iter().filter(|(_, frozen)| *frozen).map(|(id, _)| id));
+    Ok(waiting)
+}
+
 pub(super) async fn open(
     tx: &mut Transaction<'_, Postgres>,
     schema: &WriteSchema,
@@ -133,7 +173,7 @@ pub(super) async fn open(
         return Ok(None);
     };
     if matches!(scope, ResultColumns::Open) && !editing
-        && capabilities::registry().holds_row(tx, &context(schema, &source.read_sql()), id).await?
+        && !capabilities::registry().held_rows(tx, &context(schema, &source.read_sql()), &[id]).await?.is_empty()
     {
         scope = ResultColumns::Chosen(schema.lifecycle.live_when_locked.clone());
     }
@@ -168,13 +208,12 @@ impl Row {
         output: &Output,
         actor: Option<Uuid>,
         saving: Option<&mut super::Saving<'_>>,
-    ) -> Result<(Vec<Change>, BTreeSet<Balance>), Status> {
+    ) -> Result<BTreeSet<TouchedTarget>, Status> {
         let table = &schema.table;
         let source = &schema.source;
         let mut ledgers = BTreeSet::new();
-        let mut changes = Vec::new();
         let Some((before, revision, _)) = read(tx, schema, id).await? else {
-            return Ok((changes, ledgers));
+            return Ok(ledgers);
         };
         let name = match output {
             Output::Posting(name) => {
@@ -183,7 +222,7 @@ impl Row {
                 posting::reconcile(
                     tx, &table.schema_name, schema.id, id, revision, &before, &postings, &mut ledgers,
                 ).await?;
-                return Ok((changes, ledgers));
+                return Ok(ledgers);
             }
             Output::Convert(index) => {
                 let context = SaveContext {
@@ -211,15 +250,14 @@ impl Row {
                         tx, table.schema_id, schema.id, id, &columns, RowMutationKind::Update,
                     ).await;
                     if allowed(guard)?.is_none() {
-                        return Ok((changes, ledgers));
+                        return Ok(ledgers);
                     }
                 }
                 if !plan.changed_columns().is_empty() {
                     self.changed.extend(plan.changed_columns().iter().cloned());
-                    changes.push(Change::inputs(schema.id, id, plan.changed_columns().clone(), &before));
                 }
                 conversion::apply_settlement(tx, plan, &context).await.map_err(explain)?;
-                return Ok((changes, ledgers));
+                return Ok(ledgers);
             }
             Output::Script(name) => name,
         };
@@ -241,14 +279,14 @@ impl Row {
             if schema.lifecycle.owner_link_column.as_ref() == Some(name) {
                 return Err(crate::i18n::status(Code::FailedPrecondition, "server-owner-refresh"));
             }
-            let mut columns = changed.iter().cloned().collect::<BTreeSet<_>>();
+            let columns = changed.iter().cloned().collect::<BTreeSet<_>>();
             let converted = self.conversions(schema, &columns);
             let affected = columns.iter().chain(&converted).cloned().collect::<Vec<_>>();
             let guard = self.scope.guard(
                 tx, table.schema_id, schema.id, id, &affected,
             ).await;
             if allowed(guard)?.is_none() {
-                return Ok((changes, ledgers));
+                return Ok(ledgers);
             }
             let written = bound.persist(tx, &[]).await?;
             if written.writes_links() {
@@ -256,8 +294,6 @@ impl Row {
             }
             written.save_temporal_inputs(tx).await?;
             self.changed.extend(written.changes().keys().cloned());
-            columns.extend(written.changes().keys().cloned());
-            changes.push(Change::inputs(schema.id, id, columns, &before));
             written
         };
         if matches!(self.scope, ResultColumns::Open) {
@@ -266,7 +302,7 @@ impl Row {
         if let Some(save) = saving {
             written.collect_review(save);
         }
-        Ok((changes, ledgers))
+        Ok(ledgers)
     }
 
     pub(super) async fn finish(
@@ -275,22 +311,22 @@ impl Row {
         schema: &WriteSchema,
         id: i64,
         actor: Option<Uuid>,
-    ) -> Result<Vec<Change>, Status> {
+    ) -> Result<(), Status> {
         let table = &schema.table;
         let read_sql = schema.source.read_sql();
         let context = context(schema, &read_sql);
         let Some((effective, revision, _)) = read(tx, schema, id).await? else {
-            return Ok(Vec::new());
+            return Ok(());
         };
         let changes = PhysicalRow::from_storage(self.changed.iter()
             .map(|column| (column.clone(), effective[column].clone())).collect());
         let original = ExistingRow { id, revision: self.revision, data: &self.before };
-        let changes = if matches!(self.scope, ResultColumns::Open) {
+        if matches!(self.scope, ResultColumns::Open) {
             let evaluated = schema.settled(tx, original, effective, changes).await
                 .map_err(|status| refused(schema, id, status))?;
             let (validated, _) = evaluated.validate(tx, context, actor, None).await
                 .map_err(|status| refused(schema, id, status))?;
-            let (_, changes) = super::hooks::run(
+            super::hooks::run(
                 tx,
                 &RowContext {
                     result_refresh: true,
@@ -298,15 +334,13 @@ impl Row {
                     actor_id: actor, previous: Some(&self.before), changes: Some(validated.changes()), options: None,
                 },
             ).await.map_err(|status| refused(schema, id, status))?;
-            changes
         } else {
             schema.validate_chosen(tx, original, &changes).await
                 .map_err(|status| refused(schema, id, status))?;
-            Vec::new()
-        };
+        }
         crate::search::enqueue_search_index_job(
             tx, &table.schema_name, &table.table_name, id, crate::search::SearchIndexOperation::Upsert,
         ).await.map_err(internal)?;
-        Ok(changes)
+        Ok(())
     }
 }

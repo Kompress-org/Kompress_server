@@ -4,7 +4,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::proto::kompress::common::{CellValue, cell_value::Kind};
+use common::proto::kompress::common::CellValue;
 use common::proto::kompress::tables_data::{
     LookupRestoreChange, LookupRestoreRequest, LookupRestoreResponse, LookupRestoreRow,
 };
@@ -26,6 +26,7 @@ use crate::error::internal;
 use crate::search::{IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer};
 use crate::tables_data::audit_events::{RowAuditEventKind, RowAuditEventSpec, record_row_audit_event};
 use crate::tables_data::row_locks::{self, FreezeState, OwnerChain, RowMutationKind};
+use crate::tables_data::write_transaction;
 
 const MAX_ROOTS: usize = 500;
 #[derive(Default, PartialEq, serde::Serialize)]
@@ -73,6 +74,16 @@ pub async fn restore_lookups(
 
 async fn run(
     database: &DatabaseContext,
+    request: LookupRestoreRequest,
+    actor: Uuid,
+    role: Option<&str>,
+    indexer: Option<&mpsc::Sender<IndexCommand>>,
+) -> Result<LookupRestoreResponse, Status> {
+    write_transaction::retry(|| run_attempt(database, request.clone(), actor, role, indexer)).await
+}
+
+async fn run_attempt(
+    database: &DatabaseContext,
     mut request: LookupRestoreRequest,
     actor: Uuid,
     role: Option<&str>,
@@ -84,9 +95,7 @@ async fn run(
     request.ids.sort_unstable();
     request.ids.dedup();
     let _plans = crate::catalog::shared::read_plan_cache::read(database).await;
-    let mut tx = database.begin().await.map_err(internal)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-        .execute(&mut *tx).await.map_err(internal)?;
+    let mut tx = write_transaction::begin(database).await?;
     require_data_scope(&mut *tx, &request.profile_name).await?;
     let root = resolve_visible_table(&mut *tx, &request.profile_name, &request.table_name).await?;
     let mut pending = vec![(root.table_definition_id, request.ids.clone())];
@@ -215,13 +224,7 @@ async fn run(
         batch.reconnect(&mut tx).await?;
         batch.record(&mut tx, actor).await?;
     }
-    let reconnected = batches.iter()
-        .map(|batch| super::live_results::Change::reconnected(
-            batch.table_id, &batch.ids, batch.outputs.clone(), batch.held_links(),
-        ))
-        .collect();
-    super::live_results::follow(&mut tx, reconnected, &BTreeSet::new(), Some(actor)).await?;
-    tx.commit().await.map_err(internal)?;
+    write_transaction::commit(tx, Some(actor)).await?;
     for batch in batches {
         for row_id in batch.ids {
             notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
@@ -274,17 +277,6 @@ impl Batch {
             return Err(stale());
         }
         Ok(values)
-    }
-
-    /// Rows the linked values pointed to while they were held, by column.
-    fn held_links(&self) -> BTreeMap<String, BTreeSet<i64>> {
-        let mut links = BTreeMap::<String, BTreeSet<i64>>::new();
-        for (name, value) in self.before.values().flatten() {
-            if let Some(Kind::Link(link)) = value.cell.as_ref().and_then(|cell| cell.kind.as_ref()) {
-                links.entry(name.clone()).or_default().insert(link.id);
-            }
-        }
-        links
     }
 
     async fn guard(&self, tx: &mut Transaction<'_, Postgres>) -> Result<(), Status> {

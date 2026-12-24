@@ -190,6 +190,9 @@ pub enum ExchangeRateError {
 
 impl From<sqlx::Error> for ExchangeRateError {
     fn from(error: sqlx::Error) -> Self {
+        if matches!(error.as_database_error().and_then(|db| db.code()).as_deref(), Some("40001" | "40P01")) {
+            return Self::Internal(crate::error::database(error));
+        }
         Self::Database(error.to_string())
     }
 }

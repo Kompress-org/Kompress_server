@@ -359,7 +359,7 @@ fn builtin_async_dispatch_futures_are_send() {
         require_send(registry.prepare_write(tx, input));
         require_send(registry.row(tx, super::RowPhase::BeforeWrite, context));
         require_send(registry.row(tx, super::RowPhase::AfterWrite, context));
-        require_send(registry.holds_row(tx, &context.table, 1));
+        require_send(registry.held_rows(tx, &context.table, &[1]));
         require_send(registry.posted_columns(tx, 1));
         require_send(registry.live_when_locked_changed(tx, 1));
     }

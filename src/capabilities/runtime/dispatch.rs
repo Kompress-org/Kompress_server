@@ -1,5 +1,5 @@
 use common::field_type::FieldType;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tonic::Status;
@@ -2593,52 +2593,52 @@ impl Module {
         }
     }
 
-    pub(crate) async fn holds_row(
+    pub(crate) async fn held_rows(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         table: &TableContext<'_>,
-        record_id: i64,
-    ) -> Result<bool, Status> {
+        ids: &[i64],
+    ) -> Result<BTreeSet<i64>, Status> {
         match self {
-            Self::Accounting(module) => Capability::holds_row(module, tx, table, record_id).await,
+            Self::Accounting(module) => Capability::held_rows(module, tx, table, ids).await,
             Self::ExchangeRates(module) => {
-                Capability::holds_row(module, tx, table, record_id).await
+                Capability::held_rows(module, tx, table, ids).await
             }
             Self::DocumentsTypst(module) => {
-                Capability::holds_row(module, tx, table, record_id).await
+                Capability::held_rows(module, tx, table, ids).await
             }
             Self::DocumentsText(module) => {
-                Capability::holds_row(module, tx, table, record_id).await
+                Capability::held_rows(module, tx, table, ids).await
             }
             Self::FinancialReports(module) => {
-                Capability::holds_row(module, tx, table, record_id).await
+                Capability::held_rows(module, tx, table, ids).await
             }
             Self::PostingTemplates(module) => {
-                Capability::holds_row(module, tx, table, record_id).await
+                Capability::held_rows(module, tx, table, ids).await
             }
-            Self::CarryManual(module) => Capability::holds_row(module, tx, table, record_id).await,
+            Self::CarryManual(module) => Capability::held_rows(module, tx, table, ids).await,
             Self::CarryAccounts(module) => {
-                Capability::holds_row(module, tx, table, record_id).await
+                Capability::held_rows(module, tx, table, ids).await
             }
-            Self::LegalArchive(module) => Capability::holds_row(module, tx, table, record_id).await,
-            Self::Xml(module) => Capability::holds_row(module, tx, table, record_id).await,
-            Self::Einvoicing(module) => Capability::holds_row(module, tx, table, record_id).await,
-            Self::Eshop(module) => Capability::holds_row(module, tx, table, record_id).await,
+            Self::LegalArchive(module) => Capability::held_rows(module, tx, table, ids).await,
+            Self::Xml(module) => Capability::held_rows(module, tx, table, ids).await,
+            Self::Einvoicing(module) => Capability::held_rows(module, tx, table, ids).await,
+            Self::Eshop(module) => Capability::held_rows(module, tx, table, ids).await,
             Self::BankReconciliation(module) => {
-                Capability::holds_row(module, tx, table, record_id).await
+                Capability::held_rows(module, tx, table, ids).await
             }
             Self::SingleEntryAccounting(module) => {
-                Capability::holds_row(module, tx, table, record_id).await
+                Capability::held_rows(module, tx, table, ids).await
             }
-            Self::Sales(module) => Capability::holds_row(module, tx, table, record_id).await,
-            Self::Companies(module) => Capability::holds_row(module, tx, table, record_id).await,
+            Self::Sales(module) => Capability::held_rows(module, tx, table, ids).await,
+            Self::Companies(module) => Capability::held_rows(module, tx, table, ids).await,
             Self::CompanyDirectory(module) => {
-                Capability::holds_row(module, tx, table, record_id).await
+                Capability::held_rows(module, tx, table, ids).await
             }
             Self::InventoryValuation(module) => {
-                Capability::holds_row(module, tx, table, record_id).await
+                Capability::held_rows(module, tx, table, ids).await
             }
-            Self::Pricing(module) => Capability::holds_row(module, tx, table, record_id).await,
+            Self::Pricing(module) => Capability::held_rows(module, tx, table, ids).await,
         }
     }
 

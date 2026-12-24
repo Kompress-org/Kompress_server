@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use common::field_type::FieldType;
 mod blueprint;
 mod configuration;
@@ -125,16 +127,16 @@ impl Capability for SalesCapability {
     ) -> Result<(), Status> {
         rules::refresh_document_locks(tx, table_id).await
     }
-    async fn holds_row(
+    async fn held_rows(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         table: &TableContext<'_>,
-        record_id: i64,
-    ) -> Result<bool, Status> {
+        ids: &[i64],
+    ) -> Result<BTreeSet<i64>, Status> {
         if tables::ALL.contains(&table.table_name) {
-            return Ok(false);
+            return Ok(BTreeSet::new());
         }
-        rules::holds_row(tx, table, record_id).await
+        rules::held_rows(tx, table, ids).await
     }
     fn storage_error(&self, error: &sqlx::Error, _state: Option<&()>) -> Option<Status> {
         let key = match error.as_database_error()?.constraint()? {

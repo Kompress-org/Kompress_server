@@ -1,7 +1,14 @@
+use common::grpc_error::{ERROR_REASON_METADATA_KEY, ROW_STALE_REASON};
+
 pub(crate) const TRANSACTION_MAX_ATTEMPTS: usize = 10;
 
+/// A stale review needs the user, so running it again cannot help.
 pub(crate) fn is_retryable_transaction_failure(status: &tonic::Status) -> bool {
     status.code() == tonic::Code::Aborted
+        && status
+            .metadata()
+            .get(ERROR_REASON_METADATA_KEY)
+            .is_none_or(|reason| reason != ROW_STALE_REASON)
 }
 
 pub(crate) async fn wait_before_transaction_retry(failed_attempt: usize) {

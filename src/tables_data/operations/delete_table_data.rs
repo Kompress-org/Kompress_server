@@ -1,5 +1,6 @@
 // src/tables_data/operations/delete_table_data.rs
 use crate::tables_data::audit_events::{RowAuditEventKind, RowAuditEventSpec, record_row_audit_event};
+use crate::tables_data::write_transaction;
 use crate::catalog::shared::system_table::reject_system_table_rows_by_id;
 use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
@@ -19,9 +20,12 @@ pub async fn delete_table_data(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     actor_id: Option<uuid::Uuid>,
 ) -> Result<DeleteTableDataResponse, Status> {
-    // A conflicting concurrent write fails closed as `Aborted`; the caller
-    // reloads the row and retries.
-    delete_table_data_attempt(db_pool, request, indexer_tx, actor_id).await
+    // When the conflicting write changed the row itself, the expected revision
+    // refuses the next attempt.
+    write_transaction::retry(|| {
+        delete_table_data_attempt(db_pool, request.clone(), indexer_tx, actor_id)
+    })
+    .await
 }
 
 /// Deletes inside a `RowBatch` transaction. The batch sets the isolation
@@ -107,19 +111,9 @@ async fn delete_table_data_attempt_with_transaction(
     let owns_transaction = external_transaction.is_none();
     let mut transaction = match external_transaction {
         Some(transaction) => TransactionScope::Borrowed(transaction),
-        None => TransactionScope::Owned(db_pool.begin().await.map_err(|error| {
-            crate::error::internal(format!("Failed to start delete transaction: {}", error))
-        })?),
+        None => TransactionScope::Owned(write_transaction::begin(db_pool).await?),
     };
     let mut tx = transaction.as_mut();
-    if owns_transaction {
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-            .execute(&mut **tx)
-            .await
-            .map_err(|error| {
-                crate::error::internal(format!("Failed to isolate delete transaction: {}", error))
-            })?;
-    }
     // Serialize row deletion with changes that re-post the table's rows.
     crate::catalog::repo::tables::lock_for_share(&mut **tx, resolved.table_definition_id)
         .await
@@ -389,9 +383,10 @@ async fn delete_table_data_attempt_with_transaction(
         .await?;
         let mut touched_ledger_targets = super::live_results::follow(
             tx,
-            vec![super::live_results::Change::whole(resolved.table_definition_id, request.record_id)],
+            Vec::new(),
             &balances,
             actor_id,
+            None,
         )
         .await?;
         super::live_results::after_write(tx, &capability_context, &mut touched_ledger_targets).await?;
@@ -431,7 +426,7 @@ async fn delete_table_data_attempt_with_transaction(
         if let Some(options) = &capability_options {
             options.values().rows_written(&mut tx).await?;
         }
-        tx.commit().await.map_err(crate::error::database_with("Failed to commit delete transaction"))?;
+        write_transaction::commit(tx, actor_id).await?;
     }
     if success && owns_transaction {
         let command = IndexCommand::Delete(IndexCommandData {

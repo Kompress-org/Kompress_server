@@ -14,6 +14,7 @@ use crate::db::DatabaseContext;
 use crate::table_definition::operations::post_table_definition::{
     TableIdentifierKind, is_reserved_schema, validate_profile_scope, validate_table_identifier,
 };
+use crate::tables_data::write_transaction;
 
 /// The table targeted by a stored owner link.
 #[derive(Clone, Debug)]
@@ -313,6 +314,19 @@ async fn save_lifecycle_policy(
     db_pool: &DatabaseContext,
     profile_name: &str,
     table_name: &str,
+    policy: TableLifecyclePolicy,
+    expected_row_version: i64,
+) -> Result<SavedLifecyclePolicy, Status> {
+    write_transaction::retry(|| {
+        save_lifecycle_policy_attempt(db_pool, profile_name, table_name, policy.clone(), expected_row_version)
+    })
+    .await
+}
+
+async fn save_lifecycle_policy_attempt(
+    db_pool: &DatabaseContext,
+    profile_name: &str,
+    table_name: &str,
     mut policy: TableLifecyclePolicy,
     expected_row_version: i64,
 ) -> Result<SavedLifecyclePolicy, Status> {
@@ -324,10 +338,8 @@ async fn save_lifecycle_policy(
     }
 
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
+    // A row saved while this waits for the definition is a conflict, and one of the two is repeated.
+    let mut tx = write_transaction::begin(db_pool).await?;
     let resolved = resolve_lifecycle_policy_table(&mut *tx, profile_name, table_name).await?;
     // Serialize competing ownership edges before locking individual definitions.
     // Creation already locks its schema and only adds new tables.
@@ -379,9 +391,7 @@ async fn save_lifecycle_policy(
         .unwrap_or(row_revision);
     let warnings =
         live_when_locked_warnings(&mut tx, resolved.table_definition_id, &policy.live_when_locked).await?;
-    schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
-    })?;
+    write_transaction::commit_schema(tx, None, schema_change).await?;
     Ok(SavedLifecyclePolicy { stored: policy, public, revision: row_version, warnings })
 }
 

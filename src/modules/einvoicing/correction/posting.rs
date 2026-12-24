@@ -22,31 +22,6 @@ enum Treatment {
     Correction,
 }
 
-pub(crate) const POSTING_MODULES: [&str; 3] = [crate::modules::einvoicing::ID, xml::ID, "accounting"];
-
-// An XML repeat can use a plain link without the table's owner lifecycle.
-// The insert reads the type and the header edit reads the lines, so both
-// must participate in serializable conflict detection.
-pub(crate) async fn inserts_invoice_lines(
-    connection: &mut PgConnection,
-    table_ids: &[i64],
-) -> Result<bool, Status> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (
-             SELECT 1 FROM xml_mapping_nodes n
-             JOIN xml_mappings m ON m.id = n.mapping_id
-             JOIN einvoicing_channels c ON c.mapping_id = m.id AND c.schema_id = m.schema_id
-             JOIN table_accounting_definitions a ON a.table_definition_id = n.repeat_table_id AND a.schema_id = m.schema_id
-             WHERE n.repeat_table_id = ANY($1) AND n.direction <> 'import'
-               AND (m.root_element = 'Invoice' OR m.root_element LIKE '%:Invoice')
-         )",
-    )
-    .bind(table_ids)
-    .fetch_one(connection)
-    .await
-    .map_err(crate::error::internal)
-}
-
 fn conflict() -> Status {
     i18n::status(
         Code::FailedPrecondition,

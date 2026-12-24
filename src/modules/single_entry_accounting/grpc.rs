@@ -9,6 +9,7 @@ use super::{
     books, closing, form, inventory, journal, model, obligations, statements, storage, summary,
 };
 use crate::auth::rbac::{self, action};
+use crate::tables_data::write_transaction;
 
 #[derive(Clone)]
 pub struct SingleEntryAccountingService {
@@ -42,11 +43,21 @@ impl SingleEntryAccountingService {
         let schema = storage::profile(&mut tx, profile).await?;
         Ok((tx, schema))
     }
+
+    async fn begin_write(
+        &self,
+        profile: &str,
+    ) -> Result<(Transaction<'static, Postgres>, i64), Status> {
+        let mut tx = write_transaction::begin(&self.db_pool).await?;
+        let schema = storage::profile(&mut tx, profile).await?;
+        Ok((tx, schema))
+    }
 }
 
 async fn finish(
     mut tx: Transaction<'_, Postgres>,
     profile: &str,
+    actor: Uuid,
     changes: &[(&str, &str)],
 ) -> Result<(), Status> {
     for (table, id) in changes {
@@ -60,7 +71,7 @@ async fn finish(
         .await
         .map_err(crate::error::internal)?;
     }
-    tx.commit().await.map_err(crate::error::internal)
+    write_transaction::commit(tx, Some(actor)).await
 }
 
 fn save_action(id: Option<&str>) -> &'static str {
@@ -148,10 +159,13 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
             )
             .await?;
         let input = request.into_inner();
-        let profile = input.profile_name.clone();
-        let (mut tx, schema) = self.begin(&profile).await?;
-        let result = closing::reopen(&mut tx, schema, actor, input).await?;
-        finish(tx, &profile, &[("se_periods", &result.id)]).await?;
+        let result = write_transaction::retry(|| async {
+            let (mut tx, schema) = self.begin_write(&input.profile_name).await?;
+            let result = closing::reopen(&mut tx, schema, actor, input.clone()).await?;
+            finish(tx, &input.profile_name, actor, &[("se_periods", &result.id)]).await?;
+            Ok(result)
+        })
+        .await?;
         Ok(Response::new(result))
     }
 
@@ -197,13 +211,16 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let actor = rbac::claims(&request)?.sub;
         let input = request.into_inner();
-        let profile = input.profile_name.clone();
-        let (mut tx, schema) = self.begin(&profile).await?;
-        let result = super::workflows::batch(&mut tx, schema, &role, actor, input).await?;
-        for value in &result.results {
-            super::workflows::enqueue(&mut tx, &profile, value).await?;
-        }
-        tx.commit().await.map_err(crate::error::internal)?;
+        let result = write_transaction::retry(|| async {
+            let (mut tx, schema) = self.begin_write(&input.profile_name).await?;
+            let result = super::workflows::batch(&mut tx, schema, &role, actor, input.clone()).await?;
+            for value in &result.results {
+                super::workflows::enqueue(&mut tx, &input.profile_name, value).await?;
+            }
+            write_transaction::commit(tx, Some(actor)).await?;
+            Ok(result)
+        })
+        .await?;
         Ok(Response::new(result))
     }
 
@@ -224,20 +241,24 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         &self,
         request: Request<api::OpenPeriodRequest>,
     ) -> Result<Response<api::Period>, Status> {
-        self.authorize(
-            &request,
-            &request.get_ref().profile_name,
-            &[
-                ("se_periods", action::READ),
-                ("se_periods", action::INSERT),
-            ],
-        )
-        .await?;
+        let (_, actor) = self
+            .authorize(
+                &request,
+                &request.get_ref().profile_name,
+                &[
+                    ("se_periods", action::READ),
+                    ("se_periods", action::INSERT),
+                ],
+            )
+            .await?;
         let input = request.into_inner();
-        let profile = input.profile_name.clone();
-        let (mut tx, schema) = self.begin(&profile).await?;
-        let result = books::open_period(&mut tx, schema, input).await?;
-        finish(tx, &profile, &[("se_periods", &result.id)]).await?;
+        let result = write_transaction::retry(|| async {
+            let (mut tx, schema) = self.begin_write(&input.profile_name).await?;
+            let result = books::open_period(&mut tx, schema, input.clone()).await?;
+            finish(tx, &input.profile_name, actor, &[("se_periods", &result.id)]).await?;
+            Ok(result)
+        })
+        .await?;
         Ok(Response::new(result))
     }
 
@@ -264,10 +285,13 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
             )
             .await?;
         let input = request.into_inner();
-        let profile = input.profile_name.clone();
-        let (mut tx, schema) = self.begin(&profile).await?;
-        let result = books::save_cash_account(&mut tx, schema, actor, input).await?;
-        finish(tx, &profile, &[("se_cash_accounts", &result.id)]).await?;
+        let result = write_transaction::retry(|| async {
+            let (mut tx, schema) = self.begin_write(&input.profile_name).await?;
+            let result = books::save_cash_account(&mut tx, schema, actor, input.clone()).await?;
+            finish(tx, &input.profile_name, actor, &[("se_cash_accounts", &result.id)]).await?;
+            Ok(result)
+        })
+        .await?;
         Ok(Response::new(result))
     }
 
@@ -294,10 +318,13 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
             )
             .await?;
         let input = request.into_inner();
-        let profile = input.profile_name.clone();
-        let (mut tx, schema) = self.begin(&profile).await?;
-        let result = books::save_category(&mut tx, schema, actor, input).await?;
-        finish(tx, &profile, &[("se_categories", &result.id)]).await?;
+        let result = write_transaction::retry(|| async {
+            let (mut tx, schema) = self.begin_write(&input.profile_name).await?;
+            let result = books::save_category(&mut tx, schema, actor, input.clone()).await?;
+            finish(tx, &input.profile_name, actor, &[("se_categories", &result.id)]).await?;
+            Ok(result)
+        })
+        .await?;
         Ok(Response::new(result))
     }
 
@@ -324,10 +351,13 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
             )
             .await?;
         let input = request.into_inner();
-        let profile = input.profile_name.clone();
-        let (mut tx, schema) = self.begin(&profile).await?;
-        let result = books::save_book_class(&mut tx, schema, actor, input).await?;
-        finish(tx, &profile, &[("se_book_classes", &result.id)]).await?;
+        let result = write_transaction::retry(|| async {
+            let (mut tx, schema) = self.begin_write(&input.profile_name).await?;
+            let result = books::save_book_class(&mut tx, schema, actor, input.clone()).await?;
+            finish(tx, &input.profile_name, actor, &[("se_book_classes", &result.id)]).await?;
+            Ok(result)
+        })
+        .await?;
         Ok(Response::new(result))
     }
 
@@ -356,10 +386,13 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         self.read_books(&role, &request.get_ref().profile_name)
             .await?;
         let input = request.into_inner();
-        let profile = input.profile_name.clone();
-        let (mut tx, schema) = self.begin(&profile).await?;
-        let result = form::save_form_line(&mut tx, schema, actor, input).await?;
-        finish(tx, &profile, &[("se_form_lines", &result.id)]).await?;
+        let result = write_transaction::retry(|| async {
+            let (mut tx, schema) = self.begin_write(&input.profile_name).await?;
+            let result = form::save_form_line(&mut tx, schema, actor, input.clone()).await?;
+            finish(tx, &input.profile_name, actor, &[("se_form_lines", &result.id)]).await?;
+            Ok(result)
+        })
+        .await?;
         Ok(Response::new(result))
     }
 
@@ -388,14 +421,18 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
             )
             .await?;
         let input = request.into_inner();
-        let profile = input.profile_name.clone();
-        let (mut tx, schema) = self.begin(&profile).await?;
-        let result = books::save_revaluation_rule(&mut tx, schema, &profile, actor, input).await?;
-        finish(
-            tx,
-            &profile,
-            &[("se_fx_rules", &result.id)],
-        )
+        let result = write_transaction::retry(|| async {
+            let (mut tx, schema) = self.begin_write(&input.profile_name).await?;
+            let result = books::save_revaluation_rule(&mut tx, schema, &input.profile_name, actor, input.clone()).await?;
+            finish(
+                tx,
+                &input.profile_name,
+                actor,
+                &[("se_fx_rules", &result.id)],
+            )
+            .await?;
+            Ok(result)
+        })
         .await?;
         Ok(Response::new(result))
     }
@@ -417,10 +454,13 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         self.read_books(&role, &request.get_ref().profile_name)
             .await?;
         let input = request.into_inner();
-        let profile = input.profile_name.clone();
-        let (mut tx, schema) = self.begin(&profile).await?;
-        let result = journal::post(&mut tx, schema, &role, actor, input).await?;
-        finish(tx, &profile, &[("se_postings", &result.id)]).await?;
+        let result = write_transaction::retry(|| async {
+            let (mut tx, schema) = self.begin_write(&input.profile_name).await?;
+            let result = journal::post(&mut tx, schema, &role, actor, input.clone()).await?;
+            finish(tx, &input.profile_name, actor, &[("se_postings", &result.id)]).await?;
+            Ok(result)
+        })
+        .await?;
         Ok(Response::new(result))
     }
 
@@ -441,15 +481,18 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         self.read_books(&role, &request.get_ref().profile_name)
             .await?;
         let input = request.into_inner();
-        let profile = input.profile_name.clone();
-        let (mut tx, schema) = self.begin(&profile).await?;
-        let result = journal::reverse(&mut tx, schema, actor, input).await?;
-        let linked = storage::linked_closing(&mut tx, schema, &result.id).await?;
-        let mut changes = vec![("se_postings", result.id.as_str())];
-        if let Some(linked) = &linked {
-            changes.push(("se_postings", linked));
-        }
-        finish(tx, &profile, &changes).await?;
+        let result = write_transaction::retry(|| async {
+            let (mut tx, schema) = self.begin_write(&input.profile_name).await?;
+            let result = journal::reverse(&mut tx, schema, actor, input.clone()).await?;
+            let linked = storage::linked_closing(&mut tx, schema, &result.id).await?;
+            let mut changes = vec![("se_postings", result.id.as_str())];
+            if let Some(linked) = &linked {
+                changes.push(("se_postings", linked));
+            }
+            finish(tx, &input.profile_name, actor, &changes).await?;
+            Ok(result)
+        })
+        .await?;
         Ok(Response::new(result))
     }
 
@@ -470,10 +513,13 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         self.read_books(&role, &request.get_ref().profile_name)
             .await?;
         let input = request.into_inner();
-        let profile = input.profile_name.clone();
-        let (mut tx, schema) = self.begin(&profile).await?;
-        let result = closing::revalue(&mut tx, schema, actor, input).await?;
-        finish(tx, &profile, &[("se_postings", &result.id)]).await?;
+        let result = write_transaction::retry(|| async {
+            let (mut tx, schema) = self.begin_write(&input.profile_name).await?;
+            let result = closing::revalue(&mut tx, schema, actor, input.clone()).await?;
+            finish(tx, &input.profile_name, actor, &[("se_postings", &result.id)]).await?;
+            Ok(result)
+        })
+        .await?;
         Ok(Response::new(result))
     }
 
@@ -514,17 +560,20 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
             .await?;
         }
         let input = request.into_inner();
-        let profile = input.profile_name.clone();
         let posted = input.posting.is_some();
-        let (mut tx, schema) = self.begin(&profile).await?;
-        let result = obligations::save(&mut tx, schema, &role, actor, input).await?;
-        if posted {
-            // The posting recorded with a new obligation is reindexed with its table.
-            crate::search::enqueue_table_search_reindex(&mut tx, &profile, "se_postings")
-                .await
-                .map_err(crate::error::internal)?;
-        }
-        finish(tx, &profile, &[("se_obligations", &result.id)]).await?;
+        let result = write_transaction::retry(|| async {
+            let (mut tx, schema) = self.begin_write(&input.profile_name).await?;
+            let result = obligations::save(&mut tx, schema, &role, actor, input.clone()).await?;
+            if posted {
+                // The posting recorded with a new obligation is reindexed with its table.
+                crate::search::enqueue_table_search_reindex(&mut tx, &input.profile_name, "se_postings")
+                    .await
+                    .map_err(crate::error::internal)?;
+            }
+            finish(tx, &input.profile_name, actor, &[("se_obligations", &result.id)]).await?;
+            Ok(result)
+        })
+        .await?;
         Ok(Response::new(result))
     }
 
@@ -539,21 +588,25 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                 .as_ref()
                 .map(|value| value.id.as_str()),
         );
-        self.authorize(
-            &request,
-            &request.get_ref().profile_name,
-            &[
-                ("se_stock", action::READ),
-                ("se_stock", operation),
-                ("se_book_classes", action::READ),
-            ],
-        )
-        .await?;
+        let (_, actor) = self
+            .authorize(
+                &request,
+                &request.get_ref().profile_name,
+                &[
+                    ("se_stock", action::READ),
+                    ("se_stock", operation),
+                    ("se_book_classes", action::READ),
+                ],
+            )
+            .await?;
         let input = request.into_inner();
-        let profile = input.profile_name.clone();
-        let (mut tx, schema) = self.begin(&profile).await?;
-        let result = books::save_register_item(&mut tx, schema, input).await?;
-        finish(tx, &profile, &[("se_stock", &result.id)]).await?;
+        let result = write_transaction::retry(|| async {
+            let (mut tx, schema) = self.begin_write(&input.profile_name).await?;
+            let result = books::save_register_item(&mut tx, schema, input.clone()).await?;
+            finish(tx, &input.profile_name, actor, &[("se_stock", &result.id)]).await?;
+            Ok(result)
+        })
+        .await?;
         Ok(Response::new(result))
     }
 
@@ -585,11 +638,13 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         self.read_books(&role, &request.get_ref().profile_name)
             .await?;
         let input = request.into_inner();
-        let profile = input.profile_name.clone();
-        let period_id = input.period_id.clone();
-        let (mut tx, schema) = self.begin(&profile).await?;
-        let result = closing::close(&mut tx, schema, actor, input).await?;
-        finish(tx, &profile, &[("se_periods", &period_id)]).await?;
+        let result = write_transaction::retry(|| async {
+            let (mut tx, schema) = self.begin_write(&input.profile_name).await?;
+            let result = closing::close(&mut tx, schema, actor, input.clone()).await?;
+            finish(tx, &input.profile_name, actor, &[("se_periods", &input.period_id)]).await?;
+            Ok(result)
+        })
+        .await?;
         Ok(Response::new(result))
     }
 
@@ -639,14 +694,18 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
             )
             .await?;
         let input = request.into_inner();
-        let profile = input.profile_name.clone();
-        let (mut tx, schema) = self.begin(&profile).await?;
-        let result = inventory::save(&mut tx, schema, actor, input).await?;
-        finish(
-            tx,
-            &profile,
-            &[("se_stock_counts", &result.id)],
-        )
+        let result = write_transaction::retry(|| async {
+            let (mut tx, schema) = self.begin_write(&input.profile_name).await?;
+            let result = inventory::save(&mut tx, schema, actor, input.clone()).await?;
+            finish(
+                tx,
+                &input.profile_name,
+                actor,
+                &[("se_stock_counts", &result.id)],
+            )
+            .await?;
+            Ok(result)
+        })
         .await?;
         Ok(Response::new(result))
     }

@@ -16,6 +16,7 @@ use std::collections::{BTreeSet, HashMap};
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::system_table::reject_system_table_rows_by_name;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
+use crate::tables_data::write_transaction;
 use tokio::sync::mpsc;
 
 use super::computed_value::ComputedValues;
@@ -224,8 +225,8 @@ pub(super) async fn restore_row_in_transaction(
     )).await
 }
 
-/// Runs once: a conflicting concurrent write fails closed as `Aborted`, and
-/// the caller reloads the row and retries.
+/// A conflicting concurrent write runs the update again. When that write
+/// changed the row itself, the expected revision refuses the update.
 pub(crate) async fn put_table_data_attempt(
     db_pool: &PgPool,
     request: PutTableDataRequest,
@@ -246,11 +247,13 @@ pub(crate) async fn put_table_data_attempt(
             capability_options, review, true,
         ).await.map(|(response, _)| response);
     }
-    Box::pin(put_table_data_attempt_with_transaction(
-        db_pool, request, indexer_tx, user_timezone, phone_country,
-        confirmed, expected_affected_profiles, capability_options,
-        selected_by_user_id, computed, None, UpdatePurpose::Edit, None, None,
-    ))
+    write_transaction::retry(|| {
+        Box::pin(put_table_data_attempt_with_transaction(
+            db_pool, request.clone(), indexer_tx, user_timezone, phone_country,
+            confirmed, expected_affected_profiles, capability_options.clone(),
+            selected_by_user_id, computed, None, UpdatePurpose::Edit, None, None,
+        ))
+    })
     .await
 }
 
@@ -476,19 +479,9 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     let owns_transaction = external_transaction.is_none();
     let mut transaction = match external_transaction {
         Some(transaction) => TransactionScope::Borrowed(transaction),
-        None => TransactionScope::Owned(db_pool.begin().await.map_err(|error| {
-            crate::error::internal(format!("Failed to start data transaction: {}", error))
-        })?),
+        None => TransactionScope::Owned(write_transaction::begin(db_pool).await?),
     };
     let mut tx = transaction.as_mut();
-    if owns_transaction {
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-            .execute(&mut **tx)
-            .await
-            .map_err(|error| {
-                crate::error::internal(format!("Failed to isolate data transaction: {}", error))
-            })?;
-    }
 
     // Fetch schema and table metadata inside the transaction, after the table
     // definition is locked, so the row is checked against the definition it is
@@ -897,7 +890,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         if let Some(options) = &capability_options {
             options.values().rows_written(&mut tx).await?;
         }
-        tx.commit().await.map_err(crate::error::database_with("Failed to commit data transaction"))?;
+        write_transaction::commit(tx, selected_by_user_id).await?;
     }
     // Queue record for search index update
     let command = IndexCommand::AddOrUpdate(IndexCommandData {

@@ -36,7 +36,7 @@ impl Fixture {
         Ok(())
     }
 
-    async fn enable(&self, modules: &[&str]) {
+    pub(super) async fn enable(&self, modules: &[&str]) {
         let mut tx = self.pool.begin().await.unwrap();
         let schema = sqlx::query_scalar(
             "INSERT INTO schemas (name, accounting_currency) VALUES ($1, 'EUR') RETURNING id",

@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 use crate::tables_data::row_locks::{self, RowLockLevel};
+use crate::tables_data::write_transaction;
 use common::proto::kompress::table_definition::ColumnDefinition;
 use common::proto::kompress::tables_data::{
     SaveRowVersionRequest, TableUpdateImpactRequest,
@@ -45,20 +46,21 @@ pub async fn save_row_version(
     request: SaveRowVersionRequest,
     actor_id: Uuid,
 ) -> Result<SavedRowVersion, Status> {
+    write_transaction::retry(|| save_row_version_attempt(db_pool, &request, actor_id)).await
+}
+
+async fn save_row_version_attempt(
+    db_pool: &PgPool,
+    request: &SaveRowVersionRequest,
+    actor_id: Uuid,
+) -> Result<SavedRowVersion, Status> {
     if request.expected_revision < 1 {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-a5be743ab7ed",
         ));
     }
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(internal("start row version transaction"))?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-        .execute(&mut *tx)
-        .await
-        .map_err(internal("isolate row version transaction"))?;
+    let mut tx = write_transaction::begin(db_pool).await?;
     require_data_scope(&mut *tx, &request.profile_name).await?;
     let target =
         resolve_visible_table(&mut *tx, &request.profile_name, &request.table_name).await?;
@@ -89,7 +91,7 @@ pub async fn save_row_version(
         .await
         .map_err(internal("enqueue saved row version for search indexing"))?;
     }
-    tx.commit().await.map_err(internal("commit saved row version"))?;
+    write_transaction::commit(tx, Some(actor_id)).await?;
     Ok(saved)
 }
 

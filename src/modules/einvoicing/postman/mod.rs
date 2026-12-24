@@ -50,7 +50,7 @@ pub(super) fn endpoint(protocol: Protocol, input: &api::Channel) -> Result<&str,
 }
 
 pub(super) fn changed() -> Status {
-    crate::i18n::status(Code::Aborted, "server-postman-changed")
+    crate::modules::stale_change(crate::i18n::status(Code::Aborted, "server-postman-changed"))
 }
 
 fn wrong_account() -> Status {

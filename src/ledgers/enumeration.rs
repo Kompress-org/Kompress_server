@@ -14,7 +14,7 @@ use std::collections::{BTreeSet, HashMap};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use super::{Balance, ContributionOrigin};
+use super::{ContributionOrigin, TouchedTarget};
 use crate::script_support::link_resolution::LinkResolver;
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 use crate::steel::builtins::functions::EnumLedgerEffect;
@@ -37,7 +37,7 @@ pub(crate) async fn reconcile_effects(
     origin: ContributionOrigin,
     row_data: &PhysicalRow<Cell>,
     effects: &[EnumLedgerEffect],
-    touched_targets: &mut BTreeSet<Balance>,
+    touched_targets: &mut BTreeSet<TouchedTarget>,
 ) -> Result<(), Status> {
     let existing_rows = sqlx::query!(
         r#"SELECT effect_index, target_table_definition_id, target_row_id,
@@ -171,11 +171,8 @@ pub(crate) async fn reconcile_effects(
     }
 
     for target in touched {
-        let moved = project_target(tx, profile_name, &target).await?;
-        touched_targets.insert(Balance {
-            target: (target.table_definition_id, target.row_id),
-            changed: moved.then_some(target.physical_column),
-        });
+        project_target(tx, profile_name, &target).await?;
+        touched_targets.insert((target.table_definition_id, target.row_id));
     }
     Ok(())
 }
@@ -185,7 +182,7 @@ pub(crate) async fn reverse_row_effects(
     profile_name: &str,
     source_table_definition_id: i64,
     source_row_id: i64,
-    touched_targets: &mut BTreeSet<Balance>,
+    touched_targets: &mut BTreeSet<TouchedTarget>,
 ) -> Result<(), Status> {
     let rows = sqlx::query!(
         r#"SELECT target_table_definition_id, target_row_id, target_physical_column
@@ -225,11 +222,8 @@ pub(crate) async fn reverse_row_effects(
         crate::error::internal(format!("Failed to remove enum ledger contributions: {error}"))
     })?;
     for target in touched {
-        let moved = project_target(tx, profile_name, &target).await?;
-        touched_targets.insert(Balance {
-            target: (target.table_definition_id, target.row_id),
-            changed: moved.then_some(target.physical_column),
-        });
+        project_target(tx, profile_name, &target).await?;
+        touched_targets.insert((target.table_definition_id, target.row_id));
     }
     Ok(())
 }
@@ -389,7 +383,7 @@ async fn project_target(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     target: &EnumTarget,
-) -> Result<bool, Status> {
+) -> Result<(), Status> {
     let pushes = sqlx::query!(
         r#"SELECT value, effective_on AS "effective_on: jiff_sqlx::Date"
            FROM enum_ledger_contributions
@@ -437,7 +431,7 @@ async fn project_target(
             })
         })?;
     if updated.rows_affected() == 0 {
-        return Ok(false);
+        return Ok(());
     }
     enqueue_search_index_job(
         tx,
@@ -452,7 +446,7 @@ async fn project_target(
             "Failed to persist enum ledger target indexing job: {error}"
         ))
     })?;
-    Ok(true)
+    Ok(())
 }
 
 /// The option the column holds: the push with the latest date, and on the

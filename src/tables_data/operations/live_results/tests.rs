@@ -26,7 +26,7 @@ use crate::tables_data::operations::lookup_restore::{preview_lookup_restore, res
 use crate::tables_data::operations::post_table_data::{IncomingRow, TransactionalInsert};
 use crate::tables_data::operations::row_batch::RowBatch;
 use crate::tables_data::row_locks::{self, RowLockLevel, RowLockSpec};
-use crate::tables_data::{delete_table_data, get_table_data};
+use crate::tables_data::{delete_table_data, get_table_data, write_transaction};
 
 const PROFILE: &str = "live_results";
 
@@ -254,7 +254,7 @@ impl Fixture {
         };
         let mut tx = self.pool.begin().await.unwrap();
         row_locks::acquire_row_lock(&mut tx, &source, schema, definition, id, spec).await.unwrap();
-        tx.commit().await.unwrap();
+        write_transaction::commit(tx, None).await.unwrap();
     }
 
     async fn unlock(&self, table: &str, id: i64) {
@@ -264,7 +264,7 @@ impl Fixture {
         row_locks::release_row_lock(&mut tx, &source, schema, definition, id, "test", "lock", None)
             .await
             .unwrap();
-        tx.commit().await.unwrap();
+        write_transaction::commit(tx, None).await.unwrap();
     }
 
     async fn physical(&self, table: &str, name: &str) -> String {
@@ -664,6 +664,10 @@ async fn formulas_that_never_settle_are_refused(pool: sqlx::PgPool) {
 mod holds;
 mod history;
 mod chosen;
+mod posting;
+mod concurrent;
+mod documents;
+mod scale;
 mod journal;
 mod random;
 

@@ -188,7 +188,7 @@ async fn set_conversion_link(
         quote_identifier(&link_version_column_name(&link_column)),
         source.scope_predicate(),
     );
-    let updated = sqlx::query(sqlx::AssertSqlSafe(sql))
+    sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(source_record_id)
         .bind(evidence_id)
         // Recorded conversions never change, so every link is to their first version.
@@ -199,11 +199,6 @@ async fn set_conversion_link(
             crate::tables_data::row_locks::immutability_status(&error)
                 .unwrap_or_else(|| crate::error::internal(error))
         })?;
-    if updated.rows_affected() != 0 {
-        crate::tables_data::operations::live_results::module_changed(
-            table_definition_id, source_record_id, [link_column.clone()].into(),
-        );
-    }
     if let Some(evidence_id) = evidence_id {
         let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut **tx, table_definition_id, &[])
             .await.map_err(crate::error::internal)?;
@@ -217,17 +212,12 @@ async fn set_conversion_link(
             let used_date = sqlx::query_scalar::<_, Option<jiff_sqlx::Date>>(sqlx::AssertSqlSafe(format!(
                 "SELECT metadata.rate_date FROM {} conversion JOIN {} metadata ON metadata.id = conversion.metadata_id WHERE conversion.id = $1", conversions.read_sql(), metadata.read_sql()
             ))).bind(evidence_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-            let updated = sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {} SET {} = $2 WHERE id = $1 AND ({}) AND {} IS DISTINCT FROM $2",
+            sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {} SET {} = $2 WHERE id = $1 AND ({}) AND {} IS DISTINCT FROM $2",
                 source.physical_relation(), quote_identifier(&date.physical_name), source.scope_predicate(), quote_identifier(&date.physical_name))))
                 .bind(source_record_id).bind(used_date).execute(&mut **tx).await.map_err(|error| {
                     crate::tables_data::row_locks::immutability_status(&error)
                         .unwrap_or_else(|| crate::error::internal(error))
                 })?;
-            if updated.rows_affected() != 0 {
-                crate::tables_data::operations::live_results::module_changed(
-                    table_definition_id, source_record_id, [date.physical_name.clone()].into(),
-                );
-            }
         }
     }
     Ok(())
@@ -941,9 +931,6 @@ async fn insert_source_line(
     .map_err(|error| journal_mutation_error("create accounting journal line", error))?;
     record_journal_lines(tx, relations, &[line_id]).await?;
     refresh_journal_totals(tx, relations, journal_id).await?;
-    crate::tables_data::operations::live_results::journal_line(
-        tx, relations.schema_id(), journal_id, line_id,
-    ).await?;
     enqueue_search_index_job(
         tx,
         relations.profile_name(),

@@ -9,6 +9,7 @@ use steel::parser::parser::Parser as SteelParser;
 use tonic::Status;
 use uuid::Uuid;
 
+use crate::tables_data::write_transaction;
 use crate::catalog::shared::table_data_state::table_column_has_data_in_tx;
 use crate::script_support::link_resolution::LinkResolver;
 use crate::script_support::naming::ScriptNaming;
@@ -35,17 +36,21 @@ pub(crate) async fn post_table_script_for_actor(
     request: PostTableScriptRequest,
     actor: Option<Uuid>,
 ) -> Result<TableScriptResponse, Status> {
+    write_transaction::retry(|| post_table_script_for_actor_attempt(db_pool, request.clone(), actor)).await
+}
+
+async fn post_table_script_for_actor_attempt(
+    db_pool: &PgPool,
+    request: PostTableScriptRequest,
+    actor: Option<Uuid>,
+) -> Result<TableScriptResponse, Status> {
     let enforcement = ScriptEnforcement::from_proto(request.enforcement)
         .ok_or_else(|| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-script-enforcement-unknown")
         })?;
-    let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
-    // A row writer may hold FOR SHARE when we start. The scan after FOR UPDATE
-    // must see even an insert that committed while we waited for that lock.
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-        .execute(&mut *tx)
-        .await
-        .map_err(crate::error::internal)?;
+    // A source edit can miss the new formula while its scan misses the edit.
+    // Retry either writer on conflict, including an insert ahead of FOR UPDATE.
+    let mut tx = write_transaction::begin(db_pool).await?;
     let mut changes = ScriptChanges::default();
     let response = store_table_script(
         &mut tx,
@@ -62,7 +67,7 @@ pub(crate) async fn post_table_script_for_actor(
     )
     .await?;
     changes.follow(&mut tx, actor).await?;
-    tx.commit().await.map_err(crate::error::internal)?;
+    write_transaction::commit(tx, actor).await?;
     Ok(response)
 }
 
