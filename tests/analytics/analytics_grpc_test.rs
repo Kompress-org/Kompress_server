@@ -545,6 +545,7 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
         ledger_postings: Vec::new(),
         child_reference: None,
         accounting: None,
+        ledger_override: false,
         exchange_rate: None,
         required: false,
         unique: false,
