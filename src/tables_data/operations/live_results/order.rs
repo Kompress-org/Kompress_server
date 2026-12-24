@@ -10,7 +10,6 @@ use uuid::Uuid;
 use super::super::write_pipeline::{RateInput, WriteSchema};
 use super::{Change, Changed, Local, Readers, Review, Saving, refresh};
 use crate::ledgers::TouchedTarget;
-use crate::tables_data::row_locks::ResultColumns;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Output {
@@ -141,12 +140,11 @@ impl Engine {
             return Ok(false);
         };
         Ok(match &work.output {
-            Output::Script(name) => row.scope.allows(name) && !row.held.contains(name),
-            Output::Posting(_) => matches!(row.scope, ResultColumns::Open),
-            Output::Rate => matches!(row.scope, ResultColumns::Open)
-                && self.schemas[&table].rate.as_ref().is_some_and(|rate| {
-                    !row.held.contains(&rate.date) && !row.held.contains(&rate.rate)
-                }),
+            Output::Script(name) => !row.held.contains(name),
+            Output::Posting(_) => true,
+            Output::Rate => self.schemas[&table].rate.as_ref().is_some_and(|rate| {
+                !row.held.contains(&rate.date) && !row.held.contains(&rate.rate)
+            }),
         })
     }
 
@@ -187,11 +185,7 @@ impl Engine {
                     pending.insert(rate);
                 }
             }
-            let mut possible = if matches!(row.scope, ResultColumns::Open) {
-                self.readers.targets(tx, &work).await?
-            } else {
-                Vec::new()
-            };
+            let mut possible = self.readers.targets(tx, &work).await?;
             match &work.output {
                 Output::Script(name) if !row.manual.contains(name) => {
                     let columns = BTreeSet::from([name.clone()]);
@@ -368,50 +362,6 @@ pub(super) async fn run(
     if let Some(row) = source {
         engine.causes.posted(row, BTreeSet::new(), &engine.dirty);
     }
-    settle(tx, engine, membership, actor, saves, review).await
-}
-
-/// A policy change resumes only the newly selected formulas on waiting rows.
-/// Ledger columns receive their values from postings, never from this scan.
-pub(super) async fn newly_live(
-    tx: &mut Transaction<'_, Postgres>,
-    table: i64,
-    mut added: BTreeSet<String>,
-) -> Result<(), Status> {
-    if added.is_empty() {
-        return Ok(());
-    }
-    let schema = refresh::load_schema(tx, table).await?;
-    added.retain(|column| schema.has_script(column));
-    if added.is_empty() {
-        return Ok(());
-    }
-    let ids = refresh::waiting_rows(tx, &schema).await?;
-    let mut engine = Engine::default();
-    let written = super::take(tx).await?;
-    engine.dirty = engine.readers.stale(tx, written).await?;
-    for id in ids {
-        if let Some(row) = refresh::open(tx, &schema, id, false).await?
-            && matches!(row.scope, ResultColumns::Chosen(_))
-        {
-            engine.rows.insert((table, id), Some(row));
-            engine.dirty.extend(added.iter().map(|name| (Work {
-                row: (table, id), output: Output::Script(name.clone()),
-            }, Dirty::default())));
-        }
-    }
-    engine.schemas.insert(table, schema);
-    settle(tx, engine, false, None, &mut BTreeMap::new(), &mut Review::default()).await.map(|_| ())
-}
-
-async fn settle(
-    tx: &mut Transaction<'_, Postgres>,
-    mut engine: Engine,
-    membership: bool,
-    actor: Option<Uuid>,
-    saves: &mut BTreeMap<TouchedTarget, Saving<'_>>,
-    review: &mut Review<'_>,
-) -> Result<BTreeSet<TouchedTarget>, Status> {
     let mut sums = if membership {
         engine.dirty.keys().cloned().collect()
     } else {

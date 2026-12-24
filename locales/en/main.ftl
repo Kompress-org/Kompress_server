@@ -1,7 +1,5 @@
 server-ledger-negative-balance = This change would make a ledger balance negative. No changes were saved.
 server-ledger-negative-current = Resolve the current negative balances before disabling negative balances.
-server-live-locked-column = Choose a ledger column or a strict formula. A column that posts to a ledger or journal cannot update on locked records.
-server-live-locked-remove = Remove the column from the list of columns that keep updating on locked records first.
 server-ledger-numeric-only = Choose a numeric or money ledger column.
 server-ledger-remove-restriction = Allow negative balances before removing this ledger column.
 server-f80387174977 = Sales blueprint has missing or duplicate document bindings
