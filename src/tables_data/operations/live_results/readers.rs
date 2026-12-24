@@ -135,7 +135,7 @@ impl Readers {
     ) -> Result<Vec<Change>, Status> {
         let (table, row) = work.row;
         let readers = self.of(tx, table).await?;
-        // An edited formula can lose its last push and still have a balance to reverse.
+        // A formula with an empty result can still have a contribution to reverse.
         let Some(origin) = readers.origins.get(&work.output) else {
             return Ok(Vec::new());
         };

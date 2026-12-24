@@ -390,6 +390,7 @@ async fn retirement_can_be_browsed_and_owned_rows_explain_their_restriction() {
     let retired = service.retire_row(authenticated(writer, RowLifecycleActionRequest {
         profile_name: f.profile.clone(), table_name: "orders".into(), id,
         expected_revision: f.revision("orders", id).await, reason: String::new(),
+        ..Default::default()
     })).await.unwrap().into_inner();
     let info = service.get_record_status(authenticated(writer, get)).await.unwrap().into_inner();
     assert!(info.inherited && info.owner_retired && !info.manually_locked);
@@ -477,6 +478,7 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
         id,
         expected_revision,
         reason: reason.into(),
+        ..Default::default()
     };
     assert_code(
         service
@@ -815,9 +817,8 @@ async fn row_transitions_and_audit_obey_roles_limits_and_tenant_scope() {
 
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn lookup_restore_reviews_explicit_rows_and_rejects_stale_or_replayed_previews() {
+async fn manual_unlock_refuses_outdated_reviews() {
     use common::proto::kompress::table_definition::LinkMode;
-    use common::proto::kompress::tables_data::LookupRestoreRequest;
     use crate::common::link_cell;
 
     let f = Fixture::new().await;
@@ -827,90 +828,54 @@ async fn lookup_restore_reviews_explicit_rows_and_rejects_stale_or_replayed_prev
         projected("Delivery city", "customer", "city", LinkMode::Lookup),
     ]).await;
     let customer = f.post("customers", vec![("city", text("Bratislava"))]).await.unwrap();
-    let mut ids = Vec::new();
-    for _ in 0..3 {
-        let id = f.post("orders", vec![("customer", link_cell(customer))]).await.unwrap();
-        f.freeze("orders", id).await.unwrap();
-        ids.push(id);
-    }
-    for &id in &ids[..2] {
-        f.unfreeze("orders", id, "amend").await.unwrap();
-    }
+    let id = f.post("orders", vec![("customer", link_cell(customer))]).await.unwrap();
+    f.freeze("orders", id).await.unwrap();
+    f.put("customers", customer, vec![("city", text("Prague"))]).await.unwrap();
     let writer = crate::common::data_writer(&f.pool, &f.profile).await;
     let reader = actor(&f, "lookup_reader", rbac::GUEST).await;
     grant(&f, rbac::GUEST, &rbac::table_object(&f.profile, "orders"), rbac::action::READ).await;
     reload_permissions(&f).await;
     let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
-    let mut request = LookupRestoreRequest {
-        profile_name: f.profile.clone(),
-        table_name: "orders".into(),
-        ids: vec![ids[2], ids[1], ids[0], ids[1]],
-        preview_token: String::new(),
+    let revision = f.revision("orders", id).await;
+    let mut request = RowLifecycleActionRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(), id,
+        expected_revision: revision, ..Default::default()
     };
-    for invalid in [vec![], vec![0], vec![ids[0]; 501]] {
-        assert_code(service.preview_lookup_restore(authenticated(writer, LookupRestoreRequest {
-            ids: invalid, ..request.clone()
-        })).await, Code::InvalidArgument);
-    }
-    assert_code(service.preview_lookup_restore(authenticated(reader, request.clone())).await, Code::PermissionDenied);
-    assert_code(service.restore_lookups(authenticated(writer, request.clone())).await, Code::FailedPrecondition);
-    let unchanged = service.preview_lookup_restore(authenticated(writer, request.clone())).await.unwrap().into_inner();
-    assert_eq!(unchanged.rows.len(), 2);
-    assert!(unchanged.rows.iter().all(|row| row.changes.is_empty()));
-    assert_eq!(unchanged.skipped_count, 1);
-
-    f.put("customers", customer, vec![("city", text("Prague"))]).await.unwrap();
-    let revision = f.revision("orders", ids[0]).await;
-    let preview = service.preview_lookup_restore(authenticated(writer, request.clone())).await.unwrap().into_inner();
-    assert_eq!(preview.rows.iter().map(|row| row.id).collect::<Vec<_>>(), ids[..2]);
-    for row in &preview.rows {
-        let change = row.changes.iter().find(|field| field.column == "Delivery city").unwrap();
-        assert_eq!(change.before, Some(text("Bratislava")));
-        assert_eq!(change.after, Some(text("Prague")));
-    }
+    assert_code(service.preview_unfreeze_row(authenticated(reader, request.clone())).await, Code::PermissionDenied);
+    let preview = service.preview_unfreeze_row(authenticated(writer, request.clone())).await.unwrap().into_inner();
+    let change = preview.records[0].changes.iter().find(|field| field.column == "Delivery city").unwrap();
+    assert_eq!(change.before, Some(text("Bratislava")));
+    assert_eq!(change.after, Some(text("Prague")));
     request.preview_token = preview.preview_token;
-    assert_code(service.restore_lookups(authenticated(reader, request.clone())).await, Code::PermissionDenied);
-    assert_code(service.restore_lookups(authenticated(writer, LookupRestoreRequest {
-        ids: vec![ids[0]], ..request.clone()
-    })).await, Code::FailedPrecondition);
+    assert_code(service.unfreeze_row(authenticated(reader, request.clone())).await, Code::PermissionDenied);
     f.put("customers", customer, vec![("city", text("Vienna"))]).await.unwrap();
-    assert_code(service.restore_lookups(authenticated(writer, request.clone())).await, Code::FailedPrecondition);
-    assert_eq!(f.revision("orders", ids[0]).await, revision);
-    for &id in &ids {
-        assert_eq!(f.read("orders", id, "Delivery city").await, "Bratislava");
-    }
-
+    assert_code(service.unfreeze_row(authenticated(writer, request.clone())).await, Code::Aborted);
+    assert_eq!(f.revision("orders", id).await, revision);
+    assert_eq!(f.read("orders", id, "Delivery city").await, "Bratislava");
     request.preview_token.clear();
-    let preview = service.preview_lookup_restore(authenticated(writer, request.clone())).await.unwrap().into_inner();
+    let preview = service.preview_unfreeze_row(authenticated(writer, request.clone())).await.unwrap().into_inner();
     request.preview_token = preview.preview_token;
-    let result = service.restore_lookups(authenticated(writer, request.clone())).await.unwrap().into_inner();
-    assert_eq!(result.rows, preview.rows);
-    assert!(f.revision("orders", ids[0]).await > revision);
-    assert_code(service.restore_lookups(authenticated(writer, request)).await, Code::FailedPrecondition);
-    f.put("customers", customer, vec![("city", text("Budapest"))]).await.unwrap();
-    for &id in &ids[..2] {
-        assert_eq!(f.read("orders", id, "Delivery city").await, "Budapest");
-    }
-    assert_eq!(f.read("orders", ids[2], "Delivery city").await, "Bratislava");
-    let audit_count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM row_audit_events WHERE actor_id = $1 AND event_kind = 'lookups_restored'",
-    ).bind(writer).fetch_one(&f.pool).await.unwrap();
-    assert_eq!(audit_count, 2);
+    service.unfreeze_row(authenticated(writer, request)).await.unwrap();
+    assert_eq!(f.read("orders", id, "Delivery city").await, "Vienna");
 }
 
 #[tokio::test]
 #[serial_test::serial(db)]
-async fn restoring_an_owner_requires_permission_on_each_affected_table() {
-    use common::proto::kompress::tables_data::LookupRestoreRequest;
+async fn unlocking_an_owner_requires_permission_on_each_changed_child() {
     use crate::common::link_cell;
 
     let f = Fixture::new().await;
     f.define("orders", vec![column("title", "text")]).await;
-    f.define("lines", vec![column("order", "link(orders)")]).await;
+    f.define("products", vec![column("name", "text")]).await;
+    f.define("lines", vec![column("order", "link(orders)"), column("product", "link(products)"),
+        projected("name", "product", "name", common::proto::kompress::table_definition::LinkMode::Lookup),
+    ]).await;
+    let product = f.post("products", vec![("name", text("first"))]).await.unwrap();
     f.set_policy("lines", owned_by("order")).await.unwrap();
     let id = f.post("orders", vec![("title", text("first"))]).await.unwrap();
-    let line = f.post("lines", vec![("order", link_cell(id))]).await.unwrap();
+    let line = f.post("lines", vec![("order", link_cell(id)), ("product", link_cell(product))]).await.unwrap();
     f.freeze("orders", id).await.unwrap();
+    f.put("products", product, vec![("name", text("second"))]).await.unwrap();
     let writer = crate::common::data_writer(&f.pool, &f.profile).await;
     let editor = actor(&f, "restore_editor", "accountant").await;
     for permission in [rbac::action::READ, rbac::action::UPDATE] {
@@ -918,22 +883,18 @@ async fn restoring_an_owner_requires_permission_on_each_affected_table() {
     }
     reload_permissions(&f).await;
     let service = TablesDataService { db_pool: f.pool.clone(), indexer_tx: f.indexer.clone() };
-    let request = LookupRestoreRequest {
-        profile_name: f.profile.clone(), table_name: "orders".into(), ids: vec![id],
-        preview_token: String::new(),
+    let request = RowLifecycleActionRequest {
+        profile_name: f.profile.clone(), table_name: "orders".into(), id,
+        expected_revision: f.revision("orders", id).await, ..Default::default()
     };
-    let child = LookupRestoreRequest { table_name: "lines".into(), ids: vec![line], ..request.clone() };
-    let denied = service.preview_lookup_restore(authenticated(writer, child)).await.unwrap().into_inner();
-    assert!(denied.rows.is_empty() && denied.preview_token.is_empty());
-    assert_eq!(denied.skipped_count, 1);
-    f.unfreeze("orders", id, "amend").await.unwrap();
-    assert_code(service.preview_lookup_restore(authenticated(editor, request.clone())).await, Code::PermissionDenied);
-    let review = service.preview_lookup_restore(authenticated(writer, request.clone())).await.unwrap().into_inner();
-    assert_eq!(review.rows.len(), 1);
-    assert_eq!(review.rows[0].table_name, "lines");
-    let confirmed = LookupRestoreRequest { preview_token: review.preview_token, ..request };
-    assert_code(service.restore_lookups(authenticated(editor, confirmed.clone())).await, Code::PermissionDenied);
-    service.restore_lookups(authenticated(writer, confirmed)).await.unwrap();
+    assert_code(service.preview_unfreeze_row(authenticated(editor, request.clone())).await, Code::PermissionDenied);
+    let review = service.preview_unfreeze_row(authenticated(writer, request.clone())).await.unwrap().into_inner();
+    assert_eq!(review.records.len(), 1);
+    assert_eq!(review.records[0].id, line);
+    assert_eq!(review.records[0].table_name, "lines");
+    let confirmed = RowLifecycleActionRequest { preview_token: review.preview_token, ..request };
+    assert_code(service.unfreeze_row(authenticated(editor, confirmed.clone())).await, Code::PermissionDenied);
+    service.unfreeze_row(authenticated(writer, confirmed)).await.unwrap();
 }
 
 fn duplicate_confirmation(

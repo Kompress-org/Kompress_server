@@ -15,6 +15,7 @@ use common::proto::kompress::accounting::{
     ListPeriodBalancesRequest, ListPeriodBalancesResponse, PeriodBalance,
     PeriodDenominationBalance, ProfileApproval, ReopenAccountingPeriodRequest,
 };
+use common::proto::kompress::tables_data::OwnerMovePreview;
 use jiff::{ToSpan, civil::Date};
 use jiff_sqlx::ToSqlx;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -530,16 +531,27 @@ pub async fn reopen_accounting_period(
 ) -> Result<AccountingPeriod, Status> {
     validate_period_id(request.period_id)?;
     crate::modules::accounting::require_enabled_anywhere(db_pool).await?;
-    write_transaction::retry(|| reopen_accounting_period_attempt(db_pool, &request, reopened_by_user_id))
+    write_transaction::retry(|| reopen_accounting_period_attempt(db_pool, &request, reopened_by_user_id, true))
         .await?;
     load_period(db_pool, request.period_id).await
+}
+
+pub(crate) async fn preview_reopen_accounting_period(
+    db_pool: &PgPool,
+    request: ReopenAccountingPeriodRequest,
+    actor: Uuid,
+) -> Result<OwnerMovePreview, Status> {
+    validate_period_id(request.period_id)?;
+    crate::modules::accounting::require_enabled_anywhere(db_pool).await?;
+    write_transaction::retry(|| reopen_accounting_period_attempt(db_pool, &request, actor, false)).await
 }
 
 async fn reopen_accounting_period_attempt(
     db_pool: &PgPool,
     request: &ReopenAccountingPeriodRequest,
     reopened_by_user_id: Uuid,
-) -> Result<(), Status> {
+    apply: bool,
+) -> Result<OwnerMovePreview, Status> {
     let mut tx = write_transaction::begin(db_pool).await?;
     let schema_id = period_schema_id(&mut tx, request.period_id).await?;
     lock_schema_periods_exclusive(&mut tx, schema_id).await?;
@@ -563,7 +575,11 @@ async fn reopen_accounting_period_attempt(
     })?;
 
     if period == PeriodStatus::Open {
-        return write_transaction::commit(tx, Some(reopened_by_user_id)).await;
+        if !apply || !request.preview_token.is_empty() {
+            return Err(crate::tables_data::operations::owner_move::stale());
+        }
+        write_transaction::commit(tx, Some(reopened_by_user_id)).await?;
+        return Ok(Default::default());
     }
     ensure_profile_unapproved(&mut tx, schema_id, "reopened").await?;
 
@@ -689,23 +705,25 @@ async fn reopen_accounting_period_attempt(
     .fetch_all(&mut *tx)
     .await
     .map_err(period_row_error)?;
+    use crate::tables_data::row_locks::{self, LookupHold};
+    let holds = reopened.iter().copied().map(LookupHold::Period).collect::<Vec<_>>();
+    let mut released = row_locks::release_lookups(&mut tx, schema_id, &holds).await?;
     for period_id in reopened {
-        let reconnected = crate::tables_data::row_locks::release_lookups(
-            &mut tx, schema_id, &[crate::tables_data::row_locks::LookupHold::Period(period_id)],
-        ).await?;
-        crate::tables_data::row_locks::release_module_locks(
-            &mut tx,
-            schema_id,
-            "accounting",
-            &period_lock_ref(period_id),
-            Some(reopened_by_user_id),
-            reconnected,
-        )
-        .await?;
+        released.extend(row_locks::release_module_locks(
+            &mut tx, schema_id, "accounting", &period_lock_ref(period_id),
+        ).await?);
     }
+    let preview = crate::tables_data::operations::owner_move::review_unlock(
+        &mut tx, released, Some(reopened_by_user_id), ("period", request.period_id), apply, &request.preview_token,
+    ).await?;
     super::balance_carry_forward::clear_carry_forward_after_reopen(&mut tx, request.period_id, reopened_by_user_id)
         .await?;
-    write_transaction::commit(tx, Some(reopened_by_user_id)).await
+    if apply {
+        write_transaction::commit(tx, Some(reopened_by_user_id)).await?;
+    } else {
+        tx.rollback().await.map_err(crate::error::internal)?;
+    }
+    Ok(preview)
 }
 
 /// Approves the profile's financial statement. A profile is one accounting

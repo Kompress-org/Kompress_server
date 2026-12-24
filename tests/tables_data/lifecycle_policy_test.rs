@@ -403,19 +403,6 @@ pub(super) fn projected(name: &str, link: &str, source: &str, mode: LinkMode) ->
     }
 }
 
-async fn reconnect(f: &Fixture, table: &str, id: i64) {
-    let mut request = common::proto::kompress::tables_data::LookupRestoreRequest {
-        profile_name: f.profile.clone(), table_name: table.into(), ids: vec![id],
-        preview_token: String::new(),
-    };
-    let preview = server::tables_data::preview_lookup_restore(
-        &f.pool, request.clone(), Uuid::nil(), None,
-    ).await.unwrap();
-    assert!(!preview.rows.is_empty());
-    request.preview_token = preview.preview_token;
-    server::tables_data::restore_lookups(&f.pool, request, Uuid::nil(), None, &f.indexer).await.unwrap();
-}
-
 #[tokio::test]
 #[serial_test::serial(db)]
 async fn suspended_lookup_keeps_current_values_nulls_and_labels_without_replacing_copied_pins() {
@@ -440,20 +427,11 @@ async fn suspended_lookup_keeps_current_values_nulls_and_labels_without_replacin
     let live = f.post("orders", vec![("customer", link_cell(customer))]).await.unwrap();
     f.put("customers", customer, vec![("city", text("Prague"))]).await.unwrap();
     let version = f.version("customers", customer).await;
+    f.put("orders", order, vec![("note", text("edited"))]).await.unwrap();
     f.freeze("orders", order).await.unwrap();
     assert_eq!(f.version("customers", customer).await, version);
     f.put("customers", customer, vec![("city", text("Brno")), ("district", text("Centre"))]).await.unwrap();
-    f.unfreeze("orders", order, "reopen").await.unwrap();
-    let echoed = Value {
-        kind: Some(Kind::Link(common::proto::kompress::common::LinkValue {
-            id: customer, version: Some(version),
-        })),
-    };
-    f.put("orders", order, vec![("note", text("edited")), ("customer", echoed)]).await.unwrap();
     assert_refused(f.put("orders", order, vec![("customer", link_cell(other))]).await);
-    f.freeze("orders", order).await.unwrap();
-    f.unfreeze("orders", order, "reopen").await.unwrap();
-
     let suspended = get_table_data(&f.pool, GetTableDataRequest {
         profile_name: f.profile.clone(), table_name: "orders".into(), id: order,
     }).await.unwrap();
@@ -468,7 +446,7 @@ async fn suspended_lookup_keeps_current_values_nulls_and_labels_without_replacin
     assert_eq!(f.read("orders", live, "address").await, "Brno");
     let held_version = f.version("orders", order).await;
     f.age_tree("orders", order).await;
-    reconnect(&f, "orders", order).await;
+    crate::common::reviewed_unlock(&f.pool, &f.profile, "orders", order, f.revision("orders", order).await, false).await;
     assert_eq!(f.version("orders", order).await, held_version + 1);
     assert_eq!(f.read("orders", order, "address").await, "Brno");
     assert_eq!(f.read("orders", order, "area").await, "Centre");
@@ -508,12 +486,9 @@ async fn retirement_and_sealing_suspend_nested_owned_lookups_without_locking_ref
     ).await.unwrap();
     f.put("customers", customer, vec![("city", link_cell(b))]).await.unwrap();
     f.put("cities", a, vec![("name", text("Vienna"))]).await.unwrap();
-    server::tables_data::unretire_row(
-        &f.pool, &f.profile, "orders", order, f.revision("orders", order).await, None, "active", &f.indexer,
-    ).await.unwrap();
     assert_eq!(f.read("parts", part, "city").await, a.to_string());
     assert_eq!(f.read("parts", part, "address").await, "Bratislava");
-    reconnect(&f, "orders", order).await;
+    crate::common::reviewed_unlock(&f.pool, &f.profile, "orders", order, f.revision("orders", order).await, true).await;
     assert_eq!(f.read("parts", part, "city").await, b.to_string());
     assert_eq!(f.read("parts", part, "address").await, "Prague");
     server::tables_data::seal_row(
@@ -559,7 +534,6 @@ async fn ownership_is_explicit_and_never_orphans_live_rows() {
     f.freeze(&lines, line).await.unwrap();
     assert_refused(f.put(&lines, line, vec![("invoice", link_cell(second))]).await);
     f.unfreeze(&lines, line, "reopen").await.unwrap();
-    reconnect(&f, &lines, line).await;
     f.move_owned(&lines, line, "invoice", &orders, second).await;
     assert_eq!(f.read(&lines, line, "invoice").await, second.to_string());
     f.delete(&orders, first).await.unwrap();

@@ -10,7 +10,7 @@
 //! profiles.
 
 mod lookup;
-pub(crate) use lookup::{LookupHold, live_lookup_values, lock_owned_children, lookup_columns, lookup_labels, release_lookups};
+pub(crate) use lookup::{LookupHold, live_lookup_values, lock_owned_children, lookup_values, release_lookups};
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -27,7 +27,7 @@ use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::table_source::{TableSource, quote};
 use crate::table_definition::lifecycle_policy::TableLifecyclePolicy;
-use crate::tables_data::operations::live_results;
+use crate::tables_data::operations::owner_move;
 
 /// Postgres's `object_not_in_prerequisite_state`, raised by the lock triggers.
 const OBJECT_NOT_IN_PREREQUISITE_STATE: &str = "55000";
@@ -180,7 +180,6 @@ impl RowLockRecord {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowMutationKind {
     Update,
-    RestoreLookups,
     Delete,
     SaveVersion,
 }
@@ -324,7 +323,7 @@ async fn acquire_row_lock_changing(
 
 /// Drops one owner's lock. The row reopens only when no frozen or sealed
 /// lock remains; a sealed lock can never be released. What the lock kept
-/// from following its inputs is calculated again in `actor`'s name.
+/// from following its inputs catches up.
 pub async fn release_row_lock(
     tx: &mut Transaction<'_, Postgres>,
     source: &TableSource,
@@ -335,47 +334,10 @@ pub async fn release_row_lock(
     owner_ref: &str,
     actor: Option<Uuid>,
 ) -> Result<(), Status> {
-    release_row_lock_changing(
-        tx,
-        source,
-        schema_id,
-        table_definition_id,
-        row_id,
-        owner_module,
-        owner_ref,
-        actor,
-        Vec::new(),
-        None,
-    )
-    .await
-}
-
-/// [`release_row_lock`] that also retires or restores the row in the same
-/// `UPDATE` that moves its freeze state.
-pub async fn release_row_lock_with_retirement(
-    tx: &mut Transaction<'_, Postgres>,
-    source: &TableSource,
-    schema_id: i64,
-    table_definition_id: i64,
-    row_id: i64,
-    owner_module: &str,
-    owner_ref: &str,
-    actor: Option<Uuid>,
-    retirement: RetirementChange,
-) -> Result<(), Status> {
-    release_row_lock_changing(
-        tx,
-        source,
-        schema_id,
-        table_definition_id,
-        row_id,
-        owner_module,
-        owner_ref,
-        actor,
-        Vec::new(),
-        Some(retirement),
-    )
-    .await
+    let released = release_row_lock_changing(
+        tx, source, schema_id, table_definition_id, row_id, owner_module, owner_ref, Vec::new(), None,
+    ).await?;
+    owner_move::review_unlock(tx, released, actor, (owner_module, owner_ref, row_id), true, "").await.map(|_| ())
 }
 
 pub(crate) async fn release_row_lock_changing(
@@ -386,10 +348,9 @@ pub(crate) async fn release_row_lock_changing(
     row_id: i64,
     owner_module: &str,
     owner_ref: &str,
-    actor: Option<Uuid>,
-    mut reconnected: TreeRows,
+    mut released: TreeRows,
     retirement: Option<RetirementChange>,
-) -> Result<(), Status> {
+) -> Result<TreeRows, Status> {
     require_table_schema(tx, schema_id, table_definition_id).await?;
     let current_state = lock_physical_row(tx, source, row_id)
         .await?
@@ -429,7 +390,7 @@ pub(crate) async fn release_row_lock_changing(
         immutability_status(&error).unwrap_or_else(|| crate::error::internal(error))
     })?;
     if let Some(current_state) = current_state {
-        reconnected.extend(sync_freeze_state(
+        released.extend(sync_freeze_state(
             tx,
             source,
             schema_id,
@@ -439,10 +400,9 @@ pub(crate) async fn release_row_lock_changing(
             retirement,
         )
         .await?);
-        reconnected.push((table_definition_id, vec![row_id]));
-        live_results::catch_up(tx, reconnected, actor).await?;
+        released.push((table_definition_id, vec![row_id]));
     }
-    Ok(())
+    Ok(released)
 }
 
 pub async fn list_row_locks(
@@ -694,63 +654,25 @@ pub async fn release_locks_by_owner_in_tx(
     owner_ref: &str,
     actor: Option<Uuid>,
 ) -> Result<(), Status> {
-    release_module_locks(tx, schema_id, owner_module, owner_ref, actor, Vec::new()).await
+    let mut tx = tx.begin().await.map_err(crate::error::internal)?;
+    let released = release_module_locks(&mut tx, schema_id, owner_module, owner_ref).await?;
+    owner_move::review_unlock(&mut tx, released, actor, (owner_module, owner_ref), true, "").await?;
+    tx.commit().await.map_err(crate::error::internal)
 }
 
-/// Reconnect the entire selection before recalculating any header or line.
 pub(crate) async fn release_module_locks(
     tx: &mut PgConnection,
     schema_id: i64,
     owner_module: &str,
     owner_ref: &str,
-    actor: Option<Uuid>,
-    reconnected: TreeRows,
-) -> Result<(), Status> {
-    release_owner_locks(tx, schema_id, None, owner_module, Some(owner_ref), false, actor, reconnected).await
-}
-
-/// Drops the module's locks on one table, whatever their reference, as when
-/// the module's setup for the table is removed. Sealed locks are permanent
-/// and stay.
-pub(crate) async fn release_locks_for_table_owner_in_tx(
-    tx: &mut PgConnection,
-    schema_id: i64,
-    table_definition_id: i64,
-    owner_module: &str,
-    actor: Option<Uuid>,
-    reconnected: TreeRows,
-) -> Result<(), Status> {
-    release_owner_locks(
-        tx,
-        schema_id,
-        Some(table_definition_id),
-        owner_module,
-        None,
-        true,
-        actor,
-        reconnected,
-    )
-    .await
-}
-
-async fn release_owner_locks(
-    tx: &mut PgConnection,
-    schema_id: i64,
-    table_definition_id: Option<i64>,
-    owner_module: &str,
-    owner_ref: Option<&str>,
-    keep_sealed: bool,
-    actor: Option<Uuid>,
-    mut released: TreeRows,
-) -> Result<(), Status> {
+) -> Result<TreeRows, Status> {
+    let mut released = TreeRows::new();
     let locks: Vec<(i64, i64, String)> = sqlx::query_as(
         "SELECT table_definition_id, row_id, lock_level FROM table_row_locks
-         WHERE schema_id = $1 AND ($2::BIGINT IS NULL OR table_definition_id = $2)
-           AND owner_module = $3 AND ($4::TEXT IS NULL OR owner_ref = $4)
+         WHERE schema_id = $1 AND owner_module = $2 AND owner_ref = $3
          ORDER BY table_definition_id, row_id",
     )
     .bind(schema_id)
-    .bind(table_definition_id)
     .bind(owner_module)
     .bind(owner_ref)
     .fetch_all(&mut *tx)
@@ -763,7 +685,6 @@ async fn release_owner_locks(
             released.push((table_definition_id, vec![row_id]));
         }
         match level {
-            RowLockLevel::Sealed if keep_sealed => continue,
             RowLockLevel::Sealed => {
                 return Err(crate::i18n::status(
                     Code::FailedPrecondition,
@@ -803,7 +724,7 @@ async fn release_owner_locks(
         sqlx::query(
             "DELETE FROM table_row_locks
              WHERE schema_id = $1 AND table_definition_id = $2 AND owner_module = $3
-               AND ($4::TEXT IS NULL OR owner_ref = $4) AND lock_level <> 'sealed'",
+               AND owner_ref = $4 AND lock_level <> 'sealed'",
         )
         .bind(schema_id)
         .bind(table_definition_id)
@@ -820,10 +741,7 @@ async fn release_owner_locks(
             );
         }
     }
-    // Callers hold a plain connection, so this runs in a savepoint of theirs.
-    let mut tx = tx.begin().await.map_err(crate::error::internal)?;
-    live_results::catch_up(&mut tx, released, actor).await?;
-    tx.commit().await.map_err(crate::error::internal)
+    Ok(released)
 }
 
 async fn table_in_schema(
@@ -882,7 +800,7 @@ async fn sync_freeze_states(
 }
 
 /// Refuses a generic write the row's locks forbid. `changed_physical_columns`
-/// covers explicit and calculated edits as well as LOOKUP restoration.
+/// covers explicit and calculated edits as well as LOOKUP changes.
 pub async fn guard_row_mutation(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
@@ -893,16 +811,6 @@ pub async fn guard_row_mutation(
 ) -> Result<(), Status> {
     let locks = list_row_locks(tx, schema_id, table_definition_id, row_id).await?;
     reject_frozen(&locks)?;
-    if mutation_kind == RowMutationKind::RestoreLookups {
-        for hold in lookup::holds(tx, schema_id, table_definition_id, row_id).await? {
-            let status = match hold {
-                LookupHold::Manual => continue,
-                LookupHold::Sales { .. } => crate::i18n::status(Code::FailedPrecondition, "server-bfa7fe33634d"),
-                LookupHold::Period(_) => crate::i18n::status(Code::FailedPrecondition, "server-bba6fefbd246"),
-            };
-            return Err(status);
-        }
-    }
     for lock in &locks {
         if lock.lock_level != RowLockLevel::Columns {
             continue;
@@ -915,7 +823,7 @@ pub async fn guard_row_mutation(
                     &[("owner", lock.owner())],
                 ));
             }
-            RowMutationKind::Update | RowMutationKind::RestoreLookups => {
+            RowMutationKind::Update => {
                 if let Some(column) = changed_physical_columns
                     .iter()
                     .find(|column| lock.locked_columns.contains(column))
@@ -933,8 +841,8 @@ pub async fn guard_row_mutation(
 }
 
 /// Columns that keep their results while the rest of the row is calculated:
-/// those a column lock names and, until the row's lookups are restored, its
-/// LOOKUP links. [`guard_row_mutation`] refuses a change of the same columns.
+/// those a column lock names and any suspended LOOKUP links.
+/// [`guard_row_mutation`] refuses a change of the same columns.
 pub(crate) async fn held_columns(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
@@ -1574,7 +1482,7 @@ enum TreeAction {
 }
 
 /// The rows an action reached, by table.
-type TreeRows = Vec<(i64, Vec<i64>)>;
+pub(crate) type TreeRows = Vec<(i64, Vec<i64>)>;
 
 /// A module can hold the answers on related rows even without a row lock.
 pub(crate) async fn hold_lookups(
@@ -1597,6 +1505,38 @@ pub(crate) async fn hold_lookups(
     Ok(())
 }
 
+/// A row can lose its own lock while an ancestor still protects the tree.
+pub(crate) async fn open_rows(
+    tx: &mut PgConnection,
+    source: &TableSource,
+    table: i64,
+    ids: &[i64],
+) -> Result<Vec<i64>, Status> {
+    let mut from = format!("{} r0", source.physical_relation());
+    let mut seen = BTreeSet::new();
+    let mut current = table;
+    while source.storage.is_none() && let Some((parent, column)) = owner_link(tx, current).await? {
+        if !seen.insert(current) {
+            return Err(crate::table_definition::lifecycle_policy::invalid_owner());
+        }
+        let owner = crate::catalog::shared::table_source::load(&mut *tx, parent).await?;
+        let n = seen.len();
+        from.push_str(&format!(
+            " JOIN {} r{n} ON r{n}.id = r{}.{} AND NOT r{n}.deleted
+              AND r{n}.freeze_state = 'open' AND r{n}.retired_at IS NULL",
+            owner.physical_relation(), n - 1, quote(&column),
+        ));
+        current = parent;
+    }
+    let active = if source.has_retirement_columns() { " AND r0.retired_at IS NULL" } else { "" };
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT r0.id FROM {from} WHERE r0.id = ANY($1) AND NOT r0.deleted AND {}
+           AND r0.freeze_state = 'open'{active} ORDER BY r0.id FOR NO KEY UPDATE",
+        source.scope_predicate(),
+    )))
+    .bind(ids).fetch_all(tx).await.map_err(crate::error::internal)
+}
+
 /// Traverse the same ownership edges on lock and release. A child's own
 /// protection keeps its whole subtree closed when an ancestor reopens.
 async fn apply_to_tree(
@@ -1611,17 +1551,11 @@ async fn apply_to_tree(
     if reopen && source.history() != HistoryPolicy::ManagedVersions {
         return Ok(reached);
     }
-    // A module may drop its own lock while an ancestor still protects the tree.
-    let mut roots = Vec::new();
-    if reopen && source.storage.is_none() && owner_link(tx, table_id).await?.is_some() {
-        for &id in row_ids {
-            if owners_editable(tx, table_id, id).await? {
-                roots.push(id);
-            }
-        }
+    let roots = if reopen {
+        open_rows(tx, source, table_id, row_ids).await?
     } else {
-        roots.extend_from_slice(row_ids);
-    }
+        row_ids.to_vec()
+    };
     let mut pending = vec![(table_id, roots)];
     let mut visited = BTreeSet::new();
     while let Some((id, rows)) = pending.pop() {

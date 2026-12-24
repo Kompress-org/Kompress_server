@@ -56,6 +56,7 @@ impl Closed {
             column("customer", "link(customer)"),
             linked_value("buyer", "customer", "name"),
             column("product", "link(product)"),
+            linked_value("price", "product", "price"),
             money("estimate"),
             column("note", "text"),
             ColumnDefinition {
@@ -285,6 +286,44 @@ async fn lookup_refresh_keeps_the_posted_rate_in_closed_and_open_journals(pool: 
         assert_eq!(c.f.read("document", c.debit, "rate").await, "2");
         assert_eq!(c.snapshot().await.1, lines);
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn reopening_reviews_both_documents_and_unchanged_prices_follow(pool: sqlx::PgPool) {
+    use common::proto::kompress::accounting::{CloseAccountingPeriodRequest, ReopenAccountingPeriodRequest};
+
+    let f = Fixture::new(pool).await;
+    let period_id = f.january().await;
+    let c = Closed::post_in(f, NumberSource::Direct, "EUR", "311", "221").await;
+    let f = &c.f;
+    accounting::close_accounting_period(&f.pool, CloseAccountingPeriodRequest {
+        period_id, ..Default::default()
+    }, Uuid::nil()).await.unwrap();
+    f.update("product", c.product, vec![("price", eur("120"))]).await;
+    let actor = history::editor(f).await;
+    let mut request = ReopenAccountingPeriodRequest { period_id, ..Default::default() };
+    assert_review(&accounting::reopen_accounting_period(&f.pool, request.clone(), actor).await.unwrap_err());
+    let preview = accounting::periods::lifecycle::preview_reopen_accounting_period(
+        &f.pool, request.clone(), actor,
+    ).await.unwrap();
+    assert_eq!(preview.records.len(), 2);
+    assert_eq!(f.read("document", c.debit, "price").await, "100.00");
+    let price = preview.records[0].changes.iter().find(|c| c.column == "price").unwrap();
+    let value = |amount: &str| Some(CellValue { kind: Some(Kind::Money(Money {
+        amount: amount.into(), currency: "EUR".into(),
+    })) });
+    assert_eq!(price.before, value("100.00"));
+    assert_eq!(price.after, value("120.00"));
+    request.preview_token = preview.preview_token;
+    accounting::reopen_accounting_period(&f.pool, request.clone(), actor).await.unwrap();
+    assert_eq!(f.read("document", c.debit, "price").await, "120.00");
+    accounting::close_accounting_period(&f.pool, CloseAccountingPeriodRequest {
+        period_id, ..Default::default()
+    }, actor).await.unwrap();
+    request.preview_token.clear();
+    accounting::reopen_accounting_period(&f.pool, request, actor).await.unwrap();
+    f.update("product", c.product, vec![("price", eur("130"))]).await;
+    assert_eq!(f.read("document", c.debit, "price").await, "130.00");
 }
 
 #[sqlx::test(migrations = false)]

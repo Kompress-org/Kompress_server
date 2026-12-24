@@ -82,6 +82,20 @@ fn unknown_period(period_id: i64) -> Status {
     )
 }
 
+async fn authorize_reopen(db_pool: &PgPool, request: &Request<ReopenAccountingPeriodRequest>) -> Result<uuid::Uuid, Status> {
+    let actor = authorize_accounting_setup(db_pool, request).await?;
+    let profile_name = profile_of_period(db_pool, request.get_ref().period_id)
+        .await?
+        .ok_or_else(|| unknown_period(request.get_ref().period_id))?;
+    crate::capabilities::runtime::selection::require_enabled(
+        db_pool,
+        &profile_name,
+        "accounting",
+    )
+    .await?;
+    Ok(actor)
+}
+
 /// The profile a period belongs to, so period-keyed calls can be authorized
 /// against the same journal object as the rest of accounting. Returns `None`
 /// when no such period exists.
@@ -362,20 +376,20 @@ impl Accounting for AccountingServiceImpl {
         Ok(Response::new(period))
     }
 
+    async fn preview_reopen_accounting_period(
+        &self,
+        request: Request<ReopenAccountingPeriodRequest>,
+    ) -> Result<Response<common::proto::kompress::tables_data::OwnerMovePreview>, Status> {
+        let actor = authorize_reopen(&self.db_pool, &request).await?;
+        super::periods::lifecycle::preview_reopen_accounting_period(&self.db_pool, request.into_inner(), actor)
+            .await.map(Response::new)
+    }
+
     async fn reopen_accounting_period(
         &self,
         request: Request<ReopenAccountingPeriodRequest>,
     ) -> Result<Response<AccountingPeriod>, Status> {
-        let actor = authorize_accounting_setup(&self.db_pool, &request).await?;
-        let profile_name = profile_of_period(&self.db_pool, request.get_ref().period_id)
-            .await?
-            .ok_or_else(|| unknown_period(request.get_ref().period_id))?;
-        crate::capabilities::runtime::selection::require_enabled(
-            &self.db_pool,
-            &profile_name,
-            "accounting",
-        )
-        .await?;
+        let actor = authorize_reopen(&self.db_pool, &request).await?;
         let period = reopen_accounting_period(&self.db_pool, request.into_inner(), actor).await?;
         Ok(Response::new(period))
     }

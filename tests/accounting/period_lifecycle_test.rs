@@ -758,6 +758,7 @@ async fn closed_period_can_reopen_but_approved_period_is_final() {
         &pool,
         ReopenAccountingPeriodRequest {
             period_id: period.id,
+            ..Default::default()
         },
         accountant_id,
     )
@@ -825,6 +826,7 @@ async fn closed_period_can_reopen_but_approved_period_is_final() {
         &pool,
         ReopenAccountingPeriodRequest {
             period_id: period.id,
+            ..Default::default()
         },
         accountant_id,
     )
@@ -1014,6 +1016,7 @@ async fn successor_uses_closed_predecessor_and_freezes_all_earlier_dates() {
         &pool,
         ReopenAccountingPeriodRequest {
             period_id: january.id,
+            ..Default::default()
         },
         accountant_id,
     )
@@ -1046,6 +1049,7 @@ async fn successor_uses_closed_predecessor_and_freezes_all_earlier_dates() {
         &pool,
         ReopenAccountingPeriodRequest {
             period_id: february.id,
+            ..Default::default()
         },
         accountant_id,
     )
@@ -1651,7 +1655,8 @@ async fn internal_closes_preserve_the_annual_workspace_and_close_atomically() {
         reopen_accounting_period(
             &pool,
             ReopenAccountingPeriodRequest {
-                period_id: january.id
+                period_id: january.id,
+                ..Default::default()
             },
             actor
         )
@@ -1664,6 +1669,7 @@ async fn internal_closes_preserve_the_annual_workspace_and_close_atomically() {
         &pool,
         ReopenAccountingPeriodRequest {
             period_id: annual.id,
+            ..Default::default()
         },
         actor,
     )
@@ -1704,7 +1710,8 @@ async fn internal_closes_preserve_the_annual_workspace_and_close_atomically() {
         reopen_accounting_period(
             &pool,
             ReopenAccountingPeriodRequest {
-                period_id: january.id
+                period_id: january.id,
+                ..Default::default()
             },
             actor
         )
@@ -1717,6 +1724,7 @@ async fn internal_closes_preserve_the_annual_workspace_and_close_atomically() {
         &pool,
         ReopenAccountingPeriodRequest {
             period_id: february.id,
+            ..Default::default()
         },
         actor,
     )
@@ -1726,6 +1734,7 @@ async fn internal_closes_preserve_the_annual_workspace_and_close_atomically() {
         &pool,
         ReopenAccountingPeriodRequest {
             period_id: january.id,
+            ..Default::default()
         },
         actor,
     )

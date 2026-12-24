@@ -602,8 +602,8 @@ pub(super) async fn reopen(
     connection: &mut PgConnection,
     schema: i64,
     actor: Uuid,
-    request: api::ReopenPeriodRequest,
-) -> Result<api::Period, Status> {
+    request: &api::ReopenPeriodRequest,
+) -> Result<(api::Period, crate::tables_data::row_locks::TreeRows), Status> {
     require_reopening(
         super::books::settings(connection, schema)
             .await?
@@ -641,18 +641,14 @@ pub(super) async fn reopen(
         schema, id, reason, actor,
     ).execute(&mut *connection).await.map_err(crate::error::internal)?;
     sqlx::query!("UPDATE se_periods SET state = 'open', closed_at = NULL, closed_by = NULL, statements = NULL, statement_fingerprint = NULL WHERE schema_id = $1 AND id = $2", schema, id).execute(&mut *connection).await.map_err(crate::error::internal)?;
-    crate::tables_data::row_locks::release_locks_by_owner_in_tx(
-        connection,
-        schema,
-        super::ID,
-        &period_lock_ref(id),
-        Some(actor),
-    )
-    .await?;
+    let released = crate::tables_data::row_locks::release_module_locks(
+        connection, schema, super::ID, &period_lock_ref(id),
+    ).await?;
     storage::periods(connection, schema)
         .await?
         .into_iter()
         .find(|value| value.id == request.period_id)
+        .map(|period| (period, released))
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-745cbbb9d2c2"))
 }
 

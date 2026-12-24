@@ -217,6 +217,7 @@ impl Fixture {
             &self.db,
             ReopenAccountingPeriodRequest {
                 period_id: self.source,
+                ..Default::default()
             },
             self.actor,
         )

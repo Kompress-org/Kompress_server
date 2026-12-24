@@ -58,46 +58,36 @@ async fn save_during_edit(
 }
 
 #[sqlx::test(migrations = false)]
-async fn old_snapshot_cannot_write_an_obsolete_formula(pool: sqlx::PgPool) {
+async fn a_formula_with_results_cannot_be_changed(pool: sqlx::PgPool) {
+    use common::proto::kompress::table_script::GetTableScriptsRequest;
+
     let f = Fixture::new(pool).await;
-    f.define(
-        "item",
-        vec![column("amount", "int"), column("total", "int")],
-    )
-    .await;
-    f.formula("item", "total", r#"(steel_get_column "amount")"#)
-        .await;
-    let id = f.insert("item", vec![("amount", int(0))]).await;
-    let request = change(&f, "item", id).await;
-    let mut batch = f.batch().await;
-    sqlx::query("SELECT 1")
-        .execute(batch.connection())
-        .await
-        .unwrap();
-    // The existing zero stays zero, so saving the formula does not write the item.
-    f.formula(
-        "item",
-        "total",
-        r#"(decimal-mul 2 (steel_get_column "amount"))"#,
-    )
-    .await;
-    let mut first = Some(batch);
-    write_transaction::retry(|| {
-        let started = first.take();
-        let request = request.clone();
-        let fixture = &f;
-        async move {
-            let mut batch = match started {
-                Some(batch) => batch,
-                None => fixture.batch().await,
-            };
-            edit(&mut batch, request).await?;
-            batch.commit().await
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(f.read("item", id, "total").await, "14");
+    f.define("item", vec![column("amount", "int"), column("total", "int")]).await;
+    let original = r#"(steel_get_column "amount")"#;
+    f.formula("item", "total", original).await;
+    let id = f.insert("item", vec![("amount", int(7))]).await;
+    let revision = f.revision("item", id).await;
+    let scripts = || crate::table_script::operations::get_table_scripts(&f.pool, GetTableScriptsRequest {
+        profile_name: PROFILE.into(), table_name: "item".into(),
+    });
+    let before = scripts().await.unwrap();
+    for (script, enforcement) in [
+        (r#"(decimal-mul 2 (steel_get_column "amount"))"#, ScriptEnforcement::Strict),
+        (original, ScriptEnforcement::Overridable),
+    ] {
+        let error = post_table_script(&f.pool, PostTableScriptRequest {
+            table_definition_id: f.ids("item").await.1,
+            target_column: "total".into(),
+            script: script.into(),
+            enforcement: enforcement.into(),
+            ..Default::default()
+        }).await.unwrap_err();
+        assert_eq!(error.code(), Code::FailedPrecondition);
+        assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-template-3e4de81f7f4b");
+        assert_eq!(scripts().await.unwrap(), before);
+        assert_eq!(f.revision("item", id).await, revision);
+        assert_eq!(f.read("item", id, "total").await, "7");
+    }
 }
 
 async fn source_edit(f: &Fixture, aggregate: bool) {

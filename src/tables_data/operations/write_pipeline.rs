@@ -85,7 +85,7 @@ impl WriteSchema {
         table: &ResolvedTable,
     ) -> Result<Self, Status> {
         let mut schema = Self::load_for_refresh(tx, table).await?;
-        let order = schema.derived.ordered_outputs()?;
+        let order = schema.derived.ordered_outputs(schema.id)?;
         schema.scripts.sort_by_key(|script| {
             order.iter().position(|output| output == &script.target_column)
         });

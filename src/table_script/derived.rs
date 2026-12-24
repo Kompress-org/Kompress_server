@@ -374,24 +374,36 @@ impl DependencyGraph {
 }
 
 impl DerivedModel {
-    pub fn ordered_outputs(&self) -> Result<Vec<String>, Status> {
+    pub fn ordered_outputs(&self, table_id: i64) -> Result<Vec<String>, Status> {
         let mut pending = self.columns.iter().collect::<Vec<_>>();
         let mut ordered = Vec::new();
         while !pending.is_empty() {
-            let index = pending
-                .iter()
-                .position(|column| {
-                    column.inputs.iter().all(|input| {
-                        let name = match input {
-                            Input::SameRow(name) | Input::Presence(name) => name,
-                            Input::LinkedRow { link_column, .. } => link_column,
-                        };
-                        name == &column.output || !pending.iter().any(|other| &other.output == name)
-                    })
+            let dependency = |column: &DerivedColumn| {
+                column.inputs.iter().find_map(|input| {
+                    let name = match input {
+                        Input::SameRow(name) | Input::Presence(name) => name,
+                        Input::LinkedRow { link_column, .. } => link_column,
+                    };
+                    pending.iter().copied().find(|other| name != &column.output && &other.output == name)
                 })
-                .ok_or_else(|| {
-                    crate::error::internal("Derived columns contain a dependency cycle")
-                })?;
+            };
+            let Some(index) = pending.iter().position(|column| dependency(column).is_none()) else {
+                // A reader may be blocked by a cycle without being part of it.
+                let mut path = Vec::<&str>::new();
+                let mut column = pending[0];
+                loop {
+                    if let Some(start) = path.iter().position(|name| *name == column.output.as_str()) {
+                        let names = path[start..].iter().map(|name| self.display(table_id, name))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        return Err(crate::i18n::status_args(
+                            tonic::Code::FailedPrecondition, "server-script-cycle",
+                            &[("columns", names.join(", "))],
+                        ));
+                    }
+                    path.push(column.output.as_str());
+                    column = dependency(column).expect("every pending output has a dependency");
+                }
+            };
             ordered.push(pending.remove(index).output.clone());
         }
         Ok(ordered)
@@ -759,13 +771,18 @@ mod tests {
                 derived("total", &["subtotal"]),
                 derived("subtotal", &["amount"]),
             ],
-            metadata: vec![],
+            metadata: vec![
+                Column { id: 1, table_definition_id: 1, physical_name: "subtotal".into(), display_name: "Subtotal".into() },
+                Column { id: 2, table_definition_id: 1, physical_name: "amount".into(), display_name: "Amount".into() },
+            ],
             links: vec![],
             projection_outputs: BTreeSet::new(),
         };
-        assert_eq!(model.ordered_outputs().unwrap(), vec!["subtotal", "total"]);
-        model.columns.push(derived("amount", &["total"]));
-        assert!(model.ordered_outputs().is_err());
+        assert_eq!(model.ordered_outputs(1).unwrap(), vec!["subtotal", "total"]);
+        model.columns.push(derived("amount", &["subtotal"]));
+        let error = model.ordered_outputs(1).unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        assert!(error.message().contains("Subtotal, Amount"));
     }
 }
 

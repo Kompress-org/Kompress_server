@@ -32,7 +32,7 @@ use crate::tables_data::operations::{
     table_update_impact,
 };
 use crate::tables_data::row_locks::FreezeState;
-use crate::tables_data::{RowLifecycleOutcome, freeze_row, retire_row, seal_row, unfreeze_row, unretire_row};
+use crate::tables_data::{RowLifecycleOutcome, freeze_row, retire_row, seal_row};
 use common::proto::kompress::common::CountResponse;
 use common::proto::kompress::tables_data::tables_data_server::TablesData;
 use common::proto::kompress::tables_data::{resolve_row_currency_request, ResolveRowCurrencyRequest, ResolveRowCurrencyResponse};
@@ -45,7 +45,6 @@ use common::proto::kompress::tables_data::{
     GetLastTableDataRequest, GetLastTableDataResponse, GetTableDataByPositionRequest,
     GetTableDataCountRequest, GetTableDataRequest, GetTableDataResponse,
     ListAuditEventsResponse, ListRowAuditEventsRequest, ListSchemaAuditEventsRequest,
-    LookupRestoreRequest, LookupRestoreResponse,
     RecordDuplicateRequest, RecordDuplicateResponse,
     LedgerSourcesRequest, LedgerSourcesResponse, LedgerCorrectionRequest, LedgerCorrectionResponse,
     CopiedFieldsRequest, CopiedFieldsResponse, OwnerMovePreview,
@@ -245,7 +244,6 @@ fn audit_kind_filter(value: i32) -> Result<Option<AuditKind>, Status> {
         RowAuditEventKind::RowSealed => AuditKind::RowSealed,
         RowAuditEventKind::RowRetired => AuditKind::RowRetired,
         RowAuditEventKind::RowUnretired => AuditKind::RowUnretired,
-        RowAuditEventKind::LookupsRestored => AuditKind::LookupsRestored,
         RowAuditEventKind::RowSoftDeleted => AuditKind::RowSoftDeleted,
         RowAuditEventKind::PeriodClosed => AuditKind::PeriodClosed,
         RowAuditEventKind::PeriodReopened => AuditKind::PeriodReopened,
@@ -263,7 +261,6 @@ impl From<RowAuditEventRecord> for RowAuditEvent {
             AuditKind::RowSealed => RowAuditEventKind::RowSealed,
             AuditKind::RowRetired => RowAuditEventKind::RowRetired,
             AuditKind::RowUnretired => RowAuditEventKind::RowUnretired,
-            AuditKind::LookupsRestored => RowAuditEventKind::LookupsRestored,
             AuditKind::RowSoftDeleted => RowAuditEventKind::RowSoftDeleted,
             AuditKind::PeriodClosed => RowAuditEventKind::PeriodClosed,
             AuditKind::PeriodReopened => RowAuditEventKind::PeriodReopened,
@@ -775,22 +772,29 @@ impl TablesData for TablesDataService {
         Ok(Response::new(outcome.into()))
     }
 
+    async fn preview_unfreeze_row(
+        &self,
+        request: Request<RowLifecycleActionRequest>,
+    ) -> Result<Response<OwnerMovePreview>, Status> {
+        let actor_id = self.authorize_lifecycle_action(&request).await?;
+        let args = request.into_inner();
+        let (_, preview) = super::operations::row_lifecycle::unlock(
+            &self.db_pool, &args.profile_name, &args.table_name, args.id, args.expected_revision,
+            Some(actor_id), &args.reason, None, &args.preview_token, false,
+        ).await?;
+        Ok(Response::new(preview))
+    }
+
     async fn unfreeze_row(
         &self,
         request: Request<RowLifecycleActionRequest>,
     ) -> Result<Response<RowLifecycleActionResponse>, Status> {
         let actor_id = self.authorize_lifecycle_action(&request).await?;
         let args = request.into_inner();
-        let outcome = unfreeze_row(
-            &self.db_pool,
-            &args.profile_name,
-            &args.table_name,
-            args.id,
-            args.expected_revision,
-            Some(actor_id),
-            &args.reason,
-        )
-        .await?;
+        let (outcome, _) = super::operations::row_lifecycle::unlock(
+            &self.db_pool, &args.profile_name, &args.table_name, args.id, args.expected_revision,
+            Some(actor_id), &args.reason, None, &args.preview_token, true,
+        ).await?;
         Ok(Response::new(outcome.into()))
     }
 
@@ -833,23 +837,29 @@ impl TablesData for TablesDataService {
         Ok(Response::new(outcome.into()))
     }
 
+    async fn preview_unretire_row(
+        &self,
+        request: Request<RowLifecycleActionRequest>,
+    ) -> Result<Response<OwnerMovePreview>, Status> {
+        let actor_id = self.authorize_lifecycle_action(&request).await?;
+        let args = request.into_inner();
+        let (_, preview) = super::operations::row_lifecycle::unlock(
+            &self.db_pool, &args.profile_name, &args.table_name, args.id, args.expected_revision,
+            Some(actor_id), &args.reason, Some(&self.indexer_tx), &args.preview_token, false,
+        ).await?;
+        Ok(Response::new(preview))
+    }
+
     async fn unretire_row(
         &self,
         request: Request<RowLifecycleActionRequest>,
     ) -> Result<Response<RowLifecycleActionResponse>, Status> {
         let actor_id = self.authorize_lifecycle_action(&request).await?;
         let args = request.into_inner();
-        let outcome = unretire_row(
-            &self.db_pool,
-            &args.profile_name,
-            &args.table_name,
-            args.id,
-            args.expected_revision,
-            Some(actor_id),
-            &args.reason,
-            &self.indexer_tx,
-        )
-        .await?;
+        let (outcome, _) = super::operations::row_lifecycle::unlock(
+            &self.db_pool, &args.profile_name, &args.table_name, args.id, args.expected_revision,
+            Some(actor_id), &args.reason, Some(&self.indexer_tx), &args.preview_token, true,
+        ).await?;
         Ok(Response::new(outcome.into()))
     }
 
@@ -891,30 +901,6 @@ impl TablesData for TablesDataService {
     ) -> Result<Response<RecordDuplicateResponse>, Status> {
         let key = require_post_operation(&request, Timestamp::now())?;
         self.run_duplicate(request, Some(key)).await
-    }
-
-    async fn preview_lookup_restore(
-        &self,
-        request: Request<LookupRestoreRequest>,
-    ) -> Result<Response<LookupRestoreResponse>, Status> {
-        let role = rbac::role_of(&self.db_pool, &request).await?;
-        let actor = rbac::claims(&request)?.sub;
-        let response = crate::tables_data::preview_lookup_restore(
-            &self.db_pool, request.into_inner(), actor, Some(&role),
-        ).await?;
-        Ok(Response::new(response))
-    }
-
-    async fn restore_lookups(
-        &self,
-        request: Request<LookupRestoreRequest>,
-    ) -> Result<Response<LookupRestoreResponse>, Status> {
-        let role = rbac::role_of(&self.db_pool, &request).await?;
-        let actor = rbac::claims(&request)?.sub;
-        let response = crate::tables_data::restore_lookups(
-            &self.db_pool, request.into_inner(), actor, Some(&role), &self.indexer_tx,
-        ).await?;
-        Ok(Response::new(response))
     }
 
     async fn list_deletion_blockers(

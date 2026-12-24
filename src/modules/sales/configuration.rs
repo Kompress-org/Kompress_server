@@ -1,4 +1,4 @@
-use sqlx::{Postgres, Transaction};
+use sqlx::{Acquire, Postgres, Transaction};
 use tonic::Status;
 
 use crate::auth::rbac::{self, action};
@@ -109,8 +109,7 @@ pub(super) async fn row(
     storage::validate_binding(&mut **tx, schema, &binding, workflow_changed).await
 }
 
-/// A table that stops being a Sales document no longer carries the locks its
-/// states took; a seal from another owner stays.
+/// Removing a workflow cannot approve value changes on behalf of the user.
 async fn release_document_locks(
     tx: &mut Transaction<'_, Postgres>,
     schema: i64,
@@ -119,13 +118,36 @@ async fn release_document_locks(
 ) -> Result<(), Status> {
     let documents: Vec<i64> = sqlx::query_scalar(
         "SELECT row_id FROM table_row_locks
-         WHERE schema_id = $1 AND table_definition_id = $2 AND owner_module = $3",
+         WHERE schema_id = $1 AND table_definition_id = $2 AND owner_module = $3
+           AND lock_level <> 'sealed' ORDER BY row_id",
     )
     .bind(schema).bind(table).bind(super::ID)
     .fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-    let holds = documents.into_iter()
-        .map(|document| LookupHold::Sales { table, document })
-        .collect::<Vec<_>>();
-    let released = row_locks::release_lookups(tx, schema, &holds).await?;
-    row_locks::release_locks_for_table_owner_in_tx(tx, schema, table, super::ID, actor, released).await
+    use crate::tables_data::operations::live_results;
+    if documents.is_empty() { return Ok(()) }
+    let source = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
+    for document in documents {
+        let mut probe = tx.begin().await.map_err(crate::error::internal)?;
+        let released = row_locks::release_lookups(&mut probe, schema, &[LookupHold::Sales { table, document }]).await?;
+        let released = row_locks::release_row_lock_changing(
+            &mut probe, &source, schema, table, document, super::ID, super::rules::LOCK_REF, released, None,
+        ).await?;
+        let mut review = live_results::Review::default();
+        live_results::unlock(&mut probe, released, actor, &mut review).await?;
+        if !review.required {
+            probe.commit().await.map_err(crate::error::internal)?;
+            continue;
+        }
+        probe.rollback().await.map_err(crate::error::internal)?;
+        // Keep the original hold, including lines linked without ownership.
+        row_locks::acquire_row_lock(tx, &source, schema, table, document, row_locks::RowLockSpec {
+            owner_module: "manual".into(), owner_ref: "freeze".into(),
+            lock_level: row_locks::RowLockLevel::Frozen, locked_columns: Vec::new(),
+            locked_by: actor, reason: String::new(),
+        }).await?;
+        row_locks::release_row_lock_changing(
+            tx, &source, schema, table, document, super::ID, super::rules::LOCK_REF, Vec::new(), None,
+        ).await?;
+    }
+    Ok(())
 }

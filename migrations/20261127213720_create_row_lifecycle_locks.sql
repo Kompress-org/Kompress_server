@@ -37,9 +37,8 @@ CREATE TABLE table_row_link_positions (
 CREATE INDEX table_row_link_position_targets
     ON table_row_link_positions USING GIN (nested_pins jsonb_path_ops);
 
--- A suspension outlives the lock and is removed only on explicit restoration
--- or row deletion. The snapshot contains physical output names, including
--- captured SQL NULLs. A lookup target remains protected until restoration.
+-- The last unlock reconnects the row to live LOOKUPs in the same transaction.
+-- The snapshot contains physical output names, including captured SQL NULLs.
 CREATE TABLE table_row_lookup_suspensions (
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     table_definition_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE CASCADE,

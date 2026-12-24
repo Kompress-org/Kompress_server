@@ -11,10 +11,8 @@ use crate::catalog::shared::{link_paths, table_source::{self, TableSource, quote
 use crate::column_types::temporal::InstantText;
 use crate::error::internal;
 
-type Labels = BTreeMap<String, Vec<String>>;
-
 /// Lock all live children of these owners in a stable order. Both suspension
-/// and restoration walk this same set of explicit ownership edges.
+/// and release walk this same set of explicit ownership edges.
 pub(crate) async fn lock_owned_children(
     tx: &mut PgConnection,
     schema_id: i64,
@@ -69,10 +67,6 @@ async fn outputs(
     .map_err(internal)
 }
 
-pub(crate) async fn lookup_columns(tx: &mut PgConnection, table_id: i64) -> Result<Vec<String>, Status> {
-    Ok(outputs(tx, table_id).await?.into_iter().map(|(output, _)| output).collect())
-}
-
 /// A changed link cannot retain another target's values. Comparing the final
 /// stored columns also covers link changes made by scripts and full-row saves.
 pub(super) async fn guard_retarget(
@@ -104,8 +98,7 @@ pub(super) async fn guard_retarget(
     Ok(())
 }
 
-/// The LOOKUP links of a row whose lookups wait to be restored, the ones
-/// [`guard_retarget`] refuses to change.
+/// Held links cannot be retargeted while locked.
 pub(super) async fn suspended_links(
     tx: &mut PgConnection,
     schema_id: i64,
@@ -150,32 +143,39 @@ async fn links(tx: &mut PgConnection, table_id: i64) -> Result<Vec<Link>, Status
     Ok(rows.into_iter().map(|(column, version, target)| Link { column, version, target }).collect())
 }
 
-pub(crate) async fn lookup_labels(
+#[derive(Default)]
+pub(crate) struct LookupValues {
+    pub outputs: BTreeMap<(i64, String), Value>,
+    pub labels: BTreeMap<(i64, String, i64), String>,
+}
+
+/// The suspension trigger only tracks tables with live readers. The review
+/// must also include standalone projections and changes to display values.
+pub(crate) async fn lookup_values(
     tx: &mut PgConnection,
     table_id: i64,
     row_ids: &[i64],
-) -> Result<BTreeMap<i64, Labels>, Status> {
+) -> Result<LookupValues, Status> {
     let links = links(tx, table_id).await?;
-    if links.is_empty() || row_ids.is_empty() {
-        return Ok(BTreeMap::new());
-    }
+    let outputs = outputs(tx, table_id).await?.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
     let source = table_source::load(&mut *tx, table_id).await?;
-    let rows = read_rows(tx, table_id, &source, row_ids, &[], &links, false).await?;
-    let mut labels = BTreeMap::new();
+    let rows = read_rows(tx, table_id, &source, row_ids, &outputs, &links, false).await?;
+    let mut result = LookupValues::default();
     for (id, values) in rows {
-        let mut row = Labels::new();
+        for name in &outputs {
+            result.outputs.insert((id, name.clone()), values[name].clone());
+        }
         for link in &links {
             if let Some(parts) = values["$labels"].get(&link.version) {
-                row.insert(link.column.clone(), serde_json::from_value(parts.clone()).map_err(internal)?);
+                let parts: Vec<String> = serde_json::from_value(parts.clone()).map_err(internal)?;
+                result.labels.insert((id, link.column.clone(), link.target), parts.join(" · "));
             }
         }
-        labels.insert(id, row);
     }
-    Ok(labels)
+    Ok(result)
 }
 
-/// A manual suspension waits for review. Module holds leave together with
-/// their document, even when a line is linked without ownership.
+/// Independent locks can hold the same snapshot until the last release.
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum LookupHold {
@@ -239,48 +239,26 @@ pub(crate) async fn release_lookups(
     if release.is_empty() {
         return Ok(Vec::new());
     }
-    // Serialize overlapping releases on the suspension itself. No other
-    // transaction can see an empty list between the update and the delete.
-    sqlx::query(
-        "UPDATE table_row_lookup_suspensions
-         SET lookup_values = jsonb_set(lookup_values, '{$holds}', (
-             SELECT COALESCE(jsonb_agg(item), '[]'::jsonb)
-             FROM jsonb_array_elements(lookup_values -> '$holds') item
-             WHERE NOT ($2::jsonb @> jsonb_build_array(item))
-         ))
-         WHERE schema_id = $1 AND EXISTS (
-             SELECT 1 FROM jsonb_array_elements(lookup_values -> '$holds') item
-             WHERE $2::jsonb @> jsonb_build_array(item)
-         )",
-    )
-    .bind(schema_id).bind(json!(release))
-    .execute(&mut *tx).await.map_err(internal)?;
     sqlx::query_as(
-        "WITH reconnected AS (
-             DELETE FROM table_row_lookup_suspensions
-             WHERE schema_id = $1 AND lookup_values -> '$holds' = '[]'::jsonb
+        "WITH released AS (
+             UPDATE table_row_lookup_suspensions
+             SET lookup_values = jsonb_set(lookup_values, '{$holds}', (
+                 SELECT COALESCE(jsonb_agg(item), '[]'::jsonb)
+                 FROM jsonb_array_elements(lookup_values -> '$holds') item
+                 WHERE NOT ($2::jsonb @> jsonb_build_array(item))
+             ))
+             WHERE schema_id = $1 AND EXISTS (
+                 SELECT 1 FROM jsonb_array_elements(lookup_values -> '$holds') item
+                 WHERE $2::jsonb @> jsonb_build_array(item)
+             )
              RETURNING table_definition_id, row_id
          )
          SELECT table_definition_id, array_agg(row_id ORDER BY row_id)
-         FROM reconnected GROUP BY table_definition_id ORDER BY table_definition_id",
+         FROM released
+         GROUP BY table_definition_id ORDER BY table_definition_id",
     )
-    .bind(schema_id)
+    .bind(schema_id).bind(json!(release))
     .fetch_all(tx).await.map_err(internal)
-}
-
-pub(super) async fn holds(
-    tx: &mut PgConnection,
-    schema_id: i64,
-    table_id: i64,
-    row_id: i64,
-) -> Result<Vec<LookupHold>, Status> {
-    let holds: Option<sqlx::types::Json<Vec<LookupHold>>> = sqlx::query_scalar(
-        "SELECT lookup_values -> '$holds' FROM table_row_lookup_suspensions
-         WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3",
-    )
-    .bind(schema_id).bind(table_id).bind(row_id)
-    .fetch_optional(tx).await.map_err(internal)?;
-    Ok(holds.map(|holds| holds.0).unwrap_or_default())
 }
 
 /// Read reconnected outputs in the same representation used for the hold.

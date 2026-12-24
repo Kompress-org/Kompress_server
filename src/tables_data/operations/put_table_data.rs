@@ -732,7 +732,7 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     });
     let mut follow_review = super::live_results::Review {
         rate_changes: rate_changed.then(Vec::new),
-        document, effects: effects_review, required: false,
+        document, effects: effects_review, ..Default::default()
     };
     let mut touched_ledger_targets = if empty && table_def.deferred.is_empty() {
         BTreeSet::new()

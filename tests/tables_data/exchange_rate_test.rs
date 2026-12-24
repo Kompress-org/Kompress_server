@@ -737,7 +737,7 @@ async fn closed_header_invoices(live_currency: bool) -> (Fixture, i64, i64, uuid
 async fn reopening_with_the_same_lookup_currency_keeps_both_overrides() {
     let (f, id, period_id, actor) = closed_header_invoices(true).await;
     server::modules::accounting::reopen_accounting_period(&f.pool,
-        common::proto::kompress::accounting::ReopenAccountingPeriodRequest { period_id }, actor).await.unwrap();
+        common::proto::kompress::accounting::ReopenAccountingPeriodRequest { period_id, ..Default::default() }, actor).await.unwrap();
     let row = server::tables_data::get_table_data(&f.pool, common::proto::kompress::tables_data::GetTableDataRequest {
         profile_name: f.profile.clone(), table_name: "invoices".into(), id,
     }).await.unwrap();
@@ -755,7 +755,7 @@ async fn reopening_with_the_same_lookup_date_keeps_the_posted_amount() {
     assert_eq!(before.len(), 2);
     publish_ecb_rate(&f.pool, "2026-10-30", "USD", "2").await;
     server::modules::accounting::reopen_accounting_period(&f.pool,
-        common::proto::kompress::accounting::ReopenAccountingPeriodRequest { period_id }, actor).await.unwrap();
+        common::proto::kompress::accounting::ReopenAccountingPeriodRequest { period_id, ..Default::default() }, actor).await.unwrap();
     assert_eq!(f.read("invoices", id, "rate").await, "1.25");
     assert_eq!(f.read("invoices", id, "total").await, "20.00");
     assert_eq!(journal_lines(&f).await, before);
