@@ -143,6 +143,10 @@ impl Prepared {
             && self.xml == other.xml
     }
 
+    fn can_send(&self) -> bool {
+        self.checked.can_send() && !self.already_sent && !self.channel.disabled
+    }
+
     fn response(&self) -> api::CheckDocumentResponse {
         let mut response = api::CheckDocumentResponse {
             xml: self.xml.clone(),
@@ -158,7 +162,7 @@ impl Prepared {
                 .map(|date| date.to_string())
                 .unwrap_or_default(),
             freeze_state: RowFreezeState::from(self.freeze_state).into(),
-            can_send: self.checked.can_send() && !self.already_sent && self.freeze_state != FreezeState::Sealed,
+            can_send: self.can_send(),
             already_sent: self.already_sent,
             official_validation: self.checked.official.as_ref().map(|report| report.to_proto()),
             requires_provider_validation: self.checked.requires_provider,
@@ -166,7 +170,6 @@ impl Prepared {
             provider_findings_omitted: 0,
         };
         if self.channel.disabled {
-            response.can_send = false;
             response.issues.push(Issue {
                 severity: Severity::Error,
                 path: self.channel.name.clone(),
@@ -235,42 +238,33 @@ pub(crate) async fn check_document(
     actor: Option<Uuid>,
     today: Date,
 ) -> Result<api::CheckDocumentResponse, Status> {
-    write_transaction::retry(|| async {
-        let validators = super::LocalValidators::load(db).await;
+    storage::retry_pending(db, &request.profile_name).await;
+    let mut prepared = write_transaction::retry(|| async {
         let mut tx = write_transaction::begin(db).await?;
         let mut prepared = prepare(&mut tx, &request.profile_name, &request.channel, request.record_id,
             Operation::Check(actor), today).await?;
-        prepared.checked.official = validators.validate(&prepared.xml).await;
-        let mut response = prepared.response();
-        if response.can_send && prepared.freeze_state == FreezeState::Open {
+        if prepared.can_send() && prepared.freeze_state == FreezeState::Open {
             write_transaction::commit(tx, actor).await?;
-            response.freeze_state = RowFreezeState::Frozen.into();
+            prepared.freeze_state = FreezeState::Frozen;
         } else {
             tx.rollback().await.map_err(crate::error::internal)?;
         }
-        Ok(response)
-    }).await
+        Ok(prepared)
+    }).await?;
+    let validators = super::LocalValidators::load(db).await;
+    prepared.checked.official = validators.validate(&prepared.xml).await;
+    Ok(prepared.response())
 }
 
 async fn prepare_send(
-    db: &DatabaseContext,
+    tx: &mut Transaction<'_, Postgres>,
     request: &api::SendDocumentRequest,
     today: Date,
-) -> Result<(Transaction<'static, Postgres>, Prepared), Status> {
-    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+) -> Result<Prepared, Status> {
     if request.archive {
-        legal_archive::service::require_enabled(&mut tx, &request.profile_name).await?;
+        legal_archive::service::require_enabled(tx, &request.profile_name).await?;
     }
-    let prepared = prepare(
-        &mut tx,
-        &request.profile_name,
-        &request.channel,
-        request.record_id,
-        Operation::Send,
-        today,
-    )
-    .await?;
-    Ok((tx, prepared))
+    prepare(tx, &request.profile_name, &request.channel, request.record_id, Operation::Send, today).await
 }
 
 /// Sends a record unless its check found errors or it was already sent.
@@ -282,8 +276,10 @@ pub(crate) async fn send_document(
     actor: Option<Uuid>,
     today: Date,
 ) -> Result<api::SendDocumentResponse, Status> {
+    storage::retry_pending(db, &request.profile_name).await;
     let unsent = |check| api::SendDocumentResponse { check: Some(check), delivery: None, archive_id: None };
-    let (mut tx, prepared) = prepare_send(db, request, today).await?;
+    let mut tx = db.begin().await.map_err(crate::error::internal)?;
+    let prepared = prepare_send(&mut tx, request, today).await?;
     let mut check = prepared.response();
     if !check.can_send {
         return Ok(unsent(check));
@@ -312,45 +308,50 @@ pub(crate) async fn send_document(
         return Ok(unsent(check));
     }
     drop(check);
-    let (locked, current) = prepare_send(db, request, today).await?;
-    if !prepared.same_submission(&current) {
-        return Err(crate::i18n::status(tonic::Code::Aborted, "server-invoice-provider-changed"));
-    }
-    tx = locked;
-    check = current.response();
-    drop(current);
-    apply_validation(&mut check);
-    if !check.can_send {
-        return Ok(unsent(check));
-    }
     let submission = provider.submission(&metadata, &prepared.xml);
     let request_sha256 = crate::digest::sha256_hex(submission.as_bytes());
     // Bound the entire call, including OAuth, to less than the time before
     // pending attempts can be reconciled. The same budget protects key expiry.
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(600);
-    // The exact document is kept before it leaves.
-    let reservation = storage::begin_delivery(
-        &mut tx,
-        BeginDelivery {
-            channel,
-            record_id,
-            schema_id: prepared.schema_id,
-            table_id: prepared.table_id,
-            source_table_ids: &prepared.source_table_ids,
-            request_sha256: &request_sha256,
-            xml: &prepared.xml,
-            document_sha256: &document_sha256,
-            archive_requested: request.archive,
-        },
-    )
-    .await?;
+    // Retry only the reservation. A committed attempt is never submitted twice.
+    let (check, reservation) = write_transaction::retry(|| async {
+        let mut tx = write_transaction::begin(db).await?;
+        let current = prepare_send(&mut tx, request, today).await?;
+        if !prepared.same_submission(&current) {
+            return Err(crate::i18n::status(tonic::Code::Aborted, "server-invoice-provider-changed"));
+        }
+        let mut check = current.response();
+        apply_validation(&mut check);
+        if !check.can_send {
+            return Ok((check, None));
+        }
+        let reservation = storage::begin_delivery(
+            &mut tx,
+            BeginDelivery {
+                channel,
+                record_id,
+                schema_id: prepared.schema_id,
+                table_id: prepared.table_id,
+                source_table_ids: &prepared.source_table_ids,
+                request_sha256: &request_sha256,
+                xml: &prepared.xml,
+                document_sha256: &document_sha256,
+                archive_requested: request.archive,
+            },
+        )
+        .await?;
+        if reservation.is_some() {
+            write_transaction::commit(tx, actor).await?;
+        } else {
+            check.already_sent = true;
+            check.can_send = false;
+            check.issues.push(unresolved_delivery(channel).to_proto());
+        }
+        Ok((check, reservation))
+    }).await?;
     let Some(storage::Reservation { id, key, retry }) = reservation else {
-        check.already_sent = true;
-        check.can_send = false;
-        check.issues.push(unresolved_delivery(channel).to_proto());
         return Ok(unsent(check));
     };
-    tx.commit().await.map_err(crate::error::internal)?;
     let call = async {
         postman::initial(provider.send(&metadata, &submission, key, deadline).await, sandbox)
     };
@@ -409,6 +410,7 @@ pub(crate) async fn reconcile_delivery(
     input: &api::ReconcileDeliveryRequest,
     actor: Uuid,
 ) -> Result<api::Delivery, Status> {
+    storage::retry_pending(db, &input.profile_name).await;
     let invalid = || crate::i18n::status(tonic::Code::InvalidArgument, "server-delivery-reconciliation-invalid");
     let stale = || crate::i18n::status(tonic::Code::FailedPrecondition, "server-delivery-reconciliation-stale");
     let resolution = match api::DeliveryResolution::try_from(input.resolution) {
@@ -554,6 +556,7 @@ pub(crate) async fn receive_documents(
     request: &api::ReceiveDocumentsRequest,
 ) -> Result<api::ReceiveDocumentsResponse, Status> {
     let profile = request.profile_name.as_str();
+    storage::retry_pending(db, profile).await;
     if request.archive {
         let mut connection = db.acquire().await.map_err(crate::error::internal)?;
         legal_archive::service::require_enabled(&mut connection, profile).await?;

@@ -2207,6 +2207,60 @@ pub(super) mod database {
     }
 
     #[sqlx::test(migrations = false)]
+    async fn send_reserves_while_unlock_waits_for_the_source(pool: sqlx::PgPool) {
+        use std::time::Duration;
+
+        async fn waiter(pool: &sqlx::PgPool, blocker: i32) -> i32 {
+            loop {
+                if let Some(pid) = sqlx::query_scalar(
+                    "SELECT pid FROM pg_stat_activity
+                     WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))",
+                ).bind(blocker).fetch_optional(pool).await.unwrap() {
+                    return pid;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+
+        let (db, _) = setup(&pool, &["xml", "einvoicing"]).await;
+        build_preset(&db).await;
+        let (endpoint, seen) = sapi_stub(Box::new(|request, earlier| {
+            if request.path == "/sapi/document/send" {
+                sapi_error(422, "PROCESSING", "SAPI-PROC-005", false)
+            } else {
+                access_point(request, earlier)
+            }
+        })).await;
+        service::put_channel(&db, outgoing_sapi_channel(endpoint)).await.unwrap();
+        let record_id = locked_invoice(&db).await;
+        let revision = values(&db, PROFILE, "einvoices", record_id, &["row_revision"]).await[0].parse().unwrap();
+        let request = api::SendDocumentRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id, ..Default::default()
+        };
+        // Stop Send at INSERT, after it has locked the source. Let Unlock take its snapshot.
+        let mut gate = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE einvoicing_deliveries IN SHARE MODE").execute(&mut *gate).await.unwrap();
+        let blocker = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *gate).await.unwrap();
+        let send = service::send_document(&db, &request, None, date(2027, 1, 10));
+        let unlock = async {
+            let sender = waiter(&pool, blocker).await;
+            let release = async {
+                waiter(&pool, sender).await;
+                gate.commit().await.unwrap();
+            };
+            let unlock = crate::tables_data::unfreeze_row(&db, PROFILE, "einvoices", record_id, revision, None, "");
+            tokio::join!(unlock, release).0
+        };
+        let (sent, unlocked) = tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::join!(send, unlock)
+        }).await.unwrap();
+        assert_eq!(sent.unwrap().delivery.unwrap().status(), api::DeliveryStatus::Unconfirmed);
+        assert_eq!(unlocked.unwrap_err().metadata().get("kompress-message-key").unwrap(), "server-invoice-waiting");
+        assert_eq!(seen.lock().unwrap().iter().filter(|r| r.path == "/sapi/document/send").count(), 1);
+        assert!(try_type_over(&db, PROFILE, "einvoices", record_id, &[("Note", "changed")]).await.is_err());
+    }
+
+    #[sqlx::test(migrations = false)]
     async fn invoice_locks_follow_check_refusal_and_acceptance(pool: sqlx::PgPool) {
         use crate::tables_data::operations::row_lifecycle::unlock;
 
@@ -2226,6 +2280,17 @@ pub(super) mod database {
         let check = || service::check_document(&db, &input, actor, today);
         let send = || service::send_document(&db, &request, actor, today);
         assert_eq!(send().await.unwrap_err().code(), tonic::Code::FailedPrecondition);
+        let revision = async || values(&db, PROFILE, "einvoices", record_id, &["row_revision"]).await[0].parse().unwrap();
+        let (indexer, _rx) = mpsc::channel(8);
+        let retired = crate::tables_data::retire_row(
+            &db, PROFILE, "einvoices", record_id, revision().await, actor, "", &indexer,
+        ).await.unwrap();
+        for error in [check().await.unwrap_err(), send().await.unwrap_err()] {
+            assert_eq!(error.metadata().get("kompress-message-key").unwrap(), "server-invoice-retired");
+        }
+        crate::tables_data::unretire_row(
+            &db, PROFILE, "einvoices", record_id, retired.row_revision, actor, "", &indexer,
+        ).await.unwrap();
         assert!(seen.lock().unwrap().is_empty());
         let (first, second) = tokio::join!(check(), check());
         for result in [first, second] {
@@ -2246,7 +2311,6 @@ pub(super) mod database {
         }).await.unwrap().unwrap();
         drop(connection);
         assert!(check().await.unwrap().awaiting_delivery);
-        let revision = async || values(&db, PROFILE, "einvoices", record_id, &["row_revision"]).await[0].parse().unwrap();
         for apply in [false, true] {
             let error = unlock(&db, PROFILE, "einvoices", record_id, revision().await, actor, "", None, "", apply)
                 .await.err().unwrap();
@@ -2259,6 +2323,14 @@ pub(super) mod database {
         assert!(try_type_over(&db, PROFILE, "einvoices", record_id, &[("Note", "fix")]).await.is_err());
         unlock(&db, PROFILE, "einvoices", record_id, revision().await, actor, "", None, "", true).await.unwrap();
         type_over(&db, "einvoices", record_id, &[("Note", "fix")]).await;
+        // The only lock before Send belongs to a closed period.
+        use crate::tables_data::row_locks::{self, RowLockLevel, RowLockSpec};
+        let mut tx = db.begin().await.unwrap();
+        row_locks::acquire_row_locks_batch_in_tx(&mut tx, schema_id, channel.table_id, &[record_id], &RowLockSpec {
+            owner_module: "accounting".into(), owner_ref: "period".into(), lock_level: RowLockLevel::Frozen,
+            locked_columns: Vec::new(), locked_by: actor, reason: String::new(),
+        }).await.unwrap();
+        tx.commit().await.unwrap();
         assert!(check().await.unwrap().can_send);
         // The server stopped after saving a refusal, before releasing its lock.
         let mut connection = db.acquire().await.unwrap();
@@ -2267,18 +2339,56 @@ pub(super) mod database {
             xml: EXPECTED, document_sha256: &hash, archive_requested: false,
             source_table_ids: &[channel.table_id], request_sha256: "test",
         }).await.unwrap().unwrap();
+        let mut tx = crate::tables_data::write_transaction::begin(&db).await.unwrap();
+        row_locks::release_locks_by_owner_in_tx(&mut tx, schema_id, "accounting", "period", actor).await.unwrap();
+        crate::tables_data::write_transaction::commit(tx, actor).await.unwrap();
         sqlx::query("UPDATE einvoicing_deliveries SET status = 'rejected' WHERE id = $1")
             .bind(reservation.id).execute(&mut *connection).await.unwrap();
         drop(connection);
         assert!(!check().await.unwrap().awaiting_delivery);
         unlock(&db, PROFILE, "einvoices", record_id, revision().await, actor, "", None, "", true).await.unwrap();
         type_over(&db, "einvoices", record_id, &[("Note", "fixed again")]).await;
-        assert!(check().await.unwrap().can_send);
-        assert_eq!(send().await.unwrap().delivery.unwrap().status(), api::DeliveryStatus::Accepted);
+        let checked = check().await.unwrap();
+        assert!(checked.can_send);
+        // The provider accepted, but the server stopped before sealing.
+        let mut connection = db.acquire().await.unwrap();
+        let xml = checked.xml;
+        let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
+            channel: &channel, schema_id, table_id: channel.table_id, record_id,
+            xml: &xml, document_sha256: &crate::digest::sha256_hex(xml.as_bytes()), archive_requested: false,
+            source_table_ids: &[channel.table_id], request_sha256: "test",
+        }).await.unwrap().unwrap();
+        sqlx::query("UPDATE einvoicing_deliveries SET status = 'accepted' WHERE id = $1")
+            .bind(reservation.id).execute(&mut *connection).await.unwrap();
+        drop(connection);
+        assert!(unlock(&db, PROFILE, "einvoices", record_id, revision().await, actor, "", None, "", true).await.is_err());
         let sealed = check().await.unwrap();
+        assert!(!sealed.awaiting_delivery);
         assert_eq!(sealed.freeze_state(), RowFreezeState::Sealed);
         assert!(sealed.already_sent && !sealed.can_send);
         assert!(send().await.unwrap().delivery.is_none());
+        let mut connection = db.acquire().await.unwrap();
+        let events = crate::tables_data::audit_events::list_row_audit_events(
+            &mut connection, schema_id, channel.table_id, record_id,
+        ).await.unwrap();
+        drop(connection);
+        assert_eq!(events.iter().filter(|e| e.event.event_kind == crate::tables_data::audit_events::RowAuditEventKind::RowSealed).count(), 1);
+
+        let other = fill_invoice(&db, PROFILE, "2020123456").await;
+        let mut tx = db.begin().await.unwrap();
+        crate::tables_data::row_locks::seal_all_live_rows_in_table(
+            &mut tx, schema_id, channel.table_id, "accounting", "approval", actor, "",
+        ).await.unwrap();
+        tx.commit().await.unwrap();
+        let sealed = service::check_document(&db, &api::CheckDocumentRequest {
+            record_id: other, ..input
+        }, actor, today).await.unwrap();
+        assert_eq!(sealed.freeze_state(), RowFreezeState::Sealed);
+        assert!(sealed.can_send);
+        let request = api::SendDocumentRequest { record_id: other, ..request };
+        let sent = service::send_document(&db, &request, actor, today).await.unwrap();
+        assert_eq!(sent.delivery.unwrap().status(), api::DeliveryStatus::Accepted);
+        assert!(service::send_document(&db, &request, actor, today).await.unwrap().delivery.is_none());
     }
 
     #[sqlx::test(migrations = false)]

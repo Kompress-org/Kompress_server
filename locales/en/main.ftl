@@ -3229,6 +3229,7 @@ server-postman-evidence = The stored delivery evidence failed its integrity chec
 server-postman-track = Select an accepted delivery on a channel that supports tracking.
 server-local-validators-invalid = Select each listed validator at most once. Local checks require at least one selected validator.
 server-local-validators-changed = The local validator settings or list changed. Reload the settings and try again.
+server-invoice-retired = Restore the record before checking or sending it.
 server-invoice-check-first = Check the record before sending it.
 server-invoice-waiting = You cannot unlock the record until the provider confirms the outcome.
 server-invoice-provider-rejected = The provider rejected this invoice during validation. No invoice was sent.

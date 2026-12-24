@@ -3229,6 +3229,7 @@ server-postman-evidence = Uložené potvrzení o doručení neprošlo kontrolou 
 server-postman-track = Vyberte přijaté odeslání přes kanál, který podporuje sledování doručení.
 server-local-validators-invalid = Každý validátor ze seznamu vyberte nejvýše jednou. Pro místní kontrolu vyberte alespoň jeden validátor.
 server-local-validators-changed = Nastavení nebo seznam místních validátorů se změnil. Načtěte nastavení znovu a opakujte akci.
+server-invoice-retired = Před kontrolou nebo odesláním záznam obnovte.
 server-invoice-check-first = Před odesláním záznam zkontrolujte.
 server-invoice-waiting = Záznam nelze odemknout, dokud poskytovatel nepotvrdí výsledek odeslání.
 server-invoice-provider-rejected = Poskytovatel při ověření zamítl fakturu. Faktura nebyla odeslána.
