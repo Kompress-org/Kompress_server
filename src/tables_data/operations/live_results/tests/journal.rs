@@ -29,6 +29,16 @@ impl Closed {
     async fn post(pool: sqlx::PgPool, number: NumberSource) -> Self {
         let f = Fixture::new(pool).await;
         f.january().await;
+        Self::post_in(f, number, "EUR", "311", "221").await
+    }
+
+    async fn post_in(
+        f: Fixture,
+        number: NumberSource,
+        currency: &str,
+        debit_account: &str,
+        credit_account: &str,
+    ) -> Self {
         f.define(
             "customer",
             vec![column("name", "text"), column("code", "text")],
@@ -103,7 +113,10 @@ impl Closed {
                 ("customer", link(customer)),
                 ("product", link(product)),
                 ("account", text(account)),
-                (side, eur("100")),
+                (side, cell(Kind::Money(Money {
+                    amount: "100".into(),
+                    currency: currency.into(),
+                }))),
             ];
             if let Some(id) = header {
                 data.push(("number", link(id)));
@@ -115,8 +128,8 @@ impl Closed {
             }
             data
         };
-        let debit = f.insert("document", line("311", "debit")).await;
-        f.insert("document", line("221", "credit")).await;
+        let debit = f.insert("document", line(debit_account, "debit")).await;
+        f.insert("document", line(credit_account, "credit")).await;
         let schema = f.ids("document").await.0;
         let book = sqlx::query_scalar(
             "SELECT id FROM journal_books WHERE schema_id = $1 AND journal_name = 'I1'",
@@ -144,13 +157,27 @@ impl Closed {
             product,
             header,
         };
-        assert_eq!(closed.snapshot().await.1.len(), 2);
+        let (book, lines) = closed.snapshot().await;
+        assert_eq!(book["closed"], true);
+        assert_eq!(lines.len(), 2);
         closed
+    }
+
+    async fn reopen(&self) {
+        accounting::reopen_journal(
+            &self.f.pool,
+            ReopenJournalRequest {
+                profile_name: PROFILE.into(),
+                journal_id: self.book,
+            },
+        )
+        .await
+        .unwrap();
     }
 
     async fn snapshot(&self) -> (serde_json::Value, Vec<serde_json::Value>) {
         let book = sqlx::query_scalar(
-            "SELECT to_jsonb(b) FROM journal_books b WHERE schema_id = $1 AND id = $2 AND closed",
+            "SELECT to_jsonb(b) FROM journal_books b WHERE schema_id = $1 AND id = $2",
         )
         .bind(self.schema)
         .bind(self.book)
@@ -179,6 +206,72 @@ impl Closed {
         assert_eq!(self.f.revision(table, id).await, revision);
         assert_eq!(self.snapshot().await, before);
         error
+    }
+}
+
+async fn publish_usd_rate(f: &Fixture, units: i32) {
+    sqlx::query(
+        "WITH batch AS (
+             INSERT INTO rate_imports (source_id, requested_from, requested_through, endpoint,
+                 status, completed_at, verified_through_date, source_payload_hash,
+                 observation_count, inserted_observation_count)
+             VALUES ('ecb', DATE '2026-01-09', DATE '2026-01-09', 'test', 'succeeded',
+                 CURRENT_TIMESTAMP, DATE '2026-01-09', repeat('a', 64), 1, 1)
+             RETURNING id, source_payload_hash, requested_from
+         )
+         INSERT INTO official_rates (source_id, rate_date, accounting_currency, accounting_units,
+             foreign_currency, foreign_units, source_record_key, source_payload_hash,
+             observation_hash, import_batch_id)
+         SELECT 'ecb', requested_from, 'EUR', 1, 'USD', $1, '2026-01-09:USD',
+             source_payload_hash, lpad(to_hex(id), 64, '0'), id FROM batch",
+    )
+    .bind(units)
+    .execute(f.pool.pool())
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn lookup_refresh_keeps_the_posted_rate_in_closed_and_open_journals(pool: sqlx::PgPool) {
+    let f = Fixture::new(pool).await;
+    f.january().await;
+    sqlx::query(
+        "INSERT INTO rate_sources (schema_id, foreign_currency, source_id, is_default)
+         VALUES ($1, 'USD', 'ecb', TRUE)",
+    )
+    .bind(f.ids("chart_of_accounts").await.0)
+    .execute(f.pool.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO exchange_rate_coverage (source_id, accounting_currency, foreign_currency,
+             status, verified_from_date, verified_through_date, completed_at)
+         VALUES ('ecb', 'EUR', 'USD', 'complete', DATE '2026-01-09', DATE '2026-01-09', NOW())",
+    )
+    .execute(f.pool.pool())
+    .await
+    .unwrap();
+    publish_usd_rate(&f, 2).await;
+    for number in ["3111", "2211"] {
+        f.set_up(
+            "chart_of_accounts",
+            vec![("account", text(number)), ("class", text("A")), ("Account currency", text("USD"))],
+        )
+        .await;
+    }
+    let c = Closed::post_in(f, NumberSource::Direct, "USD", "3111", "2211").await;
+    let lines = c.snapshot().await.1;
+    assert_eq!(lines[0]["original_currency"], "USD");
+    assert_eq!(serde_json::from_value::<Decimal>(lines[0]["amount"].clone()).unwrap(), Decimal::from(50));
+    publish_usd_rate(&c.f, 4).await;
+    for (closed, price, expected) in [(true, "150", "150.00"), (false, "200", "200.00")] {
+        if !closed {
+            c.reopen().await;
+        }
+        assert_eq!(c.snapshot().await.0["closed"], closed);
+        c.f.update("product", c.product, vec![("price", eur(price))]).await;
+        assert_eq!(c.f.read("document", c.debit, "estimate").await, expected);
+        assert_eq!(c.snapshot().await.1, lines);
     }
 }
 
@@ -263,15 +356,7 @@ async fn calculated_number_refuses_the_source_change_and_names_the_document(pool
 #[sqlx::test(migrations = false)]
 async fn reopening_allows_reversal_and_reposting(pool: sqlx::PgPool) {
     let c = Closed::post(pool, NumberSource::Direct).await;
-    accounting::reopen_journal(
-        &c.f.pool,
-        ReopenJournalRequest {
-            profile_name: PROFILE.into(),
-            journal_id: c.book,
-        },
-    )
-    .await
-    .unwrap();
+    c.reopen().await;
     c.f.update("document", c.debit, vec![("debit", eur("120"))])
         .await;
     let correct: bool = sqlx::query_scalar(
