@@ -247,6 +247,7 @@ impl Sandbox<'_> {
                     profile_name: PROFILE.into(),
                     channel: sent.channel.into(),
                     record_id: sent.id,
+                    xml_sha256: sent.check.xml_sha256.clone(),
                     ..Default::default()
                 },
                 Some(self.actor),

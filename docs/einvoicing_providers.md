@@ -19,7 +19,9 @@ validator runs after the check releases its database transaction. Its report
 is advisory.
 If a draft has errors it stays editable. To change a checked record, use
 **Unlock**, review the old and new values and confirm. Check it again
-before sending. **Send** is always a separate action.
+before sending. **Send** is always a separate action and sends only the XML
+from your last check. If the record changed since, nothing is sent and you
+have to check it again.
 
 While the provider's answer is pending or uncertain, the record cannot be
 unlocked. Reconcile the submission or retry the same XML when eligible.
