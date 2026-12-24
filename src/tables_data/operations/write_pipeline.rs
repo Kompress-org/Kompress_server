@@ -603,6 +603,9 @@ impl<'a> EvaluatedRow<'a> {
         let previous = row.existing.map(|stored| stored.data);
         if schema.deferred.is_empty() {
             row.validate_rules(tx, table, actor, options).await?;
+        } else {
+            // A module rule compares with the stored row, so it runs before the write.
+            row.module_rules(tx, table, actor, options).await?;
         }
         let owners =
             row_locks::guard_write_owners(tx, schema.id, &schema.lifecycle, previous, &row.changes)
@@ -645,6 +648,38 @@ impl RowWrite<'_> {
             .await
     }
 
+    async fn module_rules(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table: TableContext<'_>,
+        actor: Option<Uuid>,
+        options: Option<&ModuleRowOptions>,
+    ) -> Result<(), Status> {
+        let previous = self.existing.map(|stored| stored.data);
+        capabilities::registry()
+            .row(
+                tx,
+                RowPhase::BeforeWrite,
+                &RowContext {
+                    table,
+                    mutation: if previous.is_some() {
+                        RowMutation::Update
+                    } else {
+                        RowMutation::Insert
+                    },
+                    result_refresh: false,
+                    record_id: self.existing.map(|stored| stored.id),
+                    revision: self.existing.map_or(0, |stored| stored.revision),
+                    actor_id: actor,
+                    previous,
+                    changes: Some(&self.changes),
+                    options,
+                },
+            )
+            .await?;
+        Ok(())
+    }
+
     async fn validate_rules(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -685,27 +720,10 @@ impl RowWrite<'_> {
             previous,
         )
         .await?;
-        capabilities::registry()
-            .row(
-                tx,
-                RowPhase::BeforeWrite,
-                &RowContext {
-                    table,
-                    mutation: if previous.is_some() {
-                        RowMutation::Update
-                    } else {
-                        RowMutation::Insert
-                    },
-                    result_refresh: false,
-                    record_id: row.existing.map(|stored| stored.id),
-                    revision: row.existing.map_or(0, |stored| stored.revision),
-                    actor_id: actor,
-                    previous,
-                    changes: Some(&row.changes),
-                    options,
-                },
-            )
-            .await?;
+        // An update runs them again, now that its later results are known.
+        if schema.deferred.is_empty() || row.existing.is_some() {
+            row.module_rules(tx, table, actor, options).await?;
+        }
         if let Some(stored) = row.existing {
             row_currency::hold_locked_sources(
                 tx,
