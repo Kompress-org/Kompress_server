@@ -55,6 +55,7 @@ struct ColumnMapping {
     hidden_from_forms: bool,
     invoice_template_managed: bool,
     quantity_ledger: bool,
+    ledger_override: bool,
     boolean_ledger: i32,
 }
 
@@ -801,6 +802,7 @@ async fn load_column_mappings(
                 hidden_from_forms: row.hidden_from_forms,
                 invoice_template_managed: row.invoice_template_managed,
                 quantity_ledger: stored.quantity_ledger,
+                ledger_override: stored.ledger_override,
                 boolean_ledger: stored.boolean_ledger,
             })
         })

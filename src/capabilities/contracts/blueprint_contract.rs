@@ -49,6 +49,8 @@ pub(crate) struct ColumnContract {
     pub hidden_from_forms: bool,
     pub invoice_template_managed: bool,
     pub quantity_ledger: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ledger_override: bool,
     pub boolean_ledger: i32,
     pub option_aliases: Vec<OptionAliasContract>,
 }
@@ -75,6 +77,7 @@ pub(crate) struct ProjectionContract {
 /// points at, in display names; the target is named within that table.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 pub(crate) struct LedgerPostingContract {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub same_currency_source: bool,
     pub source_column: String,
     pub link_column: String,

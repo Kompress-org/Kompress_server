@@ -832,6 +832,18 @@ pub(crate) async fn execute_add_columns(
         ));
     }
 
+    // Adding a ledger initializes every row to zero. That zero needs a currency too.
+    for column in additions.iter().filter(|c| c.quantity_ledger && c.row_currency.is_row_money()) {
+        let (currency, _) = crate::column_types::row_currency::input_currency_sql(
+            tx, table_def.id, &column.physical_name, "target.",
+        ).await?;
+        let missing = format!("SELECT EXISTS (SELECT 1 FROM {} target WHERE ({currency}) IS NULL)", source.read_sql());
+        if sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(missing))
+            .fetch_one(&mut **tx).await.map_err(crate::error::internal)? {
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-1fe38155b1a7"));
+        }
+    }
+
     let mut index_sql = generate_index_sql(
         &physical_schema,
         &stored_table_name,

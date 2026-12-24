@@ -1630,6 +1630,7 @@ async fn load_table_contract(
             hidden_from_forms: mapping.hidden_from_forms,
             invoice_template_managed: mapping.invoice_template_managed,
             quantity_ledger: mapping.quantity_ledger,
+            ledger_override: mapping.ledger_override,
             boolean_ledger: mapping.boolean_ledger,
             option_aliases,
         });
@@ -3905,6 +3906,7 @@ mod tests {
             hidden_from_forms: false,
             invoice_template_managed: false,
             quantity_ledger: false,
+            ledger_override: false,
             boolean_ledger: 0,
             option_aliases: Vec::new(),
         }
