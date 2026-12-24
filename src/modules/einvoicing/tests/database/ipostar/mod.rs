@@ -143,7 +143,8 @@ async fn blueprint_chairs_xml(pool: sqlx::PgPool) {
 
     let mut tx = db.begin().await.unwrap();
     let schema_id = service::require_enabled(&mut tx, PROFILE).await.unwrap();
-    let channel_id = storage::load_channel(&mut tx, schema_id, CHANNEL).await.unwrap().id;
+    let channel = storage::load_channel(&mut tx, schema_id, CHANNEL).await.unwrap();
+    let channel_id = channel.id;
     let metadata = serde_json::json!({
         "senderParticipantId": synthetic,
         "receiverParticipantId": synthetic,
@@ -151,7 +152,7 @@ async fn blueprint_chairs_xml(pool: sqlx::PgPool) {
     });
     let receipt = || storage::NewReceived {
         schema_id, channel_id, actor, receiver: synthetic, provider_document_id: "73",
-        metadata: &metadata, xml: &xml, archive: false,
+        metadata: &metadata, xml: &xml,
     };
     storage::keep_received(&mut tx, receipt()).await.unwrap();
     tx.commit().await.unwrap();
@@ -163,7 +164,7 @@ async fn blueprint_chairs_xml(pool: sqlx::PgPool) {
         let storage::Progress::Kept(id) = storage::received_progress(&mut tx, channel_id, "73").await? else {
             panic!("Expected an unsettled inbox entry");
         };
-        let claimed = storage::claim_received(&mut tx, schema_id, channel_id, id, false)
+        let claimed = storage::claim_received(&mut tx, schema_id, channel_id, id)
             .await?.expect("Missing inbox entry");
         let template = crate::modules::xml::service::template_for(
             &mut tx, schema_id, received::INVOICE_MAPPING, &claimed.xml,
@@ -171,8 +172,11 @@ async fn blueprint_chairs_xml(pool: sqlx::PgPool) {
         let imported = crate::modules::xml::service::import_kept_on(
             &db, &mut tx, &indexer, &writer, PROFILE, &template, &claimed.xml,
         ).await?;
+        let archive_id = crate::modules::einvoicing::archive::store_received(
+            &mut tx, schema_id, &channel, id, &claimed, Some(actor),
+        ).await?;
         storage::settle_received(&mut tx, storage::Settled {
-            schema_id, channel_id, id, import_id: Some(imported.import_id), import_error: &imported.error, archive_id: None,
+            schema_id, channel_id, id, import_id: Some(imported.import_id), import_error: &imported.error, archive_id,
         }).await?;
         write_transaction::commit(tx, Some(actor)).await?;
         Ok((id, imported.pending))
@@ -225,7 +229,7 @@ async fn verify_receipt(
         .await,
     );
     let document = detail.document.expect("Missing inbox entry");
-    assert!(document.settled && document.archive_id.is_none());
+    assert!(document.settled && document.archive_id.is_some());
     assert!(document.import_error.is_empty(), "Import failed: {}", document.import_error);
     assert!(document.record_id.is_some(), "Missing imported invoice");
     assert!(document.xml_sha256 == sha256_hex(detail.xml.as_bytes()));
@@ -251,7 +255,7 @@ async fn journal_debit_requires_a_copy_of_the_invoice_total(pool: sqlx::PgPool) 
     use crate::catalog::shared::{column_mapping, row_data::ColumnNames, table_resolution};
     use crate::modules::accounting;
 
-    let (db, _) = setup(&pool, &["xml", "einvoicing", "accounting"]).await;
+    let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive", "accounting"]).await;
     setup_accounts(&db, "EUR").await;
     build_preset(&db).await;
     let invoice = fill_invoice(&db, BOOKS, "1234567890").await;

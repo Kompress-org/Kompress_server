@@ -83,6 +83,9 @@ pub(crate) trait Capability {
     fn exposed_data(&self) -> &'static [super::DataExport] {
         &[]
     }
+    fn required_modules(&self) -> &'static [&'static str] {
+        &[]
+    }
     fn requested_data(&self) -> &'static [super::DataExportId] {
         &[]
     }

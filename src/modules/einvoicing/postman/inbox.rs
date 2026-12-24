@@ -1,4 +1,4 @@
-//! Complete the original, its rows and optional archive before acknowledging
+//! Complete the original, its rows and archive before acknowledging
 //! a transient listing or checkpointing a provider's durable feed.
 
 use super::super::storage::{self, Channel, NewReceived, Progress};
@@ -121,12 +121,10 @@ pub(in crate::modules::einvoicing) async fn receive(
     db: &DatabaseContext,
     indexer: &mpsc::Sender<IndexCommand>,
     writer: &xml::Writer,
-    may_archive: bool,
-    request: &api::ReceiveDocumentsRequest,
+    profile: &str,
     schema_id: i64,
     channel: &Channel,
 ) -> Result<api::ReceiveDocumentsResponse, Status> {
-    let profile = request.profile_name.as_str();
     let (provider, sandbox) = super::connect(db, profile, schema_id, channel).await?;
     let inbox = Inbox {
         db,
@@ -137,8 +135,6 @@ pub(in crate::modules::einvoicing) async fn receive(
         channel,
         provider,
         sandbox,
-        archive: request.archive,
-        may_archive,
     };
     let mut response = api::ReceiveDocumentsResponse::default();
     if !provider.capabilities().durable_cursor {
@@ -298,9 +294,6 @@ struct Inbox<'a> {
     channel: &'a Channel,
     provider: Provider<'a>,
     sandbox: Option<bool>,
-    archive: bool,
-    /// The writer may insert into the legal archive.
-    may_archive: bool,
 }
 
 impl Inbox<'_> {
@@ -408,13 +401,12 @@ impl Inbox<'_> {
             provider_document_id: id,
             metadata,
             xml,
-            archive: self.archive,
         };
         storage::keep_received(&mut tx, received).await?;
         write_transaction::commit(tx, Some(self.writer.actor)).await
     }
 
-    /// Claim one receipt until its rows and optional archival commit.
+    /// Claim one receipt until its rows and archive entry commit.
     async fn finish(&self, id: i64) -> Result<Option<api::ReceivedDocument>, Status> {
         let Some((document, pending)) = write_transaction::retry(|| self.finish_attempt(id)).await? else {
             return Ok(None);
@@ -431,23 +423,18 @@ impl Inbox<'_> {
     ) -> Result<Option<(api::ReceivedDocument, Option<xml::service::PendingImport>)>, Status> {
         let channel = self.channel;
         let mut tx = write_transaction::begin(self.db).await?;
+        let schema_id = legal_archive::service::require_enabled(&mut tx, self.profile).await
+            .inspect_err(|error| tracing::warn!(id, code = ?error.code(), "Receipt archive unavailable"))?;
+        if schema_id != self.schema_id {
+            return Err(changed());
+        }
         storage::lock_receiver(&mut tx, self.schema_id, channel).await?;
         let Some(claimed) =
-            storage::claim_received(&mut tx, self.schema_id, channel.id, id, self.archive).await?
+            storage::claim_received(&mut tx, self.schema_id, channel.id, id).await?
         else {
             tx.rollback().await.map_err(crate::error::internal)?;
             return Ok(None);
         };
-        if claimed.archive {
-            legal_archive::service::require_enabled(&mut tx, self.profile).await?;
-            // Left unsettled for a receive by someone who may archive it.
-            if !self.may_archive {
-                return Err(crate::i18n::status(
-                    tonic::Code::PermissionDenied,
-                    "server-76a832c965bf",
-                ));
-            }
-        }
         storage::verify_xml(&claimed.xml, &claimed.xml_sha256)?;
         let (import_id, import_error, pending) = match belongs(&claimed) {
             Ok(()) => {
@@ -456,21 +443,11 @@ impl Inbox<'_> {
             }
             Err(error) => (None, error, None),
         };
-        let archive_id = if claimed.archive {
-            Some(
-                archive::store_received(
-                    &mut tx,
-                    self.schema_id,
-                    channel,
-                    id,
-                    &claimed,
-                    Some(self.writer.actor),
-                )
-                .await?,
-            )
-        } else {
-            None
-        };
+        let archive_id = archive::store_received(
+            &mut tx, self.schema_id, channel, id, &claimed, Some(self.writer.actor),
+        ).await.inspect_err(|error| {
+            tracing::warn!(id, code = ?error.code(), "Received invoice awaits archival");
+        })?;
         storage::settle_received(
             &mut tx,
             storage::Settled {

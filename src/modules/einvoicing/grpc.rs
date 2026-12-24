@@ -206,16 +206,6 @@ impl Einvoicing for EinvoicingService {
         let (actor, today) = self
             .authorize_document(&request, &input.profile_name, &input.channel)
             .await?;
-        if input.archive {
-            authorize_table_action(
-                &self.db_pool,
-                &request,
-                &input.profile_name,
-                crate::modules::legal_archive::TABLE,
-                action::INSERT,
-            )
-            .await?;
-        }
         Ok(Response::new(
             service::send_document(&self.db_pool, input, Some(actor), today).await?,
         ))
@@ -300,34 +290,10 @@ impl Einvoicing for EinvoicingService {
                 authorize_table_action(&self.db_pool, &request, &input.profile_name, table, action::IMPORT).await?;
             }
         }
-        // A document an earlier receive was asked to archive is archived when
-        // it is finished, so whether the user may archive is known even when
-        // this receive does not ask to.
-        let may_archive = match authorize_table_action(
-            &self.db_pool,
-            &request,
-            &input.profile_name,
-            crate::modules::legal_archive::TABLE,
-            action::INSERT,
-        )
-        .await
-        {
-            Ok(_) => true,
-            Err(status)
-                if !input.archive
-                    && matches!(
-                        status.code(),
-                        tonic::Code::PermissionDenied | tonic::Code::NotFound
-                    ) =>
-            {
-                false
-            }
-            Err(status) => return Err(status),
-        };
         let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
         let writer = crate::modules::xml::Writer { actor, timezone: preferences.timezone };
         Ok(Response::new(
-            service::receive_documents(&self.db_pool, &self.indexer_tx, &writer, may_archive, input).await?,
+            service::receive_documents(&self.db_pool, &self.indexer_tx, &writer, input).await?,
         ))
     }
 
@@ -355,7 +321,7 @@ impl Einvoicing for EinvoicingService {
         ))
     }
 
-    /// Archiving a sent document afterwards takes `insert` on the archive and
+    /// Retrying archival of a sent document takes `insert` on the archive and
     /// `read` on the table of the record it sent.
     async fn archive_delivery(
         &self,
@@ -376,34 +342,6 @@ impl Einvoicing for EinvoicingService {
                 &self.db_pool,
                 &input.profile_name,
                 input.delivery_id,
-                Some(actor),
-            )
-            .await?,
-        ))
-    }
-
-    /// Archiving a received document afterwards takes `read` on the inbox
-    /// and `insert` on the archive.
-    async fn archive_inbox_entry(
-        &self,
-        request: Request<ArchiveInboxEntryRequest>,
-    ) -> Result<Response<ArchiveInboxEntryResponse>, Status> {
-        let input = request.get_ref();
-        self.authorize_inbox(&request, &input.profile_name, action::READ)
-            .await?;
-        let actor = authorize_table_action(
-            &self.db_pool,
-            &request,
-            &input.profile_name,
-            crate::modules::legal_archive::TABLE,
-            action::INSERT,
-        )
-        .await?;
-        Ok(Response::new(
-            archive::archive_inbox_entry(
-                &self.db_pool,
-                &input.profile_name,
-                input.inbox_id,
                 Some(actor),
             )
             .await?,

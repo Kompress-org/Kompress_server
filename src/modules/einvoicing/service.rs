@@ -15,7 +15,7 @@ use super::storage::{
 };
 use super::{invalid_channel, postman, review, transport};
 use crate::db::DatabaseContext;
-use crate::modules::{legal_archive, xml};
+use crate::modules::xml;
 use crate::search::IndexCommand;
 use crate::tables_data::{operations::row_lifecycle, row_locks::FreezeState, write_transaction};
 use common::proto::kompress::tables_data::RowFreezeState;
@@ -273,15 +273,11 @@ async fn prepare_send(
     request: &api::SendDocumentRequest,
     today: Date,
 ) -> Result<Prepared, Status> {
-    if request.archive {
-        legal_archive::service::require_enabled(tx, &request.profile_name).await?;
-    }
     prepare(tx, &request.profile_name, &request.channel, request.record_id, Operation::Send, today).await
 }
 
 /// Sends a record unless its check found errors or it was already sent.
 /// Without a delivery in the answer nothing was sent; the check says why.
-/// With `archive`, an accepted document is kept in the legal archive.
 pub(crate) async fn send_document(
     db: &DatabaseContext,
     request: &api::SendDocumentRequest,
@@ -353,7 +349,6 @@ pub(crate) async fn send_document(
                 request_sha256: &request_sha256,
                 xml: &prepared.xml,
                 document_sha256: &document_sha256,
-                archive_requested: request.archive,
             },
         )
         .await?;
@@ -387,6 +382,8 @@ pub(crate) async fn send_document(
     // Persist the external outcome before any archive or response work.
     storage::finish_delivery(
         db,
+        &request.profile_name,
+        actor,
         FinishDelivery {
             id,
             status: outcome.status,
@@ -400,11 +397,6 @@ pub(crate) async fn send_document(
         && let Err(error) = postman::record(db, prepared.schema_id, id, tracking).await
     {
         tracing::warn!(id, code = ?error.code(), "Provider tracking awaits refresh");
-    }
-    if request.archive && outcome.status == DeliveryStatus::Accepted
-        && let Err(error) = super::archive::archive_delivery(db, &request.profile_name, id, actor).await
-    {
-        tracing::warn!(id, code = ?error.code(), "Accepted invoice awaits archival");
     }
     let mut connection = db.acquire().await.map_err(crate::error::internal)?;
     let delivery = storage::deliveries(&mut connection, channel, Some(record_id))
@@ -493,10 +485,12 @@ pub(crate) async fn reconcile_delivery(
     if updated.rows_affected() != 1 {
         return Err(stale());
     }
-    let updated = storage::deliveries(&mut tx, &channel, Some(record_id)).await?
+    let mut updated = storage::deliveries(&mut tx, &channel, Some(record_id)).await?
         .into_iter().find(find).ok_or_else(stale)?;
     tx.commit().await.map_err(crate::error::database)?;
-    storage::settle_submission(db, input.delivery_id, resolution).await;
+    updated.archive_id = storage::settle_submission(
+        db, &input.profile_name, Some(actor), input.delivery_id, resolution,
+    ).await;
     Ok(updated)
 }
 
@@ -569,27 +563,22 @@ pub(crate) async fn test_channel(
 }
 
 /// Keep the provider payload before parsing. Acknowledge it only after
-/// its rows or import error and any requested archive have committed.
+/// its rows or import error and archive entry have committed.
 pub(crate) async fn receive_documents(
     db: &DatabaseContext,
     indexer: &mpsc::Sender<IndexCommand>,
     writer: &xml::Writer,
-    may_archive: bool,
     request: &api::ReceiveDocumentsRequest,
 ) -> Result<api::ReceiveDocumentsResponse, Status> {
     let profile = request.profile_name.as_str();
     storage::retry_pending(db, profile).await;
-    if request.archive {
-        let mut connection = db.acquire().await.map_err(crate::error::internal)?;
-        legal_archive::service::require_enabled(&mut connection, profile).await?;
-    }
     let (schema_id, channel) = load_channel(db, profile, &request.channel).await?;
     if channel.participant_id.is_empty() {
         return Err(invalid_channel(
             "receiving needs the channel's participant id",
         ));
     }
-    postman::inbox::receive(db, indexer, writer, may_archive, request, schema_id, &channel).await
+    postman::inbox::receive(db, indexer, writer, profile, schema_id, &channel).await
 }
 
 /// Documents in a page unless the request asks for fewer; never more than

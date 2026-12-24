@@ -3,7 +3,8 @@
   "module_tables": [],
   "modules": [
     "xml",
-    "einvoicing"
+    "einvoicing",
+    "legal_archive"
   ],
   "profile": {
     "description": null,

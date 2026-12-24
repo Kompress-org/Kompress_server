@@ -29,7 +29,7 @@ impl CapabilityRegistry {
             let schema_id = scope.id;
             let profile_name = scope.name;
             let selected = super::selection::for_profile_on(&mut **tx, &profile_name).await?;
-            selected.validate_data_dependencies()?;
+            selected.validate_dependencies()?;
             let context = super::ModuleContext {
                 schema_id,
                 profile_name: &profile_name,

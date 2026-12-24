@@ -36,7 +36,8 @@ provider must have accepted the original before you can check and send
 the correction. A credit note has its own lines.
 
 If the server stops after saving the provider’s answer, the next Check,
-Send, Receive or Reconcile in the profile finishes the lock change.
+Send, Receive or Reconcile in the profile retries the lock change and
+archives any accepted XML still missing from the archive.
 
 ## Set up iPoštár
 
@@ -233,8 +234,11 @@ with the saved submission and checks the account, document ID, environment
 and routing. The latest stored JSON and available receipt XML can be saved
 from the detail panel. Status history shows up to 50 entries. Kompress
 checks stored evidence digests on retrieval. It does not validate the
-provider's XML signature or certify retention. **Keep in legal archive**
-is a separate choice for the invoice XML.
+provider's XML signature or certify retention. E-invoicing requires the legal
+archive module. Kompress automatically archives the original XML on provider
+acceptance and on receipt, even when import fails. Retention runs through
+31 December ten years after the latest issue, tax point or delivery year
+in the XML. Without a readable date, Kompress uses the current year.
 
 ## Issuing a credit note (dobropis)
 
@@ -283,9 +287,10 @@ Peppol ID and credentials as **eFaktúra**. Receive only on **eFaktúra**.
 
 The server saves the XML and attempt before transmission, then records the
 provider response before archiving. Acceptance means the provider took the
-submission for processing. If the requested archive is still missing, use
-**Archive saved XML** in Deliveries. It reuses the saved bytes and never
-sends the invoice. Retrying an existing archive returns the same entry.
+submission for processing. If archiving fails, the next check, send, receive or
+reconciliation in this profile retries it automatically. **Retry archiving**
+in Deliveries also retries immediately. Both use the saved XML without
+sending the invoice again.
 
 An uncertain result blocks a new submission. A failed iPoštár
 submission can reuse the original key only with the same route, record

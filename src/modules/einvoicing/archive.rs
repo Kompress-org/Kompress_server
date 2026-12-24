@@ -1,9 +1,8 @@
-//! Archiving a sent or received document afterwards, when the send or the
-//! receive did not ask for it. The archive gets the exact document that was
-//! kept, described as a send or a receive asking for the archive describes it.
+//! Archive the original XML on acceptance or receipt.
 
 use common::proto::kompress::einvoicing as api;
-use sqlx::{FromRow, Postgres, Row, Transaction};
+use jiff::civil::Date;
+use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
@@ -19,6 +18,21 @@ pub(super) fn delivery_not_found() -> Status {
 
 fn inbox_entry_not_found() -> Status {
     crate::i18n::status(tonic::Code::NotFound, "server-90993cf45827")
+}
+
+pub(super) async fn archive_accepted(
+    db: &DatabaseContext,
+    profile: &str,
+    id: i64,
+    actor: Option<Uuid>,
+) -> Option<i64> {
+    match archive_delivery(db, profile, id, actor).await {
+        Ok(entry) => Some(entry.archive_id),
+        Err(error) => {
+            tracing::warn!(id, code = ?error.code(), "Accepted invoice awaits archival");
+            None
+        }
+    }
 }
 
 /// Keeps an accepted delivery's document in the legal archive. A delivery
@@ -97,7 +111,9 @@ async fn archive_delivery_attempt(
     if let Some(resolution) = delivery.reconciliation {
         metadata["reconciliation"] = serde_json::to_value(resolution).map_err(crate::error::internal)?;
     }
-    let archive_id = legal_archive::service::store_on(
+    let (today, archived_at) = legal_archive::storage::clock(&mut tx).await?;
+    let retain_until = retention_date(&xml, today);
+    let archive_id = legal_archive::service::store_with_retention_on(
         &mut tx,
         schema_id,
         legal_archive::service::Store {
@@ -110,6 +126,8 @@ async fn archive_delivery_attempt(
             metadata,
             archived_by: actor,
         },
+        retain_until,
+        archived_at,
     )
     .await?;
     sqlx::query("UPDATE einvoicing_deliveries SET archive_id = $2 WHERE id = $1")
@@ -125,72 +143,6 @@ async fn archive_delivery_attempt(
     })
 }
 
-/// Keeps a settled received document in the legal archive. A document
-/// archived already answers with its entry.
-pub(crate) async fn archive_inbox_entry(
-    db: &DatabaseContext,
-    profile: &str,
-    inbox_id: i64,
-    actor: Option<Uuid>,
-) -> Result<api::ArchiveInboxEntryResponse, Status> {
-    write_transaction::retry(|| archive_inbox_attempt(db, profile, inbox_id, actor)).await
-}
-
-async fn archive_inbox_attempt(
-    db: &DatabaseContext,
-    profile: &str,
-    inbox_id: i64,
-    actor: Option<Uuid>,
-) -> Result<api::ArchiveInboxEntryResponse, Status> {
-    let mut tx = write_transaction::begin(db).await?;
-    let schema_id = require_enabled(&mut tx, profile).await?;
-    legal_archive::service::require_enabled(&mut tx, profile).await?;
-    let row = sqlx::query(
-        "SELECT channel.name AS channel, inbox.provider_document_id, inbox.invoice_number, inbox.metadata, inbox.xml,
-                inbox.xml_sha256, inbox.receiver, inbox.archive_requested AS archive,
-                inbox.archive_id,
-                inbox.settled_at IS NOT NULL AS settled
-         FROM e_inbox inbox
-         JOIN einvoicing_channels channel ON channel.id = inbox.channel_id AND channel.schema_id = inbox.schema_id
-         WHERE inbox.schema_id = $1 AND inbox.id = $2
-         FOR UPDATE OF inbox",
-    )
-    .bind(schema_id)
-    .bind(inbox_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(crate::error::internal)?
-    .ok_or_else(inbox_entry_not_found)?;
-    if let Some(archive_id) = row.get::<Option<i64>, _>("archive_id") {
-        tx.rollback().await.map_err(crate::error::internal)?;
-        return Ok(api::ArchiveInboxEntryResponse {
-            archive_id,
-            already_archived: true,
-        });
-    }
-    if !row.get::<bool, _>("settled") {
-        return Err(crate::i18n::status(
-            tonic::Code::FailedPrecondition,
-            "server-13dc91c81ccd",
-        ));
-    }
-    let channel = storage::load_channel(&mut tx, schema_id, row.get("channel")).await?;
-    let claimed = storage::Claimed::from_row(&row).map_err(crate::error::internal)?;
-    let archive_id = store_received(&mut tx, schema_id, &channel, inbox_id, &claimed, actor).await?;
-    sqlx::query("UPDATE e_inbox SET archive_id = $2 WHERE id = $1 AND schema_id = $3")
-        .bind(inbox_id)
-        .bind(archive_id)
-        .bind(schema_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(crate::error::internal)?;
-    write_transaction::commit(tx, actor).await?;
-    Ok(api::ArchiveInboxEntryResponse {
-        archive_id,
-        already_archived: false,
-    })
-}
-
 /// Archive the receipt itself, independently of any mutable XML mappings.
 pub(super) async fn store_received(
     tx: &mut Transaction<'_, Postgres>,
@@ -200,14 +152,14 @@ pub(super) async fn store_received(
     claimed: &storage::Claimed,
     actor: Option<Uuid>,
 ) -> Result<i64, Status> {
-    storage::verify_xml(&claimed.xml, &claimed.xml_sha256)?;
     let table_id = crate::catalog::repo::tables::id_in_schema(&mut **tx, schema_id, super::RECEIVED_TABLE)
         .await.map_err(crate::error::internal)?
         .ok_or_else(inbox_entry_not_found)?;
     let document_id = claimed.invoice_number.as_deref()
         .or_else(|| claimed.metadata["documentId"].as_str())
         .unwrap_or(&claimed.provider_document_id);
-    legal_archive::service::store_on(
+    let (today, archived_at) = legal_archive::storage::clock(tx).await?;
+    legal_archive::service::store_with_retention_on(
         tx,
         schema_id,
         legal_archive::service::Store {
@@ -228,6 +180,50 @@ pub(super) async fn store_received(
             }),
             archived_by: actor,
         },
+        retention_date(&claimed.xml, today),
+        archived_at,
     )
     .await
+}
+
+/// Keep through the end of the tenth year after the latest relevant UBL date.
+/// Ignore dates in references to other invoices. Never set a past deadline.
+fn retention_date(xml: &str, today: Date) -> Date {
+    use super::received::{CAC, CBC};
+    use super::ubl::Node;
+
+    let latest = crate::modules::xml::parse(xml).ok().and_then(|document| {
+        let root = Node(&document);
+        root.children(CBC, "IssueDate")
+            .chain(root.children(CBC, "TaxPointDate"))
+            .chain(root.children(CAC, "Delivery").flat_map(|node| node.children(CBC, "ActualDeliveryDate")))
+            .filter_map(|node| node.text().ok()?.parse::<Date>().ok())
+            .max()
+    });
+    let year = latest.unwrap_or(today).year();
+    Date::new(year + 10, 12, 31).unwrap_or(Date::MAX).max(today)
+}
+
+#[test]
+fn invoice_retention_uses_the_latest_document_year() {
+    use super::received::{CAC, CBC, CREDIT_NOTE, INVOICE};
+    use jiff::civil::date;
+
+    let today = date(2026, 12, 24);
+    let invoice = format!(r#"<Invoice xmlns="{INVOICE}" xmlns:b="{CBC}" xmlns:a="{CAC}">
+        <b:IssueDate>2026-12-30</b:IssueDate>
+        <b:TaxPointDate>2027-01-02</b:TaxPointDate>
+        <a:Delivery><b:ActualDeliveryDate>2028-01-01</b:ActualDeliveryDate></a:Delivery>
+    </Invoice>"#);
+    assert_eq!(retention_date(&invoice, today), date(2038, 12, 31));
+    let credit = format!(r#"<CreditNote xmlns="{CREDIT_NOTE}" xmlns:b="{CBC}" xmlns:a="{CAC}">
+        <b:IssueDate>2025-12-31</b:IssueDate>
+        <b:TaxPointDate>2026-01-02</b:TaxPointDate>
+        <a:BillingReference><b:IssueDate>2035-01-01</b:IssueDate></a:BillingReference>
+    </CreditNote>"#);
+    assert_eq!(retention_date(&credit, today), date(2036, 12, 31));
+    assert_eq!(retention_date(&credit.replace("2026", "invalid"), today), date(2035, 12, 31));
+    assert_eq!(retention_date(&credit.replace("202", "200"), today), today);
+    assert_eq!(retention_date(&credit.replace("2026", "9999"), today), Date::MAX);
+    assert_eq!(retention_date("invalid", today), date(2036, 12, 31));
 }

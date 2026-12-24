@@ -21,6 +21,10 @@ impl Capability for EinvoicingCapability {
         super::ID
     }
 
+    fn required_modules(&self) -> &'static [&'static str] {
+        &[crate::modules::legal_archive::ID]
+    }
+
     fn table_group(&self) -> TableGroup {
         TableGroup::new(
             self.id(),

@@ -78,7 +78,6 @@ CREATE TABLE einvoicing_deliveries (
     document_sha256 TEXT NOT NULL,
     provider_document_id TEXT NOT NULL DEFAULT '',
     xml TEXT NOT NULL DEFAULT '',
-    archive_requested BOOLEAN NOT NULL DEFAULT FALSE,
     archive_id BIGINT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -92,6 +91,9 @@ CREATE UNIQUE INDEX einvoicing_send_idx
     WHERE NOT retried
       AND status IN ('pending', 'accepted', 'failed', 'unconfirmed');
 
+CREATE INDEX einvoicing_pending_archive_idx ON einvoicing_deliveries (schema_id, id)
+    WHERE status = 'accepted' AND archive_id IS NULL;
+
 -- Submission acceptance, transport and recipient confirmation are independent.
 -- Keep successive provider reports and the exact receipt bytes with the delivery.
 CREATE TABLE einvoicing_tracking (
@@ -104,7 +106,7 @@ CREATE TABLE einvoicing_tracking (
 CREATE INDEX einvoicing_tracking_history ON einvoicing_tracking (delivery_id, id DESC);
 
 -- Documents received on a channel, kept as received. A document is settled
--- once its rows or import error and any requested archive are durable.
+-- once its rows or import error and the archive entry are durable.
 CREATE TABLE e_inbox (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
@@ -117,7 +119,6 @@ CREATE TABLE e_inbox (
     xml_sha256 TEXT NOT NULL,
     invoice_number TEXT,
     receiver TEXT NOT NULL,
-    archive_requested BOOLEAN NOT NULL DEFAULT FALSE,
     import_id BIGINT REFERENCES xml_imports(id) ON DELETE SET NULL,
     -- Why it was not imported. Its rows are found through import_id.
     import_error TEXT NOT NULL DEFAULT '',

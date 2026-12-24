@@ -1,5 +1,5 @@
--- Records a profile keeps by law. Rows are written once on an explicit
--- request and never change; the trigger enforces that for every writer.
+-- Records a profile keeps by law. Accepted and received eFaktúry are archived
+-- automatically. The trigger keeps all records immutable.
 -- No cascade from schemas: a profile with archived records stays.
 CREATE TABLE legal_archive (
     id BIGSERIAL PRIMARY KEY,

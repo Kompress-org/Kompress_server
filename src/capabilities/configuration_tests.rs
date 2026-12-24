@@ -255,7 +255,7 @@ fn module_data_permissions_reject_invalid_or_undeclared_decisions() {
     let without_provider = super::registry()
         .selected(&["financial_reports_basic".into()])
         .unwrap();
-    assert!(without_provider.validate_data_dependencies().is_err());
+    assert!(without_provider.validate_dependencies().is_err());
 }
 
 #[test]

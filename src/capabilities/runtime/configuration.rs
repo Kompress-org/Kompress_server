@@ -221,7 +221,7 @@ pub(crate) async fn set_configuration(
         )?)
     };
     let selected = registry().selected(&request.enabled_modules)?;
-    selected.validate_data_dependencies()?;
+    selected.validate_dependencies()?;
     let access_updates = super::data_access::parse_updates(request.data_access_updates, &selected)?;
     let profile_name = match &scope {
         ModuleScope::Profile(name) => name,
@@ -431,7 +431,7 @@ pub(crate) async fn activate_profile(
     profile_name: &str,
 ) -> Result<(), Status> {
     let selected = for_profile_on(&mut **tx, profile_name).await?;
-    selected.validate_data_dependencies()?;
+    selected.validate_dependencies()?;
     let context = ModuleContext {
         schema_id,
         profile_name,
@@ -523,7 +523,7 @@ pub(crate) async fn copy_selection(
             })?;
     }
     let current = for_profile_on(&mut **tx, target_profile).await?;
-    current.validate_data_dependencies()?;
+    current.validate_dependencies()?;
     let schema_id = profiles::id_by_name(&mut **tx, target_profile)
         .await
         .and_then(crate::catalog::repo::required)
