@@ -39,7 +39,7 @@ impl Sandbox<'_> {
                     .check
                     .issues
                     .iter()
-                    .any(|i| i.severity() == api::Severity::Error)
+                    .any(|i| i.severity() == api::Severity::Error && i.path == "cbc:BuyerReference")
         );
         let result = self.submit(&sent, false).await;
         assert!(result.delivery.is_none() && !result.check.unwrap().can_send);
@@ -62,12 +62,14 @@ impl Sandbox<'_> {
         assert!(check.can_send, "Resend blocked{}", report::issues(&check));
         let again = retry.delivery.expect("Missing resend attempt");
         assert_eq!(again.http_status, 409);
+        assert_eq!(again.status(), api::DeliveryStatus::Unconfirmed);
         assert!(again.response.contains("DUPLICATE_INVOICE_REF"));
         assert!(again.provider_document_id == first.provider_document_id);
         let history = checked(
             "duplicate history",
             service::list_deliveries(self.db, PROFILE, CHANNEL, sent.id).await,
         );
+        assert_eq!(history.len(), 2);
         assert_eq!(
             history
                 .iter()
@@ -139,6 +141,14 @@ impl Sandbox<'_> {
             .inject("REPEAT", include_str!("../fixtures/foreign.xml"))
             .await;
         assert!(doc.record_id.is_some(), "First import failed: {}", doc.import_error);
+        // Without its saved position the inbox offers the same document again.
+        checked(
+            "inbox position",
+            sqlx::query("UPDATE einvoicing_channels SET inbox_cursor = NULL WHERE name = $1")
+                .bind(CHANNEL)
+                .execute(&mut *self.db.acquire().await.unwrap())
+                .await,
+        );
         assert!(
             receive(self.db, self.actor, Some(&doc.document_id))
                 .await
@@ -155,7 +165,12 @@ pub(super) async fn run(s: Sandbox<'_>) -> bool {
         .catch_unwind()
         .await;
     let mut report = report::Report::default();
+    let ready = baseline.is_ok();
     report.record("Initial inbox scan", baseline.map(|_| ()));
+    if !ready {
+        report_line!("Stopped. Nothing was sent, because no later receipt could pass.");
+        return report.finish();
+    }
     for case in invoices::CASES {
         report.scenario(&format!("Validate {case:?}"), s.validate(case)).await;
     }

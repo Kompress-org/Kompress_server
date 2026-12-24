@@ -17,14 +17,7 @@ struct Sandbox<'a> {
 }
 
 async fn require_sandbox(db: &DatabaseContext, participant: &str, key: &str) -> reqwest::Client {
-    let account = checked(
-        "sandbox account",
-        service::test_channel(db, PROFILE, CHANNEL).await,
-    );
-    assert!(account.participant_id == participant && account.inbox_readable);
-    assert_eq!(account.environment(), api::ProviderEnvironment::Sandbox);
-
-    // Verify independently even when /account already reports its environment.
+    // Check the environment first, so that a production inbox is never read.
     #[derive(Deserialize, PartialEq, Eq)]
     #[serde(rename_all = "lowercase")]
     enum Environment {
@@ -64,6 +57,12 @@ async fn require_sandbox(db: &DatabaseContext, participant: &str, key: &str) -> 
         "Sandbox validator required"
     );
     sleep(Duration::from_millis(334)).await;
+    let account = checked(
+        "sandbox account",
+        service::test_channel(db, PROFILE, CHANNEL).await,
+    );
+    assert!(account.participant_id == participant && account.inbox_readable);
+    assert_eq!(account.environment(), api::ProviderEnvironment::Sandbox);
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert("X-API-Key", secret);
     checked(
