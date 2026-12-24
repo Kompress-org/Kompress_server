@@ -183,7 +183,8 @@ pub(crate) async fn run_locked(
     let after = table.read(&mut tx, id).await?;
     let positions = super::link_positions::stored(&mut tx, table.id, id).await?;
     proof.extend_from_slice(&effects.conversion_proof);
-    let changes = table.changes(&mut tx, id, &before, &after, false, &mut proof).await?.changes;
+    let mut changes = table.changes(&mut tx, id, &before, &after, false, &mut proof).await?.changes;
+    changes.extend(effects.labels.remove(&(table.id, id)).unwrap_or_default());
     let mut preview = OwnerMovePreview {
         refreshed_sources: super::copied_fields::refreshed_sources(
             &mut tx, table.id, &table.columns, &original_positions, &positions,
@@ -195,23 +196,66 @@ pub(crate) async fn run_locked(
         hidden_records: effects.hidden_records,
         preview_token: String::new(),
     };
-    let blocked = preview.records.iter().any(|entry| !entry.blocked_columns.is_empty());
-    if !blocked {
-        crate::ledgers::numeric::require_final_balances(&mut tx).await?;
-        // Equal balances can come from different ledger movements. Bind the
-        // actual copied positions even if the visible totals are unchanged.
-        serde_json::to_writer(&mut proof, &(&effects.references, positions)).map_err(internal)?;
-        preview.encode_length_delimited(&mut proof).map_err(internal)?;
-        preview.preview_token = crate::digest::sha256_hex(&proof);
-    }
+    // Equal balances can come from different ledger movements.
+    serde_json::to_writer(&mut proof, &(&effects.references, positions)).map_err(internal)?;
+    sign(&mut tx, &mut preview, proof, apply, &confirmation).await?;
     if !apply {
         tx.rollback().await.map_err(internal)?;
     } else {
-        if blocked || preview.preview_token != confirmation { return Err(stale()) }
         write_transaction::commit(tx, Some(actor)).await?;
         notify_indexer(indexer, IndexCommand::AddOrUpdate(IndexCommandData {
             profile_name: profile, table_name: table.name, row_id: id,
         }));
     }
     Ok((response, preview))
+}
+
+async fn sign(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    preview: &mut OwnerMovePreview,
+    mut proof: Vec<u8>,
+    apply: bool,
+    confirmation: &str,
+) -> Result<(), Status> {
+    let blocked = preview.records.iter().any(|entry| !entry.blocked_columns.is_empty());
+    if !blocked {
+        crate::ledgers::numeric::require_final_balances(tx).await?;
+        preview.encode_length_delimited(&mut proof).map_err(internal)?;
+        preview.preview_token = crate::digest::sha256_hex(&proof);
+    }
+    if apply && (blocked || preview.preview_token != confirmation) { return Err(stale()) }
+    Ok(())
+}
+
+pub(crate) async fn review_unlock(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    released: crate::tables_data::row_locks::TreeRows,
+    actor: Option<Uuid>,
+    operation: impl serde::Serialize,
+    apply: bool,
+    confirmation: &str,
+) -> Result<OwnerMovePreview, Status> {
+    let mut effects = if apply && confirmation.is_empty() {
+        None
+    } else {
+        let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
+            .bind(actor).fetch_one(&mut **tx).await.map_err(internal)?;
+        let mut effects = Effects::new(&role, None);
+        effects.unlocking = true;
+        Some(effects)
+    };
+    let mut review = super::live_results::Review { effects: effects.as_mut(), ..Default::default() };
+    super::live_results::unlock(tx, released, actor, &mut review).await?;
+    if !review.required {
+        return if apply && confirmation.is_empty() { Ok(Default::default()) } else { Err(stale()) };
+    }
+    let mut effects = effects.ok_or_else(required)?;
+    effects.finish(tx).await?;
+    let mut proof = serde_json::to_vec(&("unlock", actor, operation, &effects.references)).map_err(internal)?;
+    proof.extend_from_slice(&effects.conversion_proof);
+    let mut preview = OwnerMovePreview {
+        records: effects.changes, hidden_records: effects.hidden_records, ..Default::default()
+    };
+    sign(tx, &mut preview, proof, apply, confirmation).await?;
+    Ok(preview)
 }

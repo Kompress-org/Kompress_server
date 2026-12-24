@@ -335,6 +335,7 @@ async fn a_first_formula_cannot_fill_a_field_that_was_empty_when_copied(pool: sq
         .await;
     f.formula("offer", "price", r#"(steel_get_column "product" "price")"#)
         .await;
+    assert_eq!(f.read("offer", offer, "price").await, "10");
     f.update("product", product, vec![("price", int(12))]).await;
     assert_eq!(f.read("offer", offer, "price").await, "12");
     f.update("receipt", receipt, vec![("fee", int(2))]).await;

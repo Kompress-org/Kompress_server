@@ -235,7 +235,7 @@ impl Engine {
         let row = self.rows.get_mut(&work.row).unwrap().as_mut().unwrap();
         // Copied-field reviews include only the edited row's own postings.
         let mut effects = review.effects.as_deref_mut()
-            .filter(|_| saving.is_some() || review.document.is_some());
+            .filter(|_| saving.is_some() || review.document.is_some() || review.unlocking);
         let previous = std::mem::take(&mut row.changed);
         let (ledgers, unchanged) = row.apply(tx, schema, id, &work.output, &dirty, saving, effects.as_deref_mut()).await?;
         if let Some(effects) = effects {
@@ -247,6 +247,12 @@ impl Engine {
             && row.changed.contains(&rate.rate) && !row.before[&rate.rate].is_empty()
         {
             review.rate_changes.get_or_insert_default();
+        }
+        if !row.changed.is_empty() {
+            review.required |= review.unlocking;
+            if let Some(changed) = &mut review.changed {
+                changed.entry(work.row).or_default().extend(row.changed.iter().cloned());
+            }
         }
         if !row.changed.is_empty() && !self.editing.contains(&work.row) {
             self.causes.changed.entry(work.row).or_default().insert(run);

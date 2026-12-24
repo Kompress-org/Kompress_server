@@ -516,6 +516,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
         &pool,
         ReopenAccountingPeriodRequest {
             period_id: period.id,
+            ..Default::default()
         },
         actor,
     )
@@ -534,6 +535,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
         &pool,
         ReopenAccountingPeriodRequest {
             period_id: period.id,
+            ..Default::default()
         },
         actor,
     )
@@ -669,7 +671,8 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
         reopen_accounting_period(
             &pool,
             ReopenAccountingPeriodRequest {
-                period_id: period.id
+                period_id: period.id,
+                ..Default::default()
             },
             actor
         )
@@ -2011,6 +2014,7 @@ async fn profit_loss_transfer_clears_and_reverses_foreign_income_at_recorded_boo
         &pool,
         ReopenAccountingPeriodRequest {
             period_id: annual.id,
+            ..Default::default()
         },
         actor,
     )

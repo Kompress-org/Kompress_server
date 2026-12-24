@@ -54,6 +54,7 @@ pub(super) struct Table {
     required: HashSet<String>,
     select: String,
     ledgers: HashSet<String>,
+    pub(super) hidden: HashSet<i64>,
 }
 
 pub(super) struct Snapshot {
@@ -143,6 +144,8 @@ impl Table {
         ).bind(id).fetch_one(&mut **tx).await.map_err(internal)?;
         let local_dynamic = !table.is_global && source.storage.is_none() && kind == ManagedTableKind::Dynamic;
         let columns = load_table_column_mappings(&mut **tx, id, &[]).await.map_err(internal)?;
+        let hidden = sqlx::query_scalar("SELECT id FROM table_definition_columns WHERE table_definition_id = $1 AND hidden_from_forms")
+            .bind(id).fetch_all(&mut **tx).await.map_err(internal)?.into_iter().collect();
         let names = ColumnNames::from_mappings(&columns)?;
         let visible = crate::capabilities::for_table_on(tx, id).await?
             .column_visibility(&table.table_name, &columns)?;
@@ -163,7 +166,7 @@ impl Table {
         let select = stored_row_select(tx, id, &required, &types, &columns, "live.").await?;
         Ok(Self {
             id, name: table.table_name, schema: table.schema_id, revision, source,
-            columns, types, required, select, ledgers, local_dynamic,
+            columns, types, required, select, ledgers, hidden, local_dynamic,
         })
     }
 
@@ -185,7 +188,7 @@ impl Table {
         for column in &self.columns {
             let name = &column.physical_name;
             let (old, new) = (&before.values[name], &after.values[name]);
-            if target && self.ledgers.contains(name) {
+            if self.hidden.contains(&column.id) || target && self.ledgers.contains(name) {
                 continue;
             }
             // The preview rolls back this link's destination. Bind the conversion itself.

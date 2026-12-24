@@ -251,7 +251,7 @@ pub(super) async fn guard(
 }
 
 /// The lock a Sales document holds while it is not a draft.
-const LOCK_REF: &str = "document_state";
+pub(super) const LOCK_REF: &str = "document_state";
 
 /// Whether the document can never leave `state`.
 pub(super) fn is_terminal(kind: DocumentKind, state: SaleState) -> bool {
@@ -267,7 +267,7 @@ pub(super) fn is_terminal(kind: DocumentKind, state: SaleState) -> bool {
 }
 
 /// The live lines of the selected documents, by table.
-pub(crate) async fn lines(
+async fn lines(
     tx: &mut Transaction<'_, Postgres>,
     schema: i64,
     table: i64,
@@ -366,10 +366,10 @@ pub(super) async fn hold_document_lock(
     tx: &mut Transaction<'_, Postgres>,
     phase: RowPhase,
     context: &RowContext<'_, ()>,
-) -> Result<(), Status> {
+) -> Result<Option<crate::tables_data::row_locks::TreeRows>, Status> {
     use crate::tables_data::row_locks::{self, LookupHold, RowLockLevel, RowLockSpec};
     if phase != RowPhase::AfterWrite || context.mutation != RowMutation::Update {
-        return Ok(());
+        return Ok(None);
     }
     let schema = context.table.schema_id;
     let table = context.table.table_definition_id;
@@ -382,7 +382,7 @@ pub(super) async fn hold_document_lock(
     .await
     .map_err(crate::error::internal)?;
     let Some((kind, state_column_id)) = binding else {
-        return Ok(());
+        return Ok(None);
     };
     let record_id = context
         .record_id
@@ -436,13 +436,11 @@ pub(super) async fn hold_document_lock(
                 let source = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
                 let mut released = row_locks::release_lookups(tx, schema, &[hold]).await?;
                 released.extend(lines(tx, schema, table, &[record_id]).await?);
-                row_locks::release_row_lock_changing(
-                    tx, &source, schema, table, record_id, super::ID, LOCK_REF,
-                    context.actor_id, released, None,
-                )
-                .await?;
+                return row_locks::release_row_lock_changing(
+                    tx, &source, schema, table, record_id, super::ID, LOCK_REF, released, None,
+                ).await.map(Some);
             }
         }
     }
-    Ok(())
+    Ok(None)
 }

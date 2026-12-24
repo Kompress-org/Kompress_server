@@ -10,8 +10,6 @@ mod schema;
 mod storage;
 mod tables;
 
-pub(crate) use rules::lines;
-
 use crate::capabilities::contracts::{
     Capability, ColumnRestrictions, DefinitionContext, DefinitionPhase, IntrinsicOptions,
     ModuleContext, RowContext, RowInput, RowMutation, RowPhase, TableContext, TableGroup,
@@ -30,7 +28,7 @@ pub(crate) struct SalesCapability;
 impl Capability for SalesCapability {
     type DefinitionState = ();
     type WriteState = ();
-    type WriteOutput = ();
+    type WriteOutput = crate::tables_data::row_locks::TreeRows;
     type RowOptions = ();
     type ValueBinding = ();
     type IndexProjection = ();
@@ -113,12 +111,12 @@ impl Capability for SalesCapability {
         tx: &mut Transaction<'_, Postgres>,
         phase: RowPhase,
         context: &RowContext<'_, ()>,
-    ) -> Result<Option<()>, Status> {
+    ) -> Result<Option<Self::WriteOutput>, Status> {
         if tables::ALL.contains(&context.table.table_name) {
             configuration::row(tx, phase, context).await?;
         } else {
             rules::guard(tx, phase, context).await?;
-            rules::hold_document_lock(tx, phase, context).await?;
+            return rules::hold_document_lock(tx, phase, context).await;
         }
         Ok(None)
     }

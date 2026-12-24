@@ -24,6 +24,10 @@ test:
 		--property=MemorySwapMax=0 --property=OOMPolicy=kill --property=CPUQuota=$(TEST_CPU_QUOTA) \
 		bash ./scripts/test_isolated.sh "$$tmp" $(INTEGRATION_TEST)
 
+.PHONY: test_ipostar
+test_ipostar:
+	@bash ./scripts/test_ipostar.sh
+
 # CI already provisions a disposable cluster for both test suites.
 test_ci: TEST_ENV_FILE := .env_test.ci
 test_ci: reset_db

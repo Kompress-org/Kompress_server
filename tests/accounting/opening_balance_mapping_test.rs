@@ -2021,6 +2021,7 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
         &pool,
         ReopenAccountingPeriodRequest {
             period_id: february.id,
+            ..Default::default()
         },
         accountant_id,
     )
@@ -2046,6 +2047,7 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
             &pool,
             ReopenAccountingPeriodRequest {
                 period_id: february.id,
+                ..Default::default()
             },
             accountant_id,
         )
@@ -2236,6 +2238,7 @@ impl PostingFixture {
     async fn reopen(&self) {
         reopen_accounting_period(&self.pool, ReopenAccountingPeriodRequest {
             period_id: self.source,
+            ..Default::default()
         }, self.actor).await.unwrap();
     }
 
@@ -2268,6 +2271,7 @@ impl PostingFixture {
         }).await.unwrap();
         reopen_accounting_period(&self.pool, ReopenAccountingPeriodRequest {
             period_id: self.target,
+            ..Default::default()
         }, self.actor).await.unwrap();
         let balance = balances.balances.iter().find(|balance| balance.account == account).unwrap();
         assert_eq!(balance.opening_balance.as_ref().unwrap().amount, expected);
@@ -2467,8 +2471,8 @@ async fn years_without_carry_manual_open_at_zero_and_never_query_carry_storage()
     assert!(balances.balances.iter().all(|balance|
         balance.opening_balance.as_ref().unwrap().amount.parse::<Decimal>().unwrap().is_zero()
         && balance.closing_balance.as_ref().unwrap().amount.parse::<Decimal>().unwrap().is_zero()));
-    reopen_accounting_period(&pool, ReopenAccountingPeriodRequest { period_id: target.id }, actor)
+    reopen_accounting_period(&pool, ReopenAccountingPeriodRequest { period_id: target.id, ..Default::default() }, actor)
         .await.unwrap();
-    reopen_accounting_period(&pool, ReopenAccountingPeriodRequest { period_id: source.id }, actor)
+    reopen_accounting_period(&pool, ReopenAccountingPeriodRequest { period_id: source.id, ..Default::default() }, actor)
         .await.unwrap();
 }

@@ -327,13 +327,6 @@ async fn invoice(pool: sqlx::PgPool, hold: Hold, chosen: bool) {
         f.choose("invoice", &live).await.unwrap();
         assert_eq!(f.read("invoice", id, "unpaid").await, "0.00");
         assert_eq!(f.read("customer", customer, "debt").await, "0.00");
-        f.formula(
-            "invoice",
-            "unpaid",
-            r#"(steel_get_column "product" "price")"#,
-        )
-        .await;
-        assert_eq!(f.read("invoice", id, "unpaid").await, "100.00");
         f.choose("invoice", &["paid"]).await.unwrap();
         if hold == Hold::Sale {
             let (schema, table) = f.ids("invoice").await;
@@ -345,10 +338,9 @@ async fn invoice(pool: sqlx::PgPool, hold: Hold, chosen: bool) {
             assert!(locked.contains(&f.physical("invoice", "unpaid").await));
             assert!(!locked.contains(&f.physical("invoice", "paid").await));
         }
-        f.formula("invoice", "unpaid", due).await;
         f.insert("payment", pay("10")).await;
         assert_eq!(f.read("invoice", id, "paid").await, "110.00");
-        assert_eq!(f.read("invoice", id, "unpaid").await, "100.00");
+        assert_eq!(f.read("invoice", id, "unpaid").await, "0.00");
         assert_eq!(f.history("invoice", id).await, before);
     }
 }
@@ -457,15 +449,14 @@ async fn already_confirmed_sale(pool: sqlx::PgPool) {
 #[sqlx::test(migrations = false)]
 async fn confirmed_sale_line_uses_its_held_price(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
-    let [product, deal, line] = holds::sale(&f, "order").await;
+    holds::define_sale(&f, "order").await;
     f.define(
         "payment",
         vec![column("line", "link(deal_line)"), money("paid")],
     )
     .await;
-    f.formula(
-        "deal_line",
-        "amount",
+    let [product, deal, line] = holds::insert_sale(
+        &f,
         r#"(money-sub
         (money-mul (steel_get_column "product" "price") (steel_get_column "quantity"))
         (steel_related_aggregate "sum" "payment" "paid" "payment"))"#,

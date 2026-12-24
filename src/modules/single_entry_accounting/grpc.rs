@@ -1,6 +1,7 @@
 use common::proto::kompress::single_entry_accounting::{
     self as api, single_entry_accounting_server::SingleEntryAccounting,
 };
+use common::proto::kompress::tables_data::OwnerMovePreview;
 use sqlx::{PgPool, Postgres, Transaction};
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
@@ -17,6 +18,38 @@ pub struct SingleEntryAccountingService {
 }
 
 impl SingleEntryAccountingService {
+    async fn review_reopen_period(
+        &self,
+        request: Request<api::ReopenPeriodRequest>,
+        apply: bool,
+    ) -> Result<(api::Period, OwnerMovePreview), Status> {
+        let (_, actor) = self
+            .authorize(
+                &request,
+                &request.get_ref().profile_name,
+                &[
+                    ("se_periods", action::READ),
+                    ("se_periods", action::UPDATE),
+                ],
+            )
+            .await?;
+        let input = request.into_inner();
+        write_transaction::retry(|| async {
+            let (mut tx, schema) = self.begin_write(&input.profile_name).await?;
+            let (result, released) = closing::reopen(&mut tx, schema, actor, &input).await?;
+            let preview = crate::tables_data::operations::owner_move::review_unlock(
+                &mut tx, released, Some(actor), (super::ID, schema, (&input.period_id, &input.expected_fingerprint), &input.reason),
+                apply, &input.preview_token,
+            ).await?;
+            if apply {
+                finish(tx, &input.profile_name, actor, &[("se_periods", &result.id)]).await?;
+            } else {
+                tx.rollback().await.map_err(crate::error::internal)?;
+            }
+            Ok((result, preview))
+        }).await
+    }
+
     async fn authorize<T>(
         &self,
         request: &Request<T>,
@@ -144,28 +177,19 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         Ok(Response::new(result))
     }
 
+    async fn preview_reopen_period(
+        &self,
+        request: Request<api::ReopenPeriodRequest>,
+    ) -> Result<Response<OwnerMovePreview>, Status> {
+        let (_, preview) = self.review_reopen_period(request, false).await?;
+        Ok(Response::new(preview))
+    }
+
     async fn reopen_period(
         &self,
         request: Request<api::ReopenPeriodRequest>,
     ) -> Result<Response<api::Period>, Status> {
-        let (_, actor) = self
-            .authorize(
-                &request,
-                &request.get_ref().profile_name,
-                &[
-                    ("se_periods", action::READ),
-                    ("se_periods", action::UPDATE),
-                ],
-            )
-            .await?;
-        let input = request.into_inner();
-        let result = write_transaction::retry(|| async {
-            let (mut tx, schema) = self.begin_write(&input.profile_name).await?;
-            let result = closing::reopen(&mut tx, schema, actor, input.clone()).await?;
-            finish(tx, &input.profile_name, actor, &[("se_periods", &result.id)]).await?;
-            Ok(result)
-        })
-        .await?;
+        let (result, _) = self.review_reopen_period(request, true).await?;
         Ok(Response::new(result))
     }
 

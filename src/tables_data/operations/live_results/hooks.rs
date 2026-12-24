@@ -16,6 +16,11 @@ pub(in crate::tables_data::operations) async fn run(
     let mut output = capabilities::registry()
         .row(tx, RowPhase::AfterWrite, context)
         .await?;
+    for item in &mut output {
+        if let ModuleWriteOutput::Sales(_, released) = item {
+            super::unlock(tx, std::mem::take(released), context.actor_id, review).await?;
+        }
+    }
     if let (RowMutation::Update, Some(id), Some(previous), Some(changes)) = (
         context.mutation,
         context.record_id,

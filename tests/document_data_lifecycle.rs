@@ -853,6 +853,7 @@ mod single_entry_scenarios {
                         period_id: prior.id.clone(),
                         reason: "Correction".into(),
                         expected_fingerprint: prior_closed.fingerprint.clone(),
+                        preview_token: String::new(),
                     }))
                     .await
                     .unwrap_err()
@@ -3605,20 +3606,8 @@ async fn lookup_refresh_preserves_the_layout_and_requires_review_before_issue() 
         &db, &profile, "invoices", invoice.record_id, row.data["row_revision"].parse().unwrap(), None, "review",
     ).await.unwrap();
     edit_source(&db, &buyer, "Name", "Fifth").await;
-    let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
-    server::tables_data::unfreeze_row(
-        &db, &profile, "invoices", invoice.record_id, locked.row_revision, None, "reviewed",
-    ).await.unwrap();
     assert_eq!(refresh_document_draft(&db, revision(3), None, None).await.unwrap().id, issued.id);
-    let mut restore = common::proto::kompress::tables_data::LookupRestoreRequest {
-        profile_name: profile.clone(), table_name: "invoices".into(), ids: vec![invoice.record_id],
-        preview_token: String::new(),
-    };
-    let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
-        .fetch_one(&db).await.unwrap();
-    restore.preview_token = server::tables_data::preview_lookup_restore(&db, restore.clone(), actor, None)
-        .await.unwrap().preview_token;
-    server::tables_data::restore_lookups(&db, restore, actor, None, &indexer).await.unwrap();
+    test_support::reviewed_unlock(&db, &profile, "invoices", invoice.record_id, locked.row_revision, false).await;
     let restored = refresh_document_draft(&db, revision(3), None, None).await.unwrap();
     assert_eq!(restored.state, DocumentState::Draft);
     assert_eq!(restored.data["buyer"]["name"], "Fifth");

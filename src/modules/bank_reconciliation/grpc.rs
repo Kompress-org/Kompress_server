@@ -1,6 +1,7 @@
 use common::proto::kompress::bank_reconciliation::{
     self as api, bank_reconciliation_server::BankReconciliation,
 };
+use common::proto::kompress::tables_data::OwnerMovePreview;
 use sqlx::{PgPool, Postgres, Transaction};
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
@@ -38,6 +39,38 @@ pub struct BankReconciliationService {
 }
 
 impl BankReconciliationService {
+    async fn review_undo_match(
+        &self,
+        request: Request<api::UndoMatchRequest>,
+        apply: bool,
+    ) -> Result<(api::Match, OwnerMovePreview), Status> {
+        let (role, actor) = self
+            .authorize(
+                &request,
+                &request.get_ref().profile_name,
+                "bank_matches",
+                action::UPDATE,
+            )
+            .await?;
+        self.authorize_review(&role, &request.get_ref().profile_name)
+            .await?;
+        let input = request.into_inner();
+        write_transaction::retry(|| async {
+            let (mut tx, schema) = self.begin(&input.profile_name).await?;
+            let (result, released) = matching::undo(&mut tx, schema, &role, actor, &input).await?;
+            let preview = crate::tables_data::operations::owner_move::review_unlock(
+                &mut tx, released, Some(actor), (super::ID, schema, &input.match_id, &input.reason),
+                apply, &input.preview_token,
+            ).await?;
+            if apply {
+                write_transaction::commit(tx, Some(actor)).await?;
+            } else {
+                tx.rollback().await.map_err(crate::error::internal)?;
+            }
+            Ok((result, preview))
+        }).await
+    }
+
     async fn authorize<T>(
         &self,
         request: &Request<T>,
@@ -415,24 +448,19 @@ impl BankReconciliation for BankReconciliationService {
         Ok(Response::new(result))
     }
 
+    async fn preview_undo_match(
+        &self,
+        request: Request<api::UndoMatchRequest>,
+    ) -> Result<Response<OwnerMovePreview>, Status> {
+        let (_, preview) = self.review_undo_match(request, false).await?;
+        Ok(Response::new(preview))
+    }
+
     async fn undo_match(
         &self,
         request: Request<api::UndoMatchRequest>,
     ) -> Result<Response<api::Match>, Status> {
-        let (role, actor) = self
-            .authorize(
-                &request,
-                &request.get_ref().profile_name,
-                "bank_matches",
-                action::UPDATE,
-            )
-            .await?;
-        self.authorize_review(&role, &request.get_ref().profile_name)
-            .await?;
-        let input = request.into_inner();
-        let result = serializable!(self, &input.profile_name, actor, |tx, schema| {
-            matching::undo(&mut tx, schema, &role, actor, input.clone()).await?
-        })?;
+        let (result, _) = self.review_undo_match(request, true).await?;
         Ok(Response::new(result))
     }
 

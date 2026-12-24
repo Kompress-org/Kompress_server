@@ -9,7 +9,7 @@ use common::proto::kompress::table_definition::{
 };
 use common::proto::kompress::table_script::{PostTableScriptRequest, ScriptEnforcement};
 use common::proto::kompress::tables_data::{
-    DeleteTableDataRequest, GetTableDataRequest, LookupRestoreRequest, PutTableDataRequest,
+    DeleteTableDataRequest, GetTableDataRequest, OwnerMoveReview, PutTableDataRequest,
     TableDataImportRow,
 };
 use tokio::sync::mpsc;
@@ -22,13 +22,18 @@ use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
 use crate::table_definition::post_table_definition;
 use crate::table_script::post_table_script;
-use crate::tables_data::operations::lookup_restore::{preview_lookup_restore, restore_lookups};
+use crate::tables_data::operations::{owner_move, row_lifecycle};
 use crate::tables_data::operations::post_table_data::{IncomingRow, TransactionalInsert};
 use crate::tables_data::operations::row_batch::RowBatch;
 use crate::tables_data::row_locks::{self, RowLockLevel, RowLockSpec};
 use crate::tables_data::{delete_table_data, get_table_data, import, write_transaction};
 
 const PROFILE: &str = "live_results";
+
+fn assert_review(error: &Status) {
+    assert_eq!(error.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(),
+        common::grpc_error::REVIEW_REQUIRED_REASON);
+}
 
 fn cell(kind: Kind) -> CellWrite {
     CellWrite { ledger_reference: None, operation: Some(Operation::Value(CellValue { kind: Some(kind) })) }
@@ -284,9 +289,10 @@ impl Fixture {
         let (schema, definition) = self.ids(table).await;
         let source = table_source::load(self.pool.pool(), definition).await.unwrap();
         let mut tx = write_transaction::begin(&self.pool).await.unwrap();
-        row_locks::release_row_lock(&mut tx, &source, schema, definition, id, "test", "lock", None)
-            .await
-            .unwrap();
+        let released = row_locks::release_row_lock_changing(
+            &mut tx, &source, schema, definition, id, "test", "lock", Vec::new(), None,
+        ).await.unwrap();
+        super::unlock(&mut tx, released, None, &mut Default::default()).await.unwrap();
         write_transaction::commit(tx, None).await.unwrap();
     }
 
@@ -309,6 +315,10 @@ impl Fixture {
 
     /// Invoice, its VAT rows and their lines, each summing the level below.
     async fn invoices(&self) {
+        self.invoice_tables(false).await;
+    }
+
+    async fn invoice_tables(&self, price: bool) {
         self.define("product", vec![money("price"), column("name", "text")]).await;
         self.define(
             "invoice",
@@ -325,16 +335,16 @@ impl Fixture {
             ],
         )
         .await;
-        self.define(
-            "line",
-            vec![
-                column("vat_row", "link(vat_row)"),
-                column("product", "link(product)"),
-                column("quantity", "int"),
-                money("amount"),
-            ],
-        )
-        .await;
+        let mut columns = vec![
+            column("vat_row", "link(vat_row)"),
+            column("product", "link(product)"),
+            column("quantity", "int"),
+            money("amount"),
+        ];
+        if price {
+            columns.push(linked_value("price", "product", "price"));
+        }
+        self.define("line", columns).await;
         for (table, target, script) in [
             (
                 "line",
@@ -839,9 +849,9 @@ async fn a_copied_value_stays_and_so_do_the_results_from_it(pool: sqlx::PgPool) 
 }
 
 #[sqlx::test(migrations = false)]
-async fn restore_preview_shows_line_vat_and_invoice_results_without_saving(pool: sqlx::PgPool) {
+async fn manual_unlock_reviews_price_line_vat_and_invoice_before_saving(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
-    f.invoices().await;
+    f.invoice_tables(true).await;
     f.own("vat_row", "invoice").await;
     f.own("line", "vat_row").await;
     sqlx::query("UPDATE table_definition_columns SET hidden_from_forms = TRUE WHERE id = $1")
@@ -854,47 +864,52 @@ async fn restore_preview_shows_line_vat_and_invoice_results_without_saving(pool:
     let invoice = f.invoice("1").await;
     let vat = f.vat_row(invoice, 20).await;
     let line = f.line(vat, product, 2).await;
-    f.lock("invoice", invoice, RowLockLevel::Frozen, vec![]).await;
+    let actor = history::editor(&f).await;
+    let locked = row_lifecycle::freeze_row(
+        &f.pool, PROFILE, "invoice", invoice, f.revision("invoice", invoice).await, Some(actor), "",
+    ).await.unwrap();
     let product_history = f.history("product", product).await;
     f.update("component", component, vec![("cost", eur("120"))]).await;
     assert_eq!(f.history("product", product).await, product_history);
-    f.unlock("invoice", invoice).await;
+    let unlock = |apply, token| row_lifecycle::unlock(
+        &f.pool, PROFILE, "invoice", invoice, locked.row_revision, Some(actor), "", None, token, apply,
+    );
+    let error = unlock(true, "").await.unwrap_err();
+    assert_review(&error);
     let history = f.history("invoice", invoice).await;
-    for (table, id) in [("invoice", invoice), ("line", line)] {
-        let request = LookupRestoreRequest {
-            profile_name: PROFILE.into(), table_name: table.into(), ids: vec![id],
-            ..Default::default()
-        };
-        let preview = preview_lookup_restore(&f.pool, request, Uuid::nil(), None).await.unwrap();
-        assert_eq!(preview.rows.len(), 1);
-        assert_eq!(preview.rows[0].table_name, "line");
-        assert_eq!(preview.results.len(), 3);
-        for (name, row_id, column, before, after) in [
-            ("line", line, "amount", "200.00", "240.00"),
-            ("vat_row", vat, "vat", "40.00", "48.00"),
-            ("invoice", invoice, "total", "240.00", "288.00"),
-        ] {
-            let row = preview.results.iter().find(|r| r.table_name == name && r.id == row_id).unwrap();
-            let change = row.changes.iter().find(|c| c.column == column).unwrap();
-            for (value, amount) in [(&change.before, before), (&change.after, after)] {
-                assert_eq!(value.as_ref().unwrap().kind, Some(Kind::Money(Money {
-                    amount: amount.into(), currency: "EUR".into(),
-                })));
-            }
-            if name == "invoice" {
-                assert!(!row.changes.iter().any(|c| c.column == "base"));
-            }
+    let (_, preview) = unlock(false, "").await.unwrap();
+    assert_eq!(preview.records.len(), 3);
+    for (name, row_id, column, before, after) in [
+        ("line", line, "price", "100.00", "120.00"),
+        ("line", line, "amount", "200.00", "240.00"),
+        ("vat_row", vat, "vat", "40.00", "48.00"),
+        ("invoice", invoice, "total", "240.00", "288.00"),
+    ] {
+        let row = preview.records.iter().find(|r| r.table_name == name && r.id == row_id).unwrap();
+        let change = row.changes.iter().find(|c| c.column == column).unwrap();
+        for (value, amount) in [(&change.before, before), (&change.after, after)] {
+            assert_eq!(value.as_ref().unwrap().kind, Some(Kind::Money(Money {
+                amount: amount.into(), currency: "EUR".into(),
+            })));
         }
-        assert_eq!(f.read("line", line, "amount").await, "200.00");
-        assert_eq!(f.totals(invoice).await, ["200.00", "40.00", "240.00"]);
-        assert_eq!(f.history("invoice", invoice).await, history);
+        if name == "invoice" {
+            assert!(!row.changes.iter().any(|c| c.column == "base"));
+        }
     }
-    assert!(f.restore("line", line).await);
+    assert_eq!(f.read("line", line, "amount").await, "200.00");
+    assert_eq!(f.totals(invoice).await, ["200.00", "40.00", "240.00"]);
+    assert_eq!(f.history("invoice", invoice).await, history);
+    f.update("component", component, vec![("cost", eur("130"))]).await;
+    assert_eq!(unlock(true, &preview.preview_token).await.unwrap_err().code(), Code::Aborted);
+    assert_eq!(f.read("line", line, "amount").await, "200.00");
+    f.update("component", component, vec![("cost", eur("120"))]).await;
+    let (_, preview) = unlock(false, "").await.unwrap();
+    unlock(true, &preview.preview_token).await.unwrap();
     assert_eq!(f.totals(invoice).await, ["240.00", "48.00", "288.00"]);
 }
 
 #[sqlx::test(migrations = false)]
-async fn locked_results_stay_until_the_lookups_are_restored(pool: sqlx::PgPool) {
+async fn locked_results_catch_up_on_unlock(pool: sqlx::PgPool) {
     let f = Fixture::new(pool).await;
     f.invoices().await;
     let chair = f.insert("product", vec![("price", eur("10"))]).await;
@@ -912,19 +927,8 @@ async fn locked_results_stay_until_the_lookups_are_restored(pool: sqlx::PgPool) 
     assert_eq!(f.read("vat_row", vat_row, "base").await, "20.00");
 
     f.unlock("line", frozen).await;
+    assert_eq!(f.read("line", frozen, "amount").await, "20.00");
     f.update("product", chair, vec![("price", eur("30"))]).await;
-    assert_eq!(f.read("line", frozen, "amount").await, "10.00");
-
-    let mut request = LookupRestoreRequest {
-        profile_name: PROFILE.into(),
-        table_name: "line".into(),
-        ids: vec![frozen],
-        preview_token: String::new(),
-    };
-    let preview =
-        preview_lookup_restore(&f.pool, request.clone(), Uuid::nil(), None).await.unwrap();
-    request.preview_token = preview.preview_token;
-    restore_lookups(&f.pool, request, Uuid::nil(), None, &f.indexer).await.unwrap();
     assert_eq!(f.read("line", frozen, "amount").await, "30.00");
     assert_eq!(f.totals(invoice).await, ["40.00", "9.20", "49.20"]);
 }

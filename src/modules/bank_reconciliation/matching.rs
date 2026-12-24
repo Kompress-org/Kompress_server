@@ -780,8 +780,8 @@ pub(super) async fn undo(
     schema: i64,
     role: &str,
     actor: Uuid,
-    input: api::UndoMatchRequest,
-) -> Result<api::Match, Status> {
+    input: &api::UndoMatchRequest,
+) -> Result<(api::Match, crate::tables_data::row_locks::TreeRows), Status> {
     if input.reason.trim().is_empty() || input.reason.len() > 2000 {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
@@ -803,7 +803,7 @@ pub(super) async fn undo(
     let binding = storage::binding(connection, schema, &binding_id.to_string()).await?;
     bindings::authorize_tables(connection, schema, role, &binding).await?;
     if matching.state == api::MatchState::Reversed as i32 {
-        return Ok(matching);
+        return Ok((matching, Vec::new()));
     }
     matching.state = api::MatchState::Reversed as i32;
     sqlx::query!(
@@ -817,14 +817,9 @@ pub(super) async fn undo(
     .await
     .map_err(crate::error::internal)?;
     let match_id = model::id(&matching.id)?;
-    crate::tables_data::row_locks::release_locks_by_owner_in_tx(
-        connection,
-        schema,
-        super::ID,
-        &super::match_lock_ref(match_id),
-        Some(actor),
-    )
-    .await?;
+    let released = crate::tables_data::row_locks::release_module_locks(
+        connection, schema, super::ID, &super::match_lock_ref(match_id),
+    ).await?;
     storage::audit(
         connection,
         schema,
@@ -837,7 +832,7 @@ pub(super) async fn undo(
         &matching.encode_to_vec(),
     )
     .await?;
-    Ok(matching)
+    Ok((matching, released))
 }
 
 pub(super) async fn states(

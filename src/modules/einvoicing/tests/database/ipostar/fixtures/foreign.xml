@@ -1,0 +1,51 @@
+<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
+         xmlns:a="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+         xmlns:b="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
+  <b:CustomizationID>urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0</b:CustomizationID>
+  <b:ProfileID>urn:fdc:peppol.eu:2017:poacc:billing:01:1.0</b:ProfileID>
+  <b:ID>{NUMBER}</b:ID>
+  <b:IssueDate>2026-12-01</b:IssueDate>
+  <b:DueDate>2026-12-20</b:DueDate>
+  <b:InvoiceTypeCode>380</b:InvoiceTypeCode>
+  <b:DocumentCurrencyCode>EUR</b:DocumentCurrencyCode>
+  <b:BuyerReference>Order-42</b:BuyerReference>
+  <a:AccountingSupplierParty>
+    <a:Party>
+      <b:EndpointID schemeID="0088">9501101530003</b:EndpointID>
+      <a:PostalAddress><a:Country><b:IdentificationCode>AT</b:IdentificationCode></a:Country></a:PostalAddress>
+      <a:PartyTaxScheme><b:CompanyID>ATU12345678</b:CompanyID><a:TaxScheme><b:ID>VAT</b:ID></a:TaxScheme></a:PartyTaxScheme>
+      <a:PartyLegalEntity><b:RegistrationName>Testlieferant GmbH</b:RegistrationName></a:PartyLegalEntity>
+    </a:Party>
+  </a:AccountingSupplierParty>
+  <a:AccountingCustomerParty>
+    <a:Party>
+      <b:EndpointID schemeID="0245">{DIC}</b:EndpointID>
+      <a:PostalAddress><a:Country><b:IdentificationCode>SK</b:IdentificationCode></a:Country></a:PostalAddress>
+      <a:PartyLegalEntity><b:RegistrationName>Kompress Sandbox</b:RegistrationName></a:PartyLegalEntity>
+    </a:Party>
+  </a:AccountingCustomerParty>
+  <a:TaxTotal>
+    <b:TaxAmount currencyID="EUR">4.00</b:TaxAmount>
+    <a:TaxSubtotal>
+      <b:TaxableAmount currencyID="EUR">20.00</b:TaxableAmount>
+      <b:TaxAmount currencyID="EUR">4.00</b:TaxAmount>
+      <a:TaxCategory><b:ID>S</b:ID><b:Percent>20</b:Percent><a:TaxScheme><b:ID>VAT</b:ID></a:TaxScheme></a:TaxCategory>
+    </a:TaxSubtotal>
+  </a:TaxTotal>
+  <a:LegalMonetaryTotal>
+    <b:LineExtensionAmount currencyID="EUR">20.00</b:LineExtensionAmount>
+    <b:TaxExclusiveAmount currencyID="EUR">20.00</b:TaxExclusiveAmount>
+    <b:TaxInclusiveAmount currencyID="EUR">24.00</b:TaxInclusiveAmount>
+    <b:PayableAmount currencyID="EUR">24.00</b:PayableAmount>
+  </a:LegalMonetaryTotal>
+  <a:InvoiceLine>
+    <b:ID>A1</b:ID>
+    <b:InvoicedQuantity unitCode="H87">2</b:InvoicedQuantity>
+    <b:LineExtensionAmount currencyID="EUR">20.00</b:LineExtensionAmount>
+    <a:Item>
+      <b:Name>Stuhl</b:Name>
+      <a:ClassifiedTaxCategory><b:ID>S</b:ID><b:Percent>20</b:Percent><a:TaxScheme><b:ID>VAT</b:ID></a:TaxScheme></a:ClassifiedTaxCategory>
+    </a:Item>
+    <a:Price><b:PriceAmount currencyID="EUR">10.004</b:PriceAmount></a:Price>
+  </a:InvoiceLine>
+</Invoice>
