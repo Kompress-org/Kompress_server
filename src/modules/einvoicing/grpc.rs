@@ -194,7 +194,9 @@ impl Einvoicing for EinvoicingService {
             .authorize_document(&request, &input.profile_name, &input.channel)
             .await?;
         Ok(Response::new(
-            service::check_document(&self.db_pool, input, Some(actor), today).await?,
+            service::check_document_for_role(
+                &self.db_pool, input, Some(actor), today, &rbac::role_of(&self.db_pool, &request).await?,
+            ).await?,
         ))
     }
 

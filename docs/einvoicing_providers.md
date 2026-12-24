@@ -35,9 +35,9 @@ A correction (384) reuses the original invoice’s lines and VAT. The
 provider must have accepted the original before you can check and send
 the correction. A credit note has its own lines.
 
-If the server stops after saving the provider’s answer, the next Check,
-Send, Receive or Reconcile in the profile retries the lock change and
-archives any accepted XML still missing from the archive.
+If the server stops after saving the provider’s answer, a background task
+retries the lock change and any missing archive entry about once a minute.
+Check, Send, Receive and Reconcile also retry these steps in the profile.
 
 ## Set up iPoštár
 
@@ -211,11 +211,15 @@ affects display. Every finding contributes to the decision.
 
 ## Read the delivery status
 
-An iPoštár 202 means the provider took the invoice. Kompress keeps it
-locked as **Submitted** until the transfer settles. The server checks every
-quarter of the time since submission, with a minimum interval of ten seconds.
-Checks continue until settlement, then for a missing MLS response for up to
-seven days from submission. You can also choose **Refresh provider status now**
+When iPoštár returns a matching document ID, environment and transfer in a
+successful response, Kompress keeps the invoice locked as **Submitted**.
+Even an immediate final status waits for verification against the exact XML.
+The interval between checks is a quarter of the time since submission,
+with a minimum of ten seconds. Each round checks waiting invoices across
+all profiles first, then up to ten settled transfers, least recently checked
+first. Checks continue until settlement. For seven days from submission
+the server also checks for missing MLS responses, evidence and receipts.
+A failed transfer has no AS4 receipt. You can also choose **Refresh provider status now**
 under **Deliveries → Transfer and evidence**. Refreshing never resends XML.
 SAPI-SK has no status endpoint. Its acceptance still seals and archives the invoice.
 
@@ -233,7 +237,8 @@ Neither AS4 nor MLS establishes business approval, payment or tax reporting.
 
 Before attaching iPoštár evidence, Kompress compares the downloaded XML
 with the saved submission and checks the account, document ID, environment
-and routing. The latest stored JSON and available receipt XML can be saved
+and routing. Missing or invalid evidence or receipts do not delay settlement
+or MLS updates. Kompress keeps the last verified files. The latest stored JSON and available receipt XML can be saved
 from the detail panel. Status history shows up to 50 entries. Kompress
 checks stored evidence digests on retrieval. It does not validate the
 provider's XML signature or certify retention. E-invoicing requires the legal
@@ -291,8 +296,9 @@ The server saves the XML and attempt before transmission, then records the
 provider response before archiving. Correct issued invoices with a credit
 note or a 384 correction using a new number. After immediate refusal you can
 unlock, correct, check and manually send again. If the provider reports a
-duplicate pointing to a refused or tested attempt on the same record, assign
-a new number. The server retries incomplete settlement automatically. **Retry archiving**
+duplicate pointing to a refusal or test tracked by iPoštár on the same
+record and channel, assign a new number. A manual decision alone leaves
+the duplicate unconfirmed. The server retries incomplete settlement automatically. **Retry archiving**
 in Deliveries also retries immediately. Both use the saved XML without
 sending the invoice again.
 
@@ -309,6 +315,19 @@ document ID for an acceptance and record the supporting reference. For
 iPoštár, Kompress also retrieves and matches the original XML and routing
 before applying the verified transfer result. A pending attempt becomes eligible for
 verification after 15 minutes. Time alone never releases it.
+
+After 24 hours you can confirm acceptance of a **Submitted** production
+invoice with supporting evidence. The provider has already taken it, so
+you cannot record a refusal. Kompress tries verification first. A verified
+result takes precedence, including a transfer still in progress. A mismatch
+blocks the decision. If the provider is unavailable, refuses the key or no
+longer has the document, Kompress seals and archives the invoice using the
+recorded acceptance. This does not confirm delivery to the buyer.
+
+The record shows the latest delivery state to readers. After refusal or
+testing the button shows the lock state and the menu identifies the last
+attempt. Check omits a refusal if the XML changed. Only readers of every
+original source table can see the reason.
 
 Reconciliation requires read access to every original source and update
 access to the source root. The server records the editor, timestamp, prior

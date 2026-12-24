@@ -10,7 +10,7 @@ use tonic::{Code, Status};
 
 use super::super::storage::{self, Channel, DeliveryStatus};
 use super::super::{archive, provider_failed, service, transport};
-use super::{Protocol, changed, environment, routing, wrong_account};
+use super::{Protocol, VerificationError, changed, environment, routing, wrong_account};
 use crate::db::DatabaseContext;
 use crate::digest::sha256_hex;
 use crate::modules::xml;
@@ -50,12 +50,9 @@ impl Summary {
             Sent | Failed | Issued => self.transfer == previous.transfer,
         };
         valid_transfer
-            && self.sandbox == previous.sandbox
             && self.provider_updated_at >= previous.provider_updated_at
             && self.mls_at >= previous.mls_at
             && (previous.mls.is_none() || self.mls.is_some())
-            && (previous.receipt_sha256.is_none() || self.receipt_sha256.is_some())
-            && (previous.receipt_received != Some(true) || self.receipt_received == Some(true))
     }
 
     fn to_proto(self) -> api::DeliveryTracking {
@@ -223,17 +220,16 @@ pub(in crate::modules::einvoicing) fn initial(
     sandbox: Option<bool>,
 ) -> transport::Outcome {
     use digital_postman::DeliveryStatus as Remote;
-    let mut status = match outcome.status {
-        Remote::Accepted => DeliveryStatus::Accepted,
+    let status = match outcome.status {
+        Remote::Accepted if sandbox.is_none() && outcome.sandbox.is_none() => DeliveryStatus::Accepted,
         Remote::Rejected => DeliveryStatus::Rejected,
         Remote::Failed => DeliveryStatus::Failed,
-        Remote::Unconfirmed => DeliveryStatus::Unconfirmed,
+        Remote::Accepted | Remote::Unconfirmed => DeliveryStatus::Unconfirmed,
     };
-    if status == DeliveryStatus::Accepted && sandbox != outcome.sandbox {
-        status = DeliveryStatus::Unconfirmed;
-    }
-    let tracking = match (status, outcome.transfer, sandbox) {
-        (DeliveryStatus::Accepted, Some(transfer), Some(sandbox)) => Some(Summary {
+    let tracking = match (sandbox, outcome.transfer) {
+        (Some(sandbox), Some(transfer)) if outcome.sandbox == Some(sandbox)
+            && (200..300).contains(&outcome.http_status)
+            && !outcome.provider_document_id.is_empty() => Some(Summary {
             transfer,
             sandbox,
             mls: None,
@@ -249,7 +245,7 @@ pub(in crate::modules::einvoicing) fn initial(
         _ => None,
     };
     transport::Outcome {
-        status: tracking.as_ref().map(Summary::status).unwrap_or(status),
+        status: if tracking.is_some() { DeliveryStatus::Submitted } else { status },
         tracking,
         http_status: outcome.http_status,
         response: outcome.response,
@@ -268,7 +264,7 @@ impl Report {
         self.summary.status()
     }
 
-    pub(in crate::modules::einvoicing) async fn save(
+    async fn save(
         &self,
         connection: &mut PgConnection,
         delivery: i64,
@@ -293,18 +289,19 @@ async fn lock_latest(
     connection: &mut PgConnection,
     schema: i64,
     delivery: i64,
-) -> Result<Option<(i64, Vec<u8>)>, Status> {
-    sqlx::query("SELECT id FROM einvoicing_deliveries WHERE schema_id = $1 AND id = $2 FOR UPDATE")
+) -> Result<(DeliveryStatus, Option<(i64, Vec<u8>)>), Status> {
+    let status: String = sqlx::query_scalar("SELECT status FROM einvoicing_deliveries WHERE schema_id = $1 AND id = $2 FOR UPDATE")
         .bind(schema)
         .bind(delivery)
         .fetch_optional(&mut *connection)
         .await
         .map_err(crate::error::internal)?
         .ok_or_else(archive::delivery_not_found)?;
-    sqlx::query_as(
+    let latest = sqlx::query_as(
         "SELECT id, summary FROM einvoicing_tracking WHERE delivery_id = $1 ORDER BY id DESC LIMIT 1",
     )
-    .bind(delivery).fetch_optional(connection).await.map_err(crate::error::internal)
+    .bind(delivery).fetch_optional(connection).await.map_err(crate::error::internal)?;
+    Ok((DeliveryStatus::parse(&status)?, latest))
 }
 
 /// Persist the initial observation separately from the durable submission.
@@ -316,7 +313,7 @@ pub(in crate::modules::einvoicing) async fn record(
     summary: Summary,
 ) -> Result<(), Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    if lock_latest(&mut tx, schema, delivery).await?.is_none() {
+    if let (DeliveryStatus::Submitted, None) = lock_latest(&mut tx, schema, delivery).await? {
         Report {
             summary,
             evidence: String::new(),
@@ -337,19 +334,19 @@ pub(in crate::modules::einvoicing) async fn verify_submission(
     channel: &Channel,
     id: &str,
     xml: &str,
-) -> Result<Report, Status> {
+) -> Result<Report, VerificationError> {
     if channel.protocol != Protocol::Ipostar || id.is_empty() {
-        return Err(wrong_account());
+        return Err(wrong_account().into());
     }
     let metadata =
         routing::Metadata::for_sender(&xml::parse(xml)?, Timestamp::now(), &channel.participant_id)
             .map_err(xml::invalid_document)?;
     let (provider, sandbox) = super::connect(db, profile, schema, channel).await?;
     let sandbox = sandbox.ok_or_else(wrong_account)?;
-    if provider.outgoing_xml(id).await.map_err(provider_failed)? != xml {
-        return Err(wrong_account());
+    if provider.outgoing_xml(id).await? != xml {
+        return Err(wrong_account().into());
     }
-    let status = provider.status(id).await.map_err(provider_failed)?;
+    let status = provider.status(id).await?;
     if status.id != id
         || status.sandbox != Some(sandbox)
         || status
@@ -357,8 +354,42 @@ pub(in crate::modules::einvoicing) async fn verify_submission(
             .as_deref()
             .is_some_and(|number| number != metadata.document_id)
     {
-        return Err(wrong_account());
+        return Err(wrong_account().into());
     }
+    let (evidence, receipt, received) = match fetch_evidence(&provider, id, &metadata, sandbox, status.status).await {
+        Ok(files) => files,
+        Err(error) => {
+            tracing::warn!(id, code = ?error.code(), "Could not verify iPoštár evidence");
+            (String::new(), vec![], None)
+        }
+    };
+    let summary = Summary {
+        transfer: status.status,
+        mls: status.mls_status,
+        sandbox,
+        failure: status.error.map(transport::truncate),
+        mls_reason: status.mls_reason.map(transport::truncate),
+        mls_at: status.mls_at,
+        provider_updated_at: status.updated_at,
+        receipt_received: received,
+        synced_at: Timestamp::now(),
+        evidence_sha256: digest(evidence.as_bytes()),
+        receipt_sha256: digest(&receipt),
+    };
+    Ok(Report {
+        summary,
+        evidence,
+        receipt,
+    })
+}
+
+async fn fetch_evidence(
+    provider: &digital_postman::Provider<'_>,
+    id: &str,
+    metadata: &routing::Metadata,
+    sandbox: bool,
+    transfer: TransferStatus,
+) -> Result<(String, Vec<u8>, Option<bool>), Status> {
     let evidence = provider
         .evidence(Direction::Outgoing, id)
         .await
@@ -373,7 +404,7 @@ pub(in crate::modules::einvoicing) async fn verify_submission(
     {
         return Err(invalid_evidence());
     }
-    let receipt = if evidence.receipt_xml_available {
+    let receipt = if transfer != TransferStatus::Failed && evidence.receipt_xml_available {
         receipt_bytes(
             provider.receipt(id).await.map_err(evidence_error)?,
             &evidence.raw,
@@ -382,24 +413,7 @@ pub(in crate::modules::einvoicing) async fn verify_submission(
     } else {
         vec![]
     };
-    let summary = Summary {
-        transfer: status.status,
-        mls: status.mls_status,
-        sandbox,
-        failure: status.error.map(transport::truncate),
-        mls_reason: status.mls_reason.map(transport::truncate),
-        mls_at: status.mls_at,
-        provider_updated_at: status.updated_at,
-        receipt_received: evidence.receipt_received,
-        synced_at: Timestamp::now(),
-        evidence_sha256: digest(evidence.raw.as_bytes()),
-        receipt_sha256: digest(&receipt),
-    };
-    Ok(Report {
-        summary,
-        evidence: evidence.raw,
-        receipt,
-    })
+    Ok((evidence.raw, receipt, evidence.receipt_received))
 }
 
 #[derive(sqlx::FromRow)]
@@ -448,7 +462,7 @@ pub(in crate::modules::einvoicing) async fn sync(
     )
     .await?;
 
-    if let Some(status) = apply_report(db, input, schema, &channel, target.previous, &report).await? {
+    if let Some(status) = apply_report(db, input, schema, &channel, target.previous, report).await? {
         storage::settle_submission(db, profile, None, delivery, status).await;
     }
     let mut connection = db.acquire().await.map_err(crate::error::internal)?;
@@ -466,7 +480,7 @@ async fn apply_report(
     schema: i64,
     channel: &Channel,
     previous: Option<i64>,
-    report: &Report,
+    report: Report,
 ) -> Result<Option<DeliveryStatus>, Status> {
     let profile = &input.profile_name;
     let delivery = input.delivery_id;
@@ -475,15 +489,48 @@ async fn apply_report(
         return Err(changed());
     }
     storage::lock_receiver(&mut tx, schema, channel).await?;
-    let latest = lock_latest(&mut tx, schema, delivery).await?;
+    let status = report.status();
+    save_observation(&mut tx, schema, delivery, previous, Some(report)).await?;
+    let settled = status != DeliveryStatus::Submitted && sqlx::query(
+        "UPDATE einvoicing_deliveries SET status = $2 WHERE id = $1 AND status = 'submitted'",
+    ).bind(delivery).bind(status.as_str()).execute(&mut *tx).await
+        .map_err(crate::error::database)?.rows_affected() == 1;
+    tx.commit().await.map_err(crate::error::database)?;
+    Ok(settled.then_some(status))
+}
+
+pub(in crate::modules::einvoicing) async fn save_observation(
+    connection: &mut PgConnection,
+    schema: i64,
+    delivery: i64,
+    previous: Option<i64>,
+    report: Option<Report>,
+) -> Result<(), Status> {
+    let (status, latest) = lock_latest(connection, schema, delivery).await?;
     if latest.as_ref().map(|(id, _)| *id) != previous {
         return Err(changed());
     }
+    let Some(mut report) = report else { return Ok(()) };
     let unchanged = match latest {
         Some((id, bytes)) => {
             let mut last = Summary::read(&bytes)?;
-            if !report.summary.follows(&last) {
+            // A final state in the submission response is still unverified.
+            let initial = status == DeliveryStatus::Submitted && last.status() != DeliveryStatus::Submitted;
+            if last.sandbox != report.summary.sandbox || (!initial && !report.summary.follows(&last)) {
                 return Err(changed());
+            }
+            // Keep the matched pair together if this refresh could not get it.
+            if (last.evidence_sha256.is_some() && report.summary.evidence_sha256.is_none())
+                || (last.receipt_sha256.is_some() && report.summary.receipt_sha256.is_none())
+                || (last.receipt_received == Some(true) && report.summary.receipt_received != Some(true)
+                    && report.summary.receipt_sha256.is_none())
+            {
+                (report.evidence, report.receipt) = sqlx::query_as(
+                    "SELECT evidence_json, receipt_xml FROM einvoicing_tracking WHERE id = $1",
+                ).bind(id).fetch_one(&mut *connection).await.map_err(crate::error::database)?;
+                report.summary.evidence_sha256 = last.evidence_sha256.clone();
+                report.summary.receipt_sha256 = last.receipt_sha256.clone();
+                report.summary.receipt_received = last.receipt_received;
             }
             last.synced_at = report.summary.synced_at;
             (last == report.summary).then_some(id)
@@ -495,19 +542,13 @@ async fn apply_report(
         sqlx::query("UPDATE einvoicing_tracking SET summary = $2 WHERE id = $1")
             .bind(id)
             .bind(serde_json::to_vec(&report.summary).map_err(crate::error::internal)?)
-            .execute(&mut *tx)
+            .execute(connection)
             .await
             .map_err(crate::error::database)?;
     } else {
-        report.save(&mut tx, delivery).await?;
+        report.save(connection, delivery).await?;
     }
-    let status = report.status();
-    let settled = status != DeliveryStatus::Submitted && sqlx::query(
-        "UPDATE einvoicing_deliveries SET status = $2 WHERE id = $1 AND status = 'submitted'",
-    ).bind(delivery).bind(status.as_str()).execute(&mut *tx).await
-        .map_err(crate::error::database)?.rows_affected() == 1;
-    tx.commit().await.map_err(crate::error::database)?;
-    Ok(settled.then_some(status))
+    Ok(())
 }
 
 pub(in crate::modules::einvoicing) async fn evidence(
@@ -549,12 +590,28 @@ pub(in crate::modules::einvoicing) async fn evidence(
 #[cfg(test)]
 pub(in crate::modules::einvoicing) async fn apply_test_transfer(
     db: &DatabaseContext, profile: &str, schema: i64, channel: &Channel, delivery: i64,
-    transfer: TransferStatus, sandbox: bool, mls: Option<MlsStatus>,
+    transfer: TransferStatus, sandbox: bool, mls: Option<MlsStatus>, with_evidence: bool,
 ) -> Option<DeliveryStatus> {
     let mut tx = db.begin().await.unwrap();
-    let previous = lock_latest(&mut tx, schema, delivery).await.unwrap();
+    let (_, previous) = lock_latest(&mut tx, schema, delivery).await.unwrap();
     tx.rollback().await.unwrap();
-    let report = Report {
+    let mut report = test_report(transfer, sandbox, mls);
+    if with_evidence {
+        report.evidence = tests::LINKS.to_string();
+        report.receipt = receipt_bytes(tests::RECEIPT.into(), &report.evidence, false).unwrap();
+        report.summary.evidence_sha256 = digest(report.evidence.as_bytes());
+        report.summary.receipt_sha256 = digest(&report.receipt);
+        report.summary.receipt_received = Some(true);
+    }
+    let input = api::SyncDeliveryRequest { profile_name: profile.into(), delivery_id: delivery };
+    apply_report(db, &input, schema, channel, previous.map(|(id, _)| id), report).await.unwrap()
+}
+
+#[cfg(test)]
+pub(in crate::modules::einvoicing) fn test_report(
+    transfer: TransferStatus, sandbox: bool, mls: Option<MlsStatus>,
+) -> Report {
+    Report {
         summary: Summary {
             transfer, sandbox, mls, synced_at: Timestamp::now(),
             failure: (transfer == TransferStatus::Failed).then(|| "Transfer failed".into()),
@@ -564,9 +621,7 @@ pub(in crate::modules::einvoicing) async fn apply_test_transfer(
         },
         evidence: String::new(),
         receipt: vec![],
-    };
-    let input = api::SyncDeliveryRequest { profile_name: profile.into(), delivery_id: delivery };
-    apply_report(db, &input, schema, channel, previous.map(|(id, _)| id), &report).await.unwrap()
+    }
 }
 
 #[cfg(test)]
@@ -586,7 +641,7 @@ mod tests {
         }
     }
 
-    const RECEIPT: &str = r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+    pub(super) const RECEIPT: &str = r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"
         xmlns:eb="http://docs.oasis-open.org/ebxml-msg/ebms/v3.0/ns/core/200704/">
       <s:Header>
         <eb:Messaging s:mustUnderstand="true">
@@ -602,7 +657,7 @@ mod tests {
       </s:Header>
       <s:Body/>
     </s:Envelope>"#;
-    const LINKS: &str = r#"{"receipt":{"message_id":"r1","ref_to_message_id":"m1"},"transmission":{"as4_message_id":"m1"}}"#;
+    pub(super) const LINKS: &str = r#"{"receipt":{"message_id":"r1","ref_to_message_id":"m1"},"transmission":{"as4_message_id":"m1"}}"#;
 
     #[test]
     fn receipt_preserves_original_bytes_and_rejects_mismatched_message_ids() {
@@ -684,6 +739,20 @@ mod tests {
         assert_eq!(view.mls(), api::MlsStatus::Unspecified);
         assert_eq!(view.receipt_received, None);
         assert!(!view.has_evidence && !view.has_receipt);
+        for transfer in [TransferStatus::Issued, TransferStatus::Sending, TransferStatus::Sent, TransferStatus::Failed] {
+            let mut answer = accepted(false);
+            answer.status = digital_postman::DeliveryStatus::Unconfirmed;
+            answer.transfer = Some(transfer);
+            let result = initial(answer, Some(false));
+            assert_eq!(result.status, DeliveryStatus::Submitted);
+            assert_eq!(result.tracking.unwrap().transfer, transfer);
+        }
+        let mut missing = accepted(false);
+        missing.transfer = None;
+        assert_eq!(initial(missing, Some(false)).status, DeliveryStatus::Unconfirmed);
+        let mut missing = accepted(false);
+        missing.provider_document_id.clear();
+        assert_eq!(initial(missing, Some(false)).status, DeliveryStatus::Unconfirmed);
         let mismatch = initial(accepted(true), Some(false));
         assert_eq!(mismatch.status, DeliveryStatus::Unconfirmed);
         assert!(mismatch.tracking.is_none());

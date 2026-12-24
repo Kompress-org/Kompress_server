@@ -91,6 +91,7 @@ pub(super) async fn get_record_status(
     let mut tx = db.begin().await.map_err(internal)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *tx).await.map_err(internal)?;
     let mut result = RecordStatus::default();
+    let mut attempt = None;
     let mut seen = BTreeSet::new();
     let mut table_id = target.table_definition_id;
     let mut id = args.id;
@@ -126,11 +127,11 @@ pub(super) async fn get_record_status(
                     .fetch_one(&mut *tx).await.map_err(internal)?;
                 result.dynamic = dynamic;
                 if invoicing {
-                    let (delivery, reason) = crate::modules::einvoicing::record_delivery(
+                    let delivery = crate::modules::einvoicing::record_delivery(
                         &mut tx, source.schema_id, table_id, id,
                     ).await?;
-                    result.delivery_state = delivery.into();
-                    result.delivery_reason = reason;
+                    result.delivery_state = delivery.state.into();
+                    attempt = Some(delivery);
                 }
             }
             result.row_revision = row.0;
@@ -170,6 +171,9 @@ pub(super) async fn get_record_status(
         table_id = next;
     }
     tx.commit().await.map_err(internal)?;
+    if let Some(delivery) = attempt {
+        result.delivery_reason = delivery.reason_for(db, role, &args.profile_name).await?;
+    }
     Ok(result)
 }
 

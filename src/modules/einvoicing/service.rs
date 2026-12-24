@@ -132,7 +132,7 @@ struct Prepared {
     checked: Checked,
     already_sent: bool,
     freeze_state: FreezeState,
-    delivery: (RecordDelivery, String),
+    delivery: storage::RecordAttempt,
 }
 
 impl Prepared {
@@ -167,10 +167,13 @@ impl Prepared {
             already_sent: self.already_sent,
             official_validation: self.checked.official.as_ref().map(|report| report.to_proto()),
             requires_provider_validation: self.checked.requires_provider,
-            delivery_state: self.delivery.0.into(),
-            delivery_reason: self.delivery.1.clone(),
+            delivery_state: self.delivery.state.into(),
+            delivery_reason: String::new(),
             provider_findings_omitted: 0,
         };
+        if self.delivery.state == RecordDelivery::Refused && self.delivery.document_sha256 != response.xml_sha256 {
+            response.delivery_state = RecordDelivery::None.into();
+        }
         if self.channel.disabled {
             response.issues.push(Issue {
                 severity: Severity::Error,
@@ -244,12 +247,37 @@ async fn prepare(
     })
 }
 
+#[cfg(test)]
 pub(crate) async fn check_document(
     db: &DatabaseContext,
     request: &api::CheckDocumentRequest,
     actor: Option<Uuid>,
     today: Date,
 ) -> Result<api::CheckDocumentResponse, Status> {
+    Ok(prepare_check(db, request, actor, today).await?.response())
+}
+
+pub(crate) async fn check_document_for_role(
+    db: &DatabaseContext,
+    request: &api::CheckDocumentRequest,
+    actor: Option<Uuid>,
+    today: Date,
+    role: &str,
+) -> Result<api::CheckDocumentResponse, Status> {
+    let prepared = prepare_check(db, request, actor, today).await?;
+    let mut response = prepared.response();
+    if response.delivery_state() != RecordDelivery::None {
+        response.delivery_reason = prepared.delivery.reason_for(db, role, &request.profile_name).await?;
+    }
+    Ok(response)
+}
+
+async fn prepare_check(
+    db: &DatabaseContext,
+    request: &api::CheckDocumentRequest,
+    actor: Option<Uuid>,
+    today: Date,
+) -> Result<Prepared, Status> {
     storage::retry_pending(db, &request.profile_name).await;
     let mut prepared = write_transaction::retry(|| async {
         let mut tx = write_transaction::begin(db).await?;
@@ -265,7 +293,7 @@ pub(crate) async fn check_document(
     }).await?;
     let validators = super::LocalValidators::load(db).await;
     prepared.checked.official = validators.validate(&prepared.xml).await;
-    Ok(prepared.response())
+    Ok(prepared)
 }
 
 async fn prepare_send(
@@ -419,6 +447,17 @@ pub(crate) async fn reconcile_delivery(
     input: &api::ReconcileDeliveryRequest,
     actor: Uuid,
 ) -> Result<api::Delivery, Status> {
+    reconcile_with(db, input, actor, async |schema, channel, id, xml| {
+        postman::verify_submission(db, &input.profile_name, schema, channel, id, xml).await
+    }).await
+}
+
+pub(super) async fn reconcile_with(
+    db: &DatabaseContext,
+    input: &api::ReconcileDeliveryRequest,
+    actor: Uuid,
+    verify: impl AsyncFnOnce(i64, &Channel, &str, &str) -> Result<postman::Report, postman::VerificationError>,
+) -> Result<api::Delivery, Status> {
     storage::retry_pending(db, &input.profile_name).await;
     let invalid = || crate::i18n::status(tonic::Code::InvalidArgument, "server-delivery-reconciliation-invalid");
     let stale = || crate::i18n::status(tonic::Code::FailedPrecondition, "server-delivery-reconciliation-stale");
@@ -436,8 +475,9 @@ pub(crate) async fn reconcile_delivery(
     }
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema = require_enabled(&mut tx, &input.profile_name).await?;
-    let (name, record_id, xml, protocol, status) = sqlx::query_as::<_, (String, i64, String, String, String)>(
-        "SELECT channel.name, delivery.record_id, delivery.xml, delivery.route->>'protocol', delivery.status
+    let (name, record_id, xml, protocol, status, previous) = sqlx::query_as::<_, (String, i64, String, String, String, Option<i64>)>(
+        "SELECT channel.name, delivery.record_id, delivery.xml, delivery.route->>'protocol', delivery.status,
+                (SELECT MAX(id) FROM einvoicing_tracking WHERE delivery_id = delivery.id)
          FROM einvoicing_deliveries delivery
          JOIN einvoicing_channels channel ON channel.id = delivery.channel_id AND channel.schema_id = delivery.schema_id
          WHERE delivery.schema_id = $1 AND delivery.id = $2 FOR UPDATE OF delivery",
@@ -458,6 +498,10 @@ pub(crate) async fn reconcile_delivery(
         return Err(crate::error::data_loss("Delivered invoice XML digest mismatch"));
     }
     let protocol = Protocol::parse(&protocol)?;
+    let status = DeliveryStatus::parse(&status)?;
+    if status == DeliveryStatus::Submitted && resolution != DeliveryStatus::Accepted {
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-delivery-already-issued"));
+    }
     if (!delivery.provider_document_id.is_empty() && provider_id != delivery.provider_document_id)
         || (resolution == DeliveryStatus::Accepted && provider_id.is_empty())
     {
@@ -465,14 +509,26 @@ pub(crate) async fn reconcile_delivery(
     }
     if protocol == Protocol::Ipostar && resolution == DeliveryStatus::Accepted {
         tx.rollback().await.map_err(crate::error::internal)?;
-        let report = postman::verify_submission(db, &input.profile_name, schema, &channel, provider_id, &xml).await?;
+        let report = match verify(schema, &channel, provider_id, &xml).await {
+            Ok(report) => {
+                resolution = report.status();
+                Some(report)
+            }
+            Err(error) if status == DeliveryStatus::Submitted && error.unavailable() => None,
+            Err(error) => return Err(error.into()),
+        };
         tx = db.begin().await.map_err(crate::error::internal)?;
         if require_enabled(&mut tx, &input.profile_name).await? != schema {
             return Err(stale());
         }
         storage::lock_receiver(&mut tx, schema, &channel).await?;
-        resolution = report.status();
-        report.save(&mut tx, input.delivery_id).await?;
+        postman::save_observation(&mut tx, schema, input.delivery_id, previous, report).await?;
+        if status == DeliveryStatus::Submitted && resolution == DeliveryStatus::Submitted {
+            let waiting = storage::deliveries(&mut tx, &channel, Some(record_id)).await?
+                .into_iter().find(find).ok_or_else(stale)?;
+            tx.commit().await.map_err(crate::error::database)?;
+            return Ok(waiting);
+        }
     }
     let updated = sqlx::query(
         "UPDATE einvoicing_deliveries
@@ -481,7 +537,7 @@ pub(crate) async fn reconcile_delivery(
          WHERE schema_id = $1 AND id = $2 AND NOT retried AND status = $7 AND document_sha256 = $8",
     )
     .bind(schema).bind(input.delivery_id).bind(resolution.as_str()).bind(evidence).bind(actor).bind(provider_id)
-    .bind(DeliveryStatus::parse(&status)?.as_str()).bind(&input.document_sha256)
+    .bind(status.as_str()).bind(&input.document_sha256)
     .execute(&mut *tx).await.map_err(crate::error::database)?;
     if updated.rows_affected() != 1 {
         return Err(stale());

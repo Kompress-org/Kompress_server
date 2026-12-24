@@ -112,13 +112,16 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
     use storage::DeliveryStatus::{Accepted, Rejected, Submitted, Tested, Unconfirmed};
 
     let (db, actor) = profile(&pool).await;
+    if crate::auth::rbac::init_rbac(&pool).await.is_err() {
+        crate::auth::rbac::reload(&pool).await.unwrap();
+    }
     let sender = "0245:1234567890";
     configure(&db, sender, "fixture").await;
     let mut conn = db.acquire().await.unwrap();
     let schema = service::require_enabled(&mut conn, PROFILE).await.unwrap();
     let channel = storage::load_channel(&mut conn, schema, CHANNEL).await.unwrap();
     // Nothing was sent yet, so this only reads the database.
-    postman::poll(&db, &mut Default::default()).await.unwrap();
+    postman::poll(&db, &mut Default::default(), true).await.unwrap();
     let date = today();
     for (transfer, sandbox) in [(Sent, false), (Failed, false),
         (Sent, true), (Failed, true), (Issued, false)] {
@@ -132,7 +135,7 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
             source_table_ids: std::slice::from_ref(&channel.table_id), request_sha256: &doc.check.xml_sha256,
         };
         let request = api::CheckDocumentRequest { profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: id };
-        let check = || service::check_document(&db, &request, Some(actor), date);
+        let check = || service::check_document_for_role(&db, &request, Some(actor), date, crate::auth::rbac::SUPERADMIN);
         let unlock = async || {
             let rev = super::values(&db, PROFILE, "einvoices", id, &["row_revision"]).await[0].parse().unwrap();
             crate::tables_data::unfreeze_row(&db, PROFILE, "einvoices", id, rev, Some(actor), "").await
@@ -141,7 +144,7 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
         storage::finish_delivery(&db, PROFILE, None, storage::FinishDelivery {
             id: first.id, status: Submitted, http_status: 202, response: "QUEUED", provider_document_id: "27",
         }).await.unwrap();
-        let apply = |state, mls| postman::apply_test_transfer(&db, PROFILE, schema, &channel, first.id, state, sandbox, mls);
+        let apply = |state, mls| postman::apply_test_transfer(&db, PROFILE, schema, &channel, first.id, state, sandbox, mls, false);
         assert_eq!(apply(Sending, None).await, None);
         let waiting = check().await.unwrap();
         assert_eq!(waiting.freeze_state(), RowFreezeState::Frozen);
@@ -164,10 +167,25 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
         assert!(!saved.can_reconcile);
         if status == Accepted {
             if transfer == Sent {
+                let evidence = async || postman::evidence(&db, &api::GetDeliveryEvidenceRequest {
+                    profile_name: PROFILE.into(), delivery_id: first.id,
+                }).await.unwrap();
+                assert!(evidence().await.evidence_json.is_empty());
+                assert_eq!(postman::apply_test_transfer(&db, PROFILE, schema, &channel, first.id,
+                    Sent, false, None, true).await, None);
+                let before = evidence().await;
+                assert!(!before.evidence_json.is_empty() && !before.receipt_xml.is_empty());
                 assert_eq!(apply(Sent, Some(MlsStatus::Rejected)).await, None);
+                let after = evidence().await;
+                assert_eq!(after.history[0].mls(), api::MlsStatus::Rejected);
+                assert_eq!(after.evidence_json, before.evidence_json);
+                assert_eq!(after.receipt_xml, before.receipt_xml);
                 assert_eq!(history().await.unwrap()[0].archive_id, saved.archive_id);
             }
             let sealed = check().await.unwrap();
+            let limited = service::check_document_for_role(&db, &request, Some(actor), date, "no_source_access").await.unwrap();
+            assert_eq!(limited.delivery_state(), sealed.delivery_state());
+            assert!(limited.delivery_reason.is_empty());
             assert_eq!(sealed.freeze_state(), RowFreezeState::Sealed);
             assert!(!sealed.can_send);
             if transfer == Sent {
@@ -191,7 +209,7 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
                 storage::finish_delivery(&db, PROFILE, None, storage::FinishDelivery {
                     id: real.id, status: Submitted, http_status: 202, response: "QUEUED", provider_document_id: "29",
                 }).await.unwrap();
-                let result = postman::apply_test_transfer(&db, PROFILE, schema, &channel, real.id, Sent, false, None).await;
+                let result = postman::apply_test_transfer(&db, PROFILE, schema, &channel, real.id, Sent, false, None, false).await;
                 assert_eq!(result, Some(Accepted));
                 storage::retry_pending(&db, PROFILE).await;
                 let delivered = check().await.unwrap();
@@ -199,16 +217,61 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
                 assert_eq!(delivered.freeze_state(), RowFreezeState::Sealed);
                 continue;
             }
-            for (provider_id, expected) in [("27", api::DeliveryStatus::Rejected), ("28", api::DeliveryStatus::Unconfirmed)] {
+            for (provider_id, expected) in [("27", api::DeliveryStatus::Rejected),
+                ("28", api::DeliveryStatus::Unconfirmed), ("28", api::DeliveryStatus::Unconfirmed)] {
                 let next = storage::begin_delivery(&mut conn, reserve()).await.unwrap().unwrap();
                 assert_ne!(first.key, next.key);
                 storage::finish_delivery(&db, PROFILE, None, storage::FinishDelivery {
                     id: next.id, status: Unconfirmed, http_status: 409, response: "Conflict", provider_document_id: provider_id,
                 }).await.unwrap();
-                assert_eq!(history().await.unwrap()[0].status(), expected);
+                let latest = history().await.unwrap().remove(0);
+                assert_eq!(latest.status(), expected);
+                if expected == api::DeliveryStatus::Unconfirmed {
+                    service::reconcile_delivery(&db, &super::not_accepted(PROFILE, &latest), actor).await.unwrap();
+                }
             }
         }
     }
+    sqlx::query("UPDATE einvoicing_channels SET sandbox = FALSE WHERE id = $1")
+        .bind(channel.id).execute(&pool).await.unwrap();
+    let doc = invoice(&db, sender, sender, "K-WAITING", date, Case::Single).await;
+    let pending = storage::begin_delivery(&mut conn, storage::BeginDelivery {
+        schema_id: schema, channel: &channel, table_id: channel.table_id, record_id: doc.id,
+        xml: &doc.check.xml, document_sha256: &doc.check.xml_sha256,
+        source_table_ids: &[channel.table_id], request_sha256: &doc.check.xml_sha256,
+    }).await.unwrap().unwrap();
+    storage::finish_delivery(&db, PROFILE, None, storage::FinishDelivery {
+        id: pending.id, status: Submitted, http_status: 202, response: "QUEUED", provider_document_id: "30",
+    }).await.unwrap();
+    let history = || service::list_deliveries(&db, PROFILE, CHANNEL, doc.id);
+    let mut decision = super::not_accepted(PROFILE, &history().await.unwrap()[0]);
+    decision.resolution = api::DeliveryResolution::Accepted.into();
+    decision.evidence = "Provider confirmed acceptance, ticket 88".into();
+    assert!(service::reconcile_delivery(&db, &decision, actor).await.is_err());
+    sqlx::query("UPDATE einvoicing_deliveries SET created_at = CURRENT_TIMESTAMP - INTERVAL '25 hours' WHERE id = $1")
+        .bind(pending.id).execute(&pool).await.unwrap();
+    let stale = history().await.unwrap().remove(0);
+    assert!(stale.can_reconcile);
+    let refusal = service::reconcile_delivery(&db, &super::not_accepted(PROFILE, &stale), actor).await.unwrap_err();
+    assert_eq!(refusal.metadata().get("kompress-message-key").unwrap(), "server-delivery-already-issued");
+    let mismatch = service::reconcile_with(&db, &decision, actor, async |_, _, _, _| {
+        Err(tonic::Status::failed_precondition("wrong XML").into())
+    }).await;
+    assert!(mismatch.is_err());
+    let waiting = service::reconcile_with(&db, &decision, actor, async |_, _, _, _| {
+        Ok(postman::test_report(Sending, false, None))
+    }).await.unwrap();
+    assert_eq!(waiting.status(), api::DeliveryStatus::Submitted);
+    assert!(waiting.reconciliation.is_none());
+    let issued = service::reconcile_with(&db, &decision, actor, async |_, _, _, _| {
+        Err(digital_postman::Failure {
+            kind: digital_postman::FailureKind::Http, http_status: 401, message: "Unauthorized".into(),
+            retryable: false, retry_after_seconds: None,
+        }.into())
+    }).await.unwrap();
+    assert_eq!(issued.status(), api::DeliveryStatus::Accepted);
+    assert_eq!(issued.reconciliation.unwrap().evidence, decision.evidence);
+    assert!(issued.archive_id.is_some());
 }
 
 #[sqlx::test(migrations = false)]

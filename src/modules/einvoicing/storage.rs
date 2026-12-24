@@ -592,14 +592,35 @@ pub(crate) async fn delivery_hold(
     })
 }
 
+#[derive(Default)]
+pub(crate) struct RecordAttempt {
+    pub state: RecordDelivery,
+    pub document_sha256: String,
+    id: i64,
+    reason: String,
+}
+
+impl RecordAttempt {
+    pub(crate) async fn reason_for(self, db: &DatabaseContext, role: &str, profile: &str) -> Result<String, Status> {
+        if self.reason.is_empty() || delivery_sources(db, role, profile, &[self.id]).await?
+            .remove(&self.id).flatten().is_none()
+        {
+            return Ok(String::new());
+        }
+        Ok(self.reason)
+    }
+}
+
 pub(crate) async fn record_delivery(
     connection: &mut PgConnection,
     schema: i64,
     table: i64,
     record: i64,
-) -> Result<(RecordDelivery, String), Status> {
+) -> Result<RecordAttempt, Status> {
     #[derive(sqlx::FromRow)]
     struct Attempt {
+        id: i64,
+        document_sha256: String,
         status: String,
         protocol: String,
         http_status: i32,
@@ -610,19 +631,19 @@ pub(crate) async fn record_delivery(
     }
 
     let latest = sqlx::query_as::<_, Attempt>(
-        "SELECT status, route->>'protocol' AS protocol, http_status, provider_document_id, response,
+        "SELECT id, document_sha256, status, route->>'protocol' AS protocol, http_status, provider_document_id, response,
                 (SELECT summary FROM einvoicing_tracking WHERE delivery_id = d.id ORDER BY id DESC LIMIT 1) AS summary,
                 created_at < clock_timestamp() - INTERVAL '15 minutes' AS expired
          FROM einvoicing_deliveries d
          WHERE schema_id = $1 AND source_table_id = $2 AND record_id = $3 AND NOT retried
          ORDER BY id DESC LIMIT 1",
     ).bind(schema).bind(table).bind(record).fetch_optional(connection).await.map_err(crate::error::database)?;
-    let Some(row) = latest else { return Ok((RecordDelivery::None, String::new())) };
+    let Some(row) = latest else { return Ok(RecordAttempt::default()) };
     let status = DeliveryStatus::parse(&row.status)?;
     let protocol = Protocol::parse(&row.protocol)?;
     let tracking = row.summary.as_deref().map(super::postman::decode).transpose()?.unwrap_or_default();
     let empty = String::new();
-    Ok(match status {
+    let (state, reason) = match status {
         DeliveryStatus::Pending if row.expired => (RecordDelivery::Unknown, empty),
         DeliveryStatus::Pending | DeliveryStatus::Submitted => (RecordDelivery::Waiting, empty),
         DeliveryStatus::Unconfirmed | DeliveryStatus::Failed => (RecordDelivery::Unknown, row.response),
@@ -643,7 +664,8 @@ pub(crate) async fn record_delivery(
         DeliveryStatus::Accepted if tracking.transfer() == api::TransferStatus::Sent =>
             (RecordDelivery::Delivered, empty),
         DeliveryStatus::Accepted => (RecordDelivery::Accepted, empty),
-    })
+    };
+    Ok(RecordAttempt { id: row.id, state, reason, document_sha256: row.document_sha256 })
 }
 
 fn submission_lock(key: uuid::Uuid, level: RowLockLevel) -> RowLockSpec {
@@ -768,7 +790,8 @@ pub(crate) async fn finish_delivery(
                  SELECT 1 FROM einvoicing_deliveries old
                  WHERE old.schema_id = d.schema_id AND old.source_table_id = d.source_table_id
                    AND old.record_id = d.record_id AND old.id < d.id AND old.provider_document_id = $5
-                   AND old.route->>'protocol' = $7
+                   AND old.channel_id = d.channel_id AND old.route->>'protocol' = $7
+                   AND EXISTS (SELECT 1 FROM einvoicing_tracking WHERE delivery_id = old.id)
                    AND lower(old.route->>'participant_id') = lower(d.route->>'participant_id')
                    AND old.status IN ('rejected', 'tested')
              ) THEN 'rejected' ELSE $2 END,
@@ -998,7 +1021,9 @@ pub(crate) async fn deliveries(
                 delivery.route->>'protocol' AS protocol, delivery.route->>'endpoint' AS endpoint,
                 (SELECT summary FROM einvoicing_tracking WHERE delivery_id = delivery.id ORDER BY id DESC LIMIT 1) AS tracking,
                 NOT retried AND (status IN ('failed', 'unconfirmed')
-                    OR (status = 'pending' AND delivery.created_at < clock_timestamp() - INTERVAL '15 minutes')) AS can_reconcile
+                    OR (status = 'pending' AND delivery.created_at < clock_timestamp() - INTERVAL '15 minutes')
+                    OR (status = 'submitted' AND delivery.created_at < clock_timestamp() - INTERVAL '24 hours'
+                        AND EXISTS (SELECT 1 FROM einvoicing_channels WHERE id = delivery.channel_id AND sandbox IS FALSE))) AS can_reconcile
          FROM einvoicing_deliveries delivery
          WHERE channel_id = $1 AND ($2::BIGINT IS NULL OR record_id = $2)
          ORDER BY delivery.id DESC",

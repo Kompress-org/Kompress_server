@@ -2372,11 +2372,13 @@ pub(super) mod database {
         tx.commit().await.unwrap();
         let reviewed = check().await.unwrap();
         assert!(reviewed.can_send);
+        assert_eq!(reviewed.delivery_state(), RecordDelivery::None);
+        assert!(reviewed.delivery_reason.is_empty());
         // The server stopped after saving a refusal, before releasing its lock.
         let mut connection = db.acquire().await.unwrap();
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
             channel: &channel, schema_id, table_id: channel.table_id, record_id,
-            xml: EXPECTED, document_sha256: &hash,
+            xml: &reviewed.xml, document_sha256: &reviewed.xml_sha256,
             source_table_ids: &[channel.table_id], request_sha256: "test",
         }).await.unwrap().unwrap();
         let mut tx = crate::tables_data::write_transaction::begin(&db).await.unwrap();
@@ -2390,6 +2392,7 @@ pub(super) mod database {
         type_over(&db, "einvoices", record_id, &[("Note", "fixed again")]).await;
         let checked = check().await.unwrap();
         assert!(checked.can_send);
+        assert_eq!(checked.delivery_state(), RecordDelivery::None);
         // Someone changed and locked the record again after the earlier review.
         let calls = seen.lock().unwrap().len();
         let error = service::send_document(&db, &api::SendDocumentRequest {

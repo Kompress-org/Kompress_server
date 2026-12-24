@@ -16,8 +16,8 @@ mod tracking;
 pub(crate) use tracking::poll::spawn_tracking;
 
 #[cfg(test)]
-pub(super) use tracking::{apply_test_transfer, poll::poll};
-pub(super) use tracking::{Summary, decode, evidence, initial, record, sync, verify_submission};
+pub(super) use tracking::{apply_test_transfer, poll::poll, test_report};
+pub(super) use tracking::{Report, Summary, decode, evidence, initial, record, save_observation, sync, verify_submission};
 
 pub(super) fn capabilities(protocol: Protocol) -> Vec<i32> {
     use api::ProviderCapability::*;
@@ -128,6 +128,37 @@ pub(super) async fn test(
     })
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum VerificationError {
+    #[error(transparent)]
+    Provider(#[from] digital_postman::Failure),
+    #[error(transparent)]
+    Other(#[from] Status),
+}
+
+impl VerificationError {
+    pub(super) fn unavailable(&self) -> bool {
+        use digital_postman::FailureKind;
+        match self {
+            Self::Provider(failure) => match failure.kind {
+                FailureKind::Unavailable => true,
+                FailureKind::Http => matches!(failure.http_status, 401 | 403 | 404 | 408 | 410 | 500..=599),
+                _ => false,
+            },
+            Self::Other(_) => false,
+        }
+    }
+}
+
+impl From<VerificationError> for Status {
+    fn from(error: VerificationError) -> Self {
+        match error {
+            VerificationError::Provider(failure) => provider_failed(failure),
+            VerificationError::Other(status) => status,
+        }
+    }
+}
+
 /// Authenticate before handing the provider any XML or using a saved cursor.
 /// Rotation may change a key, never the participant or its environment.
 pub(super) async fn connect<'a>(
@@ -135,26 +166,23 @@ pub(super) async fn connect<'a>(
     profile: &str,
     schema: i64,
     channel: &'a Channel,
-) -> Result<(Provider<'a>, Option<bool>), Status> {
+) -> Result<(Provider<'a>, Option<bool>), VerificationError> {
     require_active(channel)?;
     let provider = connector(channel)?;
     if provider.kind() != Kind::Ipostar {
         return Ok((provider, None));
     }
-    let account = provider
-        .account(&channel.participant_id)
-        .await
-        .map_err(provider_failed)?;
+    let account = provider.account(&channel.participant_id).await?;
     let sandbox = account.sandbox.ok_or_else(wrong_account)?;
     if !account
         .participant_id
         .eq_ignore_ascii_case(&channel.participant_id)
     {
-        return Err(wrong_account());
+        return Err(wrong_account().into());
     }
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     if service::require_enabled(&mut tx, profile).await? != schema {
-        return Err(changed());
+        return Err(changed().into());
     }
     let updated = sqlx::query(
         "UPDATE einvoicing_channels SET sandbox = $3
@@ -167,7 +195,7 @@ pub(super) async fn connect<'a>(
     .await
     .map_err(crate::error::internal)?;
     if updated.rows_affected() != 1 {
-        return Err(wrong_account());
+        return Err(wrong_account().into());
     }
     storage::lock_receiver(&mut tx, schema, channel).await?;
     tx.commit().await.map_err(crate::error::database)?;

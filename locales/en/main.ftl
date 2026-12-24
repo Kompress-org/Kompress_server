@@ -3240,6 +3240,7 @@ server-invoice-provider-unavailable = The provider could not confirm that the in
 server-invoice-provider-changed = The invoice or channel changed after the check. Check the invoice again before sending.
 server-receipt-checksum = The XML does not match the checksum from the invoice provider.
 server-66739c16a360 = Delivery not found
+server-delivery-already-issued = The provider already took the invoice. You can only confirm acceptance.
 server-delivery-reconciliation-invalid = Choose the verified outcome and enter supporting evidence. If the provider accepted the document, include its provider ID.
 server-delivery-reconciliation-stale = This submission is active, has changed or is already resolved. Refresh the delivery history.
 server-delivery-unresolved = A previous submission is pending or uncertain. Check the delivery history before sending again.

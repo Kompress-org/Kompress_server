@@ -2,29 +2,14 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep};
 
-use super::{DatabaseContext, DeliveryStatus, Protocol, Summary, api, storage, sync};
+use super::{DatabaseContext, DeliveryStatus, Protocol, Summary, TransferStatus, api, storage, sync};
 use crate::modules::{einvoicing, xml};
-
-fn due(
-    status: DeliveryStatus,
-    has_mls: bool,
-    age: SignedDuration,
-    elapsed: SignedDuration,
-) -> bool {
-    let active = match status {
-        DeliveryStatus::Submitted => true,
-        DeliveryStatus::Accepted | DeliveryStatus::Tested => {
-            !has_mls && age < SignedDuration::from_hours(168)
-        }
-        _ => false,
-    };
-    active && elapsed >= SignedDuration::from_secs(10).max(age / 4)
-}
 
 #[derive(sqlx::FromRow)]
 struct Candidate {
+    profile: String,
     id: i64,
     status: String,
     created_at: jiff_sqlx::Timestamp,
@@ -32,28 +17,69 @@ struct Candidate {
 }
 
 impl Candidate {
-    fn is_due(&self, failed_at: Option<Timestamp>) -> Result<bool, tonic::Status> {
+    fn priority(
+        &self, now: Timestamp, failed: Option<Timestamp>,
+    ) -> Result<Option<(bool, Timestamp, i64)>, tonic::Status> {
         let created = self.created_at.to_jiff();
-        let now = Timestamp::now();
-        let status = DeliveryStatus::parse(&self.status)?;
         let age = now.duration_since(created);
-        if failed_at.is_some_and(|at| !due(status, false, age, now.duration_since(at))) {
-            return Ok(false);
+        let last = failed.unwrap_or(created);
+        let interval = SignedDuration::from_secs(10).max(age / 4);
+        if now.duration_since(last) < interval {
+            return Ok(None);
         }
+        let status = DeliveryStatus::parse(&self.status)?;
         let summary = self.summary.as_deref().map(Summary::read).transpose()?;
-        let last = summary.as_ref().map(|s| s.synced_at).unwrap_or(created);
-        Ok(due(
-            status,
-            summary.is_some_and(|s| s.mls.is_some()),
-            age,
-            now.duration_since(last),
-        ))
+        let last = summary.as_ref().map_or(last, |s| s.synced_at.max(last));
+        let waiting = match status {
+            DeliveryStatus::Submitted => true,
+            DeliveryStatus::Accepted | DeliveryStatus::Tested => {
+                if age >= SignedDuration::from_hours(168) || summary.is_some_and(|s| {
+                    s.mls.is_some() && s.evidence_sha256.is_some()
+                        && (s.transfer == TransferStatus::Failed || s.receipt_sha256.is_some())
+                }) {
+                    return Ok(None);
+                }
+                false
+            }
+            _ => return Ok(None),
+        };
+        Ok((now.duration_since(last) >= interval).then_some((!waiting, last, self.id)))
     }
+}
+
+fn due(
+    candidates: Vec<Candidate>,
+    failures: &mut HashMap<i64, Timestamp>,
+    now: Timestamp,
+) -> Vec<api::SyncDeliveryRequest> {
+    let mut previous = std::mem::take(failures);
+    let mut ready = Vec::new();
+    for candidate in candidates {
+        let id = candidate.id;
+        let failed = previous.remove(&id);
+        if let Some(at) = failed {
+            failures.insert(id, at);
+        }
+        match candidate.priority(now, failed) {
+            Ok(Some(key)) => ready.push((key, api::SyncDeliveryRequest {
+                profile_name: candidate.profile, delivery_id: id,
+            })),
+            Ok(None) => {}
+            Err(error) => {
+                failures.insert(id, now);
+                tracing::warn!(id, code = ?error.code(), "Invalid iPoštár tracking data");
+            }
+        }
+    }
+    ready.sort_unstable_by_key(|(key, _)| *key);
+    ready.truncate(ready.partition_point(|((settled, _, _), _)| !*settled) + 10);
+    ready.into_iter().map(|(_, input)| input).collect()
 }
 
 pub(in crate::modules::einvoicing) async fn poll(
     db: &DatabaseContext,
     failures: &mut HashMap<i64, Timestamp>,
+    retry: bool,
 ) -> sqlx::Result<()> {
     let profiles = sqlx::query_scalar::<_, String>(
         "SELECT s.name FROM schemas s
@@ -64,61 +90,48 @@ pub(in crate::modules::einvoicing) async fn poll(
     .bind(xml::ID)
     .fetch_all(db.pool())
     .await?;
-    let mut next = HashMap::new();
-    for profile in profiles {
-        storage::retry_pending(db, &profile).await;
-        let candidates = sqlx::query_as::<_, Candidate>(
-            "SELECT d.id, d.status, d.created_at,
-                    (SELECT summary FROM einvoicing_tracking WHERE delivery_id = d.id ORDER BY id DESC LIMIT 1) AS summary
-             FROM einvoicing_deliveries d
-             JOIN schemas s ON s.id = d.schema_id
-             JOIN einvoicing_channels c ON c.schema_id = d.schema_id AND c.id = d.channel_id
-             WHERE s.name = $1 AND NOT c.disabled AND c.protocol = $2 AND d.route->>'protocol' = c.protocol
-               AND NOT d.retried AND d.provider_document_id <> ''
-               AND (d.status = 'submitted' OR (d.status IN ('accepted', 'tested')
-                    AND d.created_at > CURRENT_TIMESTAMP - INTERVAL '168 hours'))
-             ORDER BY d.status <> 'submitted', d.id",
-        ).bind(&profile).bind(Protocol::Ipostar.as_str()).fetch_all(db.pool()).await?;
-        for candidate in candidates {
-            let id = candidate.id;
-            let failed = failures.get(&id).copied();
-            let input = api::SyncDeliveryRequest {
-                profile_name: profile.clone(),
-                delivery_id: id,
-            };
-            let result = match candidate.is_due(failed) {
-                Ok(false) => {
-                    if let Some(at) = failed {
-                        next.insert(id, at);
-                    }
-                    continue;
-                }
-                Ok(true) => {
-                    let result = sync(db, &input).await;
-                    // The connector also spaces individual requests, including manual refreshes.
-                    sleep(Duration::from_secs(2)).await;
-                    result
-                }
-                Err(error) => Err(error),
-            };
-            if let Err(error) = result {
-                next.insert(id, Timestamp::now());
-                if error.code() != tonic::Code::Aborted {
-                    tracing::warn!(id, code = ?error.code(), "Could not refresh iPoštár delivery");
-                }
-            }
+    if retry {
+        for profile in &profiles {
+            storage::retry_pending(db, profile).await;
         }
     }
-    *failures = next;
+    let candidates = sqlx::query_as::<_, Candidate>(
+        "SELECT s.name AS profile, d.id, d.status, d.created_at,
+                (SELECT summary FROM einvoicing_tracking WHERE delivery_id = d.id ORDER BY id DESC LIMIT 1) AS summary
+         FROM einvoicing_deliveries d
+         JOIN schemas s ON s.id = d.schema_id
+         JOIN einvoicing_channels c ON c.schema_id = d.schema_id AND c.id = d.channel_id
+         WHERE s.name = ANY($1) AND NOT c.disabled AND c.protocol = $2 AND d.route->>'protocol' = c.protocol
+           AND NOT d.retried AND d.provider_document_id <> ''
+           AND (d.status = 'submitted' OR (d.status IN ('accepted', 'tested')
+                AND d.created_at > CURRENT_TIMESTAMP - INTERVAL '168 hours'))",
+    ).bind(&profiles).bind(Protocol::Ipostar.as_str()).fetch_all(db.pool()).await?;
+    for input in due(candidates, failures, Timestamp::now()) {
+        let id = input.delivery_id;
+        failures.remove(&id);
+        if let Err(error) = sync(db, &input).await {
+            failures.insert(id, Timestamp::now());
+            if error.code() != tonic::Code::Aborted {
+                tracing::warn!(id, code = ?error.code(), "Could not refresh iPoštár delivery");
+            }
+        }
+        // The connector also spaces individual requests, including manual refreshes.
+        sleep(Duration::from_secs(2)).await;
+    }
     Ok(())
 }
 
 pub(crate) fn spawn_tracking(db: DatabaseContext) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut failures = HashMap::new();
+        let mut next_retry = Instant::now();
         loop {
             sleep(Duration::from_secs(10)).await;
-            if let Err(error) = poll(&db, &mut failures).await {
+            let retry = Instant::now() >= next_retry;
+            if retry {
+                next_retry = Instant::now() + Duration::from_secs(60);
+            }
+            if let Err(error) = poll(&db, &mut failures, retry).await {
                 tracing::warn!(?error, "Could not list iPoštár deliveries");
             }
         }
@@ -129,22 +142,45 @@ pub(crate) fn spawn_tracking(db: DatabaseContext) -> tokio::task::JoinHandle<()>
 mod tests {
     use super::*;
     use DeliveryStatus::*;
+    use jiff_sqlx::ToSqlx;
 
     #[test]
     fn tracking_schedule_backs_off_until_transfer_or_mls_deadline() {
-        let seconds = SignedDuration::from_secs;
-        for status in [Submitted, Accepted, Tested] {
-            assert!(!due(status, false, seconds(20), seconds(9)));
-            assert!(due(status, false, seconds(20), seconds(10)));
-            assert!(!due(status, false, seconds(100), seconds(24)));
-            assert!(due(status, false, seconds(100), seconds(25)));
-            assert_eq!(
-                due(status, true, seconds(100), seconds(25)),
-                status == Submitted
-            );
-            let week = SignedDuration::from_hours(168);
-            assert_eq!(due(status, false, week, week), status == Submitted);
+        let now = Timestamp::now();
+        let ago = |seconds| now - SignedDuration::from_secs(seconds);
+        let candidate = |id, status: DeliveryStatus, age| Candidate {
+            id, profile: format!("profile{}", id % 2), status: status.as_str().into(),
+            created_at: ago(age).to_sqlx(), summary: None,
+        };
+        let mut candidates: Vec<_> = (1..=15).map(|id| candidate(id, Accepted, 100 + id)).collect();
+        candidates.extend([candidate(16, Submitted, 10), candidate(17, Submitted, 100),
+            candidate(18, Submitted, 9), candidate(19, Submitted, 100)]);
+        let mut failures = HashMap::from([(19, ago(24))]);
+        let ready = due(candidates, &mut failures, now);
+        assert_eq!(ready.iter().map(|r| r.delivery_id).collect::<Vec<_>>(),
+            [17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6]);
+        assert_ne!(ready[0].profile_name, ready[1].profile_name);
+        assert_eq!(failures[&19], ago(24));
+        assert_eq!(due(vec![candidate(19, Submitted, 100)], &mut failures, now + SignedDuration::from_secs(2)).len(), 1);
+        for status in [Submitted, Accepted, Tested, Rejected] {
+            let item = candidate(1, status, 7 * 86400);
+            assert_eq!(item.priority(now, None).unwrap().is_some(), status == Submitted);
         }
-        assert!(!due(Rejected, false, seconds(20), seconds(15)));
+        let mut item = candidate(1, Accepted, 100);
+        let mut summary = super::super::test_report(TransferStatus::Sent, false, None).summary;
+        summary.synced_at = ago(25);
+        summary.mls = Some(digital_postman::MlsStatus::Accepted);
+        for (transfer, json, receipt, expected) in [
+            (TransferStatus::Sent, None, None, true),
+            (TransferStatus::Sent, Some("json"), None, true),
+            (TransferStatus::Sent, Some("json"), Some("receipt"), false),
+            (TransferStatus::Failed, Some("json"), None, false),
+        ] {
+            summary.transfer = transfer;
+            summary.evidence_sha256 = json.map(String::from);
+            summary.receipt_sha256 = receipt.map(String::from);
+            item.summary = Some(serde_json::to_vec(&summary).unwrap());
+            assert_eq!(item.priority(now, None).unwrap().is_some(), expected);
+        }
     }
 }
