@@ -921,37 +921,40 @@
             "path": "cac:BillingReference/cac:InvoiceDocumentReference/cbc:IssueDate"
           },
           {
-            "column": "Electronic address",
-            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID",
-            "via_column": "Seller"
+            "column": "Seller electronic address",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID"
           },
           {
-            "column": "Electronic address scheme",
+            "column": "Seller electronic address scheme",
+            "direction": "export",
             "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
-            "value": "0245",
-            "via_column": "Seller"
+            "value": "0245"
           },
           {
             "column": "Seller street",
+            "direction": "export",
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:StreetName"
           },
           {
             "column": "Seller city",
+            "direction": "export",
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:CityName"
           },
           {
             "column": "Seller postal code",
+            "direction": "export",
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:PostalZone"
           },
           {
-            "column": "Country",
-            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
-            "via_column": "Seller"
+            "column": "Seller country",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode"
           },
           {
-            "column": "VAT ID",
-            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme/cbc:CompanyID",
-            "via_column": "Seller"
+            "column": "Seller vat id",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme/cbc:CompanyID"
           },
           {
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme/cac:TaxScheme/cbc:ID",
@@ -959,45 +962,49 @@
           },
           {
             "column": "Seller name",
+            "direction": "export",
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName"
           },
           {
-            "column": "Registration ID",
-            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID",
-            "via_column": "Seller"
+            "column": "Seller registration id",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
           },
           {
-            "column": "Electronic address",
-            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID",
-            "via_column": "Buyer"
+            "column": "Buyer electronic address",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID"
           },
           {
-            "column": "Electronic address scheme",
+            "column": "Buyer electronic address scheme",
+            "direction": "export",
             "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
-            "value": "0245",
-            "via_column": "Buyer"
+            "value": "0245"
           },
           {
             "column": "Buyer street",
+            "direction": "export",
             "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:StreetName"
           },
           {
             "column": "Buyer city",
+            "direction": "export",
             "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:CityName"
           },
           {
             "column": "Buyer postal code",
+            "direction": "export",
             "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:PostalZone"
           },
           {
-            "column": "Country",
-            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
-            "via_column": "Buyer"
+            "column": "Buyer country",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode"
           },
           {
-            "column": "VAT ID",
-            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyTaxScheme/cbc:CompanyID",
-            "via_column": "Buyer"
+            "column": "Buyer vat id",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyTaxScheme/cbc:CompanyID"
           },
           {
             "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyTaxScheme/cac:TaxScheme/cbc:ID",
@@ -1005,12 +1012,13 @@
           },
           {
             "column": "Buyer name",
+            "direction": "export",
             "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName"
           },
           {
-            "column": "Registration ID",
-            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID",
-            "via_column": "Buyer"
+            "column": "Buyer registration id",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
           },
           {
             "column": "Delivery date",
@@ -1247,104 +1255,104 @@
             "path": "cac:BillingReference/cac:InvoiceDocumentReference/cbc:IssueDate"
           },
           {
-            "column": "Electronic address",
-            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID",
-            "via_column": "Seller"
+            "column": "Seller electronic address",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID"
           },
           {
-            "column": "Electronic address scheme",
+            "column": "Seller electronic address scheme",
+            "direction": "export",
             "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
-            "value": "0245",
-            "via_column": "Seller"
+            "value": "0245"
           },
           {
-            "column": "Street",
-            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:StreetName",
-            "via_column": "Seller"
+            "column": "Seller street",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:StreetName"
           },
           {
-            "column": "City",
-            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:CityName",
-            "via_column": "Seller"
+            "column": "Seller city",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:CityName"
           },
           {
-            "column": "Postal code",
-            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:PostalZone",
-            "via_column": "Seller"
+            "column": "Seller postal code",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:PostalZone"
           },
           {
-            "column": "Country",
-            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
-            "via_column": "Seller"
+            "column": "Seller country",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode"
           },
           {
-            "column": "VAT ID",
-            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme/cbc:CompanyID",
-            "via_column": "Seller"
+            "column": "Seller vat id",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme/cbc:CompanyID"
           },
           {
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme/cac:TaxScheme/cbc:ID",
             "value": "VAT"
           },
           {
-            "column": "Name",
-            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
-            "via_column": "Seller"
+            "column": "Seller name",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName"
           },
           {
-            "column": "Registration ID",
-            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID",
-            "via_column": "Seller"
+            "column": "Seller registration id",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
           },
           {
-            "column": "Electronic address",
-            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID",
-            "via_column": "Buyer"
+            "column": "Buyer electronic address",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID"
           },
           {
-            "column": "Electronic address scheme",
+            "column": "Buyer electronic address scheme",
+            "direction": "export",
             "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
-            "value": "0245",
-            "via_column": "Buyer"
+            "value": "0245"
           },
           {
-            "column": "Street",
-            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:StreetName",
-            "via_column": "Buyer"
+            "column": "Buyer street",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:StreetName"
           },
           {
-            "column": "City",
-            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:CityName",
-            "via_column": "Buyer"
+            "column": "Buyer city",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:CityName"
           },
           {
-            "column": "Postal code",
-            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:PostalZone",
-            "via_column": "Buyer"
+            "column": "Buyer postal code",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:PostalZone"
           },
           {
-            "column": "Country",
-            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
-            "via_column": "Buyer"
+            "column": "Buyer country",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode"
           },
           {
-            "column": "VAT ID",
-            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyTaxScheme/cbc:CompanyID",
-            "via_column": "Buyer"
+            "column": "Buyer vat id",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyTaxScheme/cbc:CompanyID"
           },
           {
             "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyTaxScheme/cac:TaxScheme/cbc:ID",
             "value": "VAT"
           },
           {
-            "column": "Name",
-            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
-            "via_column": "Buyer"
+            "column": "Buyer name",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName"
           },
           {
-            "column": "Registration ID",
-            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID",
-            "via_column": "Buyer"
+            "column": "Buyer registration id",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
           },
           {
             "column": "Tax total",
@@ -1561,104 +1569,104 @@
             "path": "cac:BillingReference/cac:InvoiceDocumentReference/cbc:IssueDate"
           },
           {
-            "column": "Electronic address",
-            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID",
-            "via_column": "Seller"
+            "column": "Seller electronic address",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID"
           },
           {
-            "column": "Electronic address scheme",
+            "column": "Seller electronic address scheme",
+            "direction": "export",
             "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
-            "value": "0245",
-            "via_column": "Seller"
+            "value": "0245"
           },
           {
-            "column": "Street",
-            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:StreetName",
-            "via_column": "Seller"
+            "column": "Seller street",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:StreetName"
           },
           {
-            "column": "City",
-            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:CityName",
-            "via_column": "Seller"
+            "column": "Seller city",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:CityName"
           },
           {
-            "column": "Postal code",
-            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:PostalZone",
-            "via_column": "Seller"
+            "column": "Seller postal code",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:PostalZone"
           },
           {
-            "column": "Country",
-            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
-            "via_column": "Seller"
+            "column": "Seller country",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode"
           },
           {
-            "column": "VAT ID",
-            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme/cbc:CompanyID",
-            "via_column": "Seller"
+            "column": "Seller vat id",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme/cbc:CompanyID"
           },
           {
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyTaxScheme/cac:TaxScheme/cbc:ID",
             "value": "VAT"
           },
           {
-            "column": "Name",
-            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
-            "via_column": "Seller"
+            "column": "Seller name",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName"
           },
           {
-            "column": "Registration ID",
-            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID",
-            "via_column": "Seller"
+            "column": "Seller registration id",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
           },
           {
-            "column": "Electronic address",
-            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID",
-            "via_column": "Buyer"
+            "column": "Buyer electronic address",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID"
           },
           {
-            "column": "Electronic address scheme",
+            "column": "Buyer electronic address scheme",
+            "direction": "export",
             "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
-            "value": "0245",
-            "via_column": "Buyer"
+            "value": "0245"
           },
           {
-            "column": "Street",
-            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:StreetName",
-            "via_column": "Buyer"
+            "column": "Buyer street",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:StreetName"
           },
           {
-            "column": "City",
-            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:CityName",
-            "via_column": "Buyer"
+            "column": "Buyer city",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:CityName"
           },
           {
-            "column": "Postal code",
-            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:PostalZone",
-            "via_column": "Buyer"
+            "column": "Buyer postal code",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cbc:PostalZone"
           },
           {
-            "column": "Country",
-            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
-            "via_column": "Buyer"
+            "column": "Buyer country",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode"
           },
           {
-            "column": "VAT ID",
-            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyTaxScheme/cbc:CompanyID",
-            "via_column": "Buyer"
+            "column": "Buyer vat id",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyTaxScheme/cbc:CompanyID"
           },
           {
             "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyTaxScheme/cac:TaxScheme/cbc:ID",
             "value": "VAT"
           },
           {
-            "column": "Name",
-            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
-            "via_column": "Buyer"
+            "column": "Buyer name",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName"
           },
           {
-            "column": "Registration ID",
-            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID",
-            "via_column": "Buyer"
+            "column": "Buyer registration id",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
           },
           {
             "column": "Delivery date",
@@ -1995,75 +2003,155 @@
         },
         {
           "linked_value": {
-            "link_column": "Seller",
+            "link_column": "Original invoice",
             "mode": "Copied",
             "overridable": true,
-            "source_column": "Name"
+            "source_column": "Seller name"
           },
           "name": "Seller name"
         },
         {
           "linked_value": {
-            "link_column": "Seller",
+            "link_column": "Original invoice",
             "mode": "Copied",
             "overridable": true,
-            "source_column": "Street"
+            "source_column": "Seller street"
           },
           "name": "Seller street"
         },
         {
           "linked_value": {
-            "link_column": "Seller",
+            "link_column": "Original invoice",
             "mode": "Copied",
             "overridable": true,
-            "source_column": "City"
+            "source_column": "Seller city"
           },
           "name": "Seller city"
         },
         {
           "linked_value": {
-            "link_column": "Seller",
+            "link_column": "Original invoice",
             "mode": "Copied",
             "overridable": true,
-            "source_column": "Postal code"
+            "source_column": "Seller postal code"
           },
           "name": "Seller postal code"
         },
         {
           "linked_value": {
-            "link_column": "Buyer",
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "Seller country"
+          },
+          "name": "Seller country"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "Seller registration id"
+          },
+          "name": "Seller registration id"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "Seller vat id"
+          },
+          "name": "Seller vat id"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "Seller electronic address"
+          },
+          "name": "Seller electronic address"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "Seller electronic address scheme"
+          },
+          "name": "Seller electronic address scheme"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
             "mode": "Copied",
             "overridable": true,
-            "source_column": "Name"
+            "source_column": "Buyer name"
           },
           "name": "Buyer name"
         },
         {
           "linked_value": {
-            "link_column": "Buyer",
+            "link_column": "Original invoice",
             "mode": "Copied",
             "overridable": true,
-            "source_column": "Street"
+            "source_column": "Buyer street"
           },
           "name": "Buyer street"
         },
         {
           "linked_value": {
-            "link_column": "Buyer",
+            "link_column": "Original invoice",
             "mode": "Copied",
             "overridable": true,
-            "source_column": "City"
+            "source_column": "Buyer city"
           },
           "name": "Buyer city"
         },
         {
           "linked_value": {
-            "link_column": "Buyer",
+            "link_column": "Original invoice",
             "mode": "Copied",
             "overridable": true,
-            "source_column": "Postal code"
+            "source_column": "Buyer postal code"
           },
           "name": "Buyer postal code"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "Buyer country"
+          },
+          "name": "Buyer country"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "Buyer registration id"
+          },
+          "name": "Buyer registration id"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "Buyer vat id"
+          },
+          "name": "Buyer vat id"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "Buyer electronic address"
+          },
+          "name": "Buyer electronic address"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "Buyer electronic address scheme"
+          },
+          "name": "Buyer electronic address scheme"
         }
       ],
       "name": "einvoice_corrections"
@@ -2373,6 +2461,132 @@
             "source_column": "Order reference"
           },
           "name": "Order reference"
+        },
+        {
+          "linked_value": {
+            "link_column": "Seller",
+            "source_column": "Name"
+          },
+          "name": "Seller name"
+        },
+        {
+          "linked_value": {
+            "link_column": "Seller",
+            "source_column": "Street"
+          },
+          "name": "Seller street"
+        },
+        {
+          "linked_value": {
+            "link_column": "Seller",
+            "source_column": "City"
+          },
+          "name": "Seller city"
+        },
+        {
+          "linked_value": {
+            "link_column": "Seller",
+            "source_column": "Postal code"
+          },
+          "name": "Seller postal code"
+        },
+        {
+          "linked_value": {
+            "link_column": "Seller",
+            "source_column": "Country"
+          },
+          "name": "Seller country"
+        },
+        {
+          "linked_value": {
+            "link_column": "Seller",
+            "source_column": "Registration ID"
+          },
+          "name": "Seller registration id"
+        },
+        {
+          "linked_value": {
+            "link_column": "Seller",
+            "source_column": "VAT ID"
+          },
+          "name": "Seller vat id"
+        },
+        {
+          "linked_value": {
+            "link_column": "Seller",
+            "source_column": "Electronic address"
+          },
+          "name": "Seller electronic address"
+        },
+        {
+          "linked_value": {
+            "link_column": "Seller",
+            "source_column": "Electronic address scheme"
+          },
+          "name": "Seller electronic address scheme"
+        },
+        {
+          "linked_value": {
+            "link_column": "Buyer",
+            "source_column": "Name"
+          },
+          "name": "Buyer name"
+        },
+        {
+          "linked_value": {
+            "link_column": "Buyer",
+            "source_column": "Street"
+          },
+          "name": "Buyer street"
+        },
+        {
+          "linked_value": {
+            "link_column": "Buyer",
+            "source_column": "City"
+          },
+          "name": "Buyer city"
+        },
+        {
+          "linked_value": {
+            "link_column": "Buyer",
+            "source_column": "Postal code"
+          },
+          "name": "Buyer postal code"
+        },
+        {
+          "linked_value": {
+            "link_column": "Buyer",
+            "source_column": "Country"
+          },
+          "name": "Buyer country"
+        },
+        {
+          "linked_value": {
+            "link_column": "Buyer",
+            "source_column": "Registration ID"
+          },
+          "name": "Buyer registration id"
+        },
+        {
+          "linked_value": {
+            "link_column": "Buyer",
+            "source_column": "VAT ID"
+          },
+          "name": "Buyer vat id"
+        },
+        {
+          "linked_value": {
+            "link_column": "Buyer",
+            "source_column": "Electronic address"
+          },
+          "name": "Buyer electronic address"
+        },
+        {
+          "linked_value": {
+            "link_column": "Buyer",
+            "source_column": "Electronic address scheme"
+          },
+          "name": "Buyer electronic address scheme"
         }
       ],
       "name": "einvoice_credit_notes",
@@ -2709,6 +2923,132 @@
               }
             }
           }
+        },
+        {
+          "linked_value": {
+            "link_column": "Seller",
+            "source_column": "Name"
+          },
+          "name": "Seller name"
+        },
+        {
+          "linked_value": {
+            "link_column": "Seller",
+            "source_column": "Street"
+          },
+          "name": "Seller street"
+        },
+        {
+          "linked_value": {
+            "link_column": "Seller",
+            "source_column": "City"
+          },
+          "name": "Seller city"
+        },
+        {
+          "linked_value": {
+            "link_column": "Seller",
+            "source_column": "Postal code"
+          },
+          "name": "Seller postal code"
+        },
+        {
+          "linked_value": {
+            "link_column": "Seller",
+            "source_column": "Country"
+          },
+          "name": "Seller country"
+        },
+        {
+          "linked_value": {
+            "link_column": "Seller",
+            "source_column": "Registration ID"
+          },
+          "name": "Seller registration id"
+        },
+        {
+          "linked_value": {
+            "link_column": "Seller",
+            "source_column": "VAT ID"
+          },
+          "name": "Seller vat id"
+        },
+        {
+          "linked_value": {
+            "link_column": "Seller",
+            "source_column": "Electronic address"
+          },
+          "name": "Seller electronic address"
+        },
+        {
+          "linked_value": {
+            "link_column": "Seller",
+            "source_column": "Electronic address scheme"
+          },
+          "name": "Seller electronic address scheme"
+        },
+        {
+          "linked_value": {
+            "link_column": "Buyer",
+            "source_column": "Name"
+          },
+          "name": "Buyer name"
+        },
+        {
+          "linked_value": {
+            "link_column": "Buyer",
+            "source_column": "Street"
+          },
+          "name": "Buyer street"
+        },
+        {
+          "linked_value": {
+            "link_column": "Buyer",
+            "source_column": "City"
+          },
+          "name": "Buyer city"
+        },
+        {
+          "linked_value": {
+            "link_column": "Buyer",
+            "source_column": "Postal code"
+          },
+          "name": "Buyer postal code"
+        },
+        {
+          "linked_value": {
+            "link_column": "Buyer",
+            "source_column": "Country"
+          },
+          "name": "Buyer country"
+        },
+        {
+          "linked_value": {
+            "link_column": "Buyer",
+            "source_column": "Registration ID"
+          },
+          "name": "Buyer registration id"
+        },
+        {
+          "linked_value": {
+            "link_column": "Buyer",
+            "source_column": "VAT ID"
+          },
+          "name": "Buyer vat id"
+        },
+        {
+          "linked_value": {
+            "link_column": "Buyer",
+            "source_column": "Electronic address"
+          },
+          "name": "Buyer electronic address"
+        },
+        {
+          "linked_value": {
+            "link_column": "Buyer",
+            "source_column": "Electronic address scheme"
+          },
+          "name": "Buyer electronic address scheme"
         }
       ],
       "name": "einvoices",
