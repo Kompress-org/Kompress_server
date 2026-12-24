@@ -17,6 +17,8 @@ use super::{invalid_channel, postman, review, transport};
 use crate::db::DatabaseContext;
 use crate::modules::{legal_archive, xml};
 use crate::search::IndexCommand;
+use crate::tables_data::{operations::row_lifecycle, row_locks::FreezeState, write_transaction};
+use common::proto::kompress::tables_data::RowFreezeState;
 
 /// The profile's schema id, if both this module and XML are enabled for it.
 pub(crate) async fn require_enabled(
@@ -129,6 +131,8 @@ struct Prepared {
     xml: String,
     checked: Checked,
     already_sent: bool,
+    freeze_state: FreezeState,
+    awaiting_delivery: bool,
 }
 
 impl Prepared {
@@ -153,10 +157,12 @@ impl Prepared {
                 .due_date
                 .map(|date| date.to_string())
                 .unwrap_or_default(),
-            can_send: self.checked.can_send() && !self.already_sent,
+            freeze_state: RowFreezeState::from(self.freeze_state).into(),
+            can_send: self.checked.can_send() && !self.already_sent && self.freeze_state != FreezeState::Sealed,
             already_sent: self.already_sent,
             official_validation: self.checked.official.as_ref().map(|report| report.to_proto()),
-            requires_provider_validation: true,
+            requires_provider_validation: self.checked.requires_provider,
+            awaiting_delivery: self.awaiting_delivery,
             provider_findings_omitted: 0,
         };
         if self.channel.disabled {
@@ -173,7 +179,7 @@ impl Prepared {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Operation {
-    Check,
+    Check(Option<Uuid>),
     Send,
 }
 
@@ -192,6 +198,14 @@ async fn prepare(
     let channel = storage::load_channel(tx, schema_id, channel_name).await?;
     let (_, format) = storage::load_format(tx, &channel.format).await?;
     let (_, template) = xml::service::mapping_on(tx, schema_id, &channel.mapping).await?;
+    let root = &template.scopes[0];
+    let freeze_state = match operation {
+        Operation::Check(actor) => row_lifecycle::freeze_for_check(tx, profile, &root.table_name, record_id, actor).await?,
+        Operation::Send => storage::lock_source(tx, root.table_id, record_id).await?.1,
+    };
+    let awaiting_delivery = freeze_state == FreezeState::Frozen
+        && crate::tables_data::row_locks::list_row_locks(tx, schema_id, root.table_id, record_id)
+            .await?.iter().any(|lock| lock.awaiting_delivery());
     let source_table_ids: Vec<_> = template.scopes.iter().flat_map(|scope| {
         std::iter::once(scope.table_id).chain(scope.linked.iter().map(|(_, table)| table.id))
     }).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
@@ -210,6 +224,8 @@ async fn prepare(
         record_id,
         xml,
         checked,
+        freeze_state,
+        awaiting_delivery,
         already_sent: dispatch != StandaloneDispatch::Ready,
     })
 }
@@ -217,18 +233,24 @@ async fn prepare(
 pub(crate) async fn check_document(
     db: &DatabaseContext,
     request: &api::CheckDocumentRequest,
+    actor: Option<Uuid>,
     today: Date,
 ) -> Result<api::CheckDocumentResponse, Status> {
-    let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *tx).await.map_err(crate::error::internal)?;
-    let mut prepared = prepare(&mut tx, &request.profile_name, &request.channel, request.record_id,
-        Operation::Check, today).await?;
-    tx.rollback().await.map_err(crate::error::internal)?;
-    if prepared.checked.requires_provider {
-        prepared.checked.official = super::LocalValidators::load(db).await.validate(&prepared.xml).await;
-    }
-    Ok(prepared.response())
+    write_transaction::retry(|| async {
+        let validators = super::LocalValidators::load(db).await;
+        let mut tx = write_transaction::begin(db).await?;
+        let mut prepared = prepare(&mut tx, &request.profile_name, &request.channel, request.record_id,
+            Operation::Check(actor), today).await?;
+        prepared.checked.official = validators.validate(&prepared.xml).await;
+        let mut response = prepared.response();
+        if response.can_send && prepared.freeze_state == FreezeState::Open {
+            write_transaction::commit(tx, actor).await?;
+            response.freeze_state = RowFreezeState::Frozen.into();
+        } else {
+            tx.rollback().await.map_err(crate::error::internal)?;
+        }
+        Ok(response)
+    }).await
 }
 
 async fn prepare_send(
@@ -346,9 +368,8 @@ pub(crate) async fn send_document(
         outcome.status = DeliveryStatus::Unconfirmed;
     }
     // Persist the external outcome before any archive or response work.
-    let mut tx = db.begin().await.map_err(crate::error::internal)?;
     storage::finish_delivery(
-        &mut tx,
+        db,
         FinishDelivery {
             id,
             status: outcome.status,
@@ -358,7 +379,6 @@ pub(crate) async fn send_document(
         },
     )
     .await?;
-    tx.commit().await.map_err(crate::error::database)?;
     if let Some(tracking) = outcome.tracking
         && let Err(error) = postman::record(db, prepared.schema_id, id, tracking).await
     {
@@ -458,6 +478,7 @@ pub(crate) async fn reconcile_delivery(
     let updated = storage::deliveries(&mut tx, &channel, Some(record_id)).await?
         .into_iter().find(find).ok_or_else(stale)?;
     tx.commit().await.map_err(crate::error::database)?;
+    storage::settle_submission(db, input.delivery_id, resolution).await;
     Ok(updated)
 }
 

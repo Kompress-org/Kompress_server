@@ -147,6 +147,10 @@ pub struct RowLockRecord {
 }
 
 impl RowLockRecord {
+    pub(crate) fn awaiting_delivery(&self) -> bool {
+        self.owner_module == crate::modules::einvoicing::ID && self.lock_level == RowLockLevel::Frozen
+    }
+
     fn owner(&self) -> String {
         format!("{}:{}", self.owner_module, self.owner_ref)
     }
@@ -1065,7 +1069,7 @@ async fn physical_columns(
 }
 
 /// Locks the physical row and reads `(deleted, freeze_state)`.
-async fn lock_physical_row(
+pub(crate) async fn lock_physical_row(
     tx: &mut Transaction<'_, Postgres>,
     source: &TableSource,
     row_id: i64,

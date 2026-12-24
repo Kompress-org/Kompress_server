@@ -119,9 +119,8 @@ async fn blueprint_chairs_xml(pool: sqlx::PgPool) {
     let blocked = service::send_document(&db, &api::SendDocumentRequest {
         profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: record,
         ..Default::default()
-    }, None, date).await.unwrap();
-    assert!(blocked.delivery.is_none());
-    assert_eq!(blocked.check.unwrap().issues, check.issues);
+    }, None, date).await.unwrap_err();
+    assert_eq!(blocked.code(), tonic::Code::FailedPrecondition);
     let xml = check.xml;
     for text in [CHAIRS, &date.to_string(), "Kompress Sandbox A", "Kompress Sandbox B", "KOMPRESS-CHAIRS",
         ">380<", ">EUR<", ">SANDBOX<", "<cbc:PaymentMeansCode>10<", "unitCode=\"H87\">2<",

@@ -2251,6 +2251,10 @@
           "name": "VAT rate"
         }
       ],
+      "lifecycle_policy": {
+        "on_profile_approval": "seal_all_rows",
+        "owner_link_column": "Credit note"
+      },
       "name": "einvoice_credit_note_lines",
       "scripts": [
         {
@@ -2330,6 +2334,10 @@
           "name": "Exemption reason"
         }
       ],
+      "lifecycle_policy": {
+        "on_profile_approval": "seal_all_rows",
+        "owner_link_column": "Credit note"
+      },
       "name": "einvoice_credit_note_vat",
       "scripts": [
         {
@@ -2689,6 +2697,10 @@
           "name": "VAT rate"
         }
       ],
+      "lifecycle_policy": {
+        "on_profile_approval": "seal_all_rows",
+        "owner_link_column": "Invoice"
+      },
       "name": "einvoice_lines",
       "scripts": [
         {
@@ -2797,6 +2809,10 @@
           "name": "Exemption reason"
         }
       ],
+      "lifecycle_policy": {
+        "on_profile_approval": "seal_all_rows",
+        "owner_link_column": "Invoice"
+      },
       "name": "einvoice_vat",
       "scripts": [
         {

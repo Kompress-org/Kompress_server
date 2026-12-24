@@ -233,6 +233,7 @@ async fn check_document(
                 record_id,
                 ..Default::default()
             },
+            None,
             date,
         )
         .await,

@@ -31,7 +31,6 @@ use crate::tables_data::operations::{
     put_table_data_for_actor_timezone,
     table_update_impact,
 };
-use crate::tables_data::row_locks::FreezeState;
 use crate::tables_data::{RowLifecycleOutcome, freeze_row, retire_row, seal_row};
 use common::proto::kompress::common::CountResponse;
 use common::proto::kompress::tables_data::tables_data_server::TablesData;
@@ -220,14 +219,9 @@ impl TablesDataService {
 
 impl From<RowLifecycleOutcome> for RowLifecycleActionResponse {
     fn from(outcome: RowLifecycleOutcome) -> Self {
-        let freeze_state = match outcome.freeze_state {
-            FreezeState::Open => RowFreezeState::Open,
-            FreezeState::Frozen => RowFreezeState::Frozen,
-            FreezeState::Sealed => RowFreezeState::Sealed,
-        };
         Self {
             row_revision: outcome.row_revision,
-            freeze_state: freeze_state.into(),
+            freeze_state: RowFreezeState::from(outcome.freeze_state).into(),
             retired_at: outcome.retired_at.map(|at| at.to_string()),
         }
     }

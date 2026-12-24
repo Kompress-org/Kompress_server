@@ -71,11 +71,13 @@ impl RetirementView {
     }
 }
 
-fn state_code(state: FreezeState) -> RowFreezeState {
-    match state {
-        FreezeState::Open => RowFreezeState::Open,
-        FreezeState::Frozen => RowFreezeState::Frozen,
-        FreezeState::Sealed => RowFreezeState::Sealed,
+impl From<FreezeState> for RowFreezeState {
+    fn from(state: FreezeState) -> Self {
+        match state {
+            FreezeState::Open => RowFreezeState::Open,
+            FreezeState::Frozen => RowFreezeState::Frozen,
+            FreezeState::Sealed => RowFreezeState::Sealed,
+        }
     }
 }
 
@@ -119,7 +121,7 @@ pub(super) async fn get_record_status(
                 "SELECT table_kind = 'dynamic' FROM table_definitions WHERE id = $1"
             ).bind(table_id).fetch_one(&mut *tx).await.map_err(internal)?;
             result.row_revision = row.0;
-            result.freeze_state = state_code(state).into();
+            result.freeze_state = RowFreezeState::from(state).into();
             result.retired_at = row.2.map(|ts| record_timestamp(ts.to_jiff()));
             if let Some((_, column)) = &parent {
                 result.owner_link_column = sqlx::query_scalar(
@@ -128,9 +130,11 @@ pub(super) async fn get_record_status(
                 ).bind(table_id).bind(column).fetch_optional(&mut *tx).await.map_err(internal)?;
             }
             if state == FreezeState::Frozen {
-                result.manually_locked = row_locks::list_row_locks(
+                let locks = row_locks::list_row_locks(
                     &mut tx, source.schema_id, table_id, id,
-                ).await?.iter().any(|lock| lock.owner_module == "manual" && lock.owner_ref == "freeze");
+                ).await?;
+                result.manually_locked = locks.iter().any(|lock| lock.owner_module == "manual" && lock.owner_ref == "freeze");
+                result.awaiting_delivery = locks.iter().any(|lock| lock.awaiting_delivery());
             }
         } else {
             if disclose {

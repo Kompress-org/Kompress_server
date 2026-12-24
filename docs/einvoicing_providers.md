@@ -11,6 +11,19 @@ never switches providers after an error.
 
 Both digital postmen must validate the exact XML before submission.
 
+## Check, unlock and send
+
+**Check** locks a valid record, including its lines, VAT and firm details.
+If a draft has errors it stays editable. To change a checked record, use
+**Unlock**, review the old and new values and confirm. Check it again
+before sending. **Send** is always a separate action.
+
+While the provider's answer is pending or uncertain, the record cannot be
+unlocked. Reconcile the submission or retry the same XML when eligible.
+Acceptance seals the record permanently. Use a linked correction or credit
+note for later changes. After a confirmed refusal, review the reason and
+unlock the record to correct it and send it again with the same number.
+
 ## Set up iPoštár
 
 1. Open the company's profile with permission to manage table structure.
