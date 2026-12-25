@@ -284,7 +284,7 @@ async fn first_order(s: &grpc::Service, w: &Writer, p: &str) {
         .unwrap();
     assert_eq!(d.rows(tables[0]).unwrap().len(), 1);
     assert_eq!(d.rows(tables[1]).unwrap().len(), 1);
-    assert_eq!(d.rows(tables[2]).unwrap().len(), 7);
+    assert_eq!(d.rows(tables[2]).unwrap().len(), 8);
     assert!(
         d.row(tables[3], order)
             .unwrap()
@@ -331,6 +331,11 @@ async fn first_order(s: &grpc::Service, w: &Writer, p: &str) {
             .to_string(),
         "36.50"
     );
+    assert!(
+        c.read(data.row(id(SENT), ids[0]).unwrap(), "VAT currency code")
+            .unwrap()
+            .is_empty()
+    );
     for (i, line) in data.rows(id(LINES)).unwrap().iter().enumerate() {
         assert_eq!(c.read(line, "Seller item ID").unwrap(), text(100 + i));
     }
@@ -340,7 +345,7 @@ async fn first_order(s: &grpc::Service, w: &Writer, p: &str) {
         .unwrap();
     assert_eq!(d.rows(tables[0]).unwrap().len(), 2);
     assert_eq!(d.rows(tables[1]).unwrap().len(), 2);
-    assert_eq!(d.rows(tables[2]).unwrap().len(), 8);
+    assert_eq!(d.rows(tables[2]).unwrap().len(), 9);
     assert_eq!(
         d.row(tables[3], order)
             .unwrap()

@@ -406,6 +406,12 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>, who: &str) -> Res
         }
         x.out.documents = deduct;
     }
+    let category = x.c.field(&column(&role(VAT), "VAT category"))?.id;
+    for row in &mut x.plan.rows {
+        if row.cells.get(&category) == Some(&text("O")) {
+            set(&x.c, row, "VAT rate", Cell::Empty)?;
+        }
+    }
     if creating {
         let mut values = vec![("Order", link(r.order)), ("Sent", link(-1))];
         if !advance {

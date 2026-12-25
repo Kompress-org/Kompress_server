@@ -387,6 +387,7 @@ pub(super) async fn install(
             (0, "G", "VATEX-EU-G"),
             (0, "K", "VATEX-EU-IC"),
             (0, "E", ""),
+            (0, "O", ""),
         ] {
             plan.rows.push(c.planned(
                 &table("workflow_vat_rules", true),

@@ -3509,3 +3509,4 @@ server-wf-zero-ae = Fordított adózás
 server-wf-zero-g = Export az EU területén kívülre
 server-wf-zero-k = Értékesítés másik uniós országba
 server-wf-zero-e = Adómentes
+server-wf-zero-o = Az áfa hatályán kívül

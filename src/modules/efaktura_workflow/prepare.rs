@@ -41,7 +41,9 @@ pub(super) async fn run(
     let s = need(&x.s.starter)?;
     let parent = need(&s.parent)?;
     let mut rates = BTreeSet::new();
-    for row in x.data.rows(need(&parent.table)?.id)? {
+    let table = need(&parent.table)?.id;
+    let rate = need(&s.rate)?;
+    for row in x.data.0.get_mut(&table).ok_or_else(invalid)? {
         if row.read(parent)?.link_id() != Some(order.id) {
             continue;
         }
@@ -50,13 +52,16 @@ pub(super) async fn run(
         for (c, key) in [
             (&s.price, "server-wf-price"),
             (&s.quantity, "server-wf-quantity"),
-            (&s.rate, "server-wf-rate"),
         ] {
             if row.read(need(c)?)?.is_empty() {
                 return Err(problem(key, name));
             }
         }
-        rates.insert(decimal(&row.read(need(&s.rate)?)?.to_string())?);
+        // An empty ERP rate shares the zero-rate question only in this snapshot.
+        if row.read(rate)?.is_empty() {
+            row.cells.insert(rate.id, Cell::Decimal(Decimal::ZERO));
+        }
+        rates.insert(decimal(&row.read(rate)?.to_string())?);
     }
     if rates.is_empty() {
         return Err(problem("server-wf-empty", label));

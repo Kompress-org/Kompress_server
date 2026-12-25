@@ -3509,3 +3509,4 @@ server-wf-zero-ae = Přenesení daňové povinnosti
 server-wf-zero-g = Vývoz mimo EU
 server-wf-zero-k = Dodání do jiného státu EU
 server-wf-zero-e = Osvobozeno od daně
+server-wf-zero-o = Nepodléhá DPH

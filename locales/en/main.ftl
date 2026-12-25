@@ -3509,3 +3509,4 @@ server-wf-zero-ae = Reverse charge
 server-wf-zero-g = Export outside the EU
 server-wf-zero-k = Supply to another EU country
 server-wf-zero-e = Exempt from VAT
+server-wf-zero-o = Outside the scope of VAT
