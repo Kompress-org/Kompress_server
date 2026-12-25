@@ -773,8 +773,8 @@ pub(super) mod database {
     }
 
     /// Rounding belongs to the columns, so no formula rounds.
-    const FORMULAS: [(&str, &str, &str); 16] = [
-        ("einvoice_lines", "Line amount", r#"(money-mul (steel_get_column "Unit price") (steel_get_column "Quantity"))"#),
+    const FORMULAS: [(&str, &str, &str); 17] = [
+        ("einvoice_lines", "Line amount", r#"(money-div (money-mul (steel_get_column "Unit price") (steel_get_column "Quantity")) (steel_get_column "Price base quantity"))"#),
         ("einvoice_vat", "Taxable amount", r#"(steel_related_aggregate "sum" "einvoice_lines" "Line amount" "einvoice_lines")"#),
         ("einvoice_vat", "Tax amount", r#"(money-mul (steel_get_column "Taxable amount") (decimal-div (steel_get_column "VAT rate") 100))"#),
         ("einvoices", "Tax exclusive total", r#"(steel_related_aggregate "sum" "einvoice_vat" "Taxable amount" "einvoice_vat")"#),
@@ -782,7 +782,7 @@ pub(super) mod database {
         ("einvoices", "Tax inclusive total", r#"(money-add (steel_get_column "Tax exclusive total") (steel_get_column "Tax total"))"#),
         ("einvoices", "Prepaid amount", r#"(money-mul (steel_get_column "Tax inclusive total") 0)"#),
         ("einvoices", "Payable amount", r#"(money-sub (steel_get_column "Tax inclusive total") (steel_get_column "Prepaid amount"))"#),
-        ("einvoice_credit_note_lines", "Line amount", r#"(money-mul (steel_get_column "Unit price") (steel_get_column "Quantity"))"#),
+        ("einvoice_credit_note_lines", "Line amount", r#"(money-div (money-mul (steel_get_column "Unit price") (steel_get_column "Quantity")) (steel_get_column "Price base quantity"))"#),
         ("einvoice_credit_note_vat", "Taxable amount", r#"(steel_related_aggregate "sum" "einvoice_credit_note_lines" "Line amount" "einvoice_credit_note_lines")"#),
         ("einvoice_credit_note_vat", "Tax amount", r#"(money-mul (steel_get_column "Taxable amount") (decimal-div (steel_get_column "VAT rate") 100))"#),
         ("einvoice_credit_notes", "Tax exclusive total", r#"(steel_related_aggregate "sum" "einvoice_credit_note_vat" "Taxable amount" "einvoice_credit_note_vat")"#),
@@ -790,6 +790,7 @@ pub(super) mod database {
         ("einvoice_credit_notes", "Tax inclusive total", r#"(money-add (steel_get_column "Tax exclusive total") (steel_get_column "Tax total"))"#),
         ("einvoice_credit_notes", "Prepaid amount", r#"(money-mul (steel_get_column "Tax inclusive total") 0)"#),
         ("einvoice_credit_notes", "Payable amount", r#"(money-sub (steel_get_column "Tax inclusive total") (steel_get_column "Prepaid amount"))"#),
+        ("einvoice_lines", "Price base quantity", r#"(decimal "1")"#),
     ];
 
     /// Builds the SK eFaktúra setup through the generic APIs only. The bundled
@@ -907,6 +908,13 @@ pub(super) mod database {
                 ("Order line reference", "text"),
                 ("Period start", "date"),
                 ("Period end", "date"),
+                ("Line note", "text"),
+                ("Description", "text"),
+                ("Buyer item ID", "text"),
+                ("Seller item ID", "text"),
+                ("EAN", "text"),
+                ("Origin country", "text"),
+                ("Price base quantity", "numeric"),
             ],
         )
         .await;
@@ -999,6 +1007,13 @@ pub(super) mod database {
                 ("Order line reference", "text"),
                 ("Period start", "date"),
                 ("Period end", "date"),
+                ("Line note", "Original line > Line note"),
+                ("Description", "Original line > Description"),
+                ("Buyer item ID", "Original line > Buyer item ID"),
+                ("Seller item ID", "Original line > Seller item ID"),
+                ("EAN", "Original line > EAN"),
+                ("Origin country", "Original line > Origin country"),
+                ("Price base quantity", "Original line > Price base quantity"),
             ],
         )
         .await;
@@ -1498,6 +1513,7 @@ pub(super) mod database {
     </cac:Item>
     <cac:Price>
       <cbc:PriceAmount currencyID="EUR">12.00</cbc:PriceAmount>
+      <cbc:BaseQuantity unitCode="HUR">1</cbc:BaseQuantity>
     </cac:Price>
   </cac:InvoiceLine>
   <cac:InvoiceLine>
@@ -1516,6 +1532,7 @@ pub(super) mod database {
     </cac:Item>
     <cac:Price>
       <cbc:PriceAmount currencyID="EUR">30.00</cbc:PriceAmount>
+      <cbc:BaseQuantity unitCode="C62">1</cbc:BaseQuantity>
     </cac:Price>
   </cac:InvoiceLine>
 </Invoice>"#;
@@ -1620,6 +1637,7 @@ pub(super) mod database {
     </cac:Item>
     <cac:Price>
       <cbc:PriceAmount currencyID="EUR">20.00</cbc:PriceAmount>
+      <cbc:BaseQuantity unitCode="H87">1</cbc:BaseQuantity>
     </cac:Price>
   </cac:CreditNoteLine>
 </CreditNote>"#,
@@ -1699,7 +1717,7 @@ pub(super) mod database {
             ("Credit note", &note.to_string()), ("VAT row", &vat.to_string()), ("Quantity", "1"),
         ]).await;
         type_over(&db, "einvoice_credit_note_lines", line, &[
-            ("Line ID", "3"), ("Item", "Stolička"), ("Unit", "H87"), ("Unit price", "20.00"),
+            ("Line ID", "3"), ("Item", "Stolička"), ("Unit", "H87"), ("Unit price", "20.00"), ("Price base quantity", "1"),
         ]).await;
         let template = xml::template(&db, PROFILE, CREDIT_NOTE_MAPPING).await.unwrap();
         assert_eq!(xml::export(&db, PROFILE, &template, note).await.unwrap(), expected_credit_note());

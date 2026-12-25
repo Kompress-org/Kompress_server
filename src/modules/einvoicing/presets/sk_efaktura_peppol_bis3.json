@@ -1336,6 +1336,10 @@
             "path": "cac:InvoiceLine/cbc:ID"
           },
           {
+            "column": "Line note",
+            "path": "cac:InvoiceLine/cbc:Note"
+          },
+          {
             "column": "Quantity",
             "path": "cac:InvoiceLine/cbc:InvoicedQuantity"
           },
@@ -1367,8 +1371,32 @@
             "path": "cac:InvoiceLine/cac:OrderLineReference/cbc:LineID"
           },
           {
+            "column": "Description",
+            "path": "cac:InvoiceLine/cac:Item/cbc:Description"
+          },
+          {
             "column": "Item",
             "path": "cac:InvoiceLine/cac:Item/cbc:Name"
+          },
+          {
+            "column": "Buyer item ID",
+            "path": "cac:InvoiceLine/cac:Item/cac:BuyersItemIdentification/cbc:ID"
+          },
+          {
+            "column": "Seller item ID",
+            "path": "cac:InvoiceLine/cac:Item/cac:SellersItemIdentification/cbc:ID"
+          },
+          {
+            "column": "EAN",
+            "path": "cac:InvoiceLine/cac:Item/cac:StandardItemIdentification/cbc:ID"
+          },
+          {
+            "path": "cac:InvoiceLine/cac:Item/cac:StandardItemIdentification/cbc:ID/@schemeID",
+            "value": "0160"
+          },
+          {
+            "column": "Origin country",
+            "path": "cac:InvoiceLine/cac:Item/cac:OriginCountry/cbc:IdentificationCode"
           },
           {
             "column": "VAT category",
@@ -1395,6 +1423,16 @@
             "direction": "export",
             "path": "cac:InvoiceLine/cac:Price/cbc:PriceAmount/@currencyID",
             "via_column": "Invoice"
+          },
+          {
+            "column": "Price base quantity",
+            "path": "cac:InvoiceLine/cac:Price/cbc:BaseQuantity"
+          },
+          {
+            "column": "Unit",
+            "direction": "export",
+            "path": "cac:InvoiceLine/cac:Price/cbc:BaseQuantity/@unitCode",
+            "value": "C62"
           }
         ],
         "root": "Invoice",
@@ -1885,6 +1923,10 @@
             "path": "cac:CreditNoteLine/cbc:ID"
           },
           {
+            "column": "Line note",
+            "path": "cac:CreditNoteLine/cbc:Note"
+          },
+          {
             "column": "Quantity",
             "path": "cac:CreditNoteLine/cbc:CreditedQuantity"
           },
@@ -1916,8 +1958,32 @@
             "path": "cac:CreditNoteLine/cac:OrderLineReference/cbc:LineID"
           },
           {
+            "column": "Description",
+            "path": "cac:CreditNoteLine/cac:Item/cbc:Description"
+          },
+          {
             "column": "Item",
             "path": "cac:CreditNoteLine/cac:Item/cbc:Name"
+          },
+          {
+            "column": "Buyer item ID",
+            "path": "cac:CreditNoteLine/cac:Item/cac:BuyersItemIdentification/cbc:ID"
+          },
+          {
+            "column": "Seller item ID",
+            "path": "cac:CreditNoteLine/cac:Item/cac:SellersItemIdentification/cbc:ID"
+          },
+          {
+            "column": "EAN",
+            "path": "cac:CreditNoteLine/cac:Item/cac:StandardItemIdentification/cbc:ID"
+          },
+          {
+            "path": "cac:CreditNoteLine/cac:Item/cac:StandardItemIdentification/cbc:ID/@schemeID",
+            "value": "0160"
+          },
+          {
+            "column": "Origin country",
+            "path": "cac:CreditNoteLine/cac:Item/cac:OriginCountry/cbc:IdentificationCode"
           },
           {
             "column": "VAT category",
@@ -1944,6 +2010,16 @@
             "direction": "export",
             "path": "cac:CreditNoteLine/cac:Price/cbc:PriceAmount/@currencyID",
             "via_column": "Credit note"
+          },
+          {
+            "column": "Price base quantity",
+            "path": "cac:CreditNoteLine/cac:Price/cbc:BaseQuantity"
+          },
+          {
+            "column": "Unit",
+            "direction": "export",
+            "path": "cac:CreditNoteLine/cac:Price/cbc:BaseQuantity/@unitCode",
+            "value": "C62"
           }
         ],
         "root": "CreditNote",
@@ -2440,6 +2516,10 @@
             "path": "cac:InvoiceLine/cbc:ID"
           },
           {
+            "column": "Line note",
+            "path": "cac:InvoiceLine/cbc:Note"
+          },
+          {
             "column": "Quantity",
             "path": "cac:InvoiceLine/cbc:InvoicedQuantity"
           },
@@ -2471,8 +2551,32 @@
             "path": "cac:InvoiceLine/cac:OrderLineReference/cbc:LineID"
           },
           {
+            "column": "Description",
+            "path": "cac:InvoiceLine/cac:Item/cbc:Description"
+          },
+          {
             "column": "Item",
             "path": "cac:InvoiceLine/cac:Item/cbc:Name"
+          },
+          {
+            "column": "Buyer item ID",
+            "path": "cac:InvoiceLine/cac:Item/cac:BuyersItemIdentification/cbc:ID"
+          },
+          {
+            "column": "Seller item ID",
+            "path": "cac:InvoiceLine/cac:Item/cac:SellersItemIdentification/cbc:ID"
+          },
+          {
+            "column": "EAN",
+            "path": "cac:InvoiceLine/cac:Item/cac:StandardItemIdentification/cbc:ID"
+          },
+          {
+            "path": "cac:InvoiceLine/cac:Item/cac:StandardItemIdentification/cbc:ID/@schemeID",
+            "value": "0160"
+          },
+          {
+            "column": "Origin country",
+            "path": "cac:InvoiceLine/cac:Item/cac:OriginCountry/cbc:IdentificationCode"
           },
           {
             "column": "VAT category",
@@ -2499,6 +2603,16 @@
             "direction": "export",
             "path": "cac:InvoiceLine/cac:Price/cbc:PriceAmount/@currencyID",
             "via_column": "Invoice"
+          },
+          {
+            "column": "Price base quantity",
+            "path": "cac:InvoiceLine/cac:Price/cbc:BaseQuantity"
+          },
+          {
+            "column": "Unit",
+            "direction": "export",
+            "path": "cac:InvoiceLine/cac:Price/cbc:BaseQuantity/@unitCode",
+            "value": "C62"
           }
         ],
         "root": "Invoice",
@@ -3431,6 +3545,69 @@
             "source_column": "VAT rate"
           },
           "name": "VAT rate"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original line",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Line note"
+          },
+          "name": "Line note"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original line",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Description"
+          },
+          "name": "Description"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original line",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Buyer item ID"
+          },
+          "name": "Buyer item ID"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original line",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Seller item ID"
+          },
+          "name": "Seller item ID"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original line",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "EAN"
+          },
+          "name": "EAN"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original line",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Origin country"
+          },
+          "name": "Origin country"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original line",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Price base quantity"
+          },
+          "name": "Price base quantity"
         }
       ],
       "lifecycle_policy": {
@@ -3443,7 +3620,7 @@
           "column": "Line amount",
           "description": "",
           "enforcement": "overridable",
-          "script": "(money-mul (steel_get_column \"Unit price\") (steel_get_column \"Quantity\"))"
+          "script": "(money-div (money-mul (steel_get_column \"Unit price\") (steel_get_column \"Quantity\")) (steel_get_column \"Price base quantity\"))"
         }
       ]
     },
@@ -4089,6 +4266,34 @@
           "name": "Period end"
         },
         {
+          "field_type": "text",
+          "name": "Line note"
+        },
+        {
+          "field_type": "text",
+          "name": "Description"
+        },
+        {
+          "field_type": "text",
+          "name": "Buyer item ID"
+        },
+        {
+          "field_type": "text",
+          "name": "Seller item ID"
+        },
+        {
+          "field_type": "text",
+          "name": "EAN"
+        },
+        {
+          "field_type": "text",
+          "name": "Origin country"
+        },
+        {
+          "field_type": "numeric",
+          "name": "Price base quantity"
+        },
+        {
           "linked_value": {
             "link_column": "VAT row",
             "source_column": "VAT category"
@@ -4113,7 +4318,13 @@
           "column": "Line amount",
           "description": "",
           "enforcement": "overridable",
-          "script": "(money-mul (steel_get_column \"Unit price\") (steel_get_column \"Quantity\"))"
+          "script": "(money-div (money-mul (steel_get_column \"Unit price\") (steel_get_column \"Quantity\")) (steel_get_column \"Price base quantity\"))"
+        },
+        {
+          "column": "Price base quantity",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(decimal \"1\")"
         }
       ]
     },
