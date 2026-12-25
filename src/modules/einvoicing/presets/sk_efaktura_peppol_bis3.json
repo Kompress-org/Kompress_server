@@ -1143,7 +1143,16 @@
             "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount/@currencyID"
           },
           {
-            "column": "Tax inclusive total",
+            "column": "Prepaid amount",
+            "path": "cac:LegalMonetaryTotal/cbc:PrepaidAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:PrepaidAmount/@currencyID"
+          },
+          {
+            "column": "Payable amount",
             "path": "cac:LegalMonetaryTotal/cbc:PayableAmount"
           },
           {
@@ -1475,7 +1484,16 @@
             "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount/@currencyID"
           },
           {
-            "column": "Tax inclusive total",
+            "column": "Prepaid amount",
+            "path": "cac:LegalMonetaryTotal/cbc:PrepaidAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:PrepaidAmount/@currencyID"
+          },
+          {
+            "column": "Payable amount",
             "path": "cac:LegalMonetaryTotal/cbc:PayableAmount"
           },
           {
@@ -1618,6 +1636,20 @@
           {
             "column": "Original issue date",
             "path": "cac:BillingReference/cac:InvoiceDocumentReference/cbc:IssueDate"
+          },
+          {
+            "column": "Invoice",
+            "direction": "export",
+            "path": "cac:BillingReference[2]",
+            "repeat_table": "einvoice_references"
+          },
+          {
+            "column": "Original invoice number",
+            "path": "cac:BillingReference[2]/cac:InvoiceDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Original issue date",
+            "path": "cac:BillingReference[2]/cac:InvoiceDocumentReference/cbc:IssueDate"
           },
           {
             "column": "Seller electronic address",
@@ -1831,7 +1863,16 @@
             "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount/@currencyID"
           },
           {
-            "column": "Tax inclusive total",
+            "column": "Prepaid amount",
+            "path": "cac:LegalMonetaryTotal/cbc:PrepaidAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:PrepaidAmount/@currencyID"
+          },
+          {
+            "column": "Payable amount",
             "path": "cac:LegalMonetaryTotal/cbc:PayableAmount"
           },
           {
@@ -1984,6 +2025,22 @@
             "source_column": "VAT in EUR"
           },
           "name": "VAT in EUR"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "Prepaid amount"
+          },
+          "name": "Prepaid amount"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "Payable amount"
+          },
+          "name": "Payable amount"
         },
         {
           "linked_value": {
@@ -2531,6 +2588,36 @@
           "rounding": "half_up"
         },
         {
+          "field_type": "money",
+          "name": "Prepaid amount",
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "default_from_source",
+              "source": {
+                "link_column": "Original invoice",
+                "source_column": "Currency code"
+              }
+            }
+          }
+        },
+        {
+          "field_type": "money",
+          "name": "Payable amount",
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "default_from_source",
+              "source": {
+                "link_column": "Original invoice",
+                "source_column": "Currency code"
+              }
+            }
+          }
+        },
+        {
           "linked_value": {
             "link_column": "Original invoice",
             "mode": "Copied",
@@ -2719,6 +2806,18 @@
       "name": "einvoice_credit_notes",
       "scripts": [
         {
+          "column": "Payable amount",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(money-sub (steel_get_column \"Tax inclusive total\") (steel_get_column \"Prepaid amount\"))"
+        },
+        {
+          "column": "Prepaid amount",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(money-mul (steel_get_column \"Tax inclusive total\") 0)"
+        },
+        {
           "column": "Tax exclusive total",
           "description": "",
           "enforcement": "overridable",
@@ -2882,6 +2981,27 @@
         }
       ],
       "name": "einvoice_parties"
+    },
+    {
+      "columns": [
+        {
+          "field_type": "link(einvoices)",
+          "name": "Invoice"
+        },
+        {
+          "field_type": "text",
+          "name": "Original invoice number"
+        },
+        {
+          "field_type": "date",
+          "name": "Original issue date"
+        }
+      ],
+      "lifecycle_policy": {
+        "on_profile_approval": "seal_all_rows",
+        "owner_link_column": "Invoice"
+      },
+      "name": "einvoice_references"
     },
     {
       "columns": [
@@ -3078,6 +3198,36 @@
           "rounding": "half_up"
         },
         {
+          "field_type": "money",
+          "name": "Prepaid amount",
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "default_from_source",
+              "source": {
+                "link_column": "Seller",
+                "source_column": "Currency code"
+              }
+            }
+          }
+        },
+        {
+          "field_type": "money",
+          "name": "Payable amount",
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "default_from_source",
+              "source": {
+                "link_column": "Seller",
+                "source_column": "Currency code"
+              }
+            }
+          }
+        },
+        {
           "linked_value": {
             "link_column": "Seller",
             "source_column": "Name"
@@ -3213,6 +3363,18 @@
       ],
       "name": "einvoices",
       "scripts": [
+        {
+          "column": "Payable amount",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(money-sub (steel_get_column \"Tax inclusive total\") (steel_get_column \"Prepaid amount\"))"
+        },
+        {
+          "column": "Prepaid amount",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(money-mul (steel_get_column \"Tax inclusive total\") 0)"
+        },
         {
           "column": "Tax exclusive total",
           "description": "",

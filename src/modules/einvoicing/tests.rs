@@ -266,6 +266,12 @@ pub(super) mod database {
             node("cac:OrderReference/cbc:ID", "Order reference"),
             node("cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID", "Original invoice number"),
             node("cac:BillingReference/cac:InvoiceDocumentReference/cbc:IssueDate", "Original issue date"),
+            xml_api::XmlMappingNode {
+                direction: xml_api::XmlDirection::Export.into(),
+                ..repeat("cac:BillingReference[2]", "einvoice_references", "Invoice")
+            },
+            node("cac:BillingReference[2]/cac:InvoiceDocumentReference/cbc:ID", "Original invoice number"),
+            node("cac:BillingReference[2]/cac:InvoiceDocumentReference/cbc:IssueDate", "Original issue date"),
         ];
         nodes.extend(party("AccountingSupplierParty", "Seller"));
         nodes.extend(party("AccountingCustomerParty", "Buyer"));
@@ -332,8 +338,12 @@ pub(super) mod database {
             "Tax inclusive total",
         ));
         nodes.extend(amount(
+            "cac:LegalMonetaryTotal/cbc:PrepaidAmount",
+            "Prepaid amount",
+        ));
+        nodes.extend(amount(
             "cac:LegalMonetaryTotal/cbc:PayableAmount",
-            "Tax inclusive total",
+            "Payable amount",
         ));
         nodes.extend([
             repeat("cac:InvoiceLine", "einvoice_lines", "Invoice"),
@@ -479,6 +489,7 @@ pub(super) mod database {
         let mut mapping = peppol_mapping(profile);
         mapping.name = CORRECTION_MAPPING.into();
         mapping.table_name = "einvoice_corrections".into();
+        mapping.nodes.retain(|node| !node.path.starts_with("cac:BillingReference[2]"));
         for node in &mut mapping.nodes {
             if node.path == "cbc:InvoiceTypeCode" {
                 *node = constant("cbc:InvoiceTypeCode", "384");
@@ -533,7 +544,7 @@ pub(super) mod database {
         mapping.root_element = "CreditNote".into();
         mapping.namespaces[0].uri = UBL_CREDIT_NOTE.into();
         mapping.nodes.retain(|node| {
-            !["cbc:DueDate", "cac:Delivery/", "cac:PaymentMeans/"].iter().any(|path| node.path.starts_with(path))
+            !["cbc:DueDate", "cac:Delivery/", "cac:PaymentMeans/", "cac:BillingReference[2]"].iter().any(|path| node.path.starts_with(path))
         });
         // CreditNote declares its tax point before the type code.
         let tax = mapping.nodes.iter().position(|node| node.path == "cbc:TaxPointDate").unwrap();
@@ -594,7 +605,7 @@ pub(super) mod database {
         let (fill, link) = match name {
             "einvoices" => (CurrencyFill::DefaultFromSource, "Seller"),
             "einvoice_credit_notes" => (CurrencyFill::DefaultFromSource, "Original invoice"),
-            "einvoice_lines" | "einvoice_vat" => (CurrencyFill::LockedToSource, "Invoice"),
+            "einvoice_lines" | "einvoice_vat" | "einvoice_references" => (CurrencyFill::LockedToSource, "Invoice"),
             _ => (CurrencyFill::LockedToSource, "Credit note"),
         };
         let currency = || td::RowCurrencyDefinition {
@@ -653,7 +664,7 @@ pub(super) mod database {
                 }
             }
         }
-        let owner = matches!(name, "einvoice_lines" | "einvoice_vat" | "einvoice_credit_note_lines" | "einvoice_credit_note_vat")
+        let owner = matches!(name, "einvoice_lines" | "einvoice_vat" | "einvoice_references" | "einvoice_credit_note_lines" | "einvoice_credit_note_vat")
             .then(|| common::lifecycle_policy::TableLifecyclePolicy {
                 owner_link_column: Some(link.into()), ..Default::default()
             });
@@ -694,7 +705,8 @@ pub(super) mod database {
         copy("Original invoice number", "Original invoice", "Number", false);
         copy("Original issue date", "Original invoice", "Issue date", false);
         for name in ["Currency code", "Tax exclusive total", "Tax total", "Tax inclusive total",
-            "VAT currency code", "VAT in EUR", "Due date", "Delivery date", "Payment means", "Seller", "Buyer"]
+            "VAT currency code", "VAT in EUR", "Prepaid amount", "Payable amount",
+            "Due date", "Delivery date", "Payment means", "Seller", "Buyer"]
         {
             copy(name, "Original invoice", name, false);
         }
@@ -732,19 +744,23 @@ pub(super) mod database {
     }
 
     /// Rounding belongs to the columns, so no formula rounds.
-    const FORMULAS: [(&str, &str, &str); 12] = [
+    const FORMULAS: [(&str, &str, &str); 16] = [
         ("einvoice_lines", "Line amount", r#"(money-mul (steel_get_column "Unit price") (steel_get_column "Quantity"))"#),
         ("einvoice_vat", "Taxable amount", r#"(steel_related_aggregate "sum" "einvoice_lines" "Line amount" "einvoice_lines")"#),
         ("einvoice_vat", "Tax amount", r#"(money-mul (steel_get_column "Taxable amount") (decimal-div (steel_get_column "VAT rate") 100))"#),
         ("einvoices", "Tax exclusive total", r#"(steel_related_aggregate "sum" "einvoice_vat" "Taxable amount" "einvoice_vat")"#),
         ("einvoices", "Tax total", r#"(steel_related_aggregate "sum" "einvoice_vat" "Tax amount" "einvoice_vat")"#),
         ("einvoices", "Tax inclusive total", r#"(money-add (steel_get_column "Tax exclusive total") (steel_get_column "Tax total"))"#),
+        ("einvoices", "Prepaid amount", r#"(money-mul (steel_get_column "Tax inclusive total") 0)"#),
+        ("einvoices", "Payable amount", r#"(money-sub (steel_get_column "Tax inclusive total") (steel_get_column "Prepaid amount"))"#),
         ("einvoice_credit_note_lines", "Line amount", r#"(money-mul (steel_get_column "Unit price") (steel_get_column "Quantity"))"#),
         ("einvoice_credit_note_vat", "Taxable amount", r#"(steel_related_aggregate "sum" "einvoice_credit_note_lines" "Line amount" "einvoice_credit_note_lines")"#),
         ("einvoice_credit_note_vat", "Tax amount", r#"(money-mul (steel_get_column "Taxable amount") (decimal-div (steel_get_column "VAT rate") 100))"#),
         ("einvoice_credit_notes", "Tax exclusive total", r#"(steel_related_aggregate "sum" "einvoice_credit_note_vat" "Taxable amount" "einvoice_credit_note_vat")"#),
         ("einvoice_credit_notes", "Tax total", r#"(steel_related_aggregate "sum" "einvoice_credit_note_vat" "Tax amount" "einvoice_credit_note_vat")"#),
         ("einvoice_credit_notes", "Tax inclusive total", r#"(money-add (steel_get_column "Tax exclusive total") (steel_get_column "Tax total"))"#),
+        ("einvoice_credit_notes", "Prepaid amount", r#"(money-mul (steel_get_column "Tax inclusive total") 0)"#),
+        ("einvoice_credit_notes", "Payable amount", r#"(money-sub (steel_get_column "Tax inclusive total") (steel_get_column "Prepaid amount"))"#),
     ];
 
     /// Builds the SK eFaktúra setup through the generic APIs only. The bundled
@@ -795,9 +811,16 @@ pub(super) mod database {
                 ("Tax inclusive total", "money"),
                 ("VAT currency code", "currency"),
                 ("VAT in EUR", "money"),
+                ("Prepaid amount", "money"),
+                ("Payable amount", "money"),
             ],
         )
         .await;
+        create_table(db, "einvoice_references", &[
+            ("Invoice", "link(einvoices)"),
+            ("Original invoice number", "text"),
+            ("Original issue date", "date"),
+        ]).await;
         create_table(
             db,
             "einvoice_vat",
@@ -848,6 +871,8 @@ pub(super) mod database {
                 ("Tax inclusive total", "money"),
                 ("VAT currency code", "currency"),
                 ("VAT in EUR", "money"),
+                ("Prepaid amount", "money"),
+                ("Payable amount", "money"),
             ],
         )
         .await;
@@ -1304,6 +1329,7 @@ pub(super) mod database {
     <cbc:LineExtensionAmount currencyID="EUR">150.00</cbc:LineExtensionAmount>
     <cbc:TaxExclusiveAmount currencyID="EUR">150.00</cbc:TaxExclusiveAmount>
     <cbc:TaxInclusiveAmount currencyID="EUR">184.50</cbc:TaxInclusiveAmount>
+    <cbc:PrepaidAmount currencyID="EUR">0.00</cbc:PrepaidAmount>
     <cbc:PayableAmount currencyID="EUR">184.50</cbc:PayableAmount>
   </cac:LegalMonetaryTotal>
   <cac:InvoiceLine>
@@ -1425,6 +1451,7 @@ pub(super) mod database {
     <cbc:LineExtensionAmount currencyID="EUR">20.00</cbc:LineExtensionAmount>
     <cbc:TaxExclusiveAmount currencyID="EUR">20.00</cbc:TaxExclusiveAmount>
     <cbc:TaxInclusiveAmount currencyID="EUR">24.60</cbc:TaxInclusiveAmount>
+    <cbc:PrepaidAmount currencyID="EUR">0.00</cbc:PrepaidAmount>
     <cbc:PayableAmount currencyID="EUR">24.60</cbc:PayableAmount>
   </cac:LegalMonetaryTotal>
   <cac:CreditNoteLine>
@@ -1908,6 +1935,28 @@ pub(super) mod database {
         let document = xml::export(&db, PROFILE, &template, invoice).await.unwrap();
         assert_eq!(document.matches("<cbc:CompanyLegalForm>").count(), 1);
         assert!(document.contains("oddiel Sro, vložka 123/B</cbc:CompanyLegalForm>"));
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn references_repeat_and_prepayment_only_changes_the_payable_amount(pool: sqlx::PgPool) {
+        use crate::modules::xml::service as xml;
+        let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
+        build_preset(&db).await;
+        let invoice = fill_invoice(&db, PROFILE, "2020123456").await;
+        type_over(&db, "einvoices", invoice, &[
+            ("Original invoice number", "ADV-1"), ("Prepaid amount", "24.50"),
+        ]).await;
+        for number in ["ADV-2", "ADV-3"] {
+            insert(&db, PROFILE, "einvoice_references", &[
+                ("Invoice", &invoice.to_string()), ("Original invoice number", number),
+            ]).await;
+        }
+        let template = xml::template(&db, PROFILE, MAPPING).await.unwrap();
+        let document = xml::export(&db, PROFILE, &template, invoice).await.unwrap();
+        assert_eq!(document.matches("<cac:BillingReference>").count(), 3);
+        assert!(document.contains(r#"<cbc:PrepaidAmount currencyID="EUR">24.50</cbc:PrepaidAmount>"#));
+        assert!(document.contains(r#"<cbc:PayableAmount currencyID="EUR">160.00</cbc:PayableAmount>"#));
+        assert_eq!(values(&db, PROFILE, "einvoices", invoice, &TOTALS).await, ["150.00", "34.50", "184.50"]);
     }
 
     /// The document and the archive entry a delivery keeps.
