@@ -1,0 +1,169 @@
+use super::*;
+use crate::{auth::rbac::action, tables_data::operations::row_batch::RowBatch};
+pub(super) use api::Action;
+use std::collections::HashSet;
+pub(super) const PARTIES: &str = "einvoice_adresar";
+pub(super) const PAIRS: &str = "workflow_firms";
+pub(super) const RULES: &str = "workflow_vat_rules";
+pub(super) const SENT: &str = "einvoices";
+pub(super) const RECEIVED: &str = "received_invoices";
+pub(super) const DOCS: &str = "workflow_documents";
+pub(super) const PAYMENTS: &str = "workflow_payments";
+pub(super) const ORDERS: &str = "workflow_orders";
+pub(super) const BOOKINGS: &str = "workflow_bookings";
+pub(super) const ENTRIES: &str = "workflow_booking_entries";
+pub(super) const ITEMS: &str = "workflow_items";
+pub(super) const GOODS: &str = "workflow_goods";
+pub(super) const LINES: &str = "einvoice_lines";
+pub(super) const VAT: &str = "einvoice_vat";
+pub(super) const ACCOUNTS: &str = "einvoice_accounts";
+pub(super) const REFS: &str = "einvoice_references";
+pub(super) const INLINES: &str = "received_lines";
+pub(super) fn role(name: &str) -> Table {
+    table(
+        name,
+        !matches!(name, ORDERS | BOOKINGS | ENTRIES | ITEMS | GOODS),
+    )
+}
+pub(super) fn text(x: impl ToString) -> Cell {
+    Cell::Text(x.to_string())
+}
+pub(super) struct Run<'a> {
+    pub c: Catalog,
+    pub data: Data,
+    pub s: api::Settings,
+    pub r: &'a api::Request,
+    pub w: &'a Writer,
+    pub action: Action,
+    pub out: api::Result,
+    pub plan: Plan,
+}
+impl Run<'_> {
+    pub fn id(&self, t: &str) -> Result<i64> {
+        Ok(self.c.get(&role(t))?.id)
+    }
+    pub fn rows(&self, t: &str) -> Result<&[Record]> {
+        self.data.rows(self.id(t)?)
+    }
+    pub fn row(&self, t: &str, id: i64) -> Result<&Record> {
+        self.data.row(self.id(t)?, id)
+    }
+    pub fn value(&self, r: &Record, k: &str) -> Result<Cell> {
+        self.c.read(r, k)
+    }
+    pub fn linked<'a>(&'a self, t: &str, k: &str, id: i64) -> Result<Vec<&'a Record>> {
+        let mut rows = vec![];
+        for row in self.rows(t)? {
+            if self.value(row, k)?.link_id() == Some(id) {
+                rows.push(row)
+            }
+        }
+        Ok(rows)
+    }
+    pub fn make(&self, t: &str, fields: &[(&str, Cell)]) -> Result<Planned> {
+        self.c.planned(&role(t), fields)
+    }
+    pub fn add(&mut self, t: &str, fields: &[(&str, Cell)]) -> Result<Cell> {
+        let row = self.make(t, fields)?;
+        Ok(self.plan.push(row, false))
+    }
+    pub fn own(&self) -> Result<i64> {
+        for row in self.rows(PAIRS)? {
+            if matches!(self.value(row, "Our firm")?, Cell::Boolean(true)) {
+                return self
+                    .value(row, "eFaktúra firm")?
+                    .link_id()
+                    .ok_or_else(invalid);
+            }
+        }
+        Err(invalid())
+    }
+    pub async fn finish(&mut self, b: &mut RowBatch<'_>, existing: &[&Record]) -> Result<()> {
+        self.out.preview = Some(self.plan.preview(&self.c, existing)?);
+        if self.r.apply && self.plan.questions.is_empty() {
+            self.out.ids = self.plan.apply(&self.c, b, self.w, existing).await?;
+        }
+        Ok(())
+    }
+}
+pub(super) async fn attempt(
+    service: &grpc::Service,
+    r: &api::Request,
+    who: &str,
+    w: &Writer,
+) -> Result<api::Result> {
+    let mut batch = service.batch().await?;
+    let conn = batch.connection();
+    let schema = grpc::enabled(conn, &r.profile).await?;
+    let s = blueprint::capture(conn, schema, Mode::Resolve)
+        .await?
+        .ok_or_else(invalid)?;
+    let c = Catalog::load(conn, &r.profile).await?;
+    let a = Action::try_from(r.action).map_err(|_| invalid())?;
+    let mut reads = HashSet::new();
+    let mut writes = vec![];
+    let mut access = |tables: &[&str], ops: &[&'static str]| -> Result<()> {
+        for t in tables {
+            let id = c.get(&role(t))?.id;
+            reads.insert(id);
+            for op in ops {
+                writes.push((id, *op));
+            }
+        }
+        Ok(())
+    };
+    use action::{DELETE, INSERT, UPDATE};
+    match a {
+        Action::Pair => {
+            access(&[PAIRS], &[INSERT])?;
+            access(
+                &[PARTIES],
+                if r.party == 0 && r.apply {
+                    &[INSERT]
+                } else {
+                    &[]
+                },
+            )?;
+            reads.insert(need(&s.firms)?.id);
+        }
+        Action::AddRate => access(&[RULES], &[INSERT])?,
+        _ => return Err(invalid()),
+    }
+    let data = c.snapshot(conn, who, &reads, &writes).await?;
+    let mut x = Run {
+        c,
+        data,
+        s,
+        r,
+        w,
+        action: a,
+        out: Default::default(),
+        plan: Plan::default(),
+    };
+    match a {
+        Action::Pair => firms::pair(&mut x)?,
+        Action::AddRate => {
+            let rate = common::decimal::parse_decimal_exact(&r.rate).map_err(|_| invalid())?;
+            x.add(
+                RULES,
+                &[
+                    (
+                        "Name",
+                        text(format!("{} % {} {}", r.rate, r.category, r.reason).trim()),
+                    ),
+                    ("Rate", Cell::Decimal(rate)),
+                    ("VAT category", text(&r.category)),
+                    ("Exemption reason", text(&r.reason)),
+                ],
+            )?;
+        }
+        _ => return Err(invalid()),
+    }
+    if x.out.preview.is_none() {
+        x.finish(&mut batch, &[]).await?;
+    }
+    if r.apply && x.plan.questions.is_empty() {
+        batch.commit().await?;
+    }
+    Ok(x.out)
+}

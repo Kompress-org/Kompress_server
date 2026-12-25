@@ -98,7 +98,11 @@ impl api::workflow_server::Workflow for Service {
             sellers: vec![],
         }))
     }
-    async fn run(&self, _: Request<api::Request>) -> Result<Response<api::Result>> {
-        Err(invalid())
+    async fn run(&self, r: Request<api::Request>) -> Result<Response<api::Result>> {
+        let role=rbac::role_of(&self.db,&r).await?;
+        let w=self.writer(&r).await?;
+        let r=r.into_inner();
+        let _plans=crate::catalog::shared::read_plan_cache::read(&self.db).await;
+        write_transaction::retry(||actions::attempt(self,&r,&role,&w)).await.map(Response::new)
     }
 }
