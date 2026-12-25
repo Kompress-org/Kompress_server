@@ -206,6 +206,9 @@ pub(crate) async fn resolve_option_alias_inputs(
     table_definition_id: i64,
     data: &mut HashMap<String, Cell>,
 ) -> Result<(), Status> {
+    if !data.values().any(|value| matches!(value, Cell::Text(_))) {
+        return Ok(());
+    }
     let rows = sqlx::query!(
         r#"SELECT column_definition.physical_name, alias.canonical_value,
                   alias.display_alias, alias.canonical_display_alias, column_definition.field_type,

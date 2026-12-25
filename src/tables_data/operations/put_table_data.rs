@@ -429,7 +429,8 @@ pub(super) async fn put_table_data_attempt_with_transaction(
 
     reject_system_table_rows_by_name(&mut **tx, schema_id, &table_name).await?;
 
-    let table_def = WriteSchema::load(tx, &resolved).await?;
+    let selected_modules = crate::capabilities::for_profile_on(&mut **tx, &profile_name).await?;
+    let table_def = WriteSchema::load_with_modules(tx, &resolved, Some(&selected_modules)).await?;
     let mut parsed = table_def.parse(super::value_overrides::write_cells(
         request.data, &table_def.names,
     )?)?;
@@ -447,7 +448,8 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         qualified_table: &qualified_table,
     };
     crate::capabilities::registry()
-        .row_input(
+        .row_input_selected(
+            &selected_modules,
             &mut **tx,
             &mut crate::capabilities::RowInput {
                 reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key,
@@ -472,17 +474,28 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         "current_source.",
     )
     .await?;
+    let has_accepted_links = !accepted_link_versions.is_empty();
+    let suspension_select = if has_accepted_links {
+        ", EXISTS (SELECT 1 FROM table_row_lookup_suspensions
+                   WHERE schema_id = $3 AND table_definition_id = $2 AND row_id = $1) AS __has_suspension"
+    } else {
+        ", FALSE AS __has_suspension"
+    };
     let select_sql = format!(
         "SELECT {columns_clause}, version AS __row_version,
                 COALESCE((SELECT changed_at FROM table_row_data_changes
                           WHERE table_definition_id = $2 AND row_id = $1),
-                         current_source.created_at) AS __data_since
+                         current_source.created_at) AS __data_since{suspension_select}
          FROM {qualified_table} current_source WHERE id = $1 FOR UPDATE",
     );
 
-    let current_row = sqlx::query(sqlx::AssertSqlSafe(select_sql))
+    let mut select_query = sqlx::query(sqlx::AssertSqlSafe(select_sql))
         .bind(record_id)
-        .bind(table_def.id)
+        .bind(table_def.id);
+    if has_accepted_links {
+        select_query = select_query.bind(schema_id);
+    }
+    let current_row = select_query
         .fetch_optional(&mut **tx)
         .await
         .map_err(|e| crate::error::internal(format!("Failed to fetch current row state: {}", e)))?
@@ -493,12 +506,11 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     // A full form save may echo the version shown for a suspended LOOKUP.
     // Its stored version can be older and still backs COPIED projections.
     // Do not treat that echo as acceptance of a new copy.
-    if !accepted_link_versions.is_empty() && sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM table_row_lookup_suspensions
-                       WHERE schema_id = $1 AND table_definition_id = $2 AND row_id = $3)",
-    )
-    .bind(schema_id).bind(table_def.id).bind(record_id)
-    .fetch_one(&mut **tx).await.map_err(crate::error::internal)? {
+    if has_accepted_links
+        && current_row
+            .try_get::<bool, _>("__has_suspension")
+            .map_err(crate::error::internal)?
+    {
         for column in &table_def.columns {
             if column.link_mode == common::proto::kompress::table_definition::LinkMode::Lookup
                 && accepted_link_versions.contains_key(&column.name)
@@ -510,7 +522,8 @@ pub(super) async fn put_table_data_attempt_with_transaction(
         }
     }
     let capability_state = crate::capabilities::registry()
-        .prepare_write(
+        .prepare_write_selected(
+            &selected_modules,
             &mut tx,
             &mut crate::capabilities::RowInput {
                 reference_match: common::proto::kompress::tables_data::ImportReferenceMatch::Key,
@@ -765,9 +778,10 @@ pub(super) async fn put_table_data_attempt_with_transaction(
             &mut tx, schema_id, table_def.id, record_id, current_revision, stored.revision,
         ).await?;
     }
-    let row_revision = stored.revision(tx).await?;
-    let capability_output = super::live_results::after_write(
+    let row_revision = stored.revision_before_callbacks(tx).await?;
+    let capability_output = super::live_results::after_write_selected(
         tx,
+        Some(&selected_modules),
         &crate::capabilities::RowContext {
             table: capability_table,
             mutation: crate::capabilities::RowMutation::Update,
@@ -821,8 +835,13 @@ pub(super) async fn put_table_data_attempt_with_transaction(
     // A nested LOOKUP or a ledger can change independently of the owner's
     // revision. Validate the copied results before committing any side effects.
     if let Some(review) = &review && !review.expected_values.is_empty() {
-        let visibility = crate::capabilities::for_table_on(tx, table_def.id).await?
-            .column_visibility(&table_name, &table_def.mappings)?;
+        let visibility = if resolved.is_global {
+            crate::capabilities::for_table_on(tx, table_def.id)
+                .await?
+                .column_visibility(&table_name, &table_def.mappings)?
+        } else {
+            selected_modules.column_visibility(&table_name, &table_def.mappings)?
+        };
         let row = super::row_history::live_fields(
             tx, &resolved, source, updated_id, &table_def.mappings, &visibility,
         ).await?.ok_or_else(stale_move)?;

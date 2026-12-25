@@ -121,7 +121,8 @@ async fn delete_table_data_attempt_with_transaction(
     // Verify table exists in profile
     reject_system_table_rows_by_id(&mut **tx, resolved.table_definition_id).await?;
     let source =
-        crate::catalog::shared::table_source::load(&mut **tx, resolved.table_definition_id).await?;
+        crate::catalog::shared::table_source::load_physical(&mut **tx, resolved.table_definition_id)
+            .await?;
     // Qualify table name with schema
     let qualified_table = source.physical_relation();
     let scope = source.scope_predicate();
@@ -246,8 +247,11 @@ async fn delete_table_data_attempt_with_transaction(
         changes: None,
         options: capability_options.as_ref().map(|options| options.values()),
     };
+    let selected_modules =
+        crate::capabilities::for_profile_on(&mut **tx, &request.profile_name).await?;
     crate::capabilities::registry()
-        .row(
+        .row_selected(
+            &selected_modules,
             &mut tx,
             crate::capabilities::RowPhase::BeforeWrite,
             &capability_context,
@@ -260,8 +264,11 @@ async fn delete_table_data_attempt_with_transaction(
             &mut tx, resolved.table_definition_id, request.record_id, current_revision, current_version,
         ).await?
     {
+        let full_source =
+            crate::catalog::shared::table_source::load(&mut **tx, resolved.table_definition_id)
+                .await?;
         super::row_versioning::save_row_version_in_tx(
-            &mut tx, &resolved, &source, request.record_id, actor_id.unwrap_or_else(uuid::Uuid::nil),
+            &mut tx, &resolved, &full_source, request.record_id, actor_id.unwrap_or_else(uuid::Uuid::nil),
         ).await?;
     }
 
@@ -300,17 +307,18 @@ async fn delete_table_data_attempt_with_transaction(
     let query = format!(
         "UPDATE {}
         SET deleted = true
-        WHERE id = $1 AND deleted = false AND {scope}",
+        WHERE id = $1 AND deleted = false AND {scope}
+        RETURNING row_revision",
         qualified_table
     );
 
-    let result = sqlx::query(sqlx::AssertSqlSafe(query))
+    let result = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(query))
         .bind(request.record_id)
-        .execute(&mut **tx)
+        .fetch_optional(&mut **tx)
         .await;
 
-    let rows_affected = match result {
-        Ok(result) => result.rows_affected(),
+    let deleted_revision = match result {
+        Ok(revision) => revision,
         Err(e) => {
             if let Some(status) = crate::tables_data::row_locks::immutability_status(&e) {
                 return Err(status);
@@ -331,9 +339,9 @@ async fn delete_table_data_attempt_with_transaction(
         }
     };
 
-    let success = rows_affected > 0;
+    let success = deleted_revision.is_some();
 
-    if success {
+    if let Some(source_row_revision) = deleted_revision {
         super::value_overrides::delete_row(
             &mut **tx,
             resolved.table_definition_id,
@@ -347,14 +355,6 @@ async fn delete_table_data_attempt_with_transaction(
             request.record_id,
         )
         .execute(&mut **tx)
-        .await
-        .map_err(crate::error::internal)?;
-        let source_row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-            "SELECT row_revision FROM {} WHERE id = $1 AND {scope}",
-            qualified_table
-        )))
-        .bind(request.record_id)
-        .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
         record_row_audit_event(
@@ -390,7 +390,14 @@ async fn delete_table_data_attempt_with_transaction(
             &mut Default::default(),
         )
         .await?;
-        super::live_results::after_write(tx, &capability_context, &mut touched_ledger_targets, &mut Default::default()).await?;
+        super::live_results::after_write_selected(
+            tx,
+            Some(&selected_modules),
+            &capability_context,
+            &mut touched_ledger_targets,
+            &mut Default::default(),
+        )
+        .await?;
         if matches!(purpose, DeletePurpose::Restore) && !touched_ledger_targets.is_empty() {
             return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-row-restore-ledger"));
         }

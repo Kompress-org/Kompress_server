@@ -13,7 +13,7 @@ use super::super::write_pipeline::RateInput;
 use crate::column_types::exchange_rate::RateColumns;
 use crate::catalog::shared::link_reads::{self, LinkReads};
 use crate::catalog::shared::schema_qualifier::{qualify_table_name_for_data, quote_identifier};
-use crate::catalog::shared::{link_paths, table_source};
+use crate::catalog::shared::link_paths;
 use crate::error::internal;
 use crate::ledgers::ContributionOrigin;
 use crate::table_script::dependencies::{RelationshipHop, ScriptDependencyContext};
@@ -50,6 +50,20 @@ struct TableReaders {
     postings: BTreeMap<Output, Vec<Posting>>,
 }
 
+/// Precomputed local reader metadata from `WriteSchema`, avoiding duplicate
+/// `DependencyGraph`, column-mapping, and posting queries during a write.
+#[derive(Clone)]
+pub(in crate::tables_data::operations) struct WriteSeed {
+    name: String,
+    model: DerivedModel,
+    rate: Option<RateColumns>,
+    currencies: Vec<(String, String)>,
+    local: BTreeMap<String, BTreeSet<Output>>,
+    origins: BTreeMap<Output, ContributionOrigin>,
+    postings: BTreeMap<Output, Vec<Posting>>,
+}
+
+#[derive(Clone)]
 struct Posting {
     link: String,
     table: i64,
@@ -60,16 +74,25 @@ struct Posting {
 #[derive(Clone, Default)]
 pub(in crate::tables_data::operations) struct Readers {
     tables: HashMap<i64, Arc<TableReaders>>,
+    seeds: HashMap<i64, Arc<WriteSeed>>,
 }
 
 impl Readers {
+    pub(in crate::tables_data::operations) fn seed(&mut self, table: i64, seed: WriteSeed) {
+        self.seeds.insert(table, Arc::new(seed));
+    }
+
     async fn of(
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
         table: i64,
     ) -> Result<&TableReaders, Status> {
         if !self.tables.contains_key(&table) {
-            self.tables.insert(table, Arc::new(load(tx, table).await?));
+            let loaded = match self.seeds.get(&table).cloned() {
+                Some(seed) => load_with_seed(tx, table, seed.as_ref().clone()).await?,
+                None => load(tx, table).await?,
+            };
+            self.tables.insert(table, Arc::new(loaded));
         }
         Ok(&self.tables[&table])
     }
@@ -160,7 +183,11 @@ impl Readers {
         let Some(postings) = readers.postings.get(&work.output) else {
             return Ok(balances.into_iter().map(Change::balance).collect());
         };
-        let source = table_source::load(&mut **tx, table).await?;
+        let posting_links: Vec<&str> = postings
+            .iter()
+            .map(|posting| posting.link.as_str())
+            .collect();
+        let source = link_paths::load_columns(&mut **tx, table, &posting_links).await?;
         for posting in postings {
             let target: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT {} FROM {} WHERE id = $1 AND NOT deleted",
@@ -390,9 +417,79 @@ fn with_derived(model: &DerivedModel, mut columns: BTreeSet<String>) -> BTreeSet
     }
 }
 
-async fn load(tx: &mut Transaction<'_, Postgres>, table: i64) -> Result<TableReaders, Status> {
-    let name = sqlx::query_scalar("SELECT table_name FROM active_table_definitions WHERE id = $1")
-        .bind(table).fetch_one(&mut **tx).await.map_err(internal)?;
+pub(in crate::tables_data::operations) fn build_seed(
+    table: i64,
+    name: String,
+    graph: &DependencyGraph,
+    model: DerivedModel,
+    mappings: &[crate::catalog::shared::column_mapping::TableColumnMapping],
+    rate: Option<RateColumns>,
+    table_postings: &[crate::ledgers::posting::LedgerPosting],
+) -> Result<WriteSeed, Status> {
+    let mut local = BTreeMap::<String, BTreeSet<Output>>::new();
+    let currencies = mappings.iter().filter_map(|column| {
+        let input = column.row_currency.stored_currency_column()
+            .or_else(|| column.row_currency.amount_source().map(|source| source.link_column.as_str()))?;
+        Some((input.to_owned(), column.physical_name.clone()))
+    }).collect::<Vec<_>>();
+    if let Some(rate) = &rate {
+        for input in [&rate.currency, &rate.basis] {
+            local.entry(input.clone()).or_default().insert(Output::Rate);
+        }
+    }
+    let mut origins = graph.metadata.iter()
+        .filter(|column| column.table_definition_id == table)
+        .map(|column| (Output::Posting(column.physical_name.clone()), ContributionOrigin::Posting(column.id)))
+        .collect::<BTreeMap<_, _>>();
+    let mut postings = BTreeMap::<Output, Vec<Posting>>::new();
+    for script in &graph.scripts {
+        let output = Output::Script(script.target_column.clone());
+        origins.insert(output.clone(), ContributionOrigin::Script(script.id));
+        // A result in the currency of its row is written again in another one.
+        if let Some((input, _)) = currencies.iter().find(|(_, amount)| *amount == script.target_column) {
+            local.entry(input.clone()).or_default().insert(output.clone());
+        }
+        for input in model.own_row_inputs(&script.target_column) {
+            local.entry(input.to_owned()).or_default().insert(output.clone());
+        }
+        for dependency in graph.dependencies.iter().filter(|d| d.script_id == script.id) {
+            let input = match &dependency.context {
+                ScriptDependencyContext::RelatedAggregate { path, column, .. } => match path.first() {
+                    Some(first) if leaves_by_link(first) => Some(&first.fk_column),
+                    None => column.as_ref(),
+                    _ => None,
+                },
+                ScriptDependencyContext::LedgerEffect { column, name_in_script, .. } => {
+                    postings.entry(output.clone()).or_default().push(Posting {
+                        link: name_in_script.clone(), table: dependency.target_table_id, column: column.clone(),
+                    });
+                    Some(name_in_script)
+                }
+                ScriptDependencyContext::ColumnAccess { .. } => None,
+            };
+            if let Some(input) = input {
+                local.entry(input.clone()).or_default().insert(output.clone());
+            }
+        }
+    }
+    for posting in table_postings {
+        let output = Output::Posting(posting.source.clone());
+        for input in posting.row_columns() {
+            local.entry(input.to_owned()).or_default().insert(output.clone());
+        }
+        postings.entry(output).or_default().push(Posting {
+            link: posting.link.clone(),
+            table: posting.target_table,
+            column: posting.target.clone(),
+        });
+    }
+    Ok(WriteSeed { name, model, rate, currencies, local, origins, postings })
+}
+
+async fn load_incoming(
+    tx: &mut Transaction<'_, Postgres>,
+    table: i64,
+) -> Result<(Vec<LinkReader>, Vec<SumReader>), Status> {
     let rows: Vec<(i64, i64, String, Option<String>, Option<String>)> = sqlx::query_as(
         "SELECT link.column_id, reader.id, link_column.physical_name,
                 dependency.context_info ->> 'column', script.target_column
@@ -448,68 +545,51 @@ async fn load(tx: &mut Transaction<'_, Postgres>, table: i64) -> Result<TableRea
         };
         sums.push(SumReader { output, owner, owner_schema, column, path });
     }
+    Ok((links, sums))
+}
+
+async fn load_with_seed(
+    tx: &mut Transaction<'_, Postgres>,
+    table: i64,
+    seed: WriteSeed,
+) -> Result<TableReaders, Status> {
+    let (links, sums) = load_incoming(tx, table).await?;
+    Ok(TableReaders {
+        name: seed.name,
+        links,
+        sums,
+        model: seed.model,
+        rate: seed.rate,
+        currencies: seed.currencies,
+        local: seed.local,
+        origins: seed.origins,
+        postings: seed.postings,
+    })
+}
+
+async fn load(tx: &mut Transaction<'_, Postgres>, table: i64) -> Result<TableReaders, Status> {
+    let name = sqlx::query_scalar("SELECT table_name FROM active_table_definitions WHERE id = $1")
+        .bind(table).fetch_one(&mut **tx).await.map_err(internal)?;
+    let (links, sums) = load_incoming(tx, table).await?;
     let graph = DependencyGraph::load(tx, &[table], GraphScope::Owned).await?;
     let model = graph.model(table)?;
-    let mut local = BTreeMap::<String, BTreeSet<Output>>::new();
     let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
         &mut **tx, table, &[],
     ).await.map_err(internal)?;
-    let currencies = mappings.iter().filter_map(|column| {
-        let input = column.row_currency.stored_currency_column()
-            .or_else(|| column.row_currency.amount_source().map(|source| source.link_column.as_str()))?;
-        Some((input.to_owned(), column.physical_name.clone()))
-    }).collect::<Vec<_>>();
     let rate = RateColumns::from_mappings(&mappings)?;
-    if let Some(rate) = &rate {
-        for input in [&rate.currency, &rate.basis] {
-            local.entry(input.clone()).or_default().insert(Output::Rate);
-        }
-    }
-    let mut origins = graph.metadata.iter()
-        .filter(|column| column.table_definition_id == table)
-        .map(|column| (Output::Posting(column.physical_name.clone()), ContributionOrigin::Posting(column.id)))
-        .collect::<BTreeMap<_, _>>();
-    let mut postings = BTreeMap::<Output, Vec<Posting>>::new();
-    for script in &graph.scripts {
-        let output = Output::Script(script.target_column.clone());
-        origins.insert(output.clone(), ContributionOrigin::Script(script.id));
-        // A result in the currency of its row is written again in another one.
-        if let Some((input, _)) = currencies.iter().find(|(_, amount)| *amount == script.target_column) {
-            local.entry(input.clone()).or_default().insert(output.clone());
-        }
-        for input in model.own_row_inputs(&script.target_column) {
-            local.entry(input.to_owned()).or_default().insert(output.clone());
-        }
-        for dependency in graph.dependencies.iter().filter(|d| d.script_id == script.id) {
-            let input = match &dependency.context {
-                ScriptDependencyContext::RelatedAggregate { path, column, .. } => match path.first() {
-                    Some(first) if leaves_by_link(first) => Some(&first.fk_column),
-                    None => column.as_ref(),
-                    _ => None,
-                },
-                ScriptDependencyContext::LedgerEffect { column, name_in_script, .. } => {
-                    postings.entry(output.clone()).or_default().push(Posting {
-                        link: name_in_script.clone(), table: dependency.target_table_id, column: column.clone(),
-                    });
-                    Some(name_in_script)
-                }
-                ScriptDependencyContext::ColumnAccess { .. } => None,
-            };
-            if let Some(input) = input {
-                local.entry(input.clone()).or_default().insert(output.clone());
-            }
-        }
-    }
-    for posting in crate::ledgers::posting::load(&mut **tx, table).await? {
-        let output = Output::Posting(posting.source.clone());
-        for input in posting.row_columns() {
-            local.entry(input.to_owned()).or_default().insert(output.clone());
-        }
-        postings.entry(output).or_default().push(Posting {
-            link: posting.link, table: posting.target_table, column: posting.target,
-        });
-    }
-    Ok(TableReaders { name, links, sums, model, rate, currencies, local, origins, postings })
+    let table_postings = crate::ledgers::posting::load(&mut **tx, table).await?;
+    let seed = build_seed(table, name, &graph, model, &mappings, rate, &table_postings)?;
+    Ok(TableReaders {
+        name: seed.name,
+        links,
+        sums,
+        model: seed.model,
+        rate: seed.rate,
+        currencies: seed.currencies,
+        local: seed.local,
+        origins: seed.origins,
+        postings: seed.postings,
+    })
 }
 
 impl LinkReader {
@@ -523,7 +603,7 @@ impl LinkReader {
         tx: &mut Transaction<'_, Postgres>,
         targets: &BTreeSet<i64>,
     ) -> Result<BTreeSet<i64>, Status> {
-        let source = table_source::load(&mut **tx, self.table).await?;
+        let source = link_paths::load_columns(&mut **tx, self.table, &[self.link.as_str()]).await?;
         let rows: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT id FROM {} reader WHERE {} = ANY($1) AND NOT deleted AND {} IS NULL",
             source.read_sql(),

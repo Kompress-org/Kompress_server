@@ -30,9 +30,9 @@ use uuid::Uuid;
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::ledgers::TouchedTarget;
-pub(super) use hooks::{after_write, run as run_callbacks};
+pub(super) use hooks::{after_write_selected, run as run_callbacks};
 use order::{Output, Work};
-pub(super) use readers::Readers;
+pub(super) use readers::{Readers, build_seed as build_reader_seed};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Local {

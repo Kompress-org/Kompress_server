@@ -63,9 +63,18 @@ impl CapabilityRegistry {
     ) -> Result<(), Status> {
         let selected =
             super::selection::for_profile_on(&mut *connection, input.table.profile_name).await?;
+        self.row_input_selected(&selected, connection, input).await
+    }
+
+    pub(crate) async fn row_input_selected(
+        &self,
+        selected: &Self,
+        connection: &mut PgConnection,
+        input: &mut RowInput<'_>,
+    ) -> Result<(), Status> {
         selected.validate()?;
         selected.validate_row_options(input.options)?;
-        self.validate_table_module_write(input.table.table_name, &selected)?;
+        self.validate_table_module_write(input.table.table_name, selected)?;
         for entry in &selected.entries {
             entry.row_input(&mut *connection, input).await?;
         }
@@ -80,9 +89,19 @@ impl CapabilityRegistry {
     ) -> Result<Vec<ModuleWriteOutput>, Status> {
         let selected =
             super::selection::for_profile_on(&mut **tx, context.table.profile_name).await?;
+        self.row_selected(&selected, tx, phase, context).await
+    }
+
+    pub(crate) async fn row_selected(
+        &self,
+        selected: &Self,
+        tx: &mut Transaction<'_, Postgres>,
+        phase: RowPhase,
+        context: &RowContext<'_>,
+    ) -> Result<Vec<ModuleWriteOutput>, Status> {
         selected.validate()?;
         selected.validate_row_options(context.options)?;
-        self.validate_table_module_write(context.table.table_name, &selected)?;
+        self.validate_table_module_write(context.table.table_name, selected)?;
         let mut output = Vec::new();
         for entry in &selected.entries {
             if let Some(result) = entry.row(tx, phase, context).await? {
@@ -114,9 +133,18 @@ impl CapabilityRegistry {
     ) -> Result<Vec<ModuleWriteState>, Status> {
         let selected =
             super::selection::for_profile_on(&mut **tx, input.table.profile_name).await?;
+        self.prepare_write_selected(&selected, tx, input).await
+    }
+
+    pub(crate) async fn prepare_write_selected(
+        &self,
+        selected: &Self,
+        tx: &mut Transaction<'_, Postgres>,
+        input: &mut RowInput<'_>,
+    ) -> Result<Vec<ModuleWriteState>, Status> {
         selected.validate()?;
         selected.validate_row_options(input.options)?;
-        self.validate_table_module_write(input.table.table_name, &selected)?;
+        self.validate_table_module_write(input.table.table_name, selected)?;
         let mut state = Vec::with_capacity(selected.entries.len());
         for entry in &selected.entries {
             state.push(entry.prepare_write(tx, input).await?);

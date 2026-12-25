@@ -83,6 +83,7 @@ pub(crate) fn is_output(role: Option<&str>) -> bool {
 }
 
 // Each companion keeps one of the two bindings through renames and profile copies.
+#[derive(Clone)]
 pub(crate) struct RateColumns {
     pub currency: String,
     pub basis: String,

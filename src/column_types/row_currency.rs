@@ -745,6 +745,12 @@ pub(crate) async fn settle_row_currencies(
     data: &mut PhysicalRow<Cell>,
     current_row: Option<i64>,
 ) -> Result<(), Status> {
+    if !columns
+        .iter()
+        .any(|column| matches!(column.row_currency, RowCurrency::Currency { .. }))
+    {
+        return Ok(());
+    }
     let virtual_columns = crate::catalog::shared::link_paths::virtual_columns(tx, table_definition_id).await?;
     for currency_mapping in columns {
         if virtual_columns.contains(&currency_mapping.physical_name) {
@@ -1081,6 +1087,15 @@ pub(crate) async fn guard_source_currency_change(
     previous: &PhysicalRow<Cell>,
     changes: &PhysicalRow<Cell>,
 ) -> Result<(), Status> {
+    let any_currency_source_changed = columns.iter().any(|column| {
+        can_be_currency_source(&column.field_type)
+            && changes.get(&column.physical_name).is_some_and(|value| {
+                !value.same_value(previous.get(&column.physical_name).unwrap_or(&Cell::Empty))
+            })
+    });
+    if !any_currency_source_changed {
+        return Ok(());
+    }
     // The amounts taking this table's currencies through a link.
     let dependents = sqlx::query!(
         r#"SELECT amount.currency_source_column AS "currency_source_column!", owner.id, owner.table_name,
@@ -1112,9 +1127,13 @@ pub(crate) async fn guard_source_currency_change(
         if !changed {
             continue;
         }
-        let relation = crate::catalog::shared::table_source::load(&mut **tx, owner_id)
-            .await?
-            .read_sql();
+        let relation = crate::catalog::shared::link_paths::load_columns(
+            &mut **tx,
+            owner_id,
+            &[link_column.as_str(), amount_column.as_str()],
+        )
+        .await?
+        .read_sql();
         let sql = format!(
             "SELECT EXISTS (SELECT 1 FROM {relation} linking WHERE linking.{} = $1 AND linking.{} IS NOT NULL)
                  OR EXISTS (SELECT 1 FROM table_row_versions archive
@@ -1124,7 +1143,7 @@ pub(crate) async fn guard_source_currency_change(
             quote_identifier(&link_column),
             quote_identifier(&amount_column),
         );
-        let used_here = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql.clone()))
+        let used = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
             .bind(record_id)
             .bind(owner_id)
             .bind(&link_column)
@@ -1134,17 +1153,6 @@ pub(crate) async fn guard_source_currency_change(
             .map_err(|error| {
                 crate::error::internal(format!("Currency source use check failed: {error}"))
             })?;
-        let used = used_here
-            || sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
-                .bind(record_id)
-                .bind(owner_id)
-                .bind(&link_column)
-                .bind(&amount_column)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(|error| {
-                    crate::error::internal(format!("Currency source use check failed: {error}"))
-                })?;
         if used {
             let label = columns
                 .iter()

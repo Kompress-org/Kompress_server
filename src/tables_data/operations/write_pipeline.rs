@@ -40,7 +40,7 @@ use crate::table_definition::lifecycle_policy::{
     TableLifecyclePolicy, load_table_lifecycle_policy,
 };
 use crate::table_definition::models::{ColumnDeclaration, companion_role, is_ledger_backed};
-use crate::table_script::derived::DerivedModel;
+use crate::table_script::derived::{DependencyGraph, DerivedModel, GraphScript};
 use crate::table_validation::runtime::{load_runtime_validations, validate_post_input};
 use crate::tables_data::row_locks::{self, OwnerChain};
 
@@ -61,6 +61,7 @@ pub(super) struct WriteSchema {
     pub id: i64,
     pub table: ResolvedTable,
     pub source: TableSource,
+    pub base_read_sql: String,
     pub lifecycle: TableLifecyclePolicy,
     pub columns: Vec<ColumnDeclaration>,
     pub names: ColumnNames,
@@ -78,6 +79,9 @@ pub(super) struct WriteSchema {
     scripts: Vec<Script>,
     derived: DerivedModel,
     copies: Vec<OverridableValue>,
+    link_columns: HashSet<String>,
+    non_overridable_projections: HashSet<String>,
+    selected_modules: Option<capabilities::CapabilityRegistry>,
 }
 
 impl WriteSchema {
@@ -85,7 +89,15 @@ impl WriteSchema {
         tx: &mut Transaction<'_, Postgres>,
         table: &ResolvedTable,
     ) -> Result<Self, Status> {
-        let mut schema = Self::load_for_refresh(tx, table).await?;
+        Self::load_with_modules(tx, table, None).await
+    }
+
+    pub async fn load_with_modules(
+        tx: &mut Transaction<'_, Postgres>,
+        table: &ResolvedTable,
+        selected_modules: Option<&capabilities::CapabilityRegistry>,
+    ) -> Result<Self, Status> {
+        let mut schema = Self::load_for_refresh_with_modules(tx, table, selected_modules).await?;
         let order = schema.derived.ordered_outputs(schema.id)?;
         schema.scripts.sort_by_key(|script| {
             order.iter().position(|output| output == &script.target_column)
@@ -105,6 +117,14 @@ impl WriteSchema {
         tx: &mut Transaction<'_, Postgres>,
         table: &ResolvedTable,
     ) -> Result<Self, Status> {
+        Self::load_for_refresh_with_modules(tx, table, None).await
+    }
+
+    async fn load_for_refresh_with_modules(
+        tx: &mut Transaction<'_, Postgres>,
+        table: &ResolvedTable,
+        selected_modules: Option<&capabilities::CapabilityRegistry>,
+    ) -> Result<Self, Status> {
         let definition = sqlx::query!(
             "SELECT id, columns, unique_groups FROM table_definitions WHERE id = $1 AND deleted = FALSE",
             table.table_definition_id,
@@ -121,10 +141,11 @@ impl WriteSchema {
             .await
             .map_err(|e| internal(format!("Column mapping lookup error: {e}")))?;
         let mut names = ColumnNames::from_mappings(&mappings)?;
-        capabilities::registry()
-            .value_bindings(&mut **tx, id)
-            .await?
-            .add_input_names(&mut names)?;
+        let value_bindings = match selected_modules.filter(|_| !table.is_global) {
+            Some(selected) => selected.value_bindings_for_selected(&mut **tx, id).await?,
+            None => capabilities::registry().value_bindings(&mut **tx, id).await?,
+        };
+        value_bindings.add_input_names(&mut names)?;
         let columns = physical_column_definitions(&stored, &mappings)?
             .into_iter()
             .map(ColumnDeclaration::from_request)
@@ -147,49 +168,98 @@ impl WriteSchema {
         }
         let companions = CompanionColumns::from_mappings(&mappings);
         let source = table_source::load(&mut **tx, id).await?;
+        let base_read_sql = match &source.storage {
+            Some(storage) => storage.read_sql(source.schema_id),
+            None => source.physical_relation(),
+        };
         let validations = load_runtime_validations(&mut **tx, id).await?;
-        let copies = link_projections::overridable_values(&mut **tx, id).await?;
+        let has_projections = source.link_paths.is_some();
+        let copies = if has_projections {
+            link_projections::overridable_values(&mut **tx, id).await?
+        } else {
+            Vec::new()
+        };
         let postings = posting::load(&mut **tx, id).await?;
-        let derived = DerivedModel::load(tx, id).await?;
         let start = Instant::now();
-        let scripts = sqlx::query!(
-            r#"SELECT script.id, target_column.physical_name AS target_column, script.script,
-                  script.enforcement
-           FROM table_scripts script
-           JOIN table_definition_columns target_column
-             ON target_column.table_definition_id = script.table_definitions_id
-            AND target_column.physical_name = script.target_column
-           WHERE script.table_definitions_id = $1"#,
-            id,
+        let script_rows = sqlx::query_as::<_, (i64, i64, String, String, String)>(
+            "SELECT script.id, script.schema_id, target_column.physical_name AS target_column,
+                    script.script, script.enforcement
+             FROM table_scripts script
+             JOIN table_definition_columns target_column
+               ON target_column.table_definition_id = script.table_definitions_id
+              AND target_column.physical_name = script.target_column
+             WHERE script.table_definitions_id = $1
+             ORDER BY script.id",
         )
+        .bind(id)
         .fetch_all(&mut **tx)
         .await
-        .map_err(|e| internal(format!("Failed to fetch scripts: {e}")))?
-        .into_iter()
-        .map(|row| {
-            Ok(Script {
-                id: row.id,
-                target_column: row.target_column,
-                script: row.script,
-                enforcement: ScriptEnforcement::try_from(row.enforcement).map_err(internal)?,
-            })
-        })
-        .collect::<Result<Vec<_>, Status>>()?;
+        .map_err(|e| internal(format!("Failed to fetch scripts: {e}")))?;
+        let mut scripts = Vec::with_capacity(script_rows.len());
+        let mut graph_scripts = Vec::with_capacity(script_rows.len());
+        for (script_id, script_schema_id, target_column, script_source, enforcement_raw) in script_rows {
+            graph_scripts.push(GraphScript {
+                id: script_id,
+                table_id: id,
+                schema_id: script_schema_id,
+                target_column: target_column.clone(),
+            });
+            scripts.push(Script {
+                id: script_id,
+                target_column,
+                script: script_source,
+                enforcement: ScriptEnforcement::try_from(enforcement_raw).map_err(internal)?,
+            });
+        }
         let script_fetch_ms = start.elapsed().as_millis();
+        let graph = DependencyGraph::load_owned_for_write(
+            tx,
+            id,
+            graph_scripts,
+            &mappings,
+            has_projections,
+        )
+        .await?;
+        let link_ids = graph.link_column_ids();
+        let link_columns = mappings
+            .iter()
+            .filter(|mapping| link_ids.contains(&mapping.id))
+            .map(|mapping| mapping.physical_name.clone())
+            .collect::<HashSet<_>>();
+        let derived = graph.model(id)?;
+        let non_overridable_projections = derived
+            .projection_outputs()
+            .iter()
+            .filter(|output| !copies.iter().any(|copy| &copy.output == *output))
+            .cloned()
+            .collect::<HashSet<_>>();
+        let rate = crate::column_types::exchange_rate::RateColumns::from_mappings(&mappings)?;
+        let mut readers = super::live_results::Readers::default();
+        let seed = super::live_results::build_reader_seed(
+            id,
+            table.table_name.clone(),
+            &graph,
+            derived.clone(),
+            &mappings,
+            rate.clone(),
+            &postings,
+        )?;
+        readers.seed(id, seed);
         Ok(Self {
             id,
             table: table.clone(),
             source,
+            base_read_sql,
             lifecycle,
             columns,
             unique_groups: serde_json::from_value(definition.unique_groups).map_err(internal)?,
             names,
-            rate: crate::column_types::exchange_rate::RateColumns::from_mappings(&mappings)?,
+            rate,
             mappings,
             logical_types,
             companions,
             postings,
-            readers: Default::default(),
+            readers,
             deferred: BTreeSet::new(),
             script_fetch_ms,
             storage,
@@ -197,6 +267,9 @@ impl WriteSchema {
             scripts,
             derived,
             copies,
+            link_columns,
+            non_overridable_projections,
+            selected_modules: selected_modules.cloned(),
         })
     }
 
@@ -325,7 +398,17 @@ impl<'a> ParsedWrite<'a> {
                 &[("v0", schema.names.alias(&column.name)?.to_owned())],
             ));
         }
-        link_projections::reject_user_writes(&mut **tx, schema.id, data).await?;
+        if let Some(column) = schema
+            .non_overridable_projections
+            .iter()
+            .find(|column| data.contains_key(*column))
+        {
+            return Err(crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-4cd5edf2259e",
+                &[("v0", schema.names.alias(column)?.to_owned())],
+            ));
+        }
         if let Some(link) = schema.mappings.iter().find(|column| {
             column.generated_role.as_deref() == Some(companion_role::CONVERSION)
                 && data.contains_key(&column.physical_name)
@@ -447,10 +530,22 @@ impl<'a> ParsedWrite<'a> {
                 assertions.insert(name.clone(), value);
             }
         }
-        let mut links = link_projections::resolve_writes_with_versions(
-            tx, schema.id, &self.data, previous, accepted,
-        )
-        .await?;
+        let mut links = if accepted.is_empty()
+            && !self
+                .data
+                .keys()
+                .any(|column| schema.link_columns.contains(column))
+        {
+            LinkWrites {
+                versions: Vec::new(),
+                projections: Vec::new(),
+            }
+        } else {
+            link_projections::resolve_writes_with_versions(
+                tx, schema.id, &self.data, previous, accepted,
+            )
+            .await?
+        };
         if let Some(plan) = terms {
             linked.restored.clone_from(&plan.positions);
             plan.prepare(&mut links, &self.data, previous.unwrap_or(&self.data))?;
@@ -479,10 +574,15 @@ impl<'a> ParsedWrite<'a> {
                     value_overrides::overridden_columns(&mut **tx, schema.id, row.id).await?,
                 );
             }
-            stored_copies =
-                link_projections::stored_copies(&mut **tx, schema.id, &schema.copies, &[row.id])
-                    .await?
-                    .remove(&row.id);
+            stored_copies = link_projections::stored_copies_with_source(
+                &mut **tx,
+                schema.id,
+                &schema.source,
+                &schema.copies,
+                &[row.id],
+            )
+            .await?
+            .remove(&row.id);
         }
         let mut overrides = Vec::new();
         let (copies, manual_copies) = link_projections::settle_overrides(
@@ -686,27 +786,33 @@ impl RowWrite<'_> {
         options: Option<&ModuleRowOptions>,
     ) -> Result<(), Status> {
         let previous = self.existing.map(|stored| stored.data);
-        capabilities::registry()
-            .row(
-                tx,
-                RowPhase::BeforeWrite,
-                &RowContext {
-                    table,
-                    mutation: if previous.is_some() {
-                        RowMutation::Update
-                    } else {
-                        RowMutation::Insert
-                    },
-                    result_refresh: false,
-                    record_id: self.existing.map(|stored| stored.id),
-                    revision: self.existing.map_or(0, |stored| stored.revision),
-                    actor_id: actor,
-                    previous,
-                    changes: Some(&self.changes),
-                    options,
-                },
-            )
-            .await?;
+        let context = RowContext {
+            table,
+            mutation: if previous.is_some() {
+                RowMutation::Update
+            } else {
+                RowMutation::Insert
+            },
+            result_refresh: false,
+            record_id: self.existing.map(|stored| stored.id),
+            revision: self.existing.map_or(0, |stored| stored.revision),
+            actor_id: actor,
+            previous,
+            changes: Some(&self.changes),
+            options,
+        };
+        match &self.schema.selected_modules {
+            Some(selected) => {
+                capabilities::registry()
+                    .row_selected(selected, tx, RowPhase::BeforeWrite, &context)
+                    .await?;
+            }
+            None => {
+                capabilities::registry()
+                    .row(tx, RowPhase::BeforeWrite, &context)
+                    .await?;
+            }
+        }
         Ok(())
     }
 

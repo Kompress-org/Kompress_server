@@ -94,6 +94,7 @@ struct LinkMetadata {
     projections: Vec<ProjectionMetadata>,
 }
 
+#[allow(dead_code)]
 pub(crate) async fn reject_user_writes(
     pool: impl sqlx::PgExecutor<'_>,
     table_definition_id: i64,
@@ -211,9 +212,34 @@ pub(crate) async fn resolve_writes_with_versions(
 
         let target_version = match target_row_id {
             Some(row_id) => {
-                let source =
+                let needs_row_money = link
+                    .projections
+                    .iter()
+                    .any(|projection| projection.row_currency.is_row_money());
+                let source = if link.projections.is_empty() {
+                    crate::catalog::shared::table_source::load_physical(
+                        &mut **tx,
+                        link.target_table_id,
+                    )
+                    .await?
+                } else if needs_row_money {
                     crate::catalog::shared::table_source::load(&mut **tx, link.target_table_id)
-                        .await?;
+                        .await?
+                } else {
+                    let mut needed = Vec::with_capacity(link.projections.len() * 2);
+                    for projection in &link.projections {
+                        needed.push(projection.source_physical_name.as_str());
+                        if let Some(version) = &projection.source_version_column {
+                            needed.push(version.as_str());
+                        }
+                    }
+                    crate::catalog::shared::link_paths::load_columns(
+                        &mut **tx,
+                        link.target_table_id,
+                        &needed,
+                    )
+                    .await?
+                };
                 if !unchanged && source.has_retirement_columns() {
                     // `retire_row` locks the target `FOR UPDATE` in `open_row`, which conflicts
                     // with `FOR KEY SHARE`, while keeping `FOR KEY SHARE` compatible with
@@ -283,12 +309,26 @@ pub(crate) async fn resolve_writes_with_versions(
                         format!("source_row.{column}")
                     }
                 };
-                let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
-                    &mut **tx, link.target_table_id, &[],
-                ).await.map_err(crate::error::internal)?;
-                let currency_sources = crate::column_types::row_currency::CurrencySources::load(
-                    &mut **tx, link.target_table_id, &mappings,
-                ).await?;
+                let needs_pin_mappings = position
+                    .as_ref()
+                    .is_some_and(|pin| !pin.cells.is_empty())
+                    && link.projections.iter().any(|projection| {
+                        projection.mode == common::proto::kompress::table_definition::LinkMode::Copied
+                    });
+                let mappings = if needs_row_money || needs_pin_mappings {
+                    crate::catalog::shared::column_mapping::load_table_column_mappings(
+                        &mut **tx, link.target_table_id, &[],
+                    ).await.map_err(crate::error::internal)?
+                } else {
+                    Vec::new()
+                };
+                let currency_sources = if needs_row_money {
+                    crate::column_types::row_currency::CurrencySources::load(
+                        &mut **tx, link.target_table_id, &mappings,
+                    ).await?
+                } else {
+                    crate::column_types::row_currency::CurrencySources::default()
+                };
                 let source_alias = if inherited.is_some() && history { "saved_row." } else { "source_row." };
                 let selections = link
                     .projections
@@ -709,6 +749,19 @@ pub(crate) async fn stored_copies(
         return Ok(HashMap::new());
     }
     let source = crate::catalog::shared::table_source::load(&mut *connection, table_definition_id).await?;
+    stored_copies_with_source(connection, table_definition_id, &source, values, row_ids).await
+}
+
+pub(crate) async fn stored_copies_with_source(
+    connection: &mut sqlx::PgConnection,
+    table_definition_id: i64,
+    source: &crate::catalog::shared::table_source::TableSource,
+    values: &[OverridableValue],
+    row_ids: &[i64],
+) -> Result<HashMap<i64, HashMap<String, StoredCopy>>, Status> {
+    if values.is_empty() || row_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
     let relation = source
         .overrides_sql()
         .ok_or_else(|| crate::error::internal("Overridable linked values have no override source"))?;

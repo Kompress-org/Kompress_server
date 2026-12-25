@@ -138,6 +138,7 @@ impl<'a> BoundWrite<'a> {
             revision: stored.revision,
             row: self.row,
             temporal: Vec::new(),
+            mutated_after_persist: false,
         })
     }
 
@@ -260,6 +261,7 @@ impl<'a> BoundWrite<'a> {
             revision,
             row,
             temporal: self.temporal,
+            mutated_after_persist: false,
         })
     }
 
@@ -274,6 +276,7 @@ impl<'a> BoundWrite<'a> {
             revision: stored.revision,
             row,
             temporal: Vec::new(),
+            mutated_after_persist: false,
         })
     }
 }
@@ -339,6 +342,7 @@ pub(in crate::tables_data::operations) struct StoredRow<'a> {
     pub revision: i64,
     row: RowWrite<'a>,
     temporal: Vec<(String, Option<RawTemporal>)>,
+    mutated_after_persist: bool,
 }
 
 /// The result to publish once the owning transaction commits. Batch,
@@ -420,6 +424,9 @@ impl StoredRow<'_> {
         let mut saves = BTreeMap::from([(key, save)]);
         let touched = live_results::Saving::follow(&mut saves, tx, changes, &balances, actor, review).await?;
         let save = saves.remove(&key).unwrap();
+        if !schema.deferred.is_empty() || !save.changed.is_empty() {
+            self.mutated_after_persist = true;
+        }
         self.row.complete(tx, self.id, save, table, actor, options).await?;
         Ok(touched)
     }
@@ -580,8 +587,18 @@ impl StoredRow<'_> {
         Ok(())
     }
 
+    pub async fn revision_before_callbacks(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> Result<i64, Status> {
+        if !self.mutated_after_persist {
+            return Ok(self.revision);
+        }
+        self.revision(tx).await
+    }
+
     pub async fn revision(&self, tx: &mut Transaction<'_, Postgres>) -> Result<i64, Status> {
-        Self::read_revision(tx, &self.row.schema.source.read_sql(), self.id).await
+        Self::read_revision(tx, &self.row.schema.base_read_sql, self.id).await
     }
 
     async fn read_revision(
@@ -701,7 +718,7 @@ impl ImportChanges {
             let result = async {
                 row.complete(tx, id, save, table, Some(actor), None).await?;
                 link_projections::verify_import_assertions(tx, &row.links.projections, pending.linked).await?;
-                let revision = StoredRow::read_revision(tx, &read, id).await?;
+                let revision = StoredRow::read_revision(tx, &schema.base_read_sql, id).await?;
                 live_results::run_callbacks(tx, &RowContext {
                     table, mutation: RowMutation::Insert, result_refresh: false, record_id: Some(id), revision,
                     actor_id: Some(actor), previous: None, changes: None, options: None,

@@ -344,12 +344,13 @@ async fn post_table_data_attempt(
 
     reject_system_table_rows_by_name(&mut **tx, schema_id, &table_name).await?;
 
+    let selected_modules = crate::capabilities::for_profile_on(&mut **tx, &profile_name).await?;
     let table_def = if let IncomingRow::Import { changes, .. } = &mut input
         && let Some(schema) = changes.schema.take()
     {
         schema
     } else {
-        WriteSchema::load(tx, &resolved).await?
+        WriteSchema::load_with_modules(tx, &resolved, Some(&selected_modules)).await?
     };
     let mut duplicate_terms = None;
     let mut restore_terms = None;
@@ -411,7 +412,8 @@ async fn post_table_data_attempt(
         qualified_table: &qualified_table,
     };
     crate::capabilities::registry()
-        .row_input(
+        .row_input_selected(
+            &selected_modules,
             &mut **tx,
             &mut crate::capabilities::RowInput {
                 reference_match,
@@ -460,7 +462,8 @@ async fn post_table_data_attempt(
     ).await?;
 
     let capability_state = crate::capabilities::registry()
-        .prepare_write(
+        .prepare_write_selected(
+            &selected_modules,
             &mut *tx,
             &mut crate::capabilities::RowInput {
                 reference_match,
@@ -610,9 +613,10 @@ async fn post_table_data_attempt(
             return Ok(PostTableDataResponse::default());
         }
     }
-    let row_revision = stored.revision(tx).await?;
-    let capability_output = super::live_results::after_write(
+    let row_revision = stored.revision_before_callbacks(tx).await?;
+    let capability_output = super::live_results::after_write_selected(
         tx,
+        Some(&selected_modules),
         &crate::capabilities::RowContext {
             table: capability_table,
             mutation: crate::capabilities::RowMutation::Insert,

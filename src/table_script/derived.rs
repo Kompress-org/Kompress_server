@@ -39,6 +39,7 @@ struct Link {
     linked_table_id: i64,
 }
 
+#[derive(Clone)]
 pub struct DerivedModel {
     pub columns: Vec<DerivedColumn>,
     metadata: Vec<Column>,
@@ -257,10 +258,14 @@ impl DependencyGraph {
             ).fetch_all(&mut **tx).await,
         }.map_err(crate::error::internal)?;
         let script_ids = scripts.iter().map(|script| script.id).collect::<Vec<_>>();
-        let raw_dependencies = sqlx::query!(
-            r#"SELECT script_id, dependency_type AS "dependency_type: DependencyKind", context_info, link_column_id, target_table_id FROM script_dependencies WHERE script_id = ANY($1) ORDER BY script_id, id"#,
-            script_ids.as_slice(),
-        ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        let raw_dependencies = if script_ids.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query!(
+                r#"SELECT script_id, dependency_type AS "dependency_type: DependencyKind", context_info, link_column_id, target_table_id FROM script_dependencies WHERE script_id = ANY($1) ORDER BY script_id, id"#,
+                script_ids.as_slice(),
+            ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?
+        };
         let dependencies = raw_dependencies.into_iter().map(|row| {
             let context = row.context_info.ok_or_else(|| crate::error::internal("Script dependency is missing its context"))?;
             Ok(GraphDependency {
@@ -317,6 +322,143 @@ impl DependencyGraph {
             table_ids,
         ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         Ok(Self { tables, scripts, dependencies, projections, metadata, links, rules })
+    }
+
+    /// Loads only the parts of an owned graph needed to derive a single table's
+    /// write model and readers, reusing already-fetched scripts and mappings.
+    pub(crate) async fn load_owned_for_write(
+        tx: &mut Transaction<'_, Postgres>,
+        table_id: i64,
+        scripts: Vec<GraphScript>,
+        mappings: &[crate::catalog::shared::column_mapping::TableColumnMapping],
+        has_projections: bool,
+    ) -> Result<Self, Status> {
+        let script_ids = scripts.iter().map(|script| script.id).collect::<Vec<_>>();
+        let dependencies = if script_ids.is_empty() {
+            Vec::new()
+        } else {
+            let rows = sqlx::query_as::<
+                _,
+                (i64, DependencyKind, Option<serde_json::Value>, Option<i64>, i64),
+            >(
+                "SELECT script_id, dependency_type, context_info, link_column_id, target_table_id
+                 FROM script_dependencies
+                 WHERE script_id = ANY($1)
+                 ORDER BY script_id, id",
+            )
+            .bind(&script_ids)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?;
+            rows.into_iter()
+                .map(|(script_id, dependency_type, context_info, link_column_id, target_table_id)| {
+                    let context = context_info.ok_or_else(|| {
+                        crate::error::internal("Script dependency is missing its context")
+                    })?;
+                    Ok(GraphDependency {
+                        script_id,
+                        context: decode_dependency(dependency_type, context)?,
+                        link_column_id,
+                        target_table_id,
+                    })
+                })
+                .collect::<Result<Vec<_>, Status>>()?
+        };
+        let projections = if has_projections {
+            sqlx::query_as::<_, (i64, i64, i64)>(
+                "SELECT projection.output_column_id, projection.link_column_id, projection.source_column_id
+                 FROM table_definition_link_projections projection
+                 JOIN table_definition_columns output ON output.id = projection.output_column_id
+                 WHERE output.table_definition_id = $1",
+            )
+            .bind(table_id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?
+            .into_iter()
+            .map(|(output_column_id, link_column_id, source_column_id)| GraphProjection {
+                output_column_id,
+                link_column_id,
+                source_column_id,
+            })
+            .collect()
+        } else {
+            Vec::new()
+        };
+        let mut owners = vec![table_id];
+        owners.extend(dependencies.iter().map(|dependency| dependency.target_table_id));
+        let links: Vec<Link> = sqlx::query_as::<_, (i64, i64)>(
+            "SELECT column_id, linked_table_id
+             FROM table_definition_links
+             WHERE source_table_id = ANY($1)",
+        )
+        .bind(&owners)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?
+        .into_iter()
+        .map(|(column_id, linked_table_id)| Link {
+            column_id,
+            linked_table_id,
+        })
+        .collect();
+        owners.extend(links.iter().map(|link| link.linked_table_id));
+        let projection_ids = projections
+            .iter()
+            .flat_map(|projection| {
+                [
+                    projection.output_column_id,
+                    projection.link_column_id,
+                    projection.source_column_id,
+                ]
+            })
+            .collect::<Vec<_>>();
+        let needs_remote_columns =
+            owners.iter().any(|&owner| owner != table_id) || !projection_ids.is_empty();
+        let metadata = if needs_remote_columns {
+            sqlx::query_as::<_, (i64, i64, String, String)>(
+                "SELECT id, table_definition_id, physical_name, display_name
+                 FROM table_definition_columns
+                 WHERE (table_definition_id = ANY($1) AND child_link_column_id IS NULL)
+                    OR id = ANY($2)",
+            )
+            .bind(&owners)
+            .bind(&projection_ids)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(crate::error::internal)?
+            .into_iter()
+            .map(|(id, table_definition_id, physical_name, display_name)| Column {
+                id,
+                table_definition_id,
+                physical_name,
+                display_name,
+            })
+            .collect()
+        } else {
+            mappings
+                .iter()
+                .map(|mapping| Column {
+                    id: mapping.id,
+                    table_definition_id: table_id,
+                    physical_name: mapping.physical_name.clone(),
+                    display_name: mapping.display_name.clone(),
+                })
+                .collect()
+        };
+        Ok(Self {
+            tables: Vec::new(),
+            scripts,
+            dependencies,
+            projections,
+            metadata,
+            links,
+            rules: Vec::new(),
+        })
+    }
+
+    pub(crate) fn link_column_ids(&self) -> std::collections::HashSet<i64> {
+        self.links.iter().map(|link| link.column_id).collect()
     }
 
     pub(crate) fn model(&self, table_id: i64) -> Result<DerivedModel, Status> {

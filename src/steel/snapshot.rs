@@ -498,7 +498,12 @@ async fn load_linked_input(
         column,
     ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     let field_type = crate::table_definition::models::parse_field_type(&metadata.field_type)?;
-    let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
+    let needs_row_currency = field_type.is_money() && metadata.currency.is_none();
+    let source = if needs_row_currency {
+        crate::catalog::shared::table_source::load(&mut **tx, table_id).await?
+    } else {
+        crate::catalog::shared::link_paths::load_columns(&mut **tx, table_id, &[column]).await?
+    };
     // The script's result rests on this row, so it stays locked until the
     // write commits. The read source may be a subquery that cannot be locked;
     // the physical relation it reads is a table for every kind of table.
@@ -513,7 +518,7 @@ async fn load_linked_input(
         .await
         .map_err(crate::error::internal)?;
     }
-    let extra = if field_type.is_money() && metadata.currency.is_none() {
+    let extra = if needs_row_currency {
         let (sql, _) = row_currency::input_currency_sql(tx, table_id, column, "dependency.").await?;
         format!(", {sql} AS currency")
     } else {
@@ -546,13 +551,6 @@ async fn load_linked_input_at(
     version: i64,
     lock: bool,
 ) -> Result<Cell, Status> {
-    let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
-    if source.history() != crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions
-        && version == 1
-    {
-        // Without saved versions the first version is the live row.
-        return load_linked_input(tx, table_id, column, row_id, lock).await;
-    }
     let metadata = sqlx::query!(
         r#"SELECT c.field_type, c.currency, t.table_name
            FROM table_definition_columns c
@@ -562,8 +560,20 @@ async fn load_linked_input_at(
         column,
     ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     let field_type = crate::table_definition::models::parse_field_type(&metadata.field_type)?;
+    let needs_row_currency = field_type.is_money() && metadata.currency.is_none();
+    let source = if needs_row_currency {
+        crate::catalog::shared::table_source::load(&mut **tx, table_id).await?
+    } else {
+        crate::catalog::shared::link_paths::load_columns(&mut **tx, table_id, &[column]).await?
+    };
+    if source.history() != crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions
+        && version == 1
+    {
+        // Without saved versions the first version is the live row.
+        return load_linked_input(tx, table_id, column, row_id, lock).await;
+    }
     ensure_identifier(column, "physical column")?;
-    let extra = if field_type.is_money() && metadata.currency.is_none() {
+    let extra = if needs_row_currency {
         let (sql, _) = row_currency::input_currency_sql(tx, table_id, column, "frozen_row.").await?;
         format!(", {sql} AS currency")
     } else {

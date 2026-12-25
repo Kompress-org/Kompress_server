@@ -13,9 +13,27 @@ pub(in crate::tables_data::operations) async fn run(
     context: &RowContext<'_>,
     review: &mut super::Review<'_>,
 ) -> Result<Vec<ModuleWriteOutput>, Status> {
-    let mut output = capabilities::registry()
-        .row(tx, RowPhase::AfterWrite, context)
-        .await?;
+    run_with_selected(tx, None, context, review).await
+}
+
+async fn run_with_selected(
+    tx: &mut Transaction<'_, Postgres>,
+    selected: Option<&capabilities::CapabilityRegistry>,
+    context: &RowContext<'_>,
+    review: &mut super::Review<'_>,
+) -> Result<Vec<ModuleWriteOutput>, Status> {
+    let mut output = match selected {
+        Some(selected) => {
+            capabilities::registry()
+                .row_selected(selected, tx, RowPhase::AfterWrite, context)
+                .await?
+        }
+        None => {
+            capabilities::registry()
+                .row(tx, RowPhase::AfterWrite, context)
+                .await?
+        }
+    };
     for item in &mut output {
         if let ModuleWriteOutput::Sales(_, released) = item {
             super::unlock(tx, std::mem::take(released), context.actor_id, review).await?;
@@ -43,13 +61,14 @@ pub(in crate::tables_data::operations) async fn run(
     Ok(output)
 }
 
-pub(in crate::tables_data::operations) async fn after_write(
+pub(in crate::tables_data::operations) async fn after_write_selected(
     tx: &mut Transaction<'_, Postgres>,
+    selected: Option<&capabilities::CapabilityRegistry>,
     context: &RowContext<'_>,
     touched: &mut BTreeSet<TouchedTarget>,
     review: &mut super::Review<'_>,
 ) -> Result<Vec<ModuleWriteOutput>, Status> {
-    let output = run(tx, context, review).await?;
+    let output = run_with_selected(tx, selected, context, review).await?;
     let source = context.record_id.map(|id| (context.table.table_definition_id, id));
     touched.extend(super::follow(tx, Vec::new(), &BTreeSet::new(), context.actor_id, source, review).await?);
     Ok(output)
