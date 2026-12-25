@@ -90,17 +90,15 @@ async fn install(
 // For partial exports a connection travels with the local tables it uses.
 // Global references are shared, even when the profile is copied.
 fn included(def: &mut api::Connection, selected: &[i64]) -> Result<bool, Status> {
-    let mut local = false;
-    let mut included = false;
+    let mut included = true;
     references::visit(def, &mut |mut reference, _| {
         let table = reference.table()?;
         if !table.global {
-            local = true;
-            included |= selected.contains(&table.id);
+            included &= selected.contains(&table.id);
         }
         Ok(())
     })?;
-    Ok(!local || included)
+    Ok(included)
 }
 
 pub(in crate::modules::connect_tables) async fn copy(
@@ -245,6 +243,10 @@ impl BlueprintOperation for CreateConnection {
         let mut def = self.0.clone();
         references::visit(&mut def, &mut |mut reference, _| {
             let table = reference.table()?;
+            // The catalogue can resolve shared tables by name even outside this blueprint.
+            if table.global {
+                return Ok(());
+            }
             table.id = *context
                 .table_ids
                 .get(&(table.global, canonical_table_name(&table.name)))
