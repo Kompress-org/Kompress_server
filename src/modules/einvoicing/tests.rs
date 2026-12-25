@@ -261,6 +261,7 @@ pub(super) mod database {
             node("cbc:Note", "Note"),
             node("cbc:TaxPointDate", "Tax point date"),
             node("cbc:DocumentCurrencyCode", "Currency code"),
+            node("cbc:TaxCurrencyCode", "VAT currency code"),
             node("cbc:BuyerReference", "Buyer reference"),
             node("cac:OrderReference/cbc:ID", "Order reference"),
             node("cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID", "Original invoice number"),
@@ -313,6 +314,10 @@ pub(super) mod database {
                 "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cac:TaxScheme/cbc:ID",
                 "VAT",
             ),
+        ]);
+        nodes.extend([
+            node("cac:TaxTotal[2]/cbc:TaxAmount", "VAT in EUR"),
+            constant("cac:TaxTotal[2]/cbc:TaxAmount/@currencyID", "EUR"),
         ]);
         nodes.extend(amount(
             "cac:LegalMonetaryTotal/cbc:LineExtensionAmount",
@@ -417,7 +422,7 @@ pub(super) mod database {
         }
         for place in [
             "cac:TaxTotal/cbc:TaxAmount",
-            "cac:TaxTotal/cac:TaxSubtotal",
+            "cac:TaxTotal[1]/cac:TaxSubtotal",
             "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount",
             "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount",
             "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
@@ -623,7 +628,9 @@ pub(super) mod database {
                     link_mode: mode(copied.is_some()),
                     ..Default::default()
                 };
-                if *field_type == "money" {
+                if *name == "VAT in EUR" {
+                    column.currency = "EUR".into();
+                } else if *field_type == "money" {
                     column.row_currency = Some(currency());
                 }
                 if *field_type == "money" && *name != "Unit price" {
@@ -687,7 +694,7 @@ pub(super) mod database {
         copy("Original invoice number", "Original invoice", "Number", false);
         copy("Original issue date", "Original invoice", "Issue date", false);
         for name in ["Currency code", "Tax exclusive total", "Tax total", "Tax inclusive total",
-            "Due date", "Delivery date", "Payment means", "Seller", "Buyer"]
+            "VAT currency code", "VAT in EUR", "Due date", "Delivery date", "Payment means", "Seller", "Buyer"]
         {
             copy(name, "Original invoice", name, false);
         }
@@ -786,6 +793,8 @@ pub(super) mod database {
                 ("Tax exclusive total", "money"),
                 ("Tax total", "money"),
                 ("Tax inclusive total", "money"),
+                ("VAT currency code", "currency"),
+                ("VAT in EUR", "money"),
             ],
         )
         .await;
@@ -837,6 +846,8 @@ pub(super) mod database {
                 ("Tax exclusive total", "money"),
                 ("Tax total", "money"),
                 ("Tax inclusive total", "money"),
+                ("VAT currency code", "currency"),
+                ("VAT in EUR", "money"),
             ],
         )
         .await;
@@ -1808,13 +1819,27 @@ pub(super) mod database {
         ] {
             let invoice = fill_document_in(&db, profile, "2020123456", code).await;
             assert_eq!(values(&db, profile, "einvoices", invoice, &TOTALS).await, totals);
+            if code != "EUR" {
+                let xml = xml::export(&db, profile, &template, invoice).await.unwrap();
+                let format = super::Format::from_proto(&peppol_format()).unwrap();
+                assert!(!format.check(&super::parse(&xml).unwrap(), date(2027, 1, 5)).can_send());
+                try_type_over(&db, profile, "einvoices", invoice, &[
+                    ("VAT currency code", "EUR"), ("VAT in EUR", "1.25"),
+                ]).await.unwrap();
+            }
             let document = xml::export(&db, profile, &template, invoice).await.unwrap();
             if code == "EUR" {
                 assert_eq!(document, EXPECTED);
+            } else {
+                assert!(document.contains("<cbc:TaxCurrencyCode>EUR</cbc:TaxCurrencyCode>"));
+                assert!(document.contains(r#"<cbc:TaxAmount currencyID="EUR">1.25</cbc:TaxAmount>"#));
+                assert_eq!(document.matches("<cac:TaxTotal>").count(), 2);
+                let format = super::Format::from_proto(&peppol_format()).unwrap();
+                assert!(format.check(&super::parse(&document).unwrap(), date(2027, 1, 5)).can_send());
             }
             assert!(document.contains(&format!("<cbc:DocumentCurrencyCode>{code}</cbc:DocumentCurrencyCode>")));
             assert_eq!(document.matches(&format!(r#"currencyID="{code}""#)).count(), EXPECTED.matches("currencyID=").count());
-            assert_eq!(document.matches("currencyID=").count(), EXPECTED.matches("currencyID=").count());
+            assert_eq!(document.matches("currencyID=").count(), EXPECTED.matches("currencyID=").count() + usize::from(code != "EUR"));
             if std::env::var_os("KOMPRESS_PEPPOL_VALIDATORS").is_some() {
                 let report = LocalValidators::load(&pool).await.validate(&document).await.expect("offline validation").to_proto();
                 assert!(!report.issues.iter().any(|issue| issue.severity() == api::Severity::Error), "{code}: {report:?}");

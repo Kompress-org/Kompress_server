@@ -78,6 +78,9 @@ pub(super) async fn invoice(
     if case != Case::Invalid {
         fields.push(("Buyer reference", "SANDBOX"));
     }
+    if matches!(case, Case::Czk | Case::Jpy) {
+        fields.extend([("VAT currency code", "EUR"), ("VAT in EUR", if case == Case::Czk { "3.46" } else { "0.21" })]);
+    }
     if matches!(case, Case::Mixed | Case::Filled) {
         fields.extend([
             ("Note", "Ďakujeme"),
@@ -299,7 +302,12 @@ pub(super) async fn credit_note(db: &DatabaseContext, original: &Document, date:
 
 fn check_amounts(xml: &str, currency: &str, [net, tax, gross]: [&str; 3]) {
     assert!(xml.contains(&format!("<cbc:DocumentCurrencyCode>{currency}</cbc:DocumentCurrencyCode>")));
-    assert_eq!(xml.matches("currencyID=").count(), xml.matches(&format!(r#"currencyID="{currency}""#)).count());
+    let foreign = currency != "EUR";
+    assert_eq!(xml.matches("currencyID=").count(), xml.matches(&format!(r#"currencyID="{currency}""#)).count() + usize::from(foreign));
+    if foreign {
+        assert!(xml.contains("<cbc:TaxCurrencyCode>EUR</cbc:TaxCurrencyCode>"));
+        assert!(xml.contains(r#"<cbc:TaxAmount currencyID="EUR">"#));
+    }
     for (tag, amount) in [
         ("TaxExclusiveAmount", net),
         ("TaxAmount", tax),

@@ -179,7 +179,7 @@
               "severity": "error"
             },
             {
-              "path": "cac:TaxTotal/cac:TaxSubtotal",
+              "path": "cac:TaxTotal[1]/cac:TaxSubtotal",
               "required": true,
               "severity": "error"
             },
@@ -427,7 +427,7 @@
               "severity": "error"
             },
             {
-              "path": "cac:TaxTotal/cac:TaxSubtotal",
+              "path": "cac:TaxTotal[1]/cac:TaxSubtotal",
               "required": true,
               "severity": "error"
             },
@@ -694,7 +694,7 @@
               "severity": "error"
             },
             {
-              "path": "cac:TaxTotal/cac:TaxSubtotal",
+              "path": "cac:TaxTotal[1]/cac:TaxSubtotal",
               "required": true,
               "severity": "error"
             },
@@ -910,6 +910,10 @@
             "path": "cbc:DocumentCurrencyCode"
           },
           {
+            "column": "VAT currency code",
+            "path": "cbc:TaxCurrencyCode"
+          },
+          {
             "column": "Buyer reference",
             "path": "cbc:BuyerReference"
           },
@@ -1104,6 +1108,14 @@
             "value": "VAT"
           },
           {
+            "column": "VAT in EUR",
+            "path": "cac:TaxTotal[2]/cbc:TaxAmount"
+          },
+          {
+            "path": "cac:TaxTotal[2]/cbc:TaxAmount/@currencyID",
+            "value": "EUR"
+          },
+          {
             "column": "Tax exclusive total",
             "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount"
           },
@@ -1251,6 +1263,10 @@
           {
             "column": "Currency code",
             "path": "cbc:DocumentCurrencyCode"
+          },
+          {
+            "column": "VAT currency code",
+            "path": "cbc:TaxCurrencyCode"
           },
           {
             "column": "Buyer reference",
@@ -1424,6 +1440,14 @@
             "value": "VAT"
           },
           {
+            "column": "VAT in EUR",
+            "path": "cac:TaxTotal[2]/cbc:TaxAmount"
+          },
+          {
+            "path": "cac:TaxTotal[2]/cbc:TaxAmount/@currencyID",
+            "value": "EUR"
+          },
+          {
             "column": "Tax exclusive total",
             "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount"
           },
@@ -1574,6 +1598,10 @@
           {
             "column": "Currency code",
             "path": "cbc:DocumentCurrencyCode"
+          },
+          {
+            "column": "VAT currency code",
+            "path": "cbc:TaxCurrencyCode"
           },
           {
             "column": "Buyer reference",
@@ -1768,6 +1796,14 @@
             "value": "VAT"
           },
           {
+            "column": "VAT in EUR",
+            "path": "cac:TaxTotal[2]/cbc:TaxAmount"
+          },
+          {
+            "path": "cac:TaxTotal[2]/cbc:TaxAmount/@currencyID",
+            "value": "EUR"
+          },
+          {
             "column": "Tax exclusive total",
             "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount"
           },
@@ -1932,6 +1968,22 @@
             "source_column": "Tax inclusive total"
           },
           "name": "Tax inclusive total"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "VAT currency code"
+          },
+          "name": "VAT currency code"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "VAT in EUR"
+          },
+          "name": "VAT in EUR"
         },
         {
           "linked_value": {
@@ -2469,6 +2521,16 @@
           }
         },
         {
+          "field_type": "currency",
+          "name": "VAT currency code"
+        },
+        {
+          "currency": "EUR",
+          "field_type": "money",
+          "name": "VAT in EUR",
+          "rounding": "half_up"
+        },
+        {
           "linked_value": {
             "link_column": "Original invoice",
             "mode": "Copied",
@@ -3004,6 +3066,16 @@
               }
             }
           }
+        },
+        {
+          "field_type": "currency",
+          "name": "VAT currency code"
+        },
+        {
+          "currency": "EUR",
+          "field_type": "money",
+          "name": "VAT in EUR",
+          "rounding": "half_up"
         },
         {
           "linked_value": {

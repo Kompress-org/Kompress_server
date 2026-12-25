@@ -9,6 +9,8 @@ use crate::modules::xml::XmlElement;
 use crate::modules::xml::path::{Name, Namespaces};
 use crate::modules::xml::query::Query;
 
+mod tax;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Severity {
@@ -253,6 +255,7 @@ impl Format {
         if let Some(issue) = super::presets::peppol_reference_issue(document) {
             issues.push(issue);
         }
+        tax::check(document, &mut issues);
         let due_date = self.deadline.as_ref().and_then(|deadline| {
             let value = deadline
                 .values(document)
