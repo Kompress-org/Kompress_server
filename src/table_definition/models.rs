@@ -147,6 +147,11 @@ pub struct ColumnDeclaration {
 }
 
 impl ColumnDeclaration {
+    // The source profile owns the type of a live linked value.
+    pub(crate) fn is_lookup_value(&self) -> bool {
+        self.linked_value.as_ref().is_some_and(|link| link.mode == LinkMode::Lookup as i32 && !link.overridable)
+    }
+
     /// A column the server declares itself, with no rounding, ledger,
     /// currency or linked value.
     pub fn new(name: impl Into<String>, field_type: impl Into<FieldType>) -> Self {

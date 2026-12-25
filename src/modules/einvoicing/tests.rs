@@ -315,6 +315,9 @@ pub(super) mod database {
             ],
             ..Default::default()
         }).await.unwrap();
+        let blueprint = export_blueprint(&db, PROFILE).await;
+        import_blueprint(&db, "next_year", &blueprint, writer.actor).await;
+        let other = insert(&db, "next_year", "invoices_for_year", &[("Bill", &invoice.to_string())]).await;
         let link = insert(&db, PROFILE, "invoices_for_year", &[("Bill", &invoice.to_string())]).await;
         let status = async || values(&db, PROFILE, "invoices_for_year", link, &["Current status"]).await;
         assert_eq!(status().await, ["draft"]);
@@ -324,6 +327,7 @@ pub(super) mod database {
         ).await.unwrap();
         tx.commit().await.unwrap();
         assert_eq!(status().await, ["locked"]);
+        assert_eq!(values(&db, "next_year", "invoices_for_year", other, &["Current status"]).await, ["locked"]);
     }
 
     #[sqlx::test(migrations = false)]
