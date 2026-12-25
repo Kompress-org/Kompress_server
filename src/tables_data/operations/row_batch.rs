@@ -54,6 +54,10 @@ impl<'a> RowBatch<'a> {
         &mut self.tx
     }
 
+    pub(crate) fn transaction(&mut self) -> &mut Transaction<'static, Postgres> {
+        &mut self.tx
+    }
+
     pub(crate) async fn insert(&mut self, insert: TransactionalInsert<'_>) -> Result<i64, Status> {
         let profile_name = insert.profile_name.clone();
         let table_name = insert.table_name.clone();
@@ -131,9 +135,20 @@ impl<'a> RowBatch<'a> {
         Ok(())
     }
 
-    pub(crate) async fn commit(mut self) -> Result<(), Status> {
+    pub(crate) async fn commit(self) -> Result<(), Status> {
+        self.finish(None).await
+    }
+
+    pub(crate) async fn finish(
+        mut self,
+        change: Option<crate::catalog::shared::read_plan_cache::SchemaChange>,
+    ) -> Result<(), Status> {
         self.options.values().rows_written(&mut self.tx).await?;
-        write_transaction::commit(self.tx, self.actor).await?;
+        if let Some(change) = change {
+            write_transaction::commit_schema(self.tx, self.actor, change).await?;
+        } else {
+            write_transaction::commit(self.tx, self.actor).await?;
+        }
         for command in self.written {
             notify_indexer(self.indexer, command);
         }
