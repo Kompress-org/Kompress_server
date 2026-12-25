@@ -1348,7 +1348,7 @@ pub(crate) async fn owned_child_links(
     }).collect())
 }
 
-async fn stored_parent(
+pub(super) async fn stored_parent(
     tx: &mut Transaction<'_, Postgres>,
     source: &TableSource,
     link_column: &str,

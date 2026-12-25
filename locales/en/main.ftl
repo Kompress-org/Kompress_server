@@ -2791,6 +2791,7 @@ server-duplicate-stale = The source or one of its linked records changed. Review
 server-duplicate-unsupported = Only ordinary records with a valid ownership tree can be duplicated.
 server-duplicate-hidden = You do not have permission to review all the fields in this duplicate.
 server-duplicate-limit = The duplicate would contain more than { $limit } records. No records were created.
+server-duplicate-required-link = Cannot copy “{ $table }”. The required link “{ $column }” has no available target in the copy.
 server-duplicate-input = The field “{ $column }” cannot be edited when duplicating this record.
 server-lookup-retarget = Unlock the record before changing the link “{ $column }”.
 server-owner-required = Each live row must link to an existing owner. Fill in missing links before enabling ownership.
