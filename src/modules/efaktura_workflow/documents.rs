@@ -204,10 +204,23 @@ pub(super) fn take(x: &mut Run<'_>) -> Result<()> {
     }
     let row = x.row(source, id)?.clone();
     for k in ["Seller", "Buyer"] {
-        if x.value(&row, k)?.link_id().is_none() {
+        if r.received > 0 && x.value(&row, k)?.link_id().is_none() {
+            let address = x.value(&row, &format!("{k} electronic address"))?;
+            let scheme = x.value(&row, &format!("{k} electronic address scheme"))?;
+            let mut candidates = vec![];
+            for party in x.rows(PARTIES)? {
+                if !address.is_empty()
+                    && !scheme.is_empty()
+                    && x.value(party, "Electronic address")? == address
+                    && x.value(party, "Electronic address scheme")? == scheme
+                {
+                    candidates.push(party.id);
+                }
+            }
             x.plan.questions.push(Question {
                 key: k.into(),
-                input: k.into(),
+                input: x.value(&row, &format!("{k} name"))?.to_string(),
+                candidates,
                 table: Some(role(PARTIES)),
                 ..Default::default()
             });
@@ -219,6 +232,7 @@ pub(super) fn take(x: &mut Run<'_>) -> Result<()> {
     let doc = invoice::document(&x.c, &row, r.sent > 0, x.own()?, "")?;
     x.plan.rows.push(doc);
     if r.sent > 0 && r.order > 0 {
+        x.data.row(need(&x.s.orders)?.id, r.order)?;
         x.add(ORDERS, &[("Order", link(r.order)), ("Sent", link(r.sent))])?;
     }
     Ok(())

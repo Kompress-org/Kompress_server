@@ -183,8 +183,12 @@ pub(super) async fn attempt(
         Action::Take => {
             access(&[if r.sent > 0 { SENT } else { RECEIVED }, PAIRS], &[])?;
             access(&[DOCS], &[INSERT])?;
+            if r.received > 0 {
+                access(&[PARTIES], &[])?;
+            }
             if r.order > 0 {
                 access(&[ORDERS], &[INSERT])?;
+                reads.insert(need(&s.orders)?.id);
             }
         }
         Action::Pay | Action::Offset => {
