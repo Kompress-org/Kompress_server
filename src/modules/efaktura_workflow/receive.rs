@@ -23,6 +23,9 @@ pub(super) fn build(s: &mut api::Settings) -> Result<()> {
     };
     for (step, field, input) in [
         (&mut card, &h.card_date, "date"),
+        (&mut card, &h.card_rate, "rate"),
+        (&mut card, &h.card_supplier, "supplier"),
+        (&mut card, &h.card_number, "card"),
         (&mut receipt, &h.receipt_date, "date"),
     ] {
         if let Some(c) = field {
@@ -45,124 +48,247 @@ pub(super) fn build(s: &mut api::Settings) -> Result<()> {
     });
     Ok(())
 }
-pub(super) fn run(x: &mut Run<'_>) -> Result<()> {
-    let r = x.r;
-    let line = x.row(INLINES, r.line)?;
-    let id = x.value(line, "Invoice")?.link_id().ok_or_else(invalid)?;
-    let doc = x
-        .linked(DOCS, "Received", id)?
-        .first()
-        .copied()
-        .ok_or_else(invalid)?;
-    if x.value(doc, "Year")? != text(&r.profile) || !x.linked(GOODS, "Line", r.line)?.is_empty() {
-        return Err(invalid());
-    }
-    let source = x.row(RECEIVED, id)?;
-    let supplier = x.value(source, "Seller")?.link_id().ok_or_else(invalid)?;
-    let mut key = x.value(line, "Seller item ID")?;
-    if key.is_empty() {
-        key = x.value(line, "Item")?
-    }
-    let mut item = r.item;
-    let mut units = if r.units.is_empty() {
-        rust_decimal::Decimal::ONE
+fn key(x: &Run<'_>, line: &Record) -> Result<Cell> {
+    let id = x.value(line, "Seller item ID")?;
+    if id.is_empty() {
+        x.value(line, "Item")
     } else {
-        common::decimal::parse_decimal_exact(&r.units).map_err(|_| invalid())?
-    };
-    let mut known = false;
-    for row in x.linked(ITEMS, "Supplier", supplier)? {
-        if x.value(row, "Supplier item")? == key {
-            item = x.value(row, "Item")?.link_id().ok_or_else(invalid)?;
-            if let Cell::Decimal(n) = x.value(row, "Quantity in one piece")? {
-                units = n
-            }
-            known = true;
-            break;
+        Ok(id)
+    }
+}
+fn remembered<'a>(x: &'a Run<'_>, supplier: i64, line: &Record) -> Result<Option<&'a Record>> {
+    let id = key(x, line)?;
+    for item in x.linked(ITEMS, "Supplier", supplier)? {
+        if x.value(item, "Supplier item")? == id {
+            return Ok(Some(item));
         }
     }
-    let h = need(&x.s.warehouse)?;
-    let items = x.data.rows(need(&x.s.items)?.id)?;
-    let mut choices = vec![];
-    for row in items {
-        let label = row.read(need(&h.item_name)?)?.to_string();
-        choices.push(api::Party {
-            id: row.id,
-            name: label,
-            paired: 0,
-        });
+    Ok(None)
+}
+pub(super) fn pending(x: &Run<'_>, document: &Record) -> Result<bool> {
+    let Some(supplier) = x.value(document, "Seller")?.link_id() else {
+        return Ok(false);
+    };
+    for line in x.linked(INLINES, "Invoice", document.id)? {
+        if !x.linked(GOODS, "Line", line.id)?.is_empty() {
+            continue;
+        }
+        if let Some(item) = remembered(x, supplier, line)?
+            && x.value(item, "Item")?.is_empty()
+        {
+            continue;
+        }
+        return Ok(true);
     }
-    let name = x.value(line, "Item")?.to_string();
-    if item == 0 && !r.apply {
-        item = choices
-            .iter()
-            .find(|p| p.name.eq_ignore_ascii_case(&name))
-            .map_or(0, |p| p.id);
+    Ok(false)
+}
+pub(super) fn run(x: &mut Run<'_>) -> Result<()> {
+    let r = x.r;
+    let doc = x.row(DOCS, r.document)?.clone();
+    if x.value(&doc, "Year")? != text(&r.profile) {
+        return Err(invalid());
     }
-    if item == 0 {
-        x.out.firms = choices;
-        x.out.units = units.to_string();
-        x.plan.questions.push(Question {
-            input: name,
-            key: "item".into(),
+    let id = x.value(&doc, "Received")?.link_id().ok_or_else(invalid)?;
+    let source = x.row(RECEIVED, id)?.clone();
+    let supplier = x.value(&source, "Seller")?.link_id().ok_or_else(invalid)?;
+    let mut firm = x
+        .linked(PAIRS, "eFaktúra firm", supplier)?
+        .first()
+        .and_then(|row| x.value(row, "Firm").ok()?.link_id());
+    let paired = firm.is_some();
+    let h = need(&x.s.warehouse)?.clone();
+    if !paired && h.card_supplier.is_some() {
+        let mut matches = vec![];
+        let mut firms = vec![];
+        for row in x.data.rows(need(&x.s.firms)?.id)? {
+            if !x.linked(PAIRS, "Firm", row.id)?.is_empty() {
+                continue;
+            }
+            if firms::matches(x, row)?.contains(&supplier) {
+                matches.push(row.id);
+            }
+            firms.push(api::Party {
+                id: row.id,
+                name: row.read(need(&need(&x.s.starter)?.firm_name)?)?.to_string(),
+                ..Default::default()
+            });
+        }
+        if r.party > 0 && firms.iter().any(|f| f.id == r.party) {
+            firm = Some(r.party);
+        } else if let [only] = matches.as_slice() {
+            firm = Some(*only);
+        }
+        if firm.is_none() {
+            x.out.parties = firms;
+        }
+    }
+    let mut numbers = Sequence::default();
+    if let Some(column) = &h.card_number {
+        for row in x.data.rows(need(&column.table)?.id)? {
+            numbers.see(&row.read(column)?.to_string());
+        }
+    }
+    for item in x.data.rows(need(&x.s.items)?.id)? {
+        x.out.items.push(api::Party {
+            id: item.id,
+            name: item.read(need(&h.item_name)?)?.to_string(),
             ..Default::default()
         });
-        return Ok(());
     }
-    if units <= rust_decimal::Decimal::ZERO || !items.iter().any(|v| v.id == item) {
-        return Err(invalid());
-    }
-    let Cell::Decimal(q) = x.value(line, "Quantity")? else {
-        return Err(invalid());
-    };
-    let Cell::Money(price) = x.value(line, "Unit price")? else {
-        return Err(invalid());
-    };
-    let base = match x.value(line, "Price base quantity")? {
-        Cell::Decimal(q) => q,
-        _ => 1.into(),
-    };
-    let price = IsoMoney::from_decimal(
-        price
-            .amount()
-            .checked_div(units.checked_mul(base).ok_or_else(invalid)?)
-            .ok_or_else(invalid)?,
-        price.currency(),
-    );
-    let mut answers = Answers::default();
-    for (k, v) in [
-        (
-            "quantity",
-            Cell::Decimal(q.checked_mul(units).ok_or_else(invalid)?),
-        ),
-        ("price", Cell::Money(price)),
-        ("date", x.value(source, "Issue date")?),
-        ("number", x.value(source, "Number")?),
-        ("item", link(item)),
-    ] {
-        answers.values.insert(k.into(), v.to_proto());
-    }
-    let m = need(
-        &x.s.mappings
+    let mut seen = std::collections::BTreeSet::new();
+    let mut added = std::collections::BTreeMap::new();
+    let lines = x
+        .linked(INLINES, "Invoice", id)?
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut made_card = false;
+    for line in lines {
+        if !x.linked(GOODS, "Line", line.id)?.is_empty() {
+            continue;
+        }
+        let name = x.value(&line, "Item")?.to_string();
+        let qty = x.value(&line, "Quantity")?;
+        let known = remembered(x, supplier, &line)?;
+        let mut row = api::Goods {
+            line: line.id,
+            name: name.clone(),
+            quantity: qty.to_string(),
+            units: "1".into(),
+            ..Default::default()
+        };
+        if let Some(k) = known {
+            row.item = x.value(k, "Item")?.link_id().unwrap_or_default();
+            row.service = row.item == 0;
+            if let Cell::Decimal(n) = x.value(k, "Quantity in one piece")? {
+                row.units = n.to_string();
+            }
+        } else if let Some(item) = x
+            .out
+            .items
             .iter()
-            .find(|m| m.purpose() == api::Purpose::Goods)
-            .ok_or_else(invalid)?
-            .mapping,
-    )?;
-    x.plan = x.c.evaluate(&x.data, m, r.line, &answers)?;
-    x.out.item = item;
-    x.out.units = units.to_string();
-    x.out.firms = choices;
-    if !known {
+            .find(|i| i.name.eq_ignore_ascii_case(&name))
+        {
+            row.item = item.id;
+        }
+        let remember = known.is_none();
+        if let Some(pick) = r.goods.iter().find(|g| g.line == line.id) {
+            seen.insert(line.id);
+            row.item = pick.item;
+            row.service = pick.service;
+            row.units = pick.units.clone();
+            row.card = pick.card.clone();
+        } else if r.apply {
+            continue;
+        }
+        if !row.service && row.card.is_empty() {
+            row.card = numbers.next()?;
+        }
+        x.out.goods.push(row.clone());
+        if !r.apply || (!row.service && row.item == 0) {
+            continue;
+        }
+        let code = key(x, &line)?;
+        let mut receipt = Cell::Empty;
+        let mut units = rust_decimal::Decimal::ONE;
+        if !row.service {
+            units = common::decimal::parse_decimal_exact(&row.units).map_err(|_| invalid())?;
+            if !units.is_sign_positive()
+                || units.is_zero()
+                || !x.out.items.iter().any(|i| i.id == row.item)
+            {
+                return Err(invalid());
+            }
+            let Cell::Decimal(q) = qty else {
+                return Err(invalid());
+            };
+            let Cell::Money(price) = x.value(&line, "Unit price")? else {
+                return Err(invalid());
+            };
+            let base = match x.value(&line, "Price base quantity")? {
+                Cell::Decimal(q) => q,
+                _ => 1.into(),
+            };
+            let price = IsoMoney::from_decimal(
+                price
+                    .amount()
+                    .checked_div(units.checked_mul(base).ok_or_else(invalid)?)
+                    .ok_or_else(invalid)?,
+                price.currency(),
+            );
+            let mut answers = Answers::default();
+            for (k, v) in [
+                (
+                    "quantity",
+                    Cell::Decimal(q.checked_mul(units).ok_or_else(invalid)?),
+                ),
+                ("price", Cell::Money(price)),
+                ("date", x.value(&source, "Issue date")?),
+                ("number", x.value(&source, "Number")?),
+                ("item", link(row.item)),
+                ("card", text(&row.card)),
+                ("rate", x.value(&line, "VAT rate")?),
+                ("supplier", firm.map_or(Cell::Empty, link)),
+            ] {
+                answers.values.insert(k.into(), v.to_proto());
+            }
+            let m = need(
+                &x.s.mappings
+                    .iter()
+                    .find(|m| m.purpose() == api::Purpose::Goods)
+                    .ok_or_else(invalid)?
+                    .mapping,
+            )?;
+            let plan = x.c.evaluate(&x.data, m, line.id, &answers)?;
+            if !plan.questions.is_empty() {
+                return Err(invalid());
+            }
+            let first = x.plan.rows.len() as i64;
+            for mut part in plan.rows {
+                for v in part.cells.values_mut() {
+                    if let Some(i) = v.link_id().filter(|n| *n < 0) {
+                        *v = link(i - first);
+                    }
+                }
+                receipt = x.plan.push(part, false);
+            }
+            made_card = true;
+        }
+        let choice = if row.service {
+            Cell::Empty
+        } else {
+            link(row.item)
+        };
+        if remember {
+            if let Some(previous) = added.insert(code.to_string(), choice.clone()) {
+                if previous != choice {
+                    return Err(invalid());
+                }
+            } else {
+                x.add(
+                    ITEMS,
+                    &[
+                        ("Supplier", link(supplier)),
+                        ("Supplier item", code),
+                        ("Item", choice),
+                        ("Quantity in one piece", Cell::Decimal(units)),
+                    ],
+                )?;
+            }
+        }
+        x.add(GOODS, &[("Line", link(line.id)), ("Goods row", receipt)])?;
+    }
+    if seen.len() != r.goods.len() {
+        return Err(invalid());
+    }
+    if made_card
+        && !paired
+        && let Some(id) = firm
+    {
         x.add(
-            ITEMS,
-            &[
-                ("Supplier", link(supplier)),
-                ("Supplier item", key),
-                ("Item", link(item)),
-                ("Quantity in one piece", Cell::Decimal(units)),
-            ],
+            PAIRS,
+            &[("Firm", link(id)), ("eFaktúra firm", link(supplier))],
         )?;
     }
-    x.add(GOODS, &[("Line", link(r.line)), ("Goods row", link(-2))])?;
     Ok(())
 }

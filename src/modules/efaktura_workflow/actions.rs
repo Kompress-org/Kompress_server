@@ -196,7 +196,8 @@ pub(super) async fn attempt(
             access(&["received_seller_tax_ids"], &[])?;
         }
         Action::Receive => {
-            access(&[INLINES, RECEIVED, DOCS], &[])?;
+            access(&[INLINES, RECEIVED, DOCS, PARTIES], &[])?;
+            access(&[PAIRS], &[INSERT])?;
             access(&[ITEMS, GOODS], &[INSERT])?;
             let mut m = need(
                 &s.mappings
@@ -218,7 +219,7 @@ pub(super) async fn attempt(
                 return Err(invalid());
             }
             reads.extend(b.refs.tables);
-            reads.insert(need(&s.items)?.id);
+            reads.extend([need(&s.items)?.id, need(&s.firms)?.id]);
             writes.extend(b.refs.targets.into_iter().map(|t| (t, INSERT)));
         }
         Action::Book => {}
@@ -324,4 +325,24 @@ pub(super) fn problem(key: &'static str, label: impl ToString) -> tonic::Status 
         key,
         &[("v0", label.to_string())],
     )
+}
+#[derive(Default)]
+pub(super) struct Sequence {
+    max: u128,
+    width: usize,
+}
+impl Sequence {
+    pub fn see(&mut self, v: &str) {
+        if v.bytes().all(|c| c.is_ascii_digit())
+            && let Ok(n) = v.parse::<u128>()
+            && n >= self.max
+        {
+            self.max = n;
+            self.width = v.len();
+        }
+    }
+    pub fn next(&mut self) -> Result<String> {
+        self.max = self.max.checked_add(1).ok_or_else(invalid)?;
+        Ok(format!("{:0width$}", self.max, width = self.width))
+    }
 }

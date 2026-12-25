@@ -173,7 +173,7 @@ fn definitions(p: &str, s: &api::Settings) -> Result<Vec<Definition>> {
             vec![
                 required(reference("Supplier", "einvoice_adresar")),
                 required(field("Supplier item", "text")),
-                required(reference("Item", &need(&s.items)?.name)),
+                reference("Item", &need(&s.items)?.name),
                 field("Quantity in one piece", "numeric"),
             ],
             &["Supplier", "Supplier item"],
@@ -183,7 +183,7 @@ fn definitions(p: &str, s: &api::Settings) -> Result<Vec<Definition>> {
             false,
             vec![
                 unique(required(reference("Line", "received_lines"))),
-                required(reference("Goods row", &need(&s.receipts)?.name)),
+                reference("Goods row", &need(&s.receipts)?.name),
             ],
             &[],
         ),
