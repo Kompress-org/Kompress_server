@@ -35,8 +35,9 @@ For a Slovak supplier, Kompress blocks outgoing Billing invoices with
 
 For additional invoice and credit note types, see
 [Peppol BIS Billing § 12.1.1](https://docs.peppol.eu/poacc/billing/3.0/bis/).
-The optional local validator and the digital postman check type codes
-against the selected document profile.
+The [local validator](peppol_validation.md) checks type codes against the
+selected document profile during **Check**. The digital postman checks
+them again during **Send**.
 
 ## Increase an invoice or assign it to a factor
 

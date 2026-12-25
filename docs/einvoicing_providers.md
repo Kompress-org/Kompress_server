@@ -13,11 +13,13 @@ Both digital postmen must validate the exact XML before submission.
 
 ## Check, unlock and send
 
-Restore retired records before checking or sending them. **Check** locks a
-record that passes the Kompress checks, including its lines, VAT and firm
-details. If those checks fail, the draft stays editable. The optional local
-validator runs afterwards. Its Peppol findings are advisory and leave a
-checked record locked, even if both buyer and order references are missing.
+Restore retired records before checking or sending them. For outgoing
+Peppol Billing and Self-Billing, [set up a local validator](peppol_validation.md)
+before using **Check**. The validator runs on the server without contacting
+the digital postman. If it reports errors or no report is available, the
+draft stays editable. Resolve the problem and run **Check** again.
+Warnings are allowed. Once the checks pass, **Check** locks the record,
+including its lines, VAT and firm details.
 
 To change a checked record, use **Unlock**, review the old and new values
 and confirm. Check it again before sending. **Send** is a separate action
@@ -83,6 +85,8 @@ channels.
 Under **E-invoicing → Ready-made setups**, select **Apply** for
 [`sk-efaktura-peppol-bis3`](../src/modules/einvoicing/presets/sk_efaktura_peppol_bis3.json)
 once. Configure **eFaktúra** as above and confirm **Sandbox (simulated)**.
+[Enable and test the local validator](peppol_validation.md#set-up-and-test-in-kompress)
+for the sandbox too.
 Use **Record → New row** and **Save** in this order. The link picker uses
 saved record IDs for **Seller**, **Buyer**, **Invoice** and **VAT row**. Keep the IČO
 and invoice number in their own fields.
@@ -188,8 +192,8 @@ The SAPI-SK test service fills public demo credentials. Use only sample data.
 ## Provider validation before sending
 
 Table formulas calculate invoice amounts. Kompress checks the configured
-format and routing rules. Reviewers can also use [optional local checks](peppol_validation.md).
-The digital postman validates the exact XML before sending.
+format and routing rules. **Send** skips the local validator and asks the
+digital postman to validate the exact XML before submission.
 `CheckDocument` indicates when a provider check is required. Only **Send**
 transmits the full XML to the provider, even if the validation result blocks
 submission. Validation uses the same credentials as submission, consumes no

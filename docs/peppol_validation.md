@@ -1,13 +1,13 @@
-# Optional local Peppol checks
+# Local Peppol checks
 
-Kompress can run a trusted program on the server before contacting a digital
-postman. A local finding gives the reviewer an early chance to fix an invoice.
-The program cannot approve or block issuance, send a document or change
-routing rules. Every Peppol document still needs a [provider check](einvoicing_providers.md)
-before sending.
+For outgoing Peppol Billing and Self-Billing invoices and credit notes,
+**Check** requires a report from a trusted local validator on the server.
+An error or a missing report keeps an open draft editable. Warnings alone
+allow the record to lock if the other checks pass. **Send** still requires
+[validation by the digital postman](einvoicing_providers.md#provider-validation-before-sending).
 
 The [server integration](../src/modules/einvoicing/local_validation/) manages
-validator settings, tests programs and records reports. The optional
+validator settings, tests programs and returns reports. The
 `kompress-peppol-check` executable has its own Cargo workspace under
 `peppol-validator/` in the Kompress repository.
 
@@ -16,7 +16,8 @@ validator settings, tests programs and records reports. The optional
 Set `KOMPRESS_PEPPOL_VALIDATORS` in the server environment to the absolute
 paths of the primary validator and any backups, in order. Separate paths
 with the system path separator (`:` on Unix, `;` on Windows). Leave it
-unset to disable all local checks. An example for Linux follows.
+unset to disable all local checks. This prevents **Check** from locking
+outgoing Peppol Billing and Self-Billing drafts. An example for Linux follows.
 
 ```sh
 export KOMPRESS_PEPPOL_VALIDATORS=/opt/kompress/bin/kompress-peppol-check:/opt/other/bin/alternate-check
@@ -55,7 +56,7 @@ environment variable enables its programs in the listed order. Save even an
 unchanged selection to keep future host additions disabled until you select
 them. Once saved, only selected paths still in the host list can receive
 invoices. Disabling checks retains the saved order. If the server cannot
-read the selection, it skips local diagnostics.
+read the selection, no local report is available.
 
 The server tries the next selected program after a launch
 error, a crash, a timeout, a nonzero exit, or a stale, oversized or malformed
@@ -67,12 +68,16 @@ an empty list of issues means no findings.
 
 ## When the helper runs
 
-- `CheckDocument` checks the current XML locally. The report is advice and is
-  not stored.
-- `GetReceivedDocument` checks the original XML after the server verifies its
-  stored invoice review. The result appears only on that detail response.
-  Receiving, acknowledging, rechecking, deciding and posting use the existing
-  review history without invoking a helper.
+- `CheckDocument` returns the report for the current XML without storing it.
+  For outgoing Peppol Billing and Self-Billing, fix any reported errors and
+  run **Check** again. If no report is available, check the selection and
+  test the validators under **Admin → Invoice validation**. A failed check
+  leaves an existing lock or seal in place. For other formats the report
+  is advisory.
+- **Send** does not rerun the local validator. It submits the checked XML to
+  the digital postman for validation before delivery.
+- Receiving invoices and retrieving their original XML do not require a
+  local validator.
 
 ## Executable protocol
 
