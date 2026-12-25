@@ -34,6 +34,7 @@ struct ExistingTableDefinition {
 
 struct PreparedColumn {
     virtual_value: bool,
+    lookup: bool,
     display_name: String,
     field_type: FieldType,
     link_mode: common::proto::kompress::table_definition::LinkMode,
@@ -243,6 +244,8 @@ pub(crate) fn prepare_typed_add_columns(
     // provenance, and so may be named by the request like any other column.
     let aliases = GeneratedAliases::new(&request.generated_aliases)?;
     let ledger_postings = crate::ledgers::posting::declared(&columns, false)?;
+    let lookup_names = columns.iter().filter(|column| column.is_lookup_value())
+        .map(|column| column.name.clone()).collect::<HashSet<_>>();
     let virtual_names = columns.iter().filter(|column| column.linked_value.as_ref().is_some_and(|linked| !linked.overridable))
         .map(|column| column.name.clone()).collect::<HashSet<_>>();
     let requested_columns = expand_generated_columns(columns, &aliases)?;
@@ -291,6 +294,8 @@ pub(crate) fn prepare_typed_add_columns(
             None
         };
         columns.push(PreparedColumn {
+            lookup: lookup_names.contains(&display_name)
+                || generated_from.as_ref().is_some_and(|parent| lookup_names.contains(parent)),
             virtual_value: virtual_names.contains(&display_name)
                 || generated_from.as_ref().is_some_and(|parent| virtual_names.contains(parent)),
             display_name,
@@ -512,9 +517,8 @@ pub(crate) async fn execute_add_columns(
         prepared
             .columns
             .iter()
-            // The declaration already checked copied values. LOOKUP resolves
-            // the field type in the profile that owns the source column.
-            .filter(|column| !column.virtual_value)
+            // Only LOOKUP borrows the type from the source profile.
+            .filter(|column| !column.lookup)
             .map(|column| &column.field_type),
     )?;
 
