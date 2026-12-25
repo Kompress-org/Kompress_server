@@ -271,7 +271,7 @@ pub(super) fn pay(x: &mut Run<'_>) -> Result<()> {
         let other = x.row(DOCS, r.other_document)?;
         if doc.id == other.id
             || currency != x.value(other, "Currency code")?.to_string()
-            || x.value(other, "Firm")? != x.value(doc, "Firm")?
+            || !x.value(other, "Firm")?.same_value(&x.value(doc, "Firm")?)
         {
             return Err(invalid());
         }

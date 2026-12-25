@@ -283,8 +283,8 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>, who: &str) -> Res
             };
             let a = x.row(SENT, id)?;
             if x.value(a, "Type code")? != text("388")
-                || x.value(a, "Buyer")? != party
-                || x.value(a, "Seller")? != link(own)
+                || !x.value(a, "Buyer")?.same_value(&party)
+                || x.value(a, "Seller")?.link_id() != Some(own)
                 || status(x.value(a, "Status")?)? != Status::Issued
             {
                 continue;

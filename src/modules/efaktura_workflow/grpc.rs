@@ -55,10 +55,24 @@ impl api::workflow_server::Workflow for Service {
         if !installed {
             let parties = catalog.get(&table("einvoice_adresar", true))?.id;
             let role = rbac::role_of(&self.db, &r).await?;
-            let data = catalog
-                .snapshot(&mut c, &role, &[parties].into(), &[])
-                .await?;
+            let mut reads = [parties]
+                .into_iter()
+                .collect::<std::collections::HashSet<_>>();
+            let pairs = catalog.get(&table(PAIRS, true)).ok().map(|t| t.id);
+            reads.extend(pairs);
+            let data = catalog.snapshot(&mut c, &role, &reads, &[]).await?;
+            let mut seller = None;
+            if let Some(pairs) = pairs {
+                for row in data.rows(pairs)? {
+                    if catalog.read(row, "Our firm")? == Cell::Integer(1) {
+                        seller = catalog.read(row, "eFaktúra firm")?.link_id();
+                    }
+                }
+            }
             for row in data.rows(parties)? {
+                if seller.is_some_and(|id| id != row.id) {
+                    continue;
+                }
                 sellers.push(api::Party {
                     id: row.id,
                     name: catalog.read(row, "Nazov")?.to_string(),
