@@ -35,6 +35,10 @@ A correction (384) reuses the original invoice’s lines and VAT. The
 provider must have accepted the original before you can check and send
 the correction. A credit note has its own lines.
 
+See [Slovak VAT and advances](einvoicing_advances.md) for foreign currency
+invoices, tax point dates, payment receipts and deductions on final invoices.
+See [Invoice details](einvoicing_details.md) for additional billing fields.
+
 If the server stops after saving the provider’s answer, a background task
 retries the lock change and any missing archive entry about once a minute.
 Check, Send, Receive and Reconcile also retry these steps in the profile.
@@ -45,7 +49,7 @@ Check, Send, Receive and Reconcile also retry these steps in the profile.
    Apply the SK eFaktúra preset if you need the tables, format and XML
    mapping. Edit its unused **eFaktúra** channel or choose **Add channel**.
 2. Select **iPoštár** under **Access point**. For the preset use
-   **Peppol BIS Billing 3.0 (SK eFaktúra)** and **Peppol invoice**.
+   **Peppol BIS Billing 3.0 (SK eFaktúra 2027)** and **Peppol invoice**.
    The endpoint is fixed at `https://ipostar.app/api/v1`. Custom endpoints
    and headers are disabled for this connector.
 3. Generate an account REST key (`ipk_…`) in the iPoštár customer zone
