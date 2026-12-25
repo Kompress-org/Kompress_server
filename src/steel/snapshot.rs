@@ -3,7 +3,7 @@ use crate::table_script::validation::ScriptFieldTypePolicy;
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::table_script::dependencies::{AggregateOperation, DependencyKind};
 use common::money::MoneyRounding;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rust_decimal::Decimal;
 use sqlx::{Postgres, Row, Transaction};
@@ -498,7 +498,19 @@ async fn load_linked_input(
         column,
     ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     let field_type = crate::table_definition::models::parse_field_type(&metadata.field_type)?;
-    let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
+    let (extra, currency_col) = if field_type.is_money() && metadata.currency.is_none() {
+        let (sql, _, col) =
+            row_currency::input_currency_sql_with_column(tx, table_id, column, "dependency.")
+                .await?;
+        (format!(", {sql} AS currency"), col)
+    } else {
+        (String::new(), None)
+    };
+    let mut needed = vec![column];
+    if let Some(col) = currency_col.as_deref() {
+        needed.push(col);
+    }
+    let source = crate::catalog::shared::link_paths::load_columns(&mut **tx, table_id, &needed).await?;
     // The script's result rests on this row, so it stays locked until the
     // write commits. The read source may be a subquery that cannot be locked;
     // the physical relation it reads is a table for every kind of table.
@@ -513,12 +525,6 @@ async fn load_linked_input(
         .await
         .map_err(crate::error::internal)?;
     }
-    let extra = if field_type.is_money() && metadata.currency.is_none() {
-        let (sql, _) = row_currency::input_currency_sql(tx, table_id, column, "dependency.").await?;
-        format!(", {sql} AS currency")
-    } else {
-        String::new()
-    };
     let sql = dependency_column_sql(&source.read_sql(), column, read_cast(&field_type), &extra)?;
     let row = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(row_id).fetch_optional(&mut **tx)
         .await.map_err(crate::error::internal)?;
@@ -546,13 +552,6 @@ async fn load_linked_input_at(
     version: i64,
     lock: bool,
 ) -> Result<Cell, Status> {
-    let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
-    if source.history() != crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions
-        && version == 1
-    {
-        // Without saved versions the first version is the live row.
-        return load_linked_input(tx, table_id, column, row_id, lock).await;
-    }
     let metadata = sqlx::query!(
         r#"SELECT c.field_type, c.currency, t.table_name
            FROM table_definition_columns c
@@ -563,12 +562,25 @@ async fn load_linked_input_at(
     ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     let field_type = crate::table_definition::models::parse_field_type(&metadata.field_type)?;
     ensure_identifier(column, "physical column")?;
-    let extra = if field_type.is_money() && metadata.currency.is_none() {
-        let (sql, _) = row_currency::input_currency_sql(tx, table_id, column, "frozen_row.").await?;
-        format!(", {sql} AS currency")
+    let (extra, currency_col) = if field_type.is_money() && metadata.currency.is_none() {
+        let (sql, _, col) =
+            row_currency::input_currency_sql_with_column(tx, table_id, column, "frozen_row.")
+                .await?;
+        (format!(", {sql} AS currency"), col)
     } else {
-        String::new()
+        (String::new(), None)
     };
+    let mut needed = vec![column];
+    if let Some(col) = currency_col.as_deref() {
+        needed.push(col);
+    }
+    let source = crate::catalog::shared::link_paths::load_columns(&mut **tx, table_id, &needed).await?;
+    if source.history() != crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions
+        && version == 1
+    {
+        // Without saved versions the first version is the live row.
+        return load_linked_input(tx, table_id, column, row_id, lock).await;
+    }
     let row = if source.history() == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions {
         let at_version = crate::catalog::shared::link_paths::join_at_version(
             &source, table_id, "current_row", "$2::BIGINT", "frozen_row",
@@ -708,31 +720,73 @@ pub(crate) async fn aggregate_dependency_value(
         return empty_aggregate_value(operation, money_currency);
     };
 
+    let mut needed_columns: HashMap<&str, BTreeSet<String>> = HashMap::new();
+    needed_columns.entry(start_table).or_default();
+    for hop in query_path {
+        needed_columns.entry(hop.to_table.as_str()).or_default();
+        if hop.fk_source_table == hop.from_table {
+            needed_columns
+                .entry(hop.from_table.as_str())
+                .or_default()
+                .insert(hop.fk_column.clone());
+        } else {
+            needed_columns
+                .entry(hop.to_table.as_str())
+                .or_default()
+                .insert(hop.fk_column.clone());
+        }
+    }
+    if let Some(column) = column {
+        needed_columns
+            .entry(target_table)
+            .or_default()
+            .insert(column.to_owned());
+    }
+    let mut resolved_ids: HashMap<&str, i64> = HashMap::new();
+    let dynamic = if is_money_aggregate && currency.is_none() {
+        let target = crate::catalog::shared::table_resolution::resolve_visible_table(
+            &mut **tx, schema_name, target_table,
+        ).await?;
+        resolved_ids.insert(target_table, target.table_definition_id);
+        let (sql, display_name, needed_col) = row_currency::input_currency_sql_with_column(
+            tx,
+            target.table_definition_id,
+            column.unwrap_or_default(),
+            &format!("t{}.", query_path.len()),
+        )
+        .await?;
+        if let Some(col) = needed_col {
+            needed_columns.entry(target_table).or_default().insert(col);
+        }
+        Some((sql, display_name))
+    } else {
+        None
+    };
     let mut sources = HashMap::new();
     for table in
         std::iter::once(start_table).chain(query_path.iter().map(|hop| hop.to_table.as_str()))
     {
         if !sources.contains_key(table) {
-            sources.insert(
-                table.to_string(),
-                crate::catalog::shared::schema_qualifier::qualify_table_name_for_data(
-                    &mut **tx,
-                    schema_name,
-                    table,
-                )
-                .await?,
-            );
+            let table_id = match resolved_ids.get(table).copied() {
+                Some(id) => id,
+                None => {
+                    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
+                        &mut **tx, schema_name, table,
+                    )
+                    .await?;
+                    resolved_ids.insert(table, resolved.table_definition_id);
+                    resolved.table_definition_id
+                }
+            };
+            let cols = needed_columns
+                .get(table)
+                .map(|set| set.iter().map(String::as_str).collect::<Vec<_>>())
+                .unwrap_or_default();
+            let loaded = crate::catalog::shared::link_paths::load_columns(&mut **tx, table_id, &cols)
+                .await?;
+            sources.insert(table.to_string(), loaded.read_sql());
         }
     }
-    let dynamic = if is_money_aggregate && currency.is_none() {
-        let target = crate::catalog::shared::table_resolution::resolve_visible_table(
-            &mut **tx, schema_name, target_table,
-        ).await?;
-        Some(row_currency::input_currency_sql(tx, target.table_definition_id, column.unwrap_or_default(),
-            &format!("t{}.", query_path.len())).await?)
-    } else {
-        None
-    };
     let reachable = reachable_rows_sql(
         schema_name,
         start_table,

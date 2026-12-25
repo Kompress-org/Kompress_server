@@ -12,8 +12,8 @@ use super::order::Dirty;
 use super::super::write_pipeline::RateInput;
 use crate::column_types::exchange_rate::RateColumns;
 use crate::catalog::shared::link_reads::{self, LinkReads};
-use crate::catalog::shared::schema_qualifier::{qualify_table_name_for_data, quote_identifier};
-use crate::catalog::shared::{link_paths, table_source};
+use crate::catalog::shared::schema_qualifier::quote_identifier;
+use crate::catalog::shared::link_paths;
 use crate::error::internal;
 use crate::ledgers::ContributionOrigin;
 use crate::table_script::dependencies::{RelationshipHop, ScriptDependencyContext};
@@ -160,7 +160,11 @@ impl Readers {
         let Some(postings) = readers.postings.get(&work.output) else {
             return Ok(balances.into_iter().map(Change::balance).collect());
         };
-        let source = table_source::load(&mut **tx, table).await?;
+        let posting_links = postings
+            .iter()
+            .map(|posting| posting.link.as_str())
+            .collect::<Vec<_>>();
+        let source = link_paths::load_columns(&mut **tx, table, &posting_links).await?;
         for posting in postings {
             let target: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT {} FROM {} WHERE id = $1 AND NOT deleted",
@@ -523,14 +527,19 @@ impl LinkReader {
         tx: &mut Transaction<'_, Postgres>,
         targets: &BTreeSet<i64>,
     ) -> Result<BTreeSet<i64>, Status> {
-        let source = table_source::load(&mut **tx, self.table).await?;
+        let source = link_paths::load_columns(&mut **tx, self.table, &[self.link.as_str()]).await?;
         let rows: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT id FROM {} reader WHERE {} = ANY($1) AND NOT deleted AND {} IS NULL",
+            "SELECT id FROM {} reader WHERE {} = ANY($1) AND NOT deleted
+               AND NOT EXISTS (
+                   SELECT 1 FROM table_row_lookup_suspensions
+                   WHERE schema_id = $2 AND table_definition_id = $3 AND row_id = reader.id
+               )",
             source.read_sql(),
             quote_identifier(&self.link),
-            link_paths::suspension_sql(source.schema_id, self.table, "reader.id"),
         )))
         .bind(targets.iter().copied().collect::<Vec<_>>())
+        .bind(source.schema_id)
+        .bind(self.table)
         .fetch_all(&mut **tx)
         .await
         .map_err(internal)?;
@@ -583,11 +592,21 @@ impl SumReader {
             }
             let link = quote_identifier(&hop.fk_column);
             let sql = if leaves_by_link(hop) {
-                let from = qualify_table_name_for_data(&mut **tx, &self.owner_schema, &hop.from_table).await?;
+                let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
+                    &mut **tx, &self.owner_schema, &hop.from_table,
+                ).await?;
+                let from = link_paths::load_columns(
+                    &mut **tx, resolved.table_definition_id, &[hop.fk_column.as_str()],
+                ).await?.read_sql();
                 format!("SELECT id FROM {from} reached WHERE {link} = ANY($1) AND NOT deleted")
             } else {
                 // A row deleted by this change still names the row it left.
-                let to = qualify_table_name_for_data(&mut **tx, &self.owner_schema, &hop.to_table).await?;
+                let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
+                    &mut **tx, &self.owner_schema, &hop.to_table,
+                ).await?;
+                let to = link_paths::load_columns(
+                    &mut **tx, resolved.table_definition_id, &[hop.fk_column.as_str()],
+                ).await?.read_sql();
                 format!("SELECT {link} FROM {to} reached WHERE id = ANY($1) AND {link} IS NOT NULL")
             };
             let reached: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))

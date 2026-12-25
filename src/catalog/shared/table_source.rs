@@ -21,6 +21,29 @@ pub async fn load(executor: impl PgExecutor<'_>, table_id: i64) -> Result<TableS
     super::link_paths::load(executor, table_id, false, None).await
 }
 
+/// Loads table identity and module storage metadata without compiling link paths.
+/// Use only when the caller reads `physical_relation()`, `scope_predicate()`,
+/// `history()`, `has_retirement_columns()`, or `storage` and never needs
+/// virtual linked columns via `read_sql()` / `snapshot_sql()`.
+pub(crate) async fn load_physical(
+    executor: impl PgExecutor<'_>,
+    table_id: i64,
+) -> Result<TableSource, Status> {
+    let row = sqlx::query!(
+        r#"SELECT t.schema_id, s.name AS schema_name, t.table_name, b.storage AS "storage?"
+           FROM table_definitions t
+           JOIN schemas s ON s.id = t.schema_id
+           LEFT JOIN table_storage_bindings b ON b.table_definition_id = t.id
+           WHERE t.id = $1"#,
+        table_id,
+    )
+    .fetch_optional(executor)
+    .await
+    .map_err(crate::error::internal)?
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
+    from_metadata(row.schema_id, row.schema_name, row.table_name, row.storage)
+}
+
 /// Each table's declared storage in one query, without compiling the link
 /// paths [`load`] builds. A table without declared storage has no entry.
 pub(crate) async fn load_storage_by_table(

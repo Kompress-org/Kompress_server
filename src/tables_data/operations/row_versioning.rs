@@ -1077,7 +1077,14 @@ async fn load_incoming_links(
     .map_err(internal("load incoming links"))?;
     let mut links = Vec::with_capacity(rows.len());
     for row in rows {
-        let source = crate::catalog::shared::table_source::load(&mut **tx, row.source_id).await?;
+        let mode = crate::table_definition::models::parse_link_mode(row.mode)?;
+        let mut needed = vec![row.physical_name.as_str()];
+        if mode == common::proto::kompress::table_definition::LinkMode::Copied {
+            needed.push(row.version_column_name.as_str());
+        }
+        let source =
+            crate::catalog::shared::link_paths::load_columns(&mut **tx, row.source_id, &needed)
+                .await?;
         links.push(IncomingLink {
             schema: row.schema_name,
             read_source: source.read_sql(),
@@ -1086,7 +1093,7 @@ async fn load_incoming_links(
             column_id: row.column_id,
             link_column: row.physical_name,
             version_column: row.version_column_name,
-            mode: crate::table_definition::models::parse_link_mode(row.mode)?,
+            mode,
         });
     }
     Ok(links)

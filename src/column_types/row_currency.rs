@@ -543,6 +543,17 @@ pub(crate) async fn input_currency_sql(
     column: &str,
     qualifier: &str,
 ) -> Result<(String, String), Status> {
+    let (sql, display_name, _) =
+        input_currency_sql_with_column(connection, table_id, column, qualifier).await?;
+    Ok((sql, display_name))
+}
+
+pub(crate) async fn input_currency_sql_with_column(
+    connection: &mut sqlx::PgConnection,
+    table_id: i64,
+    column: &str,
+    qualifier: &str,
+) -> Result<(String, String, Option<String>), Status> {
     let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(
         &mut *connection, table_id, &[],
     ).await.map_err(crate::error::internal)?;
@@ -551,7 +562,17 @@ pub(crate) async fn input_currency_sql(
     let sources = CurrencySources::load(&mut *connection, table_id, std::slice::from_ref(mapping)).await?;
     let sql = currency_sql(&mapping.row_currency, qualifier, &sources)?
         .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-d733797fcba2"))?;
-    Ok((sql, mapping.display_name.clone()))
+    let needed = mapping
+        .row_currency
+        .stored_currency_column()
+        .map(str::to_owned)
+        .or_else(|| {
+            mapping
+                .row_currency
+                .amount_source()
+                .map(|source| source.link_column.clone())
+        });
+    Ok((sql, mapping.display_name.clone(), needed))
 }
 
 /// The read-only fields clients see source currencies under, with the key

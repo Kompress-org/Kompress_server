@@ -873,7 +873,7 @@ pub(crate) async fn guard_result_refresh(
     if policy.owner_link_column.is_none() {
         return Ok(None);
     }
-    let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
+    let source = crate::catalog::shared::table_source::load_physical(&mut **tx, table_id).await?;
     guard_stored_owners(tx, &source, table_id, policy, row_id).await
 }
 
@@ -1307,7 +1307,7 @@ pub(crate) async fn guard_owner_on_delete(
 ) -> Result<Option<OwnerChain>, Status> {
     let owners = guard_stored_owners(tx, source, table_id, policy, row_id).await?;
     for (child_id, _, column) in owned_child_links(tx, table_id, source.schema_id).await? {
-        let child = crate::catalog::shared::table_source::load(&mut **tx, child_id).await?;
+        let child = crate::catalog::shared::table_source::load_physical(&mut **tx, child_id).await?;
         let used: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS (SELECT 1 FROM {} WHERE {} = $1 AND NOT deleted AND {})",
             child.physical_relation(), quote(&column), child.scope_predicate(),
@@ -1469,7 +1469,7 @@ pub(crate) async fn open_rows(
         if !seen.insert(current) {
             return Err(crate::table_definition::lifecycle_policy::invalid_owner());
         }
-        let owner = crate::catalog::shared::table_source::load(&mut *tx, parent).await?;
+        let owner = crate::catalog::shared::table_source::load_physical(&mut *tx, parent).await?;
         let n = seen.len();
         from.push_str(&format!(
             " JOIN {} r{n} ON r{n}.id = r{}.{} AND NOT r{n}.deleted

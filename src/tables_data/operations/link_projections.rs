@@ -211,9 +211,25 @@ pub(crate) async fn resolve_writes_with_versions(
 
         let target_version = match target_row_id {
             Some(row_id) => {
-                let source =
-                    crate::catalog::shared::table_source::load(&mut **tx, link.target_table_id)
-                        .await?;
+                let mut needed_columns = Vec::new();
+                for projection in &link.projections {
+                    needed_columns.push(projection.source_physical_name.as_str());
+                    if let Some(col) = projection.row_currency.stored_currency_column() {
+                        needed_columns.push(col);
+                    }
+                    if let Some(src) = projection.row_currency.amount_source() {
+                        needed_columns.push(src.link_column.as_str());
+                    }
+                    if let Some(version) = projection.source_version_column.as_deref() {
+                        needed_columns.push(version);
+                    }
+                }
+                let source = crate::catalog::shared::link_paths::load_columns(
+                    &mut **tx,
+                    link.target_table_id,
+                    &needed_columns,
+                )
+                .await?;
                 if !unchanged && source.has_retirement_columns() {
                     // `retire_row` locks the target `FOR UPDATE` in `open_row`, which conflicts
                     // with `FOR KEY SHARE`, while keeping `FOR KEY SHARE` compatible with
@@ -283,12 +299,30 @@ pub(crate) async fn resolve_writes_with_versions(
                         format!("source_row.{column}")
                     }
                 };
-                let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
-                    &mut **tx, link.target_table_id, &[],
-                ).await.map_err(crate::error::internal)?;
-                let currency_sources = crate::column_types::row_currency::CurrencySources::load(
-                    &mut **tx, link.target_table_id, &mappings,
-                ).await?;
+                let needs_amount_source = link
+                    .projections
+                    .iter()
+                    .any(|projection| projection.row_currency.amount_source().is_some());
+                let needs_mappings = needs_amount_source
+                    || (position.as_ref().is_some_and(|pin| !pin.cells.is_empty())
+                        && !link.projections.is_empty());
+                let mappings = if needs_mappings {
+                    crate::catalog::shared::column_mapping::load_table_column_mappings(
+                        &mut **tx, link.target_table_id, &[],
+                    )
+                    .await
+                    .map_err(crate::error::internal)?
+                } else {
+                    Vec::new()
+                };
+                let currency_sources = if needs_amount_source {
+                    crate::column_types::row_currency::CurrencySources::load(
+                        &mut **tx, link.target_table_id, &mappings,
+                    )
+                    .await?
+                } else {
+                    crate::column_types::row_currency::CurrencySources::default()
+                };
                 let source_alias = if inherited.is_some() && history { "saved_row." } else { "source_row." };
                 let selections = link
                     .projections

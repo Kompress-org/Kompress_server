@@ -581,15 +581,19 @@ impl StoredRow<'_> {
     }
 
     pub async fn revision(&self, tx: &mut Transaction<'_, Postgres>) -> Result<i64, Status> {
-        Self::read_revision(tx, &self.row.schema.source.read_sql(), self.id).await
+        Self::read_revision(tx, &self.row.schema.source, self.id).await
     }
 
     async fn read_revision(
         tx: &mut Transaction<'_, Postgres>,
-        read: &str,
+        source: &TableSource,
         id: i64,
     ) -> Result<i64, Status> {
-        let sql = format!("SELECT row_revision FROM {read} current_source WHERE id = $1");
+        let sql = format!(
+            "SELECT row_revision FROM {} WHERE id = $1 AND ({})",
+            source.physical_relation(),
+            source.scope_predicate(),
+        );
         sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
             .bind(id)
             .fetch_one(&mut **tx)
@@ -701,7 +705,7 @@ impl ImportChanges {
             let result = async {
                 row.complete(tx, id, save, table, Some(actor), None).await?;
                 link_projections::verify_import_assertions(tx, &row.links.projections, pending.linked).await?;
-                let revision = StoredRow::read_revision(tx, &read, id).await?;
+                let revision = StoredRow::read_revision(tx, &schema.source, id).await?;
                 live_results::run_callbacks(tx, &RowContext {
                     table, mutation: RowMutation::Insert, result_refresh: false, record_id: Some(id), revision,
                     actor_id: Some(actor), previous: None, changes: None, options: None,
