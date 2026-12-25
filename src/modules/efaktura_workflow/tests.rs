@@ -95,15 +95,67 @@ async fn workflow_from_erp(pool: sqlx::PgPool) {
         ],
     )
     .await;
-    let setup = setup::install(s, p, setup::preset(&c).unwrap(), w, seller)
+    seed(s, w, &c, seller).await;
+    first_order(s, w, p).await;
+    years(s, w, p).await;
+    purchase(s, w, p, seller).await;
+    deposit(s, w, p).await;
+    settle(s, w, p).await;
+}
+async fn load(s: &grpc::Service, p: &str) -> (Catalog, api::Settings) {
+    let mut conn = s.db.acquire().await.unwrap();
+    let schema = grpc::enabled(&mut conn, p).await.unwrap();
+    let setup = blueprint::capture(&mut conn, schema, Mode::Resolve)
         .await
+        .unwrap()
         .unwrap();
-    let c = Catalog::load(&mut conn, p).await.unwrap();
+    (Catalog::load(&mut conn, p).await.unwrap(), setup)
+}
+async fn seed(s: &grpc::Service, w: &Writer, c: &Catalog, seller: i64) {
+    let p = &c.profile;
+    let mut conn = s.db.acquire().await.unwrap();
+    let schema = grpc::enabled(&mut conn, p).await.unwrap();
+    use jiff_sqlx::ToSqlx;
+    sqlx::query(
+        "INSERT INTO periods (schema_id, period_start, period_end, period_type)
+         VALUES ($1, $2, $3, 'month')",
+    )
+    .bind(schema)
+    .bind(jiff::civil::date(2027, 1, 1).to_sqlx())
+    .bind(jiff::civil::date(2027, 1, 31).to_sqlx())
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    let (name, physical) = crate::modules::accounting::account_source_for_profile(&mut *conn, p)
+        .await
+        .unwrap()
+        .unwrap();
+    let chart = c.get(&table(&name, false)).unwrap();
+    let field = c.columns[&chart.id]
+        .iter()
+        .find(|f| f.physical_name == physical)
+        .unwrap();
+    let mut setup = blueprint::capture(&mut conn, schema, Mode::Resolve)
+        .await
+        .unwrap()
+        .unwrap_or_else(|| setup::preset(c).unwrap());
+    for a in &setup.accounts {
+        insert(s, w, c, chart, &[(&field.display_name, text(&a.number))]).await;
+    }
+    let chart = accounts::chart(c, &mut conn, CLERK).await.unwrap();
+    setup.accounts = accounts::defaults(&chart).unwrap();
+    assert!(setup.accounts.iter().all(|a| !a.number.is_empty()));
+    let settings = setup::install(s, p, setup, w, seller, 0, "").await.unwrap();
+    assert_eq!(settings.templates.len(), 12);
+}
+async fn first_order(s: &grpc::Service, w: &Writer, p: &str) {
+    let (c, setup) = load(s, p).await;
+    let mut conn = s.db.acquire().await.unwrap();
     let reg: i64 = sqlx::query_scalar(
         "INSERT INTO company_directory (schema_id, name, country_code)
          SELECT id, 'Buyer', 'SK' FROM schemas WHERE name = 'global' RETURNING id",
     )
-    .fetch_one(&pool)
+    .fetch_one(&mut *conn)
     .await
     .unwrap();
     let buyer = insert(
@@ -123,7 +175,6 @@ async fn workflow_from_erp(pool: sqlx::PgPool) {
         setup.orders.as_ref().unwrap(),
         &[
             (&a.sales_reference.as_ref().unwrap().name, text("ABC")),
-            (&a.number.as_ref().unwrap().name, text("2027001")),
             (
                 &a.date.as_ref().unwrap().name,
                 Cell::Temporal("2027-01-15".into()),
@@ -192,17 +243,6 @@ async fn workflow_from_erp(pool: sqlx::PgPool) {
         action: Action::Create.into(),
         ..Default::default()
     };
-    let preview = attempt(s, &request, CLERK, w)
-        .await
-        .unwrap()
-        .preview
-        .unwrap();
-    assert!(
-        preview
-            .questions
-            .iter()
-            .any(|q| q.table.as_ref().is_some_and(|t| t.name == PAIRS))
-    );
     let rates = c.get(&role(RULES)).unwrap().id;
     let data = c
         .snapshot(&mut conn, CLERK, &[rates].into(), &[])
@@ -217,34 +257,41 @@ async fn workflow_from_erp(pool: sqlx::PgPool) {
     let mut batch = s.batch().await.unwrap();
     c.delete(&mut batch, w.actor, rate).await.unwrap();
     batch.commit().await.unwrap();
-    let preview = attempt(s, &request, CLERK, w)
+    let (indexer, mut receiver) = tokio::sync::mpsc::channel(16);
+    let preview_service = grpc::Service {
+        db: s.db.clone(),
+        indexer,
+    };
+    let result = attempt(&preview_service, &request, CLERK, w).await.unwrap();
+    let draft = result.draft.unwrap();
+    assert!(draft.new_party);
+    assert_eq!(draft.number, "1");
+    assert_eq!(draft.due, "2027-01-29");
+    assert_eq!(draft.lines.len(), 3);
+    assert_eq!(draft.taxes.len(), 2);
+    assert_eq!(draft.payable.unwrap().amount, "36.50");
+    assert!(receiver.try_recv().is_err());
+    let check = |t: &Table| c.get(t).unwrap().id;
+    let tables = [
+        check(&role(PARTIES)),
+        check(&role(PAIRS)),
+        check(&role(RULES)),
+        check(need(&setup.orders).unwrap()),
+    ];
+    let d = c
+        .snapshot(&mut conn, CLERK, &tables.into(), &[])
         .await
-        .unwrap()
-        .preview
         .unwrap();
+    assert_eq!(d.rows(tables[0]).unwrap().len(), 1);
+    assert_eq!(d.rows(tables[1]).unwrap().len(), 1);
+    assert_eq!(d.rows(tables[2]).unwrap().len(), 7);
     assert!(
-        preview
-            .questions
-            .iter()
-            .any(|q| q.table.as_ref().is_some_and(|t| t.name == RULES)
-                && q.conditions.contains_key("Rate"))
+        d.row(tables[3], order)
+            .unwrap()
+            .read(need(&a.number).unwrap())
+            .unwrap()
+            .is_empty()
     );
-    attempt(
-        s,
-        &api::Request {
-            profile: p.into(),
-            action: Action::AddRate.into(),
-            rate: "19".into(),
-            category: "S".into(),
-            apply: true,
-            ..Default::default()
-        },
-        CLERK,
-        w,
-    )
-    .await
-    .unwrap();
-    insert(s, w, &c, &role(PARTIES), &[("Firma", link(reg))]).await;
     request.apply = true;
     assert_eq!(
         attempt(s, &request, rbac::GUEST, w)
@@ -287,6 +334,20 @@ async fn workflow_from_erp(pool: sqlx::PgPool) {
     for (i, line) in data.rows(id(LINES)).unwrap().iter().enumerate() {
         assert_eq!(c.read(line, "Seller item ID").unwrap(), text(100 + i));
     }
+    let d = c
+        .snapshot(&mut conn, CLERK, &tables.into(), &[])
+        .await
+        .unwrap();
+    assert_eq!(d.rows(tables[0]).unwrap().len(), 2);
+    assert_eq!(d.rows(tables[1]).unwrap().len(), 2);
+    assert_eq!(d.rows(tables[2]).unwrap().len(), 8);
+    assert_eq!(
+        d.row(tables[3], order)
+            .unwrap()
+            .read(need(&a.number).unwrap())
+            .unwrap(),
+        text("1")
+    );
     request.sent = ids[0];
     request.action = Action::Differences.into();
     request.apply = false;
@@ -304,6 +365,10 @@ async fn workflow_from_erp(pool: sqlx::PgPool) {
     attempt(s, &request, CLERK, w).await.unwrap();
     request.action = Action::Discard.into();
     attempt(s, &request, CLERK, w).await.unwrap();
+}
+async fn years(s: &grpc::Service, w: &Writer, p: &str) {
+    let (_, setup) = load(s, p).await;
+    let mut conn = s.db.acquire().await.unwrap();
     let exported = td::export_profile_blueprint(
         &s.db,
         proto::ExportProfileBlueprintRequest {
@@ -333,251 +398,9 @@ async fn workflow_from_erp(pool: sqlx::PgPool) {
         assert_ne!(copy.orders, setup.orders);
         assert_eq!(invoice::mapping(&copy).unwrap().source, copy.orders);
     }
-    purchase(s, w, &c, setup.clone(), seller).await;
-    advances(s, w, &c, &setup, order, buyer).await;
 }
-async fn purchase(
-    s: &grpc::Service,
-    w: &Writer,
-    c: &Catalog,
-    mut settings: api::Settings,
-    own: i64,
-) {
-    let p = c.profile.as_str();
-    let supplier = insert(s, w, c, &role(PARTIES), &[("Nazov", text("Paper mill"))]).await;
-    let eur = |v: &str| Cell::Money(common::iso_money::money_from_strings("EUR", v).unwrap());
-    let bill = insert(
-        s,
-        w,
-        c,
-        &role(RECEIVED),
-        &[
-            ("Number", text("R88")),
-            ("Issue date", Cell::Temporal("2027-01-03".into())),
-            ("Type code", text("380")),
-            ("Seller", link(supplier)),
-            ("Seller country", text("SK")),
-            ("Buyer", link(own)),
-            ("Currency code", text("EUR")),
-            ("Tax inclusive total", eur("100")),
-            ("Payable amount", eur("100")),
-        ],
-    )
-    .await;
-    let mut r = api::Request {
-        profile: p.into(),
-        action: Action::Take.into(),
-        received: bill,
-        apply: true,
-        ..Default::default()
-    };
-    let doc = attempt(s, &r, CLERK, w).await.unwrap().ids[0];
-    r.profile = "fiscal_two".into();
-    assert!(attempt(s, &r, CLERK, w).await.is_err());
-    r.action = Action::Pay.into();
-    r.document = doc;
-    r.date = "2027-01-09".into();
-    for (year, v) in [(p, "60"), ("fiscal_two", "40")] {
-        r.profile = year.into();
-        r.amount = Some(common::iso_money::money_to_proto(
-            &common::iso_money::money_from_strings("EUR", v).unwrap(),
-        ));
-        attempt(s, &r, CLERK, w).await.unwrap();
-    }
+async fn issue(s: &grpc::Service, c: &Catalog, advance: i64) {
     let mut conn = s.db.acquire().await.unwrap();
-    let id = c.get(&role(DOCS)).unwrap().id;
-    let data = c
-        .snapshot(&mut conn, CLERK, &[id].into(), &[])
-        .await
-        .unwrap();
-    assert_eq!(
-        c.read(data.row(id, doc).unwrap(), "Unpaid")
-            .unwrap()
-            .to_string(),
-        "0.00"
-    );
-    for profile in [p, "fiscal_two"] {
-        let dashboard = attempt(
-            s,
-            &api::Request {
-                profile: profile.into(),
-                action: Action::Dashboard.into(),
-                ..Default::default()
-            },
-            CLERK,
-            w,
-        )
-        .await
-        .unwrap();
-        let state = dashboard.states.iter().find(|r| r.document == doc).unwrap();
-        assert_eq!(state.payments.len(), 2);
-        let balance = need(&state.unpaid).unwrap();
-        assert_eq!(balance.currency, "EUR");
-        assert_eq!(balance.amount, "0.00");
-    }
-    let schema = grpc::enabled(&mut conn, p).await.unwrap();
-    use jiff_sqlx::ToSqlx;
-    sqlx::query(
-        "INSERT INTO periods (schema_id, period_start, period_end, period_type)
-         VALUES ($1, $2, $3, 'month')",
-    )
-    .bind(schema)
-    .bind(jiff::civil::date(2027, 1, 1).to_sqlx())
-    .bind(jiff::civil::date(2027, 1, 31).to_sqlx())
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-    let (name, physical) = crate::modules::accounting::account_source_for_profile(&mut *conn, p)
-        .await
-        .unwrap()
-        .unwrap();
-    let chart = c.get(&table(&name, false)).unwrap();
-    let field = c.columns[&chart.id]
-        .iter()
-        .find(|f| f.physical_name == physical)
-        .unwrap();
-    for account in ["321", "501"] {
-        insert(s, w, c, chart, &[(&field.display_name, text(account))]).await;
-    }
-    let template: i64 = sqlx::query_scalar(
-        "INSERT INTO post_templates (schema_id, name, target_table_id, active)
-         VALUES ($1, 'Materials', $2, true) RETURNING id",
-    )
-    .bind(schema)
-    .bind(need(&settings.entries).unwrap().id)
-    .fetch_one(&mut *conn)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO post_inputs (schema_id, template_id, key, label, kind)
-         VALUES ($1, $2, 'gross', 'Gross', 'money')",
-    )
-    .bind(schema)
-    .bind(template)
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO post_lines (schema_id, template_id, ordinal, account, side, amount_kind, amount_input)
-         VALUES ($1, $2, 1, '501', 'debit', 'input', 'gross'),
-                ($1, $2, 2, '321', 'credit', 'rest', NULL)",
-    )
-    .bind(schema).bind(template).execute(&mut *conn).await.unwrap();
-    settings.mappings.push(api::NamedMapping {
-        name: "cost".into(),
-        purpose: api::Purpose::Booking.into(),
-        mapping: Some(Mapping {
-            source: Some(role(RECEIVED)),
-            steps: vec![Step {
-                assignments: vec![Assignment {
-                    input: "gross".into(),
-                    value: Some(starter::read(&column(
-                        &role(RECEIVED),
-                        "Tax inclusive total",
-                    ))),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            }],
-        }),
-    });
-    settings.rules.push(api::BookingRule {
-        direction: api::Direction::Purchase.into(),
-        received: true,
-        type_code: "380".into(),
-        mapping: "cost".into(),
-        template: "Materials".into(),
-        payment: false,
-    });
-    let item_name = need(&need(&settings.warehouse).unwrap().item_name).unwrap();
-    let item = insert(
-        s,
-        w,
-        c,
-        need(&settings.items).unwrap(),
-        &[(&item_name.name, text("Paper"))],
-    )
-    .await;
-    blueprint::save(&mut conn, schema, p, settings)
-        .await
-        .unwrap();
-    r.profile = p.into();
-    r.action = Action::Book.into();
-    r.apply = false;
-    assert_eq!(
-        attempt(s, &r, CLERK, w)
-            .await
-            .unwrap()
-            .posting
-            .unwrap()
-            .rows
-            .len(),
-        2
-    );
-    r.apply = true;
-    r.booking = attempt(s, &r, CLERK, w).await.unwrap().ids[0];
-    assert!(attempt(s, &r, CLERK, w).await.is_err());
-    r.action = Action::Undo.into();
-    attempt(s, &r, CLERK, w).await.unwrap();
-    r.action = Action::Receive.into();
-    for i in 1..=2 {
-        r.line = insert(
-            s,
-            w,
-            c,
-            &role(INLINES),
-            &[
-                ("Invoice", link(bill)),
-                ("Item", text("Paper")),
-                ("Quantity", Cell::Decimal(2.into())),
-                ("Unit price", eur("25")),
-                ("Currency code", text("EUR")),
-                ("Line ID", text(i)),
-            ],
-        )
-        .await;
-        r.item = if i == 1 { item } else { 0 };
-        let received = attempt(s, &r, CLERK, w).await.unwrap();
-        assert_eq!(received.item, item);
-        assert_eq!(received.ids.len(), if i == 1 { 4 } else { 3 });
-        assert!(attempt(s, &r, CLERK, w).await.is_err());
-    }
-}
-async fn advances(
-    s: &grpc::Service,
-    w: &Writer,
-    c: &Catalog,
-    settings: &api::Settings,
-    order: i64,
-    buyer: i64,
-) {
-    let mut conn = s.db.acquire().await.unwrap();
-    let rule = c.get(&role(RULES)).unwrap().id;
-    let data = c
-        .snapshot(&mut conn, CLERK, &[rule].into(), &[])
-        .await
-        .unwrap();
-    let standard = data
-        .rows(rule)
-        .unwrap()
-        .iter()
-        .find(|r| c.read(r, "Rate").unwrap().to_string() == "23")
-        .unwrap();
-    let r = api::Request {
-        profile: c.profile.clone(),
-        action: Action::Advance.into(),
-        order,
-        number: "A37".into(),
-        parts: vec![api::AdvancePart {
-            rule: standard.id,
-            base: Some(common::iso_money::money_to_proto(
-                &common::iso_money::money_from_strings("EUR", "5").unwrap(),
-            )),
-        }],
-        apply: true,
-        ..Default::default()
-    };
-    let advance = attempt(s, &r, CLERK, w).await.unwrap().ids[0];
     let sent = c.get(&role(SENT)).unwrap().id;
     let delivery = common::proto::kompress::tables_data::RecordDelivery::Delivered as i32;
     sqlx::query(
@@ -599,6 +422,225 @@ async fn advances(
         .bind(advance)
         .execute(&mut *conn)
         .await
+        .unwrap();
+}
+fn eur(n: &str) -> Cell {
+    Cell::Money(common::iso_money::money_from_strings("EUR", n).unwrap())
+}
+fn amount(n: &str) -> Option<common::proto::kompress::common::Money> {
+    documents::amount(eur(n))
+}
+fn command(p: &str, a: Action) -> api::Request {
+    api::Request {
+        profile: p.into(),
+        action: a.into(),
+        apply: true,
+        ..Default::default()
+    }
+}
+async fn do_it(s: &grpc::Service, w: &Writer, r: &api::Request) -> api::Result {
+    let result = attempt(s, r, CLERK, w).await.unwrap();
+    assert!(result.missing.is_empty());
+    assert!(
+        result
+            .preview
+            .as_ref()
+            .is_none_or(|p| p.questions.is_empty())
+    );
+    result
+}
+async fn purchase(s: &grpc::Service, w: &Writer, p: &str, own: i64) {
+    let (c, setup) = load(s, p).await;
+    let supplier = insert(s, w, &c, &role(PARTIES), &[("Nazov", text("Paper mill"))]).await;
+    let item = insert(
+        s,
+        w,
+        &c,
+        need(&setup.items).unwrap(),
+        &[(
+            &need(&need(&setup.warehouse).unwrap().item_name)
+                .unwrap()
+                .name,
+            text("Paper"),
+        )],
+    )
+    .await;
+    let mut docs = vec![];
+    for (number, code, total) in [
+        ("P1", "380", "100"),
+        ("P2", "381", "20"),
+        ("P3", "384", "10"),
+    ] {
+        let bill = insert(
+            s,
+            w,
+            &c,
+            &role(RECEIVED),
+            &[
+                ("Number", text(number)),
+                ("Issue date", Cell::Temporal("2027-01-03".into())),
+                ("Type code", text(code)),
+                ("Seller", link(supplier)),
+                ("Seller country", text("SK")),
+                ("Buyer", link(own)),
+                ("Currency code", text("EUR")),
+                ("Tax exclusive total", eur(total)),
+                ("Tax inclusive total", eur(total)),
+                ("Payable amount", eur(total)),
+            ],
+        )
+        .await;
+        if code == "380" {
+            for (i, name) in ["Paper", "Transport"].into_iter().enumerate() {
+                insert(
+                    s,
+                    w,
+                    &c,
+                    &role(INLINES),
+                    &[
+                        ("Invoice", link(bill)),
+                        ("Item", text(name)),
+                        ("Quantity", Cell::Decimal(2.into())),
+                        ("Unit price", eur("25")),
+                        ("VAT rate", Cell::Decimal(23.into())),
+                        ("Currency code", text("EUR")),
+                        ("Line ID", text(i + 1)),
+                    ],
+                )
+                .await;
+            }
+        }
+        let mut r = api::Request {
+            received: bill,
+            ..command(p, Action::Take)
+        };
+        let doc = do_it(s, w, &r).await.ids[0];
+        docs.push(doc);
+        r.profile = "fiscal_two".into();
+        assert!(attempt(s, &r, CLERK, w).await.is_err());
+        if code == "384" {
+            continue;
+        }
+        let book = api::Request {
+            document: doc,
+            ..command(p, Action::Book)
+        };
+        let booked = do_it(s, w, &book).await;
+        assert_eq!(booked.posting.as_ref().unwrap().rows.len(), 2);
+        assert!(attempt(s, &book, CLERK, w).await.is_err());
+        if code == "381" {
+            do_it(
+                s,
+                w,
+                &api::Request {
+                    booking: booked.ids[0],
+                    ..command(p, Action::Undo)
+                },
+            )
+            .await;
+            do_it(s, w, &book).await;
+        }
+    }
+    let mut receipt = api::Request {
+        document: docs[0],
+        apply: false,
+        ..command(p, Action::Receive)
+    };
+    receipt.goods = do_it(s, w, &receipt).await.goods;
+    assert_eq!(receipt.goods[0].item, item);
+    receipt.goods[1].service = true;
+    receipt.apply = true;
+    let received = do_it(s, w, &receipt).await;
+    assert_eq!(received.ids.len(), 6);
+    assert!(attempt(s, &receipt, CLERK, w).await.is_err());
+    let states = do_it(s, w, &command(p, Action::Dashboard)).await.states;
+    let state = |doc| states.iter().find(|r| r.document == doc).unwrap();
+    assert!(!state(docs[0]).goods);
+    assert_eq!(state(docs[1]).next(), api::Next::SetOff);
+    assert_eq!(state(docs[2]).next(), api::Next::Unspecified);
+    assert_eq!(state(docs[2]).phase(), api::Phase::Paid);
+    assert_eq!(state(docs[0]).offsets[0].counted, amount("20"));
+    let date = "2027-01-09".to_owned();
+    do_it(
+        s,
+        w,
+        &api::Request {
+            document: docs[0],
+            other_document: docs[1],
+            date: date.clone(),
+            amount: amount("20"),
+            ..command(p, Action::Offset)
+        },
+    )
+    .await;
+    for (year, n) in [(p, "60"), ("fiscal_two", "20")] {
+        let result = do_it(
+            s,
+            w,
+            &api::Request {
+                document: docs[0],
+                date: date.clone(),
+                book: year == p,
+                amount: amount(n),
+                ..command(year, Action::Pay)
+            },
+        )
+        .await;
+        assert_eq!(result.posting.is_some(), year == p);
+    }
+    for year in [p, "fiscal_two"] {
+        let view = do_it(s, w, &command(year, Action::Dashboard)).await;
+        assert!(
+            view.states
+                .iter()
+                .filter(|v| docs.contains(&v.document))
+                .all(|v| v.unpaid == amount("0"))
+        );
+    }
+}
+async fn deposit(s: &grpc::Service, w: &Writer, p: &str) {
+    let (c, setup) = load(s, p).await;
+    let mut conn = s.db.acquire().await.unwrap();
+    let orders = need(&setup.orders).unwrap();
+    let snapshot = c
+        .snapshot(&mut conn, CLERK, &[orders.id].into(), &[])
+        .await
+        .unwrap();
+    let order = snapshot.rows(orders.id).unwrap()[0].id;
+    let advance = do_it(
+        s,
+        w,
+        &api::Request {
+            order,
+            number: "A37".into(),
+            parts: vec![api::AdvancePart {
+                gross: amount("123"),
+                rate: "23".into(),
+                ..Default::default()
+            }],
+            ..command(p, Action::Advance)
+        },
+    )
+    .await
+    .ids[0];
+    issue(s, &c, advance).await;
+    let same = do_it(
+        s,
+        w,
+        &api::Request {
+            order,
+            apply: false,
+            ..command(p, Action::Create)
+        },
+    )
+    .await;
+    assert!(same.documents[0].selected);
+    let buyer = snapshot
+        .row(orders.id, order)
+        .unwrap()
+        .read(need(&need(&setup.starter).unwrap().buyer).unwrap())
+        .unwrap()
+        .link_id()
         .unwrap();
     let p = "fiscal_two";
     let schema = grpc::enabled(&mut conn, p).await.unwrap();
@@ -650,6 +692,10 @@ async fn advances(
         &table(&need(&settings.orders).unwrap().name, false),
         &[
             (&need(&a.number).unwrap().name, text("F37")),
+            (
+                &need(&a.date).unwrap().name,
+                Cell::Temporal("2027-01-16".into()),
+            ),
             (&need(&a.sales_reference).unwrap().name, text("ABC")),
             (&need(&a.buyer).unwrap().name, link(buyer)),
         ],
@@ -684,39 +730,76 @@ async fn advances(
             (&need(&a.quantity).unwrap().name, Cell::Decimal(1.into())),
             (
                 &need(&a.price).unwrap().name,
-                Cell::Money(common::iso_money::money_from_strings("EUR", "10").unwrap()),
+                Cell::Money(common::iso_money::money_from_strings("EUR", "1000").unwrap()),
             ),
             (&need(&a.rate).unwrap().name, Cell::Decimal(23.into())),
         ],
     )
     .await;
-    let final_id = attempt(
-        s,
-        &api::Request {
-            profile: p.into(),
-            action: Action::Create.into(),
-            order,
-            deduct: vec![advance],
-            apply: true,
-            ..Default::default()
-        },
-        CLERK,
-        w,
-    )
-    .await
-    .unwrap()
-    .ids[0];
-    let data = catalog
-        .snapshot(&mut conn, CLERK, &[sent].into(), &[])
-        .await
-        .unwrap();
-    for id in [final_id, advance] {
-        assert_eq!(
-            catalog
-                .read(data.row(sent, id).unwrap(), "Counted amount")
-                .unwrap()
-                .to_string(),
-            "6.15"
-        );
+    let mut r = api::Request {
+        order,
+        apply: false,
+        ..command(p, Action::Create)
+    };
+    let other = do_it(s, w, &r).await;
+    assert!(!other.documents[0].selected);
+    assert_eq!(other.documents[0].year, "fiscal_one");
+    r.selected = true;
+    r.deduct.push(advance);
+    r.apply = true;
+    let result = do_it(s, w, &r).await;
+    assert_eq!(result.draft.unwrap().payable, amount("1107"));
+    issue(s, &catalog, result.ids[0]).await;
+}
+async fn settle(s: &grpc::Service, w: &Writer, p: &str) {
+    let (_, setup) = load(s, p).await;
+    let mut balances = std::collections::BTreeMap::new();
+    for (year, number, n) in [(p, "A37", "123"), ("fiscal_two", "F37", "1107")] {
+        if year != p {
+            let (c, _) = load(s, year).await;
+            seed(s, w, &c, 1).await;
+        }
+        let view = do_it(s, w, &command(year, Action::Dashboard)).await;
+        let doc = view.states.iter().find(|v| v.label == number).unwrap();
+        assert_eq!(doc.total, amount(n));
+        for action in [Action::Book, Action::Pay] {
+            let request = api::Request {
+                document: doc.document,
+                date: "2027-01-17".into(),
+                book: true,
+                amount: amount(n),
+                ..command(year, action)
+            };
+            let result = do_it(s, w, &request).await;
+            for row in result.posting.unwrap().rows {
+                let m = common::iso_money::money_from_proto_in(row.amount.as_ref().unwrap(), "EUR")
+                    .unwrap();
+                let balance = balances
+                    .entry(row.account)
+                    .or_insert(crate::column_types::money::zero("EUR").unwrap());
+                *balance = if row.side == 1 {
+                    balance.add(m)
+                } else {
+                    balance.sub(m)
+                }
+                .unwrap();
+            }
+        }
+    }
+    use api::Ledger::*;
+    for (ledger, n) in [
+        (Receivables, "0"),
+        (Deposits, "0"),
+        (Sales, "-1000"),
+        (Vat, "-230"),
+        (Bank, "1230"),
+    ] {
+        let account = &setup
+            .accounts
+            .iter()
+            .find(|a| a.ledger() == ledger)
+            .unwrap()
+            .number;
+        assert_eq!(Cell::Money(balances[account]), eur(n));
     }
 }
