@@ -14,7 +14,11 @@ use tonic::Status;
 
 /// Identify the preset's linked correction by its UBL structure. Other
 /// mappings can have unrelated linked repeats or independent correction lines.
-pub(super) fn source(template: &xml::service::Template, document: &XmlElement) -> Option<i64> {
+pub(super) fn source(
+    template: &xml::service::Template,
+    document: &XmlElement,
+    issues: &mut Vec<Issue>,
+) -> Option<i64> {
     if DocumentType::of(document) != Some(DocumentType::Correction)
         || !domestic_supplier(Node(document))
     {
@@ -36,6 +40,21 @@ pub(super) fn source(template: &xml::service::Template, document: &XmlElement) -
         .find(|e| e.matches(Some(CAC), "TaxSubtotal"))?
         .repeat
         .filter(|repeat| repeat.exports)?;
+    // The ordinary invoice owns both sets of rows and can list multiple
+    // advances. Typing 384 there would bypass the accepted original.
+    if template.scopes[line.scope].via.is_none() && template.scopes[vat.scope].via.is_none()
+        && template.root.children.iter().any(|element| {
+            element.matches(Some(CAC), "BillingReference") && element.index == 2
+                && element.repeat.is_some_and(|repeat| repeat.exports)
+        })
+    {
+        issues.push(Issue {
+            severity: Severity::Error,
+            path: "cbc:InvoiceTypeCode".into(),
+            message: "Create a correction linked to the accepted original invoice.".into(),
+        });
+        return None;
+    }
     let link = template.scopes[line.scope].via.as_deref()?;
     if template.scopes[vat.scope].via.as_deref() != Some(link) {
         return None;
@@ -160,12 +179,20 @@ mod tests {
             .await
             .unwrap();
         let document = xml::parse(&EXPECTED.replace(">380<", ">384<")).unwrap();
+        let mut issues = Vec::new();
         assert_eq!(
-            source(&correction, &document),
+            source(&correction, &document, &mut issues),
             Some(invoice.scopes[0].table_id)
         );
-        assert_eq!(source(&invoice, &document), None);
-        assert_eq!(source(&correction, &xml::parse(EXPECTED).unwrap()), None);
+        assert_eq!(source(&correction, &xml::parse(EXPECTED).unwrap(), &mut issues), None);
+        let german = xml::parse(&EXPECTED.replace(">380<", ">384<").replace(">SK<", ">DE<")).unwrap();
+        assert_eq!(source(&invoice, &german, &mut issues), None);
+        let mut independent = invoice.clone();
+        independent.root.children.retain(|e| !e.matches(Some(CAC), "BillingReference") || e.index == 1);
+        assert_eq!(source(&independent, &document, &mut issues), None);
+        assert!(issues.is_empty());
+        assert_eq!(source(&invoice, &document, &mut issues), None);
+        assert_eq!(issues[0].path, "cbc:InvoiceTypeCode");
     }
 
     #[test]

@@ -36,15 +36,8 @@ fn format(mut format: api::Format, name: &str) -> api::Format {
     format.description =
         "Peppol BIS Self-Billing 3.0. The buyer sends to the supplier under a written agreement."
             .into();
-    for rule in &mut format.rules {
-        rule.allowed_values = match rule.path.as_str() {
-            "cbc:CustomizationID" => vec![presets::SELF_BILLING.into()],
-            "cbc:ProfileID" => vec![presets::SELF_BILLING_PROCESS.into()],
-            "cbc:InvoiceTypeCode" if !rule.required => vec!["389".into(), "527".into()],
-            "cbc:CreditNoteTypeCode" if !rule.required => vec!["261".into()],
-            _ => continue,
-        };
-    }
+    let contract = format.rules.iter_mut().find(|rule| rule.path == "cbc:CustomizationID").unwrap();
+    contract.allowed_values = vec![presets::SELF_BILLING.into()];
     format
 }
 
@@ -66,6 +59,7 @@ pub(super) async fn install(db: &DatabaseContext) {
 async fn self_billed_documents_cannot_be_submitted_on_a_supplier_channel(pool: sqlx::PgPool) {
     use super::{CREDIT_NOTE_MAPPING, MAPPING, build_preset, fill_credit_note, type_over};
     use crate::modules::einvoicing::format::Format;
+    use crate::modules::einvoicing::postman::routing;
     use crate::modules::xml::parse;
     let (db, _) = super::setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
     build_preset(&db).await;
@@ -86,12 +80,14 @@ async fn self_billed_documents_cannot_be_submitted_on_a_supplier_channel(pool: s
         let buyer = Format::from_proto(&format(base.clone(), name)).unwrap();
         let supplier = Format::from_proto(&base).unwrap();
         let untyped = xml::export(&db, PROFILE, &template, record).await.unwrap();
-        assert!(!buyer.check(&parse(&untyped).unwrap(), date).can_send());
+        assert!(routing::Metadata::of(&parse(&untyped).unwrap(), jiff::Timestamp::now()).is_err());
         type_over(&db, table, record, &[("Type code", code)]).await;
         let xml = xml::export(&db, PROFILE, &template, record).await.unwrap();
         assert!(xml.contains(presets::SELF_BILLING_NOTE));
         let checked = buyer.check(&parse(&xml).unwrap(), date);
         assert!(checked.can_send(), "{:?}", checked.issues);
+        assert!(routing::Metadata::of(&parse(&xml).unwrap(), jiff::Timestamp::now()).is_ok());
+        assert!(!supplier.check(&parse(&xml).unwrap(), date).can_send());
         let wrong = xml::template(&db, PROFILE, original).await.unwrap();
         let ordinary = xml::export(&db, PROFILE, &wrong, record).await.unwrap();
         assert!(!supplier.check(&parse(&ordinary).unwrap(), date).can_send());

@@ -1,14 +1,12 @@
 //! UNCL1001 is scoped to the UBL root and the Peppol process. In particular,
 //! code 389 alone does not determine the direction of exchange.
 
-use crate::modules::einvoicing::format::tax::domestic_supplier;
+use crate::modules::einvoicing::format::{Issue, Severity, tax::domestic_supplier};
 use crate::modules::einvoicing::received::{CAC, CREDIT_NOTE, INVOICE};
 use crate::modules::einvoicing::ubl::Node;
 use crate::modules::xml::XmlElement;
 
-use super::{Issue, Severity};
-
-pub(super) const BILLING: &str =
+const BILLING: &str =
     "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0";
 pub(in crate::modules::einvoicing) const SELF_BILLING: &str =
     "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:selfbilling:3.0";
@@ -18,6 +16,7 @@ pub(in crate::modules::einvoicing) const SELF_BILLING_PROCESS: &str =
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::modules::einvoicing) enum DocumentType {
     CommercialInvoice,
+    PaymentRequest,
     TaxInvoice,
     DebitNote,
     Correction,
@@ -30,61 +29,47 @@ pub(in crate::modules::einvoicing) enum DocumentType {
 }
 
 impl DocumentType {
-    pub(in crate::modules::einvoicing) fn of(document: &XmlElement) -> Option<Self> {
-        let root = Node(document);
-        let contract = root.value("CustomizationID").ok()?;
-        match (
-            document.name.namespace.as_deref()?,
-            document.name.local.as_str(),
-        ) {
-            (INVOICE, "Invoice") => match (contract, root.value("InvoiceTypeCode").ok()?) {
-                (BILLING, "380") => Some(Self::CommercialInvoice),
-                (BILLING, "388") => Some(Self::TaxInvoice),
-                (BILLING, "383") => Some(Self::DebitNote),
-                (BILLING, "384") => Some(Self::Correction),
-                (BILLING, "393") => Some(Self::FactoredInvoice),
-                // Peppol BIS Billing §12.1.1 permits these to be processed as 380.
-                (
-                    BILLING,
-                    "80" | "82" | "84" | "102" | "218" | "219" | "331" | "382" | "395" | "553"
-                    | "575" | "623" | "780" | "817" | "870" | "875" | "876" | "877",
-                ) => Some(Self::CommercialInvoice),
-                (SELF_BILLING, "389") => Some(Self::SelfBilledInvoice),
-                (SELF_BILLING, "527") => Some(Self::SelfBilledDebitNote),
+    fn buyer_issued(root: Node<'_>) -> Option<Self> {
+        match (root.0.name.namespace.as_deref()?, root.0.name.local.as_str()) {
+            (INVOICE, "Invoice") => match root.value("InvoiceTypeCode").ok()? {
+                "389" => Some(Self::SelfBilledInvoice),
+                "527" => Some(Self::SelfBilledDebitNote),
                 _ => None,
             },
-            (CREDIT_NOTE, "CreditNote") => match (contract, root.value("CreditNoteTypeCode").ok()?)
-            {
-                (BILLING, "381" | "81" | "83" | "532") => Some(Self::CreditNote),
-                (BILLING, "396") => Some(Self::FactoredCreditNote),
-                (SELF_BILLING, "261") => Some(Self::SelfBilledCreditNote),
-                _ => None,
-            },
+            (CREDIT_NOTE, "CreditNote") if root.value("CreditNoteTypeCode").ok()? == "261" => {
+                Some(Self::SelfBilledCreditNote)
+            }
             _ => None,
         }
     }
 
-    pub(super) fn reference_issue(self, root: Node<'_>) -> Option<Issue> {
-        // Every credit note format already requires the reference and ID.
-        // On invoices this is conditional on the type code.
-        if matches!(self, Self::DebitNote | Self::SelfBilledDebitNote) {
-            let mut references = root.children(CAC, "BillingReference").peekable();
-            if references.peek().is_none()
-                || references.any(|reference| {
-                    reference
-                        .one(CAC, "InvoiceDocumentReference")
-                        .and_then(|invoice| invoice.value("ID"))
-                        .is_err()
-                })
-            {
-                return Some(Issue {
-                    severity: Severity::Error,
-                    path: "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID".into(),
-                    message: "Every preceding invoice needs its original invoice number.".into(),
-                });
-            }
+    pub(in crate::modules::einvoicing) fn of(document: &XmlElement) -> Option<Self> {
+        let root = Node(document);
+        match root.value("CustomizationID").ok()? {
+            SELF_BILLING => return Self::buyer_issued(root),
+            BILLING => {}
+            _ => return None,
         }
-        None
+        // Only distinguish operations that change Kompress behavior. The
+        // validators own the code lists for the selected Peppol release.
+        match (
+            document.name.namespace.as_deref()?,
+            document.name.local.as_str(),
+        ) {
+            (INVOICE, "Invoice") => match root.value("InvoiceTypeCode").ok()? {
+                "71" | "386" => Some(Self::PaymentRequest),
+                "388" => Some(Self::TaxInvoice),
+                "383" => Some(Self::DebitNote),
+                "384" => Some(Self::Correction),
+                "393" => Some(Self::FactoredInvoice),
+                _ => Some(Self::CommercialInvoice),
+            },
+            (CREDIT_NOTE, "CreditNote") => match root.value("CreditNoteTypeCode").ok()? {
+                "396" => Some(Self::FactoredCreditNote),
+                _ => Some(Self::CreditNote),
+            },
+            _ => None,
+        }
     }
 }
 
@@ -107,16 +92,25 @@ pub(in crate::modules::einvoicing) fn check_document(
             message: message.into(),
         })
     };
+    if matches!(kind, DocumentType::DebitNote | DocumentType::SelfBilledDebitNote)
+        && root.children(CAC, "BillingReference").next().is_none()
+    {
+        error("cac:BillingReference", "A debit note must reference the original invoice.");
+    }
     match kind {
+        DocumentType::PaymentRequest => error(
+            "cbc:InvoiceTypeCode",
+            "A payment request cannot be sent as a Slovak eFaktúra.",
+        ),
+        DocumentType::CommercialInvoice | DocumentType::CreditNote
+            if DocumentType::buyer_issued(root).is_some() =>
+        {
+            error("cbc:CustomizationID", "Use the Self-Billing channel for a buyer-issued document.");
+        }
         DocumentType::FactoredInvoice | DocumentType::FactoredCreditNote => {
-            if root
-                .one(CAC, "PayeeParty")
-                .and_then(|payee| payee.one(CAC, "PartyName"))
-                .and_then(|name| name.value("Name"))
-                .is_err()
-            {
+            if root.children(CAC, "PayeeParty").next().is_none() {
                 error(
-                    "cac:PayeeParty/cac:PartyName/cbc:Name",
+                    "cac:PayeeParty",
                     "Name the factoring company as the payee.",
                 );
             }
@@ -130,14 +124,10 @@ pub(in crate::modules::einvoicing) fn check_document(
                     );
                 }
                 if !root.children(CAC, "PaymentMeans").any(|payment| {
-                    payment.value("PaymentMeansCode").is_ok()
-                        && payment
-                            .one(CAC, "PayeeFinancialAccount")
-                            .and_then(|account| account.value("ID"))
-                            .is_ok()
+                    payment.children(CAC, "PayeeFinancialAccount").next().is_some()
                 }) {
                     error(
-                        "cac:PaymentMeans/cac:PayeeFinancialAccount/cbc:ID",
+                        "cac:PaymentMeans/cac:PayeeFinancialAccount",
                         "Enter payment instructions with the factor's account.",
                     );
                 }
@@ -167,24 +157,10 @@ mod tests {
     use crate::modules::xml::parse;
 
     #[test]
-    fn debit_note_requires_the_original_number_in_each_reference() {
-        let issue = |refs: &str| {
-            let doc = parse(&format!(r#"<Invoice xmlns="{INVOICE}" xmlns:a="{CAC}" xmlns:b="{CBC}">
-                <b:CustomizationID>{BILLING}</b:CustomizationID><b:InvoiceTypeCode>383</b:InvoiceTypeCode>
-                <b:BuyerReference>Order</b:BuyerReference>{refs}</Invoice>"#)).unwrap();
-            assert_eq!(DocumentType::of(&doc), Some(DocumentType::DebitNote));
-            super::super::peppol_reference_issue(&doc)
-        };
-        let reference = "<a:BillingReference><a:InvoiceDocumentReference><b:ID>FA-1</b:ID></a:InvoiceDocumentReference></a:BillingReference>";
-        assert!(issue(reference).is_none());
-        for bad in [
-            "",
-            "<a:BillingReference/>",
-            &reference.replace("FA-1", " "),
-            &format!("{reference}<a:BillingReference/>"),
-        ] {
-            assert!(issue(bad).is_some());
-        }
+    fn debit_note_requires_a_reference_and_leaves_its_contents_to_the_validators() {
+        let issues = errors(BILLING, "383", "");
+        assert_eq!(issues[0].path, "cac:BillingReference");
+        assert!(errors(BILLING, "383", "<a:BillingReference/>").is_empty());
     }
 
     fn errors(contract: &str, code: &str, body: &str) -> Vec<Issue> {
@@ -219,15 +195,16 @@ mod tests {
     #[test]
     fn self_billing_requires_the_slovak_legend_even_when_overriding_the_note() {
         for code in ["389", "527", "261"] {
+            let reference = "<a:BillingReference><a:InvoiceDocumentReference><b:ID>FA-1</b:ID></a:InvoiceDocumentReference></a:BillingReference>";
             assert_eq!(
-                errors(SELF_BILLING, code, "<b:Note>Order</b:Note>").len(),
+                errors(SELF_BILLING, code, &format!("<b:Note>Order</b:Note>{reference}")).len(),
                 1
             );
             assert!(
                 errors(
                     SELF_BILLING,
                     code,
-                    "<b:Note>Vyhotovenie faktúry odberateľom. Order</b:Note>"
+                    &format!("<b:Note>Vyhotovenie faktúry odberateľom. Order</b:Note>{reference}")
                 )
                 .is_empty()
             );

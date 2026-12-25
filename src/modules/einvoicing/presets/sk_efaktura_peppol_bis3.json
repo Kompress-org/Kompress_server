@@ -65,7 +65,7 @@
         {
           "deadline_days": 15,
           "deadline_path": "cac:Delivery/cbc:ActualDeliveryDate",
-          "description": "Peppol BIS Billing 3.0 invoice as the Slovak eFaktúra requires it. Checks the places the ERP fills; the access point runs the full schematron validation.",
+          "description": "Peppol BIS Billing 3.0 invoice for Slovak eFaktúra.",
           "name": "Peppol BIS Billing 3.0 (SK eFaktúra 2027)",
           "namespaces": [
             {
@@ -92,85 +92,6 @@
               "severity": "error"
             },
             {
-              "path": "cbc:ProfileID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cbc:ID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cbc:IssueDate",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cbc:InvoiceTypeCode",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "allowed_values": [
-                "380",
-                "388",
-                "383",
-                "393",
-                "80",
-                "82",
-                "84",
-                "102",
-                "218",
-                "219",
-                "331",
-                "382",
-                "395",
-                "553",
-                "575",
-                "623",
-                "780",
-                "817",
-                "870",
-                "875",
-                "876",
-                "877"
-              ],
-              "path": "cbc:InvoiceTypeCode",
-              "required": false,
-              "severity": "error"
-            },
-            {
-              "path": "cbc:DocumentCurrencyCode",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
-              "required": true,
-              "severity": "error"
-            },
-            {
               "allowed_values": [
                 "0245"
               ],
@@ -180,31 +101,6 @@
               "severity": "warning"
             },
             {
-              "path": "cac:AccountingCustomerParty",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
-              "required": true,
-              "severity": "error"
-            },
-            {
               "allowed_values": [
                 "0245"
               ],
@@ -212,129 +108,12 @@
               "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
               "required": false,
               "severity": "warning"
-            },
-            {
-              "path": "cac:TaxTotal/cbc:TaxAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal[1]/cac:TaxSubtotal",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:PayableAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cbc:ID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cbc:InvoicedQuantity",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cbc:InvoicedQuantity/@unitCode",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cbc:LineExtensionAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cac:Item/cbc:Name",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cac:Price/cbc:PriceAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "allowed_values": [
-                "S",
-                "Z",
-                "E",
-                "AE",
-                "K",
-                "G",
-                "O",
-                "L",
-                "M"
-              ],
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
-              "required": false,
-              "severity": "error"
-            },
-            {
-              "allowed_values": [
-                "S",
-                "Z",
-                "E",
-                "AE",
-                "K",
-                "G",
-                "O",
-                "L",
-                "M"
-              ],
-              "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
-              "required": false,
-              "severity": "error"
             }
           ]
         },
         {
           "deadline_days": 0,
-          "description": "Peppol BIS Billing 3.0 credit note as the Slovak eFaktúra requires it. Checks the places the ERP fills; the access point runs the full schematron validation.",
+          "description": "Peppol BIS Billing 3.0 credit note for Slovak eFaktúra.",
           "name": "Peppol BIS Billing 3.0 credit note (SK eFaktúra 2027)",
           "namespaces": [
             {
@@ -361,68 +140,6 @@
               "severity": "error"
             },
             {
-              "path": "cbc:ProfileID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cbc:ID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cbc:IssueDate",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cbc:CreditNoteTypeCode",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "allowed_values": [
-                "381",
-                "396",
-                "81",
-                "83",
-                "532"
-              ],
-              "path": "cbc:CreditNoteTypeCode",
-              "required": false,
-              "severity": "error"
-            },
-            {
-              "path": "cbc:DocumentCurrencyCode",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
-              "required": true,
-              "severity": "error"
-            },
-            {
               "allowed_values": [
                 "0245"
               ],
@@ -432,31 +149,6 @@
               "severity": "warning"
             },
             {
-              "path": "cac:AccountingCustomerParty",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
-              "required": true,
-              "severity": "error"
-            },
-            {
               "allowed_values": [
                 "0245"
               ],
@@ -464,139 +156,10 @@
               "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
               "required": false,
               "severity": "warning"
-            },
-            {
-              "path": "cac:TaxTotal/cbc:TaxAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal[1]/cac:TaxSubtotal",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:PayableAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:CreditNoteLine",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:CreditNoteLine/cbc:ID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:CreditNoteLine/cbc:CreditedQuantity",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:CreditNoteLine/cbc:CreditedQuantity/@unitCode",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:CreditNoteLine/cbc:LineExtensionAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:CreditNoteLine/cac:Item/cbc:Name",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:CreditNoteLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:CreditNoteLine/cac:Price/cbc:PriceAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "allowed_values": [
-                "S",
-                "Z",
-                "E",
-                "AE",
-                "K",
-                "G",
-                "O",
-                "L",
-                "M"
-              ],
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
-              "required": false,
-              "severity": "error"
-            },
-            {
-              "allowed_values": [
-                "S",
-                "Z",
-                "E",
-                "AE",
-                "K",
-                "G",
-                "O",
-                "L",
-                "M"
-              ],
-              "path": "cac:CreditNoteLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
-              "required": false,
-              "severity": "error"
             },
             {
               "message": "A credit note must name the original invoice (§ 71(2) of the VAT Act)",
               "path": "cac:BillingReference",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "message": "A credit note must name the original invoice (§ 71(2) of the VAT Act)",
-              "path": "cac:BillingReference/cac:InvoiceDocumentReference",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "message": "A credit note must name the original invoice (§ 71(2) of the VAT Act)",
-              "path": "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID",
               "required": true,
               "severity": "error"
             }
@@ -632,50 +195,28 @@
               "severity": "error"
             },
             {
-              "path": "cbc:ProfileID",
-              "required": true,
-              "severity": "error"
+              "allowed_values": [
+                "0245"
+              ],
+              "message": "Slovak participants are addressed by DIČ under scheme 0245",
+              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
+              "required": false,
+              "severity": "warning"
             },
             {
-              "path": "cbc:ID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cbc:IssueDate",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cbc:InvoiceTypeCode",
-              "required": true,
-              "severity": "error"
+              "allowed_values": [
+                "0245"
+              ],
+              "message": "Slovak participants are addressed by DIČ under scheme 0245",
+              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
+              "required": false,
+              "severity": "warning"
             },
             {
               "allowed_values": [
                 "384"
               ],
               "path": "cbc:InvoiceTypeCode",
-              "required": false,
-              "severity": "error"
-            },
-            {
-              "path": "cbc:DocumentCurrencyCode",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
               "required": true,
               "severity": "error"
             },
@@ -688,215 +229,10 @@
               "severity": "error"
             },
             {
-              "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "allowed_values": [
-                "0245"
-              ],
-              "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
-              "required": false,
-              "severity": "warning"
-            },
-            {
-              "path": "cac:AccountingCustomerParty",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
-              "required": true,
-              "severity": "error"
-            },
-            {
               "allowed_values": [
                 "SK"
               ],
               "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "allowed_values": [
-                "0245"
-              ],
-              "message": "Slovak participants are addressed by DIČ under scheme 0245",
-              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
-              "required": false,
-              "severity": "warning"
-            },
-            {
-              "path": "cac:TaxTotal/cbc:TaxAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal[1]/cac:TaxSubtotal",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:PayableAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cbc:ID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cbc:InvoicedQuantity",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cbc:InvoicedQuantity/@unitCode",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cbc:LineExtensionAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cac:Item/cbc:Name",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cac:Price/cbc:PriceAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "allowed_values": [
-                "S",
-                "Z",
-                "E",
-                "AE",
-                "K",
-                "G",
-                "O",
-                "L",
-                "M"
-              ],
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
-              "required": false,
-              "severity": "error"
-            },
-            {
-              "allowed_values": [
-                "S",
-                "Z",
-                "E",
-                "AE",
-                "K",
-                "G",
-                "O",
-                "L",
-                "M"
-              ],
-              "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
-              "required": false,
-              "severity": "error"
-            },
-            {
-              "path": "cac:BillingReference",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:BillingReference/cac:InvoiceDocumentReference",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty/cac:Party",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cac:Country",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingCustomerParty/cac:Party",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country",
               "required": true,
               "severity": "error"
             }
@@ -933,99 +269,12 @@
             },
             {
               "allowed_values": [
-                "urn:fdc:peppol.eu:2017:poacc:selfbilling:01:1.0"
-              ],
-              "path": "cbc:ProfileID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cbc:ID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cbc:IssueDate",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cbc:InvoiceTypeCode",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "allowed_values": [
-                "389",
-                "527"
-              ],
-              "path": "cbc:InvoiceTypeCode",
-              "required": false,
-              "severity": "error"
-            },
-            {
-              "path": "cbc:DocumentCurrencyCode",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "allowed_values": [
                 "0245"
               ],
               "message": "Slovak participants are addressed by DIČ under scheme 0245",
               "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
               "required": false,
               "severity": "warning"
-            },
-            {
-              "path": "cac:AccountingCustomerParty",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
-              "required": true,
-              "severity": "error"
             },
             {
               "allowed_values": [
@@ -1035,123 +284,6 @@
               "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
               "required": false,
               "severity": "warning"
-            },
-            {
-              "path": "cac:TaxTotal/cbc:TaxAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal[1]/cac:TaxSubtotal",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:PayableAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cbc:ID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cbc:InvoicedQuantity",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cbc:InvoicedQuantity/@unitCode",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cbc:LineExtensionAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cac:Item/cbc:Name",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:InvoiceLine/cac:Price/cbc:PriceAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "allowed_values": [
-                "S",
-                "Z",
-                "E",
-                "AE",
-                "K",
-                "G",
-                "O",
-                "L",
-                "M"
-              ],
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
-              "required": false,
-              "severity": "error"
-            },
-            {
-              "allowed_values": [
-                "S",
-                "Z",
-                "E",
-                "AE",
-                "K",
-                "G",
-                "O",
-                "L",
-                "M"
-              ],
-              "path": "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
-              "required": false,
-              "severity": "error"
             }
           ]
         },
@@ -1185,98 +317,12 @@
             },
             {
               "allowed_values": [
-                "urn:fdc:peppol.eu:2017:poacc:selfbilling:01:1.0"
-              ],
-              "path": "cbc:ProfileID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cbc:ID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cbc:IssueDate",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cbc:CreditNoteTypeCode",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "allowed_values": [
-                "261"
-              ],
-              "path": "cbc:CreditNoteTypeCode",
-              "required": false,
-              "severity": "error"
-            },
-            {
-              "path": "cbc:DocumentCurrencyCode",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "allowed_values": [
                 "0245"
               ],
               "message": "Slovak participants are addressed by DIČ under scheme 0245",
               "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
               "required": false,
               "severity": "warning"
-            },
-            {
-              "path": "cac:AccountingCustomerParty",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingCustomerParty/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
-              "required": true,
-              "severity": "error"
             },
             {
               "allowed_values": [
@@ -1286,139 +332,10 @@
               "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID/@schemeID",
               "required": false,
               "severity": "warning"
-            },
-            {
-              "path": "cac:TaxTotal/cbc:TaxAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal[1]/cac:TaxSubtotal",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:LegalMonetaryTotal/cbc:PayableAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:CreditNoteLine",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:CreditNoteLine/cbc:ID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:CreditNoteLine/cbc:CreditedQuantity",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:CreditNoteLine/cbc:CreditedQuantity/@unitCode",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:CreditNoteLine/cbc:LineExtensionAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:CreditNoteLine/cac:Item/cbc:Name",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:CreditNoteLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "path": "cac:CreditNoteLine/cac:Price/cbc:PriceAmount",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "allowed_values": [
-                "S",
-                "Z",
-                "E",
-                "AE",
-                "K",
-                "G",
-                "O",
-                "L",
-                "M"
-              ],
-              "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
-              "required": false,
-              "severity": "error"
-            },
-            {
-              "allowed_values": [
-                "S",
-                "Z",
-                "E",
-                "AE",
-                "K",
-                "G",
-                "O",
-                "L",
-                "M"
-              ],
-              "path": "cac:CreditNoteLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
-              "required": false,
-              "severity": "error"
             },
             {
               "message": "A credit note must name the original invoice (§ 71(2) of the VAT Act)",
               "path": "cac:BillingReference",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "message": "A credit note must name the original invoice (§ 71(2) of the VAT Act)",
-              "path": "cac:BillingReference/cac:InvoiceDocumentReference",
-              "required": true,
-              "severity": "error"
-            },
-            {
-              "message": "A credit note must name the original invoice (§ 71(2) of the VAT Act)",
-              "path": "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID",
               "required": true,
               "severity": "error"
             }

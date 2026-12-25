@@ -252,9 +252,6 @@ impl Format {
                 }
             }
         }
-        if let Some(issue) = super::presets::peppol_reference_issue(document) {
-            issues.push(issue);
-        }
         super::presets::check_document(document, &mut issues);
         let deadline = tax::check(document, &mut issues);
         let due_date = match deadline {

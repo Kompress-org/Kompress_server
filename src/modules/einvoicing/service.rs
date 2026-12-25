@@ -226,7 +226,7 @@ async fn prepare(
     if super::presets::DocumentType::of(&document).is_some() {
         review::adjustments::check(tx, schema_id, &template, record_id, &linked_repeats, &mut checked.issues).await?;
     }
-    let original = correction::source(&template, &document);
+    let original = correction::source(&template, &document, &mut checked.issues);
     for (table, record) in linked_repeats {
         let Some(id) = storage::accepted_delivery(tx, schema_id, table, record, &channel).await? else {
             checked.issues.push(Issue {

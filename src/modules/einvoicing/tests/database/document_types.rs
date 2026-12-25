@@ -6,14 +6,12 @@ use crate::modules::einvoicing::{format::Format, presets::DocumentType};
 use crate::modules::xml::{parse, service as xml};
 
 #[test]
-fn billing_codes_use_the_correct_root_and_exclude_other_processes() {
+fn billing_codes_are_delegated_except_for_local_operations() {
     let invoice = Format::from_proto(&peppol_format()).unwrap();
     let credit = Format::from_proto(&credit_note_format()).unwrap();
     let today = date(2027, 1, 10);
-    for code in [
-        "80", "82", "84", "102", "218", "219", "331", "382", "395", "553", "575", "623", "780",
-        "817", "870", "875", "876", "877",
-    ] {
+    // Unknown codes still reach the validators for the selected release.
+    for code in ["80", "877", "999"] {
         let doc = parse(&EXPECTED.replace(">380<", &format!(">{code}<"))).unwrap();
         assert_eq!(
             DocumentType::of(&doc),
@@ -21,19 +19,17 @@ fn billing_codes_use_the_correct_root_and_exclude_other_processes() {
         );
         assert!(invoice.check(&doc, today).can_send(), "{code}");
     }
-    for code in ["381", "81", "83", "532"] {
+    for code in ["381", "81", "532", "999"] {
         let doc = parse(&expected_credit_note().replace(">381<", &format!(">{code}<"))).unwrap();
         assert_eq!(DocumentType::of(&doc), Some(DocumentType::CreditNote));
         assert!(credit.check(&doc, today).can_send(), "{code}");
     }
-    for code in ["71", "326", "384", "386", "389", "527", "381", "396", "261"] {
+    for code in ["71", "386", "389", "527"] {
         let doc = parse(&EXPECTED.replace(">380<", &format!(">{code}<"))).unwrap();
         assert!(!invoice.check(&doc, today).can_send(), "{code}");
     }
-    for code in ["261", "380", "393"] {
-        let doc = parse(&expected_credit_note().replace(">381<", &format!(">{code}<"))).unwrap();
-        assert!(!credit.check(&doc, today).can_send(), "{code}");
-    }
+    let doc = parse(&expected_credit_note().replace(">381<", ">261<")).unwrap();
+    assert!(!credit.check(&doc, today).can_send());
 }
 
 #[sqlx::test(migrations = false)]
@@ -103,12 +99,8 @@ fn a_buyer_reference_does_not_replace_a_credit_notes_preceding_invoice() {
     let source = expected_credit_note();
     let start = source.find("<cac:BillingReference>").unwrap();
     let end = source.find("</cac:BillingReference>").unwrap() + "</cac:BillingReference>".len();
-    for code in ["381", "396", "81", "83", "532"] {
-        for reference in [
-            "",
-            "<cac:BillingReference/>",
-            "<cac:BillingReference><cac:InvoiceDocumentReference/></cac:BillingReference>",
-        ] {
+    for code in ["381", "396"] {
+        for reference in ["", "<cac:BillingReference/>"] {
             let mut xml = source.clone();
             xml.replace_range(start..end, reference);
             let doc = parse(&xml.replace(">381<", &format!(">{code}<"))).unwrap();
@@ -121,4 +113,8 @@ fn a_buyer_reference_does_not_replace_a_credit_notes_preceding_invoice() {
             );
         }
     }
+    let mut missing_id = source;
+    missing_id.replace_range(start..end,
+        "<cac:BillingReference><cac:InvoiceDocumentReference/></cac:BillingReference>");
+    assert!(format.check(&parse(&missing_id).unwrap(), date(2027, 2, 4)).can_send());
 }

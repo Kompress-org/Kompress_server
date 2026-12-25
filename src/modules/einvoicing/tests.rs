@@ -397,39 +397,13 @@ pub(super) mod database {
 
     pub(in crate::modules::einvoicing) fn peppol_format() -> api::Format {
         use api::Severity::{Error, Warning};
-        let required = |path: &str| super::rule(path, true, &[], Error);
-        let mut rules = vec![
-            super::rule(
-                "cbc:CustomizationID",
-                true,
-                &["urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0"],
-                Error,
-            ),
-            required("cbc:ProfileID"),
-            required("cbc:ID"),
-            required("cbc:IssueDate"),
-            required("cbc:InvoiceTypeCode"),
-            super::rule(
-                "cbc:InvoiceTypeCode",
-                false,
-                &[
-                    "380", "388", "383", "393", "80", "82", "84", "102", "218", "219", "331",
-                    "382", "395", "553", "575", "623", "780", "817", "870", "875", "876", "877",
-                ],
-                Error,
-            ),
-            required("cbc:DocumentCurrencyCode"),
-        ];
+        let mut rules = vec![super::rule(
+            "cbc:CustomizationID",
+            true,
+            &["urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0"],
+            Error,
+        )];
         for party in ["AccountingSupplierParty", "AccountingCustomerParty"] {
-            rules.push(required(&format!("cac:{party}")));
-            for place in [
-                "cac:Party/cbc:EndpointID",
-                "cac:Party/cbc:EndpointID/@schemeID",
-                "cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode",
-                "cac:Party/cac:PartyLegalEntity/cbc:RegistrationName",
-            ] {
-                rules.push(required(&format!("cac:{party}/{place}")));
-            }
             rules.push(api::Rule {
                 message: "Slovak participants are addressed by DIČ under scheme 0245".into(),
                 ..super::rule(
@@ -440,46 +414,9 @@ pub(super) mod database {
                 )
             });
         }
-        for place in [
-            "cac:TaxTotal/cbc:TaxAmount",
-            "cac:TaxTotal[1]/cac:TaxSubtotal",
-            "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxableAmount",
-            "cac:TaxTotal/cac:TaxSubtotal/cbc:TaxAmount",
-            "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
-            "cac:LegalMonetaryTotal/cbc:LineExtensionAmount",
-            "cac:LegalMonetaryTotal/cbc:TaxExclusiveAmount",
-            "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount",
-            "cac:LegalMonetaryTotal/cbc:PayableAmount",
-            "cac:InvoiceLine",
-            "cac:InvoiceLine/cbc:ID",
-            "cac:InvoiceLine/cbc:InvoicedQuantity",
-            "cac:InvoiceLine/cbc:InvoicedQuantity/@unitCode",
-            "cac:InvoiceLine/cbc:LineExtensionAmount",
-            "cac:InvoiceLine/cac:Item/cbc:Name",
-            "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
-            "cac:InvoiceLine/cac:Price/cbc:PriceAmount",
-        ] {
-            rules.push(required(place));
-        }
-        let categories = ["S", "Z", "E", "AE", "K", "G", "O", "L", "M"];
-        rules.push(super::rule(
-            "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:ID",
-            false,
-            &categories,
-            Error,
-        ));
-        rules.push(super::rule(
-            "cac:InvoiceLine/cac:Item/cac:ClassifiedTaxCategory/cbc:ID",
-            false,
-            &categories,
-            Error,
-        ));
         api::Format {
             name: FORMAT.into(),
-            description: "Peppol BIS Billing 3.0 invoice as the Slovak eFaktúra requires it. \
-                          Checks the places the ERP fills; the access point runs the full \
-                          schematron validation."
-                .into(),
+            description: "Peppol BIS Billing 3.0 invoice for Slovak eFaktúra.".into(),
             root_element: "Invoice".into(),
             namespaces: [("", UBL), ("cac", CAC), ("cbc", CBC)]
                 .into_iter()
@@ -516,25 +453,12 @@ pub(super) mod database {
         let mut format = peppol_format();
         format.name = CORRECTION_FORMAT.into();
         format.description = "Slovak Peppol BIS Billing 3.0 correction of nonfinancial invoice details.".into();
-        for rule in &mut format.rules {
-            if rule.path == "cbc:InvoiceTypeCode" && !rule.required {
-                rule.allowed_values = vec!["384".into()];
-            } else if rule.path.ends_with("/cac:Country/cbc:IdentificationCode") {
-                rule.allowed_values = vec!["SK".into()];
-            }
-        }
-        // A required child is checked once per occurrence of its parent.
-        for path in [
-            "cac:BillingReference",
-            "cac:BillingReference/cac:InvoiceDocumentReference",
-            "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID",
-        ] {
-            format.rules.push(super::rule(path, true, &[], Error));
-        }
+        format.rules.push(super::rule("cbc:InvoiceTypeCode", true, &["384"], Error));
         for party in ["AccountingSupplierParty", "AccountingCustomerParty"] {
-            for suffix in ["", "/cac:PostalAddress", "/cac:PostalAddress/cac:Country"] {
-                format.rules.push(super::rule(&format!("cac:{party}/cac:Party{suffix}"), true, &[], Error));
-            }
+            format.rules.push(super::rule(
+                &format!("cac:{party}/cac:Party/cac:PostalAddress/cac:Country/cbc:IdentificationCode"),
+                true, &["SK"], Error,
+            ));
         }
         format
     }
@@ -581,22 +505,10 @@ pub(super) mod database {
         format.description = format.description.replace("3.0 invoice", "3.0 credit note");
         format.root_element = "CreditNote".into();
         format.namespaces[0].uri = UBL_CREDIT_NOTE.into();
-        for rule in &mut format.rules {
-            rule.path = credit_note_path(&rule.path);
-            if rule.path == "cbc:CreditNoteTypeCode" && !rule.required {
-                *rule = super::rule(&rule.path, false, &["381", "396", "81", "83", "532"], api::Severity::Error);
-            }
-        }
-        for path in [
-            "cac:BillingReference",
-            "cac:BillingReference/cac:InvoiceDocumentReference",
-            "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID",
-        ] {
-            format.rules.push(api::Rule {
-                message: "A credit note must name the original invoice (§ 71(2) of the VAT Act)".into(),
-                ..super::rule(path, true, &[], api::Severity::Error)
-            });
-        }
+        format.rules.push(api::Rule {
+            message: "A credit note must name the original invoice (§ 71(2) of the VAT Act)".into(),
+            ..super::rule("cac:BillingReference", true, &[], api::Severity::Error)
+        });
         // § 85o(6)(c): due 15 days after the end of the month in which the
         // reason arose, and the document does not say when that was.
         format.deadline_path = String::new();
@@ -1669,25 +1581,25 @@ pub(super) mod database {
     }
 
     #[test]
-    fn peppol_requires_a_buyer_or_purchase_order_reference() {
-        let format = super::Format::from_proto(&peppol_format()).unwrap();
-        let reference = "<cbc:BuyerReference>PO-77</cbc:BuyerReference>";
-        let checked = |replacement: &str| {
-            let xml = EXPECTED.replace(reference, replacement);
-            format.check(&super::parse(&xml).unwrap(), date(2027, 1, 10))
-        };
-        assert!(checked(reference).can_send());
-        assert!(checked("<cac:OrderReference><cbc:ID>PO-77</cbc:ID></cac:OrderReference>").can_send());
-        for missing in ["", "<cbc:BuyerReference> </cbc:BuyerReference>",
-            "<cac:OrderReference><cbc:ID> </cbc:ID></cac:OrderReference>"]
-        {
-            let result = checked(missing);
-            assert!(!result.can_send());
-            assert_eq!(result.issues[0].path, "cbc:BuyerReference");
-            assert_eq!(result.issues[0].severity, super::Severity::Error);
+    fn peppol_checks_are_delegated_but_explicit_profile_rules_still_apply() {
+        let today = date(2027, 1, 10);
+        let mut preset = peppol_format();
+        let format = super::Format::from_proto(&preset).unwrap();
+        let missing = EXPECTED.replace("<cbc:BuyerReference>PO-77</cbc:BuyerReference>", "");
+        for xml in [
+            missing.clone(),
+            EXPECTED.replace("<cbc:RegistrationName>Odberateľ a.s.</cbc:RegistrationName>", ""),
+            EXPECTED.replace(">S<", ">OTHER<"),
+        ] {
+            assert_ne!(xml, EXPECTED);
+            assert!(format.check(&super::parse(&xml).unwrap(), today).issues.is_empty());
         }
-        let other_contract = EXPECTED.replace(reference, "").replace("billing:3.0", "other");
-        assert!(presets::peppol_reference_issue(&super::parse(&other_contract).unwrap()).is_none());
+        preset.rules.push(super::rule("cbc:BuyerReference", true, &[], api::Severity::Error));
+        let customer = super::Format::from_proto(&preset).unwrap();
+        assert_eq!(customer.to_proto(), preset);
+        assert_eq!(super::issues(&customer, &missing, today), [
+            (super::Severity::Error, "cbc:BuyerReference".to_string()),
+        ]);
     }
 
     /// One chair returned from the invoice `EXPECTED` renders, in the order of
@@ -1908,7 +1820,7 @@ pub(super) mod database {
   <cac:AccountingSupplierParty>"#);
         assert_eq!(checked.xml, expected);
         let format = super::Format::from_proto(&service::get_format(&db, CORRECTION_FORMAT).await.unwrap()).unwrap();
-        for invalid in [expected.replace(">SK<", ">CZ<"), expected.replace(">FA-2027-0001<", "><")] {
+        for invalid in [expected.replace(">SK<", ">CZ<"), expected.replace(">384<", ">380<")] {
             assert!(!format.check(&super::parse(&invalid).unwrap(), date(2027, 1, 10)).can_send());
         }
     }
@@ -1919,7 +1831,9 @@ pub(super) mod database {
         let profile = "ordinary";
         import_blueprint(&db, profile, presets::SK_EFAKTURA, writer.actor).await;
         let invoice = fill_invoice(&db, profile, "2020123456").await;
-        try_type_over(&db, profile, "einvoices", invoice, &[("Type code", "384")]).await.unwrap();
+        try_type_over(&db, profile, "einvoices", invoice, &[
+            ("Type code", "384"), ("Original invoice number", "FA-99"),
+        ]).await.unwrap();
         let checked = service::check_document(&db, &api::CheckDocumentRequest {
             profile_name: profile.into(), channel: CHANNEL.into(), record_id: invoice, ..Default::default()
         }, None, date(2027, 1, 10)).await.unwrap();
@@ -1958,7 +1872,7 @@ pub(super) mod database {
     }
 
     #[sqlx::test(migrations = false)]
-    async fn a_credit_note_is_sent_only_with_the_original_invoice_number(pool: sqlx::PgPool) {
+    async fn a_credit_note_needs_a_preceding_invoice_reference_before_send(pool: sqlx::PgPool) {
         let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         build_preset(&db).await;
         let (endpoint, seen) = sapi_stub(Box::new(access_point)).await;
@@ -1971,18 +1885,14 @@ pub(super) mod database {
             profile_name: PROFILE.into(), channel: CREDIT_NOTE_CHANNEL.into(), record_id: note, ..Default::default()
         };
         let today = date(2027, 2, 28);
-        for (missing, path) in [
-            (&[("Original invoice number", "")][..], "cac:BillingReference/cac:InvoiceDocumentReference/cbc:ID"),
-            (&[("Original issue date", "")][..], "cac:BillingReference"),
-        ] {
-            type_over(&db, "einvoice_credit_notes", note, missing).await;
-            let refused = service::check_document(&db, &api::CheckDocumentRequest {
-                profile_name: PROFILE.into(), channel: CREDIT_NOTE_CHANNEL.into(), record_id: note,
-            }, None, today).await.unwrap();
-            assert_eq!(refused.freeze_state(), RowFreezeState::Open);
-            let issues = refused.issues;
-            assert_eq!(issues.iter().map(|issue| issue.path.as_str()).collect::<Vec<_>>(), [path]);
-        }
+        type_over(&db, "einvoice_credit_notes", note, &[
+            ("Original invoice number", ""), ("Original issue date", ""),
+        ]).await;
+        let refused = service::check_document(&db, &api::CheckDocumentRequest {
+            profile_name: PROFILE.into(), channel: CREDIT_NOTE_CHANNEL.into(), record_id: note,
+        }, None, today).await.unwrap();
+        assert_eq!(refused.freeze_state(), RowFreezeState::Open);
+        assert_eq!(refused.issues.iter().map(|issue| issue.path.as_str()).collect::<Vec<_>>(), ["cac:BillingReference"]);
         type_over(&db, "einvoice_credit_notes", note, &[
             ("Original invoice number", "FA-2027-0001"), ("Original issue date", "2027-01-05"),
         ]).await;
@@ -2848,6 +2758,37 @@ pub(super) mod database {
         let sent = send_current(&db, &request, actor, today).await.unwrap();
         assert_eq!(sent.delivery.unwrap().status(), api::DeliveryStatus::Accepted);
         assert!(send_current(&db, &request, actor, today).await.unwrap().delivery.is_none());
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn the_provider_can_reject_a_missing_buyer_reference_before_dispatch(pool: sqlx::PgPool) {
+        let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
+        build_preset(&db).await;
+        let invoice = fill_invoice(&db, PROFILE, "2020123456").await;
+        type_over(&db, "einvoices", invoice, &[("Buyer reference", "")]).await;
+        let (endpoint, seen) = sapi_stub(Box::new(|request, earlier| {
+            if request.path == "/sapi/document/validate" {
+                (200, r#"{"valid":false,"errors":[{"severity":"ERROR","ruleId":"PEPPOL-EN16931-R003","message":"Missing reference"}]}"#.into())
+            } else {
+                access_point(request, earlier)
+            }
+        })).await;
+        service::put_channel(&db, outgoing_sapi_channel(endpoint)).await.unwrap();
+        check_for_send(&db, CHANNEL, invoice).await;
+        let result = send_current(&db, &api::SendDocumentRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: invoice,
+            ..Default::default()
+        }, None, date(2027, 1, 10)).await.unwrap();
+        assert!(result.delivery.is_none());
+        let check = result.check.unwrap();
+        assert!(!check.can_send);
+        assert!(check.issues.iter().any(|issue| issue.path == "SAPI PEPPOL-EN16931-R003"));
+        let log = seen.lock().unwrap();
+        let request = log.last().unwrap();
+        assert_eq!(request.path, "/sapi/document/validate");
+        assert_eq!(request.body, check.xml);
+        assert!(!request.body.contains("BuyerReference") && !request.body.contains("OrderReference"));
+        assert!(log.iter().all(|request| request.path != "/sapi/document/send"));
     }
 
     #[sqlx::test(migrations = false)]

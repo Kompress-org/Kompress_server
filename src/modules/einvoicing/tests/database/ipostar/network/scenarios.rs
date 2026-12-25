@@ -33,15 +33,11 @@ impl Sandbox<'_> {
 
     async fn invalid(&self) {
         let sent = self.build("INVALID", self.participant, Case::Invalid).await;
-        assert!(
-            !sent.check.can_send
-                && sent
-                    .check
-                    .issues
-                    .iter()
-                    .any(|i| i.severity() == api::Severity::Error && i.path == "cbc:BuyerReference")
-        );
-        assert_eq!(sent.check.freeze_state(), common::proto::kompress::tables_data::RowFreezeState::Open);
+        assert!(sent.check.can_send && sent.check.requires_provider_validation);
+        assert_eq!(sent.check.freeze_state(), common::proto::kompress::tables_data::RowFreezeState::Frozen);
+        let report = self.validation_report(&sent).await;
+        assert!(!report.accepted);
+        assert!(report.issues.iter().any(|issue| issue.severity == Severity::Error));
         assert!(
             checked(
                 "invalid history",

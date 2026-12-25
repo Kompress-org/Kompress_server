@@ -212,7 +212,7 @@ impl Sandbox<'_> {
         self.validate_document(&sent).await;
     }
 
-    async fn validate_document(&self, sent: &Document) {
+    async fn validation_report(&self, sent: &Document) -> postman::routing::ValidationResult {
         let mut tx = self.db.begin().await.unwrap();
         let schema = service::require_enabled(&mut tx, PROFILE).await.unwrap();
         let channel = checked(
@@ -225,10 +225,14 @@ impl Sandbox<'_> {
             postman::connect(self.db, PROFILE, schema, &channel).await,
         );
         assert_eq!(sandbox, Some(true));
-        let report = checked(
+        checked(
             "POST /validate",
             postman::routing::validate(&provider, self.participant, &sent.check.xml).await,
-        );
+        )
+    }
+
+    async fn validate_document(&self, sent: &Document) {
+        let report = self.validation_report(sent).await;
         if !report.accepted || report.issues.iter().any(|issue| issue.severity == Severity::Error) {
             let mut details = String::new();
             for issue in report.issues {
