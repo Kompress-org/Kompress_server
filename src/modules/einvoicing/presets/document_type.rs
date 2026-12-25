@@ -12,14 +12,17 @@ pub(in crate::modules::einvoicing) const SELF_BILLING: &str =
 pub(in crate::modules::einvoicing) const SELF_BILLING_PROCESS: &str =
     "urn:fdc:peppol.eu:2017:poacc:selfbilling:01:1.0";
 
+pub(in crate::modules::einvoicing) fn customization(value: &str, base: &str) -> bool {
+    value.trim().strip_prefix(base).is_some_and(|tail| tail.is_empty() || tail.starts_with('#'))
+}
+
 // A malformed or missing type code must still reach the Peppol validator.
 pub(in crate::modules::einvoicing) fn is_peppol_billing(document: &XmlElement) -> bool {
     matches!(
         (document.name.namespace.as_deref(), document.name.local.as_str()),
         (Some(INVOICE), "Invoice") | (Some(CREDIT_NOTE), "CreditNote")
     ) && Node(document).children(CBC, "CustomizationID").any(|id| {
-        let value = id.0.text.trim();
-        value.strip_prefix(BILLING).is_some_and(|tail| tail.is_empty() || tail.starts_with('#'))
+        customization(&id.0.text, BILLING)
     })
 }
 
@@ -55,8 +58,8 @@ impl DocumentType {
     pub(in crate::modules::einvoicing) fn of(document: &XmlElement) -> Option<Self> {
         let root = Node(document);
         match root.value("CustomizationID").ok()? {
-            SELF_BILLING => return Self::buyer_issued(root),
-            BILLING => {}
+            id if customization(id, SELF_BILLING) => return Self::buyer_issued(root),
+            id if customization(id, BILLING) => {}
             _ => return None,
         }
         // Only distinguish operations that change Kompress behavior. The

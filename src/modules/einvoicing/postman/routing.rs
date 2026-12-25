@@ -56,8 +56,9 @@ pub(super) fn participants(document: &XmlElement) -> Result<(String, String), St
     let root = Node(document);
     let seller = participant(document, "AccountingSupplierParty")?;
     let buyer = participant(document, "AccountingCustomerParty")?;
-    let has = |name, value: &str| root.children(CBC, name).any(|node| node.0.text.trim() == value);
-    if has("CustomizationID", SELF_BILLING) || has("ProfileID", SELF_BILLING_PROCESS) {
+    if root.children(CBC, "CustomizationID").any(|id| super::super::presets::customization(&id.0.text, SELF_BILLING))
+        || root.children(CBC, "ProfileID").any(|id| id.0.text.trim() == SELF_BILLING_PROCESS)
+    {
         if root.value("ProfileID").ok() != Some(SELF_BILLING_PROCESS)
             || !matches!(DocumentType::of(document), Some(DocumentType::SelfBilledInvoice
                 | DocumentType::SelfBilledDebitNote | DocumentType::SelfBilledCreditNote))
