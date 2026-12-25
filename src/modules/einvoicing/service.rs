@@ -21,6 +21,7 @@ use crate::tables_data::{operations::row_lifecycle, row_locks::FreezeState, writ
 use common::proto::kompress::tables_data::{RecordDelivery, RowFreezeState};
 
 mod advances;
+mod correction;
 
 /// The profile's schema id, if both this module and XML are enabled for it.
 pub(crate) async fn require_enabled(
@@ -225,14 +226,18 @@ async fn prepare(
     if super::presets::DocumentType::of(&document).is_some() {
         review::adjustments::check(tx, schema_id, &template, record_id, &linked_repeats, &mut checked.issues).await?;
     }
+    let original = correction::source(&template, &document);
     for (table, record) in linked_repeats {
-        if !storage::accepted(tx, schema_id, table, record, &channel).await? {
+        let Some(id) = storage::accepted_delivery(tx, schema_id, table, record, &channel).await? else {
             checked.issues.push(Issue {
                 severity: Severity::Error,
                 path: channel.mapping.clone(),
                 message: crate::i18n::text("server-invoice-original-required"),
             });
             break;
+        };
+        if original == Some(table) {
+            correction::compare(tx, schema_id, id, &document, &mut checked.issues).await?;
         }
     }
     delivery_readiness(&channel, &mut checked, Severity::Error);
