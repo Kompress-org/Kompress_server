@@ -102,18 +102,16 @@ pub(in crate::modules::einvoicing) async fn create(
             return Err(unavailable());
         }
         let root = &template.root;
-        let repeat = |name| {
-            let repeat = child(root, CAC, name)?.repeat.filter(|repeat| repeat.exports).ok_or_else(unavailable)?;
-            let scope = &template.scopes[repeat.scope];
-            if scope.parent != Some(0) || scope.via.is_some() {
-                return Err(unavailable());
-            }
-            Ok(scope)
-        };
-        let references = repeat("BillingReference")?;
+        let reference = root.children.iter().find(|field| {
+            field.matches(Some(CAC), "BillingReference") && field.repeat.is_some_and(|repeat| repeat.exports)
+        }).ok_or_else(unavailable)?;
+        let references = &template.scopes[reference.repeat.ok_or_else(unavailable)?.scope];
+        if references.parent != Some(0) || references.via.is_some() {
+            return Err(unavailable());
+        }
         rbac::authorize_catalogue_on(&mut tx, role, references.table_id, action::INSERT).await?;
         let owner = references.link.as_ref().ok_or_else(unavailable)?;
-        let number = column(child(child(root, CAC, "BillingReference")?, CAC, "InvoiceDocumentReference")?, "ID")?;
+        let number = column(child(reference, CAC, "InvoiceDocumentReference")?, "ID")?;
         // The reference number is copied through the link to the original.
         let original_link: String = sqlx::query_scalar(
             "SELECT link.physical_name FROM table_definition_columns output
@@ -135,13 +133,26 @@ pub(in crate::modules::einvoicing) async fn create(
         ]);
         let mut omitted = Vec::new();
         if kind == api::DraftKind::CreditNote {
-            let period = child(root, CAC, "InvoicePeriod")?;
-            for field in [column(root, "DueDate")?, column(child(root, CAC, "Delivery")?, "ActualDeliveryDate")?,
-                column(root, "TaxPointDate")?, column(period, "StartDate")?, column(period, "EndDate")?]
-            {
-                data.insert(names.alias(field)?.to_owned(), blank.clone());
+            for (parent, name) in [
+                (None, "DueDate"), (None, "TaxPointDate"), (Some("Delivery"), "ActualDeliveryDate"),
+                (Some("InvoicePeriod"), "StartDate"), (Some("InvoicePeriod"), "EndDate"),
+            ] {
+                let Some(group) = parent.map_or(Some(root), |group| child(root, CAC, group).ok()) else { continue };
+                if let Ok(field) = column(group, name) {
+                    data.insert(names.alias(field)?.to_owned(), blank.clone());
+                }
             }
-            omitted.extend([references.table_id, repeat("AdditionalDocumentReference")?.table_id, repeat("PaymentMeans")?.table_id]);
+            for field in &root.children {
+                if ["BillingReference", "AdditionalDocumentReference", "PaymentMeans"].iter()
+                    .any(|name| field.matches(Some(CAC), name))
+                    && let Some(repeat) = field.repeat.filter(|repeat| repeat.exports)
+                {
+                    let scope = &template.scopes[repeat.scope];
+                    if scope.parent == Some(0) && scope.via.is_none() {
+                        omitted.push(scope.table_id);
+                    }
+                }
+            }
         }
         let request = RecordDuplicateRequest {
             profile_name: profile.clone(),
