@@ -352,33 +352,36 @@ pub(crate) struct LinkRead {
 pub(crate) struct LinkColumnPlan {
     pub(crate) display_name: String,
     pub(crate) target: ResolvedTable,
-    version_column: String,
+    pub(crate) version_column: String,
     pub(crate) mode: LinkMode,
-    alias: String,
+    pub(crate) alias: String,
 }
 
 #[derive(Clone)]
 pub(crate) struct TableReadPlan {
-    resolved: ResolvedTable,
-    qualified_table: String,
-    base_read_sql: String,
-    retirement_relation: Option<String>,
+    pub(crate) resolved: ResolvedTable,
+    pub(crate) qualified_table: String,
+    pub(crate) base_read_sql: String,
+    pub(crate) retirement_relation: Option<String>,
     snapshot_source: String,
     at_version: String,
     current_snapshot_source: String,
     conversion_proof: bool,
     history: HistoryPolicy,
     text_storage_columns: HashSet<String>,
-    column_mappings: Vec<TableColumnMapping>,
+    pub(crate) column_mappings: Vec<TableColumnMapping>,
     all_column_names: Vec<String>,
     ledger_columns: std::sync::Arc<HashSet<String>>,
     pub(crate) row_display_columns: Vec<String>,
+    pub(crate) public_projection_display_columns: Option<Vec<String>>,
     pub(crate) link_columns: Vec<LinkColumnPlan>,
     link_target_objects: Vec<(i64, String)>,
-    value_bindings: ValueBindings,
-    column_visibility: crate::capabilities::ColumnVisibility,
-    option_aliases: crate::catalog::shared::option_aliases::OutputAliases,
-    currency_sources: crate::column_types::row_currency::CurrencySources,
+    pub(crate) internal_columns: HashSet<String>,
+    pub(crate) virtual_columns: HashSet<String>,
+    pub(crate) value_bindings: ValueBindings,
+    pub(crate) column_visibility: crate::capabilities::ColumnVisibility,
+    pub(crate) option_aliases: crate::catalog::shared::option_aliases::OutputAliases,
+    pub(crate) currency_sources: crate::column_types::row_currency::CurrencySources,
 }
 
 impl TableReadPlan {
@@ -496,20 +499,35 @@ pub(crate) async fn load_table_read_plan(
         Some(storage) => storage.read_sql(source.schema_id),
         None => source.physical_relation(),
     };
+    let virtual_columns = source
+        .link_paths
+        .as_ref()
+        .map(|paths| paths.virtual_columns.clone())
+        .unwrap_or_default();
+    let mut internal_columns: HashSet<String> = common::system_column::internal_column_names()
+        .map(str::to_string)
+        .collect();
+    internal_columns.extend(link_columns.iter().map(|link| link.version_column.clone()));
+    let selected_modules =
+        crate::capabilities::for_table(db_pool, resolved.table_definition_id).await?;
     // The binding is table metadata, not row data. Resolving it with the rest of
     // the plan avoids adding a binding metadata query per row.
-    let value_bindings = crate::capabilities::registry()
-        .load_value_bindings(db_pool, resolved.table_definition_id)
-        .await?;
+    let value_bindings = {
+        let mut connection = db_pool.acquire().await.map_err(crate::error::internal)?;
+        selected_modules
+            .value_bindings_for_selected(&mut connection, resolved.table_definition_id)
+            .await?
+    };
     let option_aliases = crate::catalog::shared::option_aliases::load_output_aliases(
         db_pool,
         resolved.table_definition_id,
     )
     .await?;
 
-    let column_visibility = crate::capabilities::for_table(db_pool, resolved.table_definition_id)
-        .await?
-        .column_visibility(&resolved.table_name, &column_mappings)?;
+    let column_visibility =
+        selected_modules.column_visibility(&resolved.table_name, &column_mappings)?;
+    let public_projection_display_columns =
+        selected_modules.public_row_display_columns(&resolved.table_name)?;
     let at_version = crate::catalog::shared::link_paths::join_at_version(
         &source, resolved.table_definition_id, "current_row", "requested.saved_version", "saved_row",
     );
@@ -544,8 +562,11 @@ pub(crate) async fn load_table_read_plan(
         all_column_names,
         ledger_columns: std::sync::Arc::new(ledger_columns),
         row_display_columns,
+        public_projection_display_columns,
         link_columns,
         link_target_objects,
+        internal_columns,
+        virtual_columns,
         value_bindings,
         column_visibility,
         option_aliases,
@@ -795,7 +816,21 @@ pub(crate) async fn load_link_rows_batch(
         .map_err(|error| {
             crate::error::internal(format!("Batch linked-row lookup failed: {error}"))
         })?;
-    let mut loaded = HashMap::new();
+    struct PendingBatchedRow {
+        id: i64,
+        saved_version: i64,
+        current_version: i64,
+        current_revision: i64,
+        current_deleted: bool,
+        current_retired: bool,
+        saved_data: HashMap<String, String>,
+        saved_suspended: bool,
+        current_data: Option<HashMap<String, String>>,
+        current_suspended: bool,
+        saved_link_versions: HashMap<String, LinkRead>,
+        current_link_versions: HashMap<String, LinkRead>,
+    }
+    let mut pending = Vec::with_capacity(rows.len());
     for row in rows {
         let id: i64 = row.try_get("__requested_id").map_err(plan_row_error)?;
         let saved_version: i64 = row.try_get("__saved_version").map_err(plan_row_error)?;
@@ -805,90 +840,125 @@ pub(crate) async fn load_link_rows_batch(
         if current_deleted && saved_version == current_version {
             continue;
         }
-        let mut saved_data = decode_batched_row(
+        let saved_data = decode_batched_row(
             &row,
             plan,
             &selected_public_columns,
             "__saved_",
             instants,
         )?;
+        let saved_suspended = saved_version == 0
+            && !row.try_get_raw("__suspended").map_err(plan_row_error)?.is_null();
+        let (current_data, current_suspended, current_link_versions) =
+            if !need_current || current_deleted || saved_version == 0 {
+                (None, false, HashMap::new())
+            } else {
+                let current_data = decode_batched_row(
+                    &row,
+                    plan,
+                    &selected_public_columns,
+                    "__current_",
+                    instants,
+                )?;
+                let current_suspended = !row
+                    .try_get_raw("__current__suspended")
+                    .map_err(plan_row_error)?
+                    .is_null();
+                let current_link_versions = read_link_versions(&row, plan, "__current", false)?;
+                (Some(current_data), current_suspended, current_link_versions)
+            };
+        pending.push(PendingBatchedRow {
+            id,
+            saved_version,
+            current_version,
+            current_revision: row.try_get("__current_revision").map_err(plan_row_error)?,
+            current_deleted,
+            current_retired,
+            saved_data,
+            saved_suspended,
+            current_data,
+            current_suspended,
+            saved_link_versions: read_link_versions(&row, plan, "", saved_version != 0)?,
+            current_link_versions,
+        });
+    }
+    if !plan.value_bindings.is_empty() && !pending.is_empty() {
+        let mut to_expose: Vec<(i64, &mut HashMap<String, String>)> =
+            Vec::with_capacity(pending.len() * 2);
+        for item in &mut pending {
+            to_expose.push((item.id, &mut item.saved_data));
+            if let Some(current_data) = item.current_data.as_mut() {
+                to_expose.push((item.id, current_data));
+            }
+        }
         plan.value_bindings
-            .expose_output(db_pool, profile_name, id, &mut saved_data)
+            .expose_outputs(db_pool, profile_name, &mut to_expose)
             .await?;
+    }
+    let row_display_columns = public_row_display_columns(plan);
+    let mut loaded = HashMap::with_capacity(pending.len());
+    for mut item in pending {
         crate::catalog::shared::option_aliases::expose_output_aliases(
-            &mut saved_data,
+            &mut item.saved_data,
             &plan.option_aliases,
         );
-        saved_data.retain(|name, _| plan.column_visibility.is_visible(name));
-        let row_display_columns = public_row_display_columns(plan);
-        let saved_display_values = display_values(&saved_data, &row_display_columns);
+        item.saved_data
+            .retain(|name, _| plan.column_visibility.is_visible(name));
+        let saved_display_values = display_values(&item.saved_data, &row_display_columns);
         let saved = GetTableDataResponse {
-            data: saved_data,
+            data: item.saved_data,
             row_display_values: saved_display_values,
             row_display_columns: row_display_columns.clone(),
             resolved_links: HashMap::new(),
-            row_version: if saved_version == 0 { current_version } else { saved_version },
+            row_version: if item.saved_version == 0 {
+                item.current_version
+            } else {
+                item.saved_version
+            },
             module_records: Vec::new(),
             navigation: None,
             value_overrides: Vec::new(),
             owned_children: None,
-            lookups_suspended: saved_version == 0 && !row.try_get_raw("__suspended").map_err(plan_row_error)?.is_null(),
+            lookups_suspended: item.saved_suspended,
         };
-        let current = if !need_current || current_deleted || saved_version == 0 {
-            None
-        } else {
-            let mut current_data = decode_batched_row(
-                &row,
-                plan,
-                &selected_public_columns,
-                "__current_",
-                instants,
-            )?;
-            plan.value_bindings
-                .expose_output(db_pool, profile_name, id, &mut current_data)
-                .await?;
+        let current = item.current_data.map(|mut current_data| {
             crate::catalog::shared::option_aliases::expose_output_aliases(
                 &mut current_data,
                 &plan.option_aliases,
             );
             current_data.retain(|name, _| plan.column_visibility.is_visible(name));
-            Some(GetTableDataResponse {
+            GetTableDataResponse {
                 row_display_values: display_values(&current_data, &row_display_columns),
                 data: current_data,
-                row_display_columns,
+                row_display_columns: row_display_columns.clone(),
                 resolved_links: HashMap::new(),
-                row_version: current_version,
+                row_version: item.current_version,
                 module_records: Vec::new(),
                 navigation: None,
                 value_overrides: Vec::new(),
                 owned_children: None,
-                lookups_suspended: !row.try_get_raw("__current__suspended").map_err(plan_row_error)?.is_null(),
-            })
-        };
-        let current_link_versions = if current.is_some() {
-            read_link_versions(&row, plan, "__current", false)?
-        } else {
-            HashMap::new()
-        };
+                lookups_suspended: item.current_suspended,
+            }
+        });
         loaded.insert(
-            (id, saved_version),
+            (item.id, item.saved_version),
             BatchedLinkRow {
                 saved,
                 current,
-                current_version,
+                current_version: item.current_version,
                 ledger_columns: plan.ledger_columns.clone(),
-                current_revision: row.try_get("__current_revision").map_err(plan_row_error)?,
-                current_deleted,
-                current_retired,
-                saved_link_versions: read_link_versions(&row, plan, "", saved_version != 0)?,
-                current_link_versions,
+                current_revision: item.current_revision,
+                current_deleted: item.current_deleted,
+                current_retired: item.current_retired,
+                saved_link_versions: item.saved_link_versions,
+                current_link_versions: item.current_link_versions,
             },
         );
     }
     Ok(loaded)
 }
 
-fn read_link_versions(
+pub(crate) fn read_link_versions(
     row: &sqlx::postgres::PgRow,
     plan: &TableReadPlan,
     prefix: &str,

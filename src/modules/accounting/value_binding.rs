@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use common::field_type::FieldType;
 use common::proto::kompress::tables_data::ImportReferenceMatch;
@@ -264,6 +264,35 @@ pub(crate) async fn resolve_account_input(
     Ok(())
 }
 
+async fn load_account_numbers_by_ids(
+    pool: &PgPool,
+    profile_name: &str,
+    schema_id: Option<i64>,
+    storage: Option<&str>,
+    ids: &[i64],
+) -> Result<HashMap<i64, String>, Status> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    if let (Some(schema_id), Some(storage)) = (schema_id, storage) {
+        let rows = sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!(
+            "SELECT id, number FROM {storage} WHERE schema_id = $1 AND id = ANY($2) AND deleted = FALSE"
+        )))
+        .bind(schema_id)
+        .bind(ids)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to load account paths: {error}")))?;
+        return Ok(rows.into_iter().collect());
+    }
+    let mut paths = HashMap::with_capacity(ids.len());
+    for &account_id in ids {
+        let path = super::external_account_for_id(pool, profile_name, account_id).await?;
+        paths.insert(account_id, path);
+    }
+    Ok(paths)
+}
+
 pub(crate) async fn expose_account_output(
     db_pool: &PgPool,
     profile_name: &str,
@@ -328,6 +357,106 @@ impl crate::capabilities::contracts::ValueBinding for AccountBinding {
         data: &mut HashMap<String, String>,
     ) -> Result<(), Status> {
         expose_account_output(pool, profile_name, Some(self), data).await
+    }
+
+    async fn expose_outputs(
+        &self,
+        pool: &PgPool,
+        profile_name: &str,
+        rows: &mut [(i64, &mut HashMap<String, String>)],
+    ) -> Result<(), Status> {
+        let mut pending: Vec<(usize, Option<i64>)> = Vec::with_capacity(rows.len());
+        let mut seen = HashSet::new();
+        let mut unique_ids = Vec::new();
+        for (index, (_, data)) in rows.iter_mut().enumerate() {
+            let Some(stored) = data.remove(&self.mapped_name) else {
+                continue;
+            };
+            if stored.is_empty() {
+                pending.push((index, None));
+            } else {
+                let account_id = stored.parse::<i64>().map_err(|_| {
+                    crate::error::internal(format!("Stored account reference '{stored}' is invalid"))
+                })?;
+                if seen.insert(account_id) {
+                    unique_ids.push(account_id);
+                }
+                pending.push((index, Some(account_id)));
+            }
+        }
+        let paths = load_account_numbers_by_ids(
+            pool,
+            profile_name,
+            self.schema_id,
+            self.accounts_storage.as_deref(),
+            &unique_ids,
+        )
+        .await?;
+        for (index, account_id) in pending {
+            let account = match account_id {
+                None => String::new(),
+                Some(account_id) => paths
+                    .get(&account_id)
+                    .cloned()
+                    .ok_or_else(|| {
+                        crate::error::internal(format!("Account {account_id} was not found"))
+                    })?,
+            };
+            rows[index].1.insert(self.public_name.clone(), account);
+        }
+        Ok(())
+    }
+
+    async fn expose_json_outputs(
+        &self,
+        pool: &PgPool,
+        profile_name: &str,
+        rows: &mut [(i64, &mut serde_json::Map<String, serde_json::Value>)],
+    ) -> Result<(), Status> {
+        let mut pending: Vec<(usize, i64)> = Vec::new();
+        let mut seen = HashSet::new();
+        let mut unique_ids = Vec::new();
+        for (index, (_, object)) in rows.iter().enumerate() {
+            let Some(stored) = object
+                .get(&self.mapped_name)
+                .filter(|value| !value.is_null())
+            else {
+                continue;
+            };
+            let account_id = match stored {
+                serde_json::Value::Number(value) => value.as_i64(),
+                serde_json::Value::String(value) => value.parse().ok(),
+                _ => None,
+            }
+            .ok_or_else(|| crate::error::internal("Stored account reference is invalid"))?;
+            if seen.insert(account_id) {
+                unique_ids.push(account_id);
+            }
+            pending.push((index, account_id));
+        }
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let paths = load_account_numbers_by_ids(
+            pool,
+            profile_name,
+            self.schema_id,
+            self.accounts_storage.as_deref(),
+            &unique_ids,
+        )
+        .await?;
+        for (index, account_id) in pending {
+            let path = paths
+                .get(&account_id)
+                .cloned()
+                .ok_or_else(|| {
+                    crate::error::internal(format!("Account {account_id} was not found"))
+                })?;
+            rows[index]
+                .1
+                .insert(self.public_name.clone(), serde_json::Value::String(path));
+        }
+        Ok(())
     }
 
     async fn expose_search_output(
@@ -672,6 +801,81 @@ impl crate::capabilities::contracts::ValueBinding for ManagedAccountBinding {
         data.insert(common::system_column::ACCOUNT_API_COLUMN.to_string(), path);
         Ok(())
     }
+
+    async fn expose_outputs(
+        &self,
+        pool: &PgPool,
+        profile_name: &str,
+        rows: &mut [(i64, &mut HashMap<String, String>)],
+    ) -> Result<(), Status> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut seen = HashSet::new();
+        let mut unique_ids = Vec::with_capacity(rows.len());
+        for (record_id, _) in rows.iter() {
+            if seen.insert(*record_id) {
+                unique_ids.push(*record_id);
+            }
+        }
+        let paths = load_account_numbers_by_ids(
+            pool,
+            profile_name,
+            self.schema_id,
+            self.accounts_storage.as_deref(),
+            &unique_ids,
+        )
+        .await?;
+        for (record_id, data) in rows.iter_mut() {
+            let path = paths
+                .get(record_id)
+                .cloned()
+                .ok_or_else(|| {
+                    crate::error::internal(format!("Account {record_id} was not found"))
+                })?;
+            data.insert(common::system_column::ACCOUNT_API_COLUMN.to_string(), path);
+        }
+        Ok(())
+    }
+
+    async fn expose_json_outputs(
+        &self,
+        pool: &PgPool,
+        profile_name: &str,
+        rows: &mut [(i64, &mut serde_json::Map<String, serde_json::Value>)],
+    ) -> Result<(), Status> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut seen = HashSet::new();
+        let mut unique_ids = Vec::with_capacity(rows.len());
+        for (record_id, _) in rows.iter() {
+            if seen.insert(*record_id) {
+                unique_ids.push(*record_id);
+            }
+        }
+        let paths = load_account_numbers_by_ids(
+            pool,
+            profile_name,
+            self.schema_id,
+            self.accounts_storage.as_deref(),
+            &unique_ids,
+        )
+        .await?;
+        for (record_id, object) in rows.iter_mut() {
+            let path = paths
+                .get(record_id)
+                .cloned()
+                .ok_or_else(|| {
+                    crate::error::internal(format!("Account {record_id} was not found"))
+                })?;
+            object.insert(
+                common::system_column::ACCOUNT_API_COLUMN.to_string(),
+                serde_json::Value::String(path),
+            );
+        }
+        Ok(())
+    }
 }
 
 pub(crate) enum AccountValueBinding {
@@ -721,6 +925,40 @@ impl crate::capabilities::contracts::ValueBinding for AccountValueBinding {
             }
             Self::Managed(binding) => {
                 ValueBinding::expose_output(binding, pool, profile_name, record_id, data).await
+            }
+        }
+    }
+
+    async fn expose_outputs(
+        &self,
+        pool: &PgPool,
+        profile_name: &str,
+        rows: &mut [(i64, &mut HashMap<String, String>)],
+    ) -> Result<(), Status> {
+        use crate::capabilities::contracts::ValueBinding;
+        match self {
+            Self::Account(binding) => {
+                ValueBinding::expose_outputs(binding, pool, profile_name, rows).await
+            }
+            Self::Managed(binding) => {
+                ValueBinding::expose_outputs(binding, pool, profile_name, rows).await
+            }
+        }
+    }
+
+    async fn expose_json_outputs(
+        &self,
+        pool: &PgPool,
+        profile_name: &str,
+        rows: &mut [(i64, &mut serde_json::Map<String, serde_json::Value>)],
+    ) -> Result<(), Status> {
+        use crate::capabilities::contracts::ValueBinding;
+        match self {
+            Self::Account(binding) => {
+                ValueBinding::expose_json_outputs(binding, pool, profile_name, rows).await
+            }
+            Self::Managed(binding) => {
+                ValueBinding::expose_json_outputs(binding, pool, profile_name, rows).await
             }
         }
     }

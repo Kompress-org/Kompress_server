@@ -17,8 +17,8 @@ use tracing::info;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
 
 use super::catalog::{
-    ResolvedOrderColumn, SearchedTable, order_clause, profile_exists, ranked_order_clause,
-    resolve_constraints, resolve_link, resolve_order_column, searched_table, searched_tables,
+    ResolvedOrderColumn, SearchedTable, profile_exists, resolve_constraints, resolve_link,
+    resolve_order_column, searched_table, searched_tables,
 };
 use super::request::{
     NormalizedSearchOrder, NormalizedSearchRequest, OrderDirection, normalize_request,
@@ -65,25 +65,31 @@ impl SearcherService {
     pub async fn find(&self, request: SearchRequest) -> Result<Vec<FoundRow>, Status> {
         let mut normalized = normalize_request(request)?;
 
-        if !profile_exists(&self.pool, &normalized.profile_name).await? {
-            return Err(Status::not_found(format!(
-                "Profile '{}' was not found",
-                normalized.profile_name
-            )));
-        }
-
         let table = match normalized.table_name.as_deref() {
-            Some(table_name) => Some(
-                searched_table(&self.pool, &normalized.profile_name, table_name)
-                    .await?
-                    .ok_or_else(|| {
-                        Status::not_found(format!(
-                            "Table '{}' was not found in profile '{}'",
-                            table_name, normalized.profile_name
-                        ))
-                    })?,
-            ),
-            None => None,
+            Some(table_name) => match searched_table(&self.pool, &normalized.profile_name, table_name).await? {
+                Some(table) => Some(table),
+                None => {
+                    if !profile_exists(&self.pool, &normalized.profile_name).await? {
+                        return Err(Status::not_found(format!(
+                            "Profile '{}' was not found",
+                            normalized.profile_name
+                        )));
+                    }
+                    return Err(Status::not_found(format!(
+                        "Table '{}' was not found in profile '{}'",
+                        table_name, normalized.profile_name
+                    )));
+                }
+            },
+            None => {
+                if !profile_exists(&self.pool, &normalized.profile_name).await? {
+                    return Err(Status::not_found(format!(
+                        "Profile '{}' was not found",
+                        normalized.profile_name
+                    )));
+                }
+                None
+            }
         };
         normalized.table_name = table.as_ref().map(|table| table.name.clone());
 
@@ -188,9 +194,6 @@ impl SearcherService {
             return Err(Status::invalid_argument(
                 "counting search results requires text or a column constraint",
             ));
-        }
-        if !profile_exists(&self.pool, &normalized.profile_name).await? {
-            return Err(Status::not_found("Search table was not found"));
         }
         let table = searched_table(&self.pool, &normalized.profile_name, &requested_table_name)
             .await?
@@ -417,17 +420,79 @@ async fn fetch_ordered_rows(
         ),
         None => (ResolvedOrderColumn::Position, OrderDirection::Desc),
     };
-    let rows = ordered_rows(pool, table, &resolved_order).await?;
-    let sql = format!(
-        "WITH positioned AS (\
-            SELECT t.*, ROW_NUMBER() OVER (ORDER BY id ASC) AS picker_position \
-            FROM {} t WHERE deleted = FALSE\
-        ) \
-        SELECT id, version, picker_position \
-        FROM positioned ORDER BY {} LIMIT $1 OFFSET $2",
-        rows,
-        order_clause(&resolved_order, direction),
-    );
+    if matches!(resolved_order, ResolvedOrderColumn::Position) && direction == OrderDirection::Asc {
+        let sql = format!(
+            "SELECT id, version FROM {} t WHERE deleted = FALSE ORDER BY id ASC LIMIT $1 OFFSET $2",
+            table.rows,
+        );
+        let rows = sqlx::query(AssertSqlSafe(sql))
+            .bind(limit as i64)
+            .bind(offset as i64)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| Status::internal(format!("DB query for default results failed: {}", e)))?;
+        return rows
+            .into_iter()
+            .enumerate()
+            .map(|(index, row)| -> Result<FoundRow, Status> {
+                let id: i64 = row
+                    .try_get("id")
+                    .map_err(|error| Status::internal(format!("Search id read failed: {}", error)))?;
+                let version: i64 = row.try_get("version").map_err(|error| {
+                    Status::internal(format!("Search version read failed: {}", error))
+                })?;
+                Ok(FoundRow {
+                    table_name: table.name.clone(),
+                    id,
+                    version,
+                    score: 0.0,
+                    position: Some((offset + index + 1) as u64),
+                    is_saved_version: false,
+                })
+            })
+            .collect();
+    }
+
+    let sql = match &resolved_order {
+        ResolvedOrderColumn::Position => format!(
+            "WITH page AS (\
+                SELECT id, version, ROW_NUMBER() OVER (ORDER BY id DESC) AS page_rank \
+                FROM {} t WHERE deleted = FALSE \
+                ORDER BY id DESC LIMIT $1 OFFSET $2\
+            ), total AS (\
+                SELECT COUNT(*)::BIGINT AS total_count FROM {} t WHERE deleted = FALSE\
+            ) \
+            SELECT page.id, page.version, \
+                (total.total_count - $2::BIGINT - page.page_rank + 1) AS picker_position \
+            FROM page CROSS JOIN total \
+            ORDER BY page.page_rank ASC",
+            table.rows, table.rows,
+        ),
+        ResolvedOrderColumn::Column(column) => {
+            let rows = ordered_rows(pool, table, &resolved_order).await?;
+            let quoted_column = quote_identifier(column);
+            let dir = direction.sql();
+            format!(
+                "WITH page AS (\
+                    SELECT t.id, t.version, t.{quoted_column} AS __sort_key \
+                    FROM {rows} t WHERE t.deleted = FALSE \
+                    ORDER BY t.{quoted_column} {dir} NULLS LAST, t.id ASC \
+                    LIMIT $1 OFFSET $2\
+                ), ranked AS (\
+                    SELECT visible_rows.id, \
+                           ROW_NUMBER() OVER (ORDER BY visible_rows.id ASC) AS picker_position \
+                    FROM {base_rows} visible_rows \
+                    WHERE visible_rows.deleted = FALSE \
+                      AND visible_rows.id <= (SELECT MAX(id) FROM page)\
+                ) \
+                SELECT page.id, page.version, ranked.picker_position \
+                FROM page \
+                JOIN ranked ON ranked.id = page.id \
+                ORDER BY page.__sort_key {dir} NULLS LAST, page.id ASC",
+                base_rows = table.rows,
+            )
+        }
+    };
 
     let rows = sqlx::query(AssertSqlSafe(sql))
         .bind(limit as i64)
@@ -659,23 +724,62 @@ async fn fetch_ordered_candidate_rows(
     offset: usize,
 ) -> Result<Vec<FoundRow>, Status> {
     let resolved_order = resolve_order_column(pool, table, &order.column).await?;
-    let rows = ordered_rows(pool, table, &resolved_order).await?;
-    let sql = format!(
-        "WITH positioned AS (\
-            SELECT t.*, ROW_NUMBER() OVER (ORDER BY id ASC) AS picker_position \
-            FROM {} t WHERE deleted = FALSE\
-        ) \
-        SELECT positioned.id, positioned.version, \
-            picker_position, candidate_score \
-        FROM positioned \
-        JOIN UNNEST($1::BIGINT[], $2::BIGINT[], $3::REAL[], $4::INTEGER[]) \
-            AS candidate(candidate_id, candidate_revision, candidate_score, candidate_group) \
-            ON candidate_id = positioned.id \
-           AND candidate_revision = positioned.row_revision \
-        ORDER BY {} LIMIT $5 OFFSET $6",
-        rows,
-        ranked_order_clause(&resolved_order, order.direction),
-    );
+    let dir = order.direction.sql();
+    let sql = match &resolved_order {
+        ResolvedOrderColumn::Position => format!(
+            "WITH page AS (\
+                SELECT t.id, t.version, candidate.candidate_score, candidate.candidate_group \
+                FROM UNNEST($1::BIGINT[], $2::BIGINT[], $3::REAL[], $4::INTEGER[]) \
+                    AS candidate(candidate_id, candidate_revision, candidate_score, candidate_group) \
+                JOIN {base_rows} t \
+                  ON t.id = candidate.candidate_id \
+                 AND t.row_revision = candidate.candidate_revision \
+                WHERE t.deleted = FALSE \
+                ORDER BY candidate.candidate_group DESC, t.id {dir} \
+                LIMIT $5 OFFSET $6\
+            ), ranked AS (\
+                SELECT visible_rows.id, \
+                       ROW_NUMBER() OVER (ORDER BY visible_rows.id ASC) AS picker_position \
+                FROM {base_rows} visible_rows \
+                WHERE visible_rows.deleted = FALSE \
+                  AND visible_rows.id <= (SELECT MAX(id) FROM page)\
+            ) \
+            SELECT page.id, page.version, ranked.picker_position, page.candidate_score \
+            FROM page \
+            JOIN ranked ON ranked.id = page.id \
+            ORDER BY page.candidate_group DESC, page.id {dir}",
+            base_rows = table.rows,
+        ),
+        ResolvedOrderColumn::Column(column) => {
+            let rows = ordered_rows(pool, table, &resolved_order).await?;
+            let quoted_column = quote_identifier(column);
+            format!(
+                "WITH page AS (\
+                    SELECT t.id, t.version, t.{quoted_column} AS __sort_key, \
+                           candidate.candidate_score, candidate.candidate_group \
+                    FROM UNNEST($1::BIGINT[], $2::BIGINT[], $3::REAL[], $4::INTEGER[]) \
+                        AS candidate(candidate_id, candidate_revision, candidate_score, candidate_group) \
+                    JOIN {rows} t \
+                      ON t.id = candidate.candidate_id \
+                     AND t.row_revision = candidate.candidate_revision \
+                    WHERE t.deleted = FALSE \
+                    ORDER BY candidate.candidate_group DESC, t.{quoted_column} {dir} NULLS LAST, t.id ASC \
+                    LIMIT $5 OFFSET $6\
+                ), ranked AS (\
+                    SELECT visible_rows.id, \
+                           ROW_NUMBER() OVER (ORDER BY visible_rows.id ASC) AS picker_position \
+                    FROM {base_rows} visible_rows \
+                    WHERE visible_rows.deleted = FALSE \
+                      AND visible_rows.id <= (SELECT MAX(id) FROM page)\
+                ) \
+                SELECT page.id, page.version, ranked.picker_position, page.candidate_score \
+                FROM page \
+                JOIN ranked ON ranked.id = page.id \
+                ORDER BY page.candidate_group DESC, page.__sort_key {dir} NULLS LAST, page.id ASC",
+                base_rows = table.rows,
+            )
+        }
+    };
     let ids = candidates
         .iter()
         .map(|candidate| candidate.row_id)

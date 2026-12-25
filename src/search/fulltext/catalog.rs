@@ -48,7 +48,9 @@ impl SearchedTable {
         .await
         .map_err(|error| Status::internal(format!("Linked value lookup failed: {error}")))?;
         if linked {
-            Ok(table_source::load(pool, self.id).await?.read_sql())
+            Ok(crate::catalog::shared::link_paths::load_columns(pool, self.id, &[column])
+                .await?
+                .read_sql())
         } else {
             Ok(self.rows.clone())
         }
@@ -72,7 +74,10 @@ pub(super) async fn searched_tables(
            JOIN schemas owner ON owner.id = definition.schema_id
            LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
            WHERE definition.canonical_table_name = ANY($2) AND definition.deleted = FALSE
-             AND (owner.name = $1 OR definition.is_global = TRUE)
+             AND (
+                 owner.name = $1
+                 OR (definition.is_global = TRUE AND EXISTS (SELECT 1 FROM schemas scope WHERE scope.name = $1))
+             )
            ORDER BY definition.canonical_table_name, definition.is_global ASC"#,
     )
     .bind(profile_name)
@@ -321,6 +326,7 @@ pub(super) async fn resolve_order_column(
     Ok(ResolvedOrderColumn::Column(physical_column))
 }
 
+#[cfg(test)]
 pub(super) fn order_clause(column: &ResolvedOrderColumn, direction: OrderDirection) -> String {
     let direction = direction.sql();
     match column {
@@ -334,6 +340,7 @@ pub(super) fn order_clause(column: &ResolvedOrderColumn, direction: OrderDirecti
     }
 }
 
+#[cfg(test)]
 pub(super) fn ranked_order_clause(
     column: &ResolvedOrderColumn,
     direction: OrderDirection,

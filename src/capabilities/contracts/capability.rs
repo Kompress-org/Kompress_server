@@ -295,6 +295,12 @@ pub(crate) trait Capability {
         Ok(())
     }
 
+    /// Fast static pre-check before loading profile module selections for
+    /// [`authorize_structured_search`](Self::authorize_structured_search).
+    fn handles_structured_search(&self, _canonical_table_name: &str) -> bool {
+        false
+    }
+
     /// Return true only after authorizing a module-owned search resource.
     /// False delegates to the platform's ordinary table READ permission.
     async fn authorize_structured_search(
@@ -308,6 +314,10 @@ pub(crate) trait Capability {
     }
 
     fn search_text_column(&self, _canonical_table_name: &str) -> Option<&'static str> {
+        None
+    }
+
+    fn public_row_display_columns(&self, _canonical_table_name: &str) -> Option<Vec<String>> {
         None
     }
 

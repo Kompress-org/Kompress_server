@@ -72,8 +72,10 @@ async fn read_hits(
     profile_name: &str,
     found: Vec<FoundRow>,
 ) -> Result<Vec<Hit>, Status> {
+    if found.is_empty() {
+        return Ok(Vec::new());
+    }
     let read_plans = crate::catalog::shared::read_plan_cache::read(db_pool).await;
-    let selected_modules = crate::capabilities::for_profile(db_pool, profile_name).await?;
     let mut requested: HashMap<&str, Vec<(i64, i64)>> = HashMap::new();
     for row in &found {
         requested
@@ -81,7 +83,7 @@ async fn read_hits(
             .or_default()
             .push(read_key(row));
     }
-    let mut tables = HashMap::new();
+    let mut tables = HashMap::with_capacity(requested.len());
     for (table_name, rows) in requested {
         let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
             db_pool,
@@ -89,33 +91,12 @@ async fn read_hits(
             table_name,
         )
         .await?;
-        let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
-            db_pool,
-            resolved.table_definition_id,
-            &[],
-        )
-        .await
-        .map_err(crate::error::internal)?;
-        let projections = selected_modules
-            .public_projections(
-                db_pool,
-                &crate::capabilities::PublicProjectionContext {
-                    profile_name,
-                    table_name: &resolved.table_name,
-                    physical_to_display:
-                        &crate::catalog::shared::column_mapping::physical_to_display_map(
-                            &mappings,
-                        ),
-                },
-            )
-            .await?;
-        let bindings = crate::capabilities::registry()
-            .load_value_bindings(db_pool, resolved.table_definition_id)
-            .await?;
         let table_definition_id = resolved.table_definition_id;
         let plan = read_plans
             .load(table_definition_id, || {
-                crate::tables_data::operations::get_table_data::load_table_read_plan(db_pool, resolved)
+                crate::tables_data::operations::get_table_data::load_table_read_plan(
+                    db_pool, resolved,
+                )
             })
             .await?;
         let mut loaded = crate::tables_data::operations::get_table_data::load_link_rows_batch(
@@ -132,26 +113,33 @@ async fn read_hits(
             profile_name,
             instants: InstantText::Canonical,
         };
-        let names = labels.of_versions(&plan, &loaded, Labelled::Display).await?;
-        let current_ids: Vec<i64> = rows
-            .iter()
+        let current_ids: Vec<i64> = loaded
+            .keys()
             .filter_map(|&(id, version)| (version == 0).then_some(id))
             .collect();
-        let mut connection = db_pool.acquire().await.map_err(crate::error::internal)?;
-        let overrides = crate::tables_data::operations::value_overrides::warnings_for_rows(
-            &mut connection,
-            table_definition_id,
-            &current_ids,
-        )
-        .await?;
+        let (names, overrides) = tokio::try_join!(
+            labels.of_versions(&plan, &loaded, Labelled::Display),
+            async {
+                if current_ids.is_empty() {
+                    return Ok(HashMap::new());
+                }
+                let mut connection = db_pool.acquire().await.map_err(crate::error::internal)?;
+                crate::tables_data::operations::value_overrides::warnings_for_rows(
+                    &mut connection,
+                    table_definition_id,
+                    &current_ids,
+                )
+                .await
+            },
+        )?;
         let rows = loaded.into_iter().map(|(key, row)| (key, row.saved)).collect::<HashMap<_, _>>();
-        tables.insert(table_name.to_string(), (rows, names, projections, bindings, overrides));
+        tables.insert(table_name.to_string(), (rows, names, plan, overrides));
     }
 
     let mut hits = Vec::with_capacity(found.len());
     for row in found {
         // A row changed or deleted since it was found has nothing to show.
-        let Some((rows, names, projections, bindings, overrides)) = tables.get(&row.table_name) else {
+        let Some((rows, names, plan, overrides)) = tables.get(&row.table_name) else {
             continue;
         };
         let Some(read) = rows.get(&read_key(&row)) else {
@@ -163,10 +151,14 @@ async fn read_hits(
             .iter()
             .map(|(name, value)| (name.clone(), serde_json::Value::String(value.clone())))
             .collect::<serde_json::Map<_, _>>();
-        let fallback = bindings
+        let fallback = plan
+            .value_bindings
             .expose_search_output(db_pool, profile_name, &mut content)
             .await?;
-        let mut row_display_columns = projections.row_display_columns(&read.row_display_columns);
+        let mut row_display_columns = plan
+            .public_projection_display_columns
+            .clone()
+            .unwrap_or_else(|| read.row_display_columns.clone());
         if row_display_columns.is_empty() {
             row_display_columns.extend(fallback);
         }
@@ -222,6 +214,9 @@ async fn resolve_option_alias_constraints(
     db_pool: &PgPool,
     request: &mut SearchRequest,
 ) -> Result<(), Status> {
+    if request.must.is_empty() {
+        return Ok(());
+    }
     let Some(table_name) = request.table_name.as_deref() else {
         return Ok(());
     };
@@ -249,10 +244,21 @@ async fn resolve_option_alias_constraints(
 impl AuthorizedSearchService {
     /// Linked and child conditions search other tables, so each of them must be readable too;
     /// otherwise their matches would reveal rows the caller may not see.
-    async fn authorize_related_tables(&self, request: &Request<SearchRequest>) -> Result<(), Status> {
-        let profile_name = &request.get_ref().profile_name;
-        for table_name in self.inner.related_tables(request.get_ref()).await? {
-            rbac::authorize_table(&self.db_pool, request, profile_name, &table_name, rbac::action::READ).await?;
+    async fn authorize_related_tables(
+        &self,
+        role: &str,
+        request: &SearchRequest,
+    ) -> Result<(), Status> {
+        let profile_name = &request.profile_name;
+        for table_name in self.inner.related_tables(request).await? {
+            rbac::authorize_table_for_role(
+                &self.db_pool,
+                role,
+                profile_name,
+                &table_name,
+                rbac::action::READ,
+            )
+            .await?;
         }
         Ok(())
     }
@@ -271,15 +277,15 @@ impl Searcher for AuthorizedSearchService {
         // of reach: there is nothing to filter and a silent empty result would
         // be misleading.
         if let Some(table_name) = request.get_ref().table_name.clone() {
-            rbac::authorize_table(
+            rbac::authorize_table_for_role(
                 &self.db_pool,
-                &request,
+                &role,
                 &profile_name,
                 &table_name,
                 rbac::action::READ,
             )
             .await?;
-            self.authorize_related_tables(&request).await?;
+            self.authorize_related_tables(&role, request.get_ref()).await?;
             resolve_option_alias_constraints(&self.db_pool, request.get_mut()).await?;
             if !request.get_ref().free_query.is_empty() || !request.get_ref().must.is_empty()
                 || !request.get_ref().linked.is_empty() || !request.get_ref().children.is_empty()
@@ -362,28 +368,25 @@ impl Searcher for AuthorizedSearchService {
         let mut count_query = query.clone();
         count_query.offset = None;
         count_query.limit = None;
-        let hits = self
-            .search(Request::from_parts(
+        let (hits, count_response) = tokio::try_join!(
+            self.search(Request::from_parts(
                 metadata.clone(),
                 extensions.clone(),
                 query.clone(),
-            ))
-            .await?;
+            )),
+            self.count(Request::from_parts(
+                metadata.clone(),
+                extensions.clone(),
+                count_query,
+            )),
+        )?;
         let hit = hits
             .into_inner()
             .hits
             .into_iter()
             .next()
             .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-adcf3b67c2db"))?;
-        let total = self
-            .count(Request::from_parts(
-                metadata.clone(),
-                extensions.clone(),
-                count_query,
-            ))
-            .await?
-            .into_inner()
-            .count;
+        let total = count_response.into_inner().count;
         if position > total {
             return Err(crate::i18n::status(
                 tonic::Code::NotFound,
@@ -454,15 +457,16 @@ impl Searcher for AuthorizedSearchService {
         let table_name = request.get_ref().table_name.clone().ok_or_else(|| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-23e0bbdc6c2f")
         })?;
-        rbac::authorize_table(
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        rbac::authorize_table_for_role(
             &self.db_pool,
-            &request,
+            &role,
             &profile_name,
             &table_name,
             rbac::action::READ,
         )
         .await?;
-        self.authorize_related_tables(&request).await?;
+        self.authorize_related_tables(&role, request.get_ref()).await?;
         resolve_option_alias_constraints(&self.db_pool, request.get_mut()).await?;
         self.require_ready()?;
         let count = self

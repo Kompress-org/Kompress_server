@@ -159,9 +159,7 @@ pub async fn run_server(
     #[cfg(feature = "tantivy")]
     let search_service =
         AuthorizedSearchService::with_readiness(database.clone(), search_ready, search_backend);
-    let search2_service = Search2Service {
-        db_pool: db_pool.clone(),
-    };
+    let search2_service = Search2Service::with_context(database.clone());
     // The analytics gRPC service owns the DataFusion memory pool, PostgreSQL
     // table factory, and concurrency limit.
     let analytics_runtime =

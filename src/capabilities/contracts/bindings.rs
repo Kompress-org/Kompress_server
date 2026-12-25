@@ -36,6 +36,28 @@ pub(crate) trait ValueBinding {
         data: &mut HashMap<String, String>,
     ) -> Result<(), Status>;
 
+    async fn expose_outputs(
+        &self,
+        pool: &PgPool,
+        profile_name: &str,
+        rows: &mut [(i64, &mut HashMap<String, String>)],
+    ) -> Result<(), Status> {
+        for (record_id, data) in rows.iter_mut() {
+            self.expose_output(pool, profile_name, *record_id, data)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn expose_json_outputs(
+        &self,
+        _pool: &PgPool,
+        _profile_name: &str,
+        _rows: &mut [(i64, &mut serde_json::Map<String, serde_json::Value>)],
+    ) -> Result<(), Status> {
+        Ok(())
+    }
+
     async fn expose_search_output(
         &self,
         _pool: &PgPool,

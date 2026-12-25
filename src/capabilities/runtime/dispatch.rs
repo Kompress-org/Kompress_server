@@ -1696,6 +1696,68 @@ impl Module {
         }
     }
 
+    pub(crate) fn handles_structured_search(&self, canonical_table_name: &str) -> bool {
+        match self {
+            Self::Accounting(module) => {
+                Capability::handles_structured_search(module, canonical_table_name)
+            }
+            Self::ExchangeRates(module) => {
+                Capability::handles_structured_search(module, canonical_table_name)
+            }
+            Self::DocumentsTypst(module) => {
+                Capability::handles_structured_search(module, canonical_table_name)
+            }
+            Self::DocumentsText(module) => {
+                Capability::handles_structured_search(module, canonical_table_name)
+            }
+            Self::FinancialReports(module) => {
+                Capability::handles_structured_search(module, canonical_table_name)
+            }
+            Self::PostingTemplates(module) => {
+                Capability::handles_structured_search(module, canonical_table_name)
+            }
+            Self::CarryManual(module) => {
+                Capability::handles_structured_search(module, canonical_table_name)
+            }
+            Self::CarryAccounts(module) => {
+                Capability::handles_structured_search(module, canonical_table_name)
+            }
+            Self::LegalArchive(module) => {
+                Capability::handles_structured_search(module, canonical_table_name)
+            }
+            Self::Xml(module) => {
+                Capability::handles_structured_search(module, canonical_table_name)
+            }
+            Self::Einvoicing(module) => {
+                Capability::handles_structured_search(module, canonical_table_name)
+            }
+            Self::Eshop(module) => {
+                Capability::handles_structured_search(module, canonical_table_name)
+            }
+            Self::BankReconciliation(module) => {
+                Capability::handles_structured_search(module, canonical_table_name)
+            }
+            Self::SingleEntryAccounting(module) => {
+                Capability::handles_structured_search(module, canonical_table_name)
+            }
+            Self::Sales(module) => {
+                Capability::handles_structured_search(module, canonical_table_name)
+            }
+            Self::Companies(module) => {
+                Capability::handles_structured_search(module, canonical_table_name)
+            }
+            Self::CompanyDirectory(module) => {
+                Capability::handles_structured_search(module, canonical_table_name)
+            }
+            Self::InventoryValuation(module) => {
+                Capability::handles_structured_search(module, canonical_table_name)
+            }
+            Self::Pricing(module) => {
+                Capability::handles_structured_search(module, canonical_table_name)
+            }
+        }
+    }
+
     pub(crate) async fn authorize_structured_search(
         &self,
         pool: &PgPool,
@@ -1944,6 +2006,71 @@ impl Module {
                 Capability::search_text_column(module, canonical_table_name)
             }
             Self::Pricing(module) => Capability::search_text_column(module, canonical_table_name),
+        }
+    }
+
+    pub(crate) fn public_row_display_columns(
+        &self,
+        canonical_table_name: &str,
+    ) -> Option<Vec<String>> {
+        match self {
+            Self::Accounting(module) => {
+                Capability::public_row_display_columns(module, canonical_table_name)
+            }
+            Self::ExchangeRates(module) => {
+                Capability::public_row_display_columns(module, canonical_table_name)
+            }
+            Self::DocumentsTypst(module) => {
+                Capability::public_row_display_columns(module, canonical_table_name)
+            }
+            Self::DocumentsText(module) => {
+                Capability::public_row_display_columns(module, canonical_table_name)
+            }
+            Self::FinancialReports(module) => {
+                Capability::public_row_display_columns(module, canonical_table_name)
+            }
+            Self::PostingTemplates(module) => {
+                Capability::public_row_display_columns(module, canonical_table_name)
+            }
+            Self::CarryManual(module) => {
+                Capability::public_row_display_columns(module, canonical_table_name)
+            }
+            Self::CarryAccounts(module) => {
+                Capability::public_row_display_columns(module, canonical_table_name)
+            }
+            Self::LegalArchive(module) => {
+                Capability::public_row_display_columns(module, canonical_table_name)
+            }
+            Self::Xml(module) => {
+                Capability::public_row_display_columns(module, canonical_table_name)
+            }
+            Self::Einvoicing(module) => {
+                Capability::public_row_display_columns(module, canonical_table_name)
+            }
+            Self::Eshop(module) => {
+                Capability::public_row_display_columns(module, canonical_table_name)
+            }
+            Self::BankReconciliation(module) => {
+                Capability::public_row_display_columns(module, canonical_table_name)
+            }
+            Self::SingleEntryAccounting(module) => {
+                Capability::public_row_display_columns(module, canonical_table_name)
+            }
+            Self::Sales(module) => {
+                Capability::public_row_display_columns(module, canonical_table_name)
+            }
+            Self::Companies(module) => {
+                Capability::public_row_display_columns(module, canonical_table_name)
+            }
+            Self::CompanyDirectory(module) => {
+                Capability::public_row_display_columns(module, canonical_table_name)
+            }
+            Self::InventoryValuation(module) => {
+                Capability::public_row_display_columns(module, canonical_table_name)
+            }
+            Self::Pricing(module) => {
+                Capability::public_row_display_columns(module, canonical_table_name)
+            }
         }
     }
 

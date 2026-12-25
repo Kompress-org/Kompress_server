@@ -170,9 +170,16 @@ impl CapabilityRegistry {
         profile_name: &str,
         table_name: &str,
     ) -> Result<bool, Status> {
+        let canonical = common::alias::canonical_table_name(table_name);
+        if !self
+            .entries
+            .iter()
+            .any(|entry| entry.handles_structured_search(&canonical))
+        {
+            return Ok(false);
+        }
         let selected = super::selection::for_profile(pool, profile_name).await?;
         selected.validate()?;
-        let canonical = common::alias::canonical_table_name(table_name);
         let mut authorized = false;
         for entry in &selected.entries {
             authorized |= entry
@@ -180,6 +187,21 @@ impl CapabilityRegistry {
                 .await?;
         }
         Ok(authorized)
+    }
+
+    pub(crate) fn public_row_display_columns(
+        &self,
+        table_name: &str,
+    ) -> Result<Option<Vec<String>>, Status> {
+        self.validate()?;
+        let canonical = common::alias::canonical_table_name(table_name);
+        let mut columns = None;
+        for entry in &self.entries {
+            if let Some(next) = entry.public_row_display_columns(&canonical) {
+                columns = Some(next);
+            }
+        }
+        Ok(columns)
     }
 
     pub(crate) async fn public_projections(

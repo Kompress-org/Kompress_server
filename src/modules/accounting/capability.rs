@@ -136,6 +136,10 @@ impl Capability for AccountingCapability {
         super::operations::execute(tx, context, operation, input).await
     }
 
+    fn handles_structured_search(&self, canonical_table_name: &str) -> bool {
+        canonical_table_name == super::LEDGER_ACCOUNTS_TABLE_NAME
+    }
+
     async fn authorize_structured_search(
         &self,
         pool: &PgPool,
@@ -152,6 +156,11 @@ impl Capability for AccountingCapability {
 
     fn search_text_column(&self, canonical_table_name: &str) -> Option<&'static str> {
         (canonical_table_name == super::LEDGER_ACCOUNTS_TABLE_NAME).then_some("number")
+    }
+
+    fn public_row_display_columns(&self, canonical_table_name: &str) -> Option<Vec<String>> {
+        (canonical_table_name == super::LEDGER_ACCOUNTS_TABLE_NAME)
+            .then(|| vec![common::system_column::ACCOUNT_API_COLUMN.to_string()])
     }
 
     async fn public_projections(

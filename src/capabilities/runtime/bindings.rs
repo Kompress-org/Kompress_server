@@ -53,6 +53,10 @@ impl ValueBindings {
             .collect()
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
     pub(crate) fn expose_name<'a>(&'a self, name: &'a str) -> &'a str {
         self.values
             .iter()
@@ -72,6 +76,36 @@ impl ValueBindings {
             binding
                 .expose_output(pool, profile_name, record_id, data)
                 .await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn expose_outputs(
+        &self,
+        pool: &PgPool,
+        profile_name: &str,
+        rows: &mut [(i64, &mut HashMap<String, String>)],
+    ) -> Result<(), Status> {
+        if self.values.is_empty() || rows.is_empty() {
+            return Ok(());
+        }
+        for binding in self.values.iter() {
+            binding.expose_outputs(pool, profile_name, rows).await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn expose_json_outputs(
+        &self,
+        pool: &PgPool,
+        profile_name: &str,
+        rows: &mut [(i64, &mut serde_json::Map<String, serde_json::Value>)],
+    ) -> Result<(), Status> {
+        if self.values.is_empty() || rows.is_empty() {
+            return Ok(());
+        }
+        for binding in self.values.iter() {
+            binding.expose_json_outputs(pool, profile_name, rows).await?;
         }
         Ok(())
     }
@@ -259,6 +293,128 @@ impl ModuleValueBinding {
             }
             Self::Pricing(module) => {
                 ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
+            }
+        }
+    }
+
+    pub(crate) async fn expose_outputs(
+        &self,
+        pool: &PgPool,
+        profile_name: &str,
+        rows: &mut [(i64, &mut HashMap<String, String>)],
+    ) -> Result<(), Status> {
+        match self {
+            Self::Accounting(module) => {
+                ValueBinding::expose_outputs(module, pool, profile_name, rows).await
+            }
+            Self::ExchangeRates(module) => {
+                ValueBinding::expose_outputs(module, pool, profile_name, rows).await
+            }
+            Self::DocumentsTypst(module) => {
+                ValueBinding::expose_outputs(module, pool, profile_name, rows).await
+            }
+            Self::DocumentsText(module) => {
+                ValueBinding::expose_outputs(module, pool, profile_name, rows).await
+            }
+            Self::FinancialReports(module) => {
+                ValueBinding::expose_outputs(module, pool, profile_name, rows).await
+            }
+            Self::PostingTemplates(module) => {
+                ValueBinding::expose_outputs(module, pool, profile_name, rows).await
+            }
+            Self::CarryManual(module) => {
+                ValueBinding::expose_outputs(module, pool, profile_name, rows).await
+            }
+            Self::CarryAccounts(module) => {
+                ValueBinding::expose_outputs(module, pool, profile_name, rows).await
+            }
+            Self::LegalArchive(module) => {
+                ValueBinding::expose_outputs(module, pool, profile_name, rows).await
+            }
+            Self::Xml(module) => {
+                ValueBinding::expose_outputs(module, pool, profile_name, rows).await
+            }
+            Self::Einvoicing(module) => {
+                ValueBinding::expose_outputs(module, pool, profile_name, rows).await
+            }
+            Self::BankReconciliation(module) => {
+                ValueBinding::expose_outputs(module, pool, profile_name, rows).await
+            }
+            Self::SingleEntryAccounting(module) => {
+                ValueBinding::expose_outputs(module, pool, profile_name, rows).await
+            }
+            Self::Companies(module) => {
+                ValueBinding::expose_outputs(module, pool, profile_name, rows).await
+            }
+            Self::CompanyDirectory(module) => {
+                ValueBinding::expose_outputs(module, pool, profile_name, rows).await
+            }
+            Self::InventoryValuation(module) => {
+                ValueBinding::expose_outputs(module, pool, profile_name, rows).await
+            }
+            Self::Pricing(module) => {
+                ValueBinding::expose_outputs(module, pool, profile_name, rows).await
+            }
+        }
+    }
+
+    pub(crate) async fn expose_json_outputs(
+        &self,
+        pool: &PgPool,
+        profile_name: &str,
+        rows: &mut [(i64, &mut serde_json::Map<String, serde_json::Value>)],
+    ) -> Result<(), Status> {
+        match self {
+            Self::Accounting(module) => {
+                ValueBinding::expose_json_outputs(module, pool, profile_name, rows).await
+            }
+            Self::ExchangeRates(module) => {
+                ValueBinding::expose_json_outputs(module, pool, profile_name, rows).await
+            }
+            Self::DocumentsTypst(module) => {
+                ValueBinding::expose_json_outputs(module, pool, profile_name, rows).await
+            }
+            Self::DocumentsText(module) => {
+                ValueBinding::expose_json_outputs(module, pool, profile_name, rows).await
+            }
+            Self::FinancialReports(module) => {
+                ValueBinding::expose_json_outputs(module, pool, profile_name, rows).await
+            }
+            Self::PostingTemplates(module) => {
+                ValueBinding::expose_json_outputs(module, pool, profile_name, rows).await
+            }
+            Self::CarryManual(module) => {
+                ValueBinding::expose_json_outputs(module, pool, profile_name, rows).await
+            }
+            Self::CarryAccounts(module) => {
+                ValueBinding::expose_json_outputs(module, pool, profile_name, rows).await
+            }
+            Self::LegalArchive(module) => {
+                ValueBinding::expose_json_outputs(module, pool, profile_name, rows).await
+            }
+            Self::Xml(module) => {
+                ValueBinding::expose_json_outputs(module, pool, profile_name, rows).await
+            }
+            Self::Einvoicing(module) => {
+                ValueBinding::expose_json_outputs(module, pool, profile_name, rows).await
+            }
+            Self::BankReconciliation(module) => {
+                ValueBinding::expose_json_outputs(module, pool, profile_name, rows).await
+            }
+            Self::SingleEntryAccounting(module) => {
+                ValueBinding::expose_json_outputs(module, pool, profile_name, rows).await
+            }
+            Self::Companies(module) => {
+                ValueBinding::expose_json_outputs(module, pool, profile_name, rows).await
+            }
+            Self::CompanyDirectory(module) => {
+                ValueBinding::expose_json_outputs(module, pool, profile_name, rows).await
+            }
+            Self::InventoryValuation(module) => {
+                ValueBinding::expose_json_outputs(module, pool, profile_name, rows).await
+            }
+            Self::Pricing(module) => {
+                ValueBinding::expose_json_outputs(module, pool, profile_name, rows).await
             }
         }
     }
@@ -525,16 +681,14 @@ impl ModuleValueBinding {
 }
 
 impl CapabilityRegistry {
-    pub(crate) async fn value_bindings(
+    pub(crate) async fn value_bindings_for_selected(
         &self,
         connection: &mut PgConnection,
         table_definition_id: i64,
     ) -> Result<super::ValueBindings, Status> {
-        let selected =
-            super::selection::for_table_on(&mut *connection, table_definition_id).await?;
-        selected.validate()?;
+        self.validate()?;
         let mut values = Vec::new();
-        for entry in &selected.entries {
+        for entry in &self.entries {
             values.extend(
                 entry
                     .value_bindings(connection, table_definition_id)
@@ -542,6 +696,18 @@ impl CapabilityRegistry {
             );
         }
         Ok(super::ValueBindings::new(values))
+    }
+
+    pub(crate) async fn value_bindings(
+        &self,
+        connection: &mut PgConnection,
+        table_definition_id: i64,
+    ) -> Result<super::ValueBindings, Status> {
+        let selected =
+            super::selection::for_table_on(&mut *connection, table_definition_id).await?;
+        selected
+            .value_bindings_for_selected(connection, table_definition_id)
+            .await
     }
 
     pub(crate) async fn load_value_bindings(

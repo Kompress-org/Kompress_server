@@ -2,7 +2,7 @@
 use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use crate::catalog::shared::table_source::TableSource;
 use sqlx::{PgExecutor, Postgres, Transaction};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use tonic::Status;
 
 mod labels;
@@ -18,6 +18,7 @@ pub(crate) struct CompiledSource {
     snapshot: String,
     /// Live rows with the raw manual cell, explicit mode and underlying copy.
     pub(crate) overrides: Option<String>,
+    pub(crate) virtual_columns: HashSet<String>,
 }
 
 /// The column an override-reading source names an overridable value's copied value.
@@ -353,6 +354,13 @@ fn compile_table<'a>(
     // the row reads. A manual NULL must hide even a nonempty source.
     let mut overridden = Vec::new();
     let mut kept = Vec::new();
+    let mut virtual_columns: HashSet<String> = rows
+        .iter()
+        .map(|row| row.output.clone())
+        .collect();
+    if let Some(column) = invoice_status {
+        virtual_columns.insert(column.to_owned());
+    }
     while let Some(row) = rows.pop() {
         let output = row.output.clone();
         let output_version = row.output_version.clone();
@@ -583,7 +591,12 @@ fn compile_table<'a>(
         );
     }
     let live = relation(&select);
-    owner.link_paths = Some(CompiledSource { live, snapshot: snapshot_select, overrides });
+    owner.link_paths = Some(CompiledSource {
+        live,
+        snapshot: snapshot_select,
+        overrides,
+        virtual_columns,
+    });
     compiled.insert(key, owner.clone());
     Ok(owner)
 }
