@@ -39,3 +39,4 @@ pub mod ui_assistance;
 pub use app::run_server;
 
 pub mod ssh_auth;
+pub(crate) mod record_mapping;

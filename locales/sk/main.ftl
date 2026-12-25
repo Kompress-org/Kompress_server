@@ -3462,3 +3462,4 @@ server-group-invalid = V každej skupine vyberte aspoň dva rôzne stĺpce. Kaž
 server-group-existing = Niektoré riadky už majú rovnaké hodnoty v stĺpcoch „{ $v0 }“. Najprv odstráňte duplicity.
 server-group-duplicate = Iný riadok už obsahuje túto kombináciu hodnôt v stĺpcoch „{ $v0 }“.
 server-group-help = Zmeňte aspoň jednu hodnotu v stĺpcoch „{ $v0 }“.
+server-record-mapping = Skontrolujte mapovanie, tabuľky, stĺpce a vstupné hodnoty.

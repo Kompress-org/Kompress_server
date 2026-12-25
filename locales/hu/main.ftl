@@ -3462,3 +3462,4 @@ server-group-invalid = Csoportonként legalább két különböző oszlopot vál
 server-group-existing = Több sorban azonosak a következő oszlopok értékei: „{ $v0 }”. Először szüntesse meg az ismétlődést.
 server-group-duplicate = Egy másik sor már tartalmazza ezt az értékkombinációt a következő oszlopokban: „{ $v0 }”.
 server-group-help = Módosítson legalább egy értéket a következő oszlopokban: „{ $v0 }”.
+server-record-mapping = Ellenőrizze a leképezést, a táblákat, az oszlopokat és a bemeneti értékeket.

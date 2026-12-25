@@ -3462,3 +3462,4 @@ server-group-invalid = Choose at least two different columns per group and use e
 server-group-existing = Some rows already share the same values in { $v0 }. Resolve the duplicates first.
 server-group-duplicate = Another row already has this combination of values in { $v0 }.
 server-group-help = Change at least one of these values in { $v0 }.
+server-record-mapping = Check the mapping, its tables, columns and input values.
