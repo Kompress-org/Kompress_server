@@ -9,6 +9,7 @@ pub mod companies_sk;
 pub mod documents_text;
 pub mod documents_typst;
 pub mod einvoicing;
+pub mod efaktura_workflow;
 pub mod exchange_rates;
 pub mod financial_reports_basic;
 pub mod inventory_valuation;

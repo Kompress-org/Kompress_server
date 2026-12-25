@@ -1,0 +1,342 @@
+use super::*;
+use crate::auth::rbac::{self, action};
+use crate::{
+    table_definition::operations::link_column_projection::execute_post_table_definition_with_projections,
+    table_script::operations::post::*,
+};
+use common::{
+    blueprint::ScriptEnforcement,
+    proto::kompress::{
+        common::CurrencyFill,
+        table_definition::{
+            ColumnDefinition as C, LinkMode, LinkedValueDefinition,
+            PostTableDefinitionRequest as Definition, RowCurrencyDefinition, UniqueGroup,
+        },
+    },
+};
+
+fn field(name: &str, kind: &str) -> C {
+    C {
+        name: name.into(),
+        field_type: kind.into(),
+        ..Default::default()
+    }
+}
+fn required(mut c: C) -> C {
+    c.required = true;
+    c
+}
+fn unique(mut c: C) -> C {
+    c.unique = true;
+    c
+}
+fn reference(name: &str, t: &str) -> C {
+    field(name, &format!("link({t})"))
+}
+fn lookup(name: &str, via: &str, source: &str) -> C {
+    C {
+        name: name.into(),
+        linked_value: Some(LinkedValueDefinition {
+            link_column: via.into(),
+            source_column: source.into(),
+            mode: LinkMode::Lookup as i32,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+fn money(name: &str, payment: bool) -> C {
+    let mut rc = RowCurrencyDefinition {
+        column: "Currency code".into(),
+        fill: CurrencyFill::Manual as i32,
+        ..Default::default()
+    };
+    if payment {
+        rc.fill = CurrencyFill::LockedToSource as i32;
+        rc.source_link_column = "Document".into();
+        rc.source_column = "Currency code".into();
+    }
+    C {
+        row_currency: Some(rc),
+        ..field(name, "money")
+    }
+}
+fn definitions(p: &str, s: &api::Settings) -> Result<Vec<Definition>> {
+    let def = |name: &str, global: bool, columns: Vec<C>, group: &[&str]| Definition {
+        profile_name: if global { "global" } else { p }.into(),
+        global,
+        table_name: name.into(),
+        columns,
+        unique_groups: if group.is_empty() {
+            vec![]
+        } else {
+            vec![UniqueGroup {
+                columns: group.iter().map(|x| x.to_string()).collect(),
+            }]
+        },
+        ..Default::default()
+    };
+    let sent = || unique(reference("Sent", "einvoices"));
+    let received = || unique(reference("Received", "received_invoices"));
+    let mut documents = vec![
+        sent(),
+        received(),
+        required(field("Direction", "text")),
+        required(field("Year", "text")),
+        field("Origin", "text"),
+        lookup("Status", "Sent", "Status"),
+        reference("Firm", "einvoice_adresar"),
+        money("To pay", false),
+        money("Paid", false),
+        money("Unpaid", false),
+    ];
+    for via in ["Sent", "Received"] {
+        for key in ["Number", "Issue date", "Counted amount", "Payable amount"] {
+            documents.push(lookup(&format!("{via} {key}"), via, key));
+        }
+    }
+    Ok(vec![
+        def(
+            "workflow_firms",
+            true,
+            vec![
+                unique(reference("Firm", &need(&s.firms)?.name)),
+                required(unique(reference("eFaktúra firm", "einvoice_adresar"))),
+                unique(field("Our firm", "boolean")),
+            ],
+            &[],
+        ),
+        def(
+            "workflow_vat_rules",
+            true,
+            vec![
+                required(unique(field("Name", "text"))),
+                required(field("Rate", "numeric")),
+                required(field("VAT category", "text")),
+                field("Exemption reason code", "text"),
+                field("Exemption reason", "text"),
+            ],
+            &[],
+        ),
+        def("workflow_documents", true, documents, &[]),
+        def(
+            "workflow_payments",
+            true,
+            vec![
+                required(reference("Document", "workflow_documents")),
+                required(field("Date", "date")),
+                required(money("Amount", true)),
+                required(field("Year", "text")),
+                field("Note", "text"),
+            ],
+            &[],
+        ),
+        def(
+            "workflow_orders",
+            false,
+            vec![
+                required(reference("Order", &need(&s.orders)?.name)),
+                required(sent()),
+                field("Final", "boolean"),
+                lookup("Number", "Sent", "Number"),
+                lookup("Type code", "Sent", "Type code"),
+                lookup("Status", "Sent", "Status"),
+                lookup("Counted amount", "Sent", "Counted amount"),
+            ],
+            &["Order", "Final"],
+        ),
+        def(
+            "workflow_bookings",
+            false,
+            vec![
+                sent(),
+                received(),
+                unique(reference("Payment", "workflow_payments")),
+                required(field("Date", "date")),
+                required(field("Template name", "text")),
+            ],
+            &[],
+        ),
+        def(
+            "workflow_booking_entries",
+            false,
+            vec![
+                required(reference("Booking", "workflow_bookings")),
+                required(reference("Entry", &need(&s.entries)?.name)),
+            ],
+            &[],
+        ),
+        def(
+            "workflow_items",
+            false,
+            vec![
+                required(reference("Supplier", "einvoice_adresar")),
+                required(field("Supplier item", "text")),
+                required(reference("Item", &need(&s.items)?.name)),
+                field("Quantity in one piece", "numeric"),
+            ],
+            &["Supplier", "Supplier item"],
+        ),
+        def(
+            "workflow_goods",
+            false,
+            vec![
+                unique(required(reference("Line", "received_lines"))),
+                required(reference("Goods row", &need(&s.receipts)?.name)),
+            ],
+            &[],
+        ),
+    ])
+}
+pub(super) fn preset(catalog: &Catalog) -> Option<api::Settings> {
+    let mut s = serde_json::from_str(include_str!("erp.json")).ok()?;
+    blueprint::bind(catalog, &mut s, Mode::Resolve).ok()?;
+    Some(s)
+}
+pub(super) async fn install(
+    service: &grpc::Service,
+    p: &str,
+    mut s: api::Settings,
+    w: &Writer,
+    seller: i64,
+) -> Result<api::Settings> {
+    let gate = crate::catalog::shared::read_plan_cache::begin_schema_change(&service.db).await;
+    let mut batch = service.batch().await?;
+    let id = grpc::enabled(batch.connection(), p).await?;
+    let c = Catalog::load(batch.connection(), p).await?;
+    s.mappings.retain(|n| {
+        !matches!(
+            n.purpose(),
+            api::Purpose::Invoice | api::Purpose::Firm | api::Purpose::Goods
+        )
+    });
+    blueprint::bind(&c, &mut s, Mode::Resolve)?;
+    crate::catalog::repo::profile_modules::insert_if_missing(batch.connection(), "global", ID)
+        .await
+        .map_err(crate::error::database)?;
+    let mut created = std::collections::HashSet::new();
+    for def in definitions(p, &s)? {
+        let t = table(&def.table_name, def.global);
+        if let Ok(existing) = c.get(&t) {
+            for col in &def.columns {
+                let actual = c.field(&column(existing, &col.name))?;
+                if let Some(target) = col
+                    .field_type
+                    .strip_prefix("link(")
+                    .and_then(|x| x.strip_suffix(')'))
+                {
+                    let linked = c
+                        .links
+                        .get(&actual.id)
+                        .and_then(|id| c.tables.get(id))
+                        .ok_or_else(invalid)?;
+                    if linked.name != target {
+                        return Err(invalid());
+                    }
+                }
+            }
+            continue;
+        }
+        let owner = (def.table_name == "workflow_booking_entries").then(|| {
+            common::lifecycle_policy::TableLifecyclePolicy {
+                owner_link_column: Some("Booking".into()),
+                ..Default::default()
+            }
+        });
+        created.insert(def.table_name.clone());
+        execute_post_table_definition_with_projections(batch.transaction(), def, owner).await?;
+    }
+    let c = Catalog::load(batch.connection(), p).await?;
+    let mut changes = ScriptChanges::default();
+    for (t, k, script, enforcement) in [
+        (
+            "workflow_documents",
+            "Paid",
+            r#"(steel_related_aggregate "sum" "workflow_payments" "Amount" "workflow_payments")"#,
+            ScriptEnforcement::Strict,
+        ),
+        (
+            "workflow_documents",
+            "Unpaid",
+            r#"(money-sub (steel_get_column "To pay") (steel_get_column "Paid"))"#,
+            ScriptEnforcement::Strict,
+        ),
+        (
+            "workflow_items",
+            "Quantity in one piece",
+            r#"(decimal "1")"#,
+            ScriptEnforcement::Overridable,
+        ),
+    ] {
+        if !created.contains(t) {
+            continue;
+        }
+        store_table_script(
+            batch.transaction(),
+            ScriptDefinition {
+                table_definition_id: c.get(&table(t, t == "workflow_documents"))?.id,
+                target_column: k.into(),
+                script: script.into(),
+                description: None,
+                display_equation: None,
+                enforcement,
+            },
+            ScriptWritePolicy::Edit,
+            &mut changes,
+        )
+        .await?;
+    }
+    changes.follow(batch.transaction(), Some(w.actor)).await?;
+    let mut plan = Plan::default();
+    if created.contains("workflow_vat_rules") {
+        for (rate, category, code) in [
+            (23, "S", ""),
+            (19, "S", ""),
+            (5, "S", ""),
+            (0, "Z", ""),
+            (0, "AE", "VATEX-EU-AE"),
+            (0, "G", "VATEX-EU-G"),
+            (0, "K", "VATEX-EU-IC"),
+            (0, "E", ""),
+        ] {
+            plan.rows.push(c.planned(
+                &table("workflow_vat_rules", true),
+                &[
+                    ("Name", Cell::Text(format!("{rate} % {category}"))),
+                    ("Rate", Cell::Decimal(rate.into())),
+                    ("VAT category", Cell::Text(category.into())),
+                    ("Exemption reason code", Cell::Text(code.into())),
+                ],
+            )?);
+        }
+    }
+    if seller > 0 {
+        let firms = table("workflow_firms", true);
+        let fid = c.get(&firms)?.id;
+        let data = c
+            .snapshot(
+                batch.connection(),
+                rbac::SUPERADMIN,
+                &[fid].into(),
+                &[(fid, action::INSERT)],
+            )
+            .await?;
+        if !data
+            .rows(fid)?
+            .iter()
+            .any(|r| matches!(c.read(r, "Our firm"), Ok(Cell::Boolean(true))))
+        {
+            plan.rows.push(c.planned(
+                &firms,
+                &[
+                    ("eFaktúra firm", link(seller)),
+                    ("Our firm", Cell::Boolean(true)),
+                ],
+            )?);
+        }
+    }
+    plan.apply(&c, &mut batch, w, &[]).await?;
+    let saved = blueprint::save(batch.connection(), id, p, s).await?;
+    batch.finish(Some(gate)).await?;
+    Ok(saved)
+}

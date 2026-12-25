@@ -30,6 +30,7 @@ static MODULES: &[Module] = &[
     Module::Xml(crate::modules::xml::XmlCapability),
     // After xml: its channels reference XML mappings.
     Module::Einvoicing(crate::modules::einvoicing::EinvoicingCapability),
+    Module::Workflow(crate::modules::efaktura_workflow::WorkflowCapability),
     // Last: its migration takes over the documents archive.
     Module::LegalArchive(crate::modules::legal_archive::LegalArchiveCapability),
 ];

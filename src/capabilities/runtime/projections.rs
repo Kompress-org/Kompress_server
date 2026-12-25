@@ -10,6 +10,7 @@ use crate::modules::company_directory::CompanyDirectoryCapability;
 use crate::modules::documents_text::TextCapability;
 use crate::modules::documents_typst::TypstCapability;
 use crate::modules::einvoicing::EinvoicingCapability;
+use crate::modules::efaktura_workflow::WorkflowCapability;
 use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
 use crate::modules::financial_reports_basic::ReportsCapability;
 use crate::modules::inventory_valuation::InventoryValuationCapability;
@@ -33,6 +34,7 @@ pub(crate) enum ModuleIndexProjection {
     LegalArchive(<LegalArchiveCapability as Capability>::IndexProjection),
     Xml(<XmlCapability as Capability>::IndexProjection),
     Einvoicing(<EinvoicingCapability as Capability>::IndexProjection),
+    Workflow(<WorkflowCapability as Capability>::IndexProjection),
     BankReconciliation(<BankReconciliationCapability as Capability>::IndexProjection),
     SingleEntryAccounting(<SingleEntryAccountingCapability as Capability>::IndexProjection),
     Companies(<CompaniesCapability as Capability>::IndexProjection),
@@ -66,6 +68,7 @@ impl IndexProjection for ModuleIndexProjection {
             Self::LegalArchive(module) => IndexProjection::apply(module, row_id, row),
             Self::Xml(module) => IndexProjection::apply(module, row_id, row),
             Self::Einvoicing(module) => IndexProjection::apply(module, row_id, row),
+            Self::Workflow(module) => IndexProjection::apply(module, row_id, row),
             Self::BankReconciliation(module) => IndexProjection::apply(module, row_id, row),
             Self::SingleEntryAccounting(module) => IndexProjection::apply(module, row_id, row),
             Self::Companies(module) => IndexProjection::apply(module, row_id, row),
@@ -88,6 +91,7 @@ pub(crate) enum ModulePublicProjection {
     LegalArchive(<LegalArchiveCapability as Capability>::PublicProjection),
     Xml(<XmlCapability as Capability>::PublicProjection),
     Einvoicing(<EinvoicingCapability as Capability>::PublicProjection),
+    Workflow(<WorkflowCapability as Capability>::PublicProjection),
     BankReconciliation(<BankReconciliationCapability as Capability>::PublicProjection),
     SingleEntryAccounting(<SingleEntryAccountingCapability as Capability>::PublicProjection),
     Companies(<CompaniesCapability as Capability>::PublicProjection),
@@ -110,6 +114,7 @@ impl PublicProjection for ModulePublicProjection {
             Self::LegalArchive(module) => PublicProjection::apply(module, row_id, output),
             Self::Xml(module) => PublicProjection::apply(module, row_id, output),
             Self::Einvoicing(module) => PublicProjection::apply(module, row_id, output),
+            Self::Workflow(module) => PublicProjection::apply(module, row_id, output),
             Self::BankReconciliation(module) => PublicProjection::apply(module, row_id, output),
             Self::SingleEntryAccounting(module) => PublicProjection::apply(module, row_id, output),
             Self::Companies(module) => PublicProjection::apply(module, row_id, output),
@@ -131,6 +136,7 @@ impl PublicProjection for ModulePublicProjection {
             Self::LegalArchive(module) => module.row_display_columns(columns),
             Self::Xml(module) => module.row_display_columns(columns),
             Self::Einvoicing(module) => module.row_display_columns(columns),
+            Self::Workflow(module) => module.row_display_columns(columns),
             Self::BankReconciliation(module) => module.row_display_columns(columns),
             Self::SingleEntryAccounting(module) => module.row_display_columns(columns),
             Self::Companies(module) => module.row_display_columns(columns),

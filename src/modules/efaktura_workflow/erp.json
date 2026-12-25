@@ -1,0 +1,267 @@
+{
+  "firms": {
+    "name": "adresar",
+    "id": 0,
+    "global": true
+  },
+  "orders": {
+    "name": "Zakazka",
+    "id": 0,
+    "global": false
+  },
+  "entries": {
+    "name": "Uctovnictvo",
+    "id": 0,
+    "global": false
+  },
+  "items": {
+    "name": "Sk_Osnova",
+    "id": 0,
+    "global": false
+  },
+  "receipts": {
+    "name": "Prijem",
+    "id": 0,
+    "global": false
+  },
+  "register": {
+    "table": {
+      "name": "adresar",
+      "id": 0,
+      "global": true
+    },
+    "name": "Firma",
+    "id": 0
+  },
+  "tax_id": {
+    "table": {
+      "name": "adresar",
+      "id": 0,
+      "global": true
+    },
+    "name": "DIC",
+    "id": 0
+  },
+  "registration_id": {
+    "table": {
+      "name": "adresar",
+      "id": 0,
+      "global": true
+    },
+    "name": "ICO",
+    "id": 0
+  },
+  "bank_account": {
+    "table": {
+      "name": "adresar",
+      "id": 0,
+      "global": true
+    },
+    "name": "Ucet",
+    "id": 0
+  },
+  "starter": {
+    "number": {
+      "table": {
+        "name": "Zakazka",
+        "id": 0,
+        "global": false
+      },
+      "name": "C.Faktury",
+      "id": 0
+    },
+    "buyer": {
+      "table": {
+        "name": "Zakazka",
+        "id": 0,
+        "global": false
+      },
+      "name": "Odberatel",
+      "id": 0
+    },
+    "date": {
+      "table": {
+        "name": "Zakazka",
+        "id": 0,
+        "global": false
+      },
+      "name": "Datum",
+      "id": 0
+    },
+    "order_reference": {
+      "table": {
+        "name": "Zakazka",
+        "id": 0,
+        "global": false
+      },
+      "name": "Obj",
+      "id": 0
+    },
+    "delivery_note": {
+      "table": {
+        "name": "Zakazka",
+        "id": 0,
+        "global": false
+      },
+      "name": "C.DL",
+      "id": 0
+    },
+    "sales_reference": {
+      "table": {
+        "name": "Zakazka",
+        "id": 0,
+        "global": false
+      },
+      "name": "C.Zakazky",
+      "id": 0
+    },
+    "parent": {
+      "table": {
+        "name": "Tovar",
+        "id": 0,
+        "global": false
+      },
+      "name": "C.Zakazky",
+      "id": 0
+    },
+    "item": {
+      "table": {
+        "name": "Tovar",
+        "id": 0,
+        "global": false
+      },
+      "name": "Tovar",
+      "id": 0
+    },
+    "item_id": {
+      "table": {
+        "name": "Tovar",
+        "id": 0,
+        "global": false
+      },
+      "name": "C.Tovaru",
+      "id": 0
+    },
+    "quantity": {
+      "table": {
+        "name": "Tovar",
+        "id": 0,
+        "global": false
+      },
+      "name": "PocetMJ",
+      "id": 0
+    },
+    "price": {
+      "table": {
+        "name": "Tovar",
+        "id": 0,
+        "global": false
+      },
+      "name": "JPC",
+      "id": 0
+    },
+    "rate": {
+      "table": {
+        "name": "Tovar",
+        "id": 0,
+        "global": false
+      },
+      "name": "DPH %",
+      "id": 0
+    },
+    "firm_name": {
+      "table": {
+        "name": "adresar",
+        "id": 0,
+        "global": true
+      },
+      "name": "Nazov",
+      "id": 0
+    }
+  },
+  "warehouse": {
+    "card_item": {
+      "table": {
+        "name": "Skladova_karta",
+        "id": 0,
+        "global": false
+      },
+      "name": "C.Tovaru",
+      "id": 0
+    },
+    "card_date": {
+      "table": {
+        "name": "Skladova_karta",
+        "id": 0,
+        "global": false
+      },
+      "name": "Datum",
+      "id": 0
+    },
+    "card_price": {
+      "table": {
+        "name": "Skladova_karta",
+        "id": 0,
+        "global": false
+      },
+      "name": "Nakupna_cena",
+      "id": 0
+    },
+    "receipt_card": {
+      "table": {
+        "name": "Prijem",
+        "id": 0,
+        "global": false
+      },
+      "name": "Karta",
+      "id": 0
+    },
+    "receipt_quantity": {
+      "table": {
+        "name": "Prijem",
+        "id": 0,
+        "global": false
+      },
+      "name": "Pocet_MJ",
+      "id": 0
+    },
+    "receipt_price": {
+      "table": {
+        "name": "Prijem",
+        "id": 0,
+        "global": false
+      },
+      "name": "Cena",
+      "id": 0
+    },
+    "receipt_date": {
+      "table": {
+        "name": "Prijem",
+        "id": 0,
+        "global": false
+      },
+      "name": "Datum",
+      "id": 0
+    },
+    "receipt_number": {
+      "table": {
+        "name": "Prijem",
+        "id": 0,
+        "global": false
+      },
+      "name": "V/P_cislo",
+      "id": 0
+    },
+    "item_name": {
+      "table": {
+        "name": "Sk_Osnova",
+        "id": 0,
+        "global": false
+      },
+      "name": "Tovar",
+      "id": 0
+    }
+  },
+  "mappings": [],
+  "rules": []
+}
