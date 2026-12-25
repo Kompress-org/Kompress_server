@@ -198,8 +198,10 @@ pub async fn enqueue_table_search_reindex(
     for table in tables {
         let source = crate::catalog::shared::table_source::load(&mut **tx, table.id).await
             .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+        // Linked values do not change the set of row ids, including deleted rows.
+        let relation = if source.storage.is_none() { source.physical_relation() } else { source.read_sql() };
         let row_ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-            "SELECT id FROM {} indexed_rows", source.read_sql(),
+            "SELECT id FROM {} indexed_rows", relation,
         ))).fetch_all(&mut **tx).await?;
         let profiles = if table.is_global {
             crate::catalog::repo::profiles::data_profile_names(&mut **tx).await?
