@@ -258,7 +258,9 @@ async fn execute_put(
         None => None,
     };
     let mut sql_statements = Vec::new();
+    let mut unique_groups = Vec::new();
     if !remove_column_ids.is_empty() {
+        unique_groups = super::unique_groups::load(tx, table.id).await?;
         sql_statements.push(
             remove_columns(
                 tx,
@@ -287,6 +289,11 @@ async fn execute_put(
 
     if let Some(plan) = replacement_plan {
         super::replace_empty_definition::apply_order(tx, table.id, plan).await?;
+    }
+    if !unique_groups.is_empty() {
+        super::unique_groups::restore(
+            tx, table.id, &resolved.schema_name, &stored_table_name, unique_groups,
+        ).await?;
     }
 
     if rename_requested && new_table_name != stored_table_name {
@@ -627,6 +634,12 @@ async fn remove_columns(
         .iter()
         .map(|column| column.display_name.as_str())
         .collect::<HashSet<_>>();
+    let mut groups = super::unique_groups::load(tx, table.id).await?;
+    let count = groups.len();
+    groups.retain(|group| !group.columns.iter().any(|name| removed_names.contains(name.as_str())));
+    if groups.len() != count {
+        super::unique_groups::replace(tx, table.id, schema_name, table_name, groups).await?;
+    }
     crate::table_interaction::repo::guard_or_cascade_column_removal(
         tx,
         table.id,

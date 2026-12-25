@@ -172,7 +172,8 @@ pub(crate) async fn execute_post_table_definition_with_projections(
     let mut resolved = Vec::with_capacity(projection_columns.len());
     for column in order_projections(projection_columns)? {
         let projection = projection_from_column(column)?;
-        if definition.indexes.iter().any(|name| canonical_alias(name) == canonical_alias(&projection.name)) {
+        if definition.indexes.iter().chain(definition.unique_groups.iter().flat_map(|group| &group.columns))
+            .any(|name| canonical_alias(name) == canonical_alias(&projection.name)) {
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e1e3319036f6"));
         }
         if definition

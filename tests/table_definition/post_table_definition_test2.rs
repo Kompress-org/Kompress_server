@@ -336,6 +336,7 @@ async fn test_multiple_links_to_the_same_table(#[future] pool: DatabaseContext) 
         profile_name: test_profile_name(&pool).await,
         table_name: customers_table.clone(),
         columns: vec![],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -370,6 +371,7 @@ async fn test_multiple_links_to_the_same_table(#[future] pool: DatabaseContext) 
             currency: String::new(),
         },
     ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -641,6 +643,7 @@ async fn test_table_name_leaves_room_for_its_index_names(#[future] pool: Databas
         profile_name: profile_name.clone(),
         table_name,
         columns: vec![column("first"), column("second")],
+        unique_groups: Vec::new(),
         indexes: vec!["first".into(), "second".into()],
         row_display_columns: Vec::new(),
     };

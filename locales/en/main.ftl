@@ -3447,3 +3447,8 @@ server-data-menu-conflict = DataMenu changed on another device. Reload before sa
 server-postman-remote-evidence = The provider returned invalid transfer evidence or an AS4 receipt that could not be linked to this transmission.
 server-accounting-amount-column = Set accounting_amount_column to a MONEY column in the accounting currency to post to a foreign currency account.
 server-accounting-amount-missing = { $v0 } record(s) up to the period end have no amount in the accounting currency and are not posted: { $v1 }. Fill in the amount before closing.
+
+server-group-invalid = Choose at least two different columns per group and use each combination only once.
+server-group-existing = Some rows already share the same values in { $v0 }. Resolve the duplicates first.
+server-group-duplicate = Another row already has this combination of values in { $v0 }.
+server-group-help = Change at least one of these values in { $v0 }.

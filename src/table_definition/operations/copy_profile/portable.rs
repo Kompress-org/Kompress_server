@@ -515,6 +515,7 @@ fn validate_declaration_columns(table: &TableDeclaration) -> Result<(), Status> 
     }
     let mut names = HashSet::new();
     let mut has_rate = false;
+    let mut declarations = Vec::new();
     for column in &table.columns {
         validate_column_alias(&column.name)?;
         if column.exchange_rate.is_some() {
@@ -548,10 +549,11 @@ fn validate_declaration_columns(table: &TableDeclaration) -> Result<(), Status> 
                 let declared = models::ColumnDeclaration::from_request(column.to_definition())?;
                 models::validate_ledger_configuration(&declared)?;
                 models::validate_unique_configuration(&declared)?;
+                declarations.push(declared);
             }
         }
     }
-    Ok(())
+    super::super::unique_groups::validate(&table.unique_groups, &declarations)
 }
 
 /// What a declaration names after creation must be among the columns it
@@ -1450,6 +1452,7 @@ fn declare_from_recipe(
         default_currency: contract.default_currency.clone(),
         columns: recipe.columns,
         generated_aliases: recipe.generated_aliases,
+        unique_groups: contract.unique_groups.clone(),
         indexes: serde_json::from_value(contract.indexes_json.clone())
             .map_err(|error| export_error(&contract.name, error))?,
         row_display_columns: contract.row_display_columns.clone(),
@@ -1715,6 +1718,7 @@ async fn load_table_contract(
         root_table,
         columns_json: table.columns,
         indexes_json: table.indexes,
+        unique_groups: super::super::unique_groups::load(tx, id).await?,
         row_display_columns: table.row_display_columns,
         default_currency: table.default_currency,
         columns,
@@ -2255,7 +2259,7 @@ fn table_differences(
     for (differs, part) in [
         (expected.validations != actual.validations, BlueprintTablePart::Validations),
         (expected.scripts != actual.scripts, BlueprintTablePart::Scripts),
-        (expected.indexes != actual.indexes, BlueprintTablePart::Indexes),
+        (expected.indexes != actual.indexes || expected.unique_groups != actual.unique_groups, BlueprintTablePart::Indexes),
         (
             expected.lifecycle_policy != actual.lifecycle_policy
                 || expected.qr_input_config != actual.qr_input_config
@@ -2296,7 +2300,7 @@ fn declaration_difference(expected: &TableDeclaration, actual: &TableDeclaration
         "field validations differ"
     } else if expected.scripts != actual.scripts {
         "Steel scripts differ"
-    } else if expected.indexes != actual.indexes {
+    } else if expected.indexes != actual.indexes || expected.unique_groups != actual.unique_groups {
         "indexes differ"
     } else if expected.lifecycle_policy != actual.lifecycle_policy {
         "lifecycle policy differs"
@@ -2491,7 +2495,8 @@ fn copy_suggestions(
         }
         let key = table_key(table);
         let Some(local) = columns.get(&key) else { continue };
-        let indexed = table.indexes.iter().map(|name| canonical_alias(name)).collect::<HashSet<_>>();
+        let indexed = table.indexes.iter().chain(table.unique_groups.iter().flat_map(|group| &group.columns))
+            .map(|name| canonical_alias(name)).collect::<HashSet<_>>();
         let mut targets = HashSet::new();
         let duplicates = table.scripts.iter().map(|script| canonical_alias(&script.column))
             .filter(|target| !targets.insert(target.clone())).collect::<HashSet<_>>();
@@ -3007,6 +3012,7 @@ async fn create_tables(
             definition
         }).collect();
         request.indexes = Vec::new();
+        request.unique_groups.clear();
         request.row_display_columns = Vec::new();
         request.generated_aliases = creation_aliases(table, &made, &modules)?;
         crate::table_definition::operations::link_column_projection::execute_post_table_definition_with_projections(
@@ -3165,6 +3171,10 @@ async fn create_tables(
                 tx, id, physical, false,
             )
             .await?;
+        }
+        if !table.unique_groups.is_empty() {
+            super::super::unique_groups::replace(tx, id, scope_name(table, target),
+                &table.name, table.unique_groups.clone()).await?;
         }
         if !table.indexes.is_empty() {
             let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
@@ -3746,6 +3756,15 @@ mod tests {
         parse_blueprint(&serde_json::to_string(blueprint).unwrap())
     }
 
+    #[test]
+    fn unique_together_old_blueprint_omits_empty_groups() {
+        let old = blueprint(vec![table("notes", true)]);
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(!json.contains("unique_groups"));
+        let restored = parse_blueprint(&json).unwrap();
+        assert!(restored.tables[0].unique_groups.is_empty());
+    }
+
     fn copy_tables() -> Vec<TableDeclaration> {
         vec![
             declaration(serde_json::json!({
@@ -3938,6 +3957,7 @@ mod tests {
             )
             .unwrap(),
             indexes_json: serde_json::json!([]),
+            unique_groups: Vec::new(),
             row_display_columns: Vec::new(),
             default_currency: None,
             columns,

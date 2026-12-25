@@ -60,6 +60,7 @@ async fn create_table(pool: &DatabaseContext, profile_name: &str, table_name: &s
                     currency: String::new(),
                 },
             ],
+            unique_groups: Vec::new(),
             indexes: vec![],
             row_display_columns: Vec::new(),
         },

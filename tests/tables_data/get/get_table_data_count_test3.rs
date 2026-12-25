@@ -24,6 +24,7 @@ async fn test_table_with_foreign_keys(#[future] pool: DatabaseContext) {
                 currency: String::new(),
             }
         ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -53,6 +54,7 @@ async fn test_table_with_foreign_keys(#[future] pool: DatabaseContext) {
                 currency: String::new(),
             },
     ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -142,6 +144,7 @@ async fn test_multiple_foreign_keys(#[future] pool: DatabaseContext) {
                     currency: String::new(),
                 }
             ],
+            unique_groups: Vec::new(),
             indexes: vec![],
             row_display_columns: Vec::new(),
         };
@@ -187,6 +190,7 @@ async fn test_multiple_foreign_keys(#[future] pool: DatabaseContext) {
                 currency: String::new(),
             },
     ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -273,6 +277,7 @@ async fn test_table_with_nullable_foreign_key(#[future] pool: DatabaseContext) {
                 currency: String::new(),
             }
         ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -301,6 +306,7 @@ async fn test_table_with_nullable_foreign_key(#[future] pool: DatabaseContext) {
                 currency: String::new(),
             },
     ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -379,6 +385,7 @@ async fn test_performance_stress_large_dataset(#[future] pool: DatabaseContext) 
                 currency: String::new(),
             }
         ],
+        unique_groups: Vec::new(),
         indexes: vec!["number".to_string()], // Add index for better performance
         row_display_columns: Vec::new(),
     };
@@ -458,6 +465,7 @@ async fn test_maximum_identifier_lengths(#[future] pool: DatabaseContext) {
                 currency: String::new(),
             }
         ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -516,6 +524,7 @@ async fn test_complex_schema_hierarchy(#[future] pool: DatabaseContext) {
                 currency: String::new(),
             }
         ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -545,6 +554,7 @@ async fn test_complex_schema_hierarchy(#[future] pool: DatabaseContext) {
                     currency: String::new(),
                 },
         ],
+            unique_groups: Vec::new(),
             indexes: vec![],
             row_display_columns: Vec::new(),
         };
@@ -624,6 +634,7 @@ async fn test_concurrent_insert_and_count(#[future] pool: DatabaseContext) {
                 currency: String::new(),
             }
         ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -732,6 +743,7 @@ async fn test_edge_case_all_records_deleted(#[future] pool: DatabaseContext) {
                 currency: String::new(),
             }
         ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -796,6 +808,7 @@ async fn test_cross_schema_isolation(#[future] pool: DatabaseContext) {
                     currency: String::new(),
                 }
             ],
+            unique_groups: Vec::new(),
             indexes: vec![],
             row_display_columns: Vec::new(),
         };

@@ -159,6 +159,7 @@ async fn create_adresar_table(
                 currency: String::new(),
             },
         ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -755,6 +756,7 @@ async fn renamed_phone_parent_and_companions_remain_connected_on_put() {
                 field_type: "phone".into(),
                 currency: String::new(),
             }],
+            unique_groups: Vec::new(),
             indexes: Vec::new(),
             row_display_columns: Vec::new(),
         },

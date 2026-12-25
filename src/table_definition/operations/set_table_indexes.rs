@@ -28,11 +28,13 @@ struct IndexedColumn {
     is_link: bool,
 }
 
-pub async fn set_table_indexes(
-    db_pool: &DatabaseContext,
-    request: SetTableIndexesRequest,
-) -> Result<SetTableIndexesResponse, Status> {
-    let profile_name = validate_profile_scope(&request.profile_name)?;
+pub(super) async fn lock_table(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    table_name: &str,
+    expected_row_version: i64,
+) -> Result<crate::catalog::shared::table_resolution::ResolvedTable, Status> {
+    let profile_name = validate_profile_scope(profile_name)?;
     if is_reserved_schema(&profile_name) {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
@@ -40,42 +42,50 @@ pub async fn set_table_indexes(
         ));
     }
     let table_name =
-        validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
-    if request.expected_row_version < 1 {
+        validate_table_identifier(table_name, TableIdentifierKind::UserTable)?;
+    if expected_row_version < 1 {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
             "server-4329f0cb8921",
         ));
     }
 
-    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
-        &mut *tx,
+        &mut **tx,
         &profile_name,
         &table_name,
     )
     .await?;
     let row_revision = crate::catalog::repo::tables::row_revision_by_id_for_update(
-        &mut *tx,
+        &mut **tx,
         resolved.table_definition_id,
     )
     .await
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
-    if row_revision != request.expected_row_version {
+    if row_revision != expected_row_version {
         return Err(crate::i18n::status_args(
             tonic::Code::FailedPrecondition,
             "server-template-7354ec7031c8",
             &[
-                ("v0", format!("{}", request.expected_row_version)),
+                ("v0", format!("{}", expected_row_version)),
                 ("v1", format!("{}", row_revision)),
             ],
         ));
     }
+    Ok(resolved)
+}
+
+pub async fn set_table_indexes(
+    db_pool: &DatabaseContext,
+    request: SetTableIndexesRequest,
+) -> Result<SetTableIndexesResponse, Status> {
+    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
+    let mut tx = db_pool
+        .begin()
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
+    let resolved = lock_table(&mut tx, &request.profile_name, &request.table_name, request.expected_row_version).await?;
     let (indexes, row_version) = store_table_indexes(&mut tx, &resolved, request.indexes).await?;
 
     schema_change.commit(tx).await.map_err(|error| {
