@@ -204,12 +204,7 @@ pub(super) async fn install(
     let mut batch = service.batch().await?;
     let id = grpc::enabled(batch.connection(), p).await?;
     let c = Catalog::load(batch.connection(), p).await?;
-    s.mappings.retain(|n| {
-        !matches!(
-            n.purpose(),
-            api::Purpose::Invoice | api::Purpose::Firm | api::Purpose::Goods
-        )
-    });
+    s.mappings.clear();
     blueprint::bind(&c, &mut s, Mode::Resolve)?;
     crate::catalog::repo::profile_modules::insert_if_missing(batch.connection(), "global", ID)
         .await
@@ -374,6 +369,7 @@ pub(super) async fn install(
         }
     }
     plan.apply(&c, &mut batch, w, &[]).await?;
+    accounts::install(&c, &mut batch, &mut s, w).await?;
     starter::build(&c, &mut s)?;
     receive::build(&mut s)?;
     let saved = blueprint::save(batch.connection(), id, p, s).await?;
