@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use common::alias::canonical_alias;
+use common::field_type::FieldType;
 use common::proto::kompress::connect_tables::{self as api, value::Kind};
 use tonic::Status;
 
@@ -28,6 +29,11 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
         each: false,
     };
     scope.conditions(&def.conditions)?;
+    for date in &def.year_dates {
+        if catalog.column(date, source.id)?.field_type != FieldType::Date {
+            return Err(problem("server-connect-type", &date.name));
+        }
+    }
     let mut sources = HashSet::from([source.id]);
     for group in &def.groups {
         if let Some(each) = &group.each {

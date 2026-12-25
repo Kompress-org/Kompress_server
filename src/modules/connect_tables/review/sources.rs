@@ -1,6 +1,6 @@
 use super::data::{Filter, Record, Store};
 use super::*;
-use crate::{auth::rbac, error::database};
+use crate::{auth::rbac, error::database, modules::accounting::periods::lifecycle};
 use std::collections::BTreeMap;
 
 pub(super) struct Scope {
@@ -8,6 +8,7 @@ pub(super) struct Scope {
     pub definition: api::Connection,
     conditions: Vec<(i64, Vec<Cell>)>,
     tracks: Vec<Track>,
+    matching_profiles: BTreeMap<i64, String>,
 }
 
 struct Track {
@@ -19,6 +20,7 @@ struct Track {
 #[derive(Default)]
 pub(super) struct Document {
     pub summary: api::Source,
+    waits_in_later_year: bool,
     children: BTreeMap<i64, Vec<Record>>,
     states: BTreeMap<(i64, i64), api::RowState>,
 }
@@ -91,17 +93,23 @@ impl Scope {
         let conditions = conditions(store, &definition.conditions).await?;
         // Even a connection awaiting a setup edit still has live links.
         // Their stored table and column ids are protected by the setup FKs.
-        let others: Vec<(String, sqlx::types::Json<api::Connection>)> = sqlx::query_as(
-            "SELECT s.name, c.definition FROM table_connections c
+        let others: Vec<(String, Option<i64>, sqlx::types::Json<api::Connection>)> = sqlx::query_as(
+            "SELECT s.name, CASE WHEN lower(c.name) = lower($2) THEN c.schema_id END, c.definition
+             FROM table_connections c
              JOIN schemas s ON s.id = c.schema_id
              WHERE c.source_id = $1 ORDER BY c.id",
         )
         .bind(source)
+        .bind(&definition.name)
         .fetch_all(&mut *store.db)
         .await
         .map_err(database)?;
         let mut tracks = vec![];
-        for (owner, sqlx::types::Json(connection)) in others {
+        let mut matching_profiles = BTreeMap::new();
+        for (owner, same_connection, sqlx::types::Json(connection)) in others {
+            if let Some(id) = same_connection {
+                matching_profiles.insert(id, owner.clone());
+            }
             for group in &connection.groups {
                 if let Some(back) = &group.link_back {
                     tracks.push(Track {
@@ -117,6 +125,7 @@ impl Scope {
             definition,
             conditions,
             tracks,
+            matching_profiles,
         })
     }
 
@@ -200,6 +209,26 @@ impl Scope {
                 }
             }
         }
+        // A link or an omission already decided the year for the whole record.
+        if doc.states.is_empty() {
+            for column in &self.definition.year_dates {
+                let Cell::Temporal(value) = root.read(column)? else {
+                    continue;
+                };
+                let date = lifecycle::parse_accounting_date(&value, &column.name)?;
+                if let Some((destination, later)) =
+                    lifecycle::other_financial_year(store.db, self.schema, date).await?
+                {
+                    let profile = destination.and_then(|id| self.matching_profiles.get(&id));
+                    doc.waits_in_later_year = later && profile.is_some();
+                    doc.summary.other_year = Some(api::OtherYear {
+                        date: date.to_string(),
+                        profile: profile.cloned().unwrap_or_default(),
+                    });
+                }
+                break;
+            }
+        }
         let tracked = groups
             .iter()
             .any(|g| g.link_back.is_some() || g.can_leave_out);
@@ -248,9 +277,12 @@ impl Scope {
                 .await?;
             for root in &page {
                 before = root.id;
-                let row = self.document(store, root).await?.summary;
+                let doc = self.document(store, root).await?;
+                let row = doc.summary;
                 if request.waiting_only
-                    && (!row.taken_by.is_empty() || row.rows == row.linked + row.left_out)
+                    && (doc.waits_in_later_year
+                        || !row.taken_by.is_empty()
+                        || row.rows == row.linked + row.left_out)
                 {
                     continue;
                 }

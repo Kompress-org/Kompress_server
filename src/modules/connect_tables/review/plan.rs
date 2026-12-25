@@ -102,6 +102,7 @@ impl Plan {
         doc.check_owner()?;
         let mut plan = Plan::default();
         plan.review.display = doc.summary.display.clone();
+        plan.review.other_year = doc.summary.other_year.clone();
         if lock && doc.summary.rows == doc.summary.linked + doc.summary.left_out {
             return Err(missing());
         }

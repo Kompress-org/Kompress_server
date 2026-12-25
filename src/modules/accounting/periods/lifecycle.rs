@@ -1243,6 +1243,48 @@ pub(crate) async fn resolve_accounting_period(
     lookup_accounting_period(tx, schema_id, date).await
 }
 
+/// A date outside this profile's open year may belong to another profile.
+/// Return its schema (if configured) and whether it is later. No advice is
+/// possible without an annual period. Months only affect journal posting.
+pub(crate) async fn other_financial_year(
+    db: &mut sqlx::PgConnection,
+    schema_id: i64,
+    date: Date,
+) -> Result<Option<(Option<i64>, bool)>, Status> {
+    if !crate::capabilities::for_schema_on(db, schema_id).await?.contains("accounting") {
+        return Ok(None);
+    }
+    let years = sqlx::query!(
+        r#"WITH RECURSIVE years AS (
+               SELECT id, previous_period_id, schema_id, period_start, period_end, status
+               FROM periods WHERE schema_id = $1 AND financial_year_id IS NULL
+               UNION
+               SELECT p.id, p.previous_period_id, p.schema_id, p.period_start, p.period_end, p.status
+               FROM years y JOIN periods p ON p.id = y.previous_period_id OR p.previous_period_id = y.id
+               WHERE p.financial_year_id IS NULL
+           )
+           SELECT schema_id AS "schema_id!", period_start AS "start!: jiff_sqlx::Date",
+                  period_end AS "end!: jiff_sqlx::Date", status AS "status!: PeriodStatus"
+           FROM years ORDER BY period_start"#,
+        schema_id,
+    )
+    .fetch_all(db).await.map_err(period_row_error)?;
+    let Some(current) = years.iter().position(|year| year.schema_id == schema_id) else {
+        return Ok(None);
+    };
+    let dated = years.iter()
+        .position(|year| year.start.to_jiff() <= date && date <= year.end.to_jiff());
+    let open = dated.and_then(|first| {
+        years.iter().enumerate().skip(first)
+            .find(|(_, year)| year.status == PeriodStatus::Open)
+    });
+    Ok(match open {
+        Some((index, _)) if index == current => None,
+        Some((index, year)) => Some((Some(year.schema_id), index > current)),
+        None => Some((None, false)),
+    })
+}
+
 pub(crate) async fn lookup_accounting_period(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,

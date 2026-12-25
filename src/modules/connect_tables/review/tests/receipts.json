@@ -2,6 +2,7 @@
   "name": "receive",
   "source": {"name": "review_documents", "global": true},
   "conditions": [{"column": {"name": "Type"}, "values": ["380"]}],
+  "year_dates": [{"name": "Delivered"}, {"name": "Issued"}],
   "groups": [
     {
       "key": "supplier", "main": "firm",

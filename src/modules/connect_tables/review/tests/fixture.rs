@@ -80,7 +80,12 @@ impl Fixture {
             &db,
             "global",
             "review_documents",
-            &[("Type", "text"), ("Tax", "text")],
+            &[
+                ("Type", "text"),
+                ("Tax", "text"),
+                ("Delivered", "date"),
+                ("Issued", "date"),
+            ],
         )
         .await;
         table(

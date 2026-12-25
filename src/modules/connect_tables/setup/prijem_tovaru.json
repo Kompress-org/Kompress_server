@@ -2,6 +2,7 @@
   "name": "Príjem tovaru",
   "source": {"name": "received_invoices", "global": true},
   "conditions": [{"column": {"name": "Type code"}, "values": ["380"]}],
+  "year_dates": [{"name": "Delivery date"}, {"name": "Tax point date"}, {"name": "Issue date"}],
   "groups": [
     {
       "key": "firm",

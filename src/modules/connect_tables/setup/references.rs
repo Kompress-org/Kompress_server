@@ -32,6 +32,10 @@ pub(super) fn visit(def: &mut api::Connection, f: &mut Visitor<'_>) -> Result<()
     let source = def.source.as_mut().ok_or_else(invalid)?;
     f(Reference::Table(source), Role::Existing)?;
     conditions(&mut def.conditions, source, f)?;
+    for date in &mut def.year_dates {
+        date.table.get_or_insert_with(|| source.clone());
+        f(Reference::Column(date), Role::Existing)?;
+    }
     for group in &mut def.groups {
         if let Some(each) = &mut group.each {
             f(Reference::Column(each), Role::Existing)?;

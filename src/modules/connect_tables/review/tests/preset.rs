@@ -107,6 +107,11 @@ async fn installed(pool: PgPool) -> (Fixture, xml::Writer, api::Connection) {
 async fn receive_preset(pool: PgPool) {
     let (f, writer, saved) = installed(pool).await;
     let db = &f.api.db;
+    assert_eq!(
+        saved.year_dates.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(),
+        ["Delivery date", "Tax point date", "Issue date"]
+    );
+    assert!(saved.year_dates.iter().all(|column| column.id > 0 && column.table == saved.source));
     let group = &saved.groups[1];
     let firm = &saved.groups[0].targets[0];
     let [item, card, receipt] = group.targets.as_slice() else {
