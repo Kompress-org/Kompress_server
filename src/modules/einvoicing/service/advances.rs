@@ -46,27 +46,24 @@ fn key(seller: &str, number: &str) -> String {
 
 struct Reference<'a> {
     number: &'a str,
-    date: Option<&'a str>,
+    invoice: Node<'a>,
 }
 
 fn references<'a>(root: Node<'a>, seller: &str) -> Result<BTreeMap<String, Reference<'a>>, Issue> {
     let mut references = BTreeMap::new();
-    for reference in root.children(CAC, "BillingReference") {
-        let invalid = || issue("Enter the invoice number for each preceding invoice.");
-        let invoice = reference
-            .one(CAC, "InvoiceDocumentReference")
-            .map_err(|_| invalid())?;
-        let number = invoice.value("ID").map_err(|_| invalid())?;
-        let date = if invoice.children(CBC, "IssueDate").next().is_some() {
-            Some(invoice.value("IssueDate").map_err(|_| invalid())?)
-        } else {
-            None
-        };
-        if references
-            .insert(key(seller, number), Reference { number, date })
-            .is_some()
-        {
-            return Err(issue("List each preceding invoice only once."));
+    // The validators report incomplete references. Still look up every
+    // identifiable advance, even when another reference is incomplete.
+    for invoice in root
+        .children(CAC, "BillingReference")
+        .flat_map(|reference| reference.children(CAC, "InvoiceDocumentReference"))
+    {
+        for number in invoice.children(CBC, "ID").filter_map(|id| id.text().ok()) {
+            if references
+                .insert(key(seller, number), Reference { number, invoice })
+                .is_some()
+            {
+                return Err(issue("List each preceding invoice only once."));
+            }
         }
     }
     Ok(references)
@@ -113,11 +110,13 @@ fn bases(
     buyer: &str,
     currency: &str,
 ) -> Result<Vec<Base>, Issue> {
+    let issued = original.value("IssueDate").ok();
     if DocumentType::of(original.0) != Some(DocumentType::TaxInvoice)
         || original.value("ID").ok() != Some(reference.number)
         || reference
-            .date
-            .is_some_and(|date| Some(date) != original.value("IssueDate").ok())
+            .invoice
+            .children(CBC, "IssueDate")
+            .any(|date| !date.text().is_ok_and(|value| Some(value) == issued))
         || !routing::participant(original.0, "AccountingCustomerParty")
             .is_ok_and(|original| original.eq_ignore_ascii_case(buyer))
         || original.value("DocumentCurrencyCode").ok() != Some(currency)

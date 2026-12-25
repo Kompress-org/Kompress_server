@@ -32,13 +32,43 @@ fn final_invoice(references: &str, lines: &str) -> String {
         .replace("</Invoice>", &format!("{lines}</Invoice>"))
 }
 
+fn first_advance(document: &xml::XmlElement) -> Reference<'_> {
+    let seller = "0245:2020123456";
+    references(Node(document), seller)
+        .ok()
+        .unwrap()
+        .remove(&key(seller, "ADV-1"))
+        .unwrap()
+}
+
+#[test]
+fn incomplete_references_do_not_hide_identifiable_advances() {
+    let seller = "0245:2020123456";
+    let incomplete = r#"<cac:BillingReference/><cac:BillingReference>
+        <cac:InvoiceDocumentReference/>
+        <cac:InvoiceDocumentReference><cbc:ID> </cbc:ID></cac:InvoiceDocumentReference>
+    </cac:BillingReference>"#;
+    let none = xml::parse(&final_invoice(incomplete, "")).unwrap();
+    assert!(references(Node(&none), seller).is_ok_and(|found| found.is_empty()));
+    let mixed = format!(r#"{incomplete}{REFERENCE}<cac:BillingReference>
+        <cac:InvoiceDocumentReference/>
+        <cac:InvoiceDocumentReference><cbc:ID/><cbc:ID>ADV-2</cbc:ID></cac:InvoiceDocumentReference>
+    </cac:BillingReference>"#);
+    let document = xml::parse(&final_invoice(&mixed, LINE)).unwrap();
+    let found = references(Node(&document), seller).ok().unwrap();
+    assert_eq!(found.len(), 2);
+    for number in ["ADV-1", "ADV-2"] {
+        assert_eq!(found[&key(seller, number)].number, number);
+    }
+    let duplicate = xml::parse(&final_invoice(&mixed.replace("ADV-2", "ADV-1"), LINE)).unwrap();
+    assert!(references(Node(&duplicate), seller).is_err());
+}
+
 #[test]
 fn match_one_line_per_base_including_identical_advances_and_old_rates() {
     let original = xml::parse(&advance().replace(">23<", ">20<")).unwrap();
-    let reference = Reference {
-        number: "ADV-1",
-        date: Some("2027-01-05"),
-    };
+    let document = xml::parse(&final_invoice(REFERENCE, LINE)).unwrap();
+    let reference = first_advance(&document);
     let expected = || {
         bases(Node(&original), &reference, "0245:2020654321", "EUR")
             .ok()
@@ -76,11 +106,13 @@ fn match_one_line_per_base_including_identical_advances_and_old_rates() {
     }
     assert!(bases(Node(&original), &reference, "0245:1111111111", "EUR").is_err());
     assert!(bases(Node(&original), &reference, "0245:2020654321", "USD").is_err());
-    let wrong = Reference {
-        date: Some("2027-01-04"),
-        ..reference
-    };
-    assert!(bases(Node(&original), &wrong, "0245:2020654321", "EUR").is_err());
+    for reference in [
+        REFERENCE.replace("2027-01-05", "2027-01-04"),
+        REFERENCE.replace("</cbc:IssueDate>", "</cbc:IssueDate><cbc:IssueDate>2027-01-04</cbc:IssueDate>"),
+    ] {
+        let document = xml::parse(&final_invoice(&reference, LINE)).unwrap();
+        assert!(bases(Node(&original), &first_advance(&document), "0245:2020654321", "EUR").is_err());
+    }
 }
 
 #[test]
@@ -89,12 +121,11 @@ fn repeated_reference_is_an_error_and_a_separate_prepayment_is_a_warning() {
     let doc = xml::parse(&invoice).unwrap();
     assert!(references(Node(&doc), "0245:2020123456").is_err());
     let original = xml::parse(&advance()).unwrap();
+    let undated = REFERENCE.replace("<cbc:IssueDate>2027-01-05</cbc:IssueDate>", "");
+    let document = xml::parse(&final_invoice(&undated, LINE)).unwrap();
     let expected = bases(
         Node(&original),
-        &Reference {
-            number: "ADV-1",
-            date: None,
-        },
+        &first_advance(&document),
         "0245:2020654321",
         "EUR",
     )
