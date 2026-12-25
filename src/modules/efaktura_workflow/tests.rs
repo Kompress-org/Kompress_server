@@ -531,6 +531,7 @@ async fn purchase(
                 ("Item", text("Paper")),
                 ("Quantity", Cell::Decimal(2.into())),
                 ("Unit price", eur("25")),
+                ("Currency code", text("EUR")),
                 ("Line ID", text(i)),
             ],
         )
