@@ -22,6 +22,7 @@
               }]
             },
             {
+              "only_when": [{"column": {"name": "Seller country"}, "values": ["SK"]}],
               "pairs": [{
                 "column": {"name": "ICO"},
                 "value": {"kind": {"Source": {"table": {"name": "received_invoices", "global": true}, "name": "Seller registration id"}}}
@@ -52,6 +53,7 @@
                     }]
                   },
                   {
+                    "only_when": [{"column": {"name": "Seller country"}, "values": ["SK"]}],
                     "pairs": [{
                       "column": {"name": "registration_number"},
                       "value": {"kind": {"Source": {"table": {"name": "received_invoices", "global": true}, "name": "Seller registration id"}}}
@@ -97,6 +99,21 @@
           "key": "item",
           "label": "Tovar",
           "table": {"name": "Sk_Osnova"},
+          "can_create": true,
+          "pairs": [
+            {
+              "column": {"name": "C.Tovaru"},
+              "value": {"kind": {"Ask": {"key": "item_number", "label": "Číslo tovaru", "suggest_next": true}}}
+            },
+            {
+              "column": {"name": "Tovar"},
+              "value": {"kind": {"Ask": {
+                "key": "item_name",
+                "label": "Názov tovaru",
+                "initial": {"kind": {"Source": {"table": {"name": "received_lines", "global": true}, "name": "Item"}}}
+              }}}
+            }
+          ],
           "reached_by": {"table": {"name": "Skladova_karta"}, "name": "C.Tovaru"},
           "remember": {
             "table": {"name": "Prevod_tovaru"},
@@ -108,6 +125,10 @@
                   {"kind": {"Source": {"table": {"name": "received_lines", "global": true}, "name": "Seller item ID"}}},
                   {"kind": {"Source": {"table": {"name": "received_lines", "global": true}, "name": "Item"}}}
                 ]}}}
+              },
+              {
+                "column": {"name": "Jednotka"},
+                "value": {"kind": {"Source": {"table": {"name": "received_lines", "global": true}, "name": "Unit"}}}
               }
             ],
             "row": {"name": "Tovar"},
@@ -125,7 +146,14 @@
             {"column": {"name": "Dodavatel"}, "value": {"kind": {"Row": "firm"}}},
             {
               "column": {"name": "DPH %"},
-              "value": {"kind": {"Source": {"table": {"name": "received_lines", "global": true}, "name": "VAT rate"}}}
+              "value": {"kind": {"Ask": {
+                "key": "vat",
+                "label": "Sadzba DPH pri predaji",
+                "initial": {
+                  "only_when": [{"column": {"table": {"name": "received_lines", "global": true}, "name": "VAT category"}, "values": ["S"]}],
+                  "kind": {"Source": {"table": {"name": "received_lines", "global": true}, "name": "VAT rate"}}
+                }
+              }}}
             },
             {
               "column": {"name": "C.Karty"},
@@ -133,7 +161,11 @@
             },
             {
               "column": {"name": "Datum"},
-              "value": {"kind": {"Source": {"table": {"name": "received_invoices", "global": true}, "name": "Issue date"}}}
+              "value": {"kind": {"First": {"values": [
+                {"kind": {"Source": {"table": {"name": "received_invoices", "global": true}, "name": "Delivery date"}}},
+                {"kind": {"Source": {"table": {"name": "received_invoices", "global": true}, "name": "Tax point date"}}},
+                {"kind": {"Source": {"table": {"name": "received_invoices", "global": true}, "name": "Issue date"}}}
+              ]}}}
             }
           ]
         },
@@ -148,7 +180,7 @@
               "column": {"name": "Pocet_MJ"},
               "value": {"kind": {"Multiply": {
                 "left": {"kind": {"Source": {"table": {"name": "received_lines", "global": true}, "name": "Quantity"}}},
-                "right": {"kind": {"Ask": {"key": "pieces", "label": "Kusov v balení", "initial": {"kind": {"Decimal": "1"}}}}}
+                "right": {"kind": {"Ask": {"key": "pieces", "label": "Kusov v balení", "initial": {"kind": {"Fixed": {"kind": {"Decimal": "1"}}}}}}}
               }}}
             },
             {
@@ -157,13 +189,17 @@
                 "left": {"kind": {"Source": {"table": {"name": "received_lines", "global": true}, "name": "Line amount"}}},
                 "right": {"kind": {"Multiply": {
                   "left": {"kind": {"Source": {"table": {"name": "received_lines", "global": true}, "name": "Quantity"}}},
-                  "right": {"kind": {"Ask": {"key": "pieces", "label": "Kusov v balení", "initial": {"kind": {"Decimal": "1"}}}}}
+                  "right": {"kind": {"Ask": {"key": "pieces", "label": "Kusov v balení", "initial": {"kind": {"Fixed": {"kind": {"Decimal": "1"}}}}}}}
                 }}}
               }}}
             },
             {
               "column": {"name": "Datum"},
-              "value": {"kind": {"Source": {"table": {"name": "received_invoices", "global": true}, "name": "Issue date"}}}
+              "value": {"kind": {"First": {"values": [
+                {"kind": {"Source": {"table": {"name": "received_invoices", "global": true}, "name": "Delivery date"}}},
+                {"kind": {"Source": {"table": {"name": "received_invoices", "global": true}, "name": "Tax point date"}}},
+                {"kind": {"Source": {"table": {"name": "received_invoices", "global": true}, "name": "Issue date"}}}
+              ]}}}
             },
             {
               "column": {"name": "V/P_cislo"},
