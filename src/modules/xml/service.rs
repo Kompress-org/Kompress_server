@@ -43,17 +43,30 @@ pub(crate) async fn require_enabled(
     Ok(schema_id)
 }
 
+#[cfg(test)]
 pub(crate) async fn put_mapping(
     db: &DatabaseContext,
     proto: api::XmlMapping,
 ) -> Result<api::XmlMapping, Status> {
+    Ok(put_definition(db, proto, &[], None).await?.mapping.unwrap())
+}
+
+pub(super) async fn put_definition(
+    db: &DatabaseContext,
+    proto: api::XmlMapping,
+    rules: &[api::XmlLinkRule],
+    role: Option<&str>,
+) -> Result<api::XmlMappingDefinition, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let schema_id = require_enabled(&mut tx, &proto.profile_name).await?;
     let mut catalog = Catalog::new(schema_id);
-    let (mapping, _) = storage::resolve(&mut tx, &mut catalog, &proto).await?;
+    let (mapping, _) = storage::resolve_definition(&mut tx, &mut catalog, &proto, rules).await?;
+    if let Some(role) = role {
+        super::links::authorize(&mut tx, role, &mapping.rules).await?;
+    }
     storage::save(&mut tx, schema_id, &mapping).await?;
     tx.commit().await.map_err(crate::error::internal)?;
-    Ok(mapping.to_proto(&proto.profile_name))
+    Ok(mapping.definition(&proto.profile_name))
 }
 
 /// Adds a mapping in the caller's transaction unless the profile has one by
@@ -71,6 +84,7 @@ pub(crate) async fn add_mapping_on(
     storage::save(&mut *connection, schema_id, &mapping).await
 }
 
+#[cfg(test)]
 pub(crate) async fn get_mapping(
     db: &DatabaseContext,
     profile: &str,
@@ -323,6 +337,7 @@ pub(crate) async fn import_kept_on(
             outcome,
             record_id,
             misfits,
+            unfilled_links: attempt.as_ref().map_or(&[], |(rows, _)| rows.unfilled_links.as_slice()),
             error,
             xml,
             imported_by: writer.actor,

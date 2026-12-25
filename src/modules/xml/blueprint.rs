@@ -57,12 +57,16 @@ pub(crate) struct PortableMapping {
     pub root: String,
     #[serde(default)]
     pub namespaces: Vec<PortableNamespace>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub link_rules: Vec<api::XmlLinkRule>,
     pub nodes: Vec<PortableNode>,
 }
 
 impl PortableMapping {
-    fn from_proto(mapping: api::XmlMapping) -> Result<Self, Status> {
+    fn from_mapping(resolved: Mapping) -> Result<Self, Status> {
+        let mapping = resolved.to_proto("");
         Ok(Self {
+            link_rules: resolved.rules.iter().map(super::links::Rule::to_proto).collect(),
             name: mapping.name,
             table: mapping.table_name,
             root: mapping.root_element,
@@ -140,7 +144,7 @@ pub(crate) async fn capture(
     load_all(connection, schema_id)
         .await?
         .into_iter()
-        .map(|mapping| PortableMapping::from_proto(mapping.to_proto("")))
+        .map(PortableMapping::from_mapping)
         .collect()
 }
 
@@ -153,8 +157,9 @@ pub(crate) async fn apply(
 ) -> Result<(), Status> {
     let mut catalog = Catalog::new(schema_id);
     for mapping in mappings {
-        let (mapping, _) =
-            storage::resolve(&mut *connection, &mut catalog, &mapping.to_proto(profile)).await?;
+        let (mapping, _) = storage::resolve_definition(
+            &mut *connection, &mut catalog, &mapping.to_proto(profile), &mapping.link_rules,
+        ).await?;
         storage::save(&mut *connection, schema_id, &mapping).await?;
     }
     Ok(())
@@ -254,7 +259,7 @@ impl ProfileBlueprint for XmlBlueprint {
             .await?
             .into_iter()
             .filter(|mapping| table_ids.contains(&mapping.table.id))
-            .map(|mapping| PortableMapping::from_proto(mapping.to_proto("")))
+            .map(PortableMapping::from_mapping)
             .collect::<Result<Vec<_>, _>>()?;
         if mappings.is_empty() {
             return Ok(BlueprintSettings::new());

@@ -1976,6 +1976,7 @@ server-template-da479c300751 = A(z) „{ $v0 }” hivatkozás megjelenített ér
 server-template-ea8abcd4e8cf = A(z) „{ $v0 }” hivatkozáshoz nincs „{ $v2 }” néven megjelenő sor a(z) „{ $v1 }” táblában
 server-template-5ef19c2b0b32 = A(z) „{ $v0 }” hivatkozás több „{ $v2 }” néven megjelenő sornak felel meg a(z) „{ $v1 }” táblában; adja meg a sorazonosítót
 server-import-link-match-missing = A(z) „{ $link }” hivatkozásnál nincs megadva, mi alapján történik a párosítás
+server-xml-link-rule = Ellenőrizze a(z) „{ $link }” hivatkozás szabályát. Használjon külön hivatkozást, és hasonlítsa össze az importált oszlopokat az azonos típusú céloszlopokkal.
 server-import-link-match-column = A(z) „{ $link }” hivatkozás nem párosítható a(z) „{ $table }” tábla „{ $column }” oszlopa alapján
 server-import-link-match-unreadable = A(z) „{ $link }” hivatkozás oszlop szerinti párosításához olvasási jog kell a(z) „{ $table }” táblához
 server-import-link-match-none = A(z) „{ $link }” hivatkozáshoz nincs olyan sor a(z) „{ $table }” táblában, ahol „{ $column }” értéke „{ $value }”

@@ -45,6 +45,7 @@ pub(crate) struct Kept<'a> {
     pub mapping_name: &'a str,
     pub outcome: Outcome,
     pub record_id: Option<i64>,
+    pub unfilled_links: &'a [api::XmlUnfilledLink],
     pub misfits: &'a Misfits,
     pub error: &'a str,
     pub xml: &'a str,
@@ -54,8 +55,8 @@ pub(crate) struct Kept<'a> {
 pub(crate) async fn keep(connection: &mut PgConnection, kept: Kept<'_>) -> Result<i64, Status> {
     sqlx::query_scalar!(
         "INSERT INTO xml_imports
-             (schema_id, table_id, mapping_name, outcome, record_id, problems, problem_count, error, xml, imported_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+             (schema_id, table_id, mapping_name, outcome, record_id, problems, problem_count, error, xml, imported_by, unfilled_links)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
          RETURNING id",
         kept.schema_id,
         kept.table_id,
@@ -67,6 +68,7 @@ pub(crate) async fn keep(connection: &mut PgConnection, kept: Kept<'_>) -> Resul
         kept.error,
         kept.xml,
         kept.imported_by,
+        sqlx::types::Json(kept.unfilled_links) as _,
     )
     .fetch_one(connection)
     .await
@@ -74,7 +76,7 @@ pub(crate) async fn keep(connection: &mut PgConnection, kept: Kept<'_>) -> Resul
 }
 
 const COLUMNS: &str = "kept.id, kept.mapping_name, definition.table_name, kept.outcome,
-     kept.record_id, kept.problems, kept.problem_count, kept.error, kept.imported_at, kept.revised_at";
+     kept.record_id, kept.unfilled_links, kept.problems, kept.problem_count, kept.error, kept.imported_at, kept.revised_at";
 
 fn to_proto(row: &sqlx::postgres::PgRow) -> Result<api::XmlImport, Status> {
     let outcome: Outcome = row.try_get("outcome").map_err(crate::error::internal)?;
@@ -95,6 +97,8 @@ fn to_proto(row: &sqlx::postgres::PgRow) -> Result<api::XmlImport, Status> {
         table_name: row.try_get("table_name").map_err(crate::error::internal)?,
         outcome: outcome.to_proto() as i32,
         record_id: row.try_get("record_id").map_err(crate::error::internal)?,
+        unfilled_links: row.try_get::<sqlx::types::Json<Vec<api::XmlUnfilledLink>>, _>("unfilled_links")
+            .map_err(crate::error::internal)?.0,
         problems: problems
             .0
             .into_iter()

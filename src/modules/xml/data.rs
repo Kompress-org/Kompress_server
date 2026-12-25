@@ -278,6 +278,7 @@ pub(crate) struct Writer {
 }
 
 pub(crate) struct Inserted {
+    pub unfilled_links: Vec<common::proto::kompress::xml::XmlUnfilledLink>,
     pub record_id: i64,
     /// Inserted ids per scope.
     pub ids: BTreeMap<usize, Vec<i64>>,
@@ -289,6 +290,8 @@ struct Inserter<'a> {
     writer: &'a Writer,
     profile: &'a str,
     template: &'a Template,
+    ancestors: Vec<(i64, PhysicalRow<Cell>)>,
+    unfilled_links: Vec<common::proto::kompress::xml::XmlUnfilledLink>,
     cache: LinkDisplayCache,
     ids: BTreeMap<usize, Vec<i64>>,
     /// Columns of each scope's table by physical name, loaded once.
@@ -368,6 +371,22 @@ impl Inserter<'_> {
         if let (Some(link), Some(parent)) = (&scope_def.link, parent) {
             data.insert(link.clone(), Cell::Link { id: parent, version: None });
         }
+        let mut data = PhysicalRow::from_storage(data);
+        let first = self.unfilled_links.len();
+        for rule in self.template.rules.iter().filter(|rule| rule.table.id == scope_def.table_id) {
+            use super::links::{Resolution, lookup};
+            match lookup(tx, rule, &data, &self.ancestors, &self.writer.timezone).await? {
+                Resolution::Found(id) => {
+                    data.insert(rule.target.link_name.clone(), Cell::Link { id, version: None });
+                }
+                Resolution::Miss(report) => self.unfilled_links.push(report),
+                Resolution::Empty => {}
+            }
+        }
+        let keep = !self.template.rules.is_empty() && !record.children.is_empty();
+        if keep {
+            self.ancestors.push((scope_def.table_id, data.clone()));
+        }
         let response = insert_row_in_transaction(
             self.db,
             tx,
@@ -375,7 +394,7 @@ impl Inserter<'_> {
                 profile_name: self.profile.to_string(),
                 table_name: scope_def.table_name.clone(),
                 // Keys come from the mapping, which stores physical columns.
-                row: IncomingRow::MappedInputs(PhysicalRow::from_storage(data)),
+                row: IncomingRow::MappedInputs(data),
                 actor: self.writer.actor,
                 user_timezone: self.writer.timezone.clone(),
                 phone_country: None,
@@ -385,6 +404,9 @@ impl Inserter<'_> {
         )
         .await?;
         let id = response.inserted_id;
+        for report in &mut self.unfilled_links[first..] {
+            report.row_id = id;
+        }
         self.ids.entry(scope).or_default().push(id);
         let mut scopes = record.children.keys().copied().collect::<Vec<_>>();
         scopes.sort_unstable();
@@ -392,6 +414,9 @@ impl Inserter<'_> {
             for row in &record.children[&child] {
                 Box::pin(self.insert(tx, child, row, Some(id))).await?;
             }
+        }
+        if keep {
+            self.ancestors.pop();
         }
         Ok(id)
     }
@@ -414,6 +439,8 @@ pub(crate) async fn insert_record(
         writer,
         profile,
         template,
+        ancestors: Vec::new(),
+        unfilled_links: Vec::new(),
         cache: LinkDisplayCache::new(),
         ids: BTreeMap::new(),
         columns: HashMap::new(),
@@ -423,6 +450,7 @@ pub(crate) async fn insert_record(
     Ok(Inserted {
         record_id,
         ids: inserter.ids,
+        unfilled_links: inserter.unfilled_links,
     })
 }
 

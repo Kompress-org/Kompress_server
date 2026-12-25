@@ -50,6 +50,7 @@ fn value(table_id: i64, physical: &str) -> Source {
 fn invoice_mapping() -> Mapping {
     let invoices = table(1, "invoices");
     Mapping {
+        rules: Vec::new(),
         name: "invoice".into(),
         table: invoices.clone(),
         root: Name::parse("Invoice").unwrap(),
