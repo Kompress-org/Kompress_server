@@ -12,6 +12,7 @@ pub(super) enum Case {
     Jpy,
     Exempt,
     Filled,
+    Sepa,
     Invalid,
 }
 
@@ -116,6 +117,9 @@ pub(super) async fn invoice(
     if matches!(case, Case::Correction(_)) {
         fields.push(("Buyer street", "Testovacia 3"));
     }
+    if case == Case::Sepa {
+        fields.push(("SEPA creditor ID", "SK98ZZZ01234567890"));
+    }
     let record_id = insert(db, PROFILE, "einvoices", &fields).await;
     let id = record_id.to_string();
     if let Case::Correction(original) = case {
@@ -134,6 +138,11 @@ pub(super) async fn invoice(
         account.extend([
             ("Payment means", "30"), ("Payment ID", "20270001"),
             ("IBAN", "SK3112000000198742637541"), ("Payment provider ID", "TATRSKBX"),
+        ]);
+    } else if case == Case::Sepa {
+        account.extend([
+            ("Payment means", "59"), ("IBAN", "SK6807200002891987426353"),
+            ("Mandate reference", "MND-2026-1"), ("Debited account", "SK3112000000198742637541"),
         ]);
     } else {
         account.push(("Payment means", "10"));
@@ -257,7 +266,7 @@ pub(super) async fn invoice(
         ] {
             assert_eq!(
                 check.xml.contains(text),
-                matches!(case, Case::Mixed | Case::Filled)
+                matches!(case, Case::Mixed | Case::Filled) || (case == Case::Sepa && text == "SK3112000000198742637541")
             );
         }
     }

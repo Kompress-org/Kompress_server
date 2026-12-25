@@ -58,12 +58,13 @@ async fn card_and_sepa_debit_do_not_emit_empty_accounts(pool: sqlx::PgPool) {
     assert!(!card.contains("PartyIdentification"));
     type_over(&db, "einvoice_accounts", 1, &[
         ("Payment means", "59"), ("Card last 4 to 6 digits", ""), ("Card network ID", ""),
-        ("Mandate reference", "M1"), ("Debited account", "SK1"),
+        ("Mandate reference", "M1"), ("Debited account", "SK1"), ("IBAN", "SK3112000000198742637541"),
     ]).await;
     type_over(&db, "einvoices", invoice, &[("SEPA creditor ID", "SK2")]).await;
     let debit = service::export(&db, PROFILE, &template, invoice).await.unwrap();
     assert!(debit.contains(r#"<cbc:ID schemeID="SEPA">SK2</cbc:ID>"#));
     assert!(debit.contains("<cbc:ID>M1</cbc:ID>"));
     assert!(debit.contains("<cbc:ID>SK1</cbc:ID>"));
+    assert!(debit.contains("<cbc:ID>SK3112000000198742637541</cbc:ID>"));
     assert!(!debit.contains("CardAccount"));
 }
