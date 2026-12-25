@@ -2896,6 +2896,16 @@ pub(super) mod database {
         use crate::modules::xml::service as xml;
         let (db, writer) = setup(&pool, &[]).await;
         build_preset(&db).await;
+        let attachments = crate::catalog::shared::table_resolution::resolve_visible_table(
+            &pool, PROFILE, "einvoice_attachments",
+        ).await.unwrap().table_definition_id;
+        crate::table_definition::put_table_definition(&db, td::PutTableDefinitionRequest {
+            profile_name: PROFILE.into(),
+            table_name: "einvoice_attachments".into(),
+            new_table_name: "issued_files".into(),
+            expected_row_version: crate::catalog::repo::tables::row_revision_by_id(&pool, attachments).await.unwrap().unwrap(),
+            ..Default::default()
+        }).await.unwrap();
         if rbac::init_rbac(&pool).await.is_err() {
             rbac::reload(&pool).await.unwrap();
         }
@@ -2915,7 +2925,7 @@ pub(super) mod database {
         insert(&db, PROFILE, "einvoice_references", &[
             ("Invoice", &root), ("Original invoice number", "ADV-1"), ("Purpose", "advance"),
         ]).await;
-        insert(&db, PROFILE, "einvoice_attachments", &[
+        insert(&db, PROFILE, "issued_files", &[
             ("Invoice", &root), ("Document ID", "PDF"), ("File name", "info.pdf"),
             ("MIME type", "application/pdf"), ("Content", "YWJj"),
         ]).await;
@@ -2959,7 +2969,7 @@ pub(super) mod database {
                 let target = values(&db, PROFILE, "einvoice_lines", line, &["VAT row"]).await;
                 assert!(vats.contains(&target[0].parse().unwrap()));
             }
-            for table in ["einvoice_accounts", "einvoice_attachments"] {
+            for table in ["einvoice_accounts", "issued_files"] {
                 assert_eq!(matching_ids(&db, table, "Invoice", &id).await.len(), retained);
             }
             let refs = matching_ids(&db, "einvoice_references", "Invoice", &id).await;

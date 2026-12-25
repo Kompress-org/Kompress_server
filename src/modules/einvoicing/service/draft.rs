@@ -2,10 +2,12 @@
 use super::{FreezeState, api, storage, write_transaction, xml};
 use crate::auth::rbac::{self, action};
 use crate::catalog::shared::{
-    cell::Cell, link_paths::LinkDisplayCache, table_resolution::resolve_visible_table,
+    cell::Cell, column_mapping::load_table_column_mappings, link_paths::LinkDisplayCache,
+    row_data::{ColumnNames, PhysicalRow},
 };
 use crate::db::DatabaseContext;
-use crate::modules::einvoicing::presets::DocumentType;
+use crate::modules::einvoicing::{presets::DocumentType, received::{CAC, CBC}};
+use crate::modules::xml::service::{Element, Value};
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use crate::tables_data::{
     grpc::UserTablePreferences,
@@ -15,13 +17,20 @@ use crate::tables_data::{
     },
 };
 use common::proto::kompress::{common::CellWrite, tables_data::RecordDuplicateRequest};
-use sqlx::{Postgres, Transaction};
 use tokio::sync::mpsc;
 use tonic::Status;
 use uuid::Uuid;
 
-const REFERENCES: &str = "einvoice_references";
-const CREDIT_OMISSIONS: &[&str] = &["einvoice_attachments", "einvoice_accounts", REFERENCES];
+fn child<'a>(element: &'a Element, namespace: &str, name: &str) -> Result<&'a Element, Status> {
+    element.children.iter().find(|field| field.matches(Some(namespace), name)).ok_or_else(unavailable)
+}
+
+fn column<'a>(parent: &'a Element, name: &str) -> Result<&'a str, Status> {
+    match child(parent, CBC, name)?.text.export.as_ref() {
+        Some(Value::Column { physical, .. }) => Ok(physical),
+        _ => Err(unavailable()),
+    }
+}
 
 fn unavailable() -> Status {
     crate::i18n::status(
@@ -72,14 +81,14 @@ pub(in crate::modules::einvoicing) async fn create(
         let mut tx = write_transaction::begin(db).await?;
         let profile = &request.profile_name;
         let schema = super::require_enabled(&mut tx, profile).await?;
-        let (table, record, xml, digest) = sqlx::query_as::<_, (i64, i64, String, String)>(
-            "SELECT source_table_id, record_id, xml, document_sha256 FROM einvoicing_deliveries
+        let (table, record, xml, digest, mapping) = sqlx::query_as::<_, (i64, i64, String, String, String)>(
+            "SELECT source_table_id, record_id, xml, document_sha256, route->>'mapping' FROM einvoicing_deliveries
              WHERE schema_id = $1 AND id = $2 AND status = 'accepted' AND NOT sandbox AND NOT retried",
         ).bind(schema).bind(request.delivery_id).fetch_optional(&mut *tx).await
             .map_err(crate::error::database)?.ok_or_else(unavailable)?;
         rbac::authorize_catalogue_on(&mut tx, role, table, action::READ).await?;
         let (source, state) = storage::lock_source(&mut tx, table, record).await?;
-        if state != FreezeState::Sealed || source.schema_id != schema || source.relation != "einvoices" {
+        if state != FreezeState::Sealed || source.schema_id != schema {
             return Err(unavailable());
         }
         storage::verify_xml(&xml, &digest)?;
@@ -88,23 +97,52 @@ pub(in crate::modules::einvoicing) async fn create(
         let expected_revision = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT row_revision FROM {} WHERE id = $1", source.physical_relation(),
         ))).bind(record).fetch_one(&mut *tx).await.map_err(crate::error::database)?;
-        let references = resolve_visible_table(&mut *tx, profile, REFERENCES).await?;
-        rbac::authorize_catalogue_on(&mut tx, role, references.table_definition_id, action::INSERT).await?;
+        let (_, template) = xml::service::mapping_on(&mut tx, schema, &mapping).await?;
+        if template.scopes[0].table_id != table {
+            return Err(unavailable());
+        }
+        let root = &template.root;
+        let repeat = |name| {
+            let repeat = child(root, CAC, name)?.repeat.filter(|repeat| repeat.exports).ok_or_else(unavailable)?;
+            let scope = &template.scopes[repeat.scope];
+            if scope.parent != Some(0) || scope.via.is_some() {
+                return Err(unavailable());
+            }
+            Ok(scope)
+        };
+        let references = repeat("BillingReference")?;
+        rbac::authorize_catalogue_on(&mut tx, role, references.table_id, action::INSERT).await?;
+        let owner = references.link.as_ref().ok_or_else(unavailable)?;
+        let number = column(child(child(root, CAC, "BillingReference")?, CAC, "InvoiceDocumentReference")?, "ID")?;
+        // The reference number is copied through the link to the original.
+        let original_link: String = sqlx::query_scalar(
+            "SELECT link.physical_name FROM table_definition_columns output
+             JOIN table_definition_link_projections p ON p.output_column_id = output.id
+             JOIN table_definition_columns link ON link.id = p.link_column_id
+             JOIN table_definition_links target ON target.column_id = link.id
+             WHERE output.table_definition_id = $1 AND output.physical_name = $2
+               AND target.linked_table_id = $3 AND link.physical_name <> $4",
+        ).bind(references.table_id).bind(number).bind(table).bind(owner)
+            .fetch_optional(&mut *tx).await.map_err(crate::error::database)?.ok_or_else(unavailable)?;
 
+        let names = ColumnNames::from_mappings(&load_table_column_mappings(&mut *tx, table, &[])
+            .await.map_err(crate::error::database)?)?;
         let blank = CellWrite::from(Cell::Empty.to_proto());
         let mut data = std::collections::HashMap::from([
-            ("Type code".to_owned(), Cell::Text(code.into()).to_proto().into()),
-            ("Number".to_owned(), blank.clone()),
-            ("Issue date".to_owned(), blank.clone()),
+            (names.alias(storage::type_column(&template)?)?.to_owned(), Cell::Text(code.into()).to_proto().into()),
+            (names.alias(column(root, "ID")?)?.to_owned(), blank.clone()),
+            (names.alias(column(root, "IssueDate")?)?.to_owned(), blank.clone()),
         ]);
-        let omitted = if kind == api::DraftKind::CreditNote {
-            for field in ["Due date", "Delivery date", "Tax point date", "Period start", "Period end"] {
-                data.insert(field.to_owned(), blank.clone());
+        let mut omitted = Vec::new();
+        if kind == api::DraftKind::CreditNote {
+            let period = child(root, CAC, "InvoicePeriod")?;
+            for field in [column(root, "DueDate")?, column(child(root, CAC, "Delivery")?, "ActualDeliveryDate")?,
+                column(root, "TaxPointDate")?, column(period, "StartDate")?, column(period, "EndDate")?]
+            {
+                data.insert(names.alias(field)?.to_owned(), blank.clone());
             }
-            CREDIT_OMISSIONS
-        } else {
-            &[]
-        };
+            omitted.extend([references.table_id, repeat("AdditionalDocumentReference")?.table_id, repeat("PaymentMeans")?.table_id]);
+        }
         let request = RecordDuplicateRequest {
             profile_name: profile.clone(),
             table_name: source.relation,
@@ -114,12 +152,24 @@ pub(in crate::modules::einvoicing) async fn create(
             ..Default::default()
         };
         let mut copy = record_duplicate::copy_in_transaction(
-            db, &mut tx, &request, omitted, actor, role, preferences, indexer, operation,
+            db, &mut tx, &request, &omitted, actor, role, preferences, indexer, operation,
         ).await?;
         if !copy.replayed {
-            let reference = reference(&mut tx, db, profile, copy.id, record, actor, preferences, indexer).await?;
+            let link = |id| Cell::Link { id, version: None };
+            let insert = TransactionalInsert {
+                profile_name: profile.clone(),
+                table_name: references.table_name.clone(),
+                row: IncomingRow::MappedInputs(PhysicalRow::from_storage(std::collections::HashMap::from([
+                    (owner.clone(), link(copy.id)),
+                    (original_link, link(record)),
+                ]))),
+                actor,
+                user_timezone: preferences.timezone.clone(),
+                phone_country: Some(preferences.phone_country.clone()),
+            };
+            let reference = insert_row_in_transaction(db, &mut tx, insert, indexer, &mut LinkDisplayCache::default()).await?;
             copy.written.push(IndexCommand::AddOrUpdate(IndexCommandData {
-                profile_name: profile.clone(), table_name: REFERENCES.into(), row_id: reference,
+                profile_name: profile.clone(), table_name: references.table_name.clone(), row_id: reference.inserted_id,
             }));
         }
         write_transaction::commit(tx, Some(actor)).await?;
@@ -128,37 +178,4 @@ pub(in crate::modules::einvoicing) async fn create(
         }
         Ok(api::InvoiceDraft { record_id: copy.id })
     }).await
-}
-
-async fn reference(
-    tx: &mut Transaction<'_, Postgres>,
-    db: &DatabaseContext,
-    profile: &str,
-    invoice: i64,
-    original: i64,
-    actor: Uuid,
-    preferences: &UserTablePreferences,
-    indexer: &mpsc::Sender<IndexCommand>,
-) -> Result<i64, Status> {
-    let link = |id| CellWrite::from(Cell::Link { id, version: None }.to_proto());
-    let insert = TransactionalInsert {
-        profile_name: profile.into(),
-        table_name: REFERENCES.into(),
-        row: IncomingRow::Public(std::collections::HashMap::from([
-            ("Invoice".to_owned(), link(invoice)),
-            ("Original invoice".to_owned(), link(original)),
-            (
-                "Purpose".to_owned(),
-                Cell::Text("change".into()).to_proto().into(),
-            ),
-        ])),
-        actor,
-        user_timezone: preferences.timezone.clone(),
-        phone_country: Some(preferences.phone_country.clone()),
-    };
-    Ok(
-        insert_row_in_transaction(db, tx, insert, indexer, &mut LinkDisplayCache::default())
-            .await?
-            .inserted_id,
-    )
 }

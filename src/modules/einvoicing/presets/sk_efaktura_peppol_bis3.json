@@ -5802,6 +5802,14 @@
         "owner_link_column": "Invoice"
       },
       "name": "einvoice_references",
+      "scripts": [
+        {
+          "column": "Purpose",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(begin \"change\")"
+        }
+      ],
       "validations": [
         {
           "changes": {

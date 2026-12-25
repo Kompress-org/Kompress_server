@@ -799,7 +799,7 @@ pub(crate) async fn begin_delivery(
     };
     // Keep the available actions with the submission. Listing deliveries
     // must not read and parse every archived attachment.
-    let draft_kinds = if source.relation == "einvoices" {
+    let draft_kinds = if delivery.table_id == delivery.channel.table_id {
         crate::modules::xml::parse(delivery.xml).ok().map(|document| {
             super::service::draft::choices(&document).into_iter().map(|(kind, _)| kind).collect::<Vec<_>>()
         }).unwrap_or_default()

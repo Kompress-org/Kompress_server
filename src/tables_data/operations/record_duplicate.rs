@@ -342,7 +342,7 @@ async fn plan(
     root_id: i64,
     schema_id: i64,
     payload: &[u8],
-    omit_children: &[&str],
+    omit_children: &[i64],
 ) -> Result<Plan, Status> {
     let (request, role) = (writer.request, writer.role);
     let mut cache = LinkDisplayCache::default();
@@ -399,7 +399,7 @@ async fn plan(
         }
         digest.update(serde_json::to_vec(&membership).map_err(internal)?);
 
-        if parent.is_some() && omit_children.contains(&source.relation.as_str()) {
+        if parent.is_some() && omit_children.contains(&table_id) {
             copies.ids.extend(membership.iter().map(|(id, _, _)| ((table_id, *id), None)));
             continue;
         }
@@ -846,7 +846,7 @@ async fn duplicate_attempt(
 enum CopyMode<'a> {
     Preview,
     Confirm(Uuid),
-    Draft(Uuid, &'a [&'a str]),
+    Draft(Uuid, &'a [i64]),
 }
 
 pub(crate) struct DraftCopy {
@@ -861,7 +861,7 @@ pub(crate) async fn copy_in_transaction(
     db: &DatabaseContext,
     tx: &mut Transaction<'_, Postgres>,
     request: &RecordDuplicateRequest,
-    omit_children: &[&str],
+    omit_children: &[i64],
     actor: Uuid,
     role: &str,
     preferences: &UserTablePreferences,
@@ -883,7 +883,7 @@ async fn execute(
 ) -> Result<(RecordDuplicateResponse, Option<Vec<IndexCommand>>), Status> {
     let (request, actor) = (writer.request, writer.actor);
     let mut payload = payload_hash(request, actor)?;
-    let (operation, omitted): (Option<Uuid>, &[&str]) = match mode {
+    let (operation, omitted): (Option<Uuid>, &[i64]) = match mode {
         CopyMode::Preview => (None, &[]),
         CopyMode::Confirm(key) => (Some(key), &[]),
         CopyMode::Draft(key, tables) => {
