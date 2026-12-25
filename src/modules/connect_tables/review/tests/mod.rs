@@ -61,7 +61,11 @@ fn columns_and_prices_use_their_own_rules() {
         panic!()
     };
     assert_eq!(amount.currency().iso_alpha_code, "EUR");
-    assert_eq!(*amount.amount(), dec!(0.3333333333333333333333333333));
+    assert_eq!(*amount.amount(), dec!(0.33333333));
+    assert_eq!(
+        calculate(Operation::Divide, Cell::Integer(1), Cell::Integer(512)).unwrap(),
+        Cell::Decimal(dec!(0.00195313))
+    );
     let mut column = crate::catalog::shared::column_mapping::TableColumnMapping {
         id: 8,
         ordinal: 1,
@@ -181,6 +185,14 @@ async fn receive(pool: PgPool) {
     second.answers[0].choice = api::Choice::Link.into();
     second.answers[0].main_rows = vec![existing];
     let linked = f.preview(&second).await.unwrap();
+    let mut new_item = second.clone();
+    new_item.answers[0].create.push("item".into());
+    let alternative = f.preview(&new_item).await.unwrap();
+    assert!(alternative.complete);
+    assert_eq!(target(&alternative, "item").row, 0);
+    let changed = &target(&alternative, "card").cells[0];
+    assert_eq!(changed.state(), api::CellState::Different);
+    assert!(!changed.accepted);
     let difference = quantity(target(&linked, "receipt"));
     let mut typed = second.clone();
     typed.answers[0].typed.push(api::Typed {

@@ -20,7 +20,11 @@
       "link_back": {"name": "Line"},
       "targets": [
         {
-          "key": "item", "table": {"name": "review_items"},
+          "key": "item", "table": {"name": "review_items"}, "can_create": true,
+          "pairs": [{"column": {"name": "Label"}, "value": {"kind": {"Ask": {
+            "key": "new_label",
+            "initial": {"kind": {"Source": {"table": {"name": "review_lines", "global": true}, "name": "Code"}}}
+          }}}}],
           "reached_by": {"table": {"name": "review_cards"}, "name": "Item"},
           "remember": {
             "table": {"name": "review_memory"},

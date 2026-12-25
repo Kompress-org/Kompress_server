@@ -234,6 +234,7 @@ async fn receive_preset(pool: PgPool) {
         initial.rows[1].source_row.to_string()
     );
     assert_eq!(stored[column(receipt, 1)], "96");
+    assert_eq!(stored[column(receipt, 2)], "0.10416667");
     assert_eq!(stored[column(receipt, 3)], "2026-11-29");
     // The other money column is the total computed by the blueprint's script.
     let total = total_column(&f, receipt).await;

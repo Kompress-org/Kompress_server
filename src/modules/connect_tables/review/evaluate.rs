@@ -13,7 +13,7 @@ use common::{
     proto::kompress::common::{CellValue, cell_value},
 };
 use futures::future::BoxFuture;
-use rust_decimal::Decimal;
+use rust_decimal::{Decimal, RoundingStrategy};
 use sqlx::AssertSqlSafe;
 use std::collections::{BTreeMap, HashMap};
 
@@ -92,7 +92,8 @@ pub(super) fn calculate(operation: Operation, left: Cell, right: Cell) -> Result
     let apply = |x: Decimal, y: Decimal| {
         match operation {
             Operation::Multiply => x.checked_mul(y),
-            Operation::Divide => x.checked_div(y),
+            Operation::Divide => x.checked_div(y)
+                .map(|v| v.round_dp_with_strategy(8, RoundingStrategy::MidpointAwayFromZero)),
         }
         .ok_or_else(|| {
             crate::i18n::status(Code::InvalidArgument, "server-connect-review-calculation")

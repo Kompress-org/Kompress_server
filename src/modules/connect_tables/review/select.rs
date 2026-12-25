@@ -72,7 +72,7 @@ impl Eval<'_, '_> {
             let Some(via) = &target.reached_by else {
                 continue;
             };
-            if self.answer.rows.contains_key(&target.key) {
+            if self.answer.rows.contains_key(&target.key) || self.answer.create.contains(&target.key) {
                 continue;
             }
             let owner = need(&via.table)?.id;
