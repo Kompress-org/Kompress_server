@@ -54,6 +54,14 @@ fn embedded(file: Node<'_>, names: &mut BTreeSet<String>) -> Result<(), &'static
     Ok(())
 }
 
+// Accept the four-digit suffix on its own or after conventional mask characters.
+// Never include the rejected value in an issue.
+fn card_suffix(value: &str) -> bool {
+    let mut chars = value.chars().rev();
+    (0..4).all(|_| chars.next().is_some_and(|c| c.is_ascii_digit()))
+        && chars.all(|c| matches!(c, '*' | 'X' | 'x' | '•' | ' ' | '-'))
+}
+
 pub(super) fn check(document: &XmlElement, issues: &mut Vec<Issue>) {
     if DocumentType::of(document).is_none() {
         return;
@@ -91,7 +99,7 @@ pub(super) fn check(document: &XmlElement, issues: &mut Vec<Issue>) {
     for payment in root.children(CAC, "PaymentMeans") {
         for card in payment.children(CAC, "CardAccount") {
             let pan = card.value("PrimaryAccountNumberID").unwrap_or_default();
-            if pan.is_empty() || pan.bytes().filter(u8::is_ascii_digit).count() > 10 {
+            if !card_suffix(pan) {
                 issues.push(Issue {
                     path: "cac:PaymentMeans/cac:CardAccount/cbc:PrimaryAccountNumberID".into(),
                     severity: Severity::Error,
@@ -141,10 +149,13 @@ mod tests {
     #[test]
     fn card_numbers_require_masking_before_provider_validation() {
         let masked = "<a:PaymentMeans><a:CardAccount><b:PrimaryAccountNumberID>1234</b:PrimaryAccountNumberID></a:CardAccount></a:PaymentMeans>";
-        assert!(errors(masked).is_empty());
-        assert_eq!(
-            errors(&masked.replace("1234", "0000 0000 0000 0000")).len(),
-            1
-        );
+        for valid in ["1234", "**** 1234", "xxxx-xxxx-xxxx-1234", "•••• 1234"] {
+            assert!(errors(&masked.replace("1234", valid)).is_empty());
+        }
+        for invalid in ["", "****", "XXX", "123", "12345", "0000 0000 0000 0000", "1234-xxxx-5678"] {
+            let findings = errors(&masked.replace("1234", invalid));
+            assert_eq!(findings.len(), 1);
+            assert!(!findings[0].message.contains("0000"));
+        }
     }
 }
