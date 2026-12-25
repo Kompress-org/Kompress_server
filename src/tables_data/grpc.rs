@@ -74,23 +74,28 @@ pub(crate) async fn read_authorized_table_data(
     request: Request<GetTableDataRequest>,
 ) -> Result<Response<GetTableDataResponse>, Status> {
     let role = rbac::role_of(db_pool, &request).await?;
+    let user_id = rbac::guard::claims(&request)?.sub;
     let read_plans = crate::catalog::shared::read_plan_cache::read(db_pool).await;
-    let resolved = rbac::guard::authorize_table_read_for_role(
-        db_pool,
-        &role,
-        &request.get_ref().profile_name,
-        &request.get_ref().table_name,
-    )
-    .await?;
+    let (resolved, preferences) = tokio::join!(
+        rbac::guard::authorize_table_read_for_role(
+            db_pool,
+            &role,
+            &request.get_ref().profile_name,
+            &request.get_ref().table_name,
+        ),
+        load_user_table_preferences(db_pool, user_id),
+    );
+    let resolved = resolved?;
     let readable_link_targets =
-        readable_link_targets(db_pool, &role, resolved.table_definition_id).await?;
-    let preferences =
-        load_user_table_preferences(db_pool, rbac::guard::claims(&request)?.sub).await?;
-    crate::catalog::shared::table_resolution::require_data_scope(
-        db_pool,
-        &request.get_ref().profile_name,
-    )
-    .await?;
+        readable_link_targets_cached(db_pool, &read_plans, &role, &resolved).await?;
+    let preferences = preferences?;
+    if resolved.is_global {
+        crate::catalog::shared::table_resolution::require_data_scope(
+            db_pool,
+            &request.get_ref().profile_name,
+        )
+        .await?;
+    }
     let request = request.into_inner();
     let response = load_table_data_version_with_resolved(
         db_pool,
@@ -280,23 +285,45 @@ async fn readable_link_targets(
     role: &str,
     source_table_id: i64,
 ) -> Result<HashSet<i64>, Status> {
-    let targets = sqlx::query_scalar!(
-        r#"SELECT DISTINCT target.id AS "target_table_id!"
-           FROM table_definition_links link
-           JOIN table_definitions target ON target.id = link.linked_table_id
-           WHERE link.source_table_id = $1 AND target.deleted = FALSE"#,
-        source_table_id,
+    let targets = sqlx::query_as::<_, (i64, String, String)>(
+        "SELECT DISTINCT target.id, target_schema.name, COALESCE(target_root.table_name, target.table_name)
+         FROM table_definition_links link
+         JOIN table_definitions target ON target.id = link.linked_table_id
+         JOIN schemas target_schema ON target_schema.id = target.schema_id
+         LEFT JOIN table_definitions target_root ON target_root.id = target.root_table_definition_id
+         WHERE link.source_table_id = $1 AND target.deleted = FALSE",
     )
+    .bind(source_table_id)
     .fetch_all(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Linked table lookup failed: {error}")))?;
-    let mut readable = HashSet::new();
-    for target_table_id in targets {
-        if rbac::may_read_table_definition(db_pool, role, target_table_id).await? {
+    let mut readable = HashSet::with_capacity(targets.len());
+    for (target_table_id, profile, root) in targets {
+        let object = rbac::table_object(&profile, &root);
+        if rbac::enforce(role, &object, action::READ)
+            .map_err(|error| crate::error::internal(error.to_string()))?
+        {
             readable.insert(target_table_id);
         }
     }
     Ok(readable)
+}
+
+async fn readable_link_targets_cached(
+    db_pool: &DatabaseContext,
+    read_plans: &crate::catalog::shared::read_plan_cache::ReadPlans,
+    role: &str,
+    resolved: &crate::catalog::shared::table_resolution::ResolvedTable,
+) -> Result<HashSet<i64>, Status> {
+    let plan = read_plans
+        .load(resolved.table_definition_id, || {
+            crate::tables_data::operations::get_table_data::load_table_read_plan(
+                db_pool,
+                resolved.clone(),
+            )
+        })
+        .await?;
+    plan.readable_link_targets(role)
 }
 
 /// Validates the client operation timestamp to bound the accepted replay window.
@@ -1050,23 +1077,28 @@ impl TablesData for TablesDataService {
         request: Request<GetTableDataVersionRequest>,
     ) -> Result<Response<GetTableDataResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
+        let user_id = rbac::guard::claims(&request)?.sub;
         let read_plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
-        let resolved = rbac::guard::authorize_table_read_for_role(
-            &self.db_pool,
-            &role,
-            &request.get_ref().profile_name,
-            &request.get_ref().table_name,
-        )
-        .await?;
+        let (resolved, preferences) = tokio::join!(
+            rbac::guard::authorize_table_read_for_role(
+                &self.db_pool,
+                &role,
+                &request.get_ref().profile_name,
+                &request.get_ref().table_name,
+            ),
+            load_user_table_preferences(&self.db_pool, user_id),
+        );
+        let resolved = resolved?;
         let readable_link_targets =
-            readable_link_targets(&self.db_pool, &role, resolved.table_definition_id).await?;
-        let preferences =
-            load_user_table_preferences(&self.db_pool, rbac::guard::claims(&request)?.sub).await?;
-        crate::catalog::shared::table_resolution::require_data_scope(
-            &self.db_pool,
-            &request.get_ref().profile_name,
-        )
-        .await?;
+            readable_link_targets_cached(&self.db_pool, &read_plans, &role, &resolved).await?;
+        let preferences = preferences?;
+        if resolved.is_global {
+            crate::catalog::shared::table_resolution::require_data_scope(
+                &self.db_pool,
+                &request.get_ref().profile_name,
+            )
+            .await?;
+        }
         let request = request.into_inner();
         let mut response = load_table_data_version_with_resolved(
             &self.db_pool,
@@ -1158,11 +1190,13 @@ impl TablesData for TablesDataService {
             &request.get_ref().table_name,
         )
         .await?;
-        crate::catalog::shared::table_resolution::require_data_scope(
-            &self.db_pool,
-            &request.get_ref().profile_name,
-        )
-        .await?;
+        if resolved.is_global {
+            crate::catalog::shared::table_resolution::require_data_scope(
+                &self.db_pool,
+                &request.get_ref().profile_name,
+            )
+            .await?;
+        }
         let response = get_table_data_count_with_resolved(&self.db_pool, &resolved).await?;
         Ok(Response::new(response))
     }
@@ -1172,27 +1206,32 @@ impl TablesData for TablesDataService {
         request: Request<GetLastTableDataRequest>,
     ) -> Result<Response<GetLastTableDataResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
+        let user_id = rbac::guard::claims(&request)?.sub;
         let read_plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
-        let resolved = rbac::guard::authorize_table_read_for_role(
-            &self.db_pool,
-            &role,
-            &request.get_ref().profile_name,
-            &request.get_ref().table_name,
-        )
-        .await?;
+        let (resolved, preferences) = tokio::join!(
+            rbac::guard::authorize_table_read_for_role(
+                &self.db_pool,
+                &role,
+                &request.get_ref().profile_name,
+                &request.get_ref().table_name,
+            ),
+            load_user_table_preferences(&self.db_pool, user_id),
+        );
+        let resolved = resolved?;
         let readable_link_targets =
-            readable_link_targets(&self.db_pool, &role, resolved.table_definition_id).await?;
-        let preferences =
-            load_user_table_preferences(&self.db_pool, rbac::guard::claims(&request)?.sub).await?;
+            readable_link_targets_cached(&self.db_pool, &read_plans, &role, &resolved).await?;
+        let preferences = preferences?;
         common::proto::kompress::tables_data::RowNavigationMode::try_from(
             request.get_ref().navigation_mode,
         )
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-c9f3fe2bed27"))?;
-        crate::catalog::shared::table_resolution::require_data_scope(
-            &self.db_pool,
-            &request.get_ref().profile_name,
-        )
-        .await?;
+        if resolved.is_global {
+            crate::catalog::shared::table_resolution::require_data_scope(
+                &self.db_pool,
+                &request.get_ref().profile_name,
+            )
+            .await?;
+        }
         let response = get_last_table_data_with_resolved(
             &self.db_pool,
             &read_plans,
@@ -1210,26 +1249,31 @@ impl TablesData for TablesDataService {
         request: Request<GetAdjacentTableDataRequest>,
     ) -> Result<Response<GetAdjacentTableDataResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
+        let user_id = rbac::guard::claims(&request)?.sub;
         let read_plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
-        let resolved = rbac::guard::authorize_table_read_for_role(
-            &self.db_pool,
-            &role,
-            &request.get_ref().profile_name,
-            &request.get_ref().table_name,
-        )
-        .await?;
+        let (resolved, preferences) = tokio::join!(
+            rbac::guard::authorize_table_read_for_role(
+                &self.db_pool,
+                &role,
+                &request.get_ref().profile_name,
+                &request.get_ref().table_name,
+            ),
+            load_user_table_preferences(&self.db_pool, user_id),
+        );
+        let resolved = resolved?;
         let readable_link_targets =
-            readable_link_targets(&self.db_pool, &role, resolved.table_definition_id).await?;
-        let preferences =
-            load_user_table_preferences(&self.db_pool, rbac::guard::claims(&request)?.sub).await?;
+            readable_link_targets_cached(&self.db_pool, &read_plans, &role, &resolved).await?;
+        let preferences = preferences?;
         crate::tables_data::operations::get_last_table_data::validate_adjacent_request(
             request.get_ref(),
         )?;
-        crate::catalog::shared::table_resolution::require_data_scope(
-            &self.db_pool,
-            &request.get_ref().profile_name,
-        )
-        .await?;
+        if resolved.is_global {
+            crate::catalog::shared::table_resolution::require_data_scope(
+                &self.db_pool,
+                &request.get_ref().profile_name,
+            )
+            .await?;
+        }
         let response = get_adjacent_table_data_with_resolved(
             &self.db_pool,
             &read_plans,
@@ -1247,26 +1291,31 @@ impl TablesData for TablesDataService {
         request: Request<GetTableDataByPositionRequest>,
     ) -> Result<Response<GetTableDataResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
+        let user_id = rbac::guard::claims(&request)?.sub;
         let read_plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
-        let resolved = rbac::guard::authorize_table_read_for_role(
-            &self.db_pool,
-            &role,
-            &request.get_ref().profile_name,
-            &request.get_ref().table_name,
-        )
-        .await?;
+        let (resolved, preferences) = tokio::join!(
+            rbac::guard::authorize_table_read_for_role(
+                &self.db_pool,
+                &role,
+                &request.get_ref().profile_name,
+                &request.get_ref().table_name,
+            ),
+            load_user_table_preferences(&self.db_pool, user_id),
+        );
+        let resolved = resolved?;
         let readable_link_targets =
-            readable_link_targets(&self.db_pool, &role, resolved.table_definition_id).await?;
-        let preferences =
-            load_user_table_preferences(&self.db_pool, rbac::guard::claims(&request)?.sub).await?;
+            readable_link_targets_cached(&self.db_pool, &read_plans, &role, &resolved).await?;
+        let preferences = preferences?;
         crate::tables_data::operations::get_table_data_by_position::validate_position_request(
             request.get_ref(),
         )?;
-        crate::catalog::shared::table_resolution::require_data_scope(
-            &self.db_pool,
-            &request.get_ref().profile_name,
-        )
-        .await?;
+        if resolved.is_global {
+            crate::catalog::shared::table_resolution::require_data_scope(
+                &self.db_pool,
+                &request.get_ref().profile_name,
+            )
+            .await?;
+        }
         let request = request.into_inner();
         let response = get_table_data_by_position_with_resolved(
             &self.db_pool,

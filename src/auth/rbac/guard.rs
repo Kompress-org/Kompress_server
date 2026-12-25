@@ -283,17 +283,26 @@ pub async fn resolve_table_object(
     profile: &str,
     table: &str,
 ) -> Result<Option<String>, Status> {
-    let table_definition_id = crate::catalog::repo::tables::find_visible(pool, profile, table)
-        .await
-        .map_err(|e| {
-            crate::error::internal(format!("Failed to resolve table permission object: {e}"))
-        })?
-        .map(|table| table.table_definition_id);
-
-    let Some(table_definition_id) = table_definition_id else {
-        return Ok(None);
-    };
-    table_definition_object(pool, table_definition_id).await
+    let canonical = common::alias::canonical_table_name(table);
+    let resolved = sqlx::query_as::<_, (String, String)>(
+        "SELECT schema_meta.name, COALESCE(root.table_name, definition.table_name)
+         FROM table_definitions definition
+         JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
+         LEFT JOIN table_definitions root ON root.id = definition.root_table_definition_id
+         WHERE definition.deleted = FALSE
+           AND definition.canonical_table_name = $2
+           AND (schema_meta.name = $1 OR definition.is_global = TRUE)
+         ORDER BY definition.is_global ASC
+         LIMIT 1",
+    )
+    .bind(profile)
+    .bind(canonical)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| {
+        crate::error::internal(format!("Failed to resolve table permission object: {e}"))
+    })?;
+    Ok(resolved.map(|(profile, root)| table_object(&profile, &root)))
 }
 
 /// The check every data-plane handler makes: resolve the table to its family
@@ -398,21 +407,36 @@ pub(crate) async fn authorize_table_read_for_role(
     profile: &str,
     table: &str,
 ) -> Result<crate::catalog::shared::table_resolution::ResolvedTable, Status> {
-    let resolved =
-        crate::catalog::shared::table_resolution::resolve_visible_table(pool, profile, table)
-            .await
-            .map_err(|error| {
-                if error.code() == tonic::Code::NotFound {
-                    unknown_table(profile, table)
-                } else {
-                    error
-                }
-            })?;
-    let Some(object) = table_definition_object(pool, resolved.table_definition_id).await? else {
-        return Err(unknown_table(profile, table));
-    };
+    let canonical = common::alias::canonical_table_name(table);
+    let row = sqlx::query_as::<_, (i64, String, i64, String, bool, String)>(
+        "SELECT schema_meta.id, schema_meta.name,
+                definition.id, definition.table_name, definition.is_global,
+                COALESCE(root.table_name, definition.table_name)
+         FROM table_definitions definition
+         JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
+         LEFT JOIN table_definitions root ON root.id = definition.root_table_definition_id
+         WHERE definition.deleted = FALSE
+           AND definition.canonical_table_name = $2
+           AND (schema_meta.name = $1 OR definition.is_global = TRUE)
+         ORDER BY definition.is_global ASC
+         LIMIT 1",
+    )
+    .bind(profile)
+    .bind(canonical)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| crate::error::internal(format!("Table resolution failed: {error}")))?
+    .ok_or_else(|| unknown_table(profile, table))?;
+    let (schema_id, schema_name, table_definition_id, table_name, is_global, root) = row;
+    let object = table_object(&schema_name, &root);
     if enforce(role, &object, action::READ).map_err(|e| crate::error::internal(e.to_string()))? {
-        Ok(resolved)
+        Ok(crate::catalog::shared::table_resolution::ResolvedTable {
+            schema_id,
+            schema_name,
+            table_definition_id,
+            table_name,
+            is_global,
+        })
     } else {
         Err(denied(role, &object, action::READ))
     }

@@ -418,20 +418,28 @@ impl CurrencySources {
         table_definition_id: i64,
         columns: &[TableColumnMapping],
     ) -> Result<Self, Status> {
-        let mut relations = std::collections::HashMap::new();
+        let mut columns_by_link = std::collections::HashMap::<&str, Vec<&str>>::new();
         for source in columns
             .iter()
             .filter_map(|column| column.row_currency.amount_source())
         {
-            if relations.contains_key(&source.link_column) {
-                continue;
+            let entry = columns_by_link.entry(&source.link_column).or_default();
+            if !entry.contains(&source.source_column.as_str()) {
+                entry.push(source.source_column.as_str());
             }
+        }
+        let mut relations = std::collections::HashMap::with_capacity(columns_by_link.len());
+        for (link_column, source_columns) in columns_by_link {
             let linked_table =
-                linked_table_of(&mut *connection, table_definition_id, &source.link_column).await?;
-            let relation = crate::catalog::shared::table_source::load(&mut *connection, linked_table)
-                .await?
-                .read_sql();
-            relations.insert(source.link_column.clone(), relation);
+                linked_table_of(&mut *connection, table_definition_id, link_column).await?;
+            let relation = crate::catalog::shared::link_paths::load_columns(
+                &mut *connection,
+                linked_table,
+                &source_columns,
+            )
+            .await?
+            .read_sql();
+            relations.insert(link_column.to_owned(), relation);
         }
         Ok(Self { relations })
     }

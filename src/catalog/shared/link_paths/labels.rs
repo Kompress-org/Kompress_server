@@ -170,13 +170,26 @@ impl LinkLabels<'_> {
                 }
             }
             let mut names = HashMap::<(i64, i64, i64), Vec<String>>::new();
-            for (target_id, (target, requested)) in wanted {
+            if wanted.len() == 1 {
+                let (target_id, (target, requested)) = wanted.into_iter().next().unwrap();
                 let requested = requested.into_iter().collect::<Vec<_>>();
-                let mut connection = self.db_pool.acquire().await.map_err(crate::error::internal)?;
-                let loaded = label_rows(&mut connection, target.table_definition_id, &requested, None, depth - 1, self.instants).await?;
+                let loaded = label_rows_cached(self.db_pool, self.read_plans, target.table_definition_id, &requested, depth - 1, self.instants).await?;
                 for ((id, version), parts) in loaded {
                     if parts.iter().any(|part| !part.is_empty()) {
                         names.insert((target_id, id, version), parts);
+                    }
+                }
+            } else if !wanted.is_empty() {
+                let futures = wanted.into_iter().map(|(target_id, (target, requested))| async move {
+                    let requested = requested.into_iter().collect::<Vec<_>>();
+                    let loaded = label_rows_cached(self.db_pool, self.read_plans, target.table_definition_id, &requested, depth - 1, self.instants).await?;
+                    Ok::<_, Status>((target_id, loaded))
+                });
+                for (target_id, loaded) in futures::future::try_join_all(futures).await? {
+                    for ((id, version), parts) in loaded {
+                        if parts.iter().any(|part| !part.is_empty()) {
+                            names.insert((target_id, id, version), parts);
+                        }
                     }
                 }
             }
@@ -230,6 +243,376 @@ pub(crate) fn joined(parts: &[String]) -> String {
         .join(" ")
 }
 
+pub(crate) struct LabelColumnPlan {
+    physical_name: String,
+    display_name: String,
+    field_type: common::field_type::FieldType,
+    currency: Option<String>,
+    has_row_currency_key: bool,
+    link: Option<super::RowLink>,
+}
+
+pub(crate) struct LabelPlan {
+    columns: Vec<LabelColumnPlan>,
+    aliases: crate::catalog::shared::option_aliases::OutputAliases,
+    live_only_sql: String,
+    versioned_sql: String,
+    has_links: bool,
+}
+
+async fn build_label_plan(
+    connection: &mut sqlx::PgConnection,
+    table_id: i64,
+    selected: Option<&[String]>,
+) -> Result<LabelPlan, Status> {
+    use crate::catalog::module_tables::table_spec::HistoryPolicy;
+    use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
+    use crate::column_types::column_text::reads_natively;
+    use common::row_currency::RowCurrency;
+
+    let names = match selected {
+        Some(names) => names.to_vec(),
+        None => sqlx::query_scalar!(
+            "SELECT row_display_columns FROM table_definitions WHERE id = $1 AND deleted = FALSE",
+            table_id
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(crate::error::internal)?,
+    };
+    let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
+        &mut *connection,
+        table_id,
+        &[],
+    )
+    .await
+    .map_err(crate::error::internal)?;
+    let links = super::row_links(&mut *connection, table_id).await?;
+    let mut needed_columns = Vec::new();
+    for name in &names {
+        if let Some(column) = mappings.iter().find(|column| column.display_name == *name) {
+            needed_columns.push(column.physical_name.as_str());
+            match &column.row_currency {
+                RowCurrency::Amount { currency_column } => {
+                    needed_columns.push(currency_column.as_str());
+                }
+                RowCurrency::SourceAmount { source, .. } => {
+                    needed_columns.push(source.link_column.as_str());
+                }
+                RowCurrency::None | RowCurrency::Currency { .. } => {}
+            }
+            if let Some(link) = links.get(&column.id) {
+                needed_columns.push(link.version_column.as_str());
+            }
+        }
+    }
+    let source = super::load_columns(&mut *connection, table_id, &needed_columns).await?;
+    let visibility = crate::capabilities::for_table_on(&mut *connection, table_id)
+        .await?
+        .column_visibility(&source.relation, &mappings)?;
+    let bindings = crate::capabilities::registry()
+        .value_bindings(&mut *connection, table_id)
+        .await?;
+    let display_mappings = names
+        .iter()
+        .filter(|name| visibility.is_visible(bindings.expose_name(name)))
+        .map(|name| {
+            mappings
+                .iter()
+                .find(|column| column.display_name == *name)
+                .cloned()
+                .ok_or_else(|| crate::error::internal("Missing row display column"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let currencies = crate::column_types::row_currency::CurrencySources::load(
+        &mut *connection,
+        table_id,
+        &display_mappings,
+    )
+    .await?;
+    let aliases =
+        crate::catalog::shared::option_aliases::load_output_aliases(&mut *connection, table_id)
+            .await?;
+
+    let mut selections = vec![
+        "requested.id AS __id".to_string(),
+        "requested.saved_version AS __version".to_string(),
+    ];
+    let mut columns = Vec::with_capacity(display_mappings.len());
+    let mut has_links = false;
+    for (index, column) in display_mappings.into_iter().enumerate() {
+        let physical = quote(&column.physical_name);
+        let value = if reads_natively(&column.field_type) {
+            format!("candidate.{physical}")
+        } else {
+            format!("candidate.{physical}::TEXT")
+        };
+        selections.push(format!("{value} AS {}", quote(&format!("__part_{index}"))));
+        if let Some(currency) = crate::column_types::row_currency::currency_sql(
+            &column.row_currency,
+            "candidate.",
+            &currencies,
+        )? {
+            selections.push(format!(
+                "{currency} AS {}",
+                quote(&format!("__currency_{index}"))
+            ));
+        }
+        let link = links.get(&column.id).cloned();
+        if let Some(link) = &link {
+            has_links = true;
+            selections.push(format!(
+                "candidate.{} AS {}",
+                quote(&link.version_column),
+                quote(&format!("__link_{index}"))
+            ));
+        }
+        columns.push(LabelColumnPlan {
+            physical_name: column.physical_name,
+            display_name: column.display_name,
+            field_type: column.field_type,
+            currency: column.currency,
+            has_row_currency_key: column.row_currency.currency_key().is_some(),
+            link,
+        });
+    }
+
+    let select_list = selections.join(", ");
+    let current = source.read_sql();
+    let (live_meta, saved_meta) = if has_links {
+        let held = super::suspension_sql(source.schema_id, table_id, "candidate.id");
+        let copied = super::copied_positions_sql(table_id, "candidate.id");
+        (
+            format!(", ({held} -> '$labels') AS __held_labels, {copied} AS __positions"),
+            format!(
+                ", CASE WHEN candidate_saved_version.id IS NULL THEN {held} -> '$labels'
+                        ELSE candidate_saved_version.snapshot -> '$suspended_lookups' -> '$labels' END,
+                   CASE WHEN candidate_saved_version.id IS NULL THEN {copied}
+                        ELSE candidate_saved_version.snapshot -> '$link_positions' END"
+            ),
+        )
+    } else {
+        (String::new(), String::new())
+    };
+
+    let live_only_sql = format!(
+        "WITH requested AS (SELECT * FROM UNNEST($1::BIGINT[], $2::BIGINT[]) AS input(id, saved_version))
+         SELECT {select_list}{live_meta} FROM requested JOIN {current} candidate ON candidate.id = requested.id
+         WHERE candidate.deleted = FALSE"
+    );
+    // Select columns outside the branch: module read sources normalize
+    // UUID/JSON/system fields, whereas physical snapshots retain SQL types.
+    let versioned_sql = if source.history() == HistoryPolicy::ManagedVersions {
+        // Do not UNION whole records: module storages can have ownership
+        // fields in physical snapshots that their public read source omits.
+        let at_version = super::join_at_version(
+            &source,
+            table_id,
+            "current_source",
+            "requested.saved_version",
+            "candidate",
+        );
+        format!(
+            "WITH requested AS (SELECT * FROM UNNEST($1::BIGINT[], $2::BIGINT[]) AS input(id, saved_version))
+             SELECT {select_list}{live_meta} FROM requested JOIN {current} candidate ON candidate.id = requested.id
+             WHERE requested.saved_version = 0 AND candidate.deleted = FALSE
+             UNION ALL
+             SELECT {select_list}{saved_meta}
+             FROM requested JOIN {current} current_source ON current_source.id = requested.id
+             {at_version}
+             WHERE requested.saved_version <> 0 AND candidate.id IS NOT NULL
+               AND (current_source.deleted = FALSE OR candidate_saved_version.id IS NOT NULL)"
+        )
+    } else {
+        let candidate = format!(
+            "SELECT live.* FROM {current} live WHERE live.id = requested.id AND live.deleted = FALSE
+             AND (requested.saved_version = 0 OR requested.saved_version = 1)"
+        );
+        format!(
+            "WITH requested AS (SELECT * FROM UNNEST($1::BIGINT[], $2::BIGINT[]) AS input(id, saved_version))
+             SELECT {select_list}{live_meta} FROM requested CROSS JOIN LATERAL ({candidate}) candidate"
+        )
+    };
+
+    Ok(LabelPlan {
+        columns,
+        aliases,
+        live_only_sql,
+        versioned_sql,
+        has_links,
+    })
+}
+
+type PendingNested = Vec<((i64, i64), usize, i64, (i64, i64))>;
+
+fn decode_label_rows(
+    plan: &LabelPlan,
+    rows: Vec<sqlx::postgres::PgRow>,
+    depth: usize,
+    instants: InstantText<'_>,
+) -> Result<
+    (
+        HashMap<(i64, i64), Vec<String>>,
+        PendingNested,
+        HashMap<i64, BTreeSet<(i64, i64)>>,
+    ),
+    Status,
+> {
+    use crate::column_types::column_text::column_text;
+    use sqlx::Row;
+
+    let mut labels = HashMap::with_capacity(rows.len());
+    let mut pending = Vec::new();
+    let mut wanted = HashMap::<i64, BTreeSet<(i64, i64)>>::new();
+    for row in rows {
+        let key = (
+            row.try_get::<i64, _>("__id").map_err(crate::error::internal)?,
+            row.try_get::<i64, _>("__version").map_err(crate::error::internal)?,
+        );
+        let (held, positions): (Option<serde_json::Value>, Option<serde_json::Value>) =
+            if plan.has_links {
+                (
+                    row.try_get("__held_labels").map_err(crate::error::internal)?,
+                    row.try_get("__positions").map_err(crate::error::internal)?,
+                )
+            } else {
+                (None, None)
+            };
+        let mut parts = Vec::with_capacity(plan.columns.len());
+        for (index, column) in plan.columns.iter().enumerate() {
+            let currency = if column.has_row_currency_key {
+                row.try_get::<Option<String>, _>(format!("__currency_{index}").as_str())
+                    .map_err(crate::error::internal)?
+            } else {
+                column.currency.clone()
+            };
+            let mut part = column_text(
+                &row,
+                &format!("__part_{index}"),
+                &column.physical_name,
+                Some(&column.field_type),
+                currency.as_deref(),
+                instants,
+            )?;
+            if let Some(alias) = plan
+                .aliases
+                .get(&column.display_name)
+                .and_then(|values| values.get(&part))
+            {
+                part = alias.clone();
+            }
+            if depth > 0 {
+                if let Some(link) = &column.link {
+                    let fixed_label = held
+                        .as_ref()
+                        .and_then(|values| values.get(&link.version_column))
+                        .or_else(|| {
+                            if super::frozen_link(link.mode, key.1 != 0) {
+                                positions.as_ref()?.get(&link.version_column)?.get("label")
+                            } else {
+                                None
+                            }
+                        });
+                    if let Some(label) = fixed_label {
+                        let label: Vec<String> = serde_json::from_value(label.clone())
+                            .map_err(crate::error::internal)?;
+                        if label.iter().any(|value| !value.is_empty()) {
+                            part = joined(&label);
+                        }
+                    } else if let Ok(id) = part.parse::<i64>() {
+                        let version = if !super::frozen_link(link.mode, key.1 != 0) {
+                            Some(0)
+                        } else {
+                            row.try_get::<Option<i64>, _>(format!("__link_{index}").as_str())
+                                .map_err(crate::error::internal)?
+                        };
+                        if let Some(version) = version {
+                            wanted.entry(link.target).or_default().insert((id, version));
+                            pending.push((key, index, link.target, (id, version)));
+                        }
+                    }
+                }
+            }
+            parts.push(part);
+        }
+        labels.insert(key, parts);
+    }
+    Ok((labels, pending, wanted))
+}
+
+fn label_rows_cached<'a>(
+    db_pool: &'a DatabaseContext,
+    read_plans: &'a ReadPlans,
+    table_id: i64,
+    requested: &'a [(i64, i64)],
+    depth: usize,
+    instants: InstantText<'a>,
+) -> BoxFuture<'a, Result<HashMap<(i64, i64), Vec<String>>, Status>> {
+    Box::pin(async move {
+        if requested.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let plan = read_plans
+            .load_label_plan(table_id, || async {
+                let mut connection = db_pool.acquire().await.map_err(crate::error::internal)?;
+                build_label_plan(&mut connection, table_id, None).await
+            })
+            .await?;
+        let all_live = requested.iter().all(|(_, version)| *version == 0);
+        let sql = if all_live {
+            plan.live_only_sql.clone()
+        } else {
+            plan.versioned_sql.clone()
+        };
+        let ids = requested.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        let versions = requested
+            .iter()
+            .map(|(_, version)| *version)
+            .collect::<Vec<_>>();
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(ids)
+            .bind(versions)
+            .fetch_all(db_pool)
+            .await
+            .map_err(crate::error::internal)?;
+        let (mut labels, pending, wanted) = decode_label_rows(&plan, rows, depth, instants)?;
+        if wanted.len() == 1 {
+            let (target, requested) = wanted.into_iter().next().unwrap();
+            let requested = requested.into_iter().collect::<Vec<_>>();
+            let nested = label_rows_cached(db_pool, read_plans, target, &requested, depth - 1, instants).await?;
+            for &(key, index, table, target_key) in &pending {
+                if table == target {
+                    if let Some(parts) = nested
+                        .get(&target_key)
+                        .filter(|parts| parts.iter().any(|part| !part.is_empty()))
+                    {
+                        labels.get_mut(&key).unwrap()[index] = joined(parts);
+                    }
+                }
+            }
+        } else if !wanted.is_empty() {
+            let futures = wanted.into_iter().map(|(target, requested)| async move {
+                let requested = requested.into_iter().collect::<Vec<_>>();
+                let nested = label_rows_cached(db_pool, read_plans, target, &requested, depth - 1, instants).await?;
+                Ok::<_, Status>((target, nested))
+            });
+            for (target, nested) in futures::future::try_join_all(futures).await? {
+                for &(key, index, table, target_key) in &pending {
+                    if table == target {
+                        if let Some(parts) = nested
+                            .get(&target_key)
+                            .filter(|parts| parts.iter().any(|part| !part.is_empty()))
+                        {
+                            labels.get_mut(&key).unwrap()[index] = joined(parts);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(labels)
+    })
+}
+
 /// Read a table's labels in batches, with the same column spelling as record
 /// reads. A nonzero requested version freezes every link below that row.
 pub(crate) fn label_rows<'a>(
@@ -241,126 +624,37 @@ pub(crate) fn label_rows<'a>(
     instants: InstantText<'a>,
 ) -> BoxFuture<'a, Result<HashMap<(i64, i64), Vec<String>>, Status>> {
     Box::pin(async move {
-        use sqlx::Row;
-        use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
-        use crate::column_types::column_text::{column_text, reads_natively};
-        use crate::catalog::module_tables::table_spec::HistoryPolicy;
-        if requested.is_empty() { return Ok(HashMap::new()); }
-        let names = match selected {
-            Some(names) => names.to_vec(),
-            None => sqlx::query_scalar!("SELECT row_display_columns FROM table_definitions WHERE id = $1 AND deleted = FALSE", table_id)
-                .fetch_one(&mut *connection).await.map_err(crate::error::internal)?,
-        };
-        let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut *connection, table_id, &[])
-            .await.map_err(crate::error::internal)?;
-        let source = crate::catalog::shared::table_source::load(&mut *connection, table_id).await?;
-        let visibility = crate::capabilities::for_table_on(&mut *connection, table_id).await?
-            .column_visibility(&source.relation, &mappings)?;
-        let bindings = crate::capabilities::registry().value_bindings(&mut *connection, table_id).await?;
-        let columns = names.iter().filter(|name| visibility.is_visible(bindings.expose_name(name)))
-            .map(|name| mappings.iter().find(|column| column.display_name == *name)
-                .ok_or_else(|| crate::error::internal("Missing row display column")))
-            .collect::<Result<Vec<_>, _>>()?;
-        let currencies = crate::column_types::row_currency::CurrencySources::load(&mut *connection, table_id, &mappings).await?;
-        let aliases = crate::catalog::shared::option_aliases::load_output_aliases(&mut *connection, table_id).await?;
-        let links = super::row_links(connection, table_id).await?;
-        let mut selections = vec!["requested.id AS __id".into(), "requested.saved_version AS __version".into()];
-        for (index, column) in columns.iter().enumerate() {
-            let physical = quote(&column.physical_name);
-            let value = if reads_natively(&column.field_type) { format!("candidate.{physical}") }
-                else { format!("candidate.{physical}::TEXT") };
-            selections.push(format!("{value} AS {}", quote(&format!("__part_{index}"))));
-            if let Some(currency) = crate::column_types::row_currency::currency_sql(&column.row_currency, "candidate.", &currencies)? {
-                selections.push(format!("{currency} AS {}", quote(&format!("__currency_{index}"))));
-            }
-            if let Some(link) = links.get(&column.id) {
-                selections.push(format!("candidate.{} AS {}", quote(&link.version_column), quote(&format!("__link_{index}"))));
-            }
+        if requested.is_empty() {
+            return Ok(HashMap::new());
         }
-        let current = source.read_sql();
-        let held = super::suspension_sql(source.schema_id, table_id, "candidate.id");
-        let copied = super::copied_positions_sql(table_id, "candidate.id");
-        let labels = format!("({held} -> '$labels') AS __held_labels, {copied} AS __positions");
-        let candidate = format!("SELECT live.* FROM {current} live WHERE live.id = requested.id AND live.deleted = FALSE
-                     AND (requested.saved_version = 0 OR requested.saved_version = 1)");
-        // Select columns outside the branch: module read sources normalize
-        // UUID/JSON/system fields, whereas physical snapshots retain SQL types.
-        let sql = if source.history() == HistoryPolicy::ManagedVersions {
-            // Do not UNION whole records: module storages can have ownership
-            // fields in physical snapshots that their public read source omits.
-            let at_version = super::join_at_version(&source, table_id, "current_source", "requested.saved_version", "candidate");
-            format!("WITH requested AS (SELECT * FROM UNNEST($1::BIGINT[], $2::BIGINT[]) AS input(id, saved_version))
-                     SELECT {}, {labels} FROM requested JOIN {current} candidate ON candidate.id = requested.id
-                     WHERE requested.saved_version = 0 AND candidate.deleted = FALSE
-                     UNION ALL
-                     SELECT {}, CASE WHEN candidate_saved_version.id IS NULL THEN {held} -> '$labels'
-                                     ELSE candidate_saved_version.snapshot -> '$suspended_lookups' -> '$labels' END,
-                                CASE WHEN candidate_saved_version.id IS NULL THEN {copied}
-                                     ELSE candidate_saved_version.snapshot -> '$link_positions' END
-                     FROM requested JOIN {current} current_source ON current_source.id = requested.id
-                     {at_version}
-                     WHERE requested.saved_version <> 0 AND candidate.id IS NOT NULL
-                       AND (current_source.deleted = FALSE OR candidate_saved_version.id IS NOT NULL)",
-                selections.join(", "), selections.join(", "))
+        let plan = build_label_plan(&mut *connection, table_id, selected).await?;
+        let all_live = requested.iter().all(|(_, version)| *version == 0);
+        let sql = if all_live {
+            plan.live_only_sql.clone()
         } else {
-            format!("WITH requested AS (SELECT * FROM UNNEST($1::BIGINT[], $2::BIGINT[]) AS input(id, saved_version))
-                     SELECT {}, {labels} FROM requested CROSS JOIN LATERAL ({candidate}) candidate", selections.join(", "))
+            plan.versioned_sql.clone()
         };
         let ids = requested.iter().map(|(id, _)| *id).collect::<Vec<_>>();
-        let versions = requested.iter().map(|(_, version)| *version).collect::<Vec<_>>();
-        let rows = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(ids).bind(versions)
-            .fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
-        let mut labels = HashMap::new();
-        let mut pending = Vec::new();
-        let mut wanted = HashMap::<i64, BTreeSet<(i64, i64)>>::new();
-        for row in rows {
-            let key = (row.try_get::<i64, _>("__id").map_err(crate::error::internal)?,
-                row.try_get::<i64, _>("__version").map_err(crate::error::internal)?);
-            let held: Option<serde_json::Value> = row.try_get("__held_labels").map_err(crate::error::internal)?;
-            let positions: Option<serde_json::Value> = row.try_get("__positions").map_err(crate::error::internal)?;
-            let mut parts = Vec::new();
-            for (index, column) in columns.iter().enumerate() {
-                let currency = if column.row_currency.currency_key().is_some() {
-                    row.try_get::<Option<String>, _>(format!("__currency_{index}").as_str()).map_err(crate::error::internal)?
-                } else { column.currency.clone() };
-                let mut part = column_text(&row, &format!("__part_{index}"), &column.physical_name,
-                    Some(&column.field_type), currency.as_deref(), instants)?;
-                if let Some(alias) = aliases.get(&column.display_name).and_then(|values| values.get(&part)) { part = alias.clone(); }
-                if depth > 0 {
-                    if let Some(link) = links.get(&column.id) {
-                        let fixed_label = held.as_ref().and_then(|values| values.get(&link.version_column))
-                            .or_else(|| {
-                                if super::frozen_link(link.mode, key.1 != 0) {
-                                    positions.as_ref()?.get(&link.version_column)?.get("label")
-                                } else {
-                                    None
-                                }
-                            });
-                        if let Some(label) = fixed_label {
-                            let label: Vec<String> = serde_json::from_value(label.clone()).map_err(crate::error::internal)?;
-                            if label.iter().any(|value| !value.is_empty()) {
-                                part = joined(&label);
-                            }
-                        } else if let Ok(id) = part.parse::<i64>() {
-                            let version = if !super::frozen_link(link.mode, key.1 != 0) { Some(0) }
-                                else { row.try_get::<Option<i64>, _>(format!("__link_{index}").as_str()).map_err(crate::error::internal)? };
-                            if let Some(version) = version {
-                                wanted.entry(link.target).or_default().insert((id, version));
-                                pending.push((key, index, link.target, (id, version)));
-                            }
-                        }
-                    }
-                }
-                parts.push(part);
-            }
-            labels.insert(key, parts);
-        }
+        let versions = requested
+            .iter()
+            .map(|(_, version)| *version)
+            .collect::<Vec<_>>();
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(ids)
+            .bind(versions)
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(crate::error::internal)?;
+        let (mut labels, pending, wanted) = decode_label_rows(&plan, rows, depth, instants)?;
         for (target, requested) in wanted {
             let requested = requested.into_iter().collect::<Vec<_>>();
             let nested = label_rows(connection, target, &requested, None, depth - 1, instants).await?;
             for &(key, index, table, target_key) in &pending {
                 if table == target {
-                    if let Some(parts) = nested.get(&target_key).filter(|parts| parts.iter().any(|part| !part.is_empty())) {
+                    if let Some(parts) = nested
+                        .get(&target_key)
+                        .filter(|parts| parts.iter().any(|part| !part.is_empty()))
+                    {
                         labels.get_mut(&key).unwrap()[index] = joined(parts);
                     }
                 }

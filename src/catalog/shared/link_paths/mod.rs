@@ -74,7 +74,15 @@ pub(crate) async fn load(
     include_deleted: bool,
     replacement: Option<TableSource>,
 ) -> Result<TableSource, Status> {
-    load_selected(executor, Some(table_id), None, None, include_deleted, replacement).await
+    load_selected(executor, Some(table_id), None, None, include_deleted, replacement, None).await
+}
+
+pub(crate) async fn load_columns(
+    executor: impl PgExecutor<'_>,
+    table_id: i64,
+    columns: &[&str],
+) -> Result<TableSource, Status> {
+    load_selected(executor, Some(table_id), None, None, false, None, Some(columns)).await
 }
 
 pub(crate) async fn load_named(
@@ -82,7 +90,7 @@ pub(crate) async fn load_named(
     profile: &str,
     table: &str,
 ) -> Result<TableSource, Status> {
-    load_selected(executor, None, Some(profile), Some(common::alias::canonical_table_name(table)), false, None).await
+    load_selected(executor, None, Some(profile), Some(common::alias::canonical_table_name(table)), false, None, None).await
 }
 
 async fn load_selected(
@@ -92,6 +100,7 @@ async fn load_selected(
     table: Option<String>,
     include_deleted: bool,
     replacement: Option<TableSource>,
+    requested: Option<&[&str]>,
 ) -> Result<TableSource, Status> {
     let (replacement_schema, replacement_relation) = match replacement.as_ref() {
         Some(source) => match &source.storage {
@@ -227,13 +236,18 @@ async fn load_selected(
     if let Some(source) = replacement {
         if let Some(table) = catalog.get_mut(&table_id) { table.source = source; }
     }
-    compile(table_id, &catalog)
+    compile(table_id, requested, &catalog)
 }
 
-fn compile(table_id: i64, catalog: &HashMap<i64, CatalogTable>) -> Result<TableSource, Status> {
+fn compile(
+    table_id: i64,
+    requested: Option<&[&str]>,
+    catalog: &HashMap<i64, CatalogTable>,
+) -> Result<TableSource, Status> {
     let mut order = HashMap::new();
     order_dependencies(table_id, catalog, &mut order, &mut BTreeSet::new())?;
-    compile_table(table_id, None, catalog, &order, &mut HashMap::new())
+    let requested = requested.map(|columns| columns.iter().copied().collect::<BTreeSet<_>>());
+    compile_table(table_id, requested.as_ref(), catalog, &order, &mut HashMap::new())
 }
 
 impl CatalogProjection {
@@ -294,30 +308,32 @@ fn order_dependencies<'a>(
 
 fn compile_table<'a>(
     table_id: i64,
-    requested: Option<&'a str>,
+    requested: Option<&BTreeSet<&'a str>>,
     catalog: &'a HashMap<i64, CatalogTable>,
     order: &HashMap<i64, Vec<&'a CatalogProjection>>,
-    compiled: &mut HashMap<(i64, Option<&'a str>), TableSource>,
+    compiled: &mut HashMap<(i64, Option<BTreeSet<&'a str>>), TableSource>,
 ) -> Result<TableSource, Status> {
     let table = &catalog[&table_id];
     // Module views may need columns other than the one the caller selects.
     let requested = requested.filter(|_| table.source.storage.is_none());
-    let key = (table_id, requested);
+    let key = (table_id, requested.cloned());
     if let Some(source) = compiled.get(&key) { return Ok(source.clone()); }
     let mut owner = table.source.clone();
     // A projected link and its version are emitted together. Walk back
     // through input links until we reach a physically stored column.
-    let mut needed = requested;
+    let mut needed = requested.cloned();
     let mut rows = Vec::new();
     for &row in order[&table_id].iter().rev() {
-        if let Some(column) = needed {
-            if row.output != column && row.output_version.as_deref() != Some(column) { continue; }
-            needed = Some(&row.link);
+        if let Some(columns) = needed.as_mut() {
+            let matches_output = columns.contains(row.output.as_str())
+                || row.output_version.as_deref().is_some_and(|version| columns.contains(version));
+            if !matches_output { continue; }
+            columns.insert(row.link.as_str());
         }
         rows.push(row);
     }
     let invoice_status = table.invoice_status.as_deref()
-        .filter(|column| requested.is_none_or(|wanted| wanted == *column));
+        .filter(|column| requested.is_none_or(|wanted| wanted.contains(*column)));
     if rows.is_empty() && invoice_status.is_none() {
         return Ok(owner);
     }
@@ -341,7 +357,8 @@ fn compile_table<'a>(
         let output = row.output.clone();
         let output_version = row.output_version.clone();
         let target_id = row.target_id;
-        let target = compile_table(target_id, row.target_column(), catalog, order, compiled)?;
+        let target_requested = row.target_column().map(|column| BTreeSet::from([column]));
+        let target = compile_table(target_id, target_requested.as_ref(), catalog, order, compiled)?;
         let link = row.link.clone();
         let version = row.version_column_name.clone();
         let source = row.source.clone();
@@ -355,8 +372,10 @@ fn compile_table<'a>(
         // Only an amount locked to its source reads the currency through the
         // link; the catalog loads that table for exactly this case.
         let currency_target = match currency_target_id {
-            Some(id) =>
-                Some(compile_table(id, row.currency_source_column(), catalog, order, compiled)?),
+            Some(id) => {
+                let currency_requested = row.currency_source_column().map(|column| BTreeSet::from([column]));
+                Some(compile_table(id, currency_requested.as_ref(), catalog, order, compiled)?)
+            }
             _ => None,
         };
         let owner_alias = format!("link_owner_{table_id}_{}", rows.len());
@@ -621,6 +640,7 @@ pub(crate) async fn virtual_columns(
 }
 
 /// The same physical link can be followed by row labels and document fields.
+#[derive(Clone)]
 pub(crate) struct RowLink {
     pub(crate) target: i64,
     pub(crate) version_column: String,

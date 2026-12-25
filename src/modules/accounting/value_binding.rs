@@ -2,10 +2,11 @@ use std::collections::HashMap;
 
 use common::field_type::FieldType;
 use common::proto::kompress::tables_data::ImportReferenceMatch;
-use sqlx::{PgExecutor, PgPool};
+use sqlx::{PgExecutor, PgPool, Row};
 use tonic::Status;
 
 use crate::catalog::shared::cell::Cell;
+use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::modules::accounting::{AccountNumber, JOURNAL_LINES_TABLE_NAME};
 
 #[derive(Clone, Debug)]
@@ -17,6 +18,9 @@ pub(crate) struct AccountBinding {
     /// The column links the account row, rather than holding its id as a
     /// plain number.
     link: bool,
+    schema_id: Option<i64>,
+    accounts_storage: Option<String>,
+    posts_to_journal: bool,
 }
 
 impl AccountBinding {
@@ -66,45 +70,72 @@ pub(crate) async fn load_account_binding(
     executor: impl PgExecutor<'_>,
     table_definition_id: i64,
 ) -> Result<Option<AccountBinding>, Status> {
-    let binding = sqlx::query!(
-        r#"SELECT column_definition.display_name AS "public_name!", column_definition.display_name AS "mapped_name!",
-                  column_definition.physical_name AS "physical_name!", FALSE AS "defines_account!", column_definition.field_type AS "field_type!"
-           FROM table_accounting_definitions accounting
-           JOIN table_definition_columns column_definition
-             ON column_definition.table_definition_id = accounting.table_definition_id
-            AND column_definition.physical_name = accounting.account_physical_column
-           WHERE accounting.table_definition_id = $1
-           UNION ALL
-           SELECT column_definition.display_name, column_definition.display_name, column_definition.physical_name, FALSE, column_definition.field_type
-           FROM table_definitions definition
-           JOIN table_definition_columns column_definition
-             ON column_definition.table_definition_id = definition.id
-            AND column_definition.physical_name = 'account_ref'
-           WHERE definition.id = $1
-             AND definition.table_kind <> 'dynamic'
-             AND definition.table_name = $2
-           UNION ALL
-           SELECT column_definition.display_name, column_definition.display_name, column_definition.physical_name, TRUE, column_definition.field_type
-           FROM profile_account_definitions account_definition
-           JOIN table_definition_columns column_definition
-             ON column_definition.id = account_definition.account_column_id
-           WHERE account_definition.table_definition_id = $1
-           LIMIT 1"#,
-        table_definition_id,
-        JOURNAL_LINES_TABLE_NAME,
+    let binding = sqlx::query(
+        "SELECT definition.schema_id, namespace.nspname AS control_schema,
+                column_definition.display_name AS public_name, column_definition.display_name AS mapped_name,
+                column_definition.physical_name, FALSE AS defines_account, TRUE AS posts_to_journal,
+                column_definition.field_type
+         FROM table_accounting_definitions accounting
+         JOIN table_definitions definition ON definition.id = accounting.table_definition_id
+         JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
+         JOIN pg_class relation ON relation.oid = schema_meta.tableoid
+         JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
+         JOIN table_definition_columns column_definition
+           ON column_definition.table_definition_id = accounting.table_definition_id
+          AND column_definition.physical_name = accounting.account_physical_column
+         WHERE accounting.table_definition_id = $1
+         UNION ALL
+         SELECT definition.schema_id, namespace.nspname,
+                column_definition.display_name, column_definition.display_name,
+                column_definition.physical_name, FALSE, FALSE, column_definition.field_type
+         FROM table_definitions definition
+         JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
+         JOIN pg_class relation ON relation.oid = schema_meta.tableoid
+         JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
+         JOIN table_definition_columns column_definition
+           ON column_definition.table_definition_id = definition.id
+          AND column_definition.physical_name = 'account_ref'
+         WHERE definition.id = $1
+           AND definition.table_kind <> 'dynamic'
+           AND definition.table_name = $2
+         UNION ALL
+         SELECT account_definition.schema_id, namespace.nspname,
+                column_definition.display_name, column_definition.display_name,
+                column_definition.physical_name, TRUE, FALSE, column_definition.field_type
+         FROM profile_account_definitions account_definition
+         JOIN schemas schema_meta ON schema_meta.id = account_definition.schema_id
+         JOIN pg_class relation ON relation.oid = schema_meta.tableoid
+         JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
+         JOIN table_definition_columns column_definition
+           ON column_definition.id = account_definition.account_column_id
+         WHERE account_definition.table_definition_id = $1
+         LIMIT 1",
     )
+    .bind(table_definition_id)
+    .bind(JOURNAL_LINES_TABLE_NAME)
     .fetch_optional(executor)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load account binding: {error}")))?;
     binding
         .map(|binding| {
-            let field_type = FieldType::parse(&binding.field_type).map_err(crate::error::internal)?;
+            let field_type_raw: String = binding.try_get("field_type").map_err(crate::error::internal)?;
+            let field_type = FieldType::parse(&field_type_raw).map_err(crate::error::internal)?;
+            let schema_id: i64 = binding.try_get("schema_id").map_err(crate::error::internal)?;
+            let control_schema: String = binding.try_get("control_schema").map_err(crate::error::internal)?;
+            let accounts_storage = format!(
+                "{}.{}",
+                quote_identifier(&control_schema),
+                quote_identifier(super::LEDGER_ACCOUNTS_TABLE_NAME),
+            );
             Ok(AccountBinding {
-                public_name: binding.public_name,
-                mapped_name: binding.mapped_name,
-                physical_name: binding.physical_name,
-                defines_account: binding.defines_account,
+                public_name: binding.try_get("public_name").map_err(crate::error::internal)?,
+                mapped_name: binding.try_get("mapped_name").map_err(crate::error::internal)?,
+                physical_name: binding.try_get("physical_name").map_err(crate::error::internal)?,
+                defines_account: binding.try_get("defines_account").map_err(crate::error::internal)?,
                 link: field_type.link_target().is_some(),
+                schema_id: Some(schema_id),
+                accounts_storage: Some(accounts_storage),
+                posts_to_journal: binding.try_get("posts_to_journal").map_err(crate::error::internal)?,
             })
         })
         .transpose()
@@ -251,8 +282,20 @@ pub(crate) async fn expose_account_output(
         let account_id = stored.parse::<i64>().map_err(|_| {
             crate::error::internal(format!("Stored account reference '{stored}' is invalid"))
         })?;
-        crate::modules::accounting::external_account_for_id(db_pool, profile_name, account_id)
-            .await?
+        if let (Some(schema_id), Some(storage)) = (binding.schema_id, binding.accounts_storage.as_deref()) {
+            sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
+                "SELECT number FROM {storage} WHERE schema_id = $1 AND id = $2 AND deleted = FALSE"
+            )))
+            .bind(schema_id)
+            .bind(account_id)
+            .fetch_optional(db_pool)
+            .await
+            .map_err(|error| crate::error::internal(format!("Failed to load account path: {error}")))?
+            .ok_or_else(|| crate::error::internal(format!("Account {account_id} was not found")))?
+        } else {
+            crate::modules::accounting::external_account_for_id(db_pool, profile_name, account_id)
+                .await?
+        }
     };
     data.insert(binding.public_name.clone(), account);
     Ok(())
@@ -306,9 +349,32 @@ impl crate::capabilities::contracts::ValueBinding for AccountBinding {
         record_id: i64,
         response: &mut common::proto::kompress::tables_data::GetTableDataResponse,
     ) -> Result<(), Status> {
-        let posting =
+        if !self.posts_to_journal {
+            return Ok(());
+        }
+        let posting = if let Some(schema_id) = self.schema_id {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT line.journal_book_id
+                 FROM journal_lines line
+                 WHERE line.schema_id = $1
+                   AND NOT line.deleted AND line.reverses_line_id IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM journal_lines reversal WHERE reversal.schema_id = $1 AND reversal.reverses_line_id = line.id)
+                   AND line.source_table_definition_id = $2
+                   AND line.source_record_id = $3
+                   AND line.source_component = 'primary'",
+            )
+            .bind(schema_id)
+            .bind(table_definition_id)
+            .bind(record_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!("Failed to resolve journal for source row: {error}"))
+            })?
+        } else {
             super::journal_id_for_source(pool, profile_name, table_definition_id, record_id)
-                .await?;
+                .await?
+        };
         response
             .module_records
             .extend(posting.map(super::capability::posting_reference));
@@ -370,6 +436,9 @@ mod tests {
                     physical_name: physical_name.to_string(),
                     defines_account: false,
                     link: false,
+                    schema_id: None,
+                    accounts_storage: None,
+                    posts_to_journal: true,
                 }),
             ),
         ])
@@ -388,9 +457,15 @@ mod tests {
                         physical_name: "8".into(),
                         defines_account,
                         link: false,
+                        schema_id: None,
+                        accounts_storage: None,
+                        posts_to_journal: !defines_account,
                     })),
                     ModuleValueBinding::Accounting(AccountValueBinding::Managed(
-                        ManagedAccountBinding,
+                        ManagedAccountBinding {
+                            schema_id: None,
+                            accounts_storage: None,
+                        },
                     )),
                 ]);
                 let imports = bindings.import_bindings();
@@ -416,6 +491,9 @@ mod tests {
                 physical_name: "7".to_string(),
                 defines_account: false,
                 link: false,
+                schema_id: None,
+                accounts_storage: None,
+                posts_to_journal: true,
             })
         }
 
@@ -563,7 +641,10 @@ mod tests {
     }
 }
 
-pub(crate) struct ManagedAccountBinding;
+pub(crate) struct ManagedAccountBinding {
+    schema_id: Option<i64>,
+    accounts_storage: Option<String>,
+}
 
 impl crate::capabilities::contracts::ValueBinding for ManagedAccountBinding {
     async fn expose_output(
@@ -573,7 +654,21 @@ impl crate::capabilities::contracts::ValueBinding for ManagedAccountBinding {
         record_id: i64,
         data: &mut HashMap<String, String>,
     ) -> Result<(), Status> {
-        let path = super::external_account_for_id(pool, profile_name, record_id).await?;
+        let path = if let (Some(schema_id), Some(storage)) =
+            (self.schema_id, self.accounts_storage.as_deref())
+        {
+            sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
+                "SELECT number FROM {storage} WHERE schema_id = $1 AND id = $2 AND deleted = FALSE"
+            )))
+            .bind(schema_id)
+            .bind(record_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| crate::error::internal(format!("Failed to load account path: {error}")))?
+            .ok_or_else(|| crate::error::internal(format!("Account {record_id} was not found")))?
+        } else {
+            super::external_account_for_id(pool, profile_name, record_id).await?
+        };
         data.insert(common::system_column::ACCOUNT_API_COLUMN.to_string(), path);
         Ok(())
     }
@@ -691,25 +786,32 @@ pub(crate) async fn load_value_bindings(
     if let Some(binding) = load_account_binding(&mut *connection, table_definition_id).await? {
         bindings.push(AccountValueBinding::Account(binding));
     }
-    let managed_accounts = sqlx::query_scalar!(
-        r#"
-        SELECT EXISTS (
-            SELECT 1
-            FROM table_definitions
-            WHERE id = $1
-              AND table_name = $2
-        ) AS "exists!"
-        "#,
-        table_definition_id,
-        super::LEDGER_ACCOUNTS_TABLE_NAME,
+    let managed = sqlx::query_as::<_, (i64, String)>(
+        "SELECT definition.schema_id, namespace.nspname
+         FROM table_definitions definition
+         JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
+         JOIN pg_class relation ON relation.oid = schema_meta.tableoid
+         JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
+         WHERE definition.id = $1
+           AND definition.table_name = $2",
     )
-    .fetch_one(connection)
+    .bind(table_definition_id)
+    .bind(super::LEDGER_ACCOUNTS_TABLE_NAME)
+    .fetch_optional(connection)
     .await
     .map_err(|error| {
         crate::error::internal(format!("Failed to load account table binding: {error}"))
     })?;
-    if managed_accounts {
-        bindings.push(AccountValueBinding::Managed(ManagedAccountBinding));
+    if let Some((schema_id, control_schema)) = managed {
+        let accounts_storage = format!(
+            "{}.{}",
+            quote_identifier(&control_schema),
+            quote_identifier(super::LEDGER_ACCOUNTS_TABLE_NAME),
+        );
+        bindings.push(AccountValueBinding::Managed(ManagedAccountBinding {
+            schema_id: Some(schema_id),
+            accounts_storage: Some(accounts_storage),
+        }));
     }
     Ok(bindings)
 }

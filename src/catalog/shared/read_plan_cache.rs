@@ -1,3 +1,4 @@
+use crate::catalog::shared::link_paths::LabelPlan;
 use crate::db::DatabaseContext;
 use crate::tables_data::operations::get_table_data::TableReadPlan;
 use sqlx::{Postgres, Transaction};
@@ -112,6 +113,7 @@ impl<T> PlanCache<T> {
 pub(crate) struct DatabaseReadPlans {
     gate: Arc<RwLock<()>>,
     plans: PlanCache<TableReadPlan>,
+    labels: PlanCache<LabelPlan>,
     enabled: AtomicBool,
 }
 
@@ -120,6 +122,7 @@ impl DatabaseReadPlans {
         Self {
             gate: Arc::new(RwLock::new(())),
             plans: PlanCache::new(READ_PLAN_CAPACITY),
+            labels: PlanCache::new(READ_PLAN_CAPACITY),
             enabled: AtomicBool::new(enabled),
         }
     }
@@ -147,6 +150,22 @@ impl ReadPlans {
     {
         if self.cache.enabled.load(Ordering::Acquire) {
             self.cache.plans.get_or_try_init(id, build).await
+        } else {
+            build().await.map(Arc::new)
+        }
+    }
+
+    pub(crate) async fn load_label_plan<F, Fut>(
+        &self,
+        id: i64,
+        build: F,
+    ) -> Result<Arc<LabelPlan>, Status>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<LabelPlan, Status>>,
+    {
+        if self.cache.enabled.load(Ordering::Acquire) {
+            self.cache.labels.get_or_try_init(id, build).await
         } else {
             build().await.map(Arc::new)
         }
@@ -188,6 +207,7 @@ impl SchemaChange {
         tokio::spawn(async move {
             self.uncertain_commit = true;
             self.cache.plans.clear();
+            self.cache.labels.clear();
             tracing::debug!("Invalidated table read plans for schema commit");
             let result = commit.await;
             self.uncertain_commit = result.is_err();
