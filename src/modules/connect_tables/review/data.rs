@@ -272,7 +272,7 @@ impl<'a> Store<'a> {
                 let targets: Vec<i64> = sqlx::query_scalar(
                     "SELECT DISTINCT l.linked_table_id FROM table_definition_links l
                      JOIN table_definition_columns c ON c.id = l.column_id
-                     JOIN table_definitions t ON t.id = l.source_table_id
+                     JOIN active_table_definitions t ON t.id = l.source_table_id
                      WHERE t.id = ANY($1) AND c.display_name = ANY(t.row_display_columns)",
                 )
                 .bind(&pending)
