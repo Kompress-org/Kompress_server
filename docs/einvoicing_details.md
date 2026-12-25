@@ -75,7 +75,8 @@ For a previously taxed payment, use the [advance procedure](einvoicing_advances.
 - For a card, select the appropriate payment means and enter **Card network
   ID** and **Card last four digits**. A mask such as `**** 1234` is accepted.
   Never enter a full card number. For direct debit use **Mandate reference**
-  and **Debited account**. Clear unrelated account fields when switching methods.
+  and **Debited account**. Enter the bank-assigned **SEPA creditor ID**
+  for SEPA direct debit. Clear unrelated account fields when switching methods.
 
 ## Attach a PDF or another supporting document
 

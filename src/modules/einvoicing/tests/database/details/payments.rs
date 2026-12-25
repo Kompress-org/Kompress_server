@@ -13,6 +13,11 @@ fn bank(path: &str) -> [Node; 3] {
 }
 
 pub(super) fn add(mapping: &mut Mapping, doc: Document) {
+    let creditor = "cac:AccountingSupplierParty/cac:Party/cac:PartyIdentification/cbc:ID";
+    before(mapping, "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress", [
+        node(creditor, "SEPA creditor ID"),
+        super::super::constant(&format!("{creditor}/@schemeID"), "SEPA"),
+    ]);
     for (party, org, next) in [
         ("Seller", "Supplier", "cac:AccountingCustomerParty"),
         ("Buyer", "Customer", "cac:Delivery"),
@@ -143,4 +148,30 @@ async fn credit_note_has_optional_refund_accounts_and_terms(pool: sqlx::PgPool) 
     assert!(xml.contains("<cbc:Note>Within 14 days</cbc:Note>"));
     assert!(xml.contains("<cbc:Name>Refunds</cbc:Name>"));
     assert!(xml.find(">SK1<").unwrap() < xml.find(">SK2<").unwrap());
+}
+
+#[sqlx::test(migrations = false)]
+async fn card_and_sepa_debit_do_not_emit_empty_accounts(pool: sqlx::PgPool) {
+    use super::super::{MAPPING, PROFILE, build_preset, fill_invoice, setup, type_over};
+    use crate::modules::xml::service;
+    let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
+    build_preset(&db).await;
+    let invoice = fill_invoice(&db, PROFILE, "2020123456").await;
+    let template = service::template(&db, PROFILE, MAPPING).await.unwrap();
+    type_over(&db, "einvoices", invoice, &[
+        ("Payment means", "48"), ("IBAN", ""), ("Card last four digits", "1234"), ("Card network ID", "NA"),
+    ]).await;
+    let card = service::export(&db, PROFILE, &template, invoice).await.unwrap();
+    assert!(card.contains("<cbc:PrimaryAccountNumberID>1234</cbc:PrimaryAccountNumberID>"));
+    assert!(!card.contains("PayeeFinancialAccount"));
+    assert!(!card.contains("PartyIdentification"));
+    type_over(&db, "einvoices", invoice, &[
+        ("Payment means", "59"), ("Card last four digits", ""), ("Card network ID", ""),
+        ("Mandate reference", "M1"), ("Debited account", "SK1"), ("SEPA creditor ID", "SK2"),
+    ]).await;
+    let debit = service::export(&db, PROFILE, &template, invoice).await.unwrap();
+    assert!(debit.contains(r#"<cbc:ID schemeID="SEPA">SK2</cbc:ID>"#));
+    assert!(debit.contains("<cbc:ID>M1</cbc:ID>"));
+    assert!(debit.contains("<cbc:ID>SK1</cbc:ID>"));
+    assert!(!debit.contains("CardAccount"));
 }

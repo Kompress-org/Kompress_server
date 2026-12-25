@@ -753,7 +753,7 @@ pub(super) mod database {
             "Card holder", "Mandate reference", "Debited account", "Seller contact",
             "Seller telephone", "Seller email", "Buyer contact", "Buyer telephone",
             "Buyer email", "Payee identifier", "Payee identifier scheme", "Payee name",
-            "Payee registration ID", "Payee registration scheme",
+            "Payee registration ID", "Payee registration scheme", "SEPA creditor ID",
         ] {
             copy(name, "Original invoice", name, true);
         }
@@ -908,6 +908,7 @@ pub(super) mod database {
                 ("Payee name", "text"),
                 ("Payee registration ID", "text"),
                 ("Payee registration scheme", "text"),
+                ("SEPA creditor ID", "text"),
                 ("Rounding amount", "money"),
                 ("Line total", "money"),
                 ("Discount total", "money"),
@@ -1020,6 +1021,7 @@ pub(super) mod database {
                 ("IBAN", "text"),
                 ("Payment provider ID", "text"),
                 ("Due date", "date"),
+                ("SEPA creditor ID", "text"),
                 ("Rounding amount", "money"),
                 ("Line total", "money"),
                 ("Discount total", "money"),

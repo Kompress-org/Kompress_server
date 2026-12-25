@@ -1579,6 +1579,14 @@
             "value": "0245"
           },
           {
+            "column": "SEPA creditor ID",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyIdentification/cbc:ID"
+          },
+          {
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyIdentification/cbc:ID/@schemeID",
+            "value": "SEPA"
+          },
+          {
             "column": "Seller street",
             "direction": "export",
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:StreetName"
@@ -2318,6 +2326,14 @@
             "direction": "export",
             "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
             "value": "0245"
+          },
+          {
+            "column": "SEPA creditor ID",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyIdentification/cbc:ID"
+          },
+          {
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyIdentification/cbc:ID/@schemeID",
+            "value": "SEPA"
           },
           {
             "column": "Seller street",
@@ -3067,6 +3083,14 @@
             "value": "0245"
           },
           {
+            "column": "SEPA creditor ID",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyIdentification/cbc:ID"
+          },
+          {
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyIdentification/cbc:ID/@schemeID",
+            "value": "SEPA"
+          },
+          {
             "column": "Seller street",
             "direction": "export",
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PostalAddress/cbc:StreetName"
@@ -3801,6 +3825,14 @@
             "direction": "export",
             "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
             "value": "0245"
+          },
+          {
+            "column": "SEPA creditor ID",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyIdentification/cbc:ID"
+          },
+          {
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyIdentification/cbc:ID/@schemeID",
+            "value": "SEPA"
           },
           {
             "column": "Seller street",
@@ -4548,6 +4580,14 @@
             "direction": "export",
             "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID/@schemeID",
             "value": "0245"
+          },
+          {
+            "column": "SEPA creditor ID",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyIdentification/cbc:ID"
+          },
+          {
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyIdentification/cbc:ID/@schemeID",
+            "value": "SEPA"
           },
           {
             "column": "Seller street",
@@ -5883,6 +5923,15 @@
           "linked_value": {
             "link_column": "Original invoice",
             "mode": "Copied",
+            "overridable": true,
+            "source_column": "SEPA creditor ID"
+          },
+          "name": "SEPA creditor ID"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
             "source_column": "Rounding amount"
           },
           "name": "Rounding amount"
@@ -6879,6 +6928,10 @@
         {
           "field_type": "date",
           "name": "Due date"
+        },
+        {
+          "field_type": "text",
+          "name": "SEPA creditor ID"
         },
         {
           "field_type": "money",
@@ -7878,6 +7931,10 @@
         {
           "field_type": "text",
           "name": "Payee registration scheme"
+        },
+        {
+          "field_type": "text",
+          "name": "SEPA creditor ID"
         },
         {
           "field_type": "money",
