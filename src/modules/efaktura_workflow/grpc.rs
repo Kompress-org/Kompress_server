@@ -55,6 +55,11 @@ impl api::workflow_server::Workflow for Service {
             ..Default::default()
         };
         if role != rbac::SUPERADMIN {
+            if let Some(s) = &saved {
+                rbac::authorize_catalogue_on(
+                    &mut c, &role, need(&s.orders)?.id, rbac::action::READ,
+                ).await?;
+            }
             reply.settings = saved;
             return Ok(Response::new(reply));
         }
