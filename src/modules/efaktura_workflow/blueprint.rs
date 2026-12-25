@@ -101,7 +101,15 @@ pub(super) async fn save(
 ) -> Result<api::Settings> {
     let catalog = Catalog::load(c, profile).await?;
     let refs = bind(&catalog, &mut s, Mode::Resolve)?;
-    sqlx::query("INSERT INTO workflow_settings (schema_id,settings) VALUES ($1,$2) ON CONFLICT (schema_id) DO UPDATE SET settings=EXCLUDED.settings").bind(id).bind(sqlx::types::Json(&s)).execute(&mut *c).await.map_err(crate::error::database)?;
+    sqlx::query(
+        "INSERT INTO workflow_settings (schema_id, settings) VALUES ($1, $2)
+         ON CONFLICT (schema_id) DO UPDATE SET settings = EXCLUDED.settings",
+    )
+    .bind(id)
+    .bind(sqlx::types::Json(&s))
+    .execute(&mut *c)
+    .await
+    .map_err(crate::error::database)?;
     sqlx::query("DELETE FROM workflow_columns WHERE schema_id=$1")
         .bind(id)
         .execute(&mut *c)

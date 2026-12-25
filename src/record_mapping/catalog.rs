@@ -37,7 +37,15 @@ impl Catalog {
             profile: profile.into(),
             ..Default::default()
         };
-        let rows:Vec<(i64,String,bool)>=sqlx::query_as("SELECT t.id,t.table_name,s.name='global' FROM table_definitions t JOIN schemas s ON s.id=t.schema_id WHERE NOT t.deleted AND s.name IN ($1,'global')").bind(profile).fetch_all(&mut *c).await.map_err(crate::error::database)?;
+        let rows: Vec<(i64, String, bool)> = sqlx::query_as(
+            "SELECT t.id, t.table_name, t.is_global
+             FROM table_definitions t JOIN schemas s ON s.id = t.schema_id
+             WHERE NOT t.deleted AND s.name IN ($1, 'global')",
+        )
+        .bind(profile)
+        .fetch_all(&mut *c)
+        .await
+        .map_err(crate::error::database)?;
         for (id, name, global) in rows {
             catalog.tables.insert(id, Table { id, name, global });
         }
@@ -50,7 +58,17 @@ impl Catalog {
                     .map_err(crate::error::database)?,
             );
         }
-        catalog.links=sqlx::query_as::<_,(i64,i64)>("SELECT l.column_id,l.linked_table_id FROM table_definition_links l JOIN table_definition_columns c ON c.id=l.column_id WHERE c.table_definition_id=ANY($1)").bind(ids).fetch_all(c).await.map_err(crate::error::database)?.into_iter().collect();
+        catalog.links = sqlx::query_as::<_, (i64, i64)>(
+            "SELECT l.column_id, l.linked_table_id FROM table_definition_links l
+             JOIN table_definition_columns c ON c.id = l.column_id
+             WHERE c.table_definition_id = ANY($1)",
+        )
+        .bind(ids)
+        .fetch_all(c)
+        .await
+        .map_err(crate::error::database)?
+        .into_iter()
+        .collect();
         Ok(catalog)
     }
     pub fn binder(&self, mode: Mode) -> Binder<'_> {

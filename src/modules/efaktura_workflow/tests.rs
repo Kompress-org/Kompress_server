@@ -99,7 +99,13 @@ async fn workflow_from_erp(pool: sqlx::PgPool) {
         .await
         .unwrap();
     let c = Catalog::load(&mut conn, p).await.unwrap();
-    let reg:i64=sqlx::query_scalar("INSERT INTO company_directory (schema_id,name,country_code) SELECT id,'Buyer','SK' FROM schemas WHERE name='global' RETURNING id").fetch_one(&pool).await.unwrap();
+    let reg: i64 = sqlx::query_scalar(
+        "INSERT INTO company_directory (schema_id, name, country_code)
+         SELECT id, 'Buyer', 'SK' FROM schemas WHERE name = 'global' RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let buyer = insert(
         s,
         w,
@@ -338,9 +344,30 @@ async fn purchase(
     for account in ["321", "501"] {
         insert(s, w, c, chart, &[(&field.display_name, text(account))]).await;
     }
-    let template:i64=sqlx::query_scalar("INSERT INTO post_templates(schema_id,name,target_table_id,active) VALUES ($1,'Materials',$2,true) RETURNING id").bind(schema).bind(need(&settings.entries).unwrap().id).fetch_one(&mut *conn).await.unwrap();
-    sqlx::query("INSERT INTO post_inputs(schema_id,template_id,key,label,kind) VALUES ($1,$2,'gross','Gross','money')").bind(schema).bind(template).execute(&mut *conn).await.unwrap();
-    sqlx::query("INSERT INTO post_lines(schema_id,template_id,ordinal,account,side,amount_kind,amount_input) VALUES ($1,$2,1,'501','debit','input','gross'),($1,$2,2,'321','credit','rest',NULL)").bind(schema).bind(template).execute(&mut *conn).await.unwrap();
+    let template: i64 = sqlx::query_scalar(
+        "INSERT INTO post_templates (schema_id, name, target_table_id, active)
+         VALUES ($1, 'Materials', $2, true) RETURNING id",
+    )
+    .bind(schema)
+    .bind(need(&settings.entries).unwrap().id)
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO post_inputs (schema_id, template_id, key, label, kind)
+         VALUES ($1, $2, 'gross', 'Gross', 'money')",
+    )
+    .bind(schema)
+    .bind(template)
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO post_lines (schema_id, template_id, ordinal, account, side, amount_kind, amount_input)
+         VALUES ($1, $2, 1, '501', 'debit', 'input', 'gross'),
+                ($1, $2, 2, '321', 'credit', 'rest', NULL)",
+    )
+    .bind(schema).bind(template).execute(&mut *conn).await.unwrap();
     settings.mappings.push(api::NamedMapping {
         name: "cost".into(),
         purpose: api::Purpose::Booking.into(),
@@ -457,8 +484,21 @@ async fn advances(
     let advance = attempt(s, &r, CLERK, w).await.unwrap().ids[0];
     let sent = c.get(&role(SENT)).unwrap().id;
     let delivery = common::proto::kompress::tables_data::RecordDelivery::Delivered as i32;
-    sqlx::query("INSERT INTO einvoicing_deliveries(channel_id,schema_id,source_table_id,source_table_ids,record_id,idempotency_key,request_sha256,route,status,record_delivery,document_sha256)
- SELECT id,schema_id,$1,ARRAY[$1::bigint],$2,$3,'test','{}','accepted',$4,'test' FROM einvoicing_channels LIMIT 1").bind(sent).bind(advance).bind(uuid::Uuid::new_v4()).bind(delivery).execute(&mut *conn).await.unwrap();
+    sqlx::query(
+        "INSERT INTO einvoicing_deliveries (
+            channel_id, schema_id, source_table_id, source_table_ids, record_id,
+            idempotency_key, request_sha256, route, status, record_delivery, document_sha256
+         )
+         SELECT id, schema_id, $1, ARRAY[$1::bigint], $2, $3, 'test', '{}', 'accepted', $4, 'test'
+         FROM einvoicing_channels LIMIT 1",
+    )
+    .bind(sent)
+    .bind(advance)
+    .bind(uuid::Uuid::new_v4())
+    .bind(delivery)
+    .execute(&mut *conn)
+    .await
+    .unwrap();
     sqlx::query("UPDATE global.einvoices SET freeze_state='sealed' WHERE id=$1")
         .bind(advance)
         .execute(&mut *conn)
