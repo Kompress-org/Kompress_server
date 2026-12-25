@@ -21,5 +21,5 @@ export IPOSTAR_SANDBOX_PARTICIPANT IPOSTAR_SANDBOX_API_KEY
 export RUST_MIN_STACK=16777216
 tmp=$(mktemp -d /tmp/kompress-ipostar.XXXXXXXX)
 trap 'rm -rf -- "$tmp"' EXIT
-bash ./scripts/test_isolated.sh "$tmp" cargo test -p server --features full --lib -- \
+bash ./scripts/test_isolated.sh "$tmp" cargo test --manifest-path "${PWD%/*}/Cargo.toml" -p server --features full --lib -- \
     modules::einvoicing::tests::database::ipostar::network::sandbox_suite --ignored --exact --nocapture

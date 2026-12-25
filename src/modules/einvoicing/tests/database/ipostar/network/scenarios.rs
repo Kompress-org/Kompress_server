@@ -26,6 +26,16 @@ impl Sandbox<'_> {
         self.send(&note, Outcome::Delivered).await;
     }
 
+    async fn correction(&self) {
+        let receiver = "0245:9999999999";
+        let original = self.build("ORIGINAL", receiver, Case::Single).await;
+        self.send(&original, Outcome::Delivered).await;
+        // A sandbox receipt never seals the original or enables the production draft action.
+        let corrected = self.build("CORRECTION", receiver, Case::Correction(original.id)).await;
+        self.validate_document(&corrected).await;
+        self.send(&corrected, Outcome::Delivered).await;
+    }
+
     async fn outcome(&self, receiver: &str, expected: Outcome) {
         let sent = self.build(tax_id(receiver), receiver, Case::Single).await;
         self.send(&sent, expected).await;
@@ -155,6 +165,7 @@ pub(super) async fn run(s: Sandbox<'_>) -> bool {
     }
     report.scenario("Mixed rates to own inbox", s.round_trip()).await;
     report.scenario("Deliver invoice and credit one chair", s.credit_note()).await;
+    report.scenario("Correct the buyer address", s.correction()).await;
     report.scenario(
         "Failed with reason",
         s.outcome("0245:9999999998", Outcome::Failed),

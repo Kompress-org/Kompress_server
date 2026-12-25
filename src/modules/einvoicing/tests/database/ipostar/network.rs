@@ -328,7 +328,7 @@ impl Sandbox<'_> {
 mod scenarios;
 
 #[sqlx::test(migrations = false)]
-#[ignore = "sends synthetic invoices and a credit note to the verified iPoštár sandbox"]
+#[ignore = "sends synthetic invoices, a credit note and a correction to the verified iPoštár sandbox"]
 async fn sandbox_suite(pool: sqlx::PgPool) {
     let key = std::env::var("IPOSTAR_SANDBOX_API_KEY")
         .ok()

@@ -151,9 +151,10 @@ prompted (the key is hidden), or supply them through
 The test uses temporary PostgreSQL data and verifies the sandbox before
 sending. It validates EUR, CZK and JPY invoices and checks VAT, rounding
 and optional fields. After delivering an invoice for two chairs, it selects
-the original invoice and credits one chair. It validates and sends the
-dobropis (type `381`, with the original invoice number) through
-**eFaktúra dobropis** using the same Peppol ID and key as **eFaktúra**.
+the original invoice and credits one chair. It also issues a separate
+invoice and corrects its buyer address. Invoices (380), credit notes (381)
+and corrections (384) use `einvoices` and the same **eFaktúra** channel
+in `global`. The test reads incoming documents from `received_invoices`.
 
 The test also checks simulated delivery outcomes, duplicates and incoming
 supplier invoices. It compares the returned XML and table values with the

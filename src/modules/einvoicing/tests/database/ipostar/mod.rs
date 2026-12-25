@@ -27,7 +27,7 @@ mod compare;
 mod invoices;
 mod network;
 
-const PROFILE: &str = "ipostar_sandbox";
+const PROFILE: &str = "global";
 const CHAIRS: &str = "Stolička";
 
 fn checked<T, E: std::fmt::Display>(step: &str, result: Result<T, E>) -> T {
@@ -40,7 +40,7 @@ fn today() -> Date {
 
 async fn profile(pool: &sqlx::PgPool) -> (DatabaseContext, Uuid) {
     let (db, writer) = setup(pool, &[]).await;
-    import_blueprint(&db, PROFILE, &crate::modules::einvoicing::tests::database::local_setup(), writer.actor).await;
+    import_blueprint(&db, PROFILE, crate::modules::einvoicing::presets::SK_EFAKTURA, writer.actor).await;
     (db, writer.actor)
 }
 
@@ -416,14 +416,14 @@ async fn verify_receipt(
 
 #[sqlx::test(migrations = false)]
 async fn journal_debit_requires_a_copy_of_the_invoice_total(pool: sqlx::PgPool) {
-    use super::{PROFILE as BOOKS, build_preset, fill_invoice, setup_accounts, td, values};
+    use super::{PROFILE as BOOKS, fill_invoice, setup_accounts, td, values};
     use crate::catalog::shared::{column_mapping, row_data::ColumnNames, table_resolution};
     use crate::modules::accounting;
 
-    let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive", "accounting"]).await;
+    let (db, writer) = setup(&pool, &["accounting"]).await;
     setup_accounts(&db, "EUR").await;
-    build_preset(&db).await;
-    let invoice = fill_invoice(&db, BOOKS, "1234567890").await;
+    import_blueprint(&db, PROFILE, crate::modules::einvoicing::presets::SK_EFAKTURA, writer.actor).await;
+    let invoice = fill_invoice(&db, PROFILE, "1234567890").await;
     let column = |name: &str, field_type: &str| td::ColumnDefinition {
         name: name.into(), field_type: field_type.into(), ..Default::default()
     };

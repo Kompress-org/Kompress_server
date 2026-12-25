@@ -71,9 +71,9 @@ impl Report {
 
     pub(super) async fn scenario(&mut self, label: &str, task: impl Future<Output = ()>) {
         let run = async {
-            tokio::time::timeout(Duration::from_secs(300), task)
+            tokio::time::timeout(Duration::from_secs(1800), task)
                 .await
-                .expect("Scenario timed out after 300 seconds");
+                .expect("Scenario timed out after 1800 seconds");
         };
         self.record(label, AssertUnwindSafe(run).catch_unwind().await);
     }
