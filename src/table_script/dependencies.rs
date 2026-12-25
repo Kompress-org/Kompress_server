@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 use steel::compiler::passes::VisitorMutUnitRef;
-use steel::parser::ast::{Atom, ExprKind, List, Quote};
+use steel::parser::ast::{Atom, ExprKind, If, List, Quote};
 use steel::parser::parser::Parser;
 use tonic::Status;
 
@@ -118,6 +118,19 @@ mod tests {
             error,
             super::DependencyError::ScriptParseError { .. }
         ));
+    }
+
+    #[test]
+    fn presence_guard_only_makes_the_guarded_read_optional() {
+        let analyzer = DependencyAnalyzer::new(1);
+        let guarded = r#"(if (has-var? "rate") (steel_get_column "rate") 0)"#;
+        let inputs = analyzer.analyze_script_dependencies(guarded).unwrap();
+        assert_eq!(inputs.len(), 1);
+        assert!(matches!(inputs[0].dependency_type, DependencyType::ColumnAccess {
+            origin: super::ColumnAccessOrigin::Presence, ..
+        }));
+        let other = format!(r#"(decimal-add {guarded} (steel_get_column "rate"))"#);
+        assert_eq!(analyzer.analyze_script_dependencies(&other).unwrap().len(), 2);
     }
 
     #[test]
@@ -403,6 +416,7 @@ pub struct DependencyAnalyzer {
 
 #[derive(Default)]
 struct DatabaseDependencyExtractor {
+    guarded: Vec<String>,
     dependencies: Vec<Dependency>,
     error: Option<String>,
 }
@@ -436,6 +450,10 @@ impl DatabaseDependencyExtractor {
                     Ok(value) => value,
                     Err(error) => return self.set_error(error),
                 };
+                // The guard already records this input, including changes to its value.
+                if function == "steel_get_column" && self.guarded.contains(&column) {
+                    return;
+                }
                 Dependency::new(
                     String::new(),
                     DependencyType::ColumnAccess {
@@ -547,6 +565,20 @@ impl DatabaseDependencyExtractor {
 }
 
 impl<'a> VisitorMutUnitRef<'a> for DatabaseDependencyExtractor {
+    fn visit_if(&mut self, branch: &'a If) {
+        self.visit(&branch.test_expr);
+        let depth = self.guarded.len();
+        if let ExprKind::List(test) = &branch.test_expr
+            && test.first_ident().is_some_and(|name| name.resolve() == "has-var?")
+            && let Some(column) = test.args.get(1).and_then(ExprKind::to_string_literal)
+        {
+            self.guarded.push(column);
+        }
+        self.visit(&branch.then_expr);
+        self.guarded.truncate(depth);
+        self.visit(&branch.else_expr);
+    }
+
     fn visit_list(&mut self, list: &'a List) {
         if self.error.is_some() {
             return;
