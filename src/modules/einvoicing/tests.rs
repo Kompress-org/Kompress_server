@@ -114,6 +114,7 @@ fn formats_that_cannot_check_anything_are_rejected() {
 }
 
 pub(super) mod database {
+    mod details;
     mod ipostar;
 
     use std::collections::HashMap;
@@ -245,6 +246,10 @@ pub(super) mod database {
     }
 
     fn peppol_mapping(profile: &str) -> xml_api::XmlMapping {
+        details::extend(base_mapping(profile))
+    }
+
+    fn base_mapping(profile: &str) -> xml_api::XmlMapping {
         let mut nodes = vec![
             constant(
                 "cbc:CustomizationID",
@@ -486,7 +491,7 @@ pub(super) mod database {
     }
 
     fn correction_mapping(profile: &str) -> xml_api::XmlMapping {
-        let mut mapping = peppol_mapping(profile);
+        let mut mapping = base_mapping(profile);
         mapping.name = CORRECTION_MAPPING.into();
         mapping.table_name = "einvoice_corrections".into();
         mapping.nodes.retain(|node| !node.path.starts_with("cac:BillingReference[2]"));
@@ -498,7 +503,7 @@ pub(super) mod database {
                 node.direction = xml_api::XmlDirection::Export.into();
             }
         }
-        mapping
+        details::extend(mapping)
     }
 
     fn correction_format() -> api::Format {
@@ -538,7 +543,7 @@ pub(super) mod database {
     /// The invoice under the names a credit note uses. Its money goes back, so
     /// it says neither when nor where to pay.
     fn credit_note_mapping(profile: &str) -> xml_api::XmlMapping {
-        let mut mapping = peppol_mapping(profile);
+        let mut mapping = base_mapping(profile);
         mapping.name = CREDIT_NOTE_MAPPING.into();
         mapping.table_name = "einvoice_credit_notes".into();
         mapping.root_element = "CreditNote".into();
@@ -563,7 +568,7 @@ pub(super) mod database {
                 node.column = "Credit note".into();
             }
         }
-        mapping
+        details::extend(mapping)
     }
 
     fn credit_note_format() -> api::Format {
@@ -664,10 +669,15 @@ pub(super) mod database {
                 }
             }
         }
-        let owner = matches!(name, "einvoice_lines" | "einvoice_vat" | "einvoice_references" | "einvoice_credit_note_lines" | "einvoice_credit_note_vat")
-            .then(|| common::lifecycle_policy::TableLifecyclePolicy {
-                owner_link_column: Some(link.into()), ..Default::default()
-            });
+        let owner = match name {
+            "einvoice_lines" | "einvoice_vat" | "einvoice_references" | "einvoice_attachments" => Some("Invoice"),
+            "einvoice_credit_note_lines" | "einvoice_credit_note_vat" | "einvoice_credit_note_attachments" => Some("Credit note"),
+            "einvoice_correction_attachments" => Some("Correction"),
+            _ => None,
+        };
+        let owner = owner.map(|column| common::lifecycle_policy::TableLifecyclePolicy {
+            owner_link_column: Some(column.into()), ..Default::default()
+        });
         crate::table_definition::operations::link_column_projection::post_table_definition(
             db,
             td::PostTableDefinitionRequest {
@@ -909,6 +919,33 @@ pub(super) mod database {
         )
         .await;
         create_corrections(db).await;
+        create_table(db, "einvoice_attachments", &[
+            ("Invoice", "link(einvoices)"),
+            ("Document ID", "text"),
+            ("Description", "text"),
+            ("File name", "text"),
+            ("MIME type", "text"),
+            ("Content", "text"),
+            ("URI", "text"),
+        ]).await;
+        create_table(db, "einvoice_credit_note_attachments", &[
+            ("Credit note", "link(einvoice_credit_notes)"),
+            ("Document ID", "text"),
+            ("Description", "text"),
+            ("File name", "text"),
+            ("MIME type", "text"),
+            ("Content", "text"),
+            ("URI", "text"),
+        ]).await;
+        create_table(db, "einvoice_correction_attachments", &[
+            ("Correction", "link(einvoice_corrections)"),
+            ("Document ID", "text"),
+            ("Description", "text"),
+            ("File name", "text"),
+            ("MIME type", "text"),
+            ("Content", "text"),
+            ("URI", "text"),
+        ]).await;
         require_currency(db, "einvoices").await;
         require_currency(db, "einvoice_credit_notes").await;
         for (table, column, script) in FORMULAS {

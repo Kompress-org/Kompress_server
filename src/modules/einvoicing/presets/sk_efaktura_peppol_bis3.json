@@ -930,6 +930,36 @@
             "path": "cac:BillingReference/cac:InvoiceDocumentReference/cbc:IssueDate"
           },
           {
+            "column": "Correction",
+            "direction": "export",
+            "path": "cac:AdditionalDocumentReference",
+            "repeat_table": "einvoice_correction_attachments"
+          },
+          {
+            "column": "Document ID",
+            "path": "cac:AdditionalDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Description",
+            "path": "cac:AdditionalDocumentReference/cbc:DocumentDescription"
+          },
+          {
+            "column": "Content",
+            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject"
+          },
+          {
+            "column": "MIME type",
+            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@mimeCode"
+          },
+          {
+            "column": "File name",
+            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@filename"
+          },
+          {
+            "column": "URI",
+            "path": "cac:AdditionalDocumentReference/cac:Attachment/cac:ExternalReference/cbc:URI"
+          },
+          {
             "column": "Seller electronic address",
             "direction": "export",
             "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID"
@@ -1294,6 +1324,36 @@
             "path": "cac:BillingReference/cac:InvoiceDocumentReference/cbc:IssueDate"
           },
           {
+            "column": "Credit note",
+            "direction": "export",
+            "path": "cac:AdditionalDocumentReference",
+            "repeat_table": "einvoice_credit_note_attachments"
+          },
+          {
+            "column": "Document ID",
+            "path": "cac:AdditionalDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Description",
+            "path": "cac:AdditionalDocumentReference/cbc:DocumentDescription"
+          },
+          {
+            "column": "Content",
+            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject"
+          },
+          {
+            "column": "MIME type",
+            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@mimeCode"
+          },
+          {
+            "column": "File name",
+            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@filename"
+          },
+          {
+            "column": "URI",
+            "path": "cac:AdditionalDocumentReference/cac:Attachment/cac:ExternalReference/cbc:URI"
+          },
+          {
             "column": "Seller electronic address",
             "direction": "export",
             "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID"
@@ -1652,6 +1712,36 @@
             "path": "cac:BillingReference[2]/cac:InvoiceDocumentReference/cbc:IssueDate"
           },
           {
+            "column": "Invoice",
+            "direction": "export",
+            "path": "cac:AdditionalDocumentReference",
+            "repeat_table": "einvoice_attachments"
+          },
+          {
+            "column": "Document ID",
+            "path": "cac:AdditionalDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Description",
+            "path": "cac:AdditionalDocumentReference/cbc:DocumentDescription"
+          },
+          {
+            "column": "Content",
+            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject"
+          },
+          {
+            "column": "MIME type",
+            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@mimeCode"
+          },
+          {
+            "column": "File name",
+            "path": "cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@filename"
+          },
+          {
+            "column": "URI",
+            "path": "cac:AdditionalDocumentReference/cac:Attachment/cac:ExternalReference/cbc:URI"
+          },
+          {
             "column": "Seller electronic address",
             "direction": "export",
             "path": "cac:AccountingSupplierParty/cac:Party/cbc:EndpointID"
@@ -1947,6 +2037,80 @@
   "reports": [],
   "source_profile": "sk_efaktura",
   "tables": [
+    {
+      "columns": [
+        {
+          "field_type": "link(einvoices)",
+          "name": "Invoice"
+        },
+        {
+          "field_type": "text",
+          "name": "Document ID"
+        },
+        {
+          "field_type": "text",
+          "name": "Description"
+        },
+        {
+          "field_type": "text",
+          "name": "File name"
+        },
+        {
+          "field_type": "text",
+          "name": "MIME type"
+        },
+        {
+          "field_type": "text",
+          "name": "Content"
+        },
+        {
+          "field_type": "text",
+          "name": "URI"
+        }
+      ],
+      "lifecycle_policy": {
+        "on_profile_approval": "seal_all_rows",
+        "owner_link_column": "Invoice"
+      },
+      "name": "einvoice_attachments"
+    },
+    {
+      "columns": [
+        {
+          "field_type": "link(einvoice_corrections)",
+          "name": "Correction"
+        },
+        {
+          "field_type": "text",
+          "name": "Document ID"
+        },
+        {
+          "field_type": "text",
+          "name": "Description"
+        },
+        {
+          "field_type": "text",
+          "name": "File name"
+        },
+        {
+          "field_type": "text",
+          "name": "MIME type"
+        },
+        {
+          "field_type": "text",
+          "name": "Content"
+        },
+        {
+          "field_type": "text",
+          "name": "URI"
+        }
+      ],
+      "lifecycle_policy": {
+        "on_profile_approval": "seal_all_rows",
+        "owner_link_column": "Correction"
+      },
+      "name": "einvoice_correction_attachments"
+    },
     {
       "columns": [
         {
@@ -2310,6 +2474,43 @@
         }
       ],
       "name": "einvoice_corrections"
+    },
+    {
+      "columns": [
+        {
+          "field_type": "link(einvoice_credit_notes)",
+          "name": "Credit note"
+        },
+        {
+          "field_type": "text",
+          "name": "Document ID"
+        },
+        {
+          "field_type": "text",
+          "name": "Description"
+        },
+        {
+          "field_type": "text",
+          "name": "File name"
+        },
+        {
+          "field_type": "text",
+          "name": "MIME type"
+        },
+        {
+          "field_type": "text",
+          "name": "Content"
+        },
+        {
+          "field_type": "text",
+          "name": "URI"
+        }
+      ],
+      "lifecycle_policy": {
+        "on_profile_approval": "seal_all_rows",
+        "owner_link_column": "Credit note"
+      },
+      "name": "einvoice_credit_note_attachments"
     },
     {
       "columns": [
