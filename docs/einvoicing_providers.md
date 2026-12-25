@@ -13,14 +13,15 @@ Both digital postmen must validate the exact XML before submission.
 
 ## Check, unlock and send
 
-Restore retired records before checking or sending them. For outgoing
-Peppol Billing, [set up a local validator](peppol_validation.md)
-before using **Check**. The validator runs on the server without contacting
-the digital postman. If it reports errors or no report is available, the
-draft stays editable. Resolve the problem and run **Check** again.
-Warnings are allowed. Once the checks pass, **Check** locks the record,
-including its lines, VAT and firm details. Self-Billing skips the local
-validator and uses the digital postman’s validation during **Send**.
+Restore retired records before checking or sending them. For Peppol Billing,
+**Check** runs the [optional local validator](peppol_validation.md) if enabled.
+Errors in a current report keep the draft editable. If the configured validator
+cannot return a usable report, **Check** shows a warning. Warnings allow the
+record to lock, including its lines, VAT and firm details.
+
+With no local validator or with checks disabled, **Check** can still lock the
+record. Self-Billing skips local validation. **Send** always asks the digital
+postman to validate the XML before submission.
 
 To change a checked record, use **Unlock**, review the old and new values
 and confirm. Check it again before sending. **Send** is a separate action
@@ -84,8 +85,7 @@ channels.
 Under **E-invoicing → Ready-made setups**, select **Apply** for
 [`sk-efaktura-peppol-bis3`](../src/modules/einvoicing/presets/sk_efaktura_peppol_bis3.json)
 once. Configure **eFaktúra** as above and confirm **Sandbox (simulated)**.
-[Enable and test the local validator](peppol_validation.md#set-up-and-test-in-kompress)
-for the sandbox too.
+You can also [enable local checks](peppol_validation.md#set-up-and-test-in-kompress).
 Use **Record → New row** and **Save** in this order. The link picker uses
 saved record IDs for **Seller**, **Buyer**, **Invoice** and **VAT row**. Keep the IČO
 and invoice number in their own fields.
@@ -140,10 +140,12 @@ Copy the Peppol ID from the account overview and generate a REST API key
 under **Prepojenie s ERP**. Sandbox accounts are deleted at the end of each month.
 
 Use the project’s Nix shell or install Cargo, SQLx CLI and PostgreSQL.
-In the shell where you run the sandbox tests, set and export
-`KOMPRESS_PEPPOL_VALIDATORS` with the absolute path to the
-[local Peppol validator](peppol_validation.md). Check requires a current
-report without errors before it locks an invoice.
+The sandbox suite works without `KOMPRESS_PEPPOL_VALIDATORS`. To include
+[local Billing checks](peppol_validation.md), export the absolute path to the
+validator in that variable. If no local report blocks the invalid sample,
+the suite checks its rejection at the provider’s validation endpoint without
+submitting the sample for delivery.
+
 In the server directory, run `make test_ipostar`. Enter the ID and key when
 prompted (the key is hidden), or supply them through
 `IPOSTAR_SANDBOX_PARTICIPANT` and `IPOSTAR_SANDBOX_API_KEY`.

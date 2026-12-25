@@ -22,7 +22,7 @@ the invoice was sealed. Reading the invoice then shows the new status without
 changing the issued row. **Counted amount** gives credit notes a negative sign
 and counts a 384 as zero.
 
-The [local validator](peppol_validation.md) checks Billing during **Check**.
+If enabled, the [local validator](peppol_validation.md) checks Billing during **Check**.
 The digital postman validates Billing and Self-Billing during **Send**.
 
 ## Increase an invoice or assign it to a factor

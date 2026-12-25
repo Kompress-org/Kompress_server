@@ -263,7 +263,6 @@ async fn check_document(
     let check = checked("blueprint XML check", result);
     if valid {
         assert!(check.requires_provider_validation && !check.already_sent);
-        assert!(check.official_validation.is_some(), "Missing required local Peppol report");
         assert!(
             check
                 .official_validation
@@ -339,7 +338,7 @@ async fn offline_sandbox_invoices(pool: sqlx::PgPool) {
     let (db, actor) = profile(&pool).await;
     let participant = "0245:1234567890";
     configure(&db, participant, "ipk_test_fixture").await;
-    let validator = offline_validator();
+    let validator = Validator::Configured;
     for case in CASES {
         let sent = invoice(
             &db,
@@ -367,19 +366,10 @@ async fn offline_sandbox_credit_note(pool: sqlx::PgPool) {
     let participant = "0245:1234567890";
     configure(&db, participant, "ipk_test_fixture").await;
     let date = today();
-    let original = invoice(&db, participant, participant, "TEST-RETURN", date, Case::Single, offline_validator()).await;
+    let original = invoice(&db, participant, participant, "TEST-RETURN", date, Case::Single, Validator::Configured).await;
     assert!(original.check.can_send);
     credit_note(&db, &original, date).await;
     let corrected = invoice(&db, participant, participant, "TEST-CORRECTION", date,
-        Case::Correction(original.id), offline_validator()).await;
+        Case::Correction(original.id), Validator::Configured).await;
     assert!(corrected.check.can_send);
-}
-
-fn offline_validator() -> Validator {
-    if std::env::var_os("KOMPRESS_PEPPOL_VALIDATORS").is_some_and(|paths| !paths.is_empty()) {
-        Validator::Configured
-    } else {
-        report_line!("Offline fixture uses a simulated local report. Set KOMPRESS_PEPPOL_VALIDATORS to exercise the installed validator.");
-        Validator::Fixture
-    }
 }

@@ -18,6 +18,9 @@ if [[ -z $IPOSTAR_SANDBOX_API_KEY || $IPOSTAR_SANDBOX_API_KEY =~ [[:space:]] ]];
 fi
 
 export IPOSTAR_SANDBOX_PARTICIPANT IPOSTAR_SANDBOX_API_KEY
+if [[ -z ${KOMPRESS_PEPPOL_VALIDATORS:-} ]]; then
+    echo 'Local Peppol checks are off. The iPoštár sandbox will validate the invoices.'
+fi
 export RUST_MIN_STACK=16777216
 tmp=$(mktemp -d /tmp/kompress-ipostar.XXXXXXXX)
 trap 'rm -rf -- "$tmp"' EXIT

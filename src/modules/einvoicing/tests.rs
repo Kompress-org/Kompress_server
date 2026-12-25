@@ -1716,9 +1716,10 @@ pub(super) mod database {
         ).await.unwrap();
         tx.commit().await.unwrap();
         let input = api::CheckDocumentRequest { record_id: other, ..input };
-        let failed = service::check_with_validator(&db, &input, actor, today, None, async |_| None).await.unwrap();
-        assert_eq!(failed.freeze_state(), RowFreezeState::Sealed);
-        assert!(!failed.can_send);
+        let unavailable = service::check_with_validator(&db, &input, actor, today, None,
+            async |_| crate::modules::einvoicing::local_validation::LocalCheck::Attempted(None)).await.unwrap();
+        assert_eq!(unavailable.freeze_state(), RowFreezeState::Sealed);
+        assert!(unavailable.can_send);
         let sealed = local_gate::fixture_check(&db, &input, actor, today).await.unwrap();
         assert_eq!(sealed.freeze_state(), RowFreezeState::Sealed);
         assert!(sealed.can_send);

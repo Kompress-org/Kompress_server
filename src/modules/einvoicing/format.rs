@@ -100,22 +100,16 @@ pub(crate) struct Checked {
 }
 
 impl Checked {
-    pub(super) fn apply_local_report(
-        &mut self,
-        required: bool,
-        report: Option<super::local_validation::Report>,
-    ) {
-        self.official = report.filter(|report| report.is_current(jiff::Timestamp::now()));
-        if !required {
-            return;
-        }
-        let message = match &self.official {
-            None => "server-invoice-local-unavailable",
-            Some(report) if report.has_errors() => "server-invoice-local-errors",
+    pub(super) fn apply_local_report(&mut self, check: &super::local_validation::LocalCheck) {
+        let super::local_validation::LocalCheck::Attempted(report) = check else { return };
+        self.official = report.as_ref().filter(|report| report.is_current(jiff::Timestamp::now())).cloned();
+        let (severity, message) = match &self.official {
+            None => (Severity::Warning, "server-invoice-local-unavailable"),
+            Some(report) if report.has_errors() => (Severity::Error, "server-invoice-local-errors"),
             Some(_) => return,
         };
         self.issues.push(Issue {
-            severity: Severity::Error,
+            severity,
             path: "Peppol".into(),
             message: crate::i18n::text(message),
         });
