@@ -976,6 +976,11 @@
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
           },
           {
+            "column": "Seller legal information",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyLegalForm"
+          },
+          {
             "column": "Buyer electronic address",
             "direction": "export",
             "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID"
@@ -1314,6 +1319,11 @@
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
           },
           {
+            "column": "Seller legal information",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyLegalForm"
+          },
+          {
             "column": "Buyer electronic address",
             "direction": "export",
             "path": "cac:AccountingCustomerParty/cac:Party/cbc:EndpointID"
@@ -1630,6 +1640,11 @@
             "column": "Seller registration id",
             "direction": "export",
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
+          },
+          {
+            "column": "Seller legal information",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyLegalForm"
           },
           {
             "column": "Buyer electronic address",
@@ -2104,6 +2119,15 @@
             "link_column": "Original invoice",
             "mode": "Copied",
             "overridable": true,
+            "source_column": "Seller legal information"
+          },
+          "name": "Seller legal information"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
             "source_column": "Buyer name"
           },
           "name": "Buyer name"
@@ -2561,6 +2585,13 @@
         },
         {
           "linked_value": {
+            "link_column": "Seller",
+            "source_column": "Legal information"
+          },
+          "name": "Seller legal information"
+        },
+        {
+          "linked_value": {
             "link_column": "Buyer",
             "source_column": "Name"
           },
@@ -2782,6 +2813,10 @@
         {
           "field_type": "text",
           "name": "Electronic address scheme"
+        },
+        {
+          "field_type": "text",
+          "name": "Legal information"
         }
       ],
       "name": "einvoice_parties"
@@ -3032,6 +3067,13 @@
             "source_column": "Electronic address scheme"
           },
           "name": "Seller electronic address scheme"
+        },
+        {
+          "linked_value": {
+            "link_column": "Seller",
+            "source_column": "Legal information"
+          },
+          "name": "Seller legal information"
         },
         {
           "linked_value": {

@@ -204,7 +204,7 @@ pub(super) mod database {
             direction: xml_api::XmlDirection::Export.into(),
             ..with_default(&path(rest), &party_column(party, name), default)
         };
-        vec![
+        let mut fields = vec![
             field("cbc:EndpointID", "Electronic address", ""),
             field("cbc:EndpointID/@schemeID", "Electronic address scheme", "0245"),
             field("cac:PostalAddress/cbc:StreetName", "Street", ""),
@@ -215,7 +215,11 @@ pub(super) mod database {
             constant(&path("cac:PartyTaxScheme/cac:TaxScheme/cbc:ID"), "VAT"),
             field("cac:PartyLegalEntity/cbc:RegistrationName", "Name", ""),
             field("cac:PartyLegalEntity/cbc:CompanyID", "Registration ID", ""),
-        ]
+        ];
+        if party == "Seller" {
+            fields.push(field("cac:PartyLegalEntity/cbc:CompanyLegalForm", "Legal information", ""));
+        }
+        fields
     }
 
     /// The rate belongs to the VAT row, so the line only reads it.
@@ -630,7 +634,7 @@ pub(super) mod database {
             .collect();
         if matches!(name, "einvoices" | "einvoice_credit_notes") {
             for party in ["Seller", "Buyer"] {
-                for field in PARTY_FIELDS {
+                for field in PARTY_FIELDS.into_iter().chain((party == "Seller").then_some("Legal information")) {
                     columns.push(td::ColumnDefinition {
                         name: party_column(party, field),
                         linked_value: Some(td::LinkedValueDefinition {
@@ -691,9 +695,9 @@ pub(super) mod database {
             copy(name, "Original invoice", name, true);
         }
         for party in ["Seller", "Buyer"] {
-            for field in PARTY_FIELDS {
+            for field in PARTY_FIELDS.into_iter().chain((party == "Seller").then_some("Legal information")) {
                 let name = party_column(party, field);
-                let editable = matches!(field, "Name" | "Street" | "City" | "Postal code");
+                let editable = matches!(field, "Name" | "Street" | "City" | "Postal code" | "Legal information");
                 copy(&name, "Original invoice", &name, editable);
             }
         }
@@ -754,6 +758,7 @@ pub(super) mod database {
                 ("Country", "text"),
                 ("Electronic address", "text"),
                 ("Electronic address scheme", "text"),
+                ("Legal information", "text"),
             ],
         )
         .await;
@@ -1839,6 +1844,24 @@ pub(super) mod database {
         let document = xml::export(&db, PROFILE, &template, note).await.unwrap();
         assert!(document.contains(r#"<cbc:PayableAmount currencyID="JPY">15</cbc:PayableAmount>"#));
         assert!(!document.contains("EUR"));
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn legal_information_is_exported_once_for_the_seller(pool: sqlx::PgPool) {
+        use crate::modules::xml::service as xml;
+        let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
+        build_preset(&db).await;
+        let invoice = fill_invoice(&db, PROFILE, "2020123456").await;
+        let parties = values(&db, PROFILE, "einvoices", invoice, &["Seller", "Buyer"]).await;
+        for id in parties {
+            type_over(&db, "einvoice_parties", id.parse().unwrap(), &[
+                ("Legal information", "s.r.o., OR Bratislava III, oddiel Sro, vložka 123/B"),
+            ]).await;
+        }
+        let template = xml::template(&db, PROFILE, MAPPING).await.unwrap();
+        let document = xml::export(&db, PROFILE, &template, invoice).await.unwrap();
+        assert_eq!(document.matches("<cbc:CompanyLegalForm>").count(), 1);
+        assert!(document.contains("oddiel Sro, vložka 123/B</cbc:CompanyLegalForm>"));
     }
 
     /// The document and the archive entry a delivery keeps.
