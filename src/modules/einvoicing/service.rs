@@ -8,6 +8,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::format::{Checked, Format, Issue, Severity};
+use super::local_validation::LocalCheck;
 use super::protocol::Protocol;
 use super::postman::routing;
 use super::storage::{
@@ -282,7 +283,7 @@ pub(crate) async fn check_document(
     today: Date,
 ) -> Result<api::CheckDocumentResponse, Status> {
     check_with_validator(db, request, actor, today, None, async |xml| {
-        super::LocalValidators::load(db).await.validate(xml).await
+        super::LocalValidators::load(db).await.check(xml).await
     }).await
 }
 
@@ -294,7 +295,7 @@ pub(crate) async fn check_document_for_role(
     role: &str,
 ) -> Result<api::CheckDocumentResponse, Status> {
     check_with_validator(db, request, actor, today, Some(role), async |xml| {
-        super::LocalValidators::load(db).await.validate(xml).await
+        super::LocalValidators::load(db).await.check(xml).await
     }).await
 }
 
@@ -304,7 +305,7 @@ pub(super) async fn check_with_validator(
     actor: Option<Uuid>,
     today: Date,
     role: Option<&str>,
-    validate: impl AsyncFnOnce(&str) -> Option<super::local_validation::Report>,
+    validate: impl AsyncFnOnce(&str) -> LocalCheck,
 ) -> Result<api::CheckDocumentResponse, Status> {
     storage::retry_pending(db, &request.profile_name).await;
     // Export the final XML without freezing the row. Release the snapshot
@@ -316,10 +317,12 @@ pub(super) async fn check_with_validator(
         tx.rollback().await.map_err(crate::error::internal)?;
         Ok(preview)
     }).await?;
-    if preview.peppol_billing {
-        let report = validate(&preview.xml).await;
-        preview.checked.apply_local_report(true, report);
-    }
+    let local = if preview.peppol_billing {
+        validate(&preview.xml).await
+    } else {
+        LocalCheck::Skipped
+    };
+    preview.checked.apply_local_report(&local);
 
     let prepared = if preview.can_send() {
         write_transaction::retry(|| async {
@@ -330,7 +333,7 @@ pub(super) async fn check_with_validator(
                 return Err(invoice_changed());
             }
             // Recheck the release on every attempt, including across midnight.
-            current.checked.apply_local_report(current.peppol_billing, preview.checked.official.clone());
+            current.checked.apply_local_report(&local);
             if current.can_send() && current.freeze_state == FreezeState::Open {
                 write_transaction::commit(tx, actor).await?;
                 current.freeze_state = FreezeState::Frozen;

@@ -131,7 +131,7 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
         let request = api::CheckDocumentRequest { profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: id };
         let check = || service::check_with_validator(
             &db, &request, Some(actor), date, Some(crate::auth::rbac::SUPERADMIN),
-            async |_| Some(crate::modules::einvoicing::local_validation::Report::fixture(None)),
+            async |_| crate::modules::einvoicing::local_validation::LocalCheck::Skipped,
         );
         let unlock = async || {
             let rev = super::values(&db, PROFILE, "einvoices", id, &["row_revision"]).await[0].parse().unwrap();

@@ -1,8 +1,61 @@
 //! Exercise Check with controlled local validator responses and no provider calls.
 use super::*;
-use crate::modules::einvoicing::{format::Severity, local_validation::Report};
+use crate::modules::einvoicing::{
+    LocalValidators, format::{Checked, Issue, Severity}, local_validation::{LocalCheck, Report},
+};
 use jiff::civil::Date;
 use uuid::Uuid;
+
+fn review(local: LocalCheck) -> Checked {
+    let mut checked = Checked { issues: Vec::new(), due_date: None, requires_provider: true, official: None };
+    checked.apply_local_report(&local);
+    checked
+}
+
+#[tokio::test]
+async fn no_selected_validator_defers_to_the_provider_without_a_warning() {
+    let local = LocalValidators::default().check(EXPECTED).await;
+    let checked = review(local);
+    assert!(checked.can_send() && checked.requires_provider);
+    assert!(checked.issues.is_empty() && checked.official.is_none());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_helper_returns_a_warning_without_suppressing_provider_validation() {
+    let dir = tempfile::tempdir().unwrap();
+    let helper = LocalValidators::test_helper(dir.path(), "exit 1");
+    let checked = review(helper.check(EXPECTED).await);
+    assert!(checked.can_send() && checked.requires_provider);
+    assert_eq!(checked.issues[0].severity, Severity::Warning);
+    assert!(checked.official.is_none());
+}
+
+#[test]
+fn unavailable_validator_warns_and_still_requires_the_provider() {
+    let mut checked = review(LocalCheck::Attempted(None));
+    assert!(checked.can_send() && checked.requires_provider);
+    assert!(checked.official.is_none());
+    assert_eq!(checked.issues.len(), 1);
+    assert_eq!(checked.issues[0].severity, Severity::Warning);
+    assert_eq!(checked.issues[0].message, crate::i18n::text("server-invoice-local-unavailable"));
+    checked.issues.push(Issue {
+        severity: Severity::Error,
+        path: "Channel".into(),
+        message: "Invalid sender".into(),
+    });
+    assert!(!checked.can_send());
+}
+
+#[test]
+fn only_errors_in_a_current_report_block_check() {
+    for severity in [None, Some(Severity::Warning), Some(Severity::Error)] {
+        let checked = review(LocalCheck::Attempted(Some(Report::fixture(severity))));
+        assert_eq!(checked.can_send(), severity != Some(Severity::Error));
+        assert!(checked.requires_provider);
+        assert_eq!(checked.official.unwrap().has_errors(), severity == Some(Severity::Error));
+    }
+}
 
 // Provider and mapping fixtures pass a known successful local result. Tests
 // explicitly exercising installed validators use service::check_document.
@@ -13,7 +66,7 @@ pub(super) async fn fixture_check(
     today: Date,
 ) -> Result<api::CheckDocumentResponse, tonic::Status> {
     service::check_with_validator(db, request, actor, today, None, async |_| {
-        Some(Report::fixture(None))
+        LocalCheck::Attempted(Some(Report::fixture(None)))
     })
     .await
 }
@@ -24,7 +77,7 @@ async fn checked(
     report: Option<Report>,
 ) -> api::CheckDocumentResponse {
     service::check_with_validator(db, request, None, date(2027, 2, 4), None, async move |_| {
-        report
+        LocalCheck::Attempted(report)
     })
     .await
     .unwrap()
@@ -62,7 +115,7 @@ printf '{"version":"%s","issues":[{"layer":"en16931","severity":"error","rule_id
         None,
         date(2027, 2, 4),
         None,
-        async move |xml| helper.validate(xml).await,
+        async move |xml| helper.check(xml).await,
     )
     .await
     .unwrap();
@@ -89,7 +142,7 @@ printf '{"version":"%s","issues":[{"layer":"en16931","severity":"error","rule_id
 }
 
 #[sqlx::test(migrations = false)]
-async fn peppol_errors_and_missing_reports_leave_the_invoice_editable(pool: sqlx::PgPool) {
+async fn only_local_errors_keep_the_draft_editable(pool: sqlx::PgPool) {
     let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
     build_preset(&db).await;
     let (endpoint, seen) = sapi_stub(Box::new(access_point)).await;
@@ -106,36 +159,21 @@ async fn peppol_errors_and_missing_reports_leave_the_invoice_editable(pool: sqlx
     let report = failed.official_validation.unwrap();
     assert_eq!(report.issues[0].rule_id, "TEST-001");
     assert_eq!(report.issues[0].severity(), api::Severity::Error);
-    let unavailable = checked(&db, &request, None).await;
-    assert!(!unavailable.can_send && unavailable.official_validation.is_none());
-    assert_eq!(unavailable.freeze_state(), RowFreezeState::Open);
-    assert!(
-        unavailable
-            .issues
-            .iter()
-            .any(|issue| issue.severity() == api::Severity::Error
-                && issue.message == crate::i18n::text("server-invoice-local-unavailable"))
-    );
     assert_eq!(
         values(&db, PROFILE, "einvoices", id, &["row_revision"]).await,
         revision
     );
     type_over(&db, "einvoices", id, &[("Number", "FIX-1")]).await;
-    let warned = checked(
-        &db,
-        &request,
-        Some(Report::fixture(Some(Severity::Warning))),
-    )
-    .await;
-    assert!(warned.can_send && warned.xml.contains("FIX-1"));
+    let unavailable = checked(&db, &request, None).await;
+    assert!(unavailable.can_send && unavailable.xml.contains("FIX-1"));
+    assert_eq!(unavailable.freeze_state(), RowFreezeState::Frozen);
+    assert!(unavailable.official_validation.is_none());
+    assert!(unavailable.issues.iter().any(|issue| issue.severity() == api::Severity::Warning
+        && issue.message == crate::i18n::text("server-invoice-local-unavailable")));
+    let warned = checked(&db, &request, Some(Report::fixture(Some(Severity::Warning)))).await;
+    assert!(warned.can_send);
     assert_eq!(warned.freeze_state(), RowFreezeState::Frozen);
-    assert_eq!(
-        warned.official_validation.unwrap().issues[0].severity(),
-        api::Severity::Warning
-    );
-    let failed = checked(&db, &request, None).await;
-    assert!(!failed.can_send);
-    assert_eq!(failed.freeze_state(), RowFreezeState::Frozen);
+    assert_eq!(warned.official_validation.unwrap().issues[0].severity(), api::Severity::Warning);
     assert!(
         try_type_over(&db, PROFILE, "einvoices", id, &[("Number", "FIX-2")])
             .await
@@ -163,7 +201,7 @@ async fn a_successful_report_cannot_freeze_bytes_edited_during_validation(pool: 
             )
             .await
             .expect("Check held the invoice while validating");
-            Some(Report::fixture(None))
+            LocalCheck::Attempted(Some(Report::fixture(None)))
         })
         .await;
     assert_eq!(result.unwrap_err().code(), tonic::Code::Aborted);
@@ -175,7 +213,7 @@ async fn a_successful_report_cannot_freeze_bytes_edited_during_validation(pool: 
 }
 
 #[sqlx::test(migrations = false)]
-async fn billing_credit_needs_a_local_report_and_self_billing_skips_the_local_validator(pool: sqlx::PgPool) {
+async fn billing_credit_uses_available_reports_and_self_billing_skips_the_local_validator(pool: sqlx::PgPool) {
     let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
     build_preset(&db).await;
     let (endpoint, seen) = sapi_stub(Box::new(access_point)).await;
@@ -199,10 +237,6 @@ async fn billing_credit_needs_a_local_report_and_self_billing_skips_the_local_va
             assert_eq!(result.freeze_state(), RowFreezeState::Frozen);
             continue;
         }
-        let failed = checked(&db, &request, None).await;
-        assert!(!failed.can_send);
-        assert!(failed.issues.iter().any(|issue| issue.path == "Peppol"));
-        assert_eq!(failed.freeze_state(), RowFreezeState::Open);
         let rejected = checked(&db, &request, Some(Report::fixture(Some(Severity::Error)))).await;
         assert!(!rejected.can_send);
         assert_eq!(rejected.freeze_state(), RowFreezeState::Open);

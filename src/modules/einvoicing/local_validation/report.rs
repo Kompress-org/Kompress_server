@@ -175,7 +175,7 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::modules::einvoicing::format::{Checked, Issue};
+    use crate::modules::einvoicing::format::Checked;
     use serde_json::json;
     use tonic::Code;
 
@@ -225,38 +225,22 @@ mod tests {
     }
 
     #[test]
-    fn peppol_checks_require_a_current_report_without_errors() {
-        let review = |required, report| {
-            let mut checked = Checked {
-                issues: Vec::new(),
-                due_date: None,
-                requires_provider: true,
-                official: None,
-            };
-            checked.apply_local_report(required, report);
-            checked
-        };
-        assert!(review(true, Some(Report::fixture(None))).can_send());
-        let mut warned = review(true, Some(Report::fixture(Some(Severity::Warning))));
-        assert!(warned.can_send());
-        warned.issues.push(Issue {
-            severity: Severity::Error,
-            path: "Invoice".into(),
-            message: "Invalid total".into(),
-        });
-        assert!(!warned.can_send());
-        let errors = review(true, Some(Report::fixture(Some(Severity::Error))));
-        assert!(!errors.can_send());
-        assert!(errors.official.unwrap().has_errors());
-        let mut stale = Report::fixture(None);
+    fn stale_local_report_produces_a_warning_without_returning_old_findings() {
+        let mut stale = Report::fixture(Some(Severity::Error));
         stale.version = match stale.version {
             Release::Bis3022 => Release::Bis310,
             Release::Bis310 => Release::Bis3022,
         };
-        assert!(!review(true, Some(stale)).can_send());
-        assert!(!review(true, None).can_send());
-        assert!(review(false, None).can_send());
-        assert!(review(false, Some(Report::fixture(Some(Severity::Error)))).can_send());
+        let mut checked = Checked {
+            issues: Vec::new(),
+            due_date: None,
+            requires_provider: true,
+            official: None,
+        };
+        checked.apply_local_report(&super::super::LocalCheck::Attempted(Some(stale)));
+        assert!(checked.can_send());
+        assert!(checked.official.is_none());
+        assert_eq!(checked.issues[0].severity, Severity::Warning);
     }
 
     #[test]

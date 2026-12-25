@@ -43,10 +43,20 @@ impl Sandbox<'_> {
 
     async fn invalid(&self) {
         let sent = self.build("INVALID", self.participant, Case::Invalid).await;
-        assert!(!sent.check.can_send && sent.check.requires_provider_validation);
-        assert_eq!(sent.check.freeze_state(), common::proto::kompress::tables_data::RowFreezeState::Open);
-        let report = sent.check.official_validation.as_ref().expect("Missing local Peppol report");
-        assert!(report.issues.iter().any(|issue| issue.severity() == api::Severity::Error));
+        use common::proto::kompress::tables_data::RowFreezeState;
+        assert!(sent.check.requires_provider_validation);
+        if sent.check.official_validation.as_ref().is_some_and(|report| {
+            report.issues.iter().any(|issue| issue.severity() == api::Severity::Error)
+        }) {
+            assert!(!sent.check.can_send);
+            assert_eq!(sent.check.freeze_state(), RowFreezeState::Open);
+        } else {
+            assert!(sent.check.can_send, "{}", report::issues(&sent.check));
+            assert_eq!(sent.check.freeze_state(), RowFreezeState::Frozen);
+            // Exercise the sandbox validation endpoint without ever submitting the invalid invoice.
+            let report = self.validation_report(&sent).await;
+            assert!(!report.accepted, "Provider accepted an invoice without a buyer or order reference");
+        }
         assert!(
             checked(
                 "invalid history",

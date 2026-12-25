@@ -233,6 +233,13 @@ impl LocalValidators {
         )
     }
 
+    pub(in crate::modules::einvoicing) async fn check(self, xml: &str) -> super::LocalCheck {
+        if self.is_empty() {
+            return super::LocalCheck::Skipped;
+        }
+        super::LocalCheck::Attempted(self.validate(xml).await)
+    }
+
     pub(in crate::modules::einvoicing) async fn validate(self, xml: &str) -> Option<Report> {
         runner::validate(xml, self.0).await
     }
