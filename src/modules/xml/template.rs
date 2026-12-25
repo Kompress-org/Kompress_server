@@ -121,6 +121,14 @@ impl Element {
         }
     }
 
+    /// Fixed alternatives before an imported repeat are identified by a constant child.
+    pub(super) fn discriminator(&self) -> Option<(&Element, &str)> {
+        self.children.iter().find_map(|field| match &field.text.export {
+            Some(Value::Constant(value)) if !value.is_empty() => Some((field, value.trim())),
+            _ => None,
+        })
+    }
+
     pub(crate) fn matches(&self, namespace: Option<&str>, local: &str) -> bool {
         self.namespace.as_deref() == namespace && self.name.local == local
     }
@@ -167,18 +175,6 @@ impl Template {
             if node.path.parent || node.path.attribute.is_some() || node.path.elements.is_empty() {
                 return Err(invalid_mapping(format!(
                     "'{}': only an element can repeat",
-                    node.path
-                )));
-            }
-            if node
-                .path
-                .elements
-                .last()
-                .is_some_and(|step| step.index != 1)
-                && node.direction != Direction::Export
-            {
-                return Err(invalid_mapping(format!(
-                    "'{}': an indexed repeat must be export only",
                     node.path
                 )));
             }
@@ -451,6 +447,21 @@ fn settle(element: &mut Element) -> Result<bool, Status> {
             .filter(|sibling| sibling.matches(child.namespace.as_deref(), &child.name.local))
             .map(|sibling| (sibling.index, sibling.repeat.is_some()));
         let expected = (1..=child.index).map(|index| (index, index == child.index));
+        if child.index > 1 && child.repeat.is_some_and(|repeat| repeat.imports) {
+            let mut keys = BTreeSet::new();
+            let mut key = None;
+            for fixed in element.children.iter().filter(|field| {
+                field.repeat.is_none() && field.matches(child.namespace.as_deref(), &child.name.local)
+            }) {
+                let Some((field, value)) = fixed.discriminator() else {
+                    return Err(invalid_mapping("a fixed alternative needs a constant child before an imported repeat"));
+                };
+                let name = (&field.namespace, &field.name.local);
+                if key.replace(name).is_some_and(|previous| previous != name) || !keys.insert(value) {
+                    return Err(invalid_mapping("fixed alternatives need distinct values of the same child"));
+                }
+            }
+        }
         if !siblings.eq(expected) {
             return Err(invalid_mapping(format!(
                 "'{}': a repeat must follow all fixed occurrences in order",

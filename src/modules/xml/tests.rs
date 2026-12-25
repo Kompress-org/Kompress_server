@@ -235,6 +235,29 @@ fn export_can_append_child_rows_after_one_header_reference() {
 }
 
 #[test]
+fn constant_child_selects_a_fixed_reference_in_any_position() {
+    let mut mapping = invoice_mapping();
+    mapping.nodes.extend([
+        node("cac:Ref/cbc:ID", value(1, "7")),
+        node("cac:Ref/cbc:Type", Source::Constant("50".into())),
+        node("cac:Ref[2]", Source::Repeat {
+            via: None, table: table(4, "refs"), link: link(4, "1", "Invoice", table(1, "invoices")),
+        }),
+        node("cac:Ref[2]/cbc:ID", value(4, "2")),
+    ]);
+    let template = Template::compile(&mapping).unwrap();
+    let fixed = "<cac:Ref><cbc:ID>P</cbc:ID><cbc:Type>50</cbc:Type></cac:Ref>";
+    let other = "<cac:Ref><cbc:ID>A</cbc:ID></cac:Ref>";
+    for refs in [format!("{fixed}{other}"), format!("{other}{fixed}"), other.into()] {
+        let xml = format!(r#"<Invoice xmlns="urn:inv" xmlns:cbc="urn:cbc" xmlns:cac="urn:cac">{refs}</Invoice>"#);
+        let extracted = extract(&template, &parse(&xml).unwrap()).unwrap();
+        assert_eq!(extracted.record.values.get("7").map(String::as_str), refs.contains(fixed).then_some("P"));
+        assert_eq!(extracted.record.children[&2].len(), 1);
+        assert_eq!(extracted.record.children[&2][0].values["2"], "A");
+    }
+}
+
+#[test]
 fn parent_column_is_carried_once_even_without_child_rows() {
     let mut mapping = invoice_mapping();
     mapping.nodes.push(node("parent::cac:Line/cbc:Date", value(1, "7")));

@@ -434,10 +434,20 @@ fn fill(
         }
     }
     for (child, child_path, index) in element.children_at(path) {
-        let place = template.children.iter().find(|place| {
+        let mut places = template.children.iter().filter(|place| {
             place.matches(child.name.namespace.as_deref(), &child.name.local)
-                && (place.index == index || (place.repeat.is_some() && index > place.index))
         });
+        let place = if let Some(repeat) = places.clone().find(|place| {
+            place.index > 1 && place.repeat.is_some_and(|repeat| repeat.imports)
+        }) {
+            places.find(|place| place.repeat.is_none() && place.discriminator().is_some_and(|(key, value)| {
+                child.children.iter().any(|field| {
+                    key.matches(field.name.namespace.as_deref(), &field.name.local) && field.text.trim() == value
+                })
+            })).or(Some(repeat))
+        } else {
+            places.find(|place| place.index == index || (place.repeat.is_some() && index > place.index))
+        };
         match place {
             Some(place) => match place.repeat {
                 Some(repeat) => {
