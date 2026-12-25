@@ -354,3 +354,6 @@ pub(super) async fn lookup(
         reason: reason as i32,
     }))
 }
+
+#[cfg(test)]
+mod tests;
