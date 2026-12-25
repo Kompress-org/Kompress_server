@@ -79,10 +79,12 @@ CREATE TABLE einvoicing_deliveries (
     provider_document_id TEXT NOT NULL DEFAULT '',
     xml TEXT NOT NULL DEFAULT '',
     archive_id BIGINT,
-    -- For a Slovak 388, identify the supplier and invoice number across
-    -- mappings. Every deduction names the accepted receipt and its VAT base.
-    advance_key TEXT,
+    -- Identify possible originals across channels by supplier and number.
+    -- Only a credit that matches the whole final links to its delivery.
+    billing_key TEXT,
+    is_advance BOOLEAN NOT NULL DEFAULT FALSE,
     advance_sandbox BOOLEAN NOT NULL DEFAULT FALSE,
+    credited_final_id BIGINT REFERENCES einvoicing_deliveries(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -95,11 +97,14 @@ CREATE UNIQUE INDEX einvoicing_send_idx
     WHERE NOT retried
       AND status IN ('pending', 'submitted', 'accepted', 'failed', 'unconfirmed');
 
-CREATE INDEX einvoicing_advance_idx ON einvoicing_deliveries (schema_id, advance_key)
-    WHERE advance_key IS NOT NULL AND NOT retried;
-CREATE UNIQUE INDEX einvoicing_advance_number_idx ON einvoicing_deliveries (schema_id, advance_key)
-    WHERE advance_key IS NOT NULL AND NOT retried AND NOT advance_sandbox
+CREATE INDEX einvoicing_billing_key_idx ON einvoicing_deliveries (schema_id, billing_key)
+    WHERE billing_key IS NOT NULL AND NOT retried;
+CREATE UNIQUE INDEX einvoicing_advance_number_idx ON einvoicing_deliveries (schema_id, billing_key)
+    WHERE billing_key IS NOT NULL AND is_advance AND NOT retried AND NOT advance_sandbox
       AND status IN ('pending', 'submitted', 'accepted', 'failed', 'unconfirmed');
+
+CREATE INDEX einvoicing_credit_final_idx ON einvoicing_deliveries (schema_id, credited_final_id)
+    WHERE credited_final_id IS NOT NULL AND NOT retried;
 
 -- The ordinal identifies one VAT subtotal in the immutable accepted XML.
 -- A retry keeps the original allocation available for audit.

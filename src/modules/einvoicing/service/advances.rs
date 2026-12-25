@@ -18,6 +18,7 @@ use crate::modules::einvoicing::{
 };
 
 mod allocations;
+mod credits;
 #[cfg(test)]
 mod tests;
 
@@ -26,6 +27,8 @@ use allocations::{Allocation, Usage};
 #[derive(Default)]
 pub(super) struct Plan {
     issued: Option<String>,
+    receipt: bool,
+    credited_final: Option<i64>,
     deductions: Vec<Allocation>,
 }
 
@@ -50,6 +53,15 @@ fn key(seller: &str, number: &str) -> String {
 struct Reference<'a> {
     number: &'a str,
     invoice: Node<'a>,
+}
+
+impl Reference<'_> {
+    fn matches(&self, original: Node<'_>) -> bool {
+        let issued = original.value("IssueDate").ok();
+        original.value("ID").ok() == Some(self.number)
+            && self.invoice.children(CBC, "IssueDate")
+                .all(|date| date.text().is_ok_and(|value| Some(value) == issued))
+    }
 }
 
 fn references<'a>(root: Node<'a>, seller: &str) -> Result<BTreeMap<String, Reference<'a>>, Issue> {
@@ -122,13 +134,8 @@ fn bases(
     buyer: &str,
     currency: &str,
 ) -> Result<Vec<Base>, Issue> {
-    let issued = original.value("IssueDate").ok();
     if DocumentType::of(original.0) != Some(DocumentType::TaxInvoice)
-        || original.value("ID").ok() != Some(reference.number)
-        || reference
-            .invoice
-            .children(CBC, "IssueDate")
-            .any(|date| !date.text().is_ok_and(|value| Some(value) == issued))
+        || !reference.matches(original)
         || !routing::participant(original.0, "AccountingCustomerParty")
             .is_ok_and(|original| original.eq_ignore_ascii_case(buyer))
         || original.value("DocumentCurrencyCode").ok() != Some(currency)
@@ -137,14 +144,18 @@ fn bases(
             "Check the original advance number, issue date, buyer and invoice currency.",
         ));
     }
+    positive_bases(original, currency)
+}
+
+fn positive_bases(document: Node<'_>, currency: &str) -> Result<Vec<Base>, Issue> {
     let invalid = || {
         issue(
-            "The original advance needs a positive taxable amount and VAT category for every VAT breakdown.",
+            "The advance or its credit needs a positive taxable amount and VAT category for every VAT breakdown.",
         )
     };
-    let vat = original
+    let vat = document
         .children(CAC, "TaxTotal")
-        .next()
+        .find(|vat| vat.children(CAC, "TaxSubtotal").next().is_some())
         .ok_or_else(invalid)?;
     let mut bases = Vec::new();
     for subtotal in vat.children(CAC, "TaxSubtotal") {
@@ -202,7 +213,7 @@ fn deductions(root: Node<'_>, currency: &str, issues: &mut Vec<Issue>) -> Vec<Ba
 #[derive(sqlx::FromRow)]
 struct Original {
     id: i64,
-    advance_key: String,
+    billing_key: String,
     xml: String,
     document_sha256: String,
     status: String,
@@ -227,11 +238,17 @@ pub(super) async fn plan(
         return Ok(plan); // Reported by the routing check.
     };
     match kind {
-        DocumentType::TaxInvoice => {
-            plan.issued = root.value("ID").ok().map(|number| key(&seller, number));
-            return Ok(plan);
+        DocumentType::CreditNote | DocumentType::FactoredCreditNote => {
+            return credits::plan(connection, schema, channel, record, root, &seller, issues).await;
         }
-        DocumentType::CommercialInvoice | DocumentType::FactoredInvoice => {}
+        DocumentType::CommercialInvoice | DocumentType::FactoredInvoice
+        | DocumentType::DebitNote | DocumentType::Correction | DocumentType::TaxInvoice => {
+            plan.issued = root.value("ID").ok().map(|number| key(&seller, number));
+            plan.receipt = kind == DocumentType::TaxInvoice;
+            if !matches!(kind, DocumentType::CommercialInvoice | DocumentType::FactoredInvoice) {
+                return Ok(plan);
+            }
+        }
         _ => return Ok(plan),
     }
     let references = match references(root, &seller) {
@@ -251,12 +268,12 @@ pub(super) async fn plan(
     // Other references (including invoices issued outside this profile)
     // do not identify a local advance. Keep them as ordinary BT-25s.
     let originals = sqlx::query_as::<_, Original>(
-        "SELECT DISTINCT ON (d.advance_key) d.id, d.advance_key, d.xml, d.document_sha256, d.status,
+        "SELECT DISTINCT ON (d.billing_key) d.id, d.billing_key, d.xml, d.document_sha256, d.status,
                 COALESCE(c.sandbox, FALSE) AS sandbox, d.advance_sandbox
          FROM einvoicing_deliveries d
          JOIN einvoicing_channels c ON c.schema_id = d.schema_id AND c.id = $2
-         WHERE d.schema_id = $1 AND d.advance_key = ANY($3) AND NOT d.retried
-         ORDER BY d.advance_key, (d.advance_sandbox = COALESCE(c.sandbox, FALSE)) DESC,
+         WHERE d.schema_id = $1 AND d.billing_key = ANY($3) AND d.is_advance AND NOT d.retried
+         ORDER BY d.billing_key, (d.advance_sandbox = COALESCE(c.sandbox, FALSE)) DESC,
                   (d.status IN ('accepted', 'tested')) DESC, d.id DESC",
     )
     .bind(schema).bind(channel.id)
@@ -279,7 +296,7 @@ pub(super) async fn plan(
         let issued = xml::parse(&original.xml)?;
         match bases(
             Node(&issued),
-            &references[&original.advance_key],
+            &references[&original.billing_key],
             &buyer,
             currency,
         ) {
@@ -312,13 +329,14 @@ impl Plan {
     ) -> Result<Option<Issue>, Status> {
         if let Some(key) = &self.issued {
             let result = sqlx::query(
-                "UPDATE einvoicing_deliveries SET advance_key = $3, advance_sandbox = $4
+                "UPDATE einvoicing_deliveries SET billing_key = $3, advance_sandbox = $4, is_advance = $5
                  WHERE schema_id = $1 AND id = $2",
             )
             .bind(schema)
             .bind(submission)
             .bind(key)
             .bind(sandbox)
+            .bind(self.receipt)
             .execute(&mut *connection)
             .await;
             if let Err(sqlx::Error::Database(error)) = &result
@@ -329,6 +347,9 @@ impl Plan {
                 )));
             }
             result.map_err(crate::error::database)?;
+        }
+        if let Some(original) = self.credited_final.filter(|_| !sandbox) {
+            return credits::reserve(connection, schema, submission, original).await;
         }
         if !sandbox && !self.deductions.is_empty() {
             return allocations::reserve(connection, schema, submission, &self.deductions).await;

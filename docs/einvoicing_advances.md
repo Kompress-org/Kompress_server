@@ -73,3 +73,29 @@ releases them. While the outcome is uncertain, reconcile or retry that send.
 Sandbox sends do not spend a production advance. References to documents
 issued elsewhere are exported, but their amounts and prior use must be
 checked separately. Enter deduction lines manually.
+
+## Credit a receipt or a final invoice
+
+Use **Original invoice** on the credit note to select one accepted invoice
+in the same profile. Its number must identify one local original for the
+seller. The seller, buyer and currency must match. The original issue date
+may be omitted. If supplied, it must match. Resolve competing deliveries
+with the same number first.
+
+- A credit to a `388` receipt reserves the credited net amount in each VAT
+  category and rate. A full credit leaves nothing to deduct. For a partial
+  credit of 20.00 EUR net against a receipt of 100.00 EUR net, only 80.00 EUR
+  net remains. If the receipt has already been used, credit the relevant
+  final invoice first to make those amounts available.
+- To cancel a final invoice, credit all the original lines using their
+  original line IDs, signed quantities, units, net amounts and VAT categories
+  and rates. Include negative advance lines with their original signs.
+  The VAT breakdown and totals, allowances, charges, prepayments, rounding
+  and payable amount must agree with the accepted final invoice. Once this
+  full credit is accepted, a replacement can use the amounts previously
+  deducted by that final. Other final invoices keep their own deductions.
+
+Partial credits of a final invoice do not release its deductions, even when
+several separate credits add up to the total. A pending, rejected, uncertain
+or sandbox credit cannot release a production deduction. For a credit to a
+receipt, uncertain outcomes keep the credited amounts reserved until resolved.

@@ -39,6 +39,11 @@ impl Usage {
              WHERE a.advance_id = ANY($2) AND NOT d.retried AND NOT d.advance_sandbox
                AND d.status NOT IN ('rejected', 'tested')
                AND ($3::BIGINT IS NULL OR (d.source_table_id, d.record_id) <> ($3, $4))
+               AND NOT EXISTS (
+                   SELECT 1 FROM einvoicing_deliveries c
+                   WHERE c.schema_id = d.schema_id AND c.credited_final_id = d.id
+                     AND c.status = 'accepted' AND NOT c.retried AND NOT c.advance_sandbox
+               )
              GROUP BY a.advance_id, a.vat_ordinal, a.currency",
         )
         .bind(schema)
@@ -136,7 +141,7 @@ pub(super) async fn reserve(
     let locked = sqlx::query_scalar::<_, i64>(
         "SELECT id FROM einvoicing_deliveries
          WHERE schema_id = $1 AND id = ANY($2) AND status = 'accepted'
-           AND NOT advance_sandbox AND NOT retried
+           AND is_advance AND NOT advance_sandbox AND NOT retried
          ORDER BY id FOR UPDATE",
     )
     .bind(schema)
