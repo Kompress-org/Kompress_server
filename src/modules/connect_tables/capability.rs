@@ -1,4 +1,10 @@
-use crate::capabilities::contracts::{Capability, TableGroup};
+use crate::capabilities::contracts::{
+    Capability, ColumnRestrictions, DefinitionContext, DefinitionPhase, ModuleContext, TableGroup,
+};
+use crate::error::internal;
+use crate::table_definition::managed_table::ManagedColumnDefinition;
+use sqlx::{PgConnection, Postgres, Transaction};
+use tonic::{Code, Status};
 
 #[derive(Clone, Copy)]
 pub(crate) struct ConnectTablesCapability;
@@ -27,5 +33,117 @@ impl Capability for ConnectTablesCapability {
                 ("hu", "Táblák összekapcsolása"),
             ],
         )
+    }
+
+    fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
+        Some(sqlx::migrate!("./migrations/modules/connect_tables"))
+    }
+
+    async fn activate(
+        &self,
+        _: &mut Transaction<'_, Postgres>,
+        context: ModuleContext<'_>,
+    ) -> Result<(), Status> {
+        if context.global {
+            return Err(crate::i18n::status(
+                Code::InvalidArgument,
+                "server-connect-local",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn column_restrictions(
+        &self,
+        connection: &mut PgConnection,
+        table_id: i64,
+    ) -> Result<Vec<(i64, ColumnRestrictions)>, Status> {
+        let ids = sqlx::query_scalar(
+            "SELECT id FROM table_definition_columns c
+             WHERE table_definition_id = $1
+               AND EXISTS (SELECT 1 FROM table_connection_columns WHERE column_id = c.id)",
+        )
+        .bind(table_id)
+        .fetch_all(connection)
+        .await
+        .map_err(internal)?;
+        Ok(ids
+            .into_iter()
+            .map(|id| {
+                (
+                    id,
+                    ColumnRestrictions {
+                        remove_error: Some("server-connect-in-use"),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect())
+    }
+
+    async fn definition(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        phase: DefinitionPhase,
+        table: DefinitionContext<'_>,
+        _: &[ManagedColumnDefinition],
+        _: Option<&()>,
+    ) -> Result<(), Status> {
+        if phase == DefinitionPhase::BeforeDelete
+            && let Some(id) = table.table_definition_id
+        {
+            let used: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM table_connection_tables WHERE table_id = $1)",
+            )
+            .bind(id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(internal)?;
+            if used {
+                return Err(crate::i18n::status(
+                    Code::FailedPrecondition,
+                    "server-connect-in-use",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    async fn validate_deactivation(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        context: ModuleContext<'_>,
+    ) -> Result<(), Status> {
+        let used: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM table_connections WHERE schema_id = $1)",
+        )
+        .bind(context.schema_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(internal)?;
+        if used {
+            return Err(crate::i18n::status_args(
+                Code::FailedPrecondition,
+                "server-template-de9e7412d863",
+                &[
+                    ("v0", self.id().into()),
+                    ("v1", context.profile_name.into()),
+                ],
+            ));
+        }
+        Ok(())
+    }
+
+    async fn delete_profile(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        schema_id: i64,
+    ) -> Result<(), Status> {
+        sqlx::query("DELETE FROM table_connections WHERE schema_id = $1")
+            .bind(schema_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(internal)?;
+        Ok(())
     }
 }
