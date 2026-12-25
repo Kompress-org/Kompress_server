@@ -1,37 +1,29 @@
-pub(crate) mod grpc {
-    use common::proto::kompress::connect_tables as api;
-    use tonic::{Request, Response, Status};
+mod data;
+mod evaluate;
+pub(crate) mod grpc;
+mod plan;
+mod select;
+mod sources;
+mod write;
 
-    pub(crate) struct ReviewService {
-        pub db: crate::db::DatabaseContext,
-        pub indexer: tokio::sync::mpsc::Sender<crate::search::IndexCommand>,
-    }
+use crate::catalog::shared::cell::Cell;
+use common::proto::kompress::connect_tables as api;
+use tonic::{Code, Status};
 
-    #[tonic::async_trait]
-    impl api::connect_tables_review_server::ConnectTablesReview for ReviewService {
-        async fn list_sources(
-            &self,
-            _: Request<api::SourcesRequest>,
-        ) -> Result<Response<api::Sources>, Status> {
-            Err(Status::unimplemented(""))
-        }
-        async fn preview_review(
-            &self,
-            _: Request<api::ReviewRequest>,
-        ) -> Result<Response<api::Review>, Status> {
-            Err(Status::unimplemented(""))
-        }
-        async fn allow_review(
-            &self,
-            _: Request<api::AllowRequest>,
-        ) -> Result<Response<api::Allowed>, Status> {
-            Err(Status::unimplemented(""))
-        }
-        async fn reopen_row(
-            &self,
-            _: Request<api::ReopenRowRequest>,
-        ) -> Result<Response<api::ReopenRowResponse>, Status> {
-            Err(Status::unimplemented(""))
-        }
-    }
+type Result<T> = std::result::Result<T, Status>;
+
+fn invalid() -> Status {
+    crate::i18n::status(Code::InvalidArgument, "server-connect-review-invalid")
+}
+
+fn missing() -> Status {
+    crate::i18n::status(Code::FailedPrecondition, "server-connect-review-missing")
+}
+
+fn need<T>(value: &Option<T>) -> Result<&T> {
+    value.as_ref().ok_or_else(invalid)
+}
+
+fn link(id: i64) -> Cell {
+    Cell::Link { id, version: None }
 }

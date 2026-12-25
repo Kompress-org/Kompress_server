@@ -1,0 +1,306 @@
+use super::data::{Filter, Record, Store};
+use super::*;
+use crate::{auth::rbac, error::database};
+use std::collections::BTreeMap;
+
+pub(super) struct Scope {
+    pub schema: i64,
+    pub definition: api::Connection,
+    conditions: Vec<(i64, Vec<Cell>)>,
+    tracks: Vec<Track>,
+}
+
+struct Track {
+    profile: String,
+    each: Option<api::Column>,
+    back: api::Column,
+}
+
+#[derive(Default)]
+pub(super) struct Document {
+    pub summary: api::Source,
+    children: BTreeMap<i64, Vec<Record>>,
+    states: BTreeMap<(i64, i64), api::RowState>,
+}
+
+impl Document {
+    pub fn rows<'a>(&'a self, root: &'a Record, group: &api::Group) -> &'a [Record] {
+        match &group.each {
+            Some(each) => self
+                .children
+                .get(&each.id)
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+            None => std::slice::from_ref(root),
+        }
+    }
+
+    pub fn state(&self, row: &Record) -> api::RowState {
+        self.states
+            .get(&(row.table, row.id))
+            .copied()
+            .unwrap_or(api::RowState::Waiting)
+    }
+
+    pub fn check_owner(&self) -> Result<()> {
+        if self.summary.taken_by.is_empty() {
+            return Ok(());
+        }
+        Err(crate::i18n::status_args(
+            Code::FailedPrecondition,
+            "server-connect-review-taken",
+            &[("profile", self.summary.taken_by.clone())],
+        ))
+    }
+}
+
+pub(super) async fn conditions(
+    store: &mut Store<'_>,
+    conditions: &[api::Condition],
+) -> Result<Vec<(i64, Vec<Cell>)>> {
+    let mut tests = vec![];
+    for condition in conditions {
+        let c = need(&condition.column)?;
+        let relation = store.relation(need(&c.table)?.id).await?;
+        let mapping = relation.column(c.id)?;
+        let values = condition
+            .values
+            .iter()
+            .map(|value| {
+                Cell::parse(
+                    value,
+                    &mapping.field_type,
+                    mapping.currency.as_deref(),
+                    &mapping.display_name,
+                )
+            })
+            .collect::<Result<Vec<_>>>()?;
+        tests.push((c.id, values));
+    }
+    Ok(tests)
+}
+
+impl Scope {
+    pub async fn load(store: &mut Store<'_>, profile: &str, name: &str) -> Result<Self> {
+        let schema =
+            crate::catalog::shared::table_resolution::require_data_scope(&mut *store.db, profile)
+                .await?;
+        let definition = super::super::setup::load(store.db, schema, name).await?;
+        let source = need(&definition.source)?.id;
+        store.relation(source).await?;
+        let conditions = conditions(store, &definition.conditions).await?;
+        // Even a connection awaiting a setup edit still has live links.
+        // Their stored table and column ids are protected by the setup FKs.
+        let others: Vec<(String, sqlx::types::Json<api::Connection>)> = sqlx::query_as(
+            "SELECT s.name, c.definition FROM table_connections c
+             JOIN schemas s ON s.id = c.schema_id
+             WHERE c.source_id = $1 ORDER BY c.id",
+        )
+        .bind(source)
+        .fetch_all(&mut *store.db)
+        .await
+        .map_err(database)?;
+        let mut tracks = vec![];
+        for (owner, sqlx::types::Json(connection)) in others {
+            for group in &connection.groups {
+                if let Some(back) = &group.link_back {
+                    tracks.push(Track {
+                        profile: owner.clone(),
+                        each: group.each.clone(),
+                        back: back.clone(),
+                    });
+                }
+            }
+        }
+        Ok(Self {
+            schema,
+            definition,
+            conditions,
+            tracks,
+        })
+    }
+
+    pub async fn root(&self, store: &mut Store<'_>, id: i64, lock: bool) -> Result<Record> {
+        let table = need(&self.definition.source)?.id;
+        if lock {
+            store.lock(table, id).await?;
+        }
+        store
+            .rows(
+                table,
+                Filter {
+                    id: Some(id),
+                    tests: self.conditions.clone(),
+                    ..Default::default()
+                },
+            )
+            .await?
+            .pop()
+            .ok_or_else(|| {
+                crate::i18n::status(Code::FailedPrecondition, "server-connect-review-condition")
+            })
+    }
+
+    pub async fn document(&self, store: &mut Store<'_>, root: &Record) -> Result<Document> {
+        let mut doc = Document::default();
+        doc.summary.id = root.id;
+        doc.summary.display = store.label(root.table, root.id).await?;
+        let groups = &self.definition.groups;
+        for each in groups
+            .iter()
+            .filter_map(|g| g.each.as_ref())
+            .chain(self.tracks.iter().filter_map(|t| t.each.as_ref()))
+        {
+            if !doc.children.contains_key(&each.id) {
+                let children = store
+                    .rows(need(&each.table)?.id, Filter::linked(each, root.id))
+                    .await?;
+                doc.children.insert(each.id, children);
+            }
+        }
+        // Ownership belongs to the whole document, including lines this
+        // connection does not map. The link itself is the only receipt marker.
+        for track in &self.tracks {
+            let rows = match &track.each {
+                Some(each) => doc.children[&each.id].as_slice(),
+                None => std::slice::from_ref(root),
+            };
+            if rows.is_empty() {
+                continue;
+            }
+            let filter = Filter {
+                tests: vec![(track.back.id, rows.iter().map(|row| link(row.id)).collect())],
+                ..Default::default()
+            };
+            for receipt in store.rows(need(&track.back.table)?.id, filter).await? {
+                let id = receipt.read(&track.back)?.link_id().ok_or_else(invalid)?;
+                doc.states
+                    .insert((rows[0].table, id), api::RowState::Linked);
+                if track.profile != self.definition.profile {
+                    doc.summary.taken_by = track.profile.clone();
+                }
+            }
+        }
+        for row in std::iter::once(root).chain(doc.children.values().flatten()) {
+            let owner: Option<String> = sqlx::query_scalar(
+                "SELECT s.name FROM connect_tables_left_out l JOIN schemas s ON s.id = l.schema_id
+                 WHERE l.source_table_id = $1 AND l.source_row_id = $2",
+            )
+            .bind(row.table)
+            .bind(row.id)
+            .fetch_optional(&mut *store.db)
+            .await
+            .map_err(database)?;
+            if let Some(owner) = owner {
+                doc.states
+                    .entry((row.table, row.id))
+                    .or_insert(api::RowState::LeftOut);
+                if owner != self.definition.profile {
+                    doc.summary.taken_by = owner;
+                }
+            }
+        }
+        let tracked = groups
+            .iter()
+            .any(|g| g.link_back.is_some() || g.can_leave_out);
+        let mut states = BTreeMap::new();
+        for group in groups
+            .iter()
+            .filter(|g| !tracked || g.link_back.is_some() || g.can_leave_out)
+        {
+            for row in doc.rows(root, group) {
+                states.insert((row.table, row.id), doc.state(row));
+            }
+        }
+        doc.summary.rows = states.len() as u32;
+        for state in states.into_values() {
+            match state {
+                api::RowState::Linked => doc.summary.linked += 1,
+                api::RowState::LeftOut => doc.summary.left_out += 1,
+                _ => {}
+            }
+        }
+        Ok(doc)
+    }
+
+    pub async fn list(
+        &self,
+        store: &mut Store<'_>,
+        request: &api::SourcesRequest,
+    ) -> Result<api::Sources> {
+        let limit = if request.limit <= 0 {
+            100
+        } else {
+            request.limit.min(500) as usize
+        };
+        let mut out = api::Sources::default();
+        let mut before = request.before;
+        loop {
+            let page = store
+                .rows(
+                    need(&self.definition.source)?.id,
+                    Filter {
+                        tests: self.conditions.clone(),
+                        page: Some((before, limit + 1)),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            for root in &page {
+                before = root.id;
+                let row = self.document(store, root).await?.summary;
+                if request.waiting_only
+                    && (!row.taken_by.is_empty() || row.rows == row.linked + row.left_out)
+                {
+                    continue;
+                }
+                if out.sources.len() == limit {
+                    out.next_before = out.sources[limit - 1].id;
+                    return Ok(out);
+                }
+                out.sources.push(row);
+            }
+            if page.len() <= limit {
+                return Ok(out);
+            }
+        }
+    }
+
+    pub async fn reopen(
+        &self,
+        store: &mut Store<'_>,
+        request: &api::ReopenRowRequest,
+    ) -> Result<()> {
+        let group = self
+            .definition
+            .groups
+            .iter()
+            .find(|g| g.key == request.group && g.can_leave_out)
+            .ok_or_else(invalid)?;
+        let (table, root) = if let Some(each) = &group.each {
+            let table = need(&each.table)?.id;
+            let row = store.get(table, request.source_row).await?;
+            (table, row.read(each)?.link_id().ok_or_else(invalid)?)
+        } else {
+            (need(&self.definition.source)?.id, request.source_row)
+        };
+        let root = self.root(store, root, true).await?;
+        self.document(store, &root).await?.check_owner()?;
+        let main = group
+            .targets
+            .iter()
+            .find(|t| t.key == group.main)
+            .ok_or_else(invalid)?;
+        rbac::authorize_catalogue_on(
+            store.db,
+            store.role,
+            need(&main.table)?.id,
+            rbac::action::UPDATE,
+        )
+        .await?;
+        sqlx::query("DELETE FROM connect_tables_left_out WHERE source_table_id = $1 AND source_row_id = $2 AND schema_id = $3")
+            .bind(table).bind(request.source_row).bind(self.schema)
+            .execute(&mut *store.db).await.map_err(database)?;
+        Ok(())
+    }
+}

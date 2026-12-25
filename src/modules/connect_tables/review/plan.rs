@@ -1,0 +1,398 @@
+use super::data::Store;
+use super::evaluate::{Eval, Values, fit};
+use super::select::{Memory, Selection};
+use super::sources::Scope;
+use super::*;
+use crate::{
+    auth::rbac::{self, action},
+    column_types::storage::Storage,
+};
+use prost::Message;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeSet, HashMap};
+
+pub(super) struct Edit {
+    pub table: api::Table,
+    pub row: Option<i64>,
+    pub values: Values,
+}
+
+#[derive(Default)]
+pub(super) struct Plan {
+    pub review: api::Review,
+    pub edits: Vec<Edit>,
+    pub left_out: BTreeSet<(i64, i64)>,
+    memories: Vec<(Values, Edit)>,
+    claimed: BTreeSet<(i64, i64)>,
+}
+
+pub(super) fn change(
+    before: Option<&Cell>,
+    after: &Cell,
+    accepted: bool,
+    shared: bool,
+) -> (api::CellState, bool) {
+    use api::CellState::*;
+    if shared {
+        return (Shared, false);
+    }
+    let state = match before {
+        None => New,
+        Some(v) if v.same_value(after) => Same,
+        Some(v) if v.is_empty() => Filled,
+        Some(_) => Different,
+    };
+    (
+        state,
+        matches!(state, New | Filled) || state == Different && accepted,
+    )
+}
+
+impl Plan {
+    // Negative ids name earlier inserts in this plan. Only real links and
+    // readable names go into the review or into the ordinary write path.
+    fn push(&mut self, table: &api::Table, row: Option<i64>, values: Values) -> Cell {
+        if row.is_none() || !values.is_empty() {
+            self.edits.push(Edit {
+                table: table.clone(),
+                row,
+                values,
+            });
+        }
+        link(row.unwrap_or(-(self.edits.len() as i64)))
+    }
+
+    fn digest(&self, definition: &api::Connection) -> String {
+        let mut hash = Sha256::new();
+        hash.update(definition.encode_length_delimited_to_vec());
+        hash.update(self.review.encode_length_delimited_to_vec());
+        for edit in &self.edits {
+            hash.update(edit.table.id.to_be_bytes());
+            hash.update(edit.row.unwrap_or_default().to_be_bytes());
+            hash.update((edit.values.len() as u64).to_be_bytes());
+            for (id, value) in &edit.values {
+                hash.update(id.to_be_bytes());
+                hash.update(value.to_proto().encode_length_delimited_to_vec());
+            }
+        }
+        format!("{:x}", hash.finalize())
+    }
+
+    pub fn verify(&self, digest: &str) -> Result<()> {
+        if self.review.digest != digest {
+            return Err(crate::i18n::status(
+                Code::FailedPrecondition,
+                "server-connect-review-stale",
+            ));
+        }
+        if !self.review.complete {
+            return Err(missing());
+        }
+        Ok(())
+    }
+
+    pub async fn compute(
+        store: &mut Store<'_>,
+        scope: &Scope,
+        request: &api::ReviewRequest,
+        lock: bool,
+    ) -> Result<Self> {
+        let root = scope.root(store, request.source, lock).await?;
+        let doc = scope.document(store, &root).await?;
+        doc.check_owner()?;
+        let mut plan = Plan::default();
+        plan.review.display = doc.summary.display.clone();
+        plan.review.complete = doc.summary.rows > doc.summary.linked + doc.summary.left_out;
+        let mut answers = HashMap::new();
+        for answer in &request.answers {
+            if answers
+                .insert((answer.group.as_str(), answer.source_row), answer)
+                .is_some()
+            {
+                return Err(invalid());
+            }
+        }
+        let mut numbers = HashMap::new();
+        let mut earlier = HashMap::new();
+        for group in &scope.definition.groups {
+            for source in doc.rows(&root, group) {
+                let state = doc.state(source);
+                let mut row = api::ReviewRow {
+                    group: group.key.clone(),
+                    source_row: source.id,
+                    state: state.into(),
+                    source: store.relation(source.table).await?.source_fields(source),
+                    ..Default::default()
+                };
+                let empty = api::Answer::default();
+                let answer = answers
+                    .remove(&(group.key.as_str(), source.id))
+                    .unwrap_or(&empty);
+                if state == api::RowState::Waiting {
+                    let mut eval = Eval {
+                        store,
+                        root: &root,
+                        source,
+                        answer,
+                        numbers: &mut numbers,
+                        rows: earlier.clone(),
+                        defaults: HashMap::new(),
+                        questions: vec![],
+                    };
+                    plan.line(&mut eval, group, &mut row).await?;
+                    if group.each.is_none() {
+                        earlier = eval.rows;
+                    }
+                    row.questions = eval.questions;
+                    plan.review.complete &= !row.questions.iter().any(|q| q.missing)
+                        && !row.targets.iter().any(|t| t.needs_choice);
+                }
+                plan.review.rows.push(row);
+            }
+        }
+        if !answers.is_empty() {
+            return Err(invalid());
+        }
+        for (_, edit) in plan.memories.drain(..) {
+            if edit.row.is_none() || !edit.values.is_empty() {
+                plan.edits.push(edit);
+            }
+        }
+        for edit in &plan.edits {
+            let action = if edit.row.is_some() {
+                action::UPDATE
+            } else {
+                action::INSERT
+            };
+            rbac::authorize_catalogue_on(store.db, store.role, edit.table.id, action).await?;
+        }
+        plan.review.digest = plan.digest(&scope.definition);
+        Ok(plan)
+    }
+
+    async fn line(
+        &mut self,
+        eval: &mut Eval<'_, '_>,
+        group: &api::Group,
+        out: &mut api::ReviewRow,
+    ) -> Result<()> {
+        let answer = eval.answer;
+        let choice = api::Choice::try_from(answer.choice).map_err(|_| invalid())?;
+        let main_rows = if choice == api::Choice::Link {
+            answer.main_rows.as_slice()
+        } else {
+            &[]
+        };
+        let shared = main_rows.len() > 1;
+        let initial = eval.rows.clone();
+        let mut shown = BTreeSet::new();
+        for index in 0..main_rows.len().max(1) {
+            eval.rows.clone_from(&initial);
+            let mut selected = eval
+                .select(group, choice, main_rows.get(index).copied())
+                .await?;
+            out.choice = selected.choice.into();
+            let leave_out = selected.choice == api::Choice::LeaveOut;
+            if leave_out {
+                let main = group
+                    .targets
+                    .iter()
+                    .find(|t| t.key == group.main)
+                    .ok_or_else(invalid)?;
+                rbac::authorize_catalogue_on(
+                    eval.store.db,
+                    eval.store.role,
+                    need(&main.table)?.id,
+                    action::UPDATE,
+                )
+                .await?;
+                self.left_out.insert((eval.source.table, eval.source.id));
+                eval.questions.clear();
+            } else {
+                for target in &group.targets {
+                    let pick = selected.targets.get(&target.key).ok_or_else(invalid)?;
+                    let main = group.main == target.key;
+                    if !main
+                        && let Some(row) = &pick.row
+                        && shown.contains(&(target.key.clone(), row.id))
+                    {
+                        continue;
+                    }
+                    let back = if main { group.link_back.as_ref() } else { None };
+                    let review = self
+                        .target(eval, target, pick, back, main && shared)
+                        .await?;
+                    if shown.insert((target.key.clone(), review.row)) {
+                        out.targets.push(review);
+                    }
+                }
+            }
+            if index == 0 {
+                for target in &group.targets {
+                    if let Some(memory) = selected
+                        .targets
+                        .get_mut(&target.key)
+                        .and_then(|p| p.memory.take())
+                    {
+                        self.remember(eval, target, memory, leave_out).await?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn remember(
+        &mut self,
+        eval: &mut Eval<'_, '_>,
+        target: &api::Target,
+        mut memory: Memory,
+        leave_out: bool,
+    ) -> Result<()> {
+        let config = need(&target.remember)?;
+        // A key can reference a new row from earlier in this same group.
+        if memory.keys.values().any(Cell::is_empty) && !leave_out {
+            memory.keys = eval.pairs(&config.keys).await?;
+        }
+        if memory.keys.values().any(Cell::is_empty) {
+            return Ok(());
+        }
+        let table = need(&config.table)?;
+        let relation = eval.store.relation(table.id).await?;
+        let mut values = memory.keys.clone();
+        let picked = if leave_out {
+            Cell::Empty
+        } else {
+            eval.rows.get(&target.key).cloned().unwrap_or(Cell::Empty)
+        };
+        values.insert(need(&config.row)?.id, picked);
+        for input in &config.inputs {
+            if let Some(q) = eval.questions.iter().find(|q| q.key == input.ask) {
+                let column = relation.column(need(&input.column)?.id)?;
+                let value = super::evaluate::input(need(&q.value)?, Some(column))?;
+                values.insert(column.id, fit(value, column)?);
+            }
+        }
+        if let Some(old) = &memory.old {
+            values.retain(|id, v| !old.cells.get(id).is_some_and(|before| before.same_value(v)));
+        }
+        let edit = Edit {
+            table: table.clone(),
+            row: memory.old.map(|r| r.id),
+            values,
+        };
+        if let Some((_, entry)) = self
+            .memories
+            .iter_mut()
+            .find(|(keys, e)| e.table.id == table.id && *keys == memory.keys)
+        {
+            *entry = edit;
+        } else {
+            self.memories.push((memory.keys, edit));
+        }
+        Ok(())
+    }
+
+    async fn target(
+        &mut self,
+        eval: &mut Eval<'_, '_>,
+        target: &api::Target,
+        pick: &Selection,
+        back: Option<&api::Column>,
+        shared: bool,
+    ) -> Result<api::ReviewTarget> {
+        let table = need(&target.table)?;
+        let relation = eval.store.relation(table.id).await?;
+        let old = pick.row.as_ref();
+        let mut out = api::ReviewTarget {
+            key: target.key.clone(),
+            needs_choice: pick.needs_choice,
+            ..Default::default()
+        };
+        if let Some(row) = old {
+            out.row = row.id;
+            out.display = eval.store.label(table.id, row.id).await?;
+            if back.is_some() && !self.claimed.insert((row.table, row.id)) {
+                return Err(crate::i18n::status(
+                    Code::FailedPrecondition,
+                    "server-connect-review-linked",
+                ));
+            }
+        }
+        for &id in &pick.candidates {
+            out.candidates.push(api::Candidate {
+                row: id,
+                display: eval.store.label(table.id, id).await?,
+            });
+        }
+        if pick.needs_choice {
+            return Ok(out);
+        }
+        let mut values = Values::new();
+        for pair in &target.pairs {
+            let column = need(&pair.column)?;
+            let mapping = relation.column(column.id)?;
+            let expr = need(&pair.value)?;
+            let before = old.map(|r| r.read(column)).transpose()?;
+            let next = matches!(&expr.kind, Some(api::value::Kind::Ask(ask)) if ask.suggest_next);
+            let after = if next && before.as_ref().is_some_and(|v| !v.is_empty()) {
+                before.clone().ok_or_else(invalid)?
+            } else {
+                fit(eval.value(expr, Some(column)).await?, mapping)?
+            };
+            let total = shared
+                && matches!(
+                    Storage::of(&mapping.field_type),
+                    Some(Storage::Decimal | Storage::Integer | Storage::BigInt)
+                );
+            let ticked = eval
+                .answer
+                .accepted
+                .iter()
+                .any(|a| a.target == target.key && a.row == out.row && a.column == column.id);
+            let (state, write) = change(before.as_ref(), &after, ticked, total);
+            if write
+                && after.is_empty()
+                && (relation.required.contains(&column.id)
+                    || old.is_none() && matches!(expr.kind, Some(api::value::Kind::Lookup(_))))
+            {
+                self.review.complete = false;
+            }
+            let mut cell = api::Cell {
+                column: Some(column.clone()),
+                state: state.into(),
+                accepted: write && state == api::CellState::Different,
+                before: before.as_ref().map(Cell::to_proto),
+                after: Some(after.to_proto()),
+                ..Default::default()
+            };
+            if let Some(link) = relation.links.get(&column.id) {
+                if let Some(id) = before.as_ref().and_then(Cell::link_id) {
+                    cell.before_display = eval.store.label(link.target, id).await?;
+                }
+                if let Some(id) = after.link_id() {
+                    if id < 0 {
+                        let edit = self.edits.get((-1 - id) as usize).ok_or_else(invalid)?;
+                        if edit.table.id != link.target {
+                            return Err(invalid());
+                        }
+                        cell.after = None;
+                        cell.after_display = edit.table.name.clone();
+                    } else {
+                        cell.after_display = eval.store.label(link.target, id).await?;
+                    }
+                }
+            }
+            if write && (old.is_some() || !after.is_empty()) {
+                values.insert(column.id, after);
+            }
+            out.cells.push(cell);
+        }
+        if let Some(back) = back {
+            values.insert(back.id, link(eval.source.id));
+        }
+        let value = self.push(table, old.map(|r| r.id), values);
+        eval.rows.insert(target.key.clone(), value);
+        Ok(out)
+    }
+}

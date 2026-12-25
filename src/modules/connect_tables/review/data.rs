@@ -1,0 +1,326 @@
+use super::*;
+use crate::{
+    auth::rbac,
+    catalog::shared::{
+        column_mapping::{TableColumnMapping, load_table_column_mappings},
+        link_paths::{self, RowLink},
+        row_data::{read_stored_row, stored_row_select},
+        table_source::{self, TableSource, quote},
+    },
+    column_types::{storage::Storage, temporal::InstantText},
+    error::database,
+    tables_data::operations::cell_binding::{BoundColumn, bind_cell},
+};
+use common::field_type::FieldType;
+use sqlx::{Arguments, AssertSqlSafe, PgConnection, Row, postgres::PgArguments};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+#[derive(Clone, Debug)]
+pub(super) struct Record {
+    pub table: i64,
+    pub id: i64,
+    pub cells: BTreeMap<i64, Cell>,
+}
+
+impl Record {
+    pub fn read(&self, column: &api::Column) -> Result<Cell> {
+        if self.table != need(&column.table)?.id {
+            return Err(invalid());
+        }
+        self.cells.get(&column.id).cloned().ok_or_else(invalid)
+    }
+}
+
+pub(super) struct Relation {
+    pub source: TableSource,
+    pub columns: Vec<TableColumnMapping>,
+    pub links: HashMap<i64, RowLink>,
+    pub required: HashSet<i64>,
+    types: HashMap<String, FieldType>,
+    fields: HashSet<String>,
+    select: String,
+}
+
+impl Relation {
+    pub fn column(&self, id: i64) -> Result<&TableColumnMapping> {
+        self.columns.iter().find(|c| c.id == id).ok_or_else(invalid)
+    }
+
+    pub fn source_fields(&self, row: &Record) -> Vec<api::Field> {
+        self.columns
+            .iter()
+            .filter_map(|c| {
+                let value = row.cells.get(&c.id)?;
+                (!value.is_empty() && c.generated_role.is_none()).then(|| api::Field {
+                    name: c.display_name.clone(),
+                    value: Some(value.to_proto()),
+                })
+            })
+            .collect()
+    }
+}
+
+// One conjunction of typed column tests. The alternatives of each test
+// are ORed, so even a multi-column match is evaluated in the database.
+#[derive(Default)]
+pub(super) struct Filter {
+    pub id: Option<i64>,
+    pub tests: Vec<(i64, Vec<Cell>)>,
+    pub empty: Option<i64>,
+    pub page: Option<(i64, usize)>,
+}
+
+impl Filter {
+    pub fn equal(values: &BTreeMap<i64, Cell>) -> Self {
+        Self {
+            tests: values
+                .iter()
+                .map(|(&id, v)| (id, vec![v.clone()]))
+                .collect(),
+            ..Self::default()
+        }
+    }
+
+    pub fn linked(column: &api::Column, row: i64) -> Self {
+        Self {
+            tests: vec![(column.id, vec![link(row)])],
+            ..Self::default()
+        }
+    }
+
+    fn sql(self, relation: &Relation) -> Result<(String, PgArguments)> {
+        let mut args = PgArguments::default();
+        let mut sql = "NOT r.deleted".to_string();
+        if let Some(id) = self.id {
+            args.add(id).map_err(crate::error::internal)?;
+            sql.push_str(" AND r.id = $1");
+        }
+        for (id, values) in self.tests {
+            let column = relation.column(id)?;
+            let bound = BoundColumn {
+                label: &column.display_name,
+                storage: Storage::of(&column.field_type).ok_or_else(invalid)?,
+                mapping: Some(column),
+            };
+            let mut params = vec![];
+            for value in values {
+                bind_cell(&mut args, value, &bound, "UTC")?;
+                params.push(format!("${}", args.len()));
+            }
+            if params.is_empty() {
+                sql.push_str(" AND FALSE");
+            } else {
+                sql.push_str(&format!(
+                    " AND r.{} IN ({})",
+                    quote(&column.physical_name),
+                    params.join(", ")
+                ));
+            }
+        }
+        if let Some(id) = self.empty {
+            sql.push_str(&format!(
+                " AND r.{} IS NULL",
+                quote(&relation.column(id)?.physical_name)
+            ));
+        }
+        if let Some((before, limit)) = self.page {
+            if before > 0 {
+                args.add(before).map_err(crate::error::internal)?;
+                sql.push_str(&format!(" AND r.id < ${}", args.len()));
+            }
+            sql.push_str(&format!(" ORDER BY r.id DESC LIMIT {limit}"));
+        } else {
+            sql.push_str(" ORDER BY r.id");
+        }
+        Ok((sql, args))
+    }
+}
+
+pub(super) struct Store<'a> {
+    pub db: &'a mut PgConnection,
+    pub role: &'a str,
+    relations: HashMap<i64, Arc<Relation>>,
+    labels: HashMap<(i64, i64), String>,
+    checked_labels: HashSet<i64>,
+}
+
+impl<'a> Store<'a> {
+    pub fn new(db: &'a mut PgConnection, role: &'a str) -> Self {
+        Self {
+            db,
+            role,
+            relations: HashMap::new(),
+            labels: HashMap::new(),
+            checked_labels: HashSet::new(),
+        }
+    }
+
+    pub async fn relation(&mut self, table: i64) -> Result<Arc<Relation>> {
+        if let Some(r) = self.relations.get(&table) {
+            return Ok(r.clone());
+        }
+        rbac::authorize_catalogue_read_on(self.db, self.role, table).await?;
+        let source = table_source::load(&mut *self.db, table).await?;
+        let columns = load_table_column_mappings(&mut *self.db, table, &[])
+            .await
+            .map_err(database)?;
+        let links = link_paths::row_links(self.db, table).await?;
+        let projections: Vec<i64> = sqlx::query_scalar(
+            "SELECT DISTINCT origin.table_definition_id
+             FROM table_definition_link_projections p
+             JOIN table_definition_columns origin ON origin.id = p.source_column_id
+             JOIN table_definition_columns output ON output.id = p.output_column_id
+             WHERE output.table_definition_id = $1",
+        )
+        .bind(table)
+        .fetch_all(&mut *self.db)
+        .await
+        .map_err(database)?;
+        for target in projections {
+            rbac::authorize_catalogue_read_on(self.db, self.role, target).await?;
+        }
+        let required = sqlx::query_scalar::<_, i64>(
+            "SELECT c.id FROM table_definition_columns c
+             JOIN table_validation_rules v ON v.table_def_id = c.table_definition_id AND v.data_key = c.physical_name
+             WHERE c.table_definition_id = $1 AND (v.config ->> 'required')::boolean")
+            .bind(table).fetch_all(&mut *self.db).await.map_err(database)?.into_iter().collect();
+        let visible = crate::capabilities::for_table_on(self.db, table)
+            .await?
+            .column_visibility(&source.relation, &columns)?;
+        let bindings = crate::capabilities::registry()
+            .value_bindings(self.db, table)
+            .await?;
+        let types: HashMap<_, _> = columns
+            .iter()
+            .filter(|c| {
+                Storage::of(&c.field_type).is_some()
+                    && visible.is_visible(bindings.expose_name(&c.display_name))
+            })
+            .map(|c| (c.physical_name.clone(), c.field_type.clone()))
+            .collect();
+        let fields = types.keys().cloned().collect();
+        let select = stored_row_select(self.db, table, &fields, &types, &columns, "r.").await?;
+        let r = Arc::new(Relation {
+            source,
+            columns,
+            links,
+            required,
+            types,
+            fields,
+            select,
+        });
+        self.relations.insert(table, r.clone());
+        Ok(r)
+    }
+
+    pub async fn rows(&mut self, table: i64, filter: Filter) -> Result<Vec<Record>> {
+        if filter.id.is_none() && filter.tests.is_empty() && filter.page.is_none() {
+            return Err(invalid());
+        }
+        let r = self.relation(table).await?;
+        let (predicate, args) = filter.sql(&r)?;
+        let mut sql = "SELECT r.id".to_string();
+        if !r.select.is_empty() {
+            sql.push_str(", ");
+            sql.push_str(&r.select);
+        }
+        sql.push_str(&format!(
+            " FROM {} r WHERE {predicate}",
+            r.source.read_sql()
+        ));
+        sqlx::query_with(AssertSqlSafe(sql), args)
+            .fetch_all(&mut *self.db)
+            .await
+            .map_err(database)?
+            .into_iter()
+            .map(|row| {
+                let values = read_stored_row(&row, &r.fields, &r.types, &r.columns)?;
+                Ok(Record {
+                    table,
+                    id: row.try_get("id").map_err(database)?,
+                    cells: r
+                        .columns
+                        .iter()
+                        .filter_map(|c| values.get(&c.physical_name).map(|v| (c.id, v.clone())))
+                        .collect(),
+                })
+            })
+            .collect()
+    }
+
+    pub async fn get(&mut self, table: i64, id: i64) -> Result<Record> {
+        self.rows(
+            table,
+            Filter {
+                id: Some(id),
+                ..Default::default()
+            },
+        )
+        .await?
+        .pop()
+        .ok_or_else(missing)
+    }
+
+    pub async fn label(&mut self, table: i64, id: i64) -> Result<String> {
+        if let Some(label) = self.labels.get(&(table, id)) {
+            return Ok(label.clone());
+        }
+        if self.checked_labels.insert(table) {
+            let mut pending = vec![table];
+            for _ in 0..link_paths::MAX_DEPTH {
+                let targets: Vec<i64> = sqlx::query_scalar(
+                    "SELECT DISTINCT l.linked_table_id FROM table_definition_links l
+                     JOIN table_definition_columns c ON c.id = l.column_id
+                     JOIN table_definitions t ON t.id = l.source_table_id
+                     WHERE t.id = ANY($1) AND c.display_name = ANY(t.row_display_columns)",
+                )
+                .bind(&pending)
+                .fetch_all(&mut *self.db)
+                .await
+                .map_err(database)?;
+                for &target in &targets {
+                    self.relation(target).await?;
+                }
+                if targets.is_empty() {
+                    break;
+                }
+                pending = targets;
+            }
+        }
+        self.relation(table).await?;
+        let mut labels = link_paths::label_rows(
+            self.db,
+            table,
+            &[(id, 0)],
+            None,
+            link_paths::MAX_DEPTH,
+            InstantText::Canonical,
+        )
+        .await?;
+        let label = link_paths::joined(&labels.remove(&(id, 0)).unwrap_or_default());
+        let label = if label.is_empty() {
+            format!("#{id}")
+        } else {
+            label
+        };
+        self.labels.insert((table, id), label.clone());
+        Ok(label)
+    }
+
+    pub async fn lock(&mut self, table: i64, id: i64) -> Result<()> {
+        let r = self.relation(table).await?;
+        let sql = format!(
+            "SELECT id FROM {} WHERE id = $1 AND {} FOR UPDATE",
+            r.source.physical_relation(),
+            r.source.scope_predicate()
+        );
+        sqlx::query(AssertSqlSafe(sql))
+            .bind(id)
+            .fetch_optional(&mut *self.db)
+            .await
+            .map_err(database)?
+            .ok_or_else(missing)?;
+        Ok(())
+    }
+}
