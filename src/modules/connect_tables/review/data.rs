@@ -45,7 +45,9 @@ pub(super) struct Relation {
 
 impl Relation {
     pub fn column(&self, id: i64) -> Result<&TableColumnMapping> {
-        self.columns.iter().find(|c| c.id == id).ok_or_else(invalid)
+        self.columns.iter()
+            .find(|c| c.id == id && self.fields.contains(&c.physical_name))
+            .ok_or_else(invalid)
     }
 
     pub fn source_fields(&self, row: &Record) -> Vec<api::Field> {

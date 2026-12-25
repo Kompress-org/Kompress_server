@@ -33,7 +33,7 @@ async fn data(f: &Fixture, result: &api::Allowed, target: &api::Target) -> HashM
     stored_row(f, written).await
 }
 
-async fn stored_row(f: &Fixture, written: &api::Written) -> HashMap<String, String> {
+pub(super) async fn stored_row(f: &Fixture, written: &api::Written) -> HashMap<String, String> {
     tables_data::get_table_data(
         &f.api.db,
         GetTableDataRequest {
@@ -204,6 +204,11 @@ async fn receive_preset(pool: PgPool) {
         inputs: [("pieces".into(), Cell::Decimal(dec!(96)).to_proto())].into(),
         ..Default::default()
     });
+    let mut zero = review.clone();
+    zero.answers[0].inputs.insert("pieces".into(), Cell::Decimal(dec!(0)).to_proto());
+    let blocked = f.preview(&zero).await.unwrap();
+    let price = &target(&blocked, "receipt").cells[2];
+    assert!(!blocked.complete && price.missing && price.after == Some(Cell::Empty.to_proto()));
     let shown = f.preview(&review).await.unwrap();
     assert!(shown.complete, "{shown:?}");
     assert_eq!(

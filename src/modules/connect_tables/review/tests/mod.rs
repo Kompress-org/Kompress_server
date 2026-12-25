@@ -240,6 +240,15 @@ async fn receive(pool: PgPool) {
     let b = f.delivery(item, firm, "012", 30).await;
     third.answers[0].choice = api::Choice::Link.into();
     third.answers[0].main_rows = vec![a, b];
+    third.answers[0].create.push("item".into());
+    let proposed = f.preview(&third).await.unwrap();
+    for card in proposed.rows[1].targets.iter().filter(|t| t.key == "card") {
+        third.answers[0].accepted.push(api::Accepted {
+            target: card.key.clone(),
+            row: card.row,
+            column: card.cells[0].column.as_ref().unwrap().id,
+        });
+    }
     let shared = f.preview(&third).await.unwrap();
     let deliveries = shared.rows[1]
         .targets
@@ -256,7 +265,16 @@ async fn receive(pool: PgPool) {
             column: cell.column.as_ref().unwrap().id,
         });
     }
-    f.allow(&third, &shared).await.unwrap();
+    let written = f.allow(&third, &shared).await.unwrap();
+    let mut cards = Vec::new();
+    for row in &written.rows {
+        if row.table.as_ref().unwrap().name == "review_cards" {
+            cards.push(preset::stored_row(&f, row).await["Item"].clone());
+        }
+    }
+    let created = written.rows.iter().filter(|r| r.created).collect::<Vec<_>>();
+    assert_eq!(created.len(), 1);
+    assert_eq!(cards, vec![created[0].row.to_string(); 2]);
     for (row, quantity) in [(a, "20"), (b, "30")] {
         let data = f.receipt(row).await.data;
         assert_eq!(data["Quantity"], quantity);

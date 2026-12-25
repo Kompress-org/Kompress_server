@@ -37,7 +37,10 @@ impl Document {
         }
     }
 
-    pub fn state(&self, row: &Record) -> api::RowState {
+    pub fn state(&self, group: &api::Group, row: &Record) -> api::RowState {
+        if group.link_back.is_none() && !group.can_leave_out {
+            return api::RowState::Waiting;
+        }
         self.states
             .get(&(row.table, row.id))
             .copied()
@@ -238,7 +241,7 @@ impl Scope {
             .filter(|g| !tracked || g.link_back.is_some() || g.can_leave_out)
         {
             for row in doc.rows(root, group) {
-                states.insert((row.table, row.id), doc.state(row));
+                states.insert((row.table, row.id), doc.state(group, row));
             }
         }
         doc.summary.rows = states.len() as u32;

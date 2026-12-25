@@ -29,6 +29,7 @@ pub(super) struct Eval<'a, 'db> {
     pub rows: HashMap<String, Cell>,
     pub defaults: HashMap<String, Cell>,
     pub questions: Vec<api::Question>,
+    pub division_by_zero: bool,
     pub numbers: &'a mut HashMap<i64, (u128, usize)>,
 }
 
@@ -322,6 +323,12 @@ impl Eval<'_, '_> {
                     };
                     let left = self.value(need(&pair.left)?, None).await?;
                     let right = self.value(need(&pair.right)?, None).await?;
+                    if matches!(operation, Operation::Divide)
+                        && (right == Cell::Integer(0) || right == Cell::Decimal(Decimal::ZERO))
+                    {
+                        self.division_by_zero = true;
+                        return Ok(Cell::Empty);
+                    }
                     calculate(operation, left, right)?
                 }
                 First(list) => {

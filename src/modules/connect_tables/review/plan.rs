@@ -95,15 +95,15 @@ impl Plan {
         store: &mut Store<'_>,
         scope: &Scope,
         request: &api::ReviewRequest,
-        lock: bool,
+        allowing: bool,
     ) -> Result<Self> {
-        let root = scope.root(store, request.source, lock).await?;
+        let root = scope.root(store, request.source, allowing).await?;
         let doc = scope.document(store, &root).await?;
         doc.check_owner()?;
         let mut plan = Plan::default();
         plan.review.display = doc.summary.display.clone();
         plan.review.other_year = doc.summary.other_year.clone();
-        if lock && doc.summary.rows == doc.summary.linked + doc.summary.left_out {
+        if allowing && doc.summary.rows == doc.summary.linked + doc.summary.left_out {
             return Err(missing());
         }
         plan.review.complete = true;
@@ -121,7 +121,7 @@ impl Plan {
         for group in &scope.definition.groups {
             let sources = doc.rows(&root, group);
             for source in sources {
-                let state = doc.state(source);
+                let state = doc.state(group, source);
                 let mut row = api::ReviewRow {
                     group: group.key.clone(),
                     source_row: source.id,
@@ -144,9 +144,10 @@ impl Plan {
                     rows: earlier.clone(),
                     defaults: HashMap::new(),
                     questions: vec![],
+                    division_by_zero: false,
                 };
                 if state == api::RowState::Waiting {
-                    plan.line(&mut eval, group, &mut row).await?;
+                    plan.line(&mut eval, group, &mut row, allowing).await?;
                     plan.review.complete &= !eval.questions.iter().any(|q| q.missing)
                         && !row.targets.iter().any(|t| {
                             t.needs_choice || t.cells.iter().any(|cell| cell.missing)
@@ -186,13 +187,15 @@ impl Plan {
                 plan.edits.push(edit);
             }
         }
-        for edit in &plan.edits {
-            let action = if edit.row.is_some() {
-                action::UPDATE
-            } else {
-                action::INSERT
-            };
-            rbac::authorize_catalogue_on(store.db, store.role, edit.table.id, action).await?;
+        if allowing {
+            for edit in &plan.edits {
+                let action = if edit.row.is_some() {
+                    action::UPDATE
+                } else {
+                    action::INSERT
+                };
+                rbac::authorize_catalogue_on(store.db, store.role, edit.table.id, action).await?;
+            }
         }
         plan.review.digest = plan.digest(&scope.definition);
         Ok(plan)
@@ -203,6 +206,7 @@ impl Plan {
         eval: &mut Eval<'_, '_>,
         group: &api::Group,
         out: &mut api::ReviewRow,
+        allowing: bool,
     ) -> Result<()> {
         let answer = eval.answer;
         let choice = api::Choice::try_from(answer.choice).map_err(|_| invalid())?;
@@ -213,7 +217,7 @@ impl Plan {
         };
         let shared = main_rows.len() > 1;
         let initial = eval.rows.clone();
-        let mut shown = BTreeSet::new();
+        let mut shown = HashMap::<_, Cell>::new();
         for index in 0..main_rows.len().max(1) {
             eval.rows.clone_from(&initial);
             let mut selected = eval
@@ -222,35 +226,42 @@ impl Plan {
             out.choice = selected.choice.into();
             let leave_out = selected.choice == api::Choice::LeaveOut;
             if leave_out {
-                let main = group
-                    .targets
-                    .iter()
-                    .find(|t| t.key == group.main)
-                    .ok_or_else(invalid)?;
-                rbac::authorize_catalogue_on(
-                    eval.store.db,
-                    eval.store.role,
-                    need(&main.table)?.id,
-                    action::UPDATE,
-                )
-                .await?;
+                if allowing {
+                    let main = group
+                        .targets
+                        .iter()
+                        .find(|t| t.key == group.main)
+                        .ok_or_else(invalid)?;
+                    rbac::authorize_catalogue_on(
+                        eval.store.db,
+                        eval.store.role,
+                        need(&main.table)?.id,
+                        action::UPDATE,
+                    )
+                    .await?;
+                }
                 self.left_out.insert((eval.source.table, eval.source.id));
                 eval.questions.clear();
             } else {
                 for target in &group.targets {
                     let pick = selected.targets.get(&target.key).ok_or_else(invalid)?;
                     let main = group.main == target.key;
-                    if !main
-                        && let Some(row) = &pick.row
-                        && shown.contains(&(target.key.clone(), row.id))
-                    {
+                    let key = (
+                        target.key.clone(),
+                        pick.row.as_ref().map_or(0, |row| row.id),
+                        pick.needs_choice,
+                    );
+                    // Several deliveries can use the same new row, including its temporary id.
+                    if !main && let Some(value) = shown.get(&key) {
+                        eval.rows.insert(target.key.clone(), value.clone());
                         continue;
                     }
                     let back = if main { group.link_back.as_ref() } else { None };
                     let review = self
                         .target(eval, target, pick, back, main && shared)
                         .await?;
-                    if shown.insert((target.key.clone(), review.row)) {
+                    let value = eval.rows.get(&target.key).cloned().unwrap_or(Cell::Empty);
+                    if shown.insert(key, value).is_none() {
                         out.targets.push(review);
                     }
                 }
@@ -293,7 +304,7 @@ impl Plan {
         } else {
             eval.rows.get(&target.key).cloned().unwrap_or(Cell::Empty)
         };
-        values.insert(need(&config.row)?.id, picked);
+        values.insert(relation.column(need(&config.row)?.id)?.id, picked);
         for input in &config.inputs {
             if let Some(q) = eval.questions.iter().find(|q| q.key == input.ask) {
                 let column = relation.column(need(&input.column)?.id)?;
@@ -376,6 +387,7 @@ impl Plan {
                 .map(|v| input(v, Some(mapping)))
                 .transpose()?
                 .filter(|v| !v.is_empty());
+            eval.division_by_zero = false;
             let suggested = if let Some(value) = typed {
                 if old.is_some() || relation.links.contains_key(&column.id) {
                     return Err(invalid());
@@ -410,7 +422,7 @@ impl Plan {
                 column: Some(column.clone()),
                 state: state.into(),
                 accepted: write && state == api::CellState::Different,
-                missing: empty && relation.required.contains(&column.id),
+                missing: empty && (eval.division_by_zero || relation.required.contains(&column.id)),
                 unrounded,
                 before: before.as_ref().map(Cell::to_proto),
                 after: Some(after.to_proto()),
@@ -439,7 +451,7 @@ impl Plan {
             out.cells.push(cell);
         }
         if let Some(back) = back {
-            values.insert(back.id, link(eval.source.id));
+            values.insert(relation.column(back.id)?.id, link(eval.source.id));
         }
         let value = self.push(table, old.map(|r| r.id), values);
         eval.rows.insert(target.key.clone(), value);
