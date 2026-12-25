@@ -187,6 +187,44 @@ pub(super) async fn attempt(
             access(&[PARTIES], if r.party == 0 { &[INSERT] } else { &[] })?;
             access(&["received_seller_tax_ids"], &[])?;
         }
+        Action::Receive => {
+            access(&[INLINES, RECEIVED, DOCS], &[])?;
+            access(&[ITEMS, GOODS], &[INSERT])?;
+            let mut m = need(
+                &s.mappings
+                    .iter()
+                    .find(|m| m.purpose() == api::Purpose::Goods)
+                    .ok_or_else(invalid)?
+                    .mapping,
+            )?
+            .clone();
+            let mut b = c.binder(Mode::Resolve);
+            b.mapping(&mut m)?;
+            reads.extend(b.refs.tables);
+            reads.insert(need(&s.items)?.id);
+            writes.extend(b.refs.targets.into_iter().map(|t| (t, INSERT)));
+        }
+        Action::Book | Action::Undo => {
+            let op = if a == Action::Book { INSERT } else { DELETE };
+            access(&[BOOKINGS, ENTRIES], &[op])?;
+            if a == Action::Book {
+                access(&[SENT, RECEIVED, DOCS, PAYMENTS], &[])?;
+            }
+            let target = need(&s.entries)?.id;
+            reads.insert(target);
+            writes.push((target, op));
+            if a == Action::Book {
+                for m in s
+                    .mappings
+                    .iter()
+                    .filter(|m| m.purpose() == api::Purpose::Booking)
+                {
+                    let mut b = c.binder(Mode::Resolve);
+                    b.mapping(&mut need(&m.mapping)?.clone())?;
+                    reads.extend(b.refs.tables);
+                }
+            }
+        }
         Action::AddRate => access(&[RULES], &[INSERT])?,
         _ => return Err(invalid()),
     }
@@ -211,6 +249,8 @@ pub(super) async fn attempt(
         Action::Take => documents::take(&mut x)?,
         Action::AddParty => documents::add_party(&mut x, &mut batch).await?,
         Action::Pay | Action::Offset => documents::pay(&mut x)?,
+        Action::Receive => receive::run(&mut x)?,
+        Action::Book | Action::Undo => booking::run(&mut x, &mut batch).await?,
         Action::Pair => firms::pair(&mut x)?,
         Action::AddRate => {
             let rate = common::decimal::parse_decimal_exact(&r.rate).map_err(|_| invalid())?;

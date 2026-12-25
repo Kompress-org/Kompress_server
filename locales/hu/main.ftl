@@ -3466,3 +3466,5 @@ server-record-mapping = Ellenőrizze a leképezést, a táblákat, az oszlopokat
 server-workflow-advance = Előleg
 server-workflow-final = A megrendeléshez már készült végszámla.
 server-workflow-taken = Egy év már átvette ezt a bizonylatot.
+server-workflow-booked = Ezt a tételt már könyvelték.
+server-workflow-rule = Válasszon könyvelési sablont ehhez a bizonylattípushoz a beállításokban.

@@ -1,3 +1,5 @@
+mod booking;
+mod receive;
 mod documents;
 mod actions;
 mod firms;

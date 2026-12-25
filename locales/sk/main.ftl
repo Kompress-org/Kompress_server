@@ -3466,3 +3466,5 @@ server-record-mapping = Skontrolujte mapovanie, tabuľky, stĺpce a vstupné hod
 server-workflow-advance = Preddavok
 server-workflow-final = Zákazka už má konečnú faktúru.
 server-workflow-taken = Doklad už bol prevzatý do roka.
+server-workflow-booked = Záznam je už zaúčtovaný.
+server-workflow-rule = V nastaveniach vyberte predkontáciu pre tento typ dokladu.
