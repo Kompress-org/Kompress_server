@@ -87,13 +87,14 @@ pub(super) fn dashboard(x: &mut Run<'_>) -> Result<()> {
                     .linked(BOOKINGS, "Payment", payment.id)?
                     .first()
                     .map_or(0, |r| r.id);
+                let value = amount(x.value(payment, "Amount")?).ok_or_else(invalid)?;
                 parties.push(api::Party {
                     id: payment.id,
                     name: format!(
                         "{}  {}  {}",
                         x.value(payment, "Date")?,
-                        x.value(payment, "Amount")?,
-                        x.value(payment, "Currency code")?
+                        value.amount,
+                        value.currency
                     ),
                     paired: booked,
                 });

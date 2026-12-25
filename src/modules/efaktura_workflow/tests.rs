@@ -331,6 +331,25 @@ async fn purchase(
             .to_string(),
         "0.00"
     );
+    for profile in [p, "fiscal_two"] {
+        let dashboard = attempt(
+            s,
+            &api::Request {
+                profile: profile.into(),
+                action: Action::Dashboard.into(),
+                ..Default::default()
+            },
+            CLERK,
+            w,
+        )
+        .await
+        .unwrap();
+        let state = dashboard.states.iter().find(|r| r.document == doc).unwrap();
+        assert_eq!(state.payments.len(), 2);
+        let balance = need(&state.unpaid).unwrap();
+        assert_eq!(balance.currency, "EUR");
+        assert_eq!(balance.amount, "0.00");
+    }
     let schema = grpc::enabled(&mut conn, p).await.unwrap();
     let (name, physical) = crate::modules::accounting::account_source_for_profile(&mut *conn, p)
         .await
