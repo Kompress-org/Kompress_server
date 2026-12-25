@@ -170,4 +170,4 @@ impl api::connect_tables_setup_server::ConnectTablesSetup for SetupService {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

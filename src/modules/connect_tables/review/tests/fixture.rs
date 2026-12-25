@@ -46,24 +46,29 @@ async fn table(db: &DatabaseContext, profile: &str, name: &str, fields: &[(&str,
     .unwrap();
 }
 
+pub(super) async fn reviewer(db: &DatabaseContext) -> Uuid {
+    let actor = sqlx::query_scalar(
+        "INSERT INTO users (username, role, phone_country)
+    VALUES ('receiver', 'accountant', 'SK') RETURNING id",
+    )
+    .fetch_one(db)
+    .await
+    .unwrap();
+    for action in ["read", "insert", "update", "delete"] {
+        sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:*', $1) ON CONFLICT DO NOTHING")
+        .bind(action).execute(db).await.unwrap();
+    }
+    if rbac::init_rbac(db).await.is_err() {
+        rbac::reload(db).await.unwrap();
+    }
+    actor
+}
+
 impl Fixture {
     pub(super) async fn new(pool: PgPool) -> Self {
         crate::db::migrate(&pool).await.unwrap();
         let db = DatabaseContext::uncached(pool);
-        let actor = sqlx::query_scalar(
-            "INSERT INTO users (username, role, phone_country)
-            VALUES ('receiver', 'accountant', 'SK') RETURNING id",
-        )
-        .fetch_one(&db)
-        .await
-        .unwrap();
-        for action in ["read", "insert", "update", "delete"] {
-            sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:*', $1) ON CONFLICT DO NOTHING")
-                .bind(action).execute(&db).await.unwrap();
-        }
-        if rbac::init_rbac(&db).await.is_err() {
-            rbac::reload(&db).await.unwrap();
-        }
+        let actor = reviewer(&db).await;
         table(
             &db,
             "global",

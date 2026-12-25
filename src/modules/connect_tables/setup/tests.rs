@@ -85,13 +85,16 @@ async fn receipt_preset_on_erp_blueprint(pool: PgPool) {
         .unwrap();
 }
 
-async fn receipt_roundtrip(pool: PgPool) {
-    let (db, writer) = database::setup(&pool, &[]).await;
+pub(in crate::modules::connect_tables) async fn import_year(
+    db: &DatabaseContext,
+    actor: Uuid,
+    year: &str,
+) {
     import(
-        &db,
+        db,
         "global",
         include_str!("../../einvoicing/presets/sk_efaktura_peppol_bis3.json").into(),
-        writer.actor,
+        actor,
     )
     .await;
     let path = std::env::var("CONNECT_ERP").unwrap();
@@ -101,8 +104,13 @@ async fn receipt_roundtrip(pool: PgPool) {
         .as_array_mut()
         .unwrap()
         .push(super::super::ID.into());
+    import(db, year, blueprint.to_string(), actor).await;
+}
+
+async fn receipt_roundtrip(pool: PgPool) {
+    let (db, writer) = database::setup(&pool, &[]).await;
     let year = "year_one";
-    import(&db, year, blueprint.to_string(), writer.actor).await;
+    import_year(&db, writer.actor, year).await;
 
     let mut tx = db.begin().await.unwrap();
     let schema = enabled(&mut tx, year).await.unwrap();
