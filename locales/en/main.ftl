@@ -3463,3 +3463,5 @@ server-group-existing = Some rows already share the same values in { $v0 }. Reso
 server-group-duplicate = Another row already has this combination of values in { $v0 }.
 server-group-help = Change at least one of these values in { $v0 }.
 server-record-mapping = Check the mapping, its tables, columns and input values.
+server-workflow-advance = Advance
+server-workflow-final = This order already has a final invoice.

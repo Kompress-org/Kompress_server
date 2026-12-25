@@ -126,6 +126,42 @@ pub(super) async fn attempt(
             )?;
             reads.insert(need(&s.firms)?.id);
         }
+        Action::Create
+        | Action::Advance
+        | Action::Refill
+        | Action::Differences
+        | Action::Discard => {
+            let edit = match a {
+                Action::Discard => &[DELETE][..],
+                Action::Differences => &[],
+                Action::Refill => &[UPDATE, INSERT, DELETE],
+                _ => &[INSERT],
+            };
+            access(&[SENT, LINES, VAT, ACCOUNTS, REFS], edit)?;
+            access(
+                &[ORDERS, DOCS],
+                match a {
+                    Action::Refill => &[UPDATE],
+                    _ => edit,
+                },
+            )?;
+            if a != Action::Discard {
+                access(&[PARTIES, RULES], &[])?;
+                access(
+                    &[PAIRS],
+                    if matches!(a, Action::Create | Action::Advance) {
+                        &[INSERT]
+                    } else {
+                        &[]
+                    },
+                )?;
+                let mut m = invoice::mapping(&s)?.clone();
+                let mut b = c.binder(Mode::Resolve);
+                b.mapping(&mut m)?;
+                reads.extend(b.refs.tables);
+                reads.insert(need(&s.firms)?.id);
+            }
+        }
         Action::AddRate => access(&[RULES], &[INSERT])?,
         _ => return Err(invalid()),
     }
@@ -141,6 +177,11 @@ pub(super) async fn attempt(
         plan: Plan::default(),
     };
     match a {
+        Action::Create
+        | Action::Advance
+        | Action::Refill
+        | Action::Differences
+        | Action::Discard => invoice::run(&mut x, &mut batch, who).await?,
         Action::Pair => firms::pair(&mut x)?,
         Action::AddRate => {
             let rate = common::decimal::parse_decimal_exact(&r.rate).map_err(|_| invalid())?;

@@ -1,5 +1,7 @@
 mod actions;
 mod firms;
+mod invoice;
+mod starter;
 use actions::*;
 mod blueprint;
 pub mod grpc;
@@ -114,3 +116,6 @@ impl Capability for WorkflowCapability {
         Ok(None)
     }
 }
+
+#[cfg(test)]
+mod tests;

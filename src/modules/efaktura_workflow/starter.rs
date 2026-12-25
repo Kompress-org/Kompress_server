@@ -1,0 +1,127 @@
+use super::*;
+use value::Kind;
+pub(super) fn val(k: Kind) -> Value {
+    Value { kind: Some(k) }
+}
+pub(super) fn read(c: &Column) -> Value {
+    val(Kind::Read(Read {
+        column: Some(c.clone()),
+        ..Default::default()
+    }))
+}
+pub(super) fn fixed(c: Cell) -> Value {
+    val(Kind::Fixed(c.to_proto()))
+}
+pub(super) fn assign(c: Column, v: Value) -> Assignment {
+    Assignment {
+        column: Some(c),
+        value: Some(v),
+        ..Default::default()
+    }
+}
+fn step(t: &str, fields: Vec<(&str, Value)>, each: Option<Path>, distinct: bool) -> Step {
+    Step {
+        target: Some(role(t)),
+        assignments: fields
+            .into_iter()
+            .map(|(k, v)| assign(column(&role(t), k), v))
+            .collect(),
+        each,
+        distinct,
+    }
+}
+fn find(t: &str, key: &str, v: Value, out: &str) -> Value {
+    val(Kind::Find(Find {
+        table: Some(role(t)),
+        conditions: vec![Test {
+            column: Some(column(&role(t), key)),
+            equals: Some(v),
+        }],
+        result: Some(column(&role(t), out)),
+    }))
+}
+pub(super) fn build(s: &mut api::Settings) -> Result<()> {
+    let x = need(&s.starter)?;
+    let number = read(need(&x.number)?);
+    let date = read(need(&x.date)?);
+    let own = find(
+        PAIRS,
+        "Our firm",
+        fixed(Cell::Boolean(true)),
+        "eFaktúra firm",
+    );
+    let mut header = vec![
+        ("Number", number.clone()),
+        ("Type code", fixed(text("380"))),
+        ("Seller", own.clone()),
+        (
+            "Buyer",
+            find(PAIRS, "Firm", read(need(&x.buyer)?), "eFaktúra firm"),
+        ),
+        ("Issue date", date.clone()),
+        ("Delivery date", date.clone()),
+        ("Tax point date", date),
+    ];
+    for (k, c) in [
+        ("Order reference", &x.order_reference),
+        ("Delivery note", &x.delivery_note),
+        ("Sales order reference", &x.sales_reference),
+    ] {
+        if let Some(c) = c {
+            header.push((k, read(c)))
+        }
+    }
+    let path = Some(Path {
+        links: vec![need(&x.parent)?.clone()],
+    });
+    let parent = val(Kind::EarlierStep(0));
+    let mut vat = vec![("Invoice", parent.clone())];
+    for k in [
+        "VAT category",
+        "VAT rate",
+        "Exemption reason code",
+        "Exemption reason",
+    ] {
+        vat.push((
+            k,
+            find(
+                RULES,
+                "Rate",
+                read(need(&x.rate)?),
+                if k == "VAT rate" { "Rate" } else { k },
+            ),
+        ));
+    }
+    let mut lines = vec![
+        ("Invoice", parent.clone()),
+        ("Line ID", val(Kind::Counter(true))),
+        ("Item", read(need(&x.item)?)),
+        ("Unit", fixed(text("C62"))),
+        ("Quantity", read(need(&x.quantity)?)),
+        ("Unit price", read(need(&x.price)?)),
+        ("VAT row", val(Kind::EarlierStep(1))),
+    ];
+    if let Some(c) = &x.item_id {
+        lines.push(("Seller item ID", read(c)))
+    }
+    let accounts = vec![
+        ("Invoice", parent),
+        ("Payment means", fixed(text("30"))),
+        ("Payment ID", number),
+    ];
+    let account = step(ACCOUNTS, accounts, None, false);
+    s.mappings.push(api::NamedMapping {
+        name: "eFaktúra".into(),
+        purpose: api::Purpose::Invoice as i32,
+        mapping: Some(Mapping {
+            source: s.orders.clone(),
+            steps: vec![
+                step(SENT, header, None, false),
+                step(VAT, vat, path.clone(), true),
+                step(LINES, lines, path, false),
+                account,
+            ],
+        }),
+    });
+    Ok(())
+}

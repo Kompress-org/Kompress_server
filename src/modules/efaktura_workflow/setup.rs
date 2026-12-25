@@ -336,6 +336,7 @@ pub(super) async fn install(
         }
     }
     plan.apply(&c, &mut batch, w, &[]).await?;
+    starter::build(&mut s)?;
     let saved = blueprint::save(batch.connection(), id, p, s).await?;
     batch.finish(Some(gate)).await?;
     Ok(saved)

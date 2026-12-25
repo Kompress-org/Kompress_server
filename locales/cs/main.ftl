@@ -3463,3 +3463,5 @@ server-group-existing = Některé řádky již mají stejné hodnoty ve sloupcí
 server-group-duplicate = Jiný řádek již obsahuje tuto kombinaci hodnot ve sloupcích „{ $v0 }“.
 server-group-help = Změňte alespoň jednu hodnotu ve sloupcích „{ $v0 }“.
 server-record-mapping = Zkontrolujte mapování, tabulky, sloupce a vstupní hodnoty.
+server-workflow-advance = Záloha
+server-workflow-final = Zakázka již má konečnou fakturu.
