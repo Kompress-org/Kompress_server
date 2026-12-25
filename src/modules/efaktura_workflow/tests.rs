@@ -243,4 +243,284 @@ async fn workflow_from_erp(pool: sqlx::PgPool) {
         assert_ne!(copy.orders, setup.orders);
         assert_eq!(invoice::mapping(&copy).unwrap().source, copy.orders);
     }
+    purchase(s, w, &c, setup.clone(), seller).await;
+    advances(s, w, &c, &setup, order, buyer).await;
+}
+async fn purchase(
+    s: &grpc::Service,
+    w: &Writer,
+    c: &Catalog,
+    mut settings: api::Settings,
+    own: i64,
+) {
+    let p = c.profile.as_str();
+    let supplier = insert(s, w, c, &role(PARTIES), &[("Nazov", text("Paper mill"))]).await;
+    let eur = |v: &str| Cell::Money(common::iso_money::money_from_strings("EUR", v).unwrap());
+    let bill = insert(
+        s,
+        w,
+        c,
+        &role(RECEIVED),
+        &[
+            ("Number", text("R88")),
+            ("Issue date", Cell::Temporal("2027-01-03".into())),
+            ("Type code", text("380")),
+            ("Seller", link(supplier)),
+            ("Buyer", link(own)),
+            ("Currency code", text("EUR")),
+            ("Tax inclusive total", eur("100")),
+            ("Payable amount", eur("100")),
+        ],
+    )
+    .await;
+    let mut r = api::Request {
+        profile: p.into(),
+        action: Action::Take.into(),
+        received: bill,
+        apply: true,
+        ..Default::default()
+    };
+    let doc = attempt(s, &r, SUPERADMIN, w).await.unwrap().ids[0];
+    r.profile = "fiscal_two".into();
+    assert!(attempt(s, &r, SUPERADMIN, w).await.is_err());
+    r.action = Action::Pay.into();
+    r.document = doc;
+    r.date = "2027-01-09".into();
+    for (year, v) in [(p, "60"), ("fiscal_two", "40")] {
+        r.profile = year.into();
+        r.amount = Some(common::iso_money::money_to_proto(
+            &common::iso_money::money_from_strings("EUR", v).unwrap(),
+        ));
+        attempt(s, &r, SUPERADMIN, w).await.unwrap();
+    }
+    let mut conn = s.db.acquire().await.unwrap();
+    let id = c.get(&role(DOCS)).unwrap().id;
+    let data = c
+        .snapshot(&mut conn, SUPERADMIN, &[id].into(), &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        c.read(data.row(id, doc).unwrap(), "Unpaid")
+            .unwrap()
+            .to_string(),
+        "0.00"
+    );
+    let schema = grpc::enabled(&mut conn, p).await.unwrap();
+    let (name, physical) = crate::modules::accounting::account_source_for_profile(&mut *conn, p)
+        .await
+        .unwrap()
+        .unwrap();
+    let chart = c.get(&table(&name, false)).unwrap();
+    let field = c.columns[&chart.id]
+        .iter()
+        .find(|f| f.physical_name == physical)
+        .unwrap();
+    for account in ["321", "501"] {
+        insert(s, w, c, chart, &[(&field.display_name, text(account))]).await;
+    }
+    let template:i64=sqlx::query_scalar("INSERT INTO post_templates(schema_id,name,target_table_id,active) VALUES ($1,'Materials',$2,true) RETURNING id").bind(schema).bind(need(&settings.entries).unwrap().id).fetch_one(&mut *conn).await.unwrap();
+    sqlx::query("INSERT INTO post_inputs(schema_id,template_id,key,label,kind) VALUES ($1,$2,'gross','Gross','money')").bind(schema).bind(template).execute(&mut *conn).await.unwrap();
+    sqlx::query("INSERT INTO post_lines(schema_id,template_id,ordinal,account,side,amount_kind,amount_input) VALUES ($1,$2,1,'501','debit','input','gross'),($1,$2,2,'321','credit','rest',NULL)").bind(schema).bind(template).execute(&mut *conn).await.unwrap();
+    settings.mappings.push(api::NamedMapping {
+        name: "cost".into(),
+        purpose: api::Purpose::Booking.into(),
+        mapping: Some(Mapping {
+            source: Some(role(RECEIVED)),
+            steps: vec![Step {
+                assignments: vec![Assignment {
+                    input: "gross".into(),
+                    value: Some(starter::read(&column(
+                        &role(RECEIVED),
+                        "Tax inclusive total",
+                    ))),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        }),
+    });
+    settings.rules.push(api::BookingRule {
+        direction: api::Direction::Purchase.into(),
+        received: true,
+        type_code: "380".into(),
+        mapping: "cost".into(),
+        template: "Materials".into(),
+        payment: false,
+    });
+    let item_name = need(&need(&settings.warehouse).unwrap().item_name).unwrap();
+    let item = insert(
+        s,
+        w,
+        c,
+        need(&settings.items).unwrap(),
+        &[(&item_name.name, text("Paper"))],
+    )
+    .await;
+    blueprint::save(&mut conn, schema, p, settings)
+        .await
+        .unwrap();
+    r.profile = p.into();
+    r.action = Action::Book.into();
+    r.apply = false;
+    assert_eq!(
+        attempt(s, &r, SUPERADMIN, w)
+            .await
+            .unwrap()
+            .posting
+            .unwrap()
+            .rows
+            .len(),
+        2
+    );
+    r.apply = true;
+    r.booking = attempt(s, &r, SUPERADMIN, w).await.unwrap().ids[0];
+    assert!(attempt(s, &r, SUPERADMIN, w).await.is_err());
+    r.action = Action::Undo.into();
+    attempt(s, &r, SUPERADMIN, w).await.unwrap();
+    r.action = Action::Receive.into();
+    for i in 1..=2 {
+        r.line = insert(
+            s,
+            w,
+            c,
+            &role(INLINES),
+            &[
+                ("Invoice", link(bill)),
+                ("Item", text("Paper")),
+                ("Quantity", Cell::Decimal(2.into())),
+                ("Unit price", eur("25")),
+                ("Line ID", text(i)),
+            ],
+        )
+        .await;
+        r.item = if i == 1 { item } else { 0 };
+        let received = attempt(s, &r, SUPERADMIN, w).await.unwrap();
+        assert_eq!(received.item, item);
+        assert_eq!(received.ids.len(), if i == 1 { 4 } else { 3 });
+        assert!(attempt(s, &r, SUPERADMIN, w).await.is_err());
+    }
+}
+async fn advances(
+    s: &grpc::Service,
+    w: &Writer,
+    c: &Catalog,
+    settings: &api::Settings,
+    order: i64,
+    buyer: i64,
+) {
+    let mut conn = s.db.acquire().await.unwrap();
+    let rule = c.get(&role(RULES)).unwrap().id;
+    let data = c
+        .snapshot(&mut conn, SUPERADMIN, &[rule].into(), &[])
+        .await
+        .unwrap();
+    let standard = data
+        .rows(rule)
+        .unwrap()
+        .iter()
+        .find(|r| c.read(r, "Rate").unwrap().to_string() == "23")
+        .unwrap();
+    let r = api::Request {
+        profile: c.profile.clone(),
+        action: Action::Advance.into(),
+        order,
+        number: "A37".into(),
+        parts: vec![api::AdvancePart {
+            rule: standard.id,
+            base: Some(common::iso_money::money_to_proto(
+                &common::iso_money::money_from_strings("EUR", "5").unwrap(),
+            )),
+        }],
+        apply: true,
+        ..Default::default()
+    };
+    let advance = attempt(s, &r, SUPERADMIN, w).await.unwrap().ids[0];
+    let sent = c.get(&role(SENT)).unwrap().id;
+    let delivery = common::proto::kompress::tables_data::RecordDelivery::Delivered as i32;
+    sqlx::query("INSERT INTO einvoicing_deliveries(channel_id,schema_id,source_table_id,source_table_ids,record_id,idempotency_key,request_sha256,route,status,record_delivery,document_sha256)
+ SELECT id,schema_id,$1,ARRAY[$1::bigint],$2,$3,'test','{}','accepted',$4,'test' FROM einvoicing_channels LIMIT 1").bind(sent).bind(advance).bind(uuid::Uuid::new_v4()).bind(delivery).execute(&mut *conn).await.unwrap();
+    sqlx::query("UPDATE global.einvoices SET freeze_state='sealed' WHERE id=$1")
+        .bind(advance)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let p = "fiscal_two";
+    let catalog = Catalog::load(&mut conn, p).await.unwrap();
+    let a = need(&settings.starter).unwrap();
+    let order = insert(
+        s,
+        w,
+        &catalog,
+        &table(&need(&settings.orders).unwrap().name, false),
+        &[
+            (&need(&a.number).unwrap().name, text("F37")),
+            (&need(&a.sales_reference).unwrap().name, text("ABC")),
+            (&need(&a.buyer).unwrap().name, link(buyer)),
+        ],
+    )
+    .await;
+    let warehouse = need(&settings.warehouse).unwrap();
+    let card = table(
+        &need(&need(&warehouse.card_item).unwrap().table)
+            .unwrap()
+            .name,
+        false,
+    );
+    let card_id = insert(s, w, &catalog, &card, &[]).await;
+    let goods = catalog
+        .get(&table(
+            &need(&need(&a.parent).unwrap().table).unwrap().name,
+            false,
+        ))
+        .unwrap();
+    let card_link = catalog.columns[&goods.id]
+        .iter()
+        .find(|f| catalog.links.get(&f.id) == Some(&catalog.get(&card).unwrap().id))
+        .unwrap();
+    insert(
+        s,
+        w,
+        &catalog,
+        goods,
+        &[
+            (&card_link.display_name, link(card_id)),
+            (&need(&a.parent).unwrap().name, link(order)),
+            (&need(&a.quantity).unwrap().name, Cell::Decimal(1.into())),
+            (
+                &need(&a.price).unwrap().name,
+                Cell::Money(common::iso_money::money_from_strings("EUR", "10").unwrap()),
+            ),
+            (&need(&a.rate).unwrap().name, Cell::Decimal(23.into())),
+        ],
+    )
+    .await;
+    let final_id = attempt(
+        s,
+        &api::Request {
+            profile: p.into(),
+            action: Action::Create.into(),
+            order,
+            deduct: vec![advance],
+            apply: true,
+            ..Default::default()
+        },
+        SUPERADMIN,
+        w,
+    )
+    .await
+    .unwrap()
+    .ids[0];
+    let data = catalog
+        .snapshot(&mut conn, SUPERADMIN, &[sent].into(), &[])
+        .await
+        .unwrap();
+    for id in [final_id, advance] {
+        assert_eq!(
+            catalog
+                .read(data.row(sent, id).unwrap(), "Counted amount")
+                .unwrap()
+                .to_string(),
+            "6.15"
+        );
+    }
 }
