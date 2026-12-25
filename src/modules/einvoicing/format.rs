@@ -9,7 +9,7 @@ use crate::modules::xml::XmlElement;
 use crate::modules::xml::path::{Name, Namespaces};
 use crate::modules::xml::query::Query;
 
-mod tax;
+pub(super) mod tax;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]

@@ -1,5 +1,6 @@
 //! Read UBL fields.
 
+use common::iso_money::{IsoMoney, money_from_strings};
 use tonic::Status;
 
 use super::received::CBC;
@@ -47,5 +48,15 @@ impl<'a> Node<'a> {
 
     pub(super) fn value(self, name: &'static str) -> Result<&'a str, Status> {
         self.one(CBC, name)?.text()
+    }
+
+    pub(super) fn money(self, name: &'static str, currency: &str) -> Option<IsoMoney> {
+        let value = self.one(CBC, name).ok()?;
+        let (_, code) = value.0.attributes.iter()
+            .find(|(name, _)| name.namespace.is_none() && name.local == "currencyID")?;
+        if code != currency {
+            return None;
+        }
+        money_from_strings(code, value.text().ok()?).ok()
     }
 }
