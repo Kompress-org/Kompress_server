@@ -40,16 +40,11 @@ fn find(t: &str, key: &str, v: Value, out: &str) -> Value {
         result: Some(column(&role(t), out)),
     }))
 }
-pub(super) fn build(s: &mut api::Settings) -> Result<()> {
+pub(super) fn build(catalog: &Catalog, s: &mut api::Settings) -> Result<()> {
     let x = need(&s.starter)?;
     let number = read(need(&x.number)?);
     let date = read(need(&x.date)?);
-    let own = find(
-        PAIRS,
-        "Our firm",
-        fixed(Cell::Integer(1)),
-        "eFaktúra firm",
-    );
+    let own = find(PAIRS, "Our firm", fixed(Cell::Integer(1)), "eFaktúra firm");
     let mut header = vec![
         ("Number", number.clone()),
         ("Type code", fixed(text("380"))),
@@ -102,7 +97,23 @@ pub(super) fn build(s: &mut api::Settings) -> Result<()> {
         ("VAT row", val(Kind::EarlierStep(1))),
     ];
     if let Some(c) = &x.item_id {
-        lines.push(("Seller item ID", read(c)))
+        // The preset's item number is a link. Follow it to the catalogue
+        // number instead of printing the internal link ID on the document.
+        let items = need(&s.items)?;
+        let value = if catalog.links.get(&c.id) == Some(&items.id) {
+            let code = column(items, &c.name);
+            catalog.field(&code)?;
+            val(Kind::Read(Read {
+                path: Some(Path {
+                    links: vec![c.clone()],
+                }),
+                column: Some(code),
+                ..Default::default()
+            }))
+        } else {
+            read(c)
+        };
+        lines.push(("Seller item ID", value))
     }
     let accounts = vec![
         ("Invoice", parent),

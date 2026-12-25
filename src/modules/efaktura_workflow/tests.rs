@@ -150,10 +150,16 @@ async fn workflow_from_erp(pool: sqlx::PgPool) {
             w,
             &c,
             setup.items.as_ref().unwrap(),
-            &[(
-                &warehouse.item_name.as_ref().unwrap().name,
-                text(format!("Product {i}")),
-            )],
+            &[
+                (
+                    &warehouse.item_name.as_ref().unwrap().name,
+                    text(format!("Product {i}")),
+                ),
+                (
+                    &a.item_id.as_ref().unwrap().name,
+                    Cell::Integer(100 + i as i64),
+                ),
+            ],
         )
         .await;
         let price = Cell::Money(common::iso_money::money_from_strings("EUR", "10").unwrap());
@@ -223,6 +229,9 @@ async fn workflow_from_erp(pool: sqlx::PgPool) {
             .to_string(),
         "36.50"
     );
+    for (i, line) in data.rows(id(LINES)).unwrap().iter().enumerate() {
+        assert_eq!(c.read(line, "Seller item ID").unwrap(), text(100 + i));
+    }
     request.sent = ids[0];
     request.action = Action::Differences.into();
     request.apply = false;
