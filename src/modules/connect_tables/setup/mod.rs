@@ -1,3 +1,4 @@
+pub(super) mod blueprint;
 mod catalog;
 mod provision;
 mod references;

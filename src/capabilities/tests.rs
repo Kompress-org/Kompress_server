@@ -175,6 +175,7 @@ fn owned_blueprints_preserve_module_dispatch_after_registry_is_dropped() {
             ][..],
             &["documents_typst"][..],
             &["documents_text"][..],
+            &["table_connections"][..],
             &["xml_mappings"][..],
             &["einvoicing"][..],
         ]

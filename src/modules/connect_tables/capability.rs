@@ -1,5 +1,6 @@
 use crate::capabilities::contracts::{
-    Capability, ColumnRestrictions, DefinitionContext, DefinitionPhase, ModuleContext, TableGroup,
+    Capability, ColumnRestrictions, DefinitionContext, DefinitionPhase, ModuleContext, ProfileCopyContext,
+    ProfileCopyPhase, TableGroup,
 };
 use crate::error::internal;
 use crate::table_definition::managed_table::ManagedColumnDefinition;
@@ -17,7 +18,7 @@ impl Capability for ConnectTablesCapability {
     type ValueBinding = ();
     type IndexProjection = ();
     type PublicProjection = ();
-    type ProfileBlueprint = ();
+    type ProfileBlueprint = super::setup::blueprint::ConnectionsBlueprint;
 
     fn id(&self) -> &'static str {
         super::ID
@@ -37,6 +38,19 @@ impl Capability for ConnectTablesCapability {
 
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
         Some(sqlx::migrate!("./migrations/modules/connect_tables"))
+    }
+
+    fn profile_blueprint(&self) -> Option<Self::ProfileBlueprint> {
+        Some(super::setup::blueprint::ConnectionsBlueprint)
+    }
+
+    async fn profile_copy(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        phase: ProfileCopyPhase,
+        context: &ProfileCopyContext<'_>,
+    ) -> Result<(), Status> {
+        super::setup::blueprint::copy(tx, phase, context).await
     }
 
     async fn activate(
