@@ -9,17 +9,19 @@ use crate::modules::xml::XmlElement;
 use jiff::civil::Date;
 
 pub(in crate::modules::einvoicing) fn domestic_party(root: Node<'_>, party: &'static str) -> bool {
-    [
-        party,
-        "Party",
-        "PostalAddress",
-        "Country",
-    ]
-    .into_iter()
-    .try_fold(root, |node, name| node.one(CAC, name))
-    .and_then(|country| country.value("IdentificationCode"))
-    .ok()
-        == Some("SK")
+    let Ok(party) = root.one(CAC, party).and_then(|node| node.one(CAC, "Party")) else {
+        return false;
+    };
+    if let Some(id) = party.children(CAC, "PartyTaxScheme").find_map(|scheme| {
+        let tax = scheme.one(CAC, "TaxScheme").ok()?.value("ID").ok()?;
+        (tax == "VAT").then(|| scheme.value("CompanyID").ok()).flatten()
+    }) {
+        return id.starts_with("SK");
+    }
+    party.one(CAC, "PostalAddress")
+        .and_then(|address| address.one(CAC, "Country"))
+        .and_then(|country| country.value("IdentificationCode"))
+        .ok() == Some("SK")
 }
 
 pub(super) enum Deadline {

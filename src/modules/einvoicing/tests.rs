@@ -761,6 +761,16 @@ pub(super) mod database {
     }
 
     #[test]
+    fn corrections_follow_the_vat_country_before_the_postal_address() {
+        let offers = |xml: &str| service::draft::choices(&super::parse(xml).unwrap())
+            .iter().any(|(kind, _)| *kind == api::DraftKind::Correction);
+        assert!(offers(EXPECTED));
+        assert!(!offers(&EXPECTED.replace("SK2020123456", "CZ2020123456")));
+        assert!(offers(&EXPECTED.replacen(">SK</cbc:IdentificationCode>", ">AT</cbc:IdentificationCode>", 1)));
+        assert!(!offers(&EXPECTED.replace(">SK</cbc:IdentificationCode>", ">AT</cbc:IdentificationCode>")));
+    }
+
+    #[test]
     fn peppol_checks_are_delegated_but_explicit_profile_rules_still_apply() {
         let today = date(2027, 1, 10);
         let mut preset = peppol_format();
