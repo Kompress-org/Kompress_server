@@ -40,28 +40,33 @@ impl Search2 for Search2Service {
         &self,
         request: Request<Search2Request>,
     ) -> Result<Response<Search2Response>, Status> {
-        let role = rbac::role_of(&self.db_pool, &request).await?;
-        if !crate::capabilities::registry()
-            .authorize_structured_search(
+        let profile_name = request.get_ref().profile_name.clone();
+        let table_name = request.get_ref().table_name.clone();
+        let (role, capabilities) = tokio::try_join!(
+            rbac::role_of(&self.db_pool, &request),
+            crate::capabilities::for_profile(&self.db_pool, &profile_name),
+        )?;
+        if !capabilities
+            .authorize_structured_search_for_selected(
                 &self.db_pool,
                 &role,
-                &request.get_ref().profile_name,
-                &request.get_ref().table_name,
+                &profile_name,
+                &table_name,
             )
             .await?
         {
             rbac::authorize_table_for_role(
                 &self.db_pool,
                 &role,
-                &request.get_ref().profile_name,
-                &request.get_ref().table_name,
+                &profile_name,
+                &table_name,
                 rbac::action::READ,
             )
             .await?;
         }
         let req = request.into_inner();
 
-        let plan = build_search_plan(&self.db_pool, &req).await.map_err(|e| {
+        let plan = build_search_plan(&self.db_pool, &req, &capabilities).await.map_err(|e| {
             crate::i18n::status_args(
                 tonic::Code::InvalidArgument,
                 "server-template-0f790b3396f1",
@@ -76,6 +81,7 @@ impl Search2 for Search2Service {
                     &req.profile_name,
                     &req.table_name,
                     &plan,
+                    &capabilities,
                     true,
                 )
                 .await
@@ -85,7 +91,7 @@ impl Search2 for Search2Service {
             CountPlan::NavigationBlocks(table_definition_id) => {
                 let table_definition_id = *table_definition_id;
                 let (query_res, count_res) = tokio::join!(
-                    execute_query(&self.db_pool, &req.profile_name, &req.table_name, &plan, false),
+                    execute_query(&self.db_pool, &req.profile_name, &req.table_name, &plan, &capabilities, false),
                     execute_navigation_count(&self.db_pool, table_definition_id),
                 );
                 let (rows, _) = query_res
@@ -96,7 +102,7 @@ impl Search2 for Search2Service {
             }
             CountPlan::Query(count_sql) => {
                 let (query_res, count_res) = tokio::join!(
-                    execute_query(&self.db_pool, &req.profile_name, &req.table_name, &plan, false),
+                    execute_query(&self.db_pool, &req.profile_name, &req.table_name, &plan, &capabilities, false),
                     execute_count_query(&self.db_pool, count_sql, &plan.bind_values),
                 );
                 let (rows, _) = query_res
@@ -154,57 +160,104 @@ struct SearchPlan {
 async fn build_search_plan(
     db_pool: &PgPool,
     request: &Search2Request,
+    _capabilities: &crate::capabilities::CapabilityRegistry,
 ) -> Result<SearchPlan, String> {
     let profile_name = request.profile_name.trim();
     if profile_name.is_empty() {
         return Err("profile_name is required".to_string());
     }
 
-    crate::catalog::shared::table_resolution::require_data_scope(db_pool, profile_name)
-        .await
-        .map_err(|e| {
-            crate::i18n::text_args(
-                "server-detail-f176a2f7f30c",
-                &[("detail0", format!("{}", e))],
+    let (_, resolved) = tokio::try_join!(
+        async {
+            crate::catalog::shared::table_resolution::require_data_scope(db_pool, profile_name)
+                .await
+                .map_err(|e| {
+                    crate::i18n::text_args(
+                        "server-detail-f176a2f7f30c",
+                        &[("detail0", format!("{}", e))],
+                    )
+                })
+        },
+        async {
+            crate::catalog::shared::table_resolution::resolve_visible_table(
+                db_pool,
+                profile_name,
+                &request.table_name,
             )
-        })?;
-    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
-        db_pool,
-        profile_name,
-        &request.table_name,
-    )
-    .await
-    .map_err(|e| format!("Table lookup error: {}", e))?;
+            .await
+            .map_err(|e| format!("Table lookup error: {}", e))
+        },
+    )?;
     let table_definition_id = resolved.table_definition_id;
-    let table_def = sqlx::query!(
-        r#"
-        SELECT id, columns, row_display_columns
-        FROM table_definitions
-        WHERE id = $1 AND deleted = FALSE
-        "#,
-        table_definition_id,
-    )
-    .fetch_optional(db_pool)
-    .await
-    .map_err(|e| format!("Table lookup error: {}", e))?
-    .ok_or_else(|| {
-        crate::i18n::text_args(
-            "server-detail-5820f1762ac5",
-            &[("v0", format!("{}", request.table_name))],
-        )
-    })?;
+    let (table_def, internal_columns, option_aliases, link_columns, source) = tokio::try_join!(
+        async {
+            sqlx::query!(
+                r#"
+                SELECT id, columns, row_display_columns
+                FROM table_definitions
+                WHERE id = $1 AND deleted = FALSE
+                "#,
+                table_definition_id,
+            )
+            .fetch_optional(db_pool)
+            .await
+            .map_err(|e| format!("Table lookup error: {}", e))?
+            .ok_or_else(|| {
+                crate::i18n::text_args(
+                    "server-detail-5820f1762ac5",
+                    &[("v0", format!("{}", request.table_name))],
+                )
+            })
+        },
+        async {
+            load_internal_column_names(db_pool, table_definition_id)
+                .await
+                .map_err(|e| format!("Internal column lookup error: {e}"))
+        },
+        async {
+            crate::catalog::shared::option_aliases::load_output_aliases(db_pool, table_definition_id)
+                .await
+                .map_err(|error| error.to_string())
+        },
+        async {
+            load_link_column_plans(db_pool, table_definition_id)
+                .await
+                .map_err(|error| error.message().to_string())
+        },
+        async {
+            crate::catalog::shared::table_source::load(db_pool, table_definition_id)
+                .await
+                .map_err(|error| error.message().to_string())
+        },
+    )?;
     let row_display_columns = table_def.row_display_columns;
     let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(table_def.columns)
         .map_err(|e| format!("Column parsing error: {}", e))?;
-    let column_mappings = load_table_column_mappings(db_pool, table_definition_id, &stored_columns)
-        .await
-        .map_err(|e| format!("Column mapping lookup error: {}", e))?;
-    let internal_columns = load_internal_column_names(db_pool, table_definition_id)
-        .await
-        .map_err(|e| format!("Internal column lookup error: {e}"))?;
-    let currency_sources = {
+    let (column_mappings, retirement_view) = tokio::try_join!(
+        async {
+            load_table_column_mappings(db_pool, table_definition_id, &stored_columns)
+                .await
+                .map_err(|e| format!("Column mapping lookup error: {}", e))
+        },
+        async {
+            if !source.has_retirement_columns() {
+                return Ok(None);
+            }
+            let mut conn = db_pool.acquire().await.map_err(|error| error.to_string())?;
+            crate::tables_data::RetirementView::load(&mut conn, table_definition_id, &source)
+                .await
+                .map(Some)
+                .map_err(|error| error.message().to_string())
+        },
+    )?;
+    let needs_currency_sources = column_mappings
+        .iter()
+        .any(|mapping| mapping.row_currency.amount_source().is_some());
+    let currency_sources = if needs_currency_sources {
         let mut connection = db_pool.acquire().await.map_err(|e| e.to_string())?;
         crate::column_types::row_currency::CurrencySources::load(&mut connection, table_definition_id, &column_mappings).await.map_err(|e| e.to_string())?
+    } else {
+        crate::column_types::row_currency::CurrencySources::default()
     };
     let row_json = row_json_without_internal_columns(&internal_columns);
     let raw_row_json = raw_row_json_without_internal_columns(&internal_columns);
@@ -219,24 +272,11 @@ async fn build_search_plan(
                 })
         })
         .collect::<Result<std::collections::HashMap<_, _>, _>>()?;
-    let option_aliases =
-        crate::catalog::shared::option_aliases::load_output_aliases(db_pool, table_definition_id)
-            .await
-            .map_err(|error| error.to_string())?;
-    let link_columns = load_link_column_plans(db_pool, table_definition_id)
-        .await
-        .map_err(|error| error.message().to_string())?;
 
     let mut conditions = vec!["t.deleted = FALSE".to_string()];
-    let source = crate::catalog::shared::table_source::load(db_pool, table_definition_id)
-        .await
-        .map_err(|error| error.message().to_string())?;
     let qualified_table = source.read_sql();
     let mut retirement_owned = false;
-    if source.has_retirement_columns() {
-        let mut conn = db_pool.acquire().await.map_err(|error| error.to_string())?;
-        let view = crate::tables_data::RetirementView::load(&mut conn, table_definition_id, &source)
-            .await.map_err(|error| error.message().to_string())?;
+    if let Some(view) = retirement_view {
         retirement_owned = view.owned;
         if !view.owned && source.storage.is_none() {
             conditions.push("t.retired_at IS NULL".to_string());
@@ -293,6 +333,33 @@ async fn build_search_plan(
                     quote_identifier(column),
                     bind_values.len()
                 ));
+            } else if source.storage.is_none() {
+                let param = bind_values.len();
+                let mut parts = Vec::with_capacity(column_mappings.len() + 4);
+                parts.push(format!("t.id::TEXT LIKE ${param}"));
+                parts.push(format!("t.row_revision::TEXT LIKE ${param}"));
+                parts.push(format!("t.deleted::TEXT LIKE ${param}"));
+                parts.push(format!("LOWER(to_jsonb(t.created_at) #>> '{{}}') LIKE ${param}"));
+                for mapping in &column_mappings {
+                    if internal_columns.contains(&mapping.physical_name) {
+                        continue;
+                    }
+                    let col = quote_identifier(&mapping.physical_name);
+                    let sql_type = column_sql_types
+                        .get(&mapping.physical_name)
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    let predicate = match sql_type {
+                        "TEXT" => format!("LOWER(t.{col}) LIKE ${param}"),
+                        "BIGINT" | "INTEGER" | "SMALLINT" | "BOOLEAN" | "DATE" => {
+                            format!("t.{col}::TEXT LIKE ${param}")
+                        }
+                        s if s.starts_with("NUMERIC") => format!("t.{col}::TEXT LIKE ${param}"),
+                        _ => format!("LOWER(to_jsonb(t.{col}) #>> '{{}}') LIKE ${param}"),
+                    };
+                    parts.push(predicate);
+                }
+                conditions.push(format!("({})", parts.join(" OR ")));
             } else {
                 conditions.push(format!(
                     "EXISTS (SELECT 1 FROM jsonb_each_text({raw_row_json}) as kv(key, value) WHERE LOWER(value) LIKE ${})",
@@ -391,10 +458,15 @@ async fn build_search_plan(
             "{} AS __suspended",
             suspension_sql(resolved.schema_id, table_definition_id, "t.id"),
         ));
-        result_columns.push(format!(
-            "{} AS __positions",
-            copied_positions_sql(table_definition_id, "t.id"),
-        ));
+        let positions_sql = if link_columns
+            .iter()
+            .any(|link| link.mode == common::proto::kompress::table_definition::LinkMode::Copied)
+        {
+            copied_positions_sql(table_definition_id, "t.id")
+        } else {
+            "NULL::JSONB".to_string()
+        };
+        result_columns.push(format!("{positions_sql} AS __positions"));
     }
     let sql = format!(
         "SELECT {} FROM {} t WHERE {} {} {}",
@@ -558,35 +630,33 @@ async fn execute_query(
     profile_name: &str,
     table_name: &str,
     plan: &SearchPlan,
+    capabilities: &crate::capabilities::CapabilityRegistry,
     inline_count: bool,
 ) -> Result<(Vec<QueryRow>, Option<i32>), Status> {
     let column_mappings = &plan.column_mappings;
     let physical_to_display = physical_to_display_map(column_mappings);
-    let projections = crate::capabilities::registry()
-        .public_projections(
-            pool,
-            &crate::capabilities::PublicProjectionContext {
-                profile_name,
-                table_name,
-                physical_to_display: &physical_to_display,
-            },
-        )
-        .await?;
-    let column_visibility = crate::capabilities::for_profile(pool, profile_name)
-        .await?
-        .column_visibility(&plan.resolved.table_name, column_mappings)?;
+    let column_visibility =
+        capabilities.column_visibility(&plan.resolved.table_name, column_mappings)?;
+    let projection_context = crate::capabilities::PublicProjectionContext {
+        profile_name,
+        table_name,
+        physical_to_display: &physical_to_display,
+    };
+    let (projections, rows) = tokio::try_join!(
+        capabilities.public_projections_for_selected(pool, &projection_context),
+        async {
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(plan.sql.as_str()));
+            for value in &plan.bind_values {
+                query = query.bind(value);
+            }
+            query
+                .fetch_all(pool)
+                .await
+                .map_err(|error| crate::error::internal(format!("Search query failed: {}", error)))
+        },
+    )?;
     let mut row_display_columns = projections.row_display_columns(&plan.row_display_columns);
     row_display_columns.retain(|column| column_visibility.is_visible(column));
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(plan.sql.as_str()));
-
-    for value in &plan.bind_values {
-        query = query.bind(value);
-    }
-
-    let rows = query
-        .fetch_all(pool)
-        .await
-        .map_err(|error| crate::error::internal(format!("Search query failed: {}", error)))?;
 
     let inline_total = if inline_count {
         match rows.first() {

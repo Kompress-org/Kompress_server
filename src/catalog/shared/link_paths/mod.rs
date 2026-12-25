@@ -637,10 +637,20 @@ pub(crate) async fn row_links(
     connection: &mut sqlx::PgConnection,
     table_id: i64,
 ) -> Result<HashMap<i64, RowLink>, Status> {
+    row_links_with(connection, table_id).await
+}
+
+pub(super) async fn row_links_with<'e, E>(
+    executor: E,
+    table_id: i64,
+) -> Result<HashMap<i64, RowLink>, Status>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     let rows = sqlx::query!(
         "SELECT column_id, linked_table_id, version_column_name, mode FROM table_definition_links WHERE source_table_id = $1",
         table_id,
-    ).fetch_all(connection).await.map_err(crate::error::internal)?;
+    ).fetch_all(executor).await.map_err(crate::error::internal)?;
     rows.into_iter().map(|row| Ok((row.column_id, RowLink {
         target: row.linked_table_id,
         version_column: row.version_column_name,

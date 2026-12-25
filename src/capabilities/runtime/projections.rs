@@ -163,6 +163,23 @@ impl CapabilityRegistry {
         Ok(column)
     }
 
+    pub(crate) async fn authorize_structured_search_for_selected(
+        &self,
+        pool: &PgPool,
+        role: &str,
+        profile_name: &str,
+        table_name: &str,
+    ) -> Result<bool, Status> {
+        let canonical = common::alias::canonical_table_name(table_name);
+        let mut authorized = false;
+        for entry in &self.entries {
+            authorized |= entry
+                .authorize_structured_search(pool, role, profile_name, &canonical)
+                .await?;
+        }
+        Ok(authorized)
+    }
+
     pub(crate) async fn authorize_structured_search(
         &self,
         pool: &PgPool,
@@ -172,14 +189,21 @@ impl CapabilityRegistry {
     ) -> Result<bool, Status> {
         let selected = super::selection::for_profile(pool, profile_name).await?;
         selected.validate()?;
-        let canonical = common::alias::canonical_table_name(table_name);
-        let mut authorized = false;
-        for entry in &selected.entries {
-            authorized |= entry
-                .authorize_structured_search(pool, role, profile_name, &canonical)
-                .await?;
+        selected
+            .authorize_structured_search_for_selected(pool, role, profile_name, table_name)
+            .await
+    }
+
+    pub(crate) async fn public_projections_for_selected(
+        &self,
+        pool: &PgPool,
+        context: &super::PublicProjectionContext<'_>,
+    ) -> Result<super::PublicProjections, Status> {
+        let mut values = Vec::new();
+        for entry in &self.entries {
+            values.extend(entry.public_projections(pool, context).await?);
         }
-        Ok(authorized)
+        Ok(super::PublicProjections::new(values))
     }
 
     pub(crate) async fn public_projections(
@@ -189,11 +213,7 @@ impl CapabilityRegistry {
     ) -> Result<super::PublicProjections, Status> {
         let selected = super::selection::for_profile(pool, context.profile_name).await?;
         selected.validate()?;
-        let mut values = Vec::new();
-        for entry in &selected.entries {
-            values.extend(entry.public_projections(pool, context).await?);
-        }
-        Ok(super::PublicProjections::new(values))
+        selected.public_projections_for_selected(pool, context).await
     }
 
     pub(crate) async fn index_projections(

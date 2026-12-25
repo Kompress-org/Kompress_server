@@ -525,6 +525,22 @@ impl ModuleValueBinding {
 }
 
 impl CapabilityRegistry {
+    pub(crate) async fn value_bindings_for_selected(
+        &self,
+        connection: &mut PgConnection,
+        table_definition_id: i64,
+    ) -> Result<super::ValueBindings, Status> {
+        let mut values = Vec::new();
+        for entry in &self.entries {
+            values.extend(
+                entry
+                    .value_bindings(connection, table_definition_id)
+                    .await?,
+            );
+        }
+        Ok(super::ValueBindings::new(values))
+    }
+
     pub(crate) async fn value_bindings(
         &self,
         connection: &mut PgConnection,
@@ -533,15 +549,9 @@ impl CapabilityRegistry {
         let selected =
             super::selection::for_table_on(&mut *connection, table_definition_id).await?;
         selected.validate()?;
-        let mut values = Vec::new();
-        for entry in &selected.entries {
-            values.extend(
-                entry
-                    .value_bindings(connection, table_definition_id)
-                    .await?,
-            );
-        }
-        Ok(super::ValueBindings::new(values))
+        selected
+            .value_bindings_for_selected(connection, table_definition_id)
+            .await
     }
 
     pub(crate) async fn load_value_bindings(
