@@ -23,6 +23,7 @@ const MODULE_MIGRATION_ORDER: &[&str] = &[
     "posting_templates",
     "carry_accounts",
     "carry_manual",
+    "connect_tables",
     "xml",
     "einvoicing",
 ];

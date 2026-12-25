@@ -1,0 +1,277 @@
+use std::collections::{HashMap, HashSet};
+
+use common::field_type::FieldType;
+use common::proto::kompress::{
+    common::CellValue,
+    connect_tables::{self as api, value::Kind},
+};
+use tonic::Status;
+
+use crate::catalog::repo::columns::StoredColumn;
+use crate::catalog::shared::cell::Cell;
+use crate::column_types::{storage::Storage, temporal::parse_for_sqlx};
+
+use super::{catalog::Catalog, invalid, key_error, problem, require};
+
+#[derive(Clone, Debug)]
+pub(super) struct Type {
+    pub field: FieldType,
+    pub currency: Option<String>,
+    link: Option<i64>,
+}
+
+impl From<&StoredColumn> for Type {
+    fn from(column: &StoredColumn) -> Self {
+        Self {
+            field: column.field_type.clone(),
+            currency: column.currency.clone(),
+            link: column.linked_table_id,
+        }
+    }
+}
+
+impl Type {
+    fn plain(field: FieldType) -> Self {
+        Self {
+            field,
+            currency: None,
+            link: None,
+        }
+    }
+
+    pub fn link(table: &api::Table) -> Self {
+        Self {
+            link: Some(table.id),
+            ..Self::plain(FieldType::Link(table.name.clone()))
+        }
+    }
+
+    fn storage(&self) -> Result<Storage, Status> {
+        Storage::of(&self.field).ok_or_else(invalid)
+    }
+
+    pub fn fits(&self, destination: &Self, name: &str) -> Result<(), Status> {
+        let compatible = match (self.storage()?, destination.storage()?) {
+            (Storage::Link, Storage::Link) => self.link.is_some() && self.link == destination.link,
+            (Storage::Money, Storage::Money) => {
+                self.currency.is_none()
+                    || destination.currency.is_none()
+                    || self.currency == destination.currency
+            }
+            (Storage::Temporal(a), Storage::Temporal(b)) => a.kind() == b.kind(),
+            (Storage::Integer, Storage::BigInt | Storage::Decimal)
+            | (Storage::BigInt, Storage::Decimal) => true,
+            (actual, expected) => actual == expected,
+        };
+        if !compatible {
+            return Err(problem("server-connect-type", name));
+        }
+        Ok(())
+    }
+
+    fn literal(value: &CellValue, expected: Option<&Self>, name: &str) -> Result<Self, Status> {
+        let wrong = || problem("server-connect-type", name);
+        let cell = if let Some(common::proto::kompress::common::cell_value::Kind::Money(money)) =
+            &value.kind
+            && let Some(currency) = expected.and_then(|t| t.currency.as_deref())
+        {
+            Cell::Money(crate::column_types::money::read_money_proto_in(
+                Some(money),
+                currency,
+            )?)
+        } else {
+            Cell::from_request(value.clone(), name)?
+        };
+        Ok(match cell {
+            Cell::Text(_) => Self::plain(FieldType::Text),
+            Cell::Boolean(_) => Self::plain(FieldType::Boolean),
+            Cell::Decimal(_) => Self::plain(FieldType::Numeric),
+            Cell::Integer(n) if i32::try_from(n).is_ok() => Self::plain(FieldType::Int),
+            Cell::Integer(_) => Self::plain(FieldType::BigInt),
+            Cell::Money(money) => Self {
+                currency: Some(money.currency().iso_alpha_code.into()),
+                ..Self::plain(FieldType::Money)
+            },
+            Cell::Temporal(text) => {
+                let t = expected.ok_or_else(wrong)?;
+                let Storage::Temporal(kind) = t.storage()? else {
+                    return Err(wrong());
+                };
+                parse_for_sqlx(&text, kind, "UTC")?;
+                t.clone()
+            }
+            Cell::Link { .. } => expected
+                .filter(|t| t.link.is_some())
+                .ok_or_else(wrong)?
+                .clone(),
+            Cell::Empty => expected.ok_or_else(wrong)?.clone(),
+        })
+    }
+
+    fn product(self, right: Self, divide: bool, name: &str) -> Result<Self, Status> {
+        use Storage::{BigInt, Decimal, Integer, Money};
+        match (self.storage()?, right.storage()?) {
+            (Money, Decimal | Integer | BigInt) => Ok(self),
+            (Decimal | Integer | BigInt, Money) if !divide => Ok(right),
+            (Decimal | Integer | BigInt, Decimal | Integer | BigInt) => {
+                Ok(Self::plain(FieldType::Numeric))
+            }
+            _ => Err(problem("server-connect-type", name)),
+        }
+    }
+}
+
+pub(super) struct Scope<'a> {
+    pub catalog: &'a Catalog,
+    pub source: i64,
+    pub current: i64,
+    pub rows: HashMap<String, api::Table>,
+    pub asks: HashMap<String, (api::Ask, Type)>,
+}
+
+impl Scope<'_> {
+    pub fn conditions(&self, items: &[api::Condition]) -> Result<(), Status> {
+        for item in items {
+            let column = self.catalog.column(require(&item.column)?, self.source)?;
+            if item.values.is_empty() {
+                return Err(invalid());
+            }
+            for value in &item.values {
+                if value.is_empty() {
+                    return Err(invalid());
+                }
+                Cell::parse(
+                    value,
+                    &column.field_type,
+                    column.currency.as_deref(),
+                    &column.display_name,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn matches(&mut self, items: &[api::Match], table: i64) -> Result<(), Status> {
+        for item in items {
+            self.conditions(&item.only_when)?;
+            if item.pairs.is_empty() {
+                return Err(invalid());
+            }
+            let mut ids = HashSet::new();
+            for pair in &item.pairs {
+                let column = self.catalog.column(require(&pair.column)?, table)?;
+                if !ids.insert(column.id) {
+                    return Err(invalid());
+                }
+                self.value(
+                    require(&pair.value)?,
+                    Some(&Type::from(column)),
+                    &column.display_name,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn child(&self, via: &api::Column) -> Result<i64, Status> {
+        let table = require(&via.table)?;
+        let c = self.catalog.column(via, table.id)?;
+        if c.linked_table_id != Some(self.source) {
+            return Err(problem("server-connect-type", &via.name));
+        }
+        Ok(table.id)
+    }
+
+    pub fn value(
+        &mut self,
+        expr: &api::Value,
+        expected: Option<&Type>,
+        name: &str,
+    ) -> Result<Type, Status> {
+        let kind = require(&expr.kind)?;
+        let ty = match kind {
+            Kind::Source(column) => {
+                let table = require(&column.table)?.id;
+                if table != self.current && table != self.source {
+                    return Err(problem("server-connect-reference", &column.name));
+                }
+                Type::from(self.catalog.column(column, table)?)
+            }
+            Kind::Row(key) => Type::link(self.rows.get(key).ok_or_else(|| key_error(key))?),
+            Kind::Lookup(lookup) => {
+                let table = require(&lookup.table)?;
+                if lookup.find.is_empty() {
+                    return Err(invalid());
+                }
+                self.matches(&lookup.find, table.id)?;
+                Type::link(table)
+            }
+            Kind::Child(child) => {
+                let table = self.child(require(&child.via)?)?;
+                self.matches(&child.find, table)?;
+                Type::from(self.catalog.column(require(&child.column)?, table)?)
+            }
+            Kind::Fixed(value) => Type::literal(value, expected, name)?,
+            Kind::Ask(ask) => {
+                if ask.key.trim().is_empty() {
+                    return Err(invalid());
+                }
+                let initial = ask
+                    .initial
+                    .as_ref()
+                    .map(|value| Type::literal(value, expected, name))
+                    .transpose()?;
+                let t = expected.or(initial.as_ref()).ok_or_else(invalid)?;
+                if let Some(value) = &initial {
+                    value.fits(t, name)?;
+                }
+                if ask.suggest_next
+                    && !matches!(
+                        t.storage()?,
+                        Storage::Text | Storage::Integer | Storage::BigInt | Storage::Decimal
+                    )
+                {
+                    return Err(key_error(&ask.key));
+                }
+                if let Some((previous, ty)) = self.asks.get(&ask.key) {
+                    if previous != ask {
+                        return Err(key_error(&ask.key));
+                    }
+                    ty.fits(t, name)?;
+                } else {
+                    self.asks.insert(ask.key.clone(), (ask.clone(), t.clone()));
+                }
+                t.clone()
+            }
+            Kind::Multiply(op) | Kind::Divide(op) => {
+                let number = Type::plain(FieldType::Numeric);
+                let mut operand = |v: &api::Value| {
+                    let hint = if let Some(Kind::Ask(ask)) = &v.kind {
+                        if ask.suggest_next {
+                            return Err(key_error(&ask.key));
+                        }
+                        Some(&number)
+                    } else {
+                        None
+                    };
+                    self.value(v, hint, name)
+                };
+                let a = operand(require(&op.left)?)?;
+                let b = operand(require(&op.right)?)?;
+                a.product(b, matches!(kind, Kind::Divide(_)), name)?
+            }
+            Kind::First(options) => {
+                let (head, rest) = options.values.split_first().ok_or_else(invalid)?;
+                let ty = self.value(head, expected, name)?;
+                for opt in rest {
+                    self.value(opt, Some(&ty), name)?;
+                }
+                ty
+            }
+        };
+        if let Some(dest) = expected {
+            ty.fits(dest, name)?;
+        }
+        Ok(ty)
+    }
+}

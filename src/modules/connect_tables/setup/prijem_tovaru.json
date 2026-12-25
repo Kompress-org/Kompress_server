@@ -1,0 +1,177 @@
+{
+  "name": "Príjem tovaru",
+  "source": {"name": "received_invoices", "global": true},
+  "conditions": [{"column": {"name": "Type code"}, "values": ["380"]}],
+  "groups": [
+    {
+      "key": "firm",
+      "label": "Dodávateľ",
+      "main": "firm",
+      "targets": [
+        {
+          "key": "firm",
+          "label": "Firma",
+          "table": {"name": "adresar", "global": true},
+          "can_create": true,
+          "find": [
+            {
+              "only_when": [{"column": {"name": "Seller electronic address scheme"}, "values": ["0245"]}],
+              "pairs": [{
+                "column": {"name": "DIC"},
+                "value": {"kind": {"Source": {"table": {"name": "received_invoices", "global": true}, "name": "Seller electronic address"}}}
+              }]
+            },
+            {
+              "pairs": [{
+                "column": {"name": "ICO"},
+                "value": {"kind": {"Source": {"table": {"name": "received_invoices", "global": true}, "name": "Seller registration id"}}}
+              }]
+            },
+            {
+              "pairs": [{
+                "column": {"name": "IC DPH"},
+                "value": {"kind": {"Child": {
+                  "via": {"table": {"name": "received_seller_tax_ids", "global": true}, "name": "Invoice"},
+                  "column": {"name": "Tax ID"},
+                  "find": [{"pairs": [{"column": {"name": "Tax scheme"}, "value": {"kind": {"Fixed": {"kind": {"Text": "VAT"}}}}}]}]
+                }}}
+              }]
+            }
+          ],
+          "pairs": [
+            {
+              "column": {"name": "Firma"},
+              "value": {"kind": {"Lookup": {
+                "table": {"name": "company_directory", "global": true},
+                "find": [
+                  {
+                    "only_when": [{"column": {"name": "Seller electronic address scheme"}, "values": ["0245"]}],
+                    "pairs": [{
+                      "column": {"name": "tax_id"},
+                      "value": {"kind": {"Source": {"table": {"name": "received_invoices", "global": true}, "name": "Seller electronic address"}}}
+                    }]
+                  },
+                  {
+                    "pairs": [{
+                      "column": {"name": "registration_number"},
+                      "value": {"kind": {"Source": {"table": {"name": "received_invoices", "global": true}, "name": "Seller registration id"}}}
+                    }]
+                  },
+                  {
+                    "pairs": [{
+                      "column": {"name": "vat_id"},
+                      "value": {"kind": {"Child": {
+                        "via": {"table": {"name": "received_seller_tax_ids", "global": true}, "name": "Invoice"},
+                        "column": {"name": "Tax ID"},
+                        "find": [{"pairs": [{"column": {"name": "Tax scheme"}, "value": {"kind": {"Fixed": {"kind": {"Text": "VAT"}}}}}]}]
+                      }}}
+                    }]
+                  }
+                ]
+              }}}
+            },
+            {
+              "column": {"name": "Ucet"},
+              "value": {"kind": {"Child": {
+                "via": {"table": {"name": "received_accounts", "global": true}, "name": "Invoice"},
+                "column": {"name": "IBAN"}
+              }}}
+            },
+            {
+              "column": {"name": "tel."},
+              "value": {"kind": {"Source": {"table": {"name": "received_invoices", "global": true}, "name": "Seller telephone"}}}
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "goods",
+      "label": "Tovar",
+      "each": {"table": {"name": "received_lines", "global": true}, "name": "Invoice"},
+      "main": "receipt",
+      "link_back": {"name": "Riadok faktúry"},
+      "can_leave_out": true,
+      "targets": [
+        {
+          "key": "item",
+          "label": "Tovar",
+          "table": {"name": "Sk_Osnova"},
+          "reached_by": {"table": {"name": "Skladova_karta"}, "name": "C.Tovaru"},
+          "remember": {
+            "table": {"name": "Prevod_tovaru"},
+            "keys": [
+              {"column": {"name": "Dodávateľ"}, "value": {"kind": {"Row": "firm"}}},
+              {
+                "column": {"name": "Kód dodávateľa"},
+                "value": {"kind": {"First": {"values": [
+                  {"kind": {"Source": {"table": {"name": "received_lines", "global": true}, "name": "Seller item ID"}}},
+                  {"kind": {"Source": {"table": {"name": "received_lines", "global": true}, "name": "Item"}}}
+                ]}}}
+              }
+            ],
+            "row": {"name": "Tovar"},
+            "inputs": [{"ask": "pieces", "column": {"name": "Kusov v balení"}}]
+          }
+        },
+        {
+          "key": "card",
+          "label": "Skladová karta",
+          "table": {"name": "Skladova_karta"},
+          "reached_by": {"table": {"name": "Prijem"}, "name": "Karta"},
+          "can_create": true,
+          "pairs": [
+            {"column": {"name": "C.Tovaru"}, "value": {"kind": {"Row": "item"}}},
+            {"column": {"name": "Dodavatel"}, "value": {"kind": {"Row": "firm"}}},
+            {
+              "column": {"name": "DPH %"},
+              "value": {"kind": {"Source": {"table": {"name": "received_lines", "global": true}, "name": "VAT rate"}}}
+            },
+            {
+              "column": {"name": "C.Karty"},
+              "value": {"kind": {"Ask": {"key": "card_number", "label": "Číslo karty", "suggest_next": true}}}
+            },
+            {
+              "column": {"name": "Datum"},
+              "value": {"kind": {"Source": {"table": {"name": "received_invoices", "global": true}, "name": "Issue date"}}}
+            }
+          ]
+        },
+        {
+          "key": "receipt",
+          "label": "Príjem",
+          "table": {"name": "Prijem"},
+          "can_create": true,
+          "pairs": [
+            {"column": {"name": "Karta"}, "value": {"kind": {"Row": "card"}}},
+            {
+              "column": {"name": "Pocet_MJ"},
+              "value": {"kind": {"Multiply": {
+                "left": {"kind": {"Source": {"table": {"name": "received_lines", "global": true}, "name": "Quantity"}}},
+                "right": {"kind": {"Ask": {"key": "pieces", "label": "Kusov v balení", "initial": {"kind": {"Decimal": "1"}}}}}
+              }}}
+            },
+            {
+              "column": {"name": "Cena"},
+              "value": {"kind": {"Divide": {
+                "left": {"kind": {"Source": {"table": {"name": "received_lines", "global": true}, "name": "Line amount"}}},
+                "right": {"kind": {"Multiply": {
+                  "left": {"kind": {"Source": {"table": {"name": "received_lines", "global": true}, "name": "Quantity"}}},
+                  "right": {"kind": {"Ask": {"key": "pieces", "label": "Kusov v balení", "initial": {"kind": {"Decimal": "1"}}}}}
+                }}}
+              }}}
+            },
+            {
+              "column": {"name": "Datum"},
+              "value": {"kind": {"Source": {"table": {"name": "received_invoices", "global": true}, "name": "Issue date"}}}
+            },
+            {
+              "column": {"name": "V/P_cislo"},
+              "value": {"kind": {"Source": {"table": {"name": "received_invoices", "global": true}, "name": "Number"}}}
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
