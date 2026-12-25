@@ -21,16 +21,18 @@ pub(super) fn build(s: &mut api::Settings) -> Result<()> {
         ],
         ..Default::default()
     };
-    for (step, field, input) in [
-        (&mut card, &h.card_date, "date"),
-        (&mut card, &h.card_rate, "rate"),
-        (&mut card, &h.card_supplier, "supplier"),
-        (&mut card, &h.card_number, "card"),
-        (&mut receipt, &h.receipt_date, "date"),
+    for (field, input) in [
+        (&h.card_date, "date"),
+        (&h.card_rate, "rate"),
+        (&h.card_supplier, "supplier"),
+        (&h.card_number, "card"),
     ] {
         if let Some(c) = field {
-            step.assignments.push(assign(c.clone(), ask(input)));
+            card.assignments.push(assign(c.clone(), ask(input)));
         }
+    }
+    if let Some(c) = &h.receipt_date {
+        receipt.assignments.push(assign(c.clone(), ask("date")));
     }
     if let Some(c) = &h.receipt_price {
         receipt.assignments.push(assign(c.clone(), ask("price")));
