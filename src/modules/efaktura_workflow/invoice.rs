@@ -152,10 +152,7 @@ pub(super) async fn run(
         if x.action == Action::Discard {
             current.push(order.clone());
             current.push(doc.clone());
-            if !creating {
-        draft::preserve(x, &current)?;
-    }
-    let refs = current.iter().collect::<Vec<_>>();
+            let refs = current.iter().collect::<Vec<_>>();
             return x.finish(b, &refs).await;
         }
     }
@@ -442,6 +439,9 @@ pub(super) async fn run(
             values.push(("Final", Cell::Integer(1)));
         }
         x.add(ORDERS, &values)?;
+    }
+    if !creating {
+        draft::preserve(x, &current)?;
     }
     let refs = current.iter().collect::<Vec<_>>();
     let mut preview = x.plan.preview(&x.c, &refs)?;

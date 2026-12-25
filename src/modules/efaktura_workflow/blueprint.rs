@@ -286,7 +286,8 @@ impl ProfileBlueprint for WorkflowCapability {
         };
         let mut missing = vec![];
         for name in [PAIRS, RULES] {
-            if shared_table(tx, name).await?.is_none() {
+            let planned = ctx.created_tables.iter().any(|t| t.global && t.name == name);
+            if !planned && shared_table(tx, name).await?.is_none() {
                 missing.push(BlueprintStep::Conflict {
                     resource: ID.into(),
                     detail: name.into(),

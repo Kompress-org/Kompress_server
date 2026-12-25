@@ -359,7 +359,7 @@ async fn first_order(s: &grpc::Service, w: &Writer, p: &str) {
     compare(s, w, p, order, ids[0]).await;
 }
 async fn compare(s: &grpc::Service, w: &Writer, p: &str, order: i64, sent: i64) {
-    let (c, _) = load(s, p).await;
+    let (c, setup) = load(s, p).await;
     let mut conn = s.db.acquire().await.unwrap();
     let id = |name| c.get(&role(name)).unwrap().id;
     let doc = c.snapshot(&mut conn, CLERK, &[id(DOCS)].into(), &[]).await.unwrap();
@@ -379,6 +379,7 @@ async fn compare(s: &grpc::Service, w: &Writer, p: &str, order: i64, sent: i64) 
     let attachment = insert(s, w, &c, &role("einvoice_attachments"), &[
         ("Invoice", link(sent)), ("Document ID", text("Details")),
     ]).await;
+    let line = edit_draft(s, w, &c, &setup, sent).await;
     let mut request = api::Request {
         order,
         sent,
@@ -401,11 +402,58 @@ async fn compare(s: &grpc::Service, w: &Writer, p: &str, order: i64, sent: i64) 
     let rows = c.snapshot(&mut conn, CLERK, &[id(ACCOUNTS), files].into(), &[]).await.unwrap();
     assert!(rows.row(id(ACCOUNTS), account).is_ok());
     assert!(rows.row(files, attachment).is_ok());
+    let rows = c.snapshot(&mut conn, CLERK, &[id(SENT), id(LINES), id(ACCOUNTS)].into(), &[]).await.unwrap();
+    let draft = rows.row(id(SENT), sent).unwrap();
+    assert_eq!(c.read(draft, "Issue date").unwrap(), Cell::Temporal("2027-01-11".into()));
+    assert!(rows.rows(id(ACCOUNTS)).unwrap().iter()
+        .any(|row| c.read(row, "IBAN").unwrap() == text(OTHER_IBAN)));
+    let kept = rows.rows(id(LINES)).unwrap();
+    assert_eq!(kept.len(), 2);
+    let noted = kept.iter().find(|row| row.id == line).unwrap();
+    assert_eq!(c.read(noted, "Item").unwrap(), text("Product 1"));
+    assert_eq!(c.read(noted, "Line note").unwrap(), text("Mine"));
     request.action = Action::Discard.into();
     attempt(s, &request, CLERK, w).await.unwrap();
     let rows = c.snapshot(&mut conn, CLERK, &[id(ACCOUNTS), files].into(), &[]).await.unwrap();
     assert!(rows.row(id(ACCOUNTS), account).is_err());
     assert!(rows.row(files, attachment).is_err());
+}
+const OTHER_IBAN: &str = "SK0809000000000123123123";
+// Types into the draft and removes the first goods row of its order.
+async fn edit_draft(s: &grpc::Service, w: &Writer, c: &Catalog, setup: &api::Settings, sent: i64) -> i64 {
+    let mut conn = s.db.acquire().await.unwrap();
+    let id = |name| c.get(&role(name)).unwrap().id;
+    let goods = need(&need(&need(&setup.starter).unwrap().parent).unwrap().table).unwrap();
+    let goods = c.get(goods).unwrap().id;
+    let rows = c.snapshot(&mut conn, CLERK,
+        &[id(SENT), id(LINES), id(ACCOUNTS), goods].into(), &[]).await.unwrap();
+    let find = |table, key, value| rows.rows(id(table)).unwrap().iter()
+        .find(|row| c.read(row, key).unwrap() == value).unwrap();
+    let line = find(LINES, "Item", text("Product 1"));
+    let account = rows.rows(id(ACCOUNTS)).unwrap().iter()
+        .find(|row| !c.read(row, "IBAN").unwrap().is_empty()).unwrap();
+    let mut batch = s.batch().await.unwrap();
+    for (table, row, key, value) in [
+        (SENT, rows.row(id(SENT), sent).unwrap(), "Issue date", Cell::Temporal("2027-01-11".into())),
+        (ACCOUNTS, account, "IBAN", text(OTHER_IBAN)),
+        (LINES, line, "Line note", text("Mine")),
+    ] {
+        let expected_revision = crate::record_mapping::revision(&mut batch, row).await.unwrap();
+        batch.update(
+            common::proto::kompress::tables_data::PutTableDataRequest {
+                profile_name: "global".into(),
+                table_name: table.into(),
+                id: row.id,
+                expected_revision,
+                data: [(key.into(), value.to_proto().into())].into(),
+            },
+            w.actor, &w.timezone, w.country.as_deref(), false, &[],
+        ).await.unwrap();
+    }
+    let first = rows.rows(goods).unwrap().iter().min_by_key(|row| row.id).unwrap();
+    c.delete(&mut batch, w.actor, first).await.unwrap();
+    batch.commit().await.unwrap();
+    line.id
 }
 async fn years(s: &grpc::Service, w: &Writer, p: &str) {
     let (_, setup) = load(s, p).await;
@@ -667,6 +715,34 @@ async fn purchase(s: &grpc::Service, w: &Writer, p: &str, own: i64) {
                 .all(|v| v.unpaid == amount("0"))
         );
     }
+    overpaid(s, w, p, supplier, own).await;
+}
+// More was paid in advance than the faktúra is for, so the supplier owes us.
+async fn overpaid(s: &grpc::Service, w: &Writer, p: &str, supplier: i64, own: i64) {
+    let (c, _) = load(s, p).await;
+    let bill = insert(s, w, &c, &role(RECEIVED), &[
+        ("Number", text("P4")),
+        ("Issue date", Cell::Temporal("2027-01-04".into())),
+        ("Type code", text("380")),
+        ("Seller", link(supplier)),
+        ("Seller country", text("SK")),
+        ("Buyer", link(own)),
+        ("Currency code", text("EUR")),
+        ("Tax exclusive total", eur("100")),
+        ("Tax inclusive total", eur("100")),
+        ("Prepaid amount", eur("150")),
+        ("Payable amount", eur("-50")),
+    ]).await;
+    let take = api::Request { received: bill, ..command(p, Action::Take) };
+    let document = do_it(s, w, &take).await.ids[0];
+    let booked = do_it(s, w, &api::Request { document, ..command(p, Action::Book) }).await;
+    let mut entries = booked.posting.unwrap().rows.into_iter()
+        .map(|r| (r.amount.unwrap().amount, r.side)).collect::<Vec<_>>();
+    entries.sort();
+    assert_eq!(entries, [("100.00".into(), 1), ("150.00".into(), 2), ("50.00".into(), 1)]);
+    let view = do_it(s, w, &command(p, Action::Dashboard)).await;
+    let state = view.states.iter().find(|v| v.document == document).unwrap();
+    assert_eq!(state.unpaid, amount("-50"));
 }
 async fn deposit(s: &grpc::Service, w: &Writer, p: &str) {
     let (c, setup) = load(s, p).await;
