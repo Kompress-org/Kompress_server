@@ -285,7 +285,20 @@ async fn receive_preset(pool: PgPool) {
         question(&answered, "vat").value,
         Some(Cell::Decimal(dec!(19)).to_proto())
     );
-    let result = f.allow(&pieces, &answered).await.unwrap();
+    let price = Cell::Money(common::iso_money::money_from_strings("EUR", "1.10").unwrap());
+    pieces.answers[0].typed.push(api::Typed {
+        target: receipt.key.clone(),
+        column: receipt.pairs[2].column.as_ref().unwrap().id,
+        value: Some(price.to_proto()),
+    });
+    let typed = f.preview(&pieces).await.unwrap();
+    assert_ne!(typed.digest, answered.digest);
+    assert_eq!(
+        target(&typed, &receipt.key).cells[2].after,
+        Some(price.to_proto())
+    );
+    let result = f.allow(&pieces, &typed).await.unwrap();
+    assert_eq!(data(&f, &result, receipt).await[column(receipt, 2)], "1.10");
     assert!(result.rows.iter().all(|r| r.table != item.table));
 }
 

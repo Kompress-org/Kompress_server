@@ -1,5 +1,5 @@
 use super::data::Store;
-use super::evaluate::{Eval, Values, fit};
+use super::evaluate::{Eval, Values, fit, input};
 use super::select::{Memory, Selection};
 use super::sources::Scope;
 use super::*;
@@ -155,6 +155,19 @@ impl Plan {
                         && !row.targets.iter().any(|t| {
                             t.needs_choice || t.cells.iter().any(|cell| cell.missing)
                         });
+                }
+                for typed in &answer.typed {
+                    if let Some(value) = &typed.value
+                        && !input(value, None)?.is_empty()
+                        && !row.targets.iter().any(|target| {
+                            target.key == typed.target && target.row == 0
+                                && target.cells.iter().any(|cell| {
+                                    cell.column.as_ref().is_some_and(|c| c.id == typed.column)
+                                })
+                        })
+                    {
+                        return Err(invalid());
+                    }
                 }
                 plan.review.rows.push(row);
             }
@@ -351,7 +364,18 @@ impl Plan {
             let expr = need(&pair.value)?;
             let before = old.map(|r| r.read(column)).transpose()?;
             let next = matches!(&expr.kind, Some(api::value::Kind::Ask(ask)) if ask.suggest_next);
-            let after = if next && before.as_ref().is_some_and(|v| !v.is_empty()) {
+            let typed = eval.answer.typed.iter()
+                .find(|t| t.target == target.key && t.column == column.id)
+                .and_then(|t| t.value.as_ref())
+                .map(|v| input(v, Some(mapping)))
+                .transpose()?
+                .filter(|v| !v.is_empty());
+            let after = if let Some(value) = typed {
+                if old.is_some() || relation.links.contains_key(&column.id) {
+                    return Err(invalid());
+                }
+                fit(value, mapping)?
+            } else if next && before.as_ref().is_some_and(|v| !v.is_empty()) {
                 before.clone().ok_or_else(invalid)?
             } else {
                 fit(eval.value(expr, Some(column)).await?, mapping)?

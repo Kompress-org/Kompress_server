@@ -185,6 +185,13 @@ async fn receive(pool: PgPool) {
     second.answers[0].main_rows = vec![existing];
     let linked = f.preview(&second).await.unwrap();
     let difference = quantity(target(&linked, "receipt"));
+    let mut typed = second.clone();
+    typed.answers[0].typed.push(api::Typed {
+        target: "receipt".into(),
+        column: difference.column.as_ref().unwrap().id,
+        value: Some(Cell::Decimal(dec!(51)).to_proto()),
+    });
+    assert_eq!(f.preview(&typed).await.unwrap_err().code(), Code::InvalidArgument);
     assert_eq!(difference.state(), api::CellState::Different);
     assert!(!difference.accepted);
     assert_eq!(difference.before, Some(Cell::Decimal(dec!(48)).to_proto()));
