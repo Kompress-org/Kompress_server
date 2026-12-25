@@ -114,11 +114,21 @@ pub(super) async fn save(
     .execute(&mut *c)
     .await
     .map_err(crate::error::database)?;
+    guard(c, id, refs).await?;
+    Ok(s)
+}
+
+pub(super) async fn release(c: &mut PgConnection, id: i64) -> Result<()> {
     sqlx::query("DELETE FROM workflow_columns WHERE schema_id=$1")
         .bind(id)
         .execute(&mut *c)
         .await
         .map_err(crate::error::database)?;
+    Ok(())
+}
+
+async fn guard(c: &mut PgConnection, id: i64, refs: References) -> Result<()> {
+    release(c, id).await?;
     sqlx::query(
         "INSERT INTO workflow_columns (schema_id,column_id) SELECT $1,unnest($2::bigint[])",
     )
@@ -127,28 +137,61 @@ pub(super) async fn save(
     .execute(c)
     .await
     .map_err(crate::error::database)?;
-    Ok(s)
+    Ok(())
 }
+
+pub(super) async fn restore(c: &mut PgConnection, ctx: ModuleContext<'_>) -> Result<()> {
+    let Some(mut s) = stored(c, ctx.schema_id).await? else {
+        return Ok(());
+    };
+    let catalog = Catalog::load(c, ctx.profile_name).await?;
+    let refs = match bind(&catalog, &mut s, Mode::Resolve) {
+        Ok(refs) => refs,
+        Err(_) => {
+            s.confirmed = false;
+            let refs = setup::resolve_fields(&catalog, &mut s).ok_or_else(invalid)?;
+            sqlx::query("UPDATE workflow_settings SET settings = $2 WHERE schema_id = $1")
+                .bind(ctx.schema_id)
+                .bind(sqlx::types::Json(&s))
+                .execute(&mut *c)
+                .await
+                .map_err(crate::error::database)?;
+            refs
+        }
+    };
+    guard(c, ctx.schema_id, refs).await
+}
+
+async fn stored(c: &mut PgConnection, id: i64) -> Result<Option<api::Settings>> {
+    sqlx::query_scalar::<_, sqlx::types::Json<api::Settings>>(
+        "SELECT settings FROM workflow_settings WHERE schema_id=$1",
+    )
+    .bind(id)
+    .fetch_optional(c)
+    .await
+    .map(|s| s.map(|v| v.0))
+    .map_err(crate::error::database)
+}
+
 pub(super) async fn capture(
     c: &mut PgConnection,
     id: i64,
     mode: Mode,
 ) -> Result<Option<api::Settings>> {
-    let Some(sqlx::types::Json(mut s)) = sqlx::query_scalar::<_, sqlx::types::Json<api::Settings>>(
-        "SELECT settings FROM workflow_settings WHERE schema_id=$1",
-    )
-    .bind(id)
-    .fetch_optional(&mut *c)
-    .await
-    .map_err(crate::error::database)?
-    else {
+    let Some(mut s) = stored(c, id).await? else {
         return Ok(None);
     };
     let profile = crate::catalog::repo::profiles::name_by_id(&mut *c, id)
         .await
         .map_err(crate::error::database)?
         .ok_or_else(invalid)?;
-    bind(&Catalog::load(c, &profile).await?, &mut s, mode)?;
+    let catalog = Catalog::load(c, &profile).await?;
+    if let Err(e) = bind(&catalog, &mut s, mode) {
+        if s.confirmed || mode == Mode::Portable {
+            return Err(e);
+        }
+        setup::resolve_fields(&catalog, &mut s).ok_or_else(invalid)?;
+    }
     Ok(Some(s))
 }
 #[derive(Serialize)]

@@ -49,6 +49,20 @@ impl Capability for WorkflowCapability {
     fn profile_blueprint(&self) -> Option<Self> {
         Some(*self)
     }
+    async fn validate_deactivation(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        ctx: ModuleContext<'_>,
+    ) -> Result<()> {
+        blueprint::release(tx, ctx.schema_id).await
+    }
+    async fn enabled(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        ctx: ModuleContext<'_>,
+    ) -> Result<()> {
+        blueprint::restore(tx, ctx).await
+    }
     async fn profile_copy(
         &self,
         tx: &mut Transaction<'_, Postgres>,

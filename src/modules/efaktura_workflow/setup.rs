@@ -191,6 +191,11 @@ fn definitions(p: &str, s: &api::Settings) -> Result<Vec<Definition>> {
 }
 pub(super) fn preset(catalog: &Catalog) -> Option<api::Settings> {
     let mut s: api::Settings = serde_json::from_str(include_str!("erp.json")).ok()?;
+    resolve_fields(catalog, &mut s)?;
+    Some(s)
+}
+
+pub(super) fn resolve_fields(catalog: &Catalog, s: &mut api::Settings) -> Option<References> {
     let mut b = catalog.binder(Mode::Resolve);
     for t in [
         &mut s.orders,
@@ -202,7 +207,9 @@ pub(super) fn preset(catalog: &Catalog) -> Option<api::Settings> {
     .into_iter()
     .flatten()
     {
-        let _ = b.table(t);
+        if b.table(t).is_err() {
+            t.id = 0;
+        }
     }
     let a = s.starter.as_mut()?;
     let h = s.warehouse.as_mut()?;
@@ -244,9 +251,13 @@ pub(super) fn preset(catalog: &Catalog) -> Option<api::Settings> {
         if let Some(t) = &mut c.table {
             let _ = b.table(t);
         }
-        let _ = b.column(c);
+        if b.column(c).is_err() && c.id != 0 {
+            // A replacement with the same name needs an explicit choice.
+            c.id = 0;
+            c.name.clear();
+        }
     }
-    Some(s)
+    Some(b.refs)
 }
 pub(super) async fn install(
     service: &grpc::Service,
