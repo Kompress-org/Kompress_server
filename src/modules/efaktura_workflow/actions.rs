@@ -246,7 +246,18 @@ pub(super) async fn attempt(
         Action::AddRate => access(&[RULES], &[INSERT])?,
         _ => return Err(invalid()),
     }
-    let data = c.snapshot(conn, who, &reads, &writes).await?;
+    let data = match c.snapshot(conn, who, &reads, &writes).await {
+        Err(e) if a == Action::Dashboard && e.code() == tonic::Code::PermissionDenied => {
+            // A year reader can still see the order list and its own live
+            // projections. No underlying invoice records are loaded here.
+            let links = c.get(&role(ORDERS))?.id;
+            let data = c
+                .snapshot(conn, who, &[links, need(&s.orders)?.id].into(), &[])
+                .await?;
+            return documents::year_view(&c, &s, &data, links);
+        }
+        other => other?,
+    };
     let mut x = Run {
         c,
         data,

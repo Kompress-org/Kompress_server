@@ -299,3 +299,49 @@ pub(super) fn pay(x: &mut Run<'_>) -> Result<()> {
     }
     Ok(())
 }
+
+pub(super) fn year_view(
+    c: &Catalog,
+    s: &api::Settings,
+    data: &Data,
+    links: i64,
+) -> Result<api::Result> {
+    let mut out = api::Result::default();
+    let starter = need(&s.starter)?;
+    for order in data.rows(need(&s.orders)?.id)? {
+        let mut state = State {
+            order: order.id,
+            label: order
+                .read(
+                    starter
+                        .sales_reference
+                        .as_ref()
+                        .unwrap_or(need(&starter.number)?),
+                )?
+                .to_string(),
+            phase: Phase::NewOrder.into(),
+            ..Default::default()
+        };
+        for row in data.rows(links)? {
+            if c.read(row, "Order")?.link_id() != Some(order.id)
+                || c.read(row, "Final")? != Cell::Boolean(true)
+            {
+                continue;
+            }
+            let value = c.read(row, "Status")?;
+            state.status = value.to_string();
+            state.phase = match status(value)? {
+                Status::Draft | Status::Locked => Phase::Draft,
+                Status::Waiting => Phase::Waiting,
+                Status::Issued => Phase::Issued,
+                Status::Refused => Phase::Refused,
+            }
+            .into();
+            let counted = amount(c.read(row, "Counted amount")?)
+                .map_or_else(String::new, |v| format!("{} {}", v.amount, v.currency));
+            state.label = format!("{} · {} · {}", state.label, c.read(row, "Number")?, counted);
+        }
+        out.states.push(state);
+    }
+    Ok(out)
+}
