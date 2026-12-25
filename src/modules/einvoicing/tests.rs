@@ -2571,7 +2571,7 @@ pub(super) mod database {
         use crate::modules::accounting;
 
         let mut tx = db.begin().await.unwrap();
-        let schema_id = service::require_enabled(&mut tx, PROFILE).await.unwrap();
+        let schema_id = crate::catalog::repo::profiles::id_by_name(&mut *tx, PROFILE).await.unwrap().unwrap();
         // The XML fixture already created this profile. A table default cannot initialize its books.
         crate::capabilities::runtime::configuration::set_accounting_currency(&mut tx, schema_id, "EUR")
             .await.unwrap();
