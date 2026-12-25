@@ -23,6 +23,7 @@ mod protocol;
 mod providers;
 mod received;
 mod review;
+pub(crate) mod schema;
 mod service;
 mod storage;
 mod transport;

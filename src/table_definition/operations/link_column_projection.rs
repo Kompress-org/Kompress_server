@@ -497,6 +497,11 @@ async fn resolve_source_column(
     })?;
     let field_type = crate::table_definition::models::decode_field_type(&row.field_type, "field_type")
         .map_err(row_error)?;
+    if field_type == FieldType::EinvoiceStatus && (projection.overridable || projection.required
+        || projection.mode != common::proto::kompress::table_definition::LinkMode::Lookup)
+    {
+        return Err(Status::invalid_argument("Invoice status can only be shown through a read-only LOOKUP."));
+    }
     if !is_projection_source_type(&field_type) {
         return Err(crate::i18n::status_args(
             tonic::Code::InvalidArgument,

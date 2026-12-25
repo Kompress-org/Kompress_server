@@ -395,7 +395,7 @@ pub fn column_semantics(field_type: &FieldType, generated_from: Option<&str>) ->
         || matches!(field_type, FieldType::CompanySource | FieldType::ChildReference);
     // A phone extension is typed by the user; every other companion is
     // derived from its parent's value.
-    let read_only = generated && !matches!(field_type, FieldType::PhoneExtension | FieldType::CompanySource);
+    let read_only = *field_type == FieldType::EinvoiceStatus || generated && !matches!(field_type, FieldType::PhoneExtension | FieldType::CompanySource);
     ColumnSemantics {
         generated,
         read_only,

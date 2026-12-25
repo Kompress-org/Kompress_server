@@ -237,7 +237,7 @@ async fn prepare(
         Operation::Check(actor) => row_lifecycle::freeze_for_check(tx, profile, &root.table_name, record_id, actor).await?,
         Operation::Send => storage::lock_source(tx, root.table_id, record_id).await?.1,
     };
-    let delivery = storage::record_delivery(tx, schema_id, root.table_id, record_id).await?;
+    let delivery = storage::record_delivery(tx, schema_id, root.table_id, record_id, true).await?;
     let template = select_layout(tx, schema_id, &mut channel, record_id, template).await?;
     let (_, format) = storage::load_format(tx, &channel.format).await?;
     let source_table_ids: Vec<_> = template.scopes.iter().flat_map(|scope| {

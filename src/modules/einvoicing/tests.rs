@@ -275,6 +275,58 @@ pub(super) mod database {
     }
 
     #[sqlx::test(migrations = false)]
+    async fn counted_amount_signs_and_foreign_corrections(pool: sqlx::PgPool) {
+        let (db, _) = setup(&pool, &[]).await;
+        build_preset(&db).await;
+        for table in ["einvoices", "received_invoices"] {
+            for (kind, gross, counted) in [("380", "100", "100.00"), ("381", "20", "-20.00"), ("384", "100", "0.00")] {
+                let id = insert(&db, PROFILE, table, &[
+                    ("Number", kind), ("Type code", kind), ("Currency code", "EUR"),
+                    ("Seller country", "SK"), ("Tax inclusive total", gross),
+                ]).await;
+                assert_eq!(values(&db, PROFILE, table, id, &["Counted amount"]).await, [counted]);
+            }
+        }
+        let foreign = insert(&db, PROFILE, RECEIVED, &[
+            ("Number", "AT-384"), ("Type code", "384"), ("Currency code", "EUR"),
+            ("Seller country", "AT"), ("Tax inclusive total", "100"),
+        ]).await;
+        assert_eq!(values(&db, PROFILE, RECEIVED, foreign, &["Counted amount"]).await, [""]);
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn yearly_lookup_reads_global_invoice_status(pool: sqlx::PgPool) {
+        let (db, writer) = setup(&pool, &[]).await;
+        import_blueprint(&db, "global", presets::SK_EFAKTURA, writer.actor).await;
+        let invoice = fill_invoice(&db, "global", "2020123456").await;
+        crate::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
+            profile_name: PROFILE.into(),
+            table_name: "invoices_for_year".into(),
+            columns: vec![
+                td::ColumnDefinition { name: "Bill".into(), field_type: "link(einvoices)".into(), ..Default::default() },
+                td::ColumnDefinition {
+                    name: "Current status".into(),
+                    linked_value: Some(td::LinkedValueDefinition {
+                        link_column: "Bill".into(), source_column: "Status".into(),
+                        mode: td::LinkMode::Lookup.into(), ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }).await.unwrap();
+        let link = insert(&db, PROFILE, "invoices_for_year", &[("Bill", &invoice.to_string())]).await;
+        let status = async || values(&db, PROFILE, "invoices_for_year", link, &["Current status"]).await;
+        assert_eq!(status().await, ["draft"]);
+        let mut tx = db.begin().await.unwrap();
+        crate::tables_data::operations::row_lifecycle::freeze_for_check(
+            &mut tx, "global", "einvoices", invoice, Some(writer.actor),
+        ).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(status().await, ["locked"]);
+    }
+
+    #[sqlx::test(migrations = false)]
     async fn one_account_routes_each_document_type_to_its_own_layout(pool: sqlx::PgPool) {
         let (db, _) = setup(&pool, &[]).await;
         build_preset(&db).await;
@@ -1608,9 +1660,13 @@ pub(super) mod database {
             .bind(reservation.id).execute(&mut *connection).await.unwrap();
         drop(connection);
         assert_eq!(check().await.unwrap().delivery_state(), RecordDelivery::Refused);
+        let status = async || values(&db, PROFILE, "einvoices", record_id, &["Status"]).await;
+        assert_eq!(status().await, ["refused"]);
         unlock(&db, PROFILE, "einvoices", record_id, revision().await, actor, "", None, "", true).await.unwrap();
+        assert_eq!(status().await, ["draft"]);
         type_over(&db, "einvoices", record_id, &[("Note", "fixed again")]).await;
         let checked = check().await.unwrap();
+        assert_eq!(status().await, ["locked"]);
         assert!(checked.can_send);
         assert_eq!(checked.delivery_state(), RecordDelivery::None);
         // Someone changed and locked the record again after the earlier review.

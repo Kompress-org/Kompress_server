@@ -33,6 +33,42 @@ impl Capability for EinvoicingCapability {
         )
     }
 
+    fn column_types(&self) -> &'static [crate::column_types::registry::ColumnTypeSpec] {
+        super::schema::COLUMN_TYPES
+    }
+
+    fn storage_type(&self, field_type: &common::field_type::FieldType) -> Option<crate::column_types::storage::Storage> {
+        (*field_type == common::field_type::FieldType::EinvoiceStatus)
+            .then_some(crate::column_types::storage::Storage::Text)
+    }
+
+    fn validation_type(&self, field_type: &common::field_type::FieldType) -> Option<crate::column_types::storage::Storage> {
+        self.storage_type(field_type)
+    }
+
+    fn validate_declarations(&self, columns: &[crate::table_definition::models::ColumnDeclaration]) -> Result<(), Status> {
+        for column in columns {
+            if column.field_type == common::field_type::FieldType::EinvoiceStatus && (column.required || column.unique) {
+                return Err(Status::invalid_argument("The live invoice status cannot be required or unique."));
+            }
+        }
+        Ok(())
+    }
+
+    async fn row_input(
+        &self,
+        _connection: &mut sqlx::PgConnection,
+        input: &mut crate::capabilities::RowInput<'_, ()>,
+    ) -> Result<(), Status> {
+        if input.columns.iter().any(|column| {
+            column.field_type == common::field_type::FieldType::EinvoiceStatus
+                && input.data.contains_key(&column.name)
+        }) {
+            return Err(Status::invalid_argument("Invoice status is read-only."));
+        }
+        Ok(())
+    }
+
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
         Some(sqlx::migrate!("./migrations/modules/einvoicing"))
     }

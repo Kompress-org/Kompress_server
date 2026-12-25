@@ -42,10 +42,8 @@ extra fields empty.
 
 1. Create a new `380` invoice for the same seller, buyer and currency.
    Enter the full goods or services as positive lines.
-2. Enter the receipt’s **Number** under **Original invoice number**.
-   If entering **Original issue date**, use the receipt’s issue date.
-   For each additional receipt, add one `einvoice_references` row linked
-   through **Invoice** to the final invoice. List each receipt once.
+2. For each receipt add one `einvoice_references` row linked to the final
+   invoice. Set **Purpose** to `advance` and select **Original invoice**.
 3. For each portion you deduct, add one `einvoice_lines` row per receipt
    and VAT category and rate. Use **Quantity** `-1`, **Price base quantity**
    `1` and a positive **Unit price** equal to that net portion. Link
@@ -77,7 +75,7 @@ checked separately. Enter deduction lines manually.
 
 ## Credit a receipt or a final invoice
 
-Use **Original invoice** on the credit note to select one accepted invoice
+Use **Original invoice** in `einvoice_references` with **Purpose** `change` to select one accepted invoice
 in the same profile. Its number must identify one local original for the
 seller. The seller, buyer and currency must match. The original issue date
 may be omitted. If supplied, it must match. Resolve competing deliveries

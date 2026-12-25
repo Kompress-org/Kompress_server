@@ -8,7 +8,7 @@ use super::{
 use crate::db::DatabaseContext;
 use crate::digest::sha256_hex;
 use crate::tables_data::write_transaction;
-use crate::modules::einvoicing::{postman, presets, received, service, storage};
+use crate::modules::einvoicing::{postman, received, service, storage};
 use common::proto::kompress::einvoicing as api;
 use digital_postman::IPOSTAR_ENDPOINT;
 use invoices::{Case, invoice};
@@ -182,7 +182,13 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
                     Sent, false, None, true).await, None);
                 let before = evidence().await;
                 assert!(!before.evidence_json.is_empty() && !before.receipt_xml.is_empty());
+                let status = async || super::values(&db, PROFILE, "einvoices", id, &["Status", "row_revision"]).await;
+                let delivered = status().await;
+                assert_eq!(delivered[0], "delivered");
                 assert_eq!(apply(Sent, Some(MlsStatus::Rejected)).await, None);
+                let refused = status().await;
+                assert_eq!(refused[0], "refused by buyer");
+                assert_eq!(delivered[1], refused[1]);
                 let after = evidence().await;
                 assert_eq!(after.history[0].mls(), api::MlsStatus::Rejected);
                 assert_eq!(after.evidence_json, before.evidence_json);

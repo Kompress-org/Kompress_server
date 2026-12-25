@@ -202,9 +202,10 @@ fn decode(settings: &BlueprintSettings) -> Result<Configuration, Status> {
 async fn capture(connection: &mut PgConnection, schema_id: i64) -> Result<Configuration, Status> {
     let channels = storage::list_channels(&mut *connection, schema_id).await?;
     let mut formats: Vec<PortableFormat> = Vec::new();
-    for name in channels.iter().flat_map(|channel| {
+    let names: Vec<_> = channels.iter().flat_map(|channel| {
         std::iter::once(&channel.format).chain(channel.layouts.iter().map(|layout| &layout.format))
-    }) {
+    }).collect();
+    for name in names {
         if formats.iter().any(|format| format.name.eq_ignore_ascii_case(name)) {
             continue;
         }

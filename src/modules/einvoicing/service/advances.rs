@@ -278,7 +278,7 @@ pub(super) async fn plan(
     )
     .bind(schema).bind(channel.id)
     .bind(references.keys().cloned().collect::<Vec<_>>())
-    .fetch_all(connection).await.map_err(crate::error::database)?;
+    .fetch_all(&mut *connection).await.map_err(crate::error::database)?;
     let mut expected = Vec::new();
     for original in originals {
         let status = DeliveryStatus::parse(&original.status)?;
@@ -327,6 +327,10 @@ impl Plan {
         submission: i64,
         sandbox: bool,
     ) -> Result<Option<Issue>, Status> {
+        if self.issued.is_none() && sandbox {
+            sqlx::query("UPDATE einvoicing_deliveries SET advance_sandbox = TRUE WHERE schema_id = $1 AND id = $2")
+                .bind(schema).bind(submission).execute(&mut *connection).await.map_err(crate::error::database)?;
+        }
         if let Some(key) = &self.issued {
             let result = sqlx::query(
                 "UPDATE einvoicing_deliveries SET billing_key = $3, advance_sandbox = $4, is_advance = $5

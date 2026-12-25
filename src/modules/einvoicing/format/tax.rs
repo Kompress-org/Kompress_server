@@ -55,7 +55,7 @@ pub(super) fn check(document: &XmlElement, issues: &mut Vec<Issue>) -> Deadline 
     let root = Node(document);
     let Some(kind) = DocumentType::of(document).filter(|_| domestic_supplier(root)) else {
         return Deadline::AsConfigured;
-    }
+    };
     currency(root, issues);
     let point = root.children(CBC, "TaxPointDate").next();
     let issued = root.value("IssueDate").ok().and_then(|value| value.parse::<Date>().ok());

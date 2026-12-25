@@ -123,15 +123,18 @@ pub(super) async fn get_record_status(
                     "SELECT table_kind = 'dynamic',
                             EXISTS (SELECT 1 FROM profile_modules WHERE scope_name = $2 AND module_id = $3)
                      FROM table_definitions WHERE id = $1",
-                ).bind(table_id).bind(&args.profile_name).bind(crate::modules::einvoicing::ID)
+                ).bind(table_id).bind(&source.schema).bind(crate::modules::einvoicing::ID)
                     .fetch_one(&mut *tx).await.map_err(internal)?;
                 result.dynamic = dynamic;
                 if invoicing {
                     let delivery = crate::modules::einvoicing::record_delivery(
-                        &mut tx, source.schema_id, table_id, id,
+                        &mut tx, source.schema_id, table_id, id, false,
                     ).await?;
-                    result.delivery_state = delivery.state.into();
-                    attempt = Some(delivery);
+                    let badge = crate::modules::einvoicing::schema::badge(state.into(), delivery.state);
+                    result.delivery_state = badge.into();
+                    if badge == delivery.state {
+                        attempt = Some(delivery);
+                    }
                 }
             }
             result.row_revision = row.0;

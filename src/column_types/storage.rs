@@ -88,7 +88,8 @@ fn core(field_type: &FieldType) -> Option<Storage> {
         | FieldType::RawDateTime(_)
         | FieldType::Time(_)
         | FieldType::Duration(_) => Storage::Temporal(TemporalType::try_from(field_type).ok()?),
-        FieldType::Accounting(_)
+        FieldType::EinvoiceStatus
+        | FieldType::Accounting(_)
         | FieldType::BankReconciliation(_)
         | FieldType::Eshop(_)
         | FieldType::ExchangeRates(_)

@@ -78,6 +78,7 @@ CREATE TABLE einvoicing_deliveries (
     retried BOOLEAN NOT NULL DEFAULT FALSE,
     route JSONB NOT NULL,
     status TEXT NOT NULL,
+    record_delivery INTEGER NOT NULL DEFAULT 0,
     previous_status TEXT,
     resolution_evidence TEXT,
     resolved_by UUID,
@@ -96,6 +97,23 @@ CREATE TABLE einvoicing_deliveries (
     credited_final_id BIGINT REFERENCES einvoicing_deliveries(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+-- This view contains public delivery metadata only. Both the badge and the
+-- live field forget a refusal when its manual lock is released.
+CREATE VIEW einvoicing_current_delivery AS
+SELECT d.id, d.schema_id, d.source_table_id, d.record_id, d.advance_sandbox,
+       CASE WHEN d.status = 'pending' AND d.created_at < clock_timestamp() - INTERVAL '15 minutes' THEN 6
+            WHEN d.status = 'rejected' AND NOT EXISTS (
+                SELECT 1 FROM table_row_locks l
+                WHERE l.schema_id = d.schema_id AND l.table_definition_id = d.source_table_id
+                  AND l.row_id = d.record_id AND l.owner_module = 'manual' AND l.owner_ref = 'freeze'
+                  AND l.locked_at <= d.created_at
+            ) THEN 0
+            ELSE d.record_delivery END AS effective_delivery
+FROM einvoicing_deliveries d WHERE NOT d.retried;
+
+CREATE INDEX einvoicing_current_record_idx ON einvoicing_deliveries (schema_id, source_table_id, record_id, id DESC)
+    WHERE NOT retried;
 
 CREATE INDEX einvoicing_deliveries_record_idx ON einvoicing_deliveries (channel_id, record_id);
 

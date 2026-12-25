@@ -5220,7 +5220,7 @@
           "column": "Electronic address scheme",
           "description": "",
           "enforcement": "overridable",
-          "script": "\"0245\""
+          "script": "(begin \"0245\")"
         }
       ]
     },
@@ -5799,6 +5799,10 @@
           "required": true
         },
         {
+          "field_type": "einvoice_status",
+          "name": "Status"
+        },
+        {
           "field_type": "text",
           "name": "Buyer reference"
         },
@@ -6271,6 +6275,21 @@
             "source_column": "Electronic address scheme"
           },
           "name": "Buyer electronic address scheme"
+        },
+        {
+          "field_type": "money",
+          "name": "Counted amount",
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "default_from_source",
+              "source": {
+                "link_column": "Seller",
+                "source_column": "Currency code"
+              }
+            }
+          }
         }
       ],
       "global": true,
@@ -6329,6 +6348,12 @@
           "description": "",
           "enforcement": "overridable",
           "script": "(steel_related_aggregate \"sum\" \"einvoice_vat\" \"Tax amount\" \"einvoice_vat\")"
+        },
+        {
+          "column": "Counted amount",
+          "description": "",
+          "enforcement": "strict",
+          "script": "(let ((kind (steel_get_column \"Type code\")) (total (steel_get_column \"Tax inclusive total\"))) (if (equal? kind \"384\") (money-mul total 0) (if (or (equal? kind \"381\") (equal? kind \"396\") (equal? kind \"261\")) (money-mul total -1) total)))"
         }
       ],
       "validations": [
@@ -6951,10 +6976,28 @@
         {
           "field_type": "link(einvoice_adresar)",
           "name": "Buyer"
+        },
+        {
+          "field_type": "money",
+          "name": "Counted amount",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "manual"
+            }
+          }
         }
       ],
       "global": true,
-      "name": "received_invoices"
+      "name": "received_invoices",
+      "scripts": [
+        {
+          "column": "Counted amount",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(let ((kind (steel_get_column \"Type code\")) (total (steel_get_column \"Tax inclusive total\"))) (if (equal? kind \"384\") (if (equal? (steel_get_column \"Seller country\") \"SK\") (money-mul total 0) (void)) (if (or (equal? kind \"381\") (equal? kind \"396\") (equal? kind \"261\")) (money-mul total -1) total)))"
+        }
+      ]
     },
     {
       "columns": [

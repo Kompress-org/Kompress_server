@@ -479,6 +479,9 @@ pub(crate) fn validate_target_column(
         )
     })?;
     let column_type = column.field_type.clone();
+    if column_type == FieldType::EinvoiceStatus {
+        return Err("The live invoice status cannot be a formula target.".into());
+    }
     if is_ledger_backed(column) {
         return Err(crate::i18n::text_args(
             "server-template-bd40a155c449",
@@ -675,6 +678,9 @@ pub(crate) async fn validate_related_aggregates(
                 )
             })?;
 
+        if *field_type == FieldType::EinvoiceStatus {
+            return Err(Status::invalid_argument("The live invoice status cannot be used in a formula. Use a LOOKUP."));
+        }
         if matches!(
             *operation,
             AggregateOperation::Sum | AggregateOperation::Min | AggregateOperation::Max
@@ -720,6 +726,9 @@ fn validate_referenced_column_type(
     let columns = table_columns;
 
     if let Some(col_def) = columns.iter().find(|c| c.name == column_name) {
+        if col_def.field_type == FieldType::EinvoiceStatus {
+            return Err(Status::invalid_argument("The live invoice status cannot be used in a formula. Use a LOOKUP."));
+        }
         if is_prohibited_reference_type(&col_def.field_type) {
             return Err(crate::i18n::status_args(
                 tonic::Code::InvalidArgument,

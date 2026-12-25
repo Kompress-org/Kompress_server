@@ -665,61 +665,74 @@ impl RecordAttempt {
     }
 }
 
+#[derive(sqlx::FromRow)]
+struct Attempt {
+    document_sha256: String,
+    status: String,
+    protocol: String,
+    http_status: i32,
+    provider_document_id: String,
+    response: String,
+    summary: Option<Vec<u8>>,
+}
+
+impl Attempt {
+    fn outcome(self) -> Result<(RecordDelivery, String), Status> {
+        let status = DeliveryStatus::parse(&self.status)?;
+        let protocol = Protocol::parse(&self.protocol)?;
+        let tracking = self.summary.as_deref().map(super::postman::decode).transpose()?.unwrap_or_default();
+        let empty = String::new();
+        let (state, reason) = match status {
+            DeliveryStatus::Pending | DeliveryStatus::Submitted => (RecordDelivery::Waiting, empty),
+            DeliveryStatus::Unconfirmed | DeliveryStatus::Failed => (RecordDelivery::Unknown, self.response),
+            DeliveryStatus::Rejected => {
+                let reason = if tracking.failure.is_empty() {
+                    delivery_response(status, protocol, self.http_status, &self.provider_document_id, self.response)
+                } else {
+                    tracking.failure
+                };
+                (RecordDelivery::Refused, reason)
+            }
+            DeliveryStatus::Tested => (RecordDelivery::Tested,
+                if tracking.failure.is_empty() { tracking.mls_reason } else { tracking.failure }),
+            DeliveryStatus::Accepted if tracking.transfer() == api::TransferStatus::Failed =>
+                (RecordDelivery::Undelivered, tracking.failure),
+            DeliveryStatus::Accepted if tracking.mls() == api::MlsStatus::Rejected =>
+                (RecordDelivery::ReceiverRefused, tracking.mls_reason),
+            DeliveryStatus::Accepted if tracking.transfer() == api::TransferStatus::Sent =>
+                (RecordDelivery::Delivered, empty),
+            DeliveryStatus::Accepted => (RecordDelivery::Accepted, empty),
+        };
+        Ok((state, reason))
+    }
+}
+
+const ATTEMPT: &str = "SELECT d.document_sha256, d.status, d.route->>'protocol' AS protocol,
+    d.http_status, d.provider_document_id, d.response,
+    (SELECT summary FROM einvoicing_tracking WHERE delivery_id = d.id ORDER BY id DESC LIMIT 1) AS summary
+    FROM einvoicing_deliveries d";
+
 pub(crate) async fn record_delivery(
     connection: &mut PgConnection,
     schema: i64,
     table: i64,
     record: i64,
+    include_sandbox: bool,
 ) -> Result<RecordAttempt, Status> {
-    #[derive(sqlx::FromRow)]
-    struct Attempt {
-        id: i64,
-        document_sha256: String,
-        status: String,
-        protocol: String,
-        http_status: i32,
-        provider_document_id: String,
-        response: String,
-        summary: Option<Vec<u8>>,
-        expired: bool,
-    }
-
-    let latest = sqlx::query_as::<_, Attempt>(
-        "SELECT id, document_sha256, status, route->>'protocol' AS protocol, http_status, provider_document_id, response,
-                (SELECT summary FROM einvoicing_tracking WHERE delivery_id = d.id ORDER BY id DESC LIMIT 1) AS summary,
-                created_at < clock_timestamp() - INTERVAL '15 minutes' AS expired
-         FROM einvoicing_deliveries d
-         WHERE schema_id = $1 AND source_table_id = $2 AND record_id = $3 AND NOT retried
+    let Some((id, state)) = sqlx::query_as::<_, (i64, i32)>(
+        "SELECT id, effective_delivery FROM einvoicing_current_delivery
+         WHERE schema_id = $1 AND source_table_id = $2 AND record_id = $3
+           AND ($4 OR NOT advance_sandbox)
          ORDER BY id DESC LIMIT 1",
-    ).bind(schema).bind(table).bind(record).fetch_optional(connection).await.map_err(crate::error::database)?;
-    let Some(row) = latest else { return Ok(RecordAttempt::default()) };
-    let status = DeliveryStatus::parse(&row.status)?;
-    let protocol = Protocol::parse(&row.protocol)?;
-    let tracking = row.summary.as_deref().map(super::postman::decode).transpose()?.unwrap_or_default();
-    let empty = String::new();
-    let (state, reason) = match status {
-        DeliveryStatus::Pending if row.expired => (RecordDelivery::Unknown, empty),
-        DeliveryStatus::Pending | DeliveryStatus::Submitted => (RecordDelivery::Waiting, empty),
-        DeliveryStatus::Unconfirmed | DeliveryStatus::Failed => (RecordDelivery::Unknown, row.response),
-        DeliveryStatus::Rejected => {
-            let reason = if tracking.failure.is_empty() {
-                delivery_response(status, protocol, row.http_status, &row.provider_document_id, row.response)
-            } else {
-                tracking.failure
-            };
-            (RecordDelivery::Refused, reason)
-        }
-        DeliveryStatus::Tested => (RecordDelivery::Tested,
-            if tracking.failure.is_empty() { tracking.mls_reason } else { tracking.failure }),
-        DeliveryStatus::Accepted if tracking.transfer() == api::TransferStatus::Failed =>
-            (RecordDelivery::Undelivered, tracking.failure),
-        DeliveryStatus::Accepted if tracking.mls() == api::MlsStatus::Rejected =>
-            (RecordDelivery::ReceiverRefused, tracking.mls_reason),
-        DeliveryStatus::Accepted if tracking.transfer() == api::TransferStatus::Sent =>
-            (RecordDelivery::Delivered, empty),
-        DeliveryStatus::Accepted => (RecordDelivery::Accepted, empty),
+    ).bind(schema).bind(table).bind(record).bind(include_sandbox).fetch_optional(&mut *connection).await.map_err(crate::error::database)? else {
+        return Ok(RecordAttempt::default());
     };
-    Ok(RecordAttempt { id: row.id, state, reason, document_sha256: row.document_sha256 })
+    let state = RecordDelivery::try_from(state).map_err(crate::error::internal)?;
+    let row = sqlx::query_as::<_, Attempt>(sqlx::AssertSqlSafe(format!("{ATTEMPT} WHERE d.id = $1")))
+        .bind(id).fetch_one(connection).await.map_err(crate::error::database)?;
+    let document_sha256 = row.document_sha256.clone();
+    let reason = if state == RecordDelivery::None { String::new() } else { row.outcome()?.1 };
+    Ok(RecordAttempt { id, state, reason, document_sha256 })
 }
 
 fn submission_lock(key: uuid::Uuid, level: RowLockLevel) -> RowLockSpec {
@@ -734,6 +747,11 @@ fn submission_lock(key: uuid::Uuid, level: RowLockLevel) -> RowLockSpec {
 }
 
 pub(super) async fn notify_delivery(connection: &mut PgConnection, id: i64) -> Result<(), Status> {
+    let attempt = sqlx::query_as::<_, Attempt>(sqlx::AssertSqlSafe(format!("{ATTEMPT} WHERE d.id = $1")))
+        .bind(id).fetch_one(&mut *connection).await.map_err(crate::error::database)?;
+    let (state, _) = attempt.outcome()?;
+    sqlx::query("UPDATE einvoicing_deliveries SET record_delivery = $2 WHERE id = $1 AND record_delivery <> $2")
+        .bind(id).bind(state as i32).execute(&mut *connection).await.map_err(crate::error::database)?;
     sqlx::query("SELECT public.notify_record_change(source_table_id, record_id) FROM einvoicing_deliveries WHERE id = $1")
         .bind(id).execute(connection).await.map_err(crate::error::database)?;
     Ok(())
