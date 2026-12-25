@@ -70,15 +70,29 @@ impl Plan {
     /// Existing rows are paired in target order, with children after their parents.
     fn pair<'a>(&self, existing: &[&'a Record]) -> (Vec<Option<&'a Record>>, Vec<&'a Record>) {
         let mut left = existing.to_vec();
-        let paired = self
-            .rows
-            .iter()
-            .map(|row| {
-                let id = row.table.as_ref()?.id;
-                let pos = left.iter().position(|x| x.table == id)?;
-                Some(left.remove(pos))
-            })
-            .collect();
+        let mut paired = vec![None; self.rows.len()];
+        // Reserve exact matches before a new or changed row can take one.
+        for (i, row) in self.rows.iter().enumerate() {
+            let Some(t) = &row.table else { continue };
+            let Some(keys) = self.match_columns.get(&t.id) else { continue };
+            let matched = left.iter().position(|old| {
+                old.table == t.id && keys.iter().all(|id| {
+                    let before = old.cells.get(id).unwrap_or(&Cell::Empty);
+                    before.same_value(row.cells.get(id).unwrap_or(&Cell::Empty))
+                })
+            });
+            if let Some(pos) = matched {
+                paired[i] = Some(left.remove(pos));
+            }
+        }
+        for (slot, row) in paired.iter_mut().zip(&self.rows) {
+            if slot.is_none()
+                && let Some(t) = &row.table
+                && let Some(pos) = left.iter().position(|old| old.table == t.id)
+            {
+                *slot = Some(left.remove(pos));
+            }
+        }
         (paired, left)
     }
     pub fn preview(&self, catalog: &Catalog, existing: &[&Record]) -> Result<Preview> {

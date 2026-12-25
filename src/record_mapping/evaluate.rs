@@ -12,6 +12,7 @@ pub(crate) struct Planned {
 #[derive(Default)]
 pub(crate) struct Plan {
     pub rows: Vec<Planned>,
+    pub match_columns: BTreeMap<i64, Vec<i64>>,
     pub questions: Vec<Question>,
 }
 impl Plan {
