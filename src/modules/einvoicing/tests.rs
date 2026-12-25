@@ -673,6 +673,7 @@ pub(super) mod database {
             "einvoice_lines" | "einvoice_vat" | "einvoice_references" | "einvoice_attachments" => Some("Invoice"),
             "einvoice_credit_note_lines" | "einvoice_credit_note_vat" | "einvoice_credit_note_attachments" => Some("Credit note"),
             "einvoice_correction_attachments" => Some("Correction"),
+            "einvoice_credit_note_references" => Some("Credit note"),
             _ => None,
         };
         let owner = owner.map(|column| common::lifecycle_policy::TableLifecyclePolicy {
@@ -721,6 +722,14 @@ pub(super) mod database {
             copy(name, "Original invoice", name, false);
         }
         for name in ["Tax point date", "Note", "Buyer reference", "Order reference", "Payment ID", "IBAN", "Payment provider ID"] {
+            copy(name, "Original invoice", name, true);
+        }
+        for name in [
+            "Period start", "Period end", "Sales order reference", "Delivery note",
+            "Receipt reference", "Tender reference", "Contract reference", "Delivery location ID",
+            "Delivery name", "Delivery street", "Delivery city", "Delivery postal code",
+            "Delivery country", "Project reference",
+        ] {
             copy(name, "Original invoice", name, true);
         }
         for party in ["Seller", "Buyer"] {
@@ -823,6 +832,20 @@ pub(super) mod database {
                 ("VAT in EUR", "money"),
                 ("Prepaid amount", "money"),
                 ("Payable amount", "money"),
+                ("Period start", "date"),
+                ("Period end", "date"),
+                ("Sales order reference", "text"),
+                ("Delivery note", "text"),
+                ("Receipt reference", "text"),
+                ("Tender reference", "text"),
+                ("Contract reference", "text"),
+                ("Delivery location ID", "text"),
+                ("Delivery name", "text"),
+                ("Delivery street", "text"),
+                ("Delivery city", "text"),
+                ("Delivery postal code", "text"),
+                ("Delivery country", "text"),
+                ("Project reference", "text"),
             ],
         )
         .await;
@@ -858,6 +881,9 @@ pub(super) mod database {
                 ("VAT row", "link(einvoice_vat)"),
                 ("VAT category", "VAT row > VAT category"),
                 ("VAT rate", "VAT row > VAT rate"),
+                ("Order line reference", "text"),
+                ("Period start", "date"),
+                ("Period end", "date"),
             ],
         )
         .await;
@@ -883,6 +909,20 @@ pub(super) mod database {
                 ("VAT in EUR", "money"),
                 ("Prepaid amount", "money"),
                 ("Payable amount", "money"),
+                ("Period start", "date"),
+                ("Period end", "date"),
+                ("Sales order reference", "text"),
+                ("Delivery note", "text"),
+                ("Receipt reference", "text"),
+                ("Tender reference", "text"),
+                ("Contract reference", "text"),
+                ("Delivery location ID", "text"),
+                ("Delivery name", "text"),
+                ("Delivery street", "text"),
+                ("Delivery city", "text"),
+                ("Delivery postal code", "text"),
+                ("Delivery country", "text"),
+                ("Delivery date", "date"),
             ],
         )
         .await;
@@ -915,6 +955,9 @@ pub(super) mod database {
                 ("VAT row", "link(einvoice_credit_note_vat)"),
                 ("VAT category", "VAT row > VAT category"),
                 ("VAT rate", "VAT row > VAT rate"),
+                ("Order line reference", "text"),
+                ("Period start", "date"),
+                ("Period end", "date"),
             ],
         )
         .await;
@@ -945,6 +988,11 @@ pub(super) mod database {
             ("MIME type", "text"),
             ("Content", "text"),
             ("URI", "text"),
+        ]).await;
+        create_table(db, "einvoice_credit_note_references", &[
+            ("Credit note", "link(einvoice_credit_notes)"),
+            ("Original invoice number", "text"),
+            ("Original issue date", "date"),
         ]).await;
         require_currency(db, "einvoices").await;
         require_currency(db, "einvoice_credit_notes").await;

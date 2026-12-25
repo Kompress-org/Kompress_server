@@ -2,6 +2,7 @@
 use super::{node, repeat, xml_api};
 
 mod attachments;
+mod references;
 
 type Mapping = xml_api::XmlMapping;
 type Node = xml_api::XmlMappingNode;
@@ -55,5 +56,6 @@ pub(super) fn extend(mut mapping: Mapping) -> Mapping {
         other => panic!("unknown document table {other}"),
     };
     attachments::add(&mut mapping, doc);
+    references::add(&mut mapping, doc);
     mapping
 }

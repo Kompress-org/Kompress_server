@@ -918,8 +918,20 @@
             "path": "cbc:BuyerReference"
           },
           {
+            "column": "Period start",
+            "path": "cac:InvoicePeriod/cbc:StartDate"
+          },
+          {
+            "column": "Period end",
+            "path": "cac:InvoicePeriod/cbc:EndDate"
+          },
+          {
             "column": "Order reference",
             "path": "cac:OrderReference/cbc:ID"
+          },
+          {
+            "column": "Sales order reference",
+            "path": "cac:OrderReference/cbc:SalesOrderID"
           },
           {
             "column": "Original invoice number",
@@ -928,6 +940,22 @@
           {
             "column": "Original issue date",
             "path": "cac:BillingReference/cac:InvoiceDocumentReference/cbc:IssueDate"
+          },
+          {
+            "column": "Delivery note",
+            "path": "cac:DespatchDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Receipt reference",
+            "path": "cac:ReceiptDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Tender reference",
+            "path": "cac:OriginatorDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Contract reference",
+            "path": "cac:ContractDocumentReference/cbc:ID"
           },
           {
             "column": "Correction",
@@ -958,6 +986,10 @@
           {
             "column": "URI",
             "path": "cac:AdditionalDocumentReference/cac:Attachment/cac:ExternalReference/cbc:URI"
+          },
+          {
+            "column": "Project reference",
+            "path": "cac:ProjectReference/cbc:ID"
           },
           {
             "column": "Seller electronic address",
@@ -1067,6 +1099,30 @@
           {
             "column": "Delivery date",
             "path": "cac:Delivery/cbc:ActualDeliveryDate"
+          },
+          {
+            "column": "Delivery location ID",
+            "path": "cac:Delivery/cac:DeliveryLocation/cbc:ID"
+          },
+          {
+            "column": "Delivery street",
+            "path": "cac:Delivery/cac:DeliveryLocation/cac:Address/cbc:StreetName"
+          },
+          {
+            "column": "Delivery city",
+            "path": "cac:Delivery/cac:DeliveryLocation/cac:Address/cbc:CityName"
+          },
+          {
+            "column": "Delivery postal code",
+            "path": "cac:Delivery/cac:DeliveryLocation/cac:Address/cbc:PostalZone"
+          },
+          {
+            "column": "Delivery country",
+            "path": "cac:Delivery/cac:DeliveryLocation/cac:Address/cac:Country/cbc:IdentificationCode"
+          },
+          {
+            "column": "Delivery name",
+            "path": "cac:Delivery/cac:DeliveryParty/cac:PartyName/cbc:Name"
           },
           {
             "column": "Payment means",
@@ -1221,6 +1277,18 @@
             "via_column": "Invoice"
           },
           {
+            "column": "Period start",
+            "path": "cac:InvoiceLine/cac:InvoicePeriod/cbc:StartDate"
+          },
+          {
+            "column": "Period end",
+            "path": "cac:InvoiceLine/cac:InvoicePeriod/cbc:EndDate"
+          },
+          {
+            "column": "Order line reference",
+            "path": "cac:InvoiceLine/cac:OrderLineReference/cbc:LineID"
+          },
+          {
             "column": "Item",
             "path": "cac:InvoiceLine/cac:Item/cbc:Name"
           },
@@ -1312,8 +1380,20 @@
             "path": "cbc:BuyerReference"
           },
           {
+            "column": "Period start",
+            "path": "cac:InvoicePeriod/cbc:StartDate"
+          },
+          {
+            "column": "Period end",
+            "path": "cac:InvoicePeriod/cbc:EndDate"
+          },
+          {
             "column": "Order reference",
             "path": "cac:OrderReference/cbc:ID"
+          },
+          {
+            "column": "Sales order reference",
+            "path": "cac:OrderReference/cbc:SalesOrderID"
           },
           {
             "column": "Original invoice number",
@@ -1322,6 +1402,32 @@
           {
             "column": "Original issue date",
             "path": "cac:BillingReference/cac:InvoiceDocumentReference/cbc:IssueDate"
+          },
+          {
+            "column": "Credit note",
+            "direction": "export",
+            "path": "cac:BillingReference[2]",
+            "repeat_table": "einvoice_credit_note_references"
+          },
+          {
+            "column": "Original invoice number",
+            "path": "cac:BillingReference[2]/cac:InvoiceDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Original issue date",
+            "path": "cac:BillingReference[2]/cac:InvoiceDocumentReference/cbc:IssueDate"
+          },
+          {
+            "column": "Delivery note",
+            "path": "cac:DespatchDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Receipt reference",
+            "path": "cac:ReceiptDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Contract reference",
+            "path": "cac:ContractDocumentReference/cbc:ID"
           },
           {
             "column": "Credit note",
@@ -1352,6 +1458,10 @@
           {
             "column": "URI",
             "path": "cac:AdditionalDocumentReference/cac:Attachment/cac:ExternalReference/cbc:URI"
+          },
+          {
+            "column": "Tender reference",
+            "path": "cac:OriginatorDocumentReference/cbc:ID"
           },
           {
             "column": "Seller electronic address",
@@ -1457,6 +1567,34 @@
             "column": "Buyer registration id",
             "direction": "export",
             "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
+          },
+          {
+            "column": "Delivery date",
+            "path": "cac:Delivery/cbc:ActualDeliveryDate"
+          },
+          {
+            "column": "Delivery location ID",
+            "path": "cac:Delivery/cac:DeliveryLocation/cbc:ID"
+          },
+          {
+            "column": "Delivery street",
+            "path": "cac:Delivery/cac:DeliveryLocation/cac:Address/cbc:StreetName"
+          },
+          {
+            "column": "Delivery city",
+            "path": "cac:Delivery/cac:DeliveryLocation/cac:Address/cbc:CityName"
+          },
+          {
+            "column": "Delivery postal code",
+            "path": "cac:Delivery/cac:DeliveryLocation/cac:Address/cbc:PostalZone"
+          },
+          {
+            "column": "Delivery country",
+            "path": "cac:Delivery/cac:DeliveryLocation/cac:Address/cac:Country/cbc:IdentificationCode"
+          },
+          {
+            "column": "Delivery name",
+            "path": "cac:Delivery/cac:DeliveryParty/cac:PartyName/cbc:Name"
           },
           {
             "column": "Tax total",
@@ -1590,6 +1728,18 @@
             "via_column": "Credit note"
           },
           {
+            "column": "Period start",
+            "path": "cac:CreditNoteLine/cac:InvoicePeriod/cbc:StartDate"
+          },
+          {
+            "column": "Period end",
+            "path": "cac:CreditNoteLine/cac:InvoicePeriod/cbc:EndDate"
+          },
+          {
+            "column": "Order line reference",
+            "path": "cac:CreditNoteLine/cac:OrderLineReference/cbc:LineID"
+          },
+          {
             "column": "Item",
             "path": "cac:CreditNoteLine/cac:Item/cbc:Name"
           },
@@ -1686,8 +1836,20 @@
             "path": "cbc:BuyerReference"
           },
           {
+            "column": "Period start",
+            "path": "cac:InvoicePeriod/cbc:StartDate"
+          },
+          {
+            "column": "Period end",
+            "path": "cac:InvoicePeriod/cbc:EndDate"
+          },
+          {
             "column": "Order reference",
             "path": "cac:OrderReference/cbc:ID"
+          },
+          {
+            "column": "Sales order reference",
+            "path": "cac:OrderReference/cbc:SalesOrderID"
           },
           {
             "column": "Original invoice number",
@@ -1710,6 +1872,22 @@
           {
             "column": "Original issue date",
             "path": "cac:BillingReference[2]/cac:InvoiceDocumentReference/cbc:IssueDate"
+          },
+          {
+            "column": "Delivery note",
+            "path": "cac:DespatchDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Receipt reference",
+            "path": "cac:ReceiptDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Tender reference",
+            "path": "cac:OriginatorDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Contract reference",
+            "path": "cac:ContractDocumentReference/cbc:ID"
           },
           {
             "column": "Invoice",
@@ -1740,6 +1918,10 @@
           {
             "column": "URI",
             "path": "cac:AdditionalDocumentReference/cac:Attachment/cac:ExternalReference/cbc:URI"
+          },
+          {
+            "column": "Project reference",
+            "path": "cac:ProjectReference/cbc:ID"
           },
           {
             "column": "Seller electronic address",
@@ -1849,6 +2031,30 @@
           {
             "column": "Delivery date",
             "path": "cac:Delivery/cbc:ActualDeliveryDate"
+          },
+          {
+            "column": "Delivery location ID",
+            "path": "cac:Delivery/cac:DeliveryLocation/cbc:ID"
+          },
+          {
+            "column": "Delivery street",
+            "path": "cac:Delivery/cac:DeliveryLocation/cac:Address/cbc:StreetName"
+          },
+          {
+            "column": "Delivery city",
+            "path": "cac:Delivery/cac:DeliveryLocation/cac:Address/cbc:CityName"
+          },
+          {
+            "column": "Delivery postal code",
+            "path": "cac:Delivery/cac:DeliveryLocation/cac:Address/cbc:PostalZone"
+          },
+          {
+            "column": "Delivery country",
+            "path": "cac:Delivery/cac:DeliveryLocation/cac:Address/cac:Country/cbc:IdentificationCode"
+          },
+          {
+            "column": "Delivery name",
+            "path": "cac:Delivery/cac:DeliveryParty/cac:PartyName/cbc:Name"
           },
           {
             "column": "Payment means",
@@ -1997,6 +2203,18 @@
             "direction": "export",
             "path": "cac:InvoiceLine/cbc:LineExtensionAmount/@currencyID",
             "via_column": "Invoice"
+          },
+          {
+            "column": "Period start",
+            "path": "cac:InvoiceLine/cac:InvoicePeriod/cbc:StartDate"
+          },
+          {
+            "column": "Period end",
+            "path": "cac:InvoiceLine/cac:InvoicePeriod/cbc:EndDate"
+          },
+          {
+            "column": "Order line reference",
+            "path": "cac:InvoiceLine/cac:OrderLineReference/cbc:LineID"
           },
           {
             "column": "Item",
@@ -2316,6 +2534,132 @@
             "link_column": "Original invoice",
             "mode": "Copied",
             "overridable": true,
+            "source_column": "Period start"
+          },
+          "name": "Period start"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Period end"
+          },
+          "name": "Period end"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Sales order reference"
+          },
+          "name": "Sales order reference"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Delivery note"
+          },
+          "name": "Delivery note"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Receipt reference"
+          },
+          "name": "Receipt reference"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Tender reference"
+          },
+          "name": "Tender reference"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Contract reference"
+          },
+          "name": "Contract reference"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Delivery location ID"
+          },
+          "name": "Delivery location ID"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Delivery name"
+          },
+          "name": "Delivery name"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Delivery street"
+          },
+          "name": "Delivery street"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Delivery city"
+          },
+          "name": "Delivery city"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Delivery postal code"
+          },
+          "name": "Delivery postal code"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Delivery country"
+          },
+          "name": "Delivery country"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Project reference"
+          },
+          "name": "Project reference"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
             "source_column": "Seller name"
           },
           "name": "Seller name"
@@ -2547,6 +2891,18 @@
           "name": "VAT row"
         },
         {
+          "field_type": "text",
+          "name": "Order line reference"
+        },
+        {
+          "field_type": "date",
+          "name": "Period start"
+        },
+        {
+          "field_type": "date",
+          "name": "Period end"
+        },
+        {
           "linked_value": {
             "link_column": "Original line",
             "mode": "Copied",
@@ -2620,6 +2976,27 @@
           "script": "(money-mul (steel_get_column \"Unit price\") (steel_get_column \"Quantity\"))"
         }
       ]
+    },
+    {
+      "columns": [
+        {
+          "field_type": "link(einvoice_credit_notes)",
+          "name": "Credit note"
+        },
+        {
+          "field_type": "text",
+          "name": "Original invoice number"
+        },
+        {
+          "field_type": "date",
+          "name": "Original issue date"
+        }
+      ],
+      "lifecycle_policy": {
+        "on_profile_approval": "seal_all_rows",
+        "owner_link_column": "Credit note"
+      },
+      "name": "einvoice_credit_note_references"
     },
     {
       "columns": [
@@ -2817,6 +3194,62 @@
               }
             }
           }
+        },
+        {
+          "field_type": "date",
+          "name": "Period start"
+        },
+        {
+          "field_type": "date",
+          "name": "Period end"
+        },
+        {
+          "field_type": "text",
+          "name": "Sales order reference"
+        },
+        {
+          "field_type": "text",
+          "name": "Delivery note"
+        },
+        {
+          "field_type": "text",
+          "name": "Receipt reference"
+        },
+        {
+          "field_type": "text",
+          "name": "Tender reference"
+        },
+        {
+          "field_type": "text",
+          "name": "Contract reference"
+        },
+        {
+          "field_type": "text",
+          "name": "Delivery location ID"
+        },
+        {
+          "field_type": "text",
+          "name": "Delivery name"
+        },
+        {
+          "field_type": "text",
+          "name": "Delivery street"
+        },
+        {
+          "field_type": "text",
+          "name": "Delivery city"
+        },
+        {
+          "field_type": "text",
+          "name": "Delivery postal code"
+        },
+        {
+          "field_type": "text",
+          "name": "Delivery country"
+        },
+        {
+          "field_type": "date",
+          "name": "Delivery date"
         },
         {
           "linked_value": {
@@ -3100,6 +3533,18 @@
         {
           "field_type": "link(einvoice_vat)",
           "name": "VAT row"
+        },
+        {
+          "field_type": "text",
+          "name": "Order line reference"
+        },
+        {
+          "field_type": "date",
+          "name": "Period start"
+        },
+        {
+          "field_type": "date",
+          "name": "Period end"
         },
         {
           "linked_value": {
@@ -3427,6 +3872,62 @@
               }
             }
           }
+        },
+        {
+          "field_type": "date",
+          "name": "Period start"
+        },
+        {
+          "field_type": "date",
+          "name": "Period end"
+        },
+        {
+          "field_type": "text",
+          "name": "Sales order reference"
+        },
+        {
+          "field_type": "text",
+          "name": "Delivery note"
+        },
+        {
+          "field_type": "text",
+          "name": "Receipt reference"
+        },
+        {
+          "field_type": "text",
+          "name": "Tender reference"
+        },
+        {
+          "field_type": "text",
+          "name": "Contract reference"
+        },
+        {
+          "field_type": "text",
+          "name": "Delivery location ID"
+        },
+        {
+          "field_type": "text",
+          "name": "Delivery name"
+        },
+        {
+          "field_type": "text",
+          "name": "Delivery street"
+        },
+        {
+          "field_type": "text",
+          "name": "Delivery city"
+        },
+        {
+          "field_type": "text",
+          "name": "Delivery postal code"
+        },
+        {
+          "field_type": "text",
+          "name": "Delivery country"
+        },
+        {
+          "field_type": "text",
+          "name": "Project reference"
         },
         {
           "linked_value": {
