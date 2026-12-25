@@ -49,7 +49,7 @@ impl Capability for EinvoicingCapability {
     fn validate_declarations(&self, columns: &[crate::table_definition::models::ColumnDeclaration]) -> Result<(), Status> {
         for column in columns {
             if column.field_type == common::field_type::FieldType::EinvoiceStatus && (column.required || column.unique) {
-                return Err(Status::invalid_argument("The live invoice status cannot be required or unique."));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-invoice-status-required"));
             }
         }
         Ok(())
@@ -64,7 +64,7 @@ impl Capability for EinvoicingCapability {
             column.field_type == common::field_type::FieldType::EinvoiceStatus
                 && input.data.contains_key(&column.name)
         }) {
-            return Err(Status::invalid_argument("Invoice status is read-only."));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-invoice-status-readonly"));
         }
         Ok(())
     }

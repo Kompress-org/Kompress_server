@@ -5,10 +5,9 @@ Start with the [sandbox invoice example](einvoicing_providers.md#send-an-invoice
 
 ## Enter the supplier and VAT information
 
-On the seller in `einvoice_parties`, use **Legal information** for the
-legal form and register details, including the court, section and entry
-number where applicable. These appear together in the supplier’s
-`CompanyLegalForm` (BT-33). Keep **Registration ID** and **VAT ID** separate.
+On the seller in `einvoice_adresar`, use **Register entry** for the court,
+section and entry number. Review **Seller legal information** on the invoice
+before sending. Keep **ICO** and **IC DPH** separate.
 
 On the invoice, credit note or correction, enter **Tax point date** for the
 VAT date. **Check** requires it when the supply and issue dates differ.

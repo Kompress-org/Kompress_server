@@ -159,7 +159,7 @@ async fn load_selected(
             if row.target_id.is_none() {
                 let owner = catalog.get_mut(&id).unwrap();
                 if owner.invoice_status.replace(output).is_some() {
-                    return Err(Status::invalid_argument("A document can have only one invoice status."));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-invoice-status-single"));
                 }
                 continue;
             }

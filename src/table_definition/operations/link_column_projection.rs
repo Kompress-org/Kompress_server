@@ -501,7 +501,7 @@ async fn resolve_source_column(
     if field_type == FieldType::EinvoiceStatus && (projection.overridable || projection.required
         || projection.mode != common::proto::kompress::table_definition::LinkMode::Lookup)
     {
-        return Err(Status::invalid_argument("Invoice status can only be shown through a read-only LOOKUP."));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-invoice-status-lookup"));
     }
     if !is_projection_source_type(&field_type) {
         return Err(crate::i18n::status_args(

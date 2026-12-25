@@ -140,7 +140,7 @@ pub(crate) async fn execute_set_column_required(
     let field_type = FieldType::try_from(column.field_type)
         .map_err(|error| crate::error::internal(format!("Invalid column type: {error}")))?;
     if request.required && field_type == FieldType::EinvoiceStatus {
-        return Err(Status::invalid_argument("The live invoice status cannot be required."));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-invoice-status-required"));
     }
     let validation_rule = sqlx::query_as!(
         ValidationRule,

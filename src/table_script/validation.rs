@@ -480,7 +480,7 @@ pub(crate) fn validate_target_column(
     })?;
     let column_type = column.field_type.clone();
     if column_type == FieldType::EinvoiceStatus {
-        return Err("The live invoice status cannot be a formula target.".into());
+        return Err(crate::i18n::text("server-invoice-status-target"));
     }
     if is_ledger_backed(column) {
         return Err(crate::i18n::text_args(
@@ -679,7 +679,7 @@ pub(crate) async fn validate_related_aggregates(
             })?;
 
         if *field_type == FieldType::EinvoiceStatus {
-            return Err(Status::invalid_argument("The live invoice status cannot be used in a formula. Use a LOOKUP."));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-invoice-status-formula"));
         }
         if matches!(
             *operation,
@@ -727,7 +727,7 @@ fn validate_referenced_column_type(
 
     if let Some(col_def) = columns.iter().find(|c| c.name == column_name) {
         if col_def.field_type == FieldType::EinvoiceStatus {
-            return Err(Status::invalid_argument("The live invoice status cannot be used in a formula. Use a LOOKUP."));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-invoice-status-formula"));
         }
         if is_prohibited_reference_type(&col_def.field_type) {
             return Err(crate::i18n::status_args(

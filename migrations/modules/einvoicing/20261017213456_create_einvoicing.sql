@@ -100,6 +100,7 @@ CREATE TABLE einvoicing_deliveries (
 
 -- This view contains public delivery metadata only. Both the badge and the
 -- live field forget a refusal when its manual lock is released.
+-- RecordDelivery values 6 (unknown) and 0 (none) account for timeout and unlock.
 CREATE VIEW einvoicing_current_delivery AS
 SELECT d.id, d.schema_id, d.source_table_id, d.record_id, d.advance_sandbox,
        CASE WHEN d.status = 'pending' AND d.created_at < clock_timestamp() - INTERVAL '15 minutes' THEN 6
