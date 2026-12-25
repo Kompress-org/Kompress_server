@@ -141,8 +141,8 @@ async fn receive_preset(pool: PgPool) {
 
     // The same eight digits identify a different Slovak firm in both tables.
     let slovak: i64 = sqlx::query_scalar(
-        "INSERT INTO company_directory (schema_id, name, country_code, registration_number)
-         SELECT id, 'Slovak company', 'SK', '12345678' FROM schemas WHERE name = 'global' RETURNING id",
+        "INSERT INTO company_directory (schema_id, name, country_code, registration_number, tax_id)
+         SELECT id, 'Slovak company', 'SK', '12345678', '2021234567' FROM schemas WHERE name = 'global' RETURNING id",
     ).fetch_one(db).await.unwrap();
     let sk_address = f
         .insert(
@@ -151,16 +151,23 @@ async fn receive_preset(pool: PgPool) {
             &[(column(firm, 0), link(slovak))],
         )
         .await;
-    let sk = invoice(
-        xml.replace("{NUMBER}", "SK-1")
-            .replace(">CZ<", ">SK<")
-            .replace("CZ12345678", ""),
+    let sk = xml.replace(">CZ<", ">SK<").replace("CZ12345678", "");
+    let ico = invoice(sk.replace("{NUMBER}", "SK-1")).await;
+    let dic = invoice(
+        sk.replace("{NUMBER}", "SK-2")
+            .replace(
+                "schemeID=\"0088\">9501101530003",
+                "schemeID=\"0245\">2021234567",
+            )
+            .replace(">12345678<", ">98765432<"),
     )
     .await;
-    assert_eq!(
-        target(&f.preview(&sk).await.unwrap(), "firm").row,
-        sk_address
-    );
+    for doc in [ico, dic] {
+        let preview = f.preview(&doc).await.unwrap();
+        let picked = target(&preview, "firm");
+        assert_eq!(picked.row, sk_address);
+        assert_eq!(picked.cells[0].after, Some(link(slovak).to_proto()));
+    }
 
     let mut review = invoice(xml.replace("{NUMBER}", "Receipt-1")).await;
     let missing = f.preview(&review).await.unwrap();
@@ -285,6 +292,28 @@ async fn receive_preset(pool: PgPool) {
         question(&answered, "vat").value,
         Some(Cell::Decimal(dec!(19)).to_proto())
     );
+    for column in [
+        receipt.pairs[0].column.as_ref().unwrap(),
+        group.link_back.as_ref().unwrap(),
+    ] {
+        let mut bad = pieces.clone();
+        bad.answers[0].typed.push(api::Typed {
+            target: receipt.key.clone(),
+            column: column.id,
+            value: Some(link(item_id).to_proto()),
+        });
+        assert_eq!(
+            f.preview(&bad).await.unwrap_err().code(),
+            Code::InvalidArgument
+        );
+    }
+    let mut blank = pieces.clone();
+    blank.answers[0].typed.push(api::Typed {
+        target: receipt.key.clone(),
+        column: receipt.pairs[2].column.as_ref().unwrap().id,
+        value: Some(Cell::Empty.to_proto()),
+    });
+    assert_eq!(f.preview(&blank).await.unwrap(), answered);
     let price = Cell::Money(common::iso_money::money_from_strings("EUR", "1.10").unwrap());
     pieces.answers[0].typed.push(api::Typed {
         target: receipt.key.clone(),
@@ -422,6 +451,15 @@ async fn discounts(pool: PgPool) {
             skipped.answers[1].choice = api::Choice::LeaveOut.into();
             let skipped = f.preview(&skipped).await.unwrap();
             assert!(skipped.rows[1].source.contains(&part));
+            assert!(
+                skipped.rows[2].source.contains(&api::Field {
+                    name: part.name,
+                    value: Some(
+                        Cell::Money(common::iso_money::money_from_strings("EUR", "-4.00").unwrap())
+                            .to_proto()
+                    ),
+                })
+            );
         }
         let allowed = f.allow(&request, &shown).await.unwrap();
         let mut totals = vec![];

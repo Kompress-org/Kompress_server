@@ -40,6 +40,31 @@ fn cumulative(discount: IsoMoney, weight: IsoMoney, total: IsoMoney) -> Result<I
 }
 
 impl Eval<'_, '_> {
+    // A skipped or overridden price still has a share on the source side.
+    // Read just the reductions, without asking questions or doing the division.
+    pub(super) async fn show_parts(&mut self, value: &api::Value) -> Result<()> {
+        use api::value::Kind;
+        let mut pending = vec![value];
+        while let Some(expr) = pending.pop() {
+            if !self.meets(&expr.only_when).await? {
+                continue;
+            }
+            match need(&expr.kind)? {
+                Kind::Reduced(spec) => {
+                    self.reduced(spec).await?;
+                }
+                Kind::Multiply(op) | Kind::Divide(op) => {
+                    pending.push(need(&op.right)?);
+                    pending.push(need(&op.left)?);
+                }
+                Kind::First(list) => pending.extend(list.values.iter().rev()),
+                Kind::Ask(ask) => pending.extend(ask.initial.as_deref()),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn reduced(&mut self, spec: &api::Reduced) -> Result<Cell> {
         let amount = need(&spec.amount)?;
         let Cell::Money(base) = self.source.read(amount)? else {

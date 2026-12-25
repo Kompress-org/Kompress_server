@@ -250,6 +250,10 @@ async fn receipt_roundtrip(pool: PgPool) {
             rebound.groups[1].targets[1].pairs[2].value,
             current.groups[1].targets[1].pairs[2].value
         );
+        assert_eq!(
+            rebound.groups[1].targets[2].pairs[2].value,
+            current.groups[1].targets[2].pairs[2].value
+        );
         assert_ne!(rebound.groups[1].link_back, current.groups[1].link_back);
         assert_ne!(memory(&rebound).table, memory(&current).table);
         let copied = memory(&rebound).inputs[0].column.as_ref().unwrap();

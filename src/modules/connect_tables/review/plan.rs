@@ -132,30 +132,35 @@ impl Plan {
                 let answer = answers
                     .remove(&(group.key.as_str(), source.id))
                     .unwrap_or(&empty);
+                let mut eval = Eval {
+                    store,
+                    root: &root,
+                    source,
+                    sources,
+                    parts: vec![],
+                    answer,
+                    numbers: &mut numbers,
+                    rows: earlier.clone(),
+                    defaults: HashMap::new(),
+                    questions: vec![],
+                };
                 if state == api::RowState::Waiting {
-                    let mut eval = Eval {
-                        store,
-                        root: &root,
-                        source,
-                        sources,
-                        parts: vec![],
-                        answer,
-                        numbers: &mut numbers,
-                        rows: earlier.clone(),
-                        defaults: HashMap::new(),
-                        questions: vec![],
-                    };
                     plan.line(&mut eval, group, &mut row).await?;
-                    if group.each.is_none() {
-                        earlier = eval.rows;
-                    }
-                    row.source.extend(eval.parts);
-                    row.questions = eval.questions;
-                    plan.review.complete &= !row.questions.iter().any(|q| q.missing)
+                    plan.review.complete &= !eval.questions.iter().any(|q| q.missing)
                         && !row.targets.iter().any(|t| {
                             t.needs_choice || t.cells.iter().any(|cell| cell.missing)
                         });
                 }
+                if state != api::RowState::Waiting || row.choice() == api::Choice::LeaveOut {
+                    for pair in group.targets.iter().flat_map(|t| &t.pairs) {
+                        eval.show_parts(need(&pair.value)?).await?;
+                    }
+                }
+                if group.each.is_none() && state == api::RowState::Waiting {
+                    earlier = eval.rows;
+                }
+                row.source.extend(eval.parts);
+                row.questions = eval.questions;
                 for typed in &answer.typed {
                     if let Some(value) = &typed.value
                         && !input(value, None)?.is_empty()
@@ -374,6 +379,7 @@ impl Plan {
                 if old.is_some() || relation.links.contains_key(&column.id) {
                     return Err(invalid());
                 }
+                eval.show_parts(expr).await?;
                 fit(value, mapping)?
             } else if next && before.as_ref().is_some_and(|v| !v.is_empty()) {
                 before.clone().ok_or_else(invalid)?
