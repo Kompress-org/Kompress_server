@@ -13,7 +13,7 @@ pub(super) fn validate(
     format: &Format,
     content: &str,
     today: Date,
-) -> Result<Checked, Status> {
+) -> Result<(xml::XmlElement, Checked), Status> {
     let document = xml::parse(content)?;
     let mut checked = format.check(&document, today);
     supporting_documents::check(&document, &mut checked.issues);
@@ -29,5 +29,5 @@ pub(super) fn validate(
             });
         }
     }
-    Ok(checked)
+    Ok((document, checked))
 }

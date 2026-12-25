@@ -79,6 +79,11 @@ CREATE TABLE einvoicing_deliveries (
     provider_document_id TEXT NOT NULL DEFAULT '',
     xml TEXT NOT NULL DEFAULT '',
     archive_id BIGINT,
+    -- For a Slovak 388, identify the supplier and invoice number across
+    -- mappings. The final submission owns the deduction until refused.
+    advance_key TEXT,
+    advance_sandbox BOOLEAN NOT NULL DEFAULT FALSE,
+    advance_settled_by BIGINT REFERENCES einvoicing_deliveries(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -89,6 +94,12 @@ CREATE INDEX einvoicing_deliveries_record_idx ON einvoicing_deliveries (channel_
 CREATE UNIQUE INDEX einvoicing_send_idx
     ON einvoicing_deliveries (schema_id, source_table_id, record_id)
     WHERE NOT retried
+      AND status IN ('pending', 'submitted', 'accepted', 'failed', 'unconfirmed');
+
+CREATE INDEX einvoicing_advance_idx ON einvoicing_deliveries (schema_id, advance_key)
+    WHERE advance_key IS NOT NULL AND NOT retried;
+CREATE UNIQUE INDEX einvoicing_advance_number_idx ON einvoicing_deliveries (schema_id, advance_key)
+    WHERE advance_key IS NOT NULL AND NOT retried AND NOT advance_sandbox
       AND status IN ('pending', 'submitted', 'accepted', 'failed', 'unconfirmed');
 
 CREATE INDEX einvoicing_pending_archive_idx ON einvoicing_deliveries (schema_id, id)

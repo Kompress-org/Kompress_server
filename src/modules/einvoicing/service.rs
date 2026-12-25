@@ -20,6 +20,8 @@ use crate::search::IndexCommand;
 use crate::tables_data::{operations::row_lifecycle, row_locks::FreezeState, write_transaction};
 use common::proto::kompress::tables_data::{RecordDelivery, RowFreezeState};
 
+mod advances;
+
 /// The profile's schema id, if both this module and XML are enabled for it.
 pub(crate) async fn require_enabled(
     connection: &mut PgConnection,
@@ -130,6 +132,7 @@ struct Prepared {
     record_id: i64,
     xml: String,
     checked: Checked,
+    advances: advances::Plan,
     already_sent: bool,
     freeze_state: FreezeState,
     delivery: storage::RecordAttempt,
@@ -217,7 +220,8 @@ async fn prepare(
     }).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     let xml::service::ExportedRecord { xml, table_id, linked_repeats } =
         xml::service::export_template_on(tx, schema_id, &template, record_id).await?;
-    let mut checked = review::validate(&channel, &format, &xml, today)?;
+    let (document, mut checked) = review::validate(&channel, &format, &xml, today)?;
+    let advances = advances::plan(tx, schema_id, &channel, record_id, &document, &mut checked.issues).await?;
     for (table, record) in linked_repeats {
         if !storage::accepted(tx, schema_id, table, record, &channel).await? {
             checked.issues.push(Issue {
@@ -241,6 +245,7 @@ async fn prepare(
         record_id,
         xml,
         checked,
+        advances,
         freeze_state,
         delivery,
         already_sent: dispatch != StandaloneDispatch::Ready,
@@ -380,7 +385,14 @@ pub(crate) async fn send_document(
             },
         )
         .await?;
-        if reservation.is_some() {
+        if let Some(submission) = &reservation {
+            if let Some(issue) = current.advances.reserve(
+                &mut tx, current.schema_id, submission.id, sandbox.unwrap_or(false),
+            ).await? {
+                check.can_send = false;
+                check.issues.push(issue.to_proto());
+                return Ok((check, None));
+            }
             write_transaction::commit(tx, actor).await?;
         } else {
             check.already_sent = true;
