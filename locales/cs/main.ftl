@@ -1976,6 +1976,7 @@ server-template-da479c300751 = Zobrazovaná hodnota odkazu „{ $v0 }“ musí b
 server-template-ea8abcd4e8cf = Odkaz „{ $v0 }“ nemá v „{ $v1 }“ řádek zobrazený jako „{ $v2 }“
 server-template-5ef19c2b0b32 = Odkaz „{ $v0 }“ odpovídá více řádkům v „{ $v1 }“ zobrazeným jako „{ $v2 }“; zadejte ID řádku
 server-import-link-match-missing = Odkaz „{ $link }“ neuvádí, podle čeho se jeho text páruje
+server-xml-link-rule = Zkontrolujte pravidlo pro odkaz „{ $link }“. Použijte samostatný odkaz a porovnejte importované sloupce s cílovými sloupci stejného typu.
 server-import-link-match-column = Odkaz „{ $link }“ nelze párovat podle sloupce „{ $column }“ tabulky „{ $table }“
 server-import-link-match-unreadable = Párování odkazu „{ $link }“ podle sloupce vyžaduje právo číst tabulku „{ $table }“
 server-import-link-match-none = Odkaz „{ $link }“ nemá v „{ $table }“ řádek, kde „{ $column }“ je „{ $value }“

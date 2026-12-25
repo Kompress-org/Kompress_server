@@ -50,22 +50,28 @@ impl XmlService {
 impl Xml for XmlService {
     async fn put_xml_mapping(
         &self,
-        request: Request<PutXmlMappingRequest>,
-    ) -> Result<Response<XmlMapping>, Status> {
+        request: Request<XmlMappingDefinition>,
+    ) -> Result<Response<XmlMappingDefinition>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
-        let mapping = request.into_inner().mapping.unwrap_or_default();
-        Ok(Response::new(
-            service::put_mapping(&self.db_pool, mapping).await?,
-        ))
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let definition = request.into_inner();
+        Ok(Response::new(service::put_definition(
+            &self.db_pool, definition.mapping.unwrap_or_default(), &definition.link_rules, Some(&role),
+        ).await?))
     }
 
     async fn get_xml_mapping(
         &self,
         request: Request<GetXmlMappingRequest>,
-    ) -> Result<Response<XmlMapping>, Status> {
+    ) -> Result<Response<XmlMappingDefinition>, Status> {
         // A mapping shows the columns of its tables, so it takes reading them.
         let input = request.get_ref();
-        let template = service::template(&self.db_pool, &input.profile_name, &input.name).await?;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let mut tx = self.db_pool.begin().await.map_err(crate::error::internal)?;
+        let schema = service::require_enabled(&mut tx, &input.profile_name).await?;
+        let (mapping, template) = service::mapping_on(&mut tx, schema, &input.name).await?;
+        super::links::authorize(&mut tx, &role, &template.rules).await?;
+        tx.rollback().await.map_err(crate::error::internal)?;
         self.authorize_tables(
             &request,
             &input.profile_name,
@@ -73,9 +79,7 @@ impl Xml for XmlService {
             action::READ,
         )
         .await?;
-        Ok(Response::new(
-            service::get_mapping(&self.db_pool, &input.profile_name, &input.name).await?,
-        ))
+        Ok(Response::new(mapping.definition(&input.profile_name)))
     }
 
     async fn list_xml_mappings(
@@ -154,6 +158,10 @@ impl Xml for XmlService {
                 action::IMPORT,
             )
             .await?;
+        if !template.rules.is_empty() {
+            let role = rbac::role_of(&self.db_pool, &request).await?;
+            template.authorize_link_targets(&self.db_pool, &role).await?;
+        }
         let writer = self.writer(actor).await?;
         Ok(Response::new(
             service::import(
@@ -212,8 +220,9 @@ impl Xml for XmlService {
             action::READ,
         )
         .await?;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
         Ok(Response::new(
-            service::list_imports(&self.db_pool, input).await?,
+            service::list_imports(&self.db_pool, input, &role).await?,
         ))
     }
 
@@ -232,8 +241,9 @@ impl Xml for XmlService {
             action::READ,
         )
         .await?;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
         Ok(Response::new(
-            service::get_import(&self.db_pool, &input.profile_name, input.id).await?,
+            service::get_import(&self.db_pool, &input.profile_name, input.id, &role).await?,
         ))
     }
 
@@ -253,8 +263,9 @@ impl Xml for XmlService {
             action::UPDATE,
         )
         .await?;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
         Ok(Response::new(
-            service::revise_import(&self.db_pool, &input.profile_name, input.id, actor).await?,
+            service::revise_import(&self.db_pool, &input.profile_name, input.id, actor, &role).await?,
         ))
     }
 }

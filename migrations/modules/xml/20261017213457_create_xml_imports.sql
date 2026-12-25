@@ -8,6 +8,7 @@ CREATE TABLE xml_imports (
     mapping_name TEXT NOT NULL,
     outcome TEXT NOT NULL,
     record_id BIGINT,
+    unfilled_links JSONB NOT NULL DEFAULT '[]',
     problems JSONB NOT NULL DEFAULT '[]',
     problem_count INTEGER NOT NULL DEFAULT 0,
     error TEXT NOT NULL DEFAULT '',

@@ -276,9 +276,11 @@ impl Einvoicing for EinvoicingService {
             .authorize_inbox(&request, &input.profile_name, action::IMPORT)
             .await?;
         self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
         for template in crate::modules::xml::service::templates_for(
             &self.db_pool, &input.profile_name, received::INVOICE_MAPPING,
         ).await? {
+            template.authorize_link_targets(&self.db_pool, &role).await?;
             for table in template.write_tables() {
                 authorize_table_action(&self.db_pool, &request, &input.profile_name, table, action::IMPORT).await?;
             }

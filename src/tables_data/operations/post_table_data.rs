@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use crate::catalog::shared::cell::Cell;
 use crate::catalog::shared::link_paths::LinkDisplayCache;
+use crate::catalog::shared::row_data::PhysicalRow;
 use crate::catalog::shared::system_table::reject_system_table_rows_by_name;
 use crate::search::{IndexCommand, IndexCommandData, notify_indexer};
 use crate::tables_data::write_transaction;
@@ -166,6 +167,17 @@ fn post_request_hash(
     hasher.finalize().to_vec()
 }
 
+/// A mapping can supply links by looking up the normalized input cells.
+/// Return physical link names and row IDs, leaving the inputs unchanged.
+#[tonic::async_trait]
+pub(crate) trait MappedLinks: Send + Sync {
+    async fn resolve(
+        &mut self,
+        connection: &mut sqlx::PgConnection,
+        row: &PhysicalRow<Cell>,
+    ) -> Result<Vec<(String, i64)>, Status>;
+}
+
 pub(crate) enum IncomingRow<'a> {
     /// A client request keyed by public column names.
     Public(HashMap<String, CellWrite>),
@@ -195,7 +207,8 @@ pub(crate) enum IncomingRow<'a> {
     },
     /// Module mappings explicitly supply their inputs. Any mapped overridable
     /// value is manual, and unmapped outputs are computed by the server.
-    MappedInputs(crate::catalog::shared::row_data::PhysicalRow<Cell>),
+    MappedInputs(PhysicalRow<Cell>),
+    MappedWithLinks(PhysicalRow<Cell>, &'a mut dyn MappedLinks),
 }
 
 /// One row inserted in a transaction the caller owns. The caller authorizes
@@ -343,6 +356,7 @@ async fn post_table_data_attempt(
     let mut inherited_instants = std::collections::HashSet::new();
     let mut duplicate_review = None;
     let mut import_links = None;
+    let mut mapped_links = None;
     let mut import_changes = None;
     let mut reference_match = common::proto::kompress::tables_data::ImportReferenceMatch::Key;
     let mut parsed = match input {
@@ -366,6 +380,10 @@ async fn post_table_data_attempt(
             table_def.parse((data, modes))?
         }
         IncomingRow::MappedInputs(data) => table_def.mapped_inputs(data)?,
+        IncomingRow::MappedWithLinks(data, links) => {
+            mapped_links = Some(links);
+            table_def.mapped_inputs(data)?
+        }
     };
     let import_assertions = if import_links.is_some() {
         if owns_transaction {
@@ -379,6 +397,10 @@ async fn post_table_data_attempt(
         None
     };
     parsed.normalize(tx, true, phone_country).await?;
+    if let Some(links) = mapped_links {
+        let found = links.resolve(&mut **tx, &parsed.data).await?;
+        parsed.add_mapped_links(tx, found).await?;
+    }
     let qualified_table = table_def.source.read_sql();
     let capability_values = capability_options.as_ref().map(|options| options.values());
     let capability_table = crate::capabilities::TableContext {

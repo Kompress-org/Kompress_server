@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO xml_imports\n             (schema_id, table_id, mapping_name, outcome, record_id, problems, problem_count, error, xml, imported_by)\n         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)\n         RETURNING id",
+  "query": "INSERT INTO xml_imports\n             (schema_id, table_id, mapping_name, outcome, record_id, problems, problem_count, error, xml, imported_by, unfilled_links)\n         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)\n         RETURNING id",
   "describe": {
     "columns": [
       {
@@ -26,12 +26,13 @@
         "Int4",
         "Text",
         "Text",
-        "Uuid"
+        "Uuid",
+        "Jsonb"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "8e3c4b6688afafbb271616f41532010b4542104360371c318a6d156933248794"
+  "hash": "7c68d9b8f08fc3769b24af469421b30ff829799b6964879d6cbbe674a0ff352c"
 }

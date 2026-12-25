@@ -60,8 +60,22 @@ pub(crate) async fn import_match_columns(
     target_table_id: i64,
     target_table_name: &str,
 ) -> Result<Vec<(String, String)>, Status> {
+    let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
+    let columns = match_columns_on(&mut tx, target_table_id, target_table_name).await?;
+    tx.commit().await.map_err(crate::error::internal)?;
+    Ok(columns
+        .into_iter()
+        .map(|column| (column.display_name, column.physical_name))
+        .collect())
+}
+
+pub(crate) async fn match_columns_on(
+    connection: &mut PgConnection,
+    target_table_id: i64,
+    target_table_name: &str,
+) -> Result<Vec<crate::catalog::shared::column_mapping::TableColumnMapping>, Status> {
     let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
-        db_pool,
+        &mut *connection,
         target_table_id,
         &[],
     )
@@ -69,7 +83,7 @@ pub(crate) async fn import_match_columns(
     .map_err(|error| {
         crate::error::internal(format!("Failed to load linked table columns: {error}"))
     })?;
-    let visibility = crate::capabilities::for_table(db_pool, target_table_id)
+    let visibility = crate::capabilities::for_table_on(connection, target_table_id)
         .await?
         .column_visibility(target_table_name, &mappings)?;
     Ok(mappings
@@ -78,7 +92,6 @@ pub(crate) async fn import_match_columns(
             mapping.field_type.link_target().is_none()
                 && visibility.is_visible(&mapping.display_name)
         })
-        .map(|mapping| (mapping.display_name, mapping.physical_name))
         .collect())
 }
 
