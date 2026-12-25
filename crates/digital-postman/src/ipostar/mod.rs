@@ -21,6 +21,7 @@ use crate::http::{JsonObject, MAX_CONTROL_RESPONSE, bounded_body, client};
 use crate::{Failure, Metadata, Outcome, Test, ValidationResult};
 
 pub const IPOSTAR_ENDPOINT: &str = "https://ipostar.app/api/v1";
+pub(super) const LIMITS: crate::DocumentLimits = crate::DocumentLimits { bytes: 5_000_000, lines: 5_000 };
 const XML_LIMIT: usize = 10 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -168,7 +169,7 @@ impl<'a> Ipostar<'a> {
         let xml_response = matches!(action, Request::Xml);
         let submission = matches!(action, Request::Submit { .. });
         if let Request::Validate(xml) | Request::Submit { xml, .. } = action {
-            if xml.len() > XML_LIMIT || xml.trim().is_empty() || xml.contains('\0') {
+            if xml.len() > LIMITS.bytes || xml.trim().is_empty() || xml.contains('\0') {
                 return Err(Failure::local(
                     "Invalid XML input or size exceeds iPoštár limit",
                 ));

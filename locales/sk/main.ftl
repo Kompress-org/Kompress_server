@@ -3229,6 +3229,7 @@ server-receipt-too-large = Odpoveď od poskytovateľa faktúr prekračuje povole
 server-receipt-envelope = Poskytovateľ vrátil neplatnú obálku dokladu XML.
 server-postman-ipostar = Použite firemný kľúč API z iPoštára. Svoje Peppol ID zistíte otestovaním vypnutého kanála.
 server-postman-config = Použite predvolenú adresu iPoštára bez vlastných hlavičiek. Pred zapnutím kanála zadajte svoje Peppol ID.
+server-postman-document-limit = Doklad má { $bytes } bajtov a počet položiek je { $lines }. Poskytovateľ prijíma najviac { $mb } MB a { $max } položiek.
 server-postman-disabled = Kanál je vypnutý. Pred výmenou dokladov ho zapnite.
 server-postman-route = Pre nový cieľ vytvorte nový kanál, aby sa zachovali doterajšie odoslania.
 server-postman-changed = Kanál alebo stav synchronizácie sa zmenil. Obnovte údaje a skúste to znova.

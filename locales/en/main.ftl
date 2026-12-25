@@ -3229,6 +3229,7 @@ server-receipt-too-large = The response from the invoice provider exceeds the si
 server-receipt-envelope = The provider returned an invalid XML document envelope.
 server-postman-ipostar = Use a company API key from iPoštár. Test a disabled channel to find your Peppol ID.
 server-postman-config = Use the fixed iPoštár endpoint without custom headers. Enter your Peppol ID before enabling the channel.
+server-postman-document-limit = The document is { $bytes } bytes and has { $lines } lines. The provider accepts at most { $mb } MB and { $max } lines.
 server-postman-disabled = This channel is disabled. Enable it before exchanging documents.
 server-postman-route = Create a new channel for this destination to preserve the existing deliveries.
 server-postman-changed = The channel or synchronization state changed. Refresh and try again.

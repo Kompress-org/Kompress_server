@@ -126,9 +126,19 @@ async fn send_all_layouts_through_ipostar(pool: sqlx::PgPool) {
     configure(&db, sender, "fixture").await;
     let date = today();
     let layouts = super::layouts();
+    let (_, channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+    let format = crate::modules::einvoicing::format::Format::from_proto(&service::get_format(&db, FORMAT).await.unwrap()).unwrap();
     for code in invoices::TYPES {
         let doc = invoice(&db, sender, sender, code, date, Case::Kind(code), invoices::Validator::Fixture).await;
         assert!(doc.check.can_send, "{code}{}", report::issues(&doc.check));
+        if code == "380" {
+            for extra in [" ".repeat(5_000_000), "<cac:InvoiceLine/>".repeat(5_000)] {
+                let xml = doc.check.xml.replace("</Invoice>", &format!("{extra}</Invoice>"));
+                let (_, checked) = crate::modules::einvoicing::review::validate(&channel, &format, &xml, date).unwrap();
+                assert!(!checked.can_send());
+                assert!(checked.issues.iter().any(|issue| issue.message.contains(&xml.len().to_string())));
+            }
+        }
         assert_eq!(doc.check.due_date.is_empty(), matches!(code, "381" | "383" | "384" | "396" | "80" | "84" | "527" | "261"));
         let request = api::SendDocumentRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: doc.id,
