@@ -12,7 +12,8 @@ use super::model::{
     QuantityLedgerEntry, QuantityType, validate_money, validate_names, validate_quantity,
 };
 use super::relations::{
-    resolve_quantity_ledger_relation, resolve_quantity_ledger_relation_in_transaction,
+    QuantityLedgerRelation, resolve_quantity_ledger_relation,
+    resolve_quantity_ledger_relation_in_transaction,
 };
 
 trait LedgerValue: Copy {
@@ -242,6 +243,19 @@ pub(crate) async fn post_money_entry_in_transaction(
     Ok(post_in_transaction(tx, money_post(entry)?).await?.into())
 }
 
+pub(crate) async fn post_money_entry_with_relation(
+    tx: &mut Transaction<'_, Postgres>,
+    relation: &QuantityLedgerRelation,
+    entry: MoneyEntry,
+    validated_correction: bool,
+) -> Result<MoneyLedgerEntry, Status> {
+    Ok(
+        post_in_transaction_with_relation(tx, relation, money_post(entry)?, validated_correction)
+            .await?
+            .into(),
+    )
+}
+
 async fn post<A: LedgerValue>(
     pool: &PgPool,
     entry: LedgerPost<A>,
@@ -259,6 +273,15 @@ async fn post_in_transaction<A: LedgerValue>(
     entry: LedgerPost<A>,
 ) -> Result<LedgerRow<A>, Status> {
     let relation = resolve_quantity_ledger_relation_in_transaction(tx, &entry.profile_name).await?;
+    post_in_transaction_with_relation(tx, &relation, entry, false).await
+}
+
+async fn post_in_transaction_with_relation<A: LedgerValue>(
+    tx: &mut Transaction<'_, Postgres>,
+    relation: &QuantityLedgerRelation,
+    entry: LedgerPost<A>,
+    validated_correction: bool,
+) -> Result<LedgerRow<A>, Status> {
 
     let lock_name = format!("{}\u{1f}{}", relation.profile_name(), entry.name);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -269,7 +292,7 @@ async fn post_in_transaction<A: LedgerValue>(
             crate::error::internal(format!("Failed to lock quantity ledger: {error}"))
         })?;
 
-    if let Some(id) = entry.corrects_entry_id {
+    if !validated_correction && let Some(id) = entry.corrects_entry_id {
         let valid: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS (SELECT 1 FROM {} WHERE id = $1 AND name = $2 AND corrects_entry_id IS NULL)",
             relation.table()

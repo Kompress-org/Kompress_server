@@ -435,23 +435,56 @@ pub(super) async fn prepare(
         return Ok(None);
     };
     let binding = bind(tx, schema, &rule).await?;
-    let source = load(&mut **tx, table).await?;
-    let due_source = load(&mut **tx, binding.due.table_definition_id).await?;
-    let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(
-        &mut **tx, table, &[],
-    ).await.map_err(crate::error::internal)?;
-    let sources = crate::column_types::row_currency::CurrencySources::load(
-        &mut **tx, table, &columns,
-    ).await?;
-    let due_sources = if binding.due.table_definition_id == table {
-        sources.clone()
+    let paid_row_money = binding.paid.row_currency.is_row_money();
+    let due_row_money = binding.due.row_currency.is_row_money();
+    let same_table = binding.due.table_definition_id == table;
+    let source = if paid_row_money || (same_table && due_row_money) {
+        load(&mut **tx, table).await?
     } else {
+        let mut needed = vec![
+            binding.paid.physical_name.as_str(),
+            binding.method.physical_name.as_str(),
+        ];
+        if let Some(link) = &binding.link {
+            needed.push(link.physical_name.as_str());
+        } else {
+            needed.push(binding.due.physical_name.as_str());
+        }
+        crate::catalog::shared::link_paths::load_columns(&mut **tx, table, &needed).await?
+    };
+    let due_source = if same_table {
+        source.clone()
+    } else if due_row_money {
+        load(&mut **tx, binding.due.table_definition_id).await?
+    } else {
+        crate::catalog::shared::link_paths::load_columns(
+            &mut **tx,
+            binding.due.table_definition_id,
+            &[binding.due.physical_name.as_str()],
+        )
+        .await?
+    };
+    let sources = if paid_row_money || (same_table && due_row_money) {
+        let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(
+            &mut **tx, table, &[],
+        ).await.map_err(crate::error::internal)?;
+        crate::column_types::row_currency::CurrencySources::load(
+            &mut **tx, table, &columns,
+        ).await?
+    } else {
+        crate::column_types::row_currency::CurrencySources::default()
+    };
+    let due_sources = if same_table {
+        sources.clone()
+    } else if due_row_money {
         let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(
             &mut **tx, binding.due.table_definition_id, &[],
         ).await.map_err(crate::error::internal)?;
         crate::column_types::row_currency::CurrencySources::load(
             &mut **tx, binding.due.table_definition_id, &columns,
         ).await?
+    } else {
+        crate::column_types::row_currency::CurrencySources::default()
     };
     let currency_expression = |table: &str, column: &Column, sources: &crate::column_types::row_currency::CurrencySources| {
         crate::column_types::row_currency::currency_sql(&column.row_currency, &format!("{table}."), sources)

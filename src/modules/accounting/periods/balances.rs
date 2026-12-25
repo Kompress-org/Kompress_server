@@ -103,10 +103,8 @@ pub(crate) async fn calculate_period_balances(
             relations.profile_name(),
         )
         .await?;
-    let account_paths =
-        crate::modules::accounting::accounts::tracking::load_account_numbers(&mut **tx, &accounts)
-            .await?;
-    let account_currencies = load_account_currencies(tx, accounts.table()).await?;
+    let (account_paths, account_currencies) = load_account_metadata(tx, accounts.table()).await?;
+    let carry = CarryActivityContext::load(tx, schema_id).await?;
     let known_paths: BTreeSet<AccountNumber> = account_paths.values().cloned().collect();
     let mut balances = BTreeMap::<BalanceKey, SnapshotAmounts>::new();
     for number in &known_paths {
@@ -117,6 +115,7 @@ pub(crate) async fn calculate_period_balances(
     for (account_id, debit, credit) in load_activity(
         tx,
         relations,
+        &carry,
         ActivityRange::Period {
             start: period_start,
             end: period_end,
@@ -137,6 +136,7 @@ pub(crate) async fn calculate_period_balances(
     for (account_id, debit, credit) in load_denomination_activity(
         tx,
         relations,
+        &carry,
         ActivityRange::Period {
             start: period_start,
             end: period_end,
@@ -164,18 +164,18 @@ pub(crate) async fn calculate_period_balances(
     }
 
     for (account_id, debit, credit) in load_activity(
-        tx, relations, ActivityRange::CarryForward { start: period_start, end: period_end },
+        tx, relations, &carry, ActivityRange::CarryForward { start: period_start, end: period_end },
         currency, JournalScope::Posted,
     ).await? {
         let path = account_paths.get(&account_id).ok_or_else(|| crate::error::internal("Opening account is missing"))?;
         add_opening_at_path(&mut balances, path, debit.sub(credit).map_err(crate::error::money)?)?;
     }
     for (account_id, debit, credit) in load_denomination_activity(
-        tx, relations, ActivityRange::CarryForward { start: period_start, end: period_end },
+        tx, relations, &carry, ActivityRange::CarryForward { start: period_start, end: period_end },
         JournalScope::Posted,
     ).await? {
         let path = account_paths.get(&account_id).ok_or_else(|| crate::error::internal("Opening denomination account is missing"))?;
-        if crate::modules::carry_accounts::mode(tx, schema_id).await?.is_none() {
+        if !carry.carry_accounts {
             ensure_account_denomination(account_id, debit.currency().iso_alpha_code, &account_currencies)?;
         }
         if debit.currency().iso_alpha_code != currency {
@@ -229,6 +229,7 @@ pub(crate) async fn calculate_period_balances(
                 for (account_id, debit, credit) in load_activity(
                     tx,
                     relations,
+                    &carry,
                     ActivityRange::Before(period_start),
                     currency,
                     JournalScope::Posted,
@@ -246,6 +247,7 @@ pub(crate) async fn calculate_period_balances(
                 for (account_id, debit, credit) in load_denomination_activity(
                     tx,
                     relations,
+                    &carry,
                     ActivityRange::Before(period_start),
                     JournalScope::Posted,
                 )
@@ -343,80 +345,127 @@ impl ActivityRange {
     }
 }
 
+struct CarryActivityContext {
+    carry_manual: bool,
+    carry_accounts: bool,
+    closing_accounts: bool,
+    manual_ids: Vec<i64>,
+    account_opening_ids: Vec<i64>,
+    closing_ids: Vec<i64>,
+}
+
+impl CarryActivityContext {
+    async fn load(tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<Self, Status> {
+        let carry_manual = crate::modules::carry_manual::enabled(tx, schema_id).await?;
+        let carry_accounts = crate::modules::carry_accounts::mode(tx, schema_id)
+            .await?
+            .is_some();
+        let closing_accounts =
+            crate::modules::carry_accounts::touches_source(tx, schema_id).await?;
+        let manual_ids = if carry_manual {
+            load_manual_carry_journal_ids(tx, schema_id).await?
+        } else {
+            Vec::new()
+        };
+        let account_opening_ids = if carry_accounts {
+            load_account_opening_journal_ids(tx, schema_id).await?
+        } else {
+            Vec::new()
+        };
+        let closing_ids = if closing_accounts {
+            load_carry_closing_journal_ids(tx, schema_id).await?
+        } else {
+            Vec::new()
+        };
+        Ok(Self {
+            carry_manual,
+            carry_accounts,
+            closing_accounts,
+            manual_ids,
+            account_opening_ids,
+            closing_ids,
+        })
+    }
+}
+
 async fn load_activity(
     tx: &mut Transaction<'_, Postgres>,
     relations: &AccountingRelations,
+    carry: &CarryActivityContext,
     range: ActivityRange,
     currency: &str,
     journal_scope: JournalScope,
 ) -> Result<Vec<(i64, IsoMoney, IsoMoney)>, Status> {
-    load_journal_activity(tx, relations, range, Some(currency), journal_scope).await
+    load_journal_activity(tx, relations, carry, range, Some(currency), journal_scope).await
 }
 
-async fn load_account_currencies(
+async fn load_account_metadata(
     tx: &mut Transaction<'_, Postgres>,
     accounts_table: &str,
-) -> Result<BTreeMap<i64, String>, Status> {
-    sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!(
-        "SELECT id, denomination_currency FROM {accounts_table} WHERE deleted = FALSE"
+) -> Result<(BTreeMap<i64, AccountNumber>, BTreeMap<i64, String>), Status> {
+    let rows = sqlx::query_as::<_, (i64, AccountNumber, String)>(sqlx::AssertSqlSafe(format!(
+        "SELECT id, number, denomination_currency FROM {accounts_table} WHERE deleted = FALSE"
     )))
     .fetch_all(&mut **tx)
     .await
-    .map(|rows| rows.into_iter().collect())
-    .map_err(|error| crate::error::internal(format!("Failed to load account currencies: {error}")))
+    .map_err(|error| crate::error::internal(format!("Failed to load account metadata: {error}")))?;
+    let mut paths = BTreeMap::new();
+    let mut currencies = BTreeMap::new();
+    for (id, number, currency) in rows {
+        paths.insert(id, number);
+        currencies.insert(id, currency);
+    }
+    Ok((paths, currencies))
 }
 
 async fn load_denomination_activity(
     tx: &mut Transaction<'_, Postgres>,
     relations: &AccountingRelations,
+    carry: &CarryActivityContext,
     range: ActivityRange,
     journal_scope: JournalScope,
 ) -> Result<Vec<(i64, IsoMoney, IsoMoney)>, Status> {
-    load_journal_activity(tx, relations, range, None, journal_scope).await
+    load_journal_activity(tx, relations, carry, range, None, journal_scope).await
 }
 
 async fn load_journal_activity(
     tx: &mut Transaction<'_, Postgres>,
     relations: &AccountingRelations,
+    carry: &CarryActivityContext,
     range: ActivityRange,
     expected_currency: Option<&str>,
     journal_scope: JournalScope,
 ) -> Result<Vec<(i64, IsoMoney, IsoMoney)>, Status> {
-    let carry_manual = crate::modules::carry_manual::enabled(tx, relations.schema_id()).await?;
-    let carry_accounts = crate::modules::carry_accounts::mode(tx, relations.schema_id()).await?.is_some();
-    let closing_accounts = crate::modules::carry_accounts::touches_source(tx, relations.schema_id()).await?;
     let (start, end, manual_opening, account_opening) = match range {
         ActivityRange::Period { start, end } => (
             start,
             Some(end.to_sqlx()),
-            carry_manual.then_some(false),
-            carry_accounts.then_some(false),
+            carry.carry_manual.then_some(false),
+            carry.carry_accounts.then_some(false),
         ),
-        ActivityRange::CarryForward { start, end } if carry_accounts => {
+        ActivityRange::CarryForward { start, end } if carry.carry_accounts => {
             (start, Some(end.to_sqlx()), None, Some(true))
         }
-        ActivityRange::CarryForward { start, end } if carry_manual => {
+        ActivityRange::CarryForward { start, end } if carry.carry_manual => {
             (start, Some(end.to_sqlx()), Some(true), None)
         }
         ActivityRange::CarryForward { .. } => return Ok(Vec::new()),
         ActivityRange::Before(start) => (start, None, None, None),
     };
     let denomination = expected_currency.is_none();
+    let empty: &[i64] = &[];
     let manual_ids = if manual_opening.is_some() {
-        load_manual_carry_journal_ids(tx, relations.schema_id()).await?
+        carry.manual_ids.as_slice()
     } else {
-        Vec::new()
+        empty
     };
     let account_opening_ids = if account_opening.is_some() {
-        load_account_opening_journal_ids(tx, relations.schema_id()).await?
+        carry.account_opening_ids.as_slice()
     } else {
-        Vec::new()
+        empty
     };
-    let closing_ids = if closing_accounts {
-        load_carry_closing_journal_ids(tx, relations.schema_id()).await?
-    } else {
-        Vec::new()
-    };
+    let closing_accounts = carry.closing_accounts;
+    let closing_ids = carry.closing_ids.as_slice();
     let rows = sqlx::query!(
         r#"SELECT line.account_ref AS account_id,
                   COALESCE(CASE WHEN $4 THEN line.original_currency END, journal.currency) AS "currency!",
@@ -445,9 +494,9 @@ async fn load_journal_activity(
         manual_opening,
         account_opening,
         closing_accounts,
-        &manual_ids,
-        &account_opening_ids,
-        &closing_ids,
+        manual_ids,
+        account_opening_ids,
+        closing_ids,
     )
     .fetch_all(&mut **tx)
     .await

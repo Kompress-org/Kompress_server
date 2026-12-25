@@ -176,29 +176,39 @@ pub(crate) async fn resolve_accounting_relations_for_schema_id(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
 ) -> Result<AccountingRelations, Status> {
-    let profile = sqlx::query!(
-        r#"SELECT schema_meta.id, schema_meta.name
-           FROM schemas schema_meta
-           JOIN table_definitions definition
-             ON definition.schema_id = schema_meta.id
-           WHERE definition.deleted = FALSE AND schema_meta.id = $1
-             AND definition.table_name IN ($2, $3)
-             AND definition.table_kind <> 'dynamic'
-           GROUP BY schema_meta.id, schema_meta.name
-           HAVING COUNT(DISTINCT definition.table_name) = 2"#,
-        schema_id,
-        JOURNAL_BOOKS_TABLE_NAME,
-        JOURNAL_LINES_TABLE_NAME,
+    let relations = resolve_accounting_relations_for_enabled_schema(tx, schema_id).await?;
+    crate::capabilities::runtime::selection::require_enabled_on(
+        &mut **tx,
+        relations.profile_name(),
+        "accounting",
     )
+    .await?;
+    Ok(relations)
+}
+
+/// Resolves accounting relations when the caller has already verified that the
+/// `accounting` module is enabled for `schema_id` in this transaction.
+pub(crate) async fn resolve_accounting_relations_for_enabled_schema(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+) -> Result<AccountingRelations, Status> {
+    let profile = sqlx::query_as::<_, (i64, String)>(
+        "SELECT schema_meta.id, schema_meta.name
+         FROM schemas schema_meta
+         JOIN table_definitions definition
+           ON definition.schema_id = schema_meta.id
+         WHERE definition.deleted = FALSE AND schema_meta.id = $1
+           AND definition.table_name IN ($2, $3)
+           AND definition.table_kind <> 'dynamic'
+         GROUP BY schema_meta.id, schema_meta.name
+         HAVING COUNT(DISTINCT definition.table_name) = 2",
+    )
+    .bind(schema_id)
+    .bind(JOURNAL_BOOKS_TABLE_NAME)
+    .bind(JOURNAL_LINES_TABLE_NAME)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Accounting lookup failed: {error}")))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-441d755b675f"))?;
-    crate::capabilities::runtime::selection::require_enabled_on(
-        &mut **tx,
-        &profile.name,
-        "accounting",
-    )
-    .await?;
-    Ok(AccountingRelations::new(profile.id, profile.name))
+    Ok(AccountingRelations::new(profile.0, profile.1))
 }

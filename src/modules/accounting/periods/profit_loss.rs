@@ -529,6 +529,7 @@ async fn post_transfer(
     .await
     .and_then(crate::catalog::repo::required)
     .map_err(db)?;
+    let mut line_ids = Vec::with_capacity(lines.len());
     for (index, (account, side, amount)) in lines.into_iter().enumerate() {
         let original = transfer
             .sources
@@ -551,8 +552,9 @@ async fn post_transfer(
             original.map(|money| money.currency().iso_alpha_code), original.map(|money| *money.amount()),
             original.map(|_| run), original.map(|_| evidence_table), date.to_sqlx() as _,
         ).fetch_one(&mut **tx).await.map_err(db)?;
-        record_journal_lines(tx, relations, &[line_id]).await?;
+        line_ids.push(line_id);
     }
+    record_journal_lines(tx, relations, &line_ids).await?;
     crate::modules::accounting::posting::refresh_journal_totals(tx, relations, journal).await?;
     sqlx::query!(
         "UPDATE journal_books SET closed_at = CURRENT_TIMESTAMP, closed_by = $2 WHERE id = $1 AND schema_id = $3",

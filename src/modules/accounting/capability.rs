@@ -477,7 +477,10 @@ impl Capability for AccountingCapability {
         {
             super::transfer_policy::fill_defaults(input.data)?;
         }
-        if input.mutation == RowMutation::Update {
+        let has_account_definition = input.columns.iter().any(|column| {
+            column.field_type == FieldType::Accounting(AccountingField::Account)
+        });
+        if input.mutation == RowMutation::Update && has_account_definition {
             if let Some(column) =
                 super::account_column_physical_name(&mut *connection, input.table.table_definition_id).await?
                 && input.data.contains_key(&column)
@@ -488,15 +491,36 @@ impl Capability for AccountingCapability {
                 ));
             }
         }
-        let logical_types = input
-            .columns
-            .iter()
-            .map(|column| (column.name.clone(), column.field_type.clone()))
-            .collect::<std::collections::HashMap<_, _>>();
-        if input.mutation == RowMutation::Insert {
-            super::account_values::apply_account_balance_side_defaults(input.data, &logical_types);
+        let has_account_value_columns = input.columns.iter().any(|column| {
+            matches!(
+                column.field_type,
+                FieldType::Accounting(AccountingField::BalanceSide | AccountingField::AccountGroup)
+            )
+        });
+        if has_account_value_columns {
+            let logical_types = input
+                .columns
+                .iter()
+                .map(|column| (column.name.clone(), column.field_type.clone()))
+                .collect::<std::collections::HashMap<_, _>>();
+            if input.mutation == RowMutation::Insert {
+                super::account_values::apply_account_balance_side_defaults(
+                    input.data,
+                    &logical_types,
+                );
+            }
+            super::account_values::validate_account_group_values(input.data, &logical_types)?;
         }
-        super::account_values::validate_account_group_values(input.data, &logical_types)?;
+        let may_have_account_binding = has_account_definition
+            || input.table.table_name == super::JOURNAL_LINES_TABLE_NAME
+            || input.columns.iter().any(|column| {
+                column.field_type.link_target().is_some_and(|target| {
+                    common::alias::canonical_table_name(target) == super::LEDGER_ACCOUNTS_TABLE_NAME
+                })
+            });
+        if !may_have_account_binding {
+            return Ok(());
+        }
         let binding = crate::modules::accounting::value_binding::load_account_binding(
             &mut *connection,
             input.table.table_definition_id,
@@ -526,8 +550,19 @@ impl Capability for AccountingCapability {
             crate::modules::inventory_valuation::integration::lock(tx, input.table.schema_id)
                 .await?;
         }
-        super::periods::profit_loss::guard_mutation(tx, input.table.table_definition_id).await?;
-        if input.mutation == RowMutation::Insert {
+        let canonical_name = common::alias::canonical_table_name(input.table.table_name);
+        if matches!(
+            canonical_name.as_str(),
+            super::periods::profit_loss_setup::TABLE | super::periods::profit_loss::CLOSING_ACCOUNTS
+        ) {
+            super::periods::profit_loss::guard_mutation(tx, input.table.table_definition_id)
+                .await?;
+        }
+        if input.mutation == RowMutation::Insert
+            && input.columns.iter().any(|column| {
+                column.field_type == FieldType::Accounting(AccountingField::Account)
+            })
+        {
             if let Some(path) = super::resolve_account_definition_input(
                 tx,
                 input.table.profile_name,
@@ -638,6 +673,12 @@ impl Capability for AccountingCapability {
                 .record_id
                 .ok_or_else(|| crate::error::internal("Stored row hook has no record ID"))
         };
+        let canonical_name = common::alias::canonical_table_name(table.table_name);
+        let is_pl_table = matches!(
+            canonical_name.as_str(),
+            super::periods::profit_loss_setup::TABLE | super::periods::profit_loss::CLOSING_ACCOUNTS
+        );
+        let is_reval_rules = canonical_name == super::periods::revaluation_setup::TABLE;
         match (phase, context.mutation) {
             (RowPhase::BeforeWrite, RowMutation::Insert) => {}
             (RowPhase::BeforeWrite, RowMutation::Update) => {
@@ -647,27 +688,48 @@ impl Capability for AccountingCapability {
                 let changes = context
                     .changes
                     .ok_or_else(|| crate::error::internal("Update hook has no changes"))?;
-                super::accounts::tracking::guard_account_edit(
-                    tx,
-                    table.profile_name,
-                    table.table_definition_id,
-                    record_id()?,
-                    previous,
-                    changes,
+                let reval_types = super::periods::revaluation::CONFIG_TYPES
+                    .map(|kind| kind.to_string())
+                    .to_vec();
+                let (is_account_catalogue, has_reval_config): (bool, bool) = sqlx::query_as(
+                    "SELECT EXISTS (SELECT 1 FROM profile_account_definitions WHERE table_definition_id = $1),
+                            EXISTS (SELECT 1 FROM table_definition_columns WHERE table_definition_id = $1 AND LOWER(field_type) = ANY($2))",
                 )
-                .await?;
-                super::periods::revaluation::guard_config_edit(
-                    tx,
-                    table.table_definition_id,
-                    previous,
-                    changes,
-                )
-                .await?;
+                .bind(table.table_definition_id)
+                .bind(&reval_types)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(crate::error::internal)?;
+                if is_account_catalogue {
+                    super::accounts::tracking::guard_account_edit(
+                        tx,
+                        table.profile_name,
+                        table.table_definition_id,
+                        record_id()?,
+                        previous,
+                        changes,
+                    )
+                    .await?;
+                }
+                if is_reval_rules || has_reval_config {
+                    super::periods::revaluation::guard_config_edit(
+                        tx,
+                        table.table_definition_id,
+                        previous,
+                        changes,
+                    )
+                    .await?;
+                }
             }
             (RowPhase::BeforeWrite, RowMutation::Delete) => {
-                super::periods::profit_loss::guard_mutation(tx, table.table_definition_id).await?;
-                super::periods::revaluation::guard_rule_delete(tx, table.table_definition_id)
-                    .await?;
+                if is_pl_table {
+                    super::periods::profit_loss::guard_mutation(tx, table.table_definition_id)
+                        .await?;
+                }
+                if is_reval_rules {
+                    super::periods::revaluation::guard_rule_delete(tx, table.table_definition_id)
+                        .await?;
+                }
                 super::remove_account_row(
                     tx,
                     table.profile_name,
@@ -677,29 +739,94 @@ impl Capability for AccountingCapability {
                 .await?;
             }
             (RowPhase::AfterWrite, RowMutation::Delete) => {
-                super::reverse_source_lines(tx, table.table_definition_id, record_id()?)
-                    .await?;
+                super::posting::reverse_source_lines_for_enabled_schema(
+                    tx,
+                    table.schema_id,
+                    table.table_definition_id,
+                    record_id()?,
+                )
+                .await?;
             }
             (RowPhase::AfterWrite, mutation) => {
-                super::periods::profit_loss::validate_configuration(
-                    tx,
-                    table.profile_name,
-                    table.table_definition_id,
+                let reval_types = super::periods::revaluation::CONFIG_TYPES
+                    .map(|kind| kind.to_string())
+                    .to_vec();
+                let (
+                    is_account_catalogue,
+                    has_reval_config,
+                    name_col,
+                    account_col,
+                    date_col,
+                    debit_col,
+                    credit_col,
+                    amount_col,
+                ): (
+                    bool,
+                    bool,
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                ) = sqlx::query_as(
+                    "SELECT EXISTS (SELECT 1 FROM profile_account_definitions WHERE table_definition_id = $1),
+                            EXISTS (SELECT 1 FROM table_definition_columns WHERE table_definition_id = $1 AND LOWER(field_type) = ANY($2)),
+                            accounting.name_physical_column,
+                            accounting.account_physical_column,
+                            accounting.tax_point_date_physical_column,
+                            accounting.debit_physical_column,
+                            accounting.credit_physical_column,
+                            accounting.accounting_amount_physical_column
+                     FROM (SELECT 1) _probe
+                     LEFT JOIN table_accounting_definitions accounting
+                       ON accounting.table_definition_id = $1",
                 )
-                .await?;
-                super::periods::revaluation::validate_catalogue(
-                    tx,
-                    table.profile_name,
-                    table.table_definition_id,
-                )
-                .await?;
+                .bind(table.table_definition_id)
+                .bind(&reval_types)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(crate::error::internal)?;
+                if is_pl_table || is_account_catalogue {
+                    super::periods::profit_loss::validate_configuration(
+                        tx,
+                        table.profile_name,
+                        table.table_definition_id,
+                    )
+                    .await?;
+                }
+                if is_reval_rules || is_account_catalogue || has_reval_config {
+                    super::periods::revaluation::validate_catalogue(
+                        tx,
+                        table.profile_name,
+                        table.table_definition_id,
+                    )
+                    .await?;
+                }
+                let accounting_definition = match (name_col, account_col, date_col, debit_col, credit_col) {
+                    (Some(name), Some(account), Some(tax_point_date), Some(debit), Some(credit)) => {
+                        Some(super::AccountingColumns {
+                            name,
+                            account,
+                            tax_point_date,
+                            debit,
+                            credit,
+                            accounting_amount: amount_col,
+                        })
+                    }
+                    _ => None,
+                };
+                let Some(definition) = accounting_definition else {
+                    return Ok(Some(PostingOutput::default()));
+                };
                 let output = if mutation == RowMutation::Insert {
-                    super::post_after_insert(
+                    super::posting::post_after_insert_with_definition(
                         tx,
                         table.schema_id,
                         table.table_definition_id,
                         record_id()?,
                         context.revision,
+                        &definition,
                     )
                     .await?
                 } else {
@@ -713,12 +840,13 @@ impl Capability for AccountingCapability {
                     } else {
                         SourceChange::Edit
                     };
-                    super::repost_after_update(
+                    super::posting::repost_after_update_with_definition(
                         tx,
                         table.schema_id,
                         table.table_definition_id,
                         record_id()?,
                         context.revision,
+                        &definition,
                         change,
                     )
                     .await?

@@ -13,11 +13,14 @@ pub(crate) use catalog::{
 };
 pub use projection::{external_account_for_id, resolve_external_account_id};
 pub(crate) use projection::{
-    ensure_account_number, load_account_numbers,
-    resolve_account_number_id, resolve_external_account_id_on, validate_account_id,
+    ensure_account_number, load_account_numbers, resolve_account_number_id,
+    resolve_account_number_ids, resolve_external_account_id_on, validate_account_id,
 };
 pub use provisioning::provision_accounts_system_table;
 pub use relations::LEDGER_ACCOUNTS_TABLE_NAME;
 pub(crate) use relations::resolve_account_tracking_relation;
 
-pub(crate) use ledger::{record_journal_lines, record_removed_journal_lines};
+pub(crate) use ledger::{
+    record_journal_lines, record_journal_lines_with_context, record_removed_journal_lines,
+    record_removed_journal_lines_with_context,
+};

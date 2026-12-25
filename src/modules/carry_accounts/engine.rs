@@ -396,6 +396,7 @@ async fn post(
          WHERE definition.deleted = FALSE AND run.id = $1 AND definition.canonical_table_name = 'carry_account_runs'"#,
         run,
     ).fetch_one(&mut **tx).await.map_err(db)?;
+    let mut line_ids = Vec::with_capacity(spec.lines.len());
     for (index, line) in spec.lines.iter().enumerate() {
         let side = Side::for_balance(*line.amount.amount(), *line.quantity.amount());
         let quantity = if side == Side::Credit {
@@ -416,8 +417,9 @@ async fn post(
             foreign.then_some(quantity.currency().iso_alpha_code), foreign.then_some(*quantity.amount()),
             foreign.then_some(run), foreign.then_some(table), date.to_sqlx() as _,
         ).fetch_one(&mut **tx).await.map_err(db)?;
-        record_journal_lines(tx, &relations, &[id]).await?;
+        line_ids.push(id);
     }
+    record_journal_lines(tx, &relations, &line_ids).await?;
     crate::modules::accounting::posting::refresh_journal_totals(tx, &relations, journal).await?;
     sqlx::query!(
         "UPDATE journal_books SET closed_at = CURRENT_TIMESTAMP, closed_by = $2 WHERE id = $1 AND schema_id = $3",

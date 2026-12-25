@@ -14,7 +14,10 @@ pub(crate) use journal::{
     refresh_journal_totals, reopen_journal_in_transaction, soft_delete_journal_line_with_actor,
 };
 pub(crate) use linked_sync::sync_after_parent_update;
-pub(crate) use operations::require_accounting_amounts_until;
+pub(crate) use operations::{
+    post_after_insert_with_definition, repost_after_update_with_definition,
+    require_accounting_amounts_until, reverse_source_lines_for_enabled_schema,
+};
 pub use operations::{AmountChange, PostingOutput, SourceChange, post_after_insert, repost_after_update, reverse_source_lines};
 
 pub(crate) use crate::modules::accounting::accounts::AccountNumber;

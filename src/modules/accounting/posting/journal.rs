@@ -1,6 +1,9 @@
 //! Journal lifecycle and operations.
 
-use crate::modules::accounting::accounts::tracking::{record_journal_lines, record_removed_journal_lines};
+use crate::modules::accounting::accounts::tracking::{
+    record_journal_lines_with_context, record_removed_journal_lines,
+    record_removed_journal_lines_with_context,
+};
 use crate::column_types::stored_decimal::StoredDecimal;
 use crate::column_types::stored_money::{read_money, read_optional_money_pair};
 
@@ -17,9 +20,8 @@ use common::proto::kompress::table_definition::MoneyRounding;
 use common::search::JOURNAL_TABLE_NAME;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
-use rust_decimal::Decimal;
-use sqlx::{PgPool, Postgres, Row, Transaction};
-use std::collections::HashSet;
+use sqlx::{PgPool, Postgres, QueryBuilder, Row, Transaction};
+use std::collections::{HashMap, HashSet};
 use tonic::Status;
 use uuid::Uuid;
 
@@ -32,9 +34,9 @@ use crate::currency_conversion::{
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 use crate::tables_data::write_transaction;
 
-use super::{AccountNumber, AccountSide, PostingLine, PostingPlan, ValidatedPosting};
+use super::{AccountNumber, PostingLine, PostingPlan, ValidatedPosting};
 use crate::modules::accounting::accounts::tracking::{
-    load_account_numbers, resolve_account_number_id, resolve_account_tracking_relation,
+    resolve_account_number_ids, resolve_account_tracking_relation,
 };
 use crate::modules::accounting::periods::lifecycle::{
     ensure_journal_period_mutable, resolve_accounting_period, resolve_create_accounting_date,
@@ -234,66 +236,138 @@ async fn post_journal_changes(
     let posting = validate_manual_posting(&posting_currency, lines)?;
     let first_line_number = next_line_number(tx, &relations, journal_id).await?;
     let lines_definition_id = journal_lines_definition_id(tx, &relations).await?;
-    for (index, (line, conversion_options)) in posting
-        .lines()
-        .iter()
-        .zip(line_conversion_options)
-        .enumerate()
-    {
-        let line_offset = i32::try_from(index)
-            .map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-554e8d248e94"))?;
-        let line_number = first_line_number
-            .checked_add(line_offset)
-            .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-2027d56be049"))?;
+    let mut inserted_line_ids = Vec::with_capacity(posting.lines().len());
+    if posting_currency == accounting_currency {
+        for (line, conversion_options) in posting.lines().iter().zip(line_conversion_options) {
+            let _ = journal_conversion_request(
+                &relations,
+                &line.money(),
+                &accounting_currency,
+                transaction_date,
+                conversion_options,
+            )?;
+        }
+        let account_requests = posting
+            .lines()
+            .iter()
+            .map(|line| (line.account(), line.currency_code()))
+            .collect::<Vec<_>>();
+        let account_ids = resolve_account_number_ids(tx, &relations, &account_requests).await?;
+        let mut prepared_rows = Vec::with_capacity(posting.lines().len());
+        for (index, line) in posting.lines().iter().enumerate() {
+            let line_offset = i32::try_from(index)
+                .map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-554e8d248e94"))?;
+            let line_number = first_line_number
+                .checked_add(line_offset)
+                .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-2027d56be049"))?;
+            let account_id = account_ids[&(line.account().to_string(), line.currency_code().to_owned())];
+            prepared_rows.push((
+                line_number,
+                account_id,
+                line.side().as_str(),
+                *line.money().amount(),
+                line.description(),
+            ));
+        }
+        for chunk in prepared_rows.chunks(4_000) {
+            let mut builder = QueryBuilder::<Postgres>::new(
+                "INSERT INTO journal_lines \
+                 (schema_id, journal_book_id, line_number, account_ref, side, amount, description, posting_date) ",
+            );
+            builder.push_values(
+                chunk,
+                |mut b, &(line_number, account_id, side, amount, description)| {
+                    b.push_bind(relations.schema_id())
+                        .push_bind(journal_id)
+                        .push_bind(line_number)
+                        .push_bind(account_id)
+                        .push_bind(side)
+                        .push_bind(amount)
+                        .push_bind(description)
+                        .push_bind(transaction_date.to_sqlx());
+                },
+            );
+            builder.push(" RETURNING id");
+            let chunk_ids: Vec<i64> = builder
+                .build_query_scalar()
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(|error| journal_mutation_error("post journal line", error))?;
+            inserted_line_ids.extend(chunk_ids);
+        }
+    } else {
+        let mut prepared_lines = Vec::with_capacity(posting.lines().len());
+        for (index, (line, conversion_options)) in posting
+            .lines()
+            .iter()
+            .zip(line_conversion_options)
+            .enumerate()
+        {
+            let line_offset = i32::try_from(index)
+                .map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-554e8d248e94"))?;
+            let line_number = first_line_number
+                .checked_add(line_offset)
+                .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-2027d56be049"))?;
 
-        // A line arriving in another currency is converted into the profile accounting
-        // currency and its direct-rate evidence is retained atomically.
-        let line_id = reserve_journal_line_id(tx).await?;
-        let prepared_amount = prepare_journal_amount(
-            tx,
-            &relations,
-            lines_definition_id,
-            line_id,
-            &line.money(),
-            &accounting_currency,
-            transaction_date,
-            conversion_options,
-            actor,
-        )
-        .await?;
-        let account_id = crate::modules::accounting::accounts::tracking::resolve_account_number_id(
-            tx,
-            &relations,
-            line.account(),
-            line.currency_code(),
-        )
-        .await?;
-
-        sqlx::query!(
-            r#"INSERT INTO journal_lines
-               (schema_id, id, journal_book_id, line_number, account_ref, side, amount, description,
-                original_amount, original_currency, conversion_evidence_id, conversion_table_definition_id,
-                posting_date)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)"#,
-            relations.schema_id(),
-            line_id,
-            journal_id,
-            line_number,
-            account_id,
-            line.side().as_str(),
-            *prepared_amount.amount.amount(),
-            line.description(),
-            prepared_amount.original().map(|money| *money.amount()),
-            prepared_amount.original().map(|money| money.currency().iso_alpha_code),
-            prepared_amount.conversion_evidence_id,
-            prepared_amount.conversion_table_definition_id,
-            transaction_date.to_sqlx() as _,
-        )
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| journal_mutation_error("post journal line", error))?;
-        record_journal_lines(tx, &relations, &[line_id]).await?;
+            // A line arriving in another currency is converted into the profile accounting
+            // currency and its direct-rate evidence is retained atomically.
+            let line_id = reserve_journal_line_id(tx).await?;
+            let prepared_amount = prepare_journal_amount(
+                tx,
+                &relations,
+                lines_definition_id,
+                line_id,
+                &line.money(),
+                &accounting_currency,
+                transaction_date,
+                conversion_options,
+                actor,
+            )
+            .await?;
+            prepared_lines.push((line_number, line_id, line, prepared_amount));
+        }
+        let account_requests = posting
+            .lines()
+            .iter()
+            .map(|line| (line.account(), line.currency_code()))
+            .collect::<Vec<_>>();
+        let account_ids = resolve_account_number_ids(tx, &relations, &account_requests).await?;
+        for (line_number, line_id, line, prepared_amount) in prepared_lines {
+            let account_id = account_ids[&(line.account().to_string(), line.currency_code().to_owned())];
+            sqlx::query!(
+                r#"INSERT INTO journal_lines
+                   (schema_id, id, journal_book_id, line_number, account_ref, side, amount, description,
+                    original_amount, original_currency, conversion_evidence_id, conversion_table_definition_id,
+                    posting_date)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)"#,
+                relations.schema_id(),
+                line_id,
+                journal_id,
+                line_number,
+                account_id,
+                line.side().as_str(),
+                *prepared_amount.amount.amount(),
+                line.description(),
+                prepared_amount.original().map(|money| *money.amount()),
+                prepared_amount.original().map(|money| money.currency().iso_alpha_code),
+                prepared_amount.conversion_evidence_id,
+                prepared_amount.conversion_table_definition_id,
+                transaction_date.to_sqlx() as _,
+            )
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| journal_mutation_error("post journal line", error))?;
+            inserted_line_ids.push(line_id);
+        }
     }
+    record_journal_lines_with_context(
+        tx,
+        &relations,
+        &inserted_line_ids,
+        Some(&accounting_currency),
+        Some(lines_definition_id),
+    )
+    .await?;
     refresh_journal_totals(tx, &relations, journal_id).await?;
 
     enqueue_search_index_job(
@@ -360,17 +434,8 @@ pub(crate) async fn close_journal_in_transaction(
     })?;
     if !closed {
         ensure_journal_period_mutable(tx, &relations, request.journal_id).await?;
-        refresh_journal_totals(tx, &relations, request.journal_id).await?;
-        let balanced = sqlx::query_scalar!(
-            r#"SELECT COALESCE(balance = 0, FALSE) AS "balanced!" FROM journal_books WHERE schema_id = $1 AND id = $2"#,
-            relations.schema_id(),
-            request.journal_id,
-        )
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to verify journal balance: {error}"))
-        })?;
+        let balanced =
+            refresh_journal_totals_returning_balanced(tx, &relations, request.journal_id).await?;
         if !balanced {
             return Err(crate::i18n::status_args(
                 tonic::Code::FailedPrecondition,
@@ -538,8 +603,25 @@ pub async fn search_journals(
         .then(|| AccountNumber::parse(&request.account).map_err(Status::invalid_argument))
         .transpose()?;
     let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
-    let accounts = resolve_account_tracking_relation(db_pool, &request.profile_name).await?;
+    let accounts = if account.is_some() {
+        Some(resolve_account_tracking_relation(db_pool, &request.profile_name).await?)
+    } else {
+        None
+    };
     let fetch_limit = i64::from(page_size) + 1;
+    let schema = relations.schema_id();
+    let effective = effective_line_predicate(schema);
+    let account_filter = match &accounts {
+        Some(accounts) => format!(
+            " AND EXISTS (
+                SELECT 1 FROM journal_lines line JOIN {} account ON account.id = line.account_ref
+                WHERE line.schema_id = {schema} AND line.journal_book_id = journal.id AND line.deleted = FALSE
+                  AND {effective}
+                  AND LEFT(account.number, LENGTH($5)) = $5)",
+            accounts.table(),
+        ),
+        None => String::new(),
+    };
     let filters = format!(
         r#"(STRPOS(LOWER(journal.journal_name), LOWER($1)) > 0
               OR STRPOS(LOWER(journal.description), LOWER($1)) > 0)
@@ -548,77 +630,83 @@ pub async fn search_journals(
                 OR ($2 = 2 AND journal.closed_at IS NOT NULL)
                 OR ($2 = 3 AND journal.balance <> 0))
            AND ($3::DATE IS NULL OR period.period_end >= $3)
-           AND ($4::DATE IS NULL OR period.period_start <= $4)
-           AND ($5::TEXT IS NULL OR EXISTS (
-                SELECT 1 FROM journal_lines line JOIN {accounts} account ON account.id = line.account_ref
-                WHERE line.schema_id = {schema} AND line.journal_book_id = journal.id AND line.deleted = FALSE
-                  AND {effective}
-                  AND LEFT(account.number, LENGTH($5)) = $5))"#,
-        schema = relations.schema_id(),
-        effective = effective_line_predicate(relations.schema_id()),
-        accounts = accounts.table(),
+           AND ($4::DATE IS NULL OR period.period_start <= $4){account_filter}"#,
     );
     let journals = "journal_books journal JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id";
-    let total_count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        "SELECT COUNT(*)::BIGINT FROM {journals} WHERE journal.schema_id = {} AND {filters}",
-        relations.schema_id()
-    )))
-    .bind(name_query)
-    .bind(status_code)
-    .bind(period_from.map(|date| date.to_sqlx()))
-    .bind(period_to.map(|date| date.to_sqlx()))
-    .bind(account.as_ref())
-    .fetch_one(db_pool)
-    .await
-    .map_err(|error| crate::error::internal(format!("Failed to count journals: {}", error)))?;
+    let (cursor_param, limit_param) = if accounts.is_some() { ("$6", "$7") } else { ("$5", "$6") };
     // Descending pages start above every id, so an empty cursor means "from the newest".
     let (cursor, order) = if request.newest_first {
         (
             if after_journal_id == 0 { i64::MAX } else { after_journal_id },
-            ("journal.id < $6", "DESC"),
+            (format!("journal.id < {cursor_param}"), "DESC"),
         )
     } else {
-        (after_journal_id, ("journal.id > $6", "ASC"))
+        (after_journal_id, (format!("journal.id > {cursor_param}"), "ASC"))
     };
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT journal.id AS journal_id,
-                  journal.journal_name,
-                  journal.currency,
-                  journal.description,
-                  journal.total_debit,
-                  journal.total_credit,
-                  journal.balance,
-                  journal.active_line_count,
-                  journal.closed_at IS NOT NULL AS closed,
-                  journal.created_at,
-                  journal.accounting_period_id, period.period_start, period.period_end,
-                  (SELECT MIN(line.posting_date) FROM journal_lines line
-                    WHERE line.schema_id = {schema} AND line.journal_book_id = journal.id AND line.deleted = FALSE
-                      AND {effective}) AS first_posting_date,
-                  (SELECT MAX(line.posting_date) FROM journal_lines line
-                    WHERE line.schema_id = {schema} AND line.journal_book_id = journal.id AND line.deleted = FALSE
-                      AND {effective}) AS last_posting_date
-           FROM {journals}
-           WHERE journal.schema_id = {schema}
-             AND {filters}
-             AND {}
-           ORDER BY journal.id {}
-           LIMIT $7"#,
-        order.0,
-        order.1,
-        schema = relations.schema_id(),
-        effective = effective_line_predicate(relations.schema_id()),
-    )))
-    .bind(name_query)
-    .bind(status_code)
-    .bind(period_from.map(|date| date.to_sqlx()))
-    .bind(period_to.map(|date| date.to_sqlx()))
-    .bind(account.as_ref())
-    .bind(cursor)
-    .bind(fetch_limit)
-    .fetch_all(db_pool)
-    .await
-    .map_err(|error| crate::error::internal(format!("Failed to search journals: {}", error)))?;
+    let count_fut = async {
+        let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*)::BIGINT FROM {journals} WHERE journal.schema_id = {schema} AND {filters}",
+        )))
+        .bind(name_query)
+        .bind(status_code)
+        .bind(period_from.map(|date| date.to_sqlx()))
+        .bind(period_to.map(|date| date.to_sqlx()));
+        if let Some(account) = account.as_ref() {
+            query = query.bind(account);
+        }
+        query
+            .fetch_one(db_pool)
+            .await
+            .map_err(|error| crate::error::internal(format!("Failed to count journals: {}", error)))
+    };
+    let rows_fut = async {
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT journal.id AS journal_id,
+                      journal.journal_name,
+                      journal.currency,
+                      journal.description,
+                      journal.total_debit,
+                      journal.total_credit,
+                      journal.balance,
+                      journal.active_line_count,
+                      journal.closed_at IS NOT NULL AS closed,
+                      journal.created_at,
+                      journal.accounting_period_id, period.period_start, period.period_end,
+                      dates.first_posting_date,
+                      dates.last_posting_date
+               FROM {journals}
+               LEFT JOIN LATERAL (
+                   SELECT MIN(line.posting_date) AS first_posting_date,
+                          MAX(line.posting_date) AS last_posting_date
+                   FROM journal_lines line
+                   WHERE line.schema_id = {schema}
+                     AND line.journal_book_id = journal.id
+                     AND line.deleted = FALSE
+                     AND {effective}
+               ) dates ON TRUE
+               WHERE journal.schema_id = {schema}
+                 AND {filters}
+                 AND {}
+               ORDER BY journal.id {}
+               LIMIT {limit_param}"#,
+            order.0,
+            order.1,
+        )))
+        .bind(name_query)
+        .bind(status_code)
+        .bind(period_from.map(|date| date.to_sqlx()))
+        .bind(period_to.map(|date| date.to_sqlx()));
+        if let Some(account) = account.as_ref() {
+            query = query.bind(account);
+        }
+        query
+            .bind(cursor)
+            .bind(fetch_limit)
+            .fetch_all(db_pool)
+            .await
+            .map_err(|error| crate::error::internal(format!("Failed to search journals: {}", error)))
+    };
+    let (total_count, rows) = tokio::try_join!(count_fut, rows_fut)?;
 
     let mut journals = rows
         .into_iter()
@@ -695,54 +783,55 @@ pub async fn list_unbalanced_journals(
     };
     let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
     let fetch_limit = i64::from(page_size) + 1;
-    let total_unbalanced_count = sqlx::query_scalar!(
-        r#"SELECT COUNT(*)::BIGINT AS "count!"
-           FROM journal_books
-           WHERE schema_id = $1
-             AND balance <> 0
-             AND ($2::TEXT IS NULL OR currency = $2)"#,
-        relations.schema_id(),
-        currency.as_deref(),
-    )
-    .fetch_one(db_pool)
-    .await
-    .map_err(|error| {
-        crate::error::internal(format!("Failed to count unbalanced journals: {}", error))
-    })?;
-    let rows = sqlx::query_as!(
-        UnbalancedJournalRow,
-        r#"SELECT journal.id AS journal_id,
-                  journal.journal_name,
-                  journal.description,
-                  journal.currency,
-                  journal.total_debit AS "total_debit: StoredDecimal",
-                  journal.total_credit AS "total_credit: StoredDecimal",
-                  journal.balance AS "balance: StoredDecimal",
-                  CASE WHEN journal.balance > 0 THEN 'debit' ELSE 'credit' END AS "missing_side!",
-                  ABS(journal.balance) AS "missing_amount: StoredDecimal",
-                  journal.active_line_count,
-                  journal.created_at AS "created_at: jiff_sqlx::Timestamp",
-                  journal.accounting_period_id,
-                  period.period_start AS "period_start: jiff_sqlx::Date",
-                  period.period_end AS "period_end: jiff_sqlx::Date"
-           FROM journal_books journal
-           JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id
-           WHERE journal.schema_id = $1
-             AND journal.balance <> 0
-             AND ($2::TEXT IS NULL OR journal.currency = $2)
-             AND journal.id > $3
-           ORDER BY journal.id
-           LIMIT $4"#,
-        relations.schema_id(),
-        currency.as_deref(),
-        after_journal_id,
-        fetch_limit,
-    )
-    .fetch_all(db_pool)
-    .await
-    .map_err(|error| {
-        crate::error::internal(format!("Failed to list unbalanced journals: {}", error))
-    })?;
+    let count_fut = async {
+        sqlx::query_scalar!(
+            r#"SELECT COUNT(*)::BIGINT AS "count!"
+               FROM journal_books
+               WHERE schema_id = $1
+                 AND balance <> 0
+                 AND ($2::TEXT IS NULL OR currency = $2)"#,
+            relations.schema_id(),
+            currency.as_deref(),
+        )
+        .fetch_one(db_pool)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to count unbalanced journals: {}", error)))
+    };
+    let rows_fut = async {
+        sqlx::query_as!(
+            UnbalancedJournalRow,
+            r#"SELECT journal.id AS journal_id,
+                      journal.journal_name,
+                      journal.description,
+                      journal.currency,
+                      journal.total_debit AS "total_debit: StoredDecimal",
+                      journal.total_credit AS "total_credit: StoredDecimal",
+                      journal.balance AS "balance: StoredDecimal",
+                      CASE WHEN journal.balance > 0 THEN 'debit' ELSE 'credit' END AS "missing_side!",
+                      ABS(journal.balance) AS "missing_amount: StoredDecimal",
+                      journal.active_line_count,
+                      journal.created_at AS "created_at: jiff_sqlx::Timestamp",
+                      journal.accounting_period_id,
+                      period.period_start AS "period_start: jiff_sqlx::Date",
+                      period.period_end AS "period_end: jiff_sqlx::Date"
+               FROM journal_books journal
+               JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id
+               WHERE journal.schema_id = $1
+                 AND journal.balance <> 0
+                 AND ($2::TEXT IS NULL OR journal.currency = $2)
+                 AND journal.id > $3
+               ORDER BY journal.id
+               LIMIT $4"#,
+            relations.schema_id(),
+            currency.as_deref(),
+            after_journal_id,
+            fetch_limit,
+        )
+        .fetch_all(db_pool)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to list unbalanced journals: {}", error)))
+    };
+    let (total_unbalanced_count, rows) = tokio::try_join!(count_fut, rows_fut)?;
 
     let mut journals = rows
         .into_iter()
@@ -1031,29 +1120,34 @@ async fn correct_journal_attempt(
     let mut sorted_original_ids =
         corrections.iter().map(|correction| correction.original_line_id).collect::<Vec<_>>();
     sorted_original_ids.sort_unstable();
+    let locked_originals: HashMap<i64, Option<i64>> = sqlx::query_as::<_, (i64, Option<i64>)>(
+        "SELECT id, source_table_definition_id
+         FROM journal_lines
+         WHERE schema_id = $1 AND journal_book_id = $2 AND deleted = FALSE AND id = ANY($3)
+         ORDER BY id
+         FOR UPDATE",
+    )
+    .bind(relations.schema_id())
+    .bind(journal_id)
+    .bind(&sorted_original_ids)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to lock original line: {error}")))?
+    .into_iter()
+    .collect();
     for original_line_id in &sorted_original_ids {
-        let source_table_definition_id = sqlx::query_scalar!(
-            r#"SELECT source_table_definition_id
-               FROM journal_lines
-               WHERE schema_id = $1 AND id = $2 AND journal_book_id = $3 AND deleted = FALSE
-               FOR UPDATE"#,
-            relations.schema_id(),
-            *original_line_id,
-            journal_id,
-        )
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to lock original line: {error}")))?
-        .ok_or_else(|| {
-            crate::i18n::status_args(
-                tonic::Code::NotFound,
-                "server-template-a7bfd143e459",
-                &[
-                    ("v0", format!("{}", original_line_id)),
-                    ("v1", format!("{}", journal_id)),
-                ],
-            )
-        })?;
+        let source_table_definition_id = locked_originals
+            .get(original_line_id)
+            .ok_or_else(|| {
+                crate::i18n::status_args(
+                    tonic::Code::NotFound,
+                    "server-template-a7bfd143e459",
+                    &[
+                        ("v0", format!("{}", original_line_id)),
+                        ("v1", format!("{}", journal_id)),
+                    ],
+                )
+            })?;
         if source_table_definition_id.is_some() {
             return Err(crate::i18n::status_args(
                 tonic::Code::FailedPrecondition,
@@ -1065,6 +1159,18 @@ async fn correct_journal_attempt(
 
     let first_line_number = next_line_number(&mut tx, &relations, journal_id).await?;
     let lines_definition_id = journal_lines_definition_id(&mut tx, &relations).await?;
+    let account_requests = corrections
+        .iter()
+        .map(|correction| {
+            (
+                correction.replacement.account(),
+                correction.replacement.currency_code(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let account_ids = resolve_account_number_ids(&mut tx, &relations, &account_requests).await?;
+    let mut removed_line_ids = Vec::with_capacity(corrections.len());
+    let mut replacement_line_ids = Vec::with_capacity(corrections.len());
     for (index, correction) in corrections.iter().enumerate() {
         let LineCorrection { original_line_id, reason, conversion_options, replacement } = correction;
         let original_line_id = *original_line_id;
@@ -1073,13 +1179,8 @@ async fn correct_journal_attempt(
         let line_number = first_line_number
             .checked_add(line_offset)
             .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-2027d56be049"))?;
-        let account_id = resolve_account_number_id(
-            &mut tx,
-            &relations,
-            replacement.account(),
-            replacement.currency_code(),
-        )
-        .await?;
+        let account_id =
+            account_ids[&(replacement.account().to_string(), replacement.currency_code().to_owned())];
         let replacement_line_id = reserve_journal_line_id(&mut tx).await?;
         let prepared = prepare_journal_amount(
             &mut tx,
@@ -1104,7 +1205,7 @@ async fn correct_journal_attempt(
         .execute(&mut *tx)
         .await
         .map_err(|error| journal_mutation_error("supersede journal line", error))?;
-        record_removed_journal_lines(&mut tx, &relations, &[original_line_id]).await?;
+        removed_line_ids.push(original_line_id);
         sqlx::query!(
             r#"INSERT INTO journal_lines
                (schema_id, id, journal_book_id, line_number, account_ref, side, amount, description,
@@ -1128,7 +1229,7 @@ async fn correct_journal_attempt(
         .execute(&mut *tx)
         .await
         .map_err(|error| journal_mutation_error("insert corrected journal line", error))?;
-        record_journal_lines(&mut tx, &relations, &[replacement_line_id]).await?;
+        replacement_line_ids.push(replacement_line_id);
         sqlx::query!(
             r#"INSERT INTO journal_line_corrections
                (schema_id, journal_id, original_line_id, replacement_line_id, reason,
@@ -1146,20 +1247,25 @@ async fn correct_journal_attempt(
         .map_err(|error| journal_mutation_error("record journal line correction", error))?;
     }
 
-    refresh_journal_totals(&mut tx, &relations, journal_id).await?;
+    record_removed_journal_lines_with_context(
+        &mut tx,
+        &relations,
+        &removed_line_ids,
+        Some(&accounting_currency),
+        Some(lines_definition_id),
+    )
+    .await?;
+    record_journal_lines_with_context(
+        &mut tx,
+        &relations,
+        &replacement_line_ids,
+        Some(&accounting_currency),
+        Some(lines_definition_id),
+    )
+    .await?;
+    let balanced =
+        refresh_journal_totals_returning_balanced(&mut tx, &relations, journal_id).await?;
     if was_closed {
-        let balanced = sqlx::query_scalar!(
-            r#"SELECT COALESCE(balance = 0, FALSE) AS "balanced!" FROM journal_books WHERE schema_id = $1 AND id = $2"#,
-            relations.schema_id(),
-            journal_id,
-        )
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!(
-                "Failed to verify corrected journal balance: {error}"
-            ))
-        })?;
         if !balanced {
             return Err(crate::i18n::status(
                 tonic::Code::FailedPrecondition,
@@ -1197,78 +1303,48 @@ pub(crate) async fn refresh_journal_totals(
     relations: &AccountingRelations,
     journal_id: i64,
 ) -> Result<(), Status> {
-    let currency = sqlx::query_scalar!(
-        "SELECT currency FROM journal_books WHERE schema_id = $1 AND id = $2",
-        relations.schema_id(),
-        journal_id,
+    refresh_journal_totals_returning_balanced(tx, relations, journal_id).await?;
+    Ok(())
+}
+
+async fn refresh_journal_totals_returning_balanced(
+    tx: &mut Transaction<'_, Postgres>,
+    relations: &AccountingRelations,
+    journal_id: i64,
+) -> Result<bool, Status> {
+    let balanced = sqlx::query_scalar::<_, bool>(
+        "UPDATE journal_books journal
+         SET total_debit = totals.total_debit,
+             total_credit = totals.total_credit,
+             active_line_count = totals.active_line_count
+         FROM (
+             SELECT COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0) AS total_debit,
+                    COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS total_credit,
+                    COUNT(*)::BIGINT AS active_line_count
+             FROM journal_lines line
+             WHERE line.schema_id = $1
+               AND NOT line.deleted AND line.reverses_line_id IS NULL
+               AND NOT EXISTS (
+                   SELECT 1 FROM journal_lines reversal
+                   WHERE reversal.schema_id = $1 AND reversal.reverses_line_id = line.id
+               )
+               AND line.journal_book_id = $2
+         ) totals
+         WHERE journal.schema_id = $1 AND journal.id = $2
+         RETURNING COALESCE(journal.balance = 0, FALSE)",
     )
+    .bind(relations.schema_id())
+    .bind(journal_id)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| journal_mutation_error("load journal currency", error))?
-    .ok_or_else(|| {
+    .map_err(|error| journal_mutation_error("refresh journal totals", error))?;
+    balanced.ok_or_else(|| {
         crate::i18n::status_args(
             tonic::Code::NotFound,
             "server-template-afc9a7b5fb7e",
             &[("v0", format!("{}", journal_id))],
         )
-    })?;
-    let currency_definition =
-        require_iso_currency_code(&currency).map_err(crate::error::internal)?;
-    let mut total_debit =
-        crate::column_types::money::IsoMoney::from_decimal(Decimal::ZERO, currency_definition);
-    let mut total_credit =
-        crate::column_types::money::IsoMoney::from_decimal(Decimal::ZERO, currency_definition);
-    let lines = sqlx::query!(
-        r#"SELECT line.side, line.amount AS "amount: StoredDecimal"
-           FROM journal_lines line
-           WHERE line.schema_id = $1
-             AND NOT line.deleted AND line.reverses_line_id IS NULL
-             AND NOT EXISTS (SELECT 1 FROM journal_lines reversal WHERE reversal.schema_id = $1 AND reversal.reverses_line_id = line.id)
-             AND line.journal_book_id = $2"#,
-        relations.schema_id(),
-        journal_id,
-    )
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|error| journal_mutation_error("load journal totals", error))?;
-    let active_line_count = i64::try_from(lines.len())
-        .map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-0b247da317fc"))?;
-    for line in lines {
-        let side: AccountSide = line.side.parse().map_err(crate::error::internal)?;
-        let money = stored_money(line.amount, &currency)?;
-        match side {
-            AccountSide::Debit => {
-                total_debit = total_debit.add(money).map_err(crate::error::money)?
-            }
-            AccountSide::Credit => {
-                total_credit = total_credit.add(money).map_err(crate::error::money)?
-            }
-        }
-    }
-
-    let updated = sqlx::query!(
-        r#"UPDATE journal_books journal
-           SET total_debit = $3,
-               total_credit = $4,
-               active_line_count = $5
-           WHERE journal.schema_id = $1 AND journal.id = $2"#,
-        relations.schema_id(),
-        journal_id,
-        *total_debit.amount(),
-        *total_credit.amount(),
-        active_line_count,
-    )
-    .execute(&mut **tx)
-    .await
-    .map_err(|error| journal_mutation_error("refresh journal totals", error))?;
-    if updated.rows_affected() != 1 {
-        return Err(crate::i18n::status_args(
-            tonic::Code::NotFound,
-            "server-template-afc9a7b5fb7e",
-            &[("v0", format!("{}", journal_id))],
-        ));
-    }
-    Ok(())
+    })
 }
 
 fn validate_journal_description(description: &str) -> Result<(), Status> {
@@ -1441,39 +1517,44 @@ async fn load_journal(
     include_deleted: bool,
 ) -> Result<Journal, Status> {
     let relations = resolve_accounting_relations(db_pool, profile_name).await?;
-    let header = sqlx::query!(
-        r#"SELECT journal.journal_name, journal.currency, journal.description,
-                  journal.created_at AS "created_at: jiff_sqlx::Timestamp",
-                  journal.accounting_period_id,
-                  period.period_start AS "period_start: jiff_sqlx::Date",
-                  period.period_end AS "period_end: jiff_sqlx::Date",
-                  journal.total_debit AS "total_debit: StoredDecimal",
-                  journal.total_credit AS "total_credit: StoredDecimal",
-                  journal.balance AS "balance: StoredDecimal",
-                  journal.closed_at IS NOT NULL AS "closed!",
-                  journal.closed_at AS "closed_at: jiff_sqlx::Timestamp",
-                  COALESCE(journal.closed_by::TEXT, '') AS "closed_by_user_id!"
-           FROM journal_books journal
-           JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id
-           WHERE journal.schema_id = $1 AND journal.id = $2"#,
-        relations.schema_id(),
-        journal_id,
-    )
-    .fetch_optional(db_pool)
-    .await
-    .map_err(|error| crate::error::internal(format!("Failed to load journal: {}", error)))?
-    .ok_or_else(|| {
-        crate::i18n::status_args(
-            tonic::Code::NotFound,
-            "server-template-afc9a7b5fb7e",
-            &[("v0", format!("{}", journal_id))],
+    let header_fut = async {
+        sqlx::query!(
+            r#"SELECT journal.journal_name, journal.currency, journal.description,
+                      journal.created_at AS "created_at: jiff_sqlx::Timestamp",
+                      journal.accounting_period_id,
+                      period.period_start AS "period_start: jiff_sqlx::Date",
+                      period.period_end AS "period_end: jiff_sqlx::Date",
+                      journal.total_debit AS "total_debit: StoredDecimal",
+                      journal.total_credit AS "total_credit: StoredDecimal",
+                      journal.balance AS "balance: StoredDecimal",
+                      journal.closed_at IS NOT NULL AS "closed!",
+                      journal.closed_at AS "closed_at: jiff_sqlx::Timestamp",
+                      COALESCE(journal.closed_by::TEXT, '') AS "closed_by_user_id!"
+               FROM journal_books journal
+               JOIN periods period ON period.id = journal.accounting_period_id AND period.schema_id = journal.schema_id
+               WHERE journal.schema_id = $1 AND journal.id = $2"#,
+            relations.schema_id(),
+            journal_id,
         )
-    })?;
+        .fetch_optional(db_pool)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to load journal: {}", error)))?
+        .ok_or_else(|| {
+            crate::i18n::status_args(
+                tonic::Code::NotFound,
+                "server-template-afc9a7b5fb7e",
+                &[("v0", format!("{}", journal_id))],
+            )
+        })
+    };
+    let (header, accounts) = tokio::try_join!(
+        header_fut,
+        resolve_account_tracking_relation(db_pool, profile_name),
+    )?;
     let currency = header.currency;
-    let accounts = resolve_account_tracking_relation(db_pool, profile_name).await?;
 
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT line.id, line.line_number, line.side, account.id AS account_id,
+        r#"SELECT line.id, line.line_number, line.side, account.number AS account_number,
                   line.amount, line.description, line.deleted,
                   line.created_at,
                   line.deleted_at,
@@ -1505,9 +1586,6 @@ async fn load_journal(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load journal lines: {}", error)))?;
 
-    let mut connection = db_pool.acquire().await.map_err(crate::error::internal)?;
-    let account_paths = load_account_numbers(&mut connection, &accounts).await?;
-
     let mut lines = Vec::with_capacity(rows.len());
     for row in rows {
         let side: String = row.try_get("side").map_err(|error| {
@@ -1529,13 +1607,10 @@ async fn load_journal(
             id: row.try_get("id").map_err(row_error)?,
             line_number: row.try_get("line_number").map_err(row_error)?,
             side: side.into(),
-            account: {
-                let account_id: i64 = row.try_get("account_id").map_err(row_error)?;
-                let path = account_paths.get(&account_id).cloned().ok_or_else(|| {
-                    crate::error::internal(format!("Account {account_id} was not found"))
-                })?;
-                path.to_string()
-            },
+            account: row
+                .try_get::<AccountNumber, _>("account_number")
+                .map_err(row_error)?
+                .to_string(),
             amount: Some(money_to_proto(&amount)),
             description: row.try_get("description").map_err(row_error)?,
             deleted,

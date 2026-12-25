@@ -1,7 +1,7 @@
 use crate::catalog::shared::schema_qualifier::quote_identifier;
 use sqlx::PgPool;
 use sqlx::{Postgres, Transaction};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use tonic::Status;
 
 use crate::column_types::money::normalize_currency_code;
@@ -104,6 +104,78 @@ pub(crate) async fn resolve_account_number_id(
                 ],
             )
         })
+}
+
+/// Batch-resolves `(account_number, denomination_currency)` pairs in one query,
+/// returning an error matching [`resolve_account_number_id`] for the first missing pair.
+pub(crate) async fn resolve_account_number_ids(
+    tx: &mut Transaction<'_, Postgres>,
+    accounting: &AccountingRelations,
+    requests: &[(&AccountNumber, &str)],
+) -> Result<HashMap<(String, String), i64>, Status> {
+    if requests.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut normalized = Vec::with_capacity(requests.len());
+    let mut numbers = Vec::with_capacity(requests.len());
+    let mut currencies = Vec::with_capacity(requests.len());
+    let mut seen = HashSet::with_capacity(requests.len());
+    for &(account, currency) in requests {
+        let denomination_currency = normalize_currency_code(currency)?;
+        let number = account.to_string();
+        if seen.insert((number.clone(), denomination_currency.clone())) {
+            numbers.push(number.clone());
+            currencies.push(denomination_currency.clone());
+        }
+        normalized.push((number, denomination_currency));
+    }
+    let accounts = resolve_account_tracking_relation(&mut **tx, accounting.profile_name()).await?;
+    let (source_table, source_column) = crate::modules::accounting::account_source_for_profile(
+        &mut **tx,
+        accounting.profile_name(),
+    )
+    .await?
+    .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-0e4b405d09a8"))?;
+    let source = format!(
+        "{}.{}",
+        quote_identifier(accounting.profile_name()),
+        quote_identifier(&source_table),
+    );
+    let sql = format!(
+        r#"SELECT account.number, account.denomination_currency, account.id
+           FROM {} account
+           JOIN {source} source
+             ON source.{} = account.id AND source.deleted = FALSE
+           JOIN UNNEST($1::TEXT[], $2::TEXT[]) AS requested(number, denomination_currency)
+             ON account.number = requested.number
+            AND account.denomination_currency = requested.denomination_currency
+           WHERE account.deleted = FALSE"#,
+        accounts.table(),
+        quote_identifier(&source_column),
+    );
+    let rows = sqlx::query_as::<_, (String, String, i64)>(sqlx::AssertSqlSafe(sql))
+        .bind(&numbers)
+        .bind(&currencies)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to resolve accounts: {error}")))?;
+    let mut resolved = HashMap::with_capacity(rows.len());
+    for (number, denomination_currency, id) in rows {
+        resolved.insert((number, denomination_currency), id);
+    }
+    for (number, denomination_currency) in normalized {
+        if !resolved.contains_key(&(number.clone(), denomination_currency.clone())) {
+            return Err(crate::i18n::status_args(
+                tonic::Code::FailedPrecondition,
+                "server-template-3e099d001491",
+                &[
+                    ("v0", number),
+                    ("v1", denomination_currency),
+                ],
+            ));
+        }
+    }
+    Ok(resolved)
 }
 
 /// The account at `account`, whatever its currency: the row takes its currency

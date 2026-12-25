@@ -17,7 +17,7 @@ pub use model::{
 };
 pub use provisioning::provision_quantity_ledger_system_table;
 pub use relations::QUANTITY_LEDGER_TABLE_NAME;
-pub(crate) use relations::resolve_quantity_ledger_relation_in_transaction;
+pub(crate) use relations::{QuantityLedgerRelation, resolve_quantity_ledger_relation_in_transaction};
 
 /// Validate a combined operation before publishing its result. The deferred
 /// trigger also covers callers that commit without an explicit validation.

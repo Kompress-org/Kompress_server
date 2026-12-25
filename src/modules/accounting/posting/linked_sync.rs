@@ -18,7 +18,9 @@ use crate::modules::accounting::periods::lifecycle::{
 use crate::modules::accounting::relations::resolve_accounting_relations_for_schema_id;
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 
-use super::operations::{AmountChange, SourceChange, closed_source, load_source_name_and_date, repost_after_update};
+use super::operations::{
+    AmountChange, SourceChange, closed_source, load_source_names_and_dates, repost_after_update,
+};
 
 struct IncomingLink {
     column_id: i64,
@@ -82,30 +84,33 @@ async fn load_live_incoming_links(
     tx: &mut Transaction<'_, Postgres>,
     target_table_id: i64,
 ) -> Result<Vec<IncomingLink>, Status> {
-    let rows = sqlx::query!(
-        r#"SELECT link.column_id,
-                  link.source_table_id,
-                  source_table.schema_id,
-                  link_col.physical_name AS link_physical_name
-           FROM table_definition_links link
-           JOIN table_definitions source_table
-             ON source_table.id = link.source_table_id AND source_table.deleted = FALSE
-           JOIN table_definition_columns link_col ON link_col.id = link.column_id
-           WHERE link.linked_table_id = $1 AND link.mode = $2"#,
-        target_table_id,
-        LinkMode::Lookup as i16,
+    let rows = sqlx::query_as::<_, (i64, i64, i64, String)>(
+        "SELECT link.column_id,
+                link.source_table_id,
+                source_table.schema_id,
+                link_col.physical_name AS link_physical_name
+         FROM table_definition_links link
+         JOIN table_definitions source_table
+           ON source_table.id = link.source_table_id AND source_table.deleted = FALSE
+         JOIN table_definition_columns link_col ON link_col.id = link.column_id
+         WHERE link.linked_table_id = $1 AND link.mode = $2
+           AND EXISTS (SELECT 1 FROM table_accounting_definitions)",
     )
+    .bind(target_table_id)
+    .bind(LinkMode::Lookup as i16)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load incoming links: {error}")))?;
     Ok(rows
         .into_iter()
-        .map(|row| IncomingLink {
-            column_id: row.column_id,
-            source_table_id: row.source_table_id,
-            schema_id: row.schema_id,
-            link_physical_name: row.link_physical_name,
-        })
+        .map(
+            |(column_id, source_table_id, schema_id, link_physical_name)| IncomingLink {
+                column_id,
+                source_table_id,
+                schema_id,
+                link_physical_name,
+            },
+        )
         .collect())
 }
 
@@ -118,6 +123,13 @@ fn walk_live_dependents<'a, 'c: 'a>(
     affected: &'a mut BTreeMap<i64, AffectedAccountingTable>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Status>> + Send + 'a>> {
     Box::pin(async move {
+        if row_ids.is_empty() || changed.is_empty() {
+            return Ok(());
+        }
+        let incoming = load_live_incoming_links(tx, table_definition_id).await?;
+        if incoming.is_empty() {
+            return Ok(());
+        }
         let changed = crate::catalog::shared::link_reads::with_generated(
             &mut **tx,
             table_definition_id,
@@ -135,7 +147,7 @@ fn walk_live_dependents<'a, 'c: 'a>(
         if row_ids.is_empty() || changed.is_empty() {
             return Ok(());
         }
-        for link in load_live_incoming_links(tx, table_definition_id).await? {
+        for link in incoming {
             let reads = crate::catalog::shared::link_reads::load(&mut **tx, link.column_id)
                 .await
                 .map_err(|error| {
@@ -151,9 +163,12 @@ fn walk_live_dependents<'a, 'c: 'a>(
             if live_values.is_empty() && !label_changed {
                 continue;
             }
-            let source =
-                crate::catalog::shared::link_paths::load(&mut **tx, link.source_table_id, false, None)
-                    .await?;
+            let source = crate::catalog::shared::link_paths::load_columns(
+                &mut **tx,
+                link.source_table_id,
+                &[link.link_physical_name.as_str()],
+            )
+            .await?;
             let referencing: Vec<(i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "SELECT id, row_revision FROM {} reader
                  WHERE {} = ANY($1::BIGINT[]) AND NOT deleted AND {} IS NULL ORDER BY id",
@@ -297,11 +312,14 @@ async fn sync_headers(
             continue;
         }
         if journal.closed {
+            let closed_row_ids = rows.iter().map(|(record_id, _)| *record_id).collect::<Vec<_>>();
+            let headers =
+                load_source_names_and_dates(tx, target.table_definition_id, &closed_row_ids)
+                    .await?;
             for (record_id, date) in rows {
-                if let Some((name, issued)) =
-                    load_source_name_and_date(tx, target.table_definition_id, record_id).await?
-                    && ((target.name_affected && name != journal.journal_name)
-                        || (target.date_affected && issued != date))
+                if let Some((name, issued)) = headers.get(&record_id)
+                    && ((target.name_affected && *name != journal.journal_name)
+                        || (target.date_affected && *issued != date))
                 {
                     return Err(closed_source(journal_id));
                 }
@@ -339,11 +357,11 @@ async fn sync_headers(
         })?;
         let exclusive = !has_other_active_lines;
 
+        let mut headers =
+            load_source_names_and_dates(tx, target.table_definition_id, &journal_row_ids).await?;
         let mut resolved_headers = Vec::with_capacity(journal_row_ids.len());
         for &record_id in &journal_row_ids {
-            if let Some((new_name, new_date)) =
-                load_source_name_and_date(tx, target.table_definition_id, record_id).await?
-            {
+            if let Some((new_name, new_date)) = headers.remove(&record_id) {
                 resolved_headers.push((record_id, new_name, new_date));
             }
         }

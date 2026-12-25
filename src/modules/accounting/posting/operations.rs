@@ -1,6 +1,8 @@
 //! Automatic posting for the accounting workflow.
 
-use crate::modules::accounting::accounts::tracking::record_journal_lines;
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use crate::modules::accounting::accounts::tracking::record_journal_lines_with_context;
 use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::column_types::stored_decimal::StoredDecimal;
 use jiff::civil::Date;
@@ -18,20 +20,18 @@ use crate::catalog::shared::typed_column::{
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 
 use super::journal::{
-    MAX_JOURNAL_NAME_LENGTH, journal_mutation_error,
-    refresh_journal_totals, reserve_journal_line_id,
+    MAX_JOURNAL_NAME_LENGTH, journal_mutation_error, refresh_journal_totals,
 };
 use super::{AccountNumber, AccountSide, PostingLine, PostingPlan, ValidatedPosting};
-use crate::modules::accounting::accounts::tracking::{
-    load_account_numbers, resolve_account_tracking_relation,
-};
+use crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation;
 use crate::modules::accounting::cash_rounding::{self, SourceComponent};
 use crate::modules::accounting::{AccountingColumns, accounting_columns};
 use crate::modules::accounting::periods::lifecycle::{
     ensure_journal_period_mutable, resolve_accounting_period,
 };
 use crate::modules::accounting::relations::{
-    accounting_currency, resolve_accounting_relations_for_schema_id,
+    AccountingRelations, accounting_currency, resolve_accounting_relations_for_enabled_schema,
+    resolve_accounting_relations_for_schema_id,
 };
 use crate::modules::accounting::schema::{
     ACCOUNTING_ACCOUNT_SPEC, ACCOUNTING_CREDIT_SPEC, ACCOUNTING_DEBIT_SPEC, ACCOUNTING_NAME_SPEC,
@@ -130,13 +130,45 @@ pub async fn post_after_insert(
     let Some(definition) = accounting_columns(tx, table_definition_id).await? else {
         return Ok(PostingOutput::default());
     };
-    post_source(tx, schema_id, table_definition_id, source_record_id, source_row_revision,
-        &definition, None, SourceChange::Edit).await
+    let relations = resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
+    post_source(
+        tx,
+        &relations,
+        table_definition_id,
+        source_record_id,
+        source_row_revision,
+        &definition,
+        None,
+        SourceChange::Edit,
+    )
+    .await
+}
+
+pub(crate) async fn post_after_insert_with_definition(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    table_definition_id: i64,
+    source_record_id: i64,
+    source_row_revision: i64,
+    definition: &AccountingColumns,
+) -> Result<PostingOutput, Status> {
+    let relations = resolve_accounting_relations_for_enabled_schema(tx, schema_id).await?;
+    post_source(
+        tx,
+        &relations,
+        table_definition_id,
+        source_record_id,
+        source_row_revision,
+        definition,
+        None,
+        SourceChange::Edit,
+    )
+    .await
 }
 
 async fn post_source(
     tx: &mut Transaction<'_, Postgres>,
-    schema_id: i64,
+    relations: &AccountingRelations,
     table_definition_id: i64,
     source_record_id: i64,
     source_row_revision: i64,
@@ -144,14 +176,14 @@ async fn post_source(
     original: Option<(i64, IsoMoney)>,
     change: SourceChange,
 ) -> Result<PostingOutput, Status> {
+    let schema_id = relations.schema_id();
     let stored_columns = column_repo::by_table(&mut **tx, table_definition_id).await?;
     let resolved = ResolvedAccountingColumns::resolve(
         table_definition_id,
         definition,
         &stored_columns,
     )?;
-    let relations = resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
-    let accounting_currency = accounting_currency(tx, &relations).await?;
+    let accounting_currency = accounting_currency(tx, relations).await?;
     let (journal_name, tax_point_date, account_id, posting, amount) = load_source_posting(
         tx,
         relations.profile_name(),
@@ -179,7 +211,14 @@ async fn post_source(
     });
     let Some(accounting_amount) = amount else {
         if original.is_some() {
-            reverse_source_lines(tx, table_definition_id, source_record_id).await?;
+            reverse_source_lines_with_relations(
+                tx,
+                relations,
+                table_definition_id,
+                source_record_id,
+                Some(&accounting_currency),
+            )
+            .await?;
         }
         return Ok(PostingOutput { journal_id: None, changed });
     };
@@ -202,7 +241,7 @@ async fn post_source(
         *id
     } else {
         resolve_mutable_journal(
-            tx, &relations, &journal_name, &accounting_currency, tax_point_date, original_journal_id,
+            tx, relations, &journal_name, &accounting_currency, tax_point_date, original_journal_id,
         ).await?
     };
 
@@ -225,7 +264,16 @@ async fn post_source(
             posting: rounding.result, component: SourceComponent::RoundingResult });
     }
     let plan = SourcePlan { journal_id, closed: closed.is_some(), posting_date: tax_point_date, lines };
-    apply_source_plan(tx, &relations, table_definition_id, source_record_id, source_row_revision, &plan).await?;
+    apply_source_plan(
+        tx,
+        relations,
+        table_definition_id,
+        source_record_id,
+        source_row_revision,
+        &plan,
+        &accounting_currency,
+    )
+    .await?;
     Ok(PostingOutput { journal_id: Some(journal_id), changed })
 }
 
@@ -262,6 +310,49 @@ pub async fn repost_after_update(
         return Ok(PostingOutput::default());
     };
     let relations = resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
+    repost_after_update_with_relations(
+        tx,
+        &relations,
+        table_definition_id,
+        source_record_id,
+        source_row_revision,
+        &definition,
+        change,
+    )
+    .await
+}
+
+pub(crate) async fn repost_after_update_with_definition(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    table_definition_id: i64,
+    source_record_id: i64,
+    source_row_revision: i64,
+    definition: &AccountingColumns,
+    change: SourceChange,
+) -> Result<PostingOutput, Status> {
+    let relations = resolve_accounting_relations_for_enabled_schema(tx, schema_id).await?;
+    repost_after_update_with_relations(
+        tx,
+        &relations,
+        table_definition_id,
+        source_record_id,
+        source_row_revision,
+        definition,
+        change,
+    )
+    .await
+}
+
+async fn repost_after_update_with_relations(
+    tx: &mut Transaction<'_, Postgres>,
+    relations: &AccountingRelations,
+    table_definition_id: i64,
+    source_record_id: i64,
+    source_row_revision: i64,
+    definition: &AccountingColumns,
+    change: SourceChange,
+) -> Result<PostingOutput, Status> {
     let original = sqlx::query!(
         r#"SELECT line.journal_book_id, line.amount AS "amount: StoredDecimal", book.currency
            FROM journal_lines line
@@ -277,22 +368,17 @@ pub async fn repost_after_update(
     let original = original.map(|row| {
         money_from_decimal(row.amount.0, &row.currency).map(|amount| (row.journal_book_id, amount))
     }).transpose().map_err(crate::error::internal)?;
-    post_source(tx, schema_id, table_definition_id, source_record_id, source_row_revision,
-        &definition, original, change).await
-}
-
-/// Rebuild a posted account's path from the id the source row references.
-async fn resolve_posted_account(
-    tx: &mut Transaction<'_, Postgres>,
-    profile_name: &str,
-    account_id: i64,
-) -> Result<AccountNumber, Status> {
-    let accounts = resolve_account_tracking_relation(&mut **tx, profile_name).await?;
-    let path = load_account_numbers(&mut **tx, &accounts)
-        .await?
-        .remove(&account_id)
-        .ok_or_else(|| crate::error::internal(format!("Account {account_id} was not found")))?;
-    Ok(path)
+    post_source(
+        tx,
+        relations,
+        table_definition_id,
+        source_record_id,
+        source_row_revision,
+        definition,
+        original,
+        change,
+    )
+    .await
 }
 
 fn validate_journal_name_value(journal_name: String) -> Result<String, Status> {
@@ -336,6 +422,7 @@ async fn resolve_name_from_row(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
     name_column: &AccountingNameColumn,
+    cached_mode: Option<common::proto::kompress::table_definition::LinkMode>,
     row: &sqlx::postgres::PgRow,
 ) -> Result<String, Status> {
     let journal_name = match name_column {
@@ -351,7 +438,10 @@ async fn resolve_name_from_row(
             let Some(link_id) = link_id else {
                 return validate_journal_name_value(String::new());
             };
-            let mode = link_name_mode(tx, table_definition_id, column.physical()).await?;
+            let mode = match cached_mode {
+                Some(mode) => mode,
+                None => link_name_mode(tx, table_definition_id, column.physical()).await?,
+            };
             let version = if mode == common::proto::kompress::table_definition::LinkMode::Copied {
                 row.try_get::<Option<i64>, _>("journal_name_link_version")
                     .map_err(|error| {
@@ -391,40 +481,79 @@ fn name_select_sql(name_column: &AccountingNameColumn) -> String {
     }
 }
 
-pub(super) async fn load_source_name_and_date(
+fn push_name_needed_columns<'a>(name_column: &'a AccountingNameColumn, needed: &mut Vec<&'a str>) {
+    match name_column {
+        AccountingNameColumn::Text(column) => needed.push(column.physical()),
+        AccountingNameColumn::Link(column) => {
+            needed.push(column.physical());
+            if let Some(version) = column.version_column() {
+                needed.push(version);
+            }
+        }
+    }
+}
+
+pub(super) async fn load_source_names_and_dates(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
-    source_record_id: i64,
-) -> Result<Option<(String, Date)>, Status> {
+    source_record_ids: &[i64],
+) -> Result<HashMap<i64, (String, Date)>, Status> {
+    if source_record_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
     let Some(definition) = accounting_columns(tx, table_definition_id).await? else {
-        return Ok(None);
+        return Ok(HashMap::new());
     };
     let stored_columns = column_repo::by_table(&mut **tx, table_definition_id).await?;
     let resolved = ResolvedAccountingColumns::resolve(table_definition_id, &definition, &stored_columns)?;
-    let source = crate::catalog::shared::link_paths::load(&mut **tx, table_definition_id, false, None).await?;
+    let mut needed = Vec::with_capacity(3);
+    push_name_needed_columns(&resolved.name, &mut needed);
+    needed.push(resolved.tax_point_date.physical());
+    let source = crate::catalog::shared::link_paths::load_columns(
+        &mut **tx,
+        table_definition_id,
+        &needed,
+    )
+    .await?;
     let sql = format!(
-        r#"SELECT {name_select},
+        r#"SELECT source.id,
+                  {name_select},
                   {tax_point_date} AS tax_point_date
            FROM {source_sql} source
-           WHERE source.id = $1 AND source.deleted = FALSE"#,
+           WHERE source.id = ANY($1::BIGINT[]) AND source.deleted = FALSE"#,
         name_select = name_select_sql(&resolved.name),
         tax_point_date = resolved.tax_point_date.qualified("source"),
         source_sql = source.read_sql(),
     );
-    let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(source_record_id)
-        .fetch_optional(&mut **tx)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(source_record_ids)
+        .fetch_all(&mut **tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to load accounting source header: {error}")))?
-    else {
-        return Ok(None);
+        .map_err(|error| crate::error::internal(format!("Failed to load accounting source header: {error}")))?;
+    if rows.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let cached_mode = match &resolved.name {
+        AccountingNameColumn::Link(column) => {
+            Some(link_name_mode(tx, table_definition_id, column.physical()).await?)
+        }
+        AccountingNameColumn::Text(_) => None,
     };
-    let journal_name = resolve_name_from_row(tx, table_definition_id, &resolved.name, &row).await?;
-    let tax_point_date = resolved
-        .tax_point_date
-        .read_from_row(&row, "tax_point_date")?
-        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-51c4bc11fac5"))?;
-    Ok(Some((journal_name, tax_point_date)))
+    let mut headers = HashMap::with_capacity(rows.len());
+    for row in rows {
+        let id: i64 = row
+            .try_get("id")
+            .map_err(|error| crate::error::internal(format!("Failed to read source row id: {error}")))?;
+        let journal_name =
+            resolve_name_from_row(tx, table_definition_id, &resolved.name, cached_mode, &row)
+                .await?;
+        let tax_point_date = resolved
+            .tax_point_date
+            .read_from_row(&row, "tax_point_date")?
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-51c4bc11fac5"))?;
+        headers.insert(id, (journal_name, tax_point_date));
+    }
+    Ok(headers)
 }
 
 async fn load_source_posting(
@@ -435,7 +564,21 @@ async fn load_source_posting(
     definition: &ResolvedAccountingColumns,
     accounting_currency: &str,
 ) -> Result<(String, Date, i64, ValidatedPosting, Option<IsoMoney>), Status> {
-    let source = crate::catalog::shared::link_paths::load(&mut **tx, table_definition_id, false, None).await?;
+    let mut needed = Vec::with_capacity(7);
+    push_name_needed_columns(&definition.name, &mut needed);
+    needed.push(definition.account.physical());
+    needed.push(definition.tax_point_date.physical());
+    needed.push(definition.debit.physical());
+    needed.push(definition.credit.physical());
+    if let Some(accounting_amount) = &definition.accounting_amount {
+        needed.push(accounting_amount.physical());
+    }
+    let source = crate::catalog::shared::link_paths::load_columns(
+        &mut **tx,
+        table_definition_id,
+        &needed,
+    )
+    .await?;
     let accounts = resolve_account_tracking_relation(&mut **tx, profile_name).await?;
     let account_table = accounts.table();
     let account_join = format!(
@@ -446,6 +589,7 @@ async fn load_source_posting(
         r#"SELECT {name_select},
                   {tax_point_date} AS tax_point_date,
                   account_row.id AS account_id,
+                  account_row.number AS account_number,
                   account_row.denomination_currency AS account_denomination_currency,
                   {debit} AS debit, {credit} AS credit, {amount} AS accounting_amount
            FROM {source_sql} source
@@ -469,7 +613,8 @@ async fn load_source_posting(
             crate::i18n::status(tonic::Code::FailedPrecondition, "server-d9d3478376df")
         })?;
 
-    let journal_name = resolve_name_from_row(tx, table_definition_id, &definition.name, &row).await?;
+    let journal_name =
+        resolve_name_from_row(tx, table_definition_id, &definition.name, None, &row).await?;
     let tax_point_date = definition
         .tax_point_date
         .read_from_row(&row, "tax_point_date")?
@@ -494,7 +639,12 @@ async fn load_source_posting(
     let currency = account_denomination_currency.as_str();
     crate::column_types::money::require_iso_currency_code(currency)
         .map_err(crate::error::internal)?;
-    let account = resolve_posted_account(tx, profile_name, account_id).await?;
+    let account = row
+        .try_get::<Option<AccountNumber>, _>("account_number")
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to read accounting account number: {error}"))
+        })?
+        .ok_or_else(|| crate::error::internal(format!("Account {account_id} was not found")))?;
     let debit = definition.debit.read_from_row_in(&row, "debit", currency)?;
     let credit = definition.credit.read_from_row_in(&row, "credit", currency)?;
 
@@ -646,9 +796,53 @@ async fn resolve_mutable_journal(
     Ok(journal_id)
 }
 
+#[derive(Default)]
+struct SourceLineBatch {
+    inserted_line_ids: Vec<i64>,
+    affected_journals: BTreeSet<i64>,
+    next_line_numbers: HashMap<i64, i32>,
+    verified_roots: HashSet<i64>,
+}
+
+impl SourceLineBatch {
+    async fn finish(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+        relations: &AccountingRelations,
+        accounting_currency: Option<&str>,
+    ) -> Result<(), Status> {
+        if self.inserted_line_ids.is_empty() {
+            return Ok(());
+        }
+        record_journal_lines_with_context(
+            tx,
+            relations,
+            &self.inserted_line_ids,
+            accounting_currency,
+            None,
+        )
+        .await?;
+        for journal_id in self.affected_journals {
+            refresh_journal_totals(tx, relations, journal_id).await?;
+            enqueue_search_index_job(
+                tx,
+                relations.profile_name(),
+                JOURNAL_TABLE_NAME,
+                journal_id,
+                SearchIndexOperation::Upsert,
+            )
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!("Failed to persist journal indexing job: {error}"))
+            })?;
+        }
+        Ok(())
+    }
+}
+
 async fn persist_posting(
     tx: &mut Transaction<'_, Postgres>,
-    relations: &crate::modules::accounting::relations::AccountingRelations,
+    relations: &AccountingRelations,
     journal_id: i64,
     table_definition_id: i64,
     source_record_id: i64,
@@ -656,12 +850,12 @@ async fn persist_posting(
     posting_date: Date,
     new: &PlannedLine,
     corrects_line_id: Option<i64>,
+    batch: &mut SourceLineBatch,
 ) -> Result<(), Status> {
     let line = &new.posting.lines()[0];
-    let line_id = reserve_journal_line_id(tx).await?;
     let foreign = line.money().currency() != new.accounting_amount.currency();
     let stored = SourceLine {
-        id: line_id, journal_book_id: journal_id, source_row_revision,
+        id: 0, journal_book_id: journal_id, source_row_revision,
         account_ref: new.account_id, side: line.side().as_str().to_string(),
         amount: *new.accounting_amount.amount(), description: line.description().to_string(),
         original_amount: foreign.then(|| line.amount()),
@@ -669,7 +863,7 @@ async fn persist_posting(
         source_component: new.component.storage().to_string(), posting_date: posting_date.to_sqlx(),
         corrects_line_id,
     };
-    insert_source_line(tx, relations, table_definition_id, source_record_id, &stored, None).await
+    insert_source_line(tx, relations, table_definition_id, source_record_id, &stored, None, batch).await
 }
 
 struct SourceLine {
@@ -689,77 +883,87 @@ struct SourceLine {
 
 async fn insert_source_line(
     tx: &mut Transaction<'_, Postgres>,
-    relations: &crate::modules::accounting::relations::AccountingRelations,
+    relations: &AccountingRelations,
     table_definition_id: i64, source_record_id: i64, line: &SourceLine,
     reverses_line_id: Option<i64>,
+    batch: &mut SourceLineBatch,
 ) -> Result<(), Status> {
-    if let Some(root) = line.corrects_line_id {
+    if let Some(root) = line.corrects_line_id
+        && !batch.verified_roots.contains(&root)
+    {
         let valid = sqlx::query_scalar!(
             r#"SELECT EXISTS (SELECT 1 FROM journal_lines WHERE schema_id = $1 AND id = $2 AND corrects_line_id IS NULL) AS "exists!""#,
             relations.schema_id(), root,
         ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if !valid { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a5bb604dd666")); }
+        batch.verified_roots.insert(root);
     }
     let journal_id = line.journal_book_id;
-    let line_id = line.id;
-    let line_number = sqlx::query_scalar!(
-        r#"SELECT COALESCE(MAX(line_number), 0)::INTEGER + 1 AS "line_number!"
-           FROM journal_lines
-           WHERE schema_id = $1 AND journal_book_id = $2"#,
-        relations.schema_id(),
-        journal_id,
+    let line_number = match batch.next_line_numbers.get_mut(&journal_id) {
+        Some(next) => {
+            let current = *next;
+            *next = current
+                .checked_add(1)
+                .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-2027d56be049"))?;
+            current
+        }
+        None => {
+            let current = sqlx::query_scalar!(
+                r#"SELECT COALESCE(MAX(line_number), 0)::INTEGER + 1 AS "line_number!"
+                   FROM journal_lines
+                   WHERE schema_id = $1 AND journal_book_id = $2"#,
+                relations.schema_id(),
+                journal_id,
+            )
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|error| crate::error::internal(format!("Failed to number journal line: {error}")))?;
+            batch.next_line_numbers.insert(
+                journal_id,
+                current
+                    .checked_add(1)
+                    .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-2027d56be049"))?,
+            );
+            current
+        }
+    };
+
+    let line_id: i64 = sqlx::query_scalar(
+        "INSERT INTO journal_lines
+         (schema_id, journal_book_id, line_number, source_table_definition_id,
+          source_record_id, source_row_revision, account_ref, side, amount, description,
+          original_amount, original_currency, source_component,
+          posting_date, corrects_line_id, reverses_line_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+         RETURNING id",
     )
+    .bind(relations.schema_id())
+    .bind(journal_id)
+    .bind(line_number)
+    .bind(table_definition_id)
+    .bind(source_record_id)
+    .bind(line.source_row_revision)
+    .bind(line.account_ref)
+    .bind(line.side.as_str())
+    .bind(line.amount)
+    .bind(line.description.as_str())
+    .bind(line.original_amount)
+    .bind(line.original_currency.as_deref())
+    .bind(line.source_component.as_str())
+    .bind(line.posting_date.to_jiff().to_sqlx())
+    .bind(line.corrects_line_id)
+    .bind(reverses_line_id)
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to number journal line: {error}")))?;
-
-    sqlx::query!(
-        r#"INSERT INTO journal_lines
-           (schema_id, id, journal_book_id, line_number, source_table_definition_id,
-            source_record_id, source_row_revision, account_ref, side, amount, description,
-            original_amount, original_currency, source_component,
-            posting_date, corrects_line_id, reverses_line_id)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)"#,
-        relations.schema_id(),
-        line_id,
-        journal_id,
-        line_number,
-        table_definition_id,
-        source_record_id,
-        line.source_row_revision,
-        line.account_ref,
-        line.side.as_str(),
-        line.amount,
-        line.description.as_str(),
-        line.original_amount,
-        line.original_currency.as_deref(),
-        line.source_component.as_str(),
-        line.posting_date.to_jiff().to_sqlx() as _,
-        line.corrects_line_id,
-        reverses_line_id,
-    )
-    .execute(&mut **tx)
-    .await
     .map_err(|error| journal_mutation_error("create accounting journal line", error))?;
-    record_journal_lines(tx, relations, &[line_id]).await?;
-    refresh_journal_totals(tx, relations, journal_id).await?;
-    enqueue_search_index_job(
-        tx,
-        relations.profile_name(),
-        JOURNAL_TABLE_NAME,
-        journal_id,
-        SearchIndexOperation::Upsert,
-    )
-    .await
-    .map_err(|error| {
-        crate::error::internal(format!("Failed to persist journal indexing job: {error}"))
-    })?;
+    batch.inserted_line_ids.push(line_id);
+    batch.affected_journals.insert(journal_id);
     Ok(())
 }
 
 async fn effective_source_lines(
     tx: &mut Transaction<'_, Postgres>,
-    relations: &crate::modules::accounting::relations::AccountingRelations,
+    schema_id: i64,
     table: i64, record: i64,
 ) -> Result<Vec<SourceLine>, Status> {
     let rows = sqlx::query!(
@@ -773,7 +977,7 @@ async fn effective_source_lines(
              AND NOT EXISTS (SELECT 1 FROM journal_lines reversal WHERE reversal.schema_id = $1 AND reversal.reverses_line_id = line.id)
              AND line.source_table_definition_id = $2 AND line.source_record_id = $3
            ORDER BY line.id FOR UPDATE OF line"#,
-        relations.schema_id(), table, record,
+        schema_id, table, record,
     ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     rows.into_iter().map(|row| Ok::<_, Status>(SourceLine {
         id: row.id, journal_book_id: row.journal_book_id,
@@ -800,28 +1004,31 @@ fn unchanged_line(old: &SourceLine, new: &PlannedLine, plan: &SourcePlan) -> boo
 
 async fn append_storno(
     tx: &mut Transaction<'_, Postgres>,
-    relations: &crate::modules::accounting::relations::AccountingRelations,
+    relations: &AccountingRelations,
     table: i64, record: i64, revision: i64, journal_id: i64, mut old: SourceLine,
+    batch: &mut SourceLineBatch,
 ) -> Result<(), Status> {
     let reverses = old.id;
     old.corrects_line_id = Some(old.corrects_line_id.unwrap_or(old.id));
-    old.id = reserve_journal_line_id(tx).await?;
+    old.id = 0;
     old.journal_book_id = journal_id;
     old.source_row_revision = revision;
     old.amount = -old.amount;
     old.original_amount = old.original_amount.map(|amount| -amount);
-    insert_source_line(tx, relations, table, record, &old, Some(reverses)).await
+    insert_source_line(tx, relations, table, record, &old, Some(reverses), batch).await
 }
 
 async fn apply_source_plan(
     tx: &mut Transaction<'_, Postgres>,
-    relations: &crate::modules::accounting::relations::AccountingRelations,
+    relations: &AccountingRelations,
     table: i64, record: i64, revision: i64, plan: &SourcePlan,
+    accounting_currency: &str,
 ) -> Result<(), Status> {
-    let mut old_lines = effective_source_lines(tx, relations, table, record).await?;
+    let mut old_lines = effective_source_lines(tx, relations.schema_id(), table, record).await?;
     if plan.closed && old_lines.len() != plan.lines.len() {
         return Err(closed_source(plan.journal_id));
     }
+    let mut batch = SourceLineBatch::default();
     for new in &plan.lines {
         let side = new.posting.lines()[0].side().as_str();
         let old = old_lines.iter().position(|old| old.source_component == new.component.storage() && old.side == side)
@@ -838,16 +1045,16 @@ async fn apply_source_plan(
                 root = Some(old.corrects_line_id.unwrap_or(old.id));
             }
             let storno_journal = old.journal_book_id;
-            append_storno(tx, relations, table, record, revision, storno_journal, old).await?;
+            append_storno(tx, relations, table, record, revision, storno_journal, old, &mut batch).await?;
         }
         persist_posting(tx, relations, plan.journal_id, table, record, revision,
-            plan.posting_date, new, root).await?;
+            plan.posting_date, new, root, &mut batch).await?;
     }
     for old in old_lines {
         let storno_journal = old.journal_book_id;
-        append_storno(tx, relations, table, record, revision, storno_journal, old).await?;
+        append_storno(tx, relations, table, record, revision, storno_journal, old, &mut batch).await?;
     }
-    Ok(())
+    batch.finish(tx, relations, Some(accounting_currency)).await
 }
 
 pub async fn reverse_source_lines(
@@ -861,18 +1068,61 @@ pub async fn reverse_source_lines(
         .map_err(crate::error::internal)?;
     let Some(relations) = crate::modules::accounting::relations::find_accounting_relations_in_transaction(tx, &profile)
         .await? else { return Ok(()); };
-    let lines = effective_source_lines(tx, &relations, table, record).await?;
+    reverse_source_lines_with_relations(tx, &relations, table, record, None).await
+}
+
+pub(crate) async fn reverse_source_lines_for_enabled_schema(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    table: i64,
+    record: i64,
+) -> Result<(), Status> {
+    let lines = effective_source_lines(tx, schema_id, table, record).await?;
+    if lines.is_empty() {
+        return Ok(());
+    }
+    let relations = resolve_accounting_relations_for_enabled_schema(tx, schema_id).await?;
+    reverse_loaded_source_lines(tx, &relations, table, record, lines, None).await
+}
+
+async fn reverse_source_lines_with_relations(
+    tx: &mut Transaction<'_, Postgres>,
+    relations: &AccountingRelations,
+    table: i64,
+    record: i64,
+    accounting_currency: Option<&str>,
+) -> Result<(), Status> {
+    let lines = effective_source_lines(tx, relations.schema_id(), table, record).await?;
+    reverse_loaded_source_lines(tx, relations, table, record, lines, accounting_currency).await
+}
+
+async fn reverse_loaded_source_lines(
+    tx: &mut Transaction<'_, Postgres>,
+    relations: &AccountingRelations,
+    table: i64,
+    record: i64,
+    lines: Vec<SourceLine>,
+    accounting_currency: Option<&str>,
+) -> Result<(), Status> {
+    if lines.is_empty() {
+        return Ok(());
+    }
+    let mut batch = SourceLineBatch::default();
+    let mut checked_journals = HashSet::new();
     for old in lines {
         let journal_id = old.journal_book_id;
-        let journal = sqlx::query!(
-            "SELECT journal_name, currency FROM journal_books WHERE schema_id = $1 AND id = $2 FOR UPDATE",
-            relations.schema_id(), journal_id,
-        ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-        resolve_mutable_journal(tx, &relations, &journal.journal_name,
-            &journal.currency, old.posting_date.to_jiff(), Some(journal_id)).await?;
-        append_storno(tx, &relations, table, record, old.source_row_revision, journal_id, old).await?;
+        let posting_date = old.posting_date.to_jiff();
+        if checked_journals.insert((journal_id, posting_date)) {
+            let journal = sqlx::query!(
+                "SELECT journal_name, currency FROM journal_books WHERE schema_id = $1 AND id = $2 FOR UPDATE",
+                relations.schema_id(), journal_id,
+            ).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            resolve_mutable_journal(tx, relations, &journal.journal_name,
+                &journal.currency, posting_date, Some(journal_id)).await?;
+        }
+        append_storno(tx, relations, table, record, old.source_row_revision, journal_id, old, &mut batch).await?;
     }
-    Ok(())
+    batch.finish(tx, relations, accounting_currency).await
 }
 
 /// A row on a foreign account without its accounting amount was saved but
@@ -892,7 +1142,12 @@ pub(crate) async fn require_accounting_amounts_until(
     ).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     let mut missing = Vec::new();
     for table in tables {
-        let source = crate::catalog::shared::link_paths::load(&mut **tx, table.id, false, None).await?;
+        let source = crate::catalog::shared::link_paths::load_columns(
+            &mut **tx,
+            table.id,
+            &[table.account.as_str(), table.date.as_str(), table.amount.as_str()],
+        )
+        .await?;
         let sql = format!(
             "SELECT source.id FROM {} source JOIN {} account_row ON account_row.id = source.{}
              WHERE NOT source.deleted AND source.{} <= $1 AND COALESCE(source.{}, 0) = 0

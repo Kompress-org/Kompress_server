@@ -1166,6 +1166,7 @@ async fn post_adjustments(
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
+    let mut line_ids = Vec::with_capacity(lines.len());
     for (index, (account, side, amount, description)) in lines.into_iter().enumerate() {
         let line_number = i32::try_from(index + 1)
             .map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-00ac059b461d"))?;
@@ -1177,8 +1178,9 @@ async fn post_adjustments(
         .fetch_one(&mut **tx)
         .await
         .map_err(db)?;
-        record_journal_lines(tx, relations, &[line_id]).await?;
+        line_ids.push(line_id);
     }
+    record_journal_lines(tx, relations, &line_ids).await?;
     crate::modules::accounting::posting::refresh_journal_totals(tx, relations, journal).await?;
     sqlx::query!(
         "UPDATE journal_books SET closed_at = CURRENT_TIMESTAMP, closed_by = $2 WHERE id = $1 AND schema_id = $3",
