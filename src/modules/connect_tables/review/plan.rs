@@ -22,7 +22,7 @@ pub(super) struct Plan {
     pub review: api::Review,
     pub edits: Vec<Edit>,
     pub left_out: BTreeSet<(i64, i64)>,
-    memories: Vec<(Values, Edit)>,
+    memories: Vec<(Memory, Edit)>,
     claimed: BTreeSet<(i64, i64)>,
 }
 
@@ -183,7 +183,13 @@ impl Plan {
         if !answers.is_empty() {
             return Err(invalid());
         }
-        for (_, edit) in plan.memories.drain(..) {
+        for (memory, mut edit) in plan.memories.drain(..) {
+            if memory.retired {
+                continue;
+            }
+            if let Some(old) = memory.old {
+                edit.values.retain(|id, v| !old.cells.get(id).is_some_and(|before| before.same_value(v)));
+            }
             if edit.row.is_none() || !edit.values.is_empty() {
                 plan.edits.push(edit);
             }
@@ -222,7 +228,7 @@ impl Plan {
         for index in 0..main_rows.len().max(1) {
             eval.rows.clone_from(&initial);
             let mut selected = eval
-                .select(group, choice, main_rows.get(index).copied())
+                .select(group, choice, main_rows.get(index).copied(), &self.memories)
                 .await?;
             out.choice = selected.choice.into();
             let leave_out = selected.choice == api::Choice::LeaveOut;
@@ -316,22 +322,19 @@ impl Plan {
                 values.insert(column.id, fit(value, column)?);
             }
         }
-        if let Some(old) = &memory.old {
-            values.retain(|id, v| !old.cells.get(id).is_some_and(|before| before.same_value(v)));
-        }
         let edit = Edit {
             table: table.clone(),
-            row: memory.old.map(|r| r.id),
+            row: memory.old.as_ref().map(|r| r.id),
             values,
         };
         if let Some((_, entry)) = self
             .memories
             .iter_mut()
-            .find(|(keys, e)| e.table.id == table.id && *keys == memory.keys)
+            .find(|(prior, e)| e.table.id == table.id && prior.keys == memory.keys)
         {
             *entry = edit;
         } else {
-            self.memories.push((memory.keys, edit));
+            self.memories.push((memory, edit));
         }
         Ok(())
     }
@@ -368,7 +371,7 @@ impl Plan {
                 display: eval.store.label(table.id, id).await?,
             });
         }
-        if pick.needs_choice {
+        if pick.needs_choice || eval.rows.get(&target.key).and_then(Cell::link_id).is_some_and(|id| id < 0) {
             return Ok(out);
         }
         let mut values = Values::new();

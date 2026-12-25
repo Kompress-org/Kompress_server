@@ -467,6 +467,7 @@ async fn discounts(pool: PgPool) {
               <a:InvoiceLine><b:ID>L{i}</b:ID><b:InvoicedQuantity unitCode="H87">1</b:InvoicedQuantity>
                 <b:LineExtensionAmount currencyID="EUR">{amount}.00</b:LineExtensionAmount>
                 <a:Item><b:Name>Chair {i}</b:Name>
+                  <a:SellersItemIdentification><b:ID>Chair</b:ID></a:SellersItemIdentification>
                   <a:ClassifiedTaxCategory><b:ID>S</b:ID><b:Percent>{rate}</b:Percent><a:TaxScheme><b:ID>VAT</b:ID></a:TaxScheme></a:ClassifiedTaxCategory>
                 </a:Item>
               </a:InvoiceLine>"#));
@@ -483,12 +484,17 @@ async fn discounts(pool: PgPool) {
         };
         let preview = f.preview(&request).await.unwrap();
         for row in preview.rows.iter().filter(|row| row.group == group.key) {
-            request.answers.push(api::Answer {
+            let mut answer = api::Answer {
                 group: group.key.clone(),
                 source_row: row.source_row,
-                rows: [(item.key.clone(), item_id)].into(),
                 ..Default::default()
-            });
+            };
+            if !rate.is_empty() && request.answers.len() < 2 {
+                answer.create.push(item.key.clone());
+            } else if rate.is_empty() && request.answers.is_empty() {
+                answer.rows.insert(item.key.clone(), item_id);
+            }
+            request.answers.push(answer);
         }
         let shown = f.preview(&request).await.unwrap();
         assert!(shown.complete);
@@ -522,6 +528,17 @@ async fn discounts(pool: PgPool) {
             );
         }
         let allowed = f.allow(&request, &shown).await.unwrap();
+        let created = |table: &Option<api::Table>| {
+            allowed.rows.iter().filter(|w| w.created && &w.table == table).count()
+        };
+        if !rate.is_empty() {
+            assert_eq!(created(&item.table), 1);
+            assert_eq!(created(&item.remember.as_ref().unwrap().table), 1);
+        } else {
+            assert_eq!(created(&item.table), 0);
+            assert!(shown.rows.iter().flat_map(|r| &r.targets)
+                .filter(|t| t.key == item.key).all(|t| t.row == item_id));
+        }
         let mut totals = vec![];
         for written in &allowed.rows {
             if written.table == receipt.table {

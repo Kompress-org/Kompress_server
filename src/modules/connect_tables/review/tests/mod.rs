@@ -389,6 +389,25 @@ async fn receive(pool: PgPool) {
     assert_eq!(two.sources[0].id, transport.source);
     assert_eq!(two.next_before, 0);
 
+    let version = sqlx::query_scalar("SELECT row_revision FROM review_year.review_items WHERE id = $1")
+        .bind(created[0].row).fetch_one(&f.api.db).await.unwrap();
+    tables_data::retire_row(&f.api.db, YEAR, "review_items", created[0].row, version,
+        Some(f.actor), "Retire", &f.api.indexer).await.unwrap();
+    let mut again = f.invoice("380", "A").await;
+    assert!(target(&f.preview(&again).await.unwrap(), "item").needs_choice);
+
+    let memory = id("review_memory");
+    let version = sqlx::query_scalar("SELECT row_revision FROM review_year.review_memory WHERE id = $1")
+        .bind(memory).fetch_one(&f.api.db).await.unwrap();
+    tables_data::retire_row(&f.api.db, YEAR, "review_memory", memory, version,
+        Some(f.actor), "Retire", &f.api.indexer).await.unwrap();
+    let no_memory = f.preview(&again).await.unwrap();
+    assert!(target(&no_memory, "item").needs_choice);
+    assert_eq!(quantity(target(&no_memory, "receipt")).after, Some(Cell::Decimal(dec!(5)).to_proto()));
+    again.answers[0].rows.insert("item".into(), item);
+    let allowed = f.allow(&again, &f.preview(&again).await.unwrap()).await.unwrap();
+    assert!(allowed.rows.iter().all(|r| r.table.as_ref().unwrap().name != "review_memory"));
+
     let other_item = f
         .insert(OTHER, "review_items", &[("Label", text("Widget"))])
         .await;

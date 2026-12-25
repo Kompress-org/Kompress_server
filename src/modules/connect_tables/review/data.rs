@@ -71,6 +71,7 @@ pub(super) struct Filter {
     pub id: Option<i64>,
     pub tests: Vec<(i64, Vec<Cell>)>,
     pub empty: Option<i64>,
+    pub include_retired: bool,
     pub page: Option<(i64, usize)>,
 }
 
@@ -94,7 +95,11 @@ impl Filter {
 
     fn sql(self, relation: &Relation) -> Result<(String, PgArguments)> {
         let mut args = PgArguments::default();
-        let mut sql = relation.active.clone();
+        let mut sql = if self.include_retired {
+            "NOT r.deleted".to_owned()
+        } else {
+            relation.active.clone()
+        };
         if let Some(id) = self.id {
             args.add(id).map_err(crate::error::internal)?;
             sql.push_str(" AND r.id = $1");

@@ -1,5 +1,6 @@
 use super::data::{Filter, Record};
 use super::evaluate::{Eval, Values, usable};
+use super::plan::Edit;
 use super::*;
 use std::collections::{BTreeSet, HashMap};
 
@@ -14,6 +15,7 @@ pub(super) struct Selection {
 pub(super) struct Memory {
     pub keys: Values,
     pub old: Option<Record>,
+    pub retired: bool,
 }
 
 pub(super) struct Selected {
@@ -58,7 +60,12 @@ impl Eval<'_, '_> {
                     .insert(input.ask.clone(), row.read(need(&input.column)?)?);
             }
         }
-        Ok(Memory { keys, old })
+        // Retirement leaves the unique key occupied. Leave that row untouched.
+        let retired = old.is_none() && usable(&keys) && !self.store.rows(table, Filter {
+            include_retired: true,
+            ..Filter::equal(&keys)
+        }).await?.is_empty();
+        Ok(Memory { keys, old, retired })
     }
 
     // Follow reached_by backwards from a picked receipt, then its card.
@@ -106,6 +113,7 @@ impl Eval<'_, '_> {
         group: &api::Group,
         choice: api::Choice,
         main_id: Option<i64>,
+        pending: &[(Memory, Edit)],
     ) -> Result<Selected> {
         use api::Choice;
         let mut picks = HashMap::new();
@@ -132,11 +140,28 @@ impl Eval<'_, '_> {
         self.follow(group, &mut picks).await?;
         let mut leave_out = choice == Choice::LeaveOut;
         for t in &group.targets {
+            let table = need(&t.table)?.id;
             let main = t.key == group.main;
             let create = requested(self.answer, t, main, choice)?;
             let pick = picks.entry(t.key.clone()).or_default();
             if let Some(remember) = &t.remember {
                 let memory = self.remember(remember).await?;
+                let owner = need(&remember.table)?.id;
+                let column = need(&remember.row)?.id;
+                // The first line may already have picked or planned this item.
+                if !main && !leave_out && pick.row.is_none()
+                    && let Some((_, edit)) = pending.iter()
+                        .find(|(prior, edit)| prior.keys == memory.keys && edit.table.id == owner)
+                    && let Some(id) = edit.values.get(&column).and_then(Cell::link_id)
+                {
+                    pick.memory = Some(memory);
+                    pick.needs_choice = false;
+                    if id > 0 {
+                        pick.row = Some(self.store.get(table, id).await?);
+                    }
+                    self.rows.insert(t.key.clone(), link(id));
+                    continue;
+                }
                 if !leave_out
                     && !create
                     && pick.row.is_none()
@@ -144,7 +169,10 @@ impl Eval<'_, '_> {
                     && let Some(old) = &memory.old
                 {
                     if let Some(id) = old.read(need(&remember.row)?)?.link_id() {
-                        pick.row = Some(self.store.get(need(&t.table)?.id, id).await?);
+                        pick.row = self.store.rows(table, Filter {
+                            id: Some(id), ..Default::default()
+                        }).await?.pop();
+                        pick.needs_choice = pick.row.is_none();
                     } else if choice == Choice::Unspecified
                         && group.can_leave_out
                         && main_id.is_none()
@@ -158,7 +186,7 @@ impl Eval<'_, '_> {
                 continue;
             }
             if !create && pick.row.is_none() && !pick.needs_choice {
-                let mut found = self.find(need(&t.table)?.id, &t.find, None).await?;
+                let mut found = self.find(table, &t.find, None).await?;
                 if main && let Some(back) = &group.link_back {
                     found
                         .rows
