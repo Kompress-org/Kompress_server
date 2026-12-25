@@ -1055,7 +1055,7 @@ pub(super) mod database {
             if code != "EUR" {
                 let xml = xml::export(&db, profile, &template, invoice).await.unwrap();
                 let format = super::Format::from_proto(&peppol_format()).unwrap();
-                assert!(!format.check(&super::parse(&xml).unwrap(), date(2027, 1, 5)).can_send());
+                assert!(format.check(&super::parse(&xml).unwrap(), date(2027, 1, 5)).can_send());
                 try_type_over(&db, profile, "einvoices", invoice, &[
                     ("VAT currency code", "EUR"), ("VAT in EUR", "1.25"),
                 ]).await.unwrap();
@@ -3322,10 +3322,15 @@ pub(super) mod database {
         build_preset(&db).await;
         let (endpoint, _) = sapi_stub(Box::new(access_point)).await;
         service::put_channel(&db, outgoing_sapi_channel(endpoint)).await.unwrap();
-        let record_id = fill_invoice(&db, PROFILE, "").await;
-        let check = service::check_document(&db, &api::CheckDocumentRequest {
+        use crate::modules::einvoicing::local_validation::{LocalCheck, Report};
+        let record_id = fill_invoice(&db, PROFILE, "2020123456").await;
+        type_over(&db, "einvoices", record_id, &[("Seller street", "")]).await;
+        let check = service::check_with_validator(&db, &api::CheckDocumentRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id, ..Default::default()
-        }, None, date(2027, 1, 10)).await.unwrap();
+        }, None, date(2027, 1, 10), None, async |xml| {
+            assert!(!xml.contains("Hlavná 1"));
+            LocalCheck::Attempted(Some(Report::fixture(Some(super::Severity::Error))))
+        }).await.unwrap();
         assert!(!check.can_send);
         assert_eq!(check.freeze_state(), RowFreezeState::Open);
         type_over(&db, "einvoices", record_id, &[("Number", "FIX-1")]).await;

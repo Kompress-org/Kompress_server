@@ -106,7 +106,8 @@ async fn missing_buyer_name_is_reported_before_any_freeze(pool: sqlx::PgPool) {
     let dir = tempfile::tempdir().unwrap();
     let helper = crate::modules::einvoicing::LocalValidators::test_helper(
         dir.path(),
-        r#"cat > checked.xml
+        r#"while IFS= read -r line; do printf '%s\n' "$line"; done > checked.xml
+printf '%s' "$line" >> checked.xml
 printf '{"version":"%s","issues":[{"layer":"en16931","severity":"error","rule_id":"BR-07","location":"/Invoice/AccountingCustomerParty","message":"Missing buyer name"}]}' "$1""#,
     );
     let result = service::check_with_validator(
