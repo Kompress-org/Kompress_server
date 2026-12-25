@@ -3223,6 +3223,7 @@ server-invoice-status-lookup = Invoice status can only be shown through a read-o
 server-invoice-status-formula = The live invoice status cannot be used in a formula. Use a LOOKUP.
 server-invoice-status-target = The live invoice status cannot be a formula target.
 server-invoice-status-import = The live invoice status cannot be imported.
+server-invoice-issued-required = Select an issued original invoice that allows this kind of correction.
 server-27d1d4b6dceb = This document was received already: the seller, number and issue date are taken
 server-receipt-too-large = The response from the invoice provider exceeds the size limit.
 server-receipt-envelope = The provider returned an invalid XML document envelope.

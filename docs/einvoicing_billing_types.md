@@ -48,6 +48,15 @@ The seller remains the supplier. A linked credit note can use 396 and
 copies the payee details, which you can edit. This follows the Slovak
 [tax authority FAQ, questions I.76 and II.39](https://www.financnasprava.sk/_img/pfsedit/Dokumenty_PFS/Zverejnovanie_dok/Aktualne/DPH/2026/2026.11.20_009_DPH_2026_IM_FAQ_eFakt.pdf).
 
+## Start a correction or credit note
+
+On the issued invoice in **Deliveries**, select **New credit note** or
+**New correction**. The first leaves out accounts, attachments and prior
+references. The second keeps them and is available for Slovak seller
+and buyer addresses. Both open an editable draft with a reference to the
+original. Fill in the number and dates and review the draft before sending.
+For self-billing, correct a wrong detail with a full 261 and a new 389.
+
 ## Issue on the supplier’s behalf
 
 Use [Peppol Self-Billing](https://docs.peppol.eu/poacc/self-billing/3.0/bis-sb/)

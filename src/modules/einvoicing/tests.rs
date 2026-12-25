@@ -2884,18 +2884,101 @@ pub(super) mod database {
     }
 
     #[sqlx::test(migrations = false)]
+    async fn issued_invoice_drafts_relink_vat_and_never_repeat_an_operation(pool: sqlx::PgPool) {
+        use crate::auth::rbac;
+        use crate::modules::xml::service as xml;
+        let (db, writer) = setup(&pool, &[]).await;
+        build_preset(&db).await;
+        if rbac::init_rbac(&pool).await.is_err() {
+            rbac::reload(&pool).await.unwrap();
+        }
+        let (indexer, _rx) = mpsc::channel(64);
+        let preferences = crate::tables_data::grpc::load_user_table_preferences(&db, writer.actor).await.unwrap();
+        service::put_channel(&db, outgoing_sapi_channel("http://127.0.0.1:8080".into())).await.unwrap();
+        let (schema, channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+        let record = fill_invoice(&db, PROFILE, "2020123456").await;
+        let root = record.to_string();
+        let vat = insert(&db, PROFILE, "einvoice_vat", &[
+            ("Invoice", &root), ("VAT category", "S"), ("VAT rate", "5"),
+        ]).await;
+        insert(&db, PROFILE, "einvoice_lines", &[
+            ("Invoice", &root), ("Line ID", "3"), ("Item", "Book"), ("Quantity", "1"),
+            ("Unit price", "10.00"), ("VAT row", &vat.to_string()),
+        ]).await;
+        insert(&db, PROFILE, "einvoice_references", &[
+            ("Invoice", &root), ("Original invoice number", "ADV-1"), ("Purpose", "advance"),
+        ]).await;
+        insert(&db, PROFILE, "einvoice_attachments", &[
+            ("Invoice", &root), ("Document ID", "PDF"), ("File name", "info.pdf"),
+            ("MIME type", "application/pdf"), ("Content", "YWJj"),
+        ]).await;
+        let mut tx = db.begin().await.unwrap();
+        crate::tables_data::operations::row_lifecycle::freeze_for_check(
+            &mut tx, PROFILE, "einvoices", record, Some(writer.actor),
+        ).await.unwrap();
+        let (_, template) = xml::mapping_on(&mut tx, schema, MAPPING).await.unwrap();
+        let original = xml::export_template_on(&mut tx, schema, &template, record).await.unwrap().xml;
+        let hash = crate::digest::sha256_hex(original.as_bytes());
+        let delivery = storage::begin_delivery(&mut tx, storage::BeginDelivery {
+            schema_id: schema, channel: &channel, table_id: channel.table_id, record_id: record,
+            xml: &original, document_sha256: &hash, source_table_ids: &[channel.table_id], request_sha256: &hash,
+        }).await.unwrap().unwrap();
+        tx.commit().await.unwrap();
+        let request = |kind: api::DraftKind| api::CreateInvoiceDraftRequest {
+            profile_name: PROFILE.into(), delivery_id: delivery.id, kind: kind.into(),
+            operation_id: uuid::Uuid::new_v4().to_string(),
+        };
+        let create = async |input: &api::CreateInvoiceDraftRequest| {
+            service::draft::create(&db, input, writer.actor, rbac::SUPERADMIN, &preferences, &indexer).await
+        };
+        let credit = request(api::DraftKind::CreditNote);
+        assert!(create(&credit).await.is_err());
+        storage::finish_delivery(&db, PROFILE, Some(writer.actor), storage::FinishDelivery {
+            id: delivery.id, status: storage::DeliveryStatus::Accepted, http_status: 200,
+            response: "OK", provider_document_id: "issued",
+        }).await.unwrap();
+        let first = create(&credit).await.unwrap();
+        assert_eq!(create(&credit).await.unwrap(), first);
+        let corrected = create(&request(api::DraftKind::Correction)).await.unwrap();
+        for (draft, code, retained) in [(first.record_id, "381", 0), (corrected.record_id, "384", 1)] {
+            let id = draft.to_string();
+            assert_eq!(values(&db, PROFILE, "einvoices", draft, &["Status", "Type code", "Number", "Issue date"]).await,
+                ["draft", code, "", ""]);
+            let vats = matching_ids(&db, "einvoice_vat", "Invoice", &id).await;
+            let lines = matching_ids(&db, "einvoice_lines", "Invoice", &id).await;
+            assert_eq!((vats.len(), lines.len()), (2, 3));
+            for line in lines {
+                let target = values(&db, PROFILE, "einvoice_lines", line, &["VAT row"]).await;
+                assert!(vats.contains(&target[0].parse().unwrap()));
+            }
+            for table in ["einvoice_accounts", "einvoice_attachments"] {
+                assert_eq!(matching_ids(&db, table, "Invoice", &id).await.len(), retained);
+            }
+            let refs = matching_ids(&db, "einvoice_references", "Invoice", &id).await;
+            assert_eq!(refs.len(), retained + 1);
+            let change = values(&db, PROFILE, "einvoice_references", *refs.last().unwrap(),
+                &["Purpose", "Original invoice", "Original invoice number", "Original issue date"]).await;
+            assert_eq!(change, ["change", root.as_str(), "FA-2027-0001", "2027-01-05"]);
+            if retained == 1 {
+                assert_eq!(values(&db, PROFILE, "einvoice_references", refs[0], &["Purpose"]).await, ["advance"]);
+            }
+        }
+    }
+
+    #[sqlx::test(migrations = false)]
     async fn retry_uses_one_archive_and_matches_only_existing_parties(pool: sqlx::PgPool) {
         use crate::modules::einvoicing::postman::inbox::import_again;
         let (db, writer) = setup(&pool, &[]).await;
-        build_preset(&db).await;
+        import_blueprint(&db, "global", presets::SK_EFAKTURA, writer.actor).await;
         if crate::auth::rbac::init_rbac(&pool).await.is_err() {
             crate::auth::rbac::reload(&pool).await.unwrap();
         }
         let mut account = outgoing_sapi_channel("http://127.0.0.1:8080".into());
+        account.profile_name = "global".into();
         account.participant_id = "0245:2020654321".into();
         service::put_channel(&db, account).await.unwrap();
-        let (schema, channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
-        let seller = insert(&db, PROFILE, "einvoice_adresar", &[("DIC", "2020123456")]).await;
+        let (schema, channel) = service::load_channel(&db, "global", CHANNEL).await.unwrap();
+        let seller = insert(&db, "global", "einvoice_adresar", &[("DIC", "2020123456")]).await;
         let (indexer, _rx) = mpsc::channel(64);
         let receipt = async |provider_id: &str, xml: &str| {
             let mut tx = db.begin().await.unwrap();
@@ -2911,7 +2994,7 @@ pub(super) mod database {
                 schema_id: schema, channel_id: channel.id, id, import_id: None, import_error: "failed", archive_id,
             }).await.unwrap();
             tx.commit().await.unwrap();
-            (api::GetReceivedDocumentRequest { profile_name: PROFILE.into(), channel: CHANNEL.into(), id }, archive_id)
+            (api::GetReceivedDocumentRequest { profile_name: "global".into(), channel: CHANNEL.into(), id }, archive_id)
         };
         let (target, archive) = receipt("inv", FULL_INVOICE).await;
         let retry = || import_again(&db, &indexer, &writer, &target);
@@ -2920,7 +3003,7 @@ pub(super) mod database {
         let mut invoice = first.or(second).unwrap();
         assert_eq!(invoice.archive_id, Some(archive));
         let id = invoice.record_id.unwrap();
-        let linked = values(&db, PROFILE, RECEIVED, id, &["Seller", "Buyer"]).await;
+        let linked = values(&db, "global", RECEIVED, id, &["Seller", "Buyer"]).await;
         assert_eq!(linked, [seller.to_string(), String::new()]);
         storage::report_links(&db, crate::auth::rbac::SUPERADMIN, std::slice::from_mut(&mut invoice)).await.unwrap();
         assert!(invoice.unfilled_links.iter().any(|link| link.link_column == "Buyer"));
@@ -2928,7 +3011,7 @@ pub(super) mod database {
         let credit = import_again(&db, &indexer, &writer, &credit).await.unwrap().record_id.unwrap();
         let refs = matching_ids(&db, "received_references", "Invoice", &credit.to_string()).await;
         assert_eq!(refs.len(), 1);
-        assert_eq!(values(&db, PROFILE, "received_references", refs[0], &["Original"]).await, [id.to_string()]);
+        assert_eq!(values(&db, "global", "received_references", refs[0], &["Original"]).await, [id.to_string()]);
         let (duplicate, _) = receipt("duplicate", FULL_INVOICE).await;
         let result = import_again(&db, &indexer, &writer, &duplicate).await.unwrap();
         assert_eq!(result.import_error, crate::i18n::text("server-27d1d4b6dceb"));

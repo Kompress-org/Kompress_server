@@ -3223,6 +3223,7 @@ server-invoice-status-lookup = Stav faktúry zobrazte iba pomocou odkazu LOOKUP 
 server-invoice-status-formula = Stav faktúry nemožno použiť vo vzorci. Použite odkaz LOOKUP.
 server-invoice-status-target = Stav faktúry nemožno určiť vzorcom.
 server-invoice-status-import = Stav faktúry nemožno importovať.
+server-invoice-issued-required = Vyberte vydanú pôvodnú faktúru, ktorá umožňuje tento druh opravy.
 server-27d1d4b6dceb = Tento doklad už bol prijatý: predávajúci, číslo a dátum vystavenia sú obsadené
 server-receipt-too-large = Odpoveď od poskytovateľa faktúr prekračuje povolenú veľkosť.
 server-receipt-envelope = Poskytovateľ vrátil neplatnú obálku dokladu XML.

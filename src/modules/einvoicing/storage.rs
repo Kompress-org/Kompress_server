@@ -796,6 +796,15 @@ pub(crate) async fn begin_delivery(
         Some((key, deadline)) => (key, Some(deadline)),
         None => (uuid::Uuid::new_v4(), None),
     };
+    // Keep the available actions with the submission. Listing deliveries
+    // must not read and parse every archived attachment.
+    let draft_kinds = if source.relation == "einvoices" {
+        crate::modules::xml::parse(delivery.xml).ok().map(|document| {
+            super::service::draft::choices(&document).into_iter().map(|(kind, _)| kind).collect::<Vec<_>>()
+        }).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let id = sqlx::query_scalar(
         "INSERT INTO einvoicing_deliveries
              (channel_id, record_id, status, xml, document_sha256,
@@ -818,6 +827,7 @@ pub(crate) async fn begin_delivery(
         "channel": delivery.channel.name,
         "format": delivery.channel.format,
         "mapping": delivery.channel.mapping,
+        "draft_kinds": draft_kinds,
         "endpoint": delivery.channel.endpoint,
         "protocol": delivery.channel.protocol,
         "participant_id": delivery.channel.participant_id,
@@ -1064,6 +1074,8 @@ pub(super) async fn delivery_sources(
 
 #[derive(sqlx::FromRow)]
 struct DeliveryRow {
+    draft_kinds: sqlx::types::Json<Vec<api::DraftKind>>,
+    advance_sandbox: bool,
     tracking: Option<Vec<u8>>,
     id: i64,
     record_id: i64,
@@ -1100,6 +1112,7 @@ pub(crate) async fn deliveries(
 ) -> Result<Vec<api::Delivery>, Status> {
     let rows = sqlx::query_as::<_, DeliveryRow>(
         "SELECT delivery.id, record_id, status, http_status, response, document_sha256, provider_document_id,
+                COALESCE(delivery.route->'draft_kinds', '[]'::jsonb) AS draft_kinds, advance_sandbox,
                 archive_id, delivery.created_at,
                 idempotency_key, retried, previous_status, resolution_evidence, resolved_by, resolved_at,
                 delivery.route->>'protocol' AS protocol, delivery.route->>'endpoint' AS endpoint,
@@ -1121,6 +1134,9 @@ pub(crate) async fn deliveries(
             let protocol = Protocol::parse(&row.protocol)?;
             let response = delivery_response(status, protocol, row.http_status, &row.provider_document_id, row.response);
             Ok(api::Delivery {
+                draft_kinds: if status == DeliveryStatus::Accepted && !row.advance_sandbox && !row.retried {
+                    row.draft_kinds.0.into_iter().map(i32::from).collect()
+                } else { Vec::new() },
                 id: row.id,
                 channel: channel.name.clone(),
                 record_id: row.record_id,

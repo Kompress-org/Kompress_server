@@ -239,6 +239,19 @@ impl Einvoicing for EinvoicingService {
         ))
     }
 
+    async fn create_invoice_draft(
+        &self,
+        request: Request<CreateInvoiceDraftRequest>,
+    ) -> Result<Response<InvoiceDraft>, Status> {
+        let input = request.get_ref();
+        self.delivery_source(&request, &input.profile_name, input.delivery_id).await?;
+        let actor = rbac::claims(&request)?.sub;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
+        let draft = service::draft::create(&self.db_pool, input, actor, &role, &preferences, &self.indexer_tx).await?;
+        Ok(Response::new(draft))
+    }
+
     async fn list_deliveries(
         &self,
         request: Request<ListDeliveriesRequest>,

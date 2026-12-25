@@ -3223,6 +3223,7 @@ server-invoice-status-lookup = A számla állapotát csak olvasható LOOKUP hiva
 server-invoice-status-formula = A számla állapota képletben nem használható. Használjon LOOKUP hivatkozást.
 server-invoice-status-target = A számla állapota nem határozható meg képlettel.
 server-invoice-status-import = A számla állapota nem importálható.
+server-invoice-issued-required = Válasszon olyan kiállított eredeti számlát, amelyen ez a helyesbítés elvégezhető.
 server-27d1d4b6dceb = Ezt a bizonylatot már fogadták: az eladó, a sorszám és a kiállítási dátum foglalt
 server-receipt-too-large = A számlaszolgáltató válasza meghaladja a méretkorlátot.
 server-receipt-envelope = A szolgáltató érvénytelen XML dokumentumborítékot küldött.

@@ -22,6 +22,7 @@ use common::proto::kompress::tables_data::{RecordDelivery, RowFreezeState};
 
 mod advances;
 mod correction;
+pub(super) mod draft;
 
 /// The profile's schema id, if both this module and XML are enabled for it.
 pub(crate) async fn require_enabled(

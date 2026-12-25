@@ -21,8 +21,12 @@ fn error(path: &str, message: &str) -> Issue {
 }
 
 pub(in crate::modules::einvoicing) fn domestic_supplier(root: Node<'_>) -> bool {
+    domestic_party(root, "AccountingSupplierParty")
+}
+
+pub(in crate::modules::einvoicing) fn domestic_party(root: Node<'_>, party: &'static str) -> bool {
     [
-        "AccountingSupplierParty",
+        party,
         "Party",
         "PostalAddress",
         "Country",
