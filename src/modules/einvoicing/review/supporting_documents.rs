@@ -30,12 +30,11 @@ fn check_filename(name: &str, names: &mut BTreeSet<String>) -> Result<(), &'stat
     Ok(())
 }
 
-// Accept the four-digit suffix on its own or after conventional mask characters.
+// Accept the suffix on its own or after conventional mask characters.
 // Never include the rejected value in an issue.
 fn card_suffix(value: &str) -> bool {
-    let mut chars = value.chars().rev();
-    (0..4).all(|_| chars.next().is_some_and(|c| c.is_ascii_digit()))
-        && chars.all(|c| matches!(c, '*' | 'X' | 'x' | '•' | ' ' | '-'))
+    let suffix = value.trim_start_matches(['*', 'X', 'x', '•', ' ', '-']);
+    (4..=6).contains(&suffix.len()) && suffix.bytes().all(|c| c.is_ascii_digit())
 }
 
 pub(super) fn check(document: &XmlElement, issues: &mut Vec<Issue>) {
@@ -74,7 +73,7 @@ pub(super) fn check(document: &XmlElement, issues: &mut Vec<Issue>) {
                 issues.push(Issue {
                     path: "cac:PaymentMeans/cac:CardAccount/cbc:PrimaryAccountNumberID".into(),
                     severity: Severity::Error,
-                    message: "Use only the last four digits of the payment card.".into(),
+                    message: "Use only the last 4 to 6 digits of the payment card.".into(),
                 });
             }
         }
@@ -129,10 +128,10 @@ mod tests {
     fn card_numbers_require_masking_before_provider_validation() {
         let masked = "<a:PaymentMeans><a:CardAccount><b:PrimaryAccountNumberID>1234</b:PrimaryAccountNumberID></a:CardAccount></a:PaymentMeans>";
         assert!(errors("<a:PaymentMeans><a:CardAccount/></a:PaymentMeans>").is_empty());
-        for valid in ["1234", "**** 1234", "xxxx-xxxx-xxxx-1234", "•••• 1234"] {
+        for valid in ["1234", "12345", "012345", "**** 1234", "xxxx-xxxx-xxxx-12345", "•••• 123456"] {
             assert!(errors(&masked.replace("1234", valid)).is_empty());
         }
-        for invalid in ["", "****", "XXX", "123", "12345", "0000 0000 0000 0000", "1234-xxxx-5678"] {
+        for invalid in ["", "****", "XXX", "123", "1234567", "**** 1234567", "0000000000000000", "0000 0000 0000 0000", "1234-xxxx-5678"] {
             let findings = errors(&masked.replace("1234", invalid));
             assert_eq!(findings.len(), 1);
             assert!(!findings[0].message.contains("0000"));

@@ -665,7 +665,7 @@ pub(super) mod database {
             copy(name, "Original invoice", name, true);
         }
         for name in [
-            "Payment terms", "Account name", "Card last four digits", "Card network ID",
+            "Payment terms", "Account name", "Card last 4 to 6 digits", "Card network ID",
             "Card holder", "Mandate reference", "Debited account", "Seller contact",
             "Seller telephone", "Seller email", "Buyer contact", "Buyer telephone",
             "Buyer email", "Payee identifier", "Payee identifier scheme", "Payee name",
@@ -808,7 +808,7 @@ pub(super) mod database {
                 ("Project reference", "text"),
                 ("Payment terms", "text"),
                 ("Account name", "text"),
-                ("Card last four digits", "text"),
+                ("Card last 4 to 6 digits", "text"),
                 ("Card network ID", "text"),
                 ("Card holder", "text"),
                 ("Mandate reference", "text"),
@@ -922,7 +922,7 @@ pub(super) mod database {
                 ("Delivery date", "date"),
                 ("Payment terms", "text"),
                 ("Account name", "text"),
-                ("Card last four digits", "text"),
+                ("Card last 4 to 6 digits", "text"),
                 ("Card network ID", "text"),
                 ("Card holder", "text"),
                 ("Mandate reference", "text"),

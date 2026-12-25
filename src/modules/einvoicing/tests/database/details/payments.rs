@@ -66,7 +66,7 @@ pub(super) fn add(mapping: &mut Mapping, doc: Document) {
         [
             node(
                 "cac:PaymentMeans/cac:CardAccount/cbc:PrimaryAccountNumberID",
-                "Card last four digits",
+                "Card last 4 to 6 digits",
             ),
             node(
                 "cac:PaymentMeans/cac:CardAccount/cbc:NetworkID",
@@ -159,14 +159,14 @@ async fn card_and_sepa_debit_do_not_emit_empty_accounts(pool: sqlx::PgPool) {
     let invoice = fill_invoice(&db, PROFILE, "2020123456").await;
     let template = service::template(&db, PROFILE, MAPPING).await.unwrap();
     type_over(&db, "einvoices", invoice, &[
-        ("Payment means", "48"), ("IBAN", ""), ("Card last four digits", "1234"), ("Card network ID", "NA"),
+        ("Payment means", "48"), ("IBAN", ""), ("Card last 4 to 6 digits", "012345"), ("Card network ID", "NA"),
     ]).await;
     let card = service::export(&db, PROFILE, &template, invoice).await.unwrap();
-    assert!(card.contains("<cbc:PrimaryAccountNumberID>1234</cbc:PrimaryAccountNumberID>"));
+    assert!(card.contains("<cbc:PrimaryAccountNumberID>012345</cbc:PrimaryAccountNumberID>"));
     assert!(!card.contains("PayeeFinancialAccount"));
     assert!(!card.contains("PartyIdentification"));
     type_over(&db, "einvoices", invoice, &[
-        ("Payment means", "59"), ("Card last four digits", ""), ("Card network ID", ""),
+        ("Payment means", "59"), ("Card last 4 to 6 digits", ""), ("Card network ID", ""),
         ("Mandate reference", "M1"), ("Debited account", "SK1"), ("SEPA creditor ID", "SK2"),
     ]).await;
     let debit = service::export(&db, PROFILE, &template, invoice).await.unwrap();

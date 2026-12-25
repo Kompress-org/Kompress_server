@@ -679,7 +679,7 @@
             "path": "cac:PaymentMeans/cbc:PaymentID"
           },
           {
-            "column": "Card last four digits",
+            "column": "Card last 4 to 6 digits",
             "path": "cac:PaymentMeans/cac:CardAccount/cbc:PrimaryAccountNumberID"
           },
           {
@@ -1435,7 +1435,7 @@
             "path": "cac:PaymentMeans/cbc:PaymentID"
           },
           {
-            "column": "Card last four digits",
+            "column": "Card last 4 to 6 digits",
             "path": "cac:PaymentMeans/cac:CardAccount/cbc:PrimaryAccountNumberID"
           },
           {
@@ -2191,7 +2191,7 @@
             "path": "cac:PaymentMeans/cbc:PaymentID"
           },
           {
-            "column": "Card last four digits",
+            "column": "Card last 4 to 6 digits",
             "path": "cac:PaymentMeans/cac:CardAccount/cbc:PrimaryAccountNumberID"
           },
           {
@@ -2942,7 +2942,7 @@
             "path": "cac:PaymentMeans/cbc:PaymentID"
           },
           {
-            "column": "Card last four digits",
+            "column": "Card last 4 to 6 digits",
             "path": "cac:PaymentMeans/cac:CardAccount/cbc:PrimaryAccountNumberID"
           },
           {
@@ -3698,7 +3698,7 @@
             "path": "cac:PaymentMeans/cbc:PaymentID"
           },
           {
-            "column": "Card last four digits",
+            "column": "Card last 4 to 6 digits",
             "path": "cac:PaymentMeans/cac:CardAccount/cbc:PrimaryAccountNumberID"
           },
           {
@@ -4717,9 +4717,9 @@
             "link_column": "Original invoice",
             "mode": "Copied",
             "overridable": true,
-            "source_column": "Card last four digits"
+            "source_column": "Card last 4 to 6 digits"
           },
-          "name": "Card last four digits"
+          "name": "Card last 4 to 6 digits"
         },
         {
           "linked_value": {
@@ -5813,7 +5813,7 @@
         },
         {
           "field_type": "text",
-          "name": "Card last four digits"
+          "name": "Card last 4 to 6 digits"
         },
         {
           "field_type": "text",
@@ -6820,7 +6820,7 @@
         },
         {
           "field_type": "text",
-          "name": "Card last four digits"
+          "name": "Card last 4 to 6 digits"
         },
         {
           "field_type": "text",
