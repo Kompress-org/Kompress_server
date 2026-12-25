@@ -237,3 +237,30 @@ async fn foreign_vat_and_line_links_block_both_documents(pool: sqlx::PgPool) {
         }
     }
 }
+
+#[sqlx::test(migrations = false)]
+async fn credit_adjustments_affect_the_refund_without_altering_the_invoice(pool: sqlx::PgPool) {
+    use super::super::{CREDIT_NOTE_MAPPING, PROFILE, TOTALS, build_preset, fill_credit_note, insert, setup, values};
+    use crate::modules::xml::service;
+    let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
+    build_preset(&db).await;
+    let [invoice, _, note, line] = fill_credit_note(&db).await;
+    let original = values(&db, PROFILE, "einvoices", invoice, &TOTALS).await;
+    let id = note.to_string();
+    insert(&db, PROFILE, "einvoice_credit_note_line_adjustments", &[
+        ("Credit note", &id), ("Line", &line.to_string()), ("Charge", "false"),
+        ("Reason", "Reduction"), ("Base amount", "20.00"), ("Percent", "10"), ("Amount", "2.00"),
+    ]).await;
+    insert(&db, PROFILE, "einvoice_credit_note_adjustments", &[
+        ("Credit note", &id), ("VAT row", "1"), ("Charge", "true"),
+        ("Reason", "Freight"), ("Amount", "1.00"),
+    ]).await;
+    assert_eq!(values(&db, PROFILE, "einvoice_credit_notes", note, &TOTALS).await, ["19.00", "4.37", "23.37"]);
+    assert_eq!(values(&db, PROFILE, "einvoices", invoice, &TOTALS).await, original);
+    let template = service::template(&db, PROFILE, CREDIT_NOTE_MAPPING).await.unwrap();
+    let xml = service::export(&db, PROFILE, &template, note).await.unwrap();
+    assert_eq!(xml.matches("<cac:AllowanceCharge>").count(), 2);
+    assert!(xml.contains("<cbc:MultiplierFactorNumeric>10</cbc:MultiplierFactorNumeric>"));
+    assert!(xml.contains(r#"<cbc:BaseAmount currencyID="EUR">20.00</cbc:BaseAmount>"#));
+    assert!(xml.contains(r#"<cbc:PayableAmount currencyID="EUR">23.37</cbc:PayableAmount>"#));
+}

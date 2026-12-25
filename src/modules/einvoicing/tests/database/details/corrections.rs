@@ -42,9 +42,10 @@ async fn correction_changes_payment_and_party_details_but_reuses_immutable_adjus
         table,
         correction,
         &[
-            ("Buyer registration id", "12345678"),
+            ("Buyer registration id", "00001234"),
             ("Seller vat id", "SK1234567890"),
             ("Due date", "2027-01-20"),
+            ("Tax point date", "2027-01-05"),
             ("Payment means", "58"),
             ("Contract reference", "Contract X"),
             ("Buyer email", "fix@example.com"),
@@ -82,7 +83,8 @@ async fn correction_changes_payment_and_party_details_but_reuses_immutable_adjus
         .unwrap();
     assert!(xml.contains("<cbc:PaymentMeansCode>58</cbc:PaymentMeansCode>"));
     assert!(xml.contains("<cbc:DueDate>2027-01-20</cbc:DueDate>"));
-    assert!(xml.contains("<cbc:CompanyID>12345678</cbc:CompanyID>"));
+    assert!(xml.contains("<cbc:CompanyID>00001234</cbc:CompanyID>"));
+    assert!(xml.contains("<cbc:CompanyID>SK1234567890</cbc:CompanyID>"));
     assert!(xml.contains("<cbc:ElectronicMail>fix@example.com</cbc:ElectronicMail>"));
     assert!(xml.contains("Contract X"));
     assert!(xml.contains(r#"<cbc:InvoicedQuantity unitCode="HUR">10</cbc:InvoicedQuantity>"#));
