@@ -11,13 +11,21 @@ fn billing_codes_are_delegated_except_for_local_operations() {
     let credit = Format::from_proto(&credit_note_format()).unwrap();
     let today = date(2027, 1, 10);
     // Unknown codes still reach the validators for the selected release.
-    for code in ["80", "877", "999"] {
+    for code in ["82", "877", "999"] {
         let doc = parse(&EXPECTED.replace(">380<", &format!(">{code}<"))).unwrap();
         assert_eq!(
             DocumentType::of(&doc),
             Some(DocumentType::CommercialInvoice)
         );
         assert!(invoice.check(&doc, today).can_send(), "{code}");
+    }
+    for code in ["80", "84", "383"] {
+        let debit = EXPECTED.replace(">380<", &format!(">{code}<"));
+        let doc = parse(&debit).unwrap();
+        assert_eq!(DocumentType::of(&doc), Some(DocumentType::DebitNote));
+        assert!(!invoice.check(&doc, today).can_send(), "{code}");
+        let foreign = debit.replace(">SK</cbc:IdentificationCode>", ">CZ</cbc:IdentificationCode>");
+        assert!(invoice.check(&parse(&foreign).unwrap(), today).can_send(), "{code}");
     }
     for code in ["381", "81", "532", "999"] {
         let doc = parse(&expected_credit_note().replace(">381<", &format!(">{code}<"))).unwrap();

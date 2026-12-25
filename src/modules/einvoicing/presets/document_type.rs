@@ -59,7 +59,7 @@ impl DocumentType {
             (INVOICE, "Invoice") => match root.value("InvoiceTypeCode").ok()? {
                 "71" | "386" => Some(Self::PaymentRequest),
                 "388" => Some(Self::TaxInvoice),
-                "383" => Some(Self::DebitNote),
+                "80" | "84" | "383" => Some(Self::DebitNote),
                 "384" => Some(Self::Correction),
                 "393" => Some(Self::FactoredInvoice),
                 _ => Some(Self::CommercialInvoice),
@@ -158,9 +158,11 @@ mod tests {
 
     #[test]
     fn debit_note_requires_a_reference_and_leaves_its_contents_to_the_validators() {
-        let issues = errors(BILLING, "383", "");
-        assert_eq!(issues[0].path, "cac:BillingReference");
-        assert!(errors(BILLING, "383", "<a:BillingReference/>").is_empty());
+        for code in ["80", "84", "383"] {
+            let issues = errors(BILLING, code, "");
+            assert_eq!(issues[0].path, "cac:BillingReference");
+            assert!(errors(BILLING, code, "<a:BillingReference/>").is_empty());
+        }
     }
 
     fn errors(contract: &str, code: &str, body: &str) -> Vec<Issue> {

@@ -24,7 +24,7 @@ addresses before sending.
 
 | Channel | Header | Type code | Sender |
 |---|---|---|---|
-| eFaktúra | `einvoices` | 380 by default, 388 for a [taxed advance](einvoicing_advances.md), 383 for a debit note, 393 for factoring | Seller |
+| eFaktúra | `einvoices` | 380 by default, 388 for a [taxed advance](einvoicing_advances.md), 80, 84 or 383 for a debit note, 393 for factoring | Seller |
 | eFaktúra dobropis | `einvoice_credit_notes` | 381 by default, 396 for a factored credit | Seller |
 | eFaktúra oprava | `einvoice_corrections` | 384 is fixed | Seller |
 | eFaktúra samofaktúra | `einvoices` | Enter 389 for an invoice or 527 for a debit note | Buyer |
