@@ -461,6 +461,11 @@
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
           },
           {
+            "column": "Seller registration ID scheme",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID/@schemeID"
+          },
+          {
             "column": "Seller legal information",
             "direction": "export",
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyLegalForm"
@@ -525,6 +530,11 @@
             "column": "Buyer registration id",
             "direction": "export",
             "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
+          },
+          {
+            "column": "Buyer registration ID scheme",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID/@schemeID"
           },
           {
             "column": "Buyer contact",
@@ -1228,6 +1238,11 @@
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
           },
           {
+            "column": "Seller registration ID scheme",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID/@schemeID"
+          },
+          {
             "column": "Seller legal information",
             "direction": "export",
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyLegalForm"
@@ -1292,6 +1307,11 @@
             "column": "Buyer registration id",
             "direction": "export",
             "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
+          },
+          {
+            "column": "Buyer registration ID scheme",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID/@schemeID"
           },
           {
             "column": "Buyer contact",
@@ -1991,6 +2011,11 @@
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
           },
           {
+            "column": "Seller registration ID scheme",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID/@schemeID"
+          },
+          {
             "column": "Seller legal information",
             "direction": "export",
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyLegalForm"
@@ -2055,6 +2080,11 @@
             "column": "Buyer registration id",
             "direction": "export",
             "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
+          },
+          {
+            "column": "Buyer registration ID scheme",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID/@schemeID"
           },
           {
             "column": "Buyer contact",
@@ -2759,6 +2789,11 @@
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
           },
           {
+            "column": "Seller registration ID scheme",
+            "direction": "export",
+            "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID/@schemeID"
+          },
+          {
             "column": "Seller legal information",
             "direction": "export",
             "path": "cac:AccountingSupplierParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyLegalForm"
@@ -2823,6 +2858,11 @@
             "column": "Buyer registration id",
             "direction": "export",
             "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID"
+          },
+          {
+            "column": "Buyer registration ID scheme",
+            "direction": "export",
+            "path": "cac:AccountingCustomerParty/cac:Party/cac:PartyLegalEntity/cbc:CompanyID/@schemeID"
           },
           {
             "column": "Buyer contact",
@@ -5323,6 +5363,10 @@
           "name": "Register entry"
         },
         {
+          "field_type": "text",
+          "name": "Registration ID scheme"
+        },
+        {
           "field_type": "currency",
           "name": "Currency code"
         }
@@ -5355,6 +5399,12 @@
           "description": "",
           "enforcement": "overridable",
           "script": "(steel_get_column \"DIC\")"
+        },
+        {
+          "column": "Registration ID scheme",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(if (and (has-var? \"ICO\") (equal? (steel_get_column \"Stat\") \"SK\")) \"0158\" void)"
         },
         {
           "column": "Electronic address scheme",
@@ -6311,6 +6361,15 @@
             "link_column": "Seller",
             "mode": "Copied",
             "overridable": true,
+            "source_column": "Registration ID scheme"
+          },
+          "name": "Seller registration ID scheme"
+        },
+        {
+          "linked_value": {
+            "link_column": "Seller",
+            "mode": "Copied",
+            "overridable": true,
             "source_column": "IC DPH"
           },
           "name": "Seller vat id"
@@ -6395,6 +6454,15 @@
             "source_column": "ICO"
           },
           "name": "Buyer registration id"
+        },
+        {
+          "linked_value": {
+            "link_column": "Buyer",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Registration ID scheme"
+          },
+          "name": "Buyer registration ID scheme"
         },
         {
           "linked_value": {

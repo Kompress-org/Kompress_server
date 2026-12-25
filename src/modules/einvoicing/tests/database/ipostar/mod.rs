@@ -355,9 +355,8 @@ async fn blueprint_chairs_xml(pool: sqlx::PgPool) {
         assert!(xml.contains(text), "Unexpected synthetic invoice");
     }
     assert_eq!(xml.matches("<cac:PaymentMeans>").count(), 1);
-    for id in ["12345679", "SK1234567890"] {
-        assert_eq!(xml.matches(&format!("<cbc:CompanyID>{id}</cbc:CompanyID>")).count(), 2);
-    }
+    assert_eq!(xml.matches(r#"<cbc:CompanyID schemeID="0158">12345679</cbc:CompanyID>"#).count(), 2);
+    assert_eq!(xml.matches("<cbc:CompanyID>SK1234567890</cbc:CompanyID>").count(), 2);
     save_xml(&xml);
     assert!(
         service::list_deliveries(&db, PROFILE, CHANNEL, record)

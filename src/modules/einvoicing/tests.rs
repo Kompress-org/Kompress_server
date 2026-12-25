@@ -642,7 +642,7 @@ pub(super) mod database {
       </cac:PartyTaxScheme>
       <cac:PartyLegalEntity>
         <cbc:RegistrationName>Dodávateľ s.r.o.</cbc:RegistrationName>
-        <cbc:CompanyID>12345678</cbc:CompanyID>
+        <cbc:CompanyID schemeID="0158">12345678</cbc:CompanyID>
       </cac:PartyLegalEntity>
     </cac:Party>
   </cac:AccountingSupplierParty>
@@ -659,7 +659,7 @@ pub(super) mod database {
       </cac:PostalAddress>
       <cac:PartyLegalEntity>
         <cbc:RegistrationName>Odberateľ a.s.</cbc:RegistrationName>
-        <cbc:CompanyID>87654321</cbc:CompanyID>
+        <cbc:CompanyID schemeID="0158">87654321</cbc:CompanyID>
       </cac:PartyLegalEntity>
     </cac:Party>
   </cac:AccountingCustomerParty>

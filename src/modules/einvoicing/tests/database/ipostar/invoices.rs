@@ -288,6 +288,8 @@ pub(super) async fn invoice(
             assert!(check.xml.contains(&format!("<cbc:ID>{number}</cbc:ID>")));
             assert!(check.xml.contains("<cbc:StreetName>Testovacia 3</cbc:StreetName>"));
         }
+        let domestic = if matches!(case, Case::Vat("K" | "G", _)) { 1 } else { 2 };
+        assert_eq!(check.xml.matches(r#"<cbc:CompanyID schemeID="0158">"#).count(), domestic);
         let doc = crate::modules::xml::parse(&check.xml).unwrap();
         for (role, participant) in [
             ("AccountingSupplierParty", sender),

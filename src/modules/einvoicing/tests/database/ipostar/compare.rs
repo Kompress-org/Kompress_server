@@ -180,10 +180,10 @@ pub(super) async fn document(db: &DatabaseContext, sent: &Document, id: i64, cas
         "Payee registration scheme", "Line total", "Discount total", "Charge total", "Tax exclusive total",
         "Tax inclusive total", "Prepaid amount", "Rounding amount", "Payable amount", "Counted amount",
         "Seller name", "Seller street", "Seller city", "Seller postal code", "Seller country",
-        "Seller registration id", "Seller electronic address", "Seller electronic address scheme",
+        "Seller registration id", "Seller registration ID scheme", "Seller electronic address", "Seller electronic address scheme",
         "Seller legal information", "Seller contact", "Seller telephone", "Seller email",
         "Buyer name", "Buyer street", "Buyer city", "Buyer postal code", "Buyer country",
-        "Buyer registration id", "Buyer vat id", "Buyer electronic address", "Buyer electronic address scheme",
+        "Buyer registration id", "Buyer registration ID scheme", "Buyer vat id", "Buyer electronic address", "Buyer electronic address scheme",
         "Buyer contact", "Buyer telephone", "Buyer email",
     ]);
     if matches!(case, Case::Kind("389" | "527" | "261")) {
