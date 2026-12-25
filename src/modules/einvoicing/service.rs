@@ -222,6 +222,9 @@ async fn prepare(
         xml::service::export_template_on(tx, schema_id, &template, record_id).await?;
     let (document, mut checked) = review::validate(&channel, &format, &xml, today)?;
     let advances = advances::plan(tx, schema_id, &channel, record_id, &document, &mut checked.issues).await?;
+    if super::presets::DocumentType::of(&document).is_some() {
+        review::adjustments::check(tx, schema_id, &template, record_id, &linked_repeats, &mut checked.issues).await?;
+    }
     for (table, record) in linked_repeats {
         if !storage::accepted(tx, schema_id, table, record, &channel).await? {
             checked.issues.push(Issue {

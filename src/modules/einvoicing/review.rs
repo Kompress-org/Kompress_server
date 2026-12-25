@@ -6,6 +6,7 @@ use super::storage::Channel;
 use super::postman::routing;
 use crate::modules::xml;
 
+pub(super) mod adjustments;
 mod supporting_documents;
 
 pub(super) fn validate(
