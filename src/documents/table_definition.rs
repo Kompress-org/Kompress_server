@@ -965,6 +965,7 @@ mod tests {
                 profile_name: "sales".to_string(),
                 table_name: table_name.to_string(),
                 columns,
+                unique_groups: Vec::new(),
                 indexes: Vec::new(),
                 accounting_currency: "EUR".to_string(),
                 rate_source_id: "ecb".to_string(),

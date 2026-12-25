@@ -352,16 +352,21 @@ pub(crate) async fn execute_set_column_presentation(
     let columns = serde_json::to_value(&ordered_definitions).map_err(|error| {
         crate::error::internal(format!("Failed to serialize table columns: {error}"))
     })?;
+    let mut groups = super::unique_groups::load(tx, table.id).await?;
+    for group in &mut groups {
+        group.columns = rename_list(std::mem::take(&mut group.columns));
+    }
     let row_display_columns = rename_list(table.row_display_columns);
     let row_version = sqlx::query_scalar!(
         r#"UPDATE table_definitions
-           SET columns = $1, indexes = $2, row_display_columns = $3
+           SET columns = $1, indexes = $2, row_display_columns = $3, unique_groups = $5
            WHERE id = $4
            RETURNING row_revision"#,
         sqlx::types::Json(columns) as _,
         sqlx::types::Json(indexes) as _,
         row_display_columns.as_slice(),
         table.id,
+        sqlx::types::Json(groups) as _,
     )
     .fetch_one(&mut **tx)
     .await

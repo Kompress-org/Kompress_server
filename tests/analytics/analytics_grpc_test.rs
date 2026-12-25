@@ -497,6 +497,7 @@ async fn create_runtime_table(pool: &DatabaseContext, profile_name: &str, table_
                 column("invoice_total", "numeric"),
                 column("issued_on", "date"),
             ],
+            unique_groups: Vec::new(),
             indexes: Vec::new(),
             profile_name: profile_name.to_string(),
             row_display_columns: Vec::new(),

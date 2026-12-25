@@ -40,6 +40,7 @@ async fn create_table(pool: &DatabaseContext, profile_name: &str) -> (i64, i64, 
                     ..Default::default()
                 },
             ],
+            unique_groups: Vec::new(),
             indexes: Vec::new(),
             row_display_columns: vec!["name".to_string()],
         },

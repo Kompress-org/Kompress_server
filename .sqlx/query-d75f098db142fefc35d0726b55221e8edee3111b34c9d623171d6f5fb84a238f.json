@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE table_definitions\n           SET columns = $1, indexes = $2, row_display_columns = $3\n           WHERE id = $4\n           RETURNING row_revision",
+  "query": "UPDATE table_definitions\n           SET columns = $1, indexes = $2, row_display_columns = $3, unique_groups = $5\n           WHERE id = $4\n           RETURNING row_revision",
   "describe": {
     "columns": [
       {
@@ -20,12 +20,13 @@
         "Jsonb",
         "Jsonb",
         "TextArray",
-        "Int8"
+        "Int8",
+        "Jsonb"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "4ab4d36e0f096019f899213dec7ecbd7149e8d241652872a082704d89ad92f14"
+  "hash": "d75f098db142fefc35d0726b55221e8edee3111b34c9d623171d6f5fb84a238f"
 }

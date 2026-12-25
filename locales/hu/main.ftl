@@ -3446,3 +3446,8 @@ server-data-menu-conflict = A DataMenu egy másik eszközön módosult. Mentés 
 server-postman-remote-evidence = A szolgáltató érvénytelen átviteli igazolást adott, vagy az AS4-nyugta nem kapcsolható ehhez az átvitelhez.
 server-accounting-amount-column = Devizaszámlára történő könyveléshez állítsa be az accounting_amount_column mezőben a könyvelés pénznemében megadott MONEY oszlopot.
 server-accounting-amount-missing = Az időszak végéig { $v0 } rekordnak nincs összege a könyvelési pénznemben, ezért nincs lekönyvelve: { $v1 }. Zárás előtt adja meg az összeget.
+
+server-group-invalid = Csoportonként legalább két különböző oszlopot válasszon. Minden kombinációt csak egyszer használjon.
+server-group-existing = Több sorban azonosak a következő oszlopok értékei: „{ $v0 }”. Először szüntesse meg az ismétlődést.
+server-group-duplicate = Egy másik sor már tartalmazza ezt az értékkombinációt a következő oszlopokban: „{ $v0 }”.
+server-group-help = Módosítson legalább egy értéket a következő oszlopokban: „{ $v0 }”.

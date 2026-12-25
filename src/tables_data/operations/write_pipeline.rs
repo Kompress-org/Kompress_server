@@ -65,6 +65,7 @@ pub(super) struct WriteSchema {
     pub columns: Vec<ColumnDeclaration>,
     pub names: ColumnNames,
     pub mappings: Vec<TableColumnMapping>,
+    pub unique_groups: Vec<common::proto::kompress::table_definition::UniqueGroup>,
     pub logical_types: HashMap<String, FieldType>,
     pub companions: CompanionColumns,
     pub(super) rate: Option<crate::column_types::exchange_rate::RateColumns>,
@@ -105,7 +106,7 @@ impl WriteSchema {
         table: &ResolvedTable,
     ) -> Result<Self, Status> {
         let definition = sqlx::query!(
-            "SELECT id, columns FROM table_definitions WHERE id = $1 AND deleted = FALSE",
+            "SELECT id, columns, unique_groups FROM table_definitions WHERE id = $1 AND deleted = FALSE",
             table.table_definition_id,
         )
         .fetch_optional(&mut **tx)
@@ -181,6 +182,7 @@ impl WriteSchema {
             source,
             lifecycle,
             columns,
+            unique_groups: serde_json::from_value(definition.unique_groups).map_err(internal)?,
             names,
             rate: crate::column_types::exchange_rate::RateColumns::from_mappings(&mappings)?,
             mappings,

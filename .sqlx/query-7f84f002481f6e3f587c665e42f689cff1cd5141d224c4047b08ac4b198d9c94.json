@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, columns FROM table_definitions WHERE id = $1 AND deleted = FALSE",
+  "query": "SELECT id, columns, unique_groups FROM table_definitions WHERE id = $1 AND deleted = FALSE",
   "describe": {
     "columns": [
       {
@@ -24,6 +24,17 @@
             "name": "columns"
           }
         }
+      },
+      {
+        "ordinal": 2,
+        "name": "unique_groups",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "unique_groups"
+          }
+        }
       }
     ],
     "parameters": {
@@ -33,8 +44,9 @@
     },
     "nullable": [
       false,
+      false,
       false
     ]
   },
-  "hash": "ac512c64ca3f334453ceb9894edc99eff666ab79c6aa9a707d08eec27751d7cb"
+  "hash": "7f84f002481f6e3f587c665e42f689cff1cd5141d224c4047b08ac4b198d9c94"
 }

@@ -75,6 +75,7 @@ async fn setup_validation_table() -> ValidationTestContext {
                     currency: String::new(),
                 },
             ],
+            unique_groups: Vec::new(),
             indexes: vec![],
             row_display_columns: Vec::new(),
         },
