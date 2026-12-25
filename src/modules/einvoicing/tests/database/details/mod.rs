@@ -2,6 +2,7 @@
 use super::{node, repeat, xml_api};
 
 mod attachments;
+mod rounding;
 mod products;
 mod payments;
 mod references;
@@ -61,5 +62,6 @@ pub(super) fn extend(mut mapping: Mapping) -> Mapping {
     references::add(&mut mapping, doc);
     payments::add(&mut mapping, doc);
     products::add(&mut mapping, doc);
+    rounding::add(&mut mapping, doc);
     mapping
 }

@@ -1316,6 +1316,15 @@
             "path": "cac:LegalMonetaryTotal/cbc:PrepaidAmount/@currencyID"
           },
           {
+            "column": "Rounding amount",
+            "path": "cac:LegalMonetaryTotal/cbc:PayableRoundingAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:PayableRoundingAmount/@currencyID"
+          },
+          {
             "column": "Payable amount",
             "path": "cac:LegalMonetaryTotal/cbc:PayableAmount"
           },
@@ -1903,6 +1912,15 @@
             "column": "Currency code",
             "direction": "export",
             "path": "cac:LegalMonetaryTotal/cbc:PrepaidAmount/@currencyID"
+          },
+          {
+            "column": "Rounding amount",
+            "path": "cac:LegalMonetaryTotal/cbc:PayableRoundingAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:PayableRoundingAmount/@currencyID"
           },
           {
             "column": "Payable amount",
@@ -2496,6 +2514,15 @@
             "column": "Currency code",
             "direction": "export",
             "path": "cac:LegalMonetaryTotal/cbc:PrepaidAmount/@currencyID"
+          },
+          {
+            "column": "Rounding amount",
+            "path": "cac:LegalMonetaryTotal/cbc:PayableRoundingAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:PayableRoundingAmount/@currencyID"
           },
           {
             "column": "Payable amount",
@@ -3205,6 +3232,14 @@
             "source_column": "Buyer email"
           },
           "name": "Buyer email"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "Rounding amount"
+          },
+          "name": "Rounding amount"
         },
         {
           "linked_value": {
@@ -3971,6 +4006,21 @@
           "name": "Due date"
         },
         {
+          "field_type": "money",
+          "name": "Rounding amount",
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "default_from_source",
+              "source": {
+                "link_column": "Original invoice",
+                "source_column": "Currency code"
+              }
+            }
+          }
+        },
+        {
           "linked_value": {
             "link_column": "Original invoice",
             "mode": "Copied",
@@ -4162,10 +4212,16 @@
           "column": "Payable amount",
           "description": "",
           "enforcement": "overridable",
-          "script": "(money-sub (steel_get_column \"Tax inclusive total\") (steel_get_column \"Prepaid amount\"))"
+          "script": "(money-add (money-sub (steel_get_column \"Tax inclusive total\") (steel_get_column \"Prepaid amount\")) (steel_get_column \"Rounding amount\"))"
         },
         {
           "column": "Prepaid amount",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(money-mul (steel_get_column \"Tax inclusive total\") 0)"
+        },
+        {
+          "column": "Rounding amount",
           "description": "",
           "enforcement": "overridable",
           "script": "(money-mul (steel_get_column \"Tax inclusive total\") 0)"
@@ -4735,6 +4791,21 @@
           "name": "Buyer email"
         },
         {
+          "field_type": "money",
+          "name": "Rounding amount",
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "default_from_source",
+              "source": {
+                "link_column": "Seller",
+                "source_column": "Currency code"
+              }
+            }
+          }
+        },
+        {
           "linked_value": {
             "link_column": "Seller",
             "source_column": "Name"
@@ -4874,10 +4945,16 @@
           "column": "Payable amount",
           "description": "",
           "enforcement": "overridable",
-          "script": "(money-sub (steel_get_column \"Tax inclusive total\") (steel_get_column \"Prepaid amount\"))"
+          "script": "(money-add (money-sub (steel_get_column \"Tax inclusive total\") (steel_get_column \"Prepaid amount\")) (steel_get_column \"Rounding amount\"))"
         },
         {
           "column": "Prepaid amount",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(money-mul (steel_get_column \"Tax inclusive total\") 0)"
+        },
+        {
+          "column": "Rounding amount",
           "description": "",
           "enforcement": "overridable",
           "script": "(money-mul (steel_get_column \"Tax inclusive total\") 0)"

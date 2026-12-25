@@ -742,6 +742,11 @@ pub(super) mod database {
         ] {
             copy(name, "Original invoice", name, true);
         }
+        for name in [
+            "Rounding amount",
+        ] {
+            copy(name, "Original invoice", name, false);
+        }
         for party in ["Seller", "Buyer"] {
             for field in PARTY_FIELDS.into_iter().chain((party == "Seller").then_some("Legal information")) {
                 let name = party_column(party, field);
@@ -773,7 +778,7 @@ pub(super) mod database {
     }
 
     /// Rounding belongs to the columns, so no formula rounds.
-    const FORMULAS: [(&str, &str, &str); 17] = [
+    const FORMULAS: [(&str, &str, &str); 19] = [
         ("einvoice_lines", "Line amount", r#"(money-div (money-mul (steel_get_column "Unit price") (steel_get_column "Quantity")) (steel_get_column "Price base quantity"))"#),
         ("einvoice_vat", "Taxable amount", r#"(steel_related_aggregate "sum" "einvoice_lines" "Line amount" "einvoice_lines")"#),
         ("einvoice_vat", "Tax amount", r#"(money-mul (steel_get_column "Taxable amount") (decimal-div (steel_get_column "VAT rate") 100))"#),
@@ -781,7 +786,7 @@ pub(super) mod database {
         ("einvoices", "Tax total", r#"(steel_related_aggregate "sum" "einvoice_vat" "Tax amount" "einvoice_vat")"#),
         ("einvoices", "Tax inclusive total", r#"(money-add (steel_get_column "Tax exclusive total") (steel_get_column "Tax total"))"#),
         ("einvoices", "Prepaid amount", r#"(money-mul (steel_get_column "Tax inclusive total") 0)"#),
-        ("einvoices", "Payable amount", r#"(money-sub (steel_get_column "Tax inclusive total") (steel_get_column "Prepaid amount"))"#),
+        ("einvoices", "Payable amount", r#"(money-add (money-sub (steel_get_column "Tax inclusive total") (steel_get_column "Prepaid amount")) (steel_get_column "Rounding amount"))"#),
         ("einvoice_credit_note_lines", "Line amount", r#"(money-div (money-mul (steel_get_column "Unit price") (steel_get_column "Quantity")) (steel_get_column "Price base quantity"))"#),
         ("einvoice_credit_note_vat", "Taxable amount", r#"(steel_related_aggregate "sum" "einvoice_credit_note_lines" "Line amount" "einvoice_credit_note_lines")"#),
         ("einvoice_credit_note_vat", "Tax amount", r#"(money-mul (steel_get_column "Taxable amount") (decimal-div (steel_get_column "VAT rate") 100))"#),
@@ -789,8 +794,10 @@ pub(super) mod database {
         ("einvoice_credit_notes", "Tax total", r#"(steel_related_aggregate "sum" "einvoice_credit_note_vat" "Tax amount" "einvoice_credit_note_vat")"#),
         ("einvoice_credit_notes", "Tax inclusive total", r#"(money-add (steel_get_column "Tax exclusive total") (steel_get_column "Tax total"))"#),
         ("einvoice_credit_notes", "Prepaid amount", r#"(money-mul (steel_get_column "Tax inclusive total") 0)"#),
-        ("einvoice_credit_notes", "Payable amount", r#"(money-sub (steel_get_column "Tax inclusive total") (steel_get_column "Prepaid amount"))"#),
+        ("einvoice_credit_notes", "Payable amount", r#"(money-add (money-sub (steel_get_column "Tax inclusive total") (steel_get_column "Prepaid amount")) (steel_get_column "Rounding amount"))"#),
         ("einvoice_lines", "Price base quantity", r#"(decimal "1")"#),
+        ("einvoices", "Rounding amount", r#"(money-mul (steel_get_column "Tax inclusive total") 0)"#),
+        ("einvoice_credit_notes", "Rounding amount", r#"(money-mul (steel_get_column "Tax inclusive total") 0)"#),
     ];
 
     /// Builds the SK eFaktúra setup through the generic APIs only. The bundled
@@ -870,6 +877,7 @@ pub(super) mod database {
                 ("Buyer contact", "text"),
                 ("Buyer telephone", "text"),
                 ("Buyer email", "text"),
+                ("Rounding amount", "money"),
             ],
         )
         .await;
@@ -972,6 +980,7 @@ pub(super) mod database {
                 ("IBAN", "text"),
                 ("Payment provider ID", "text"),
                 ("Due date", "date"),
+                ("Rounding amount", "money"),
             ],
         )
         .await;
@@ -1495,6 +1504,7 @@ pub(super) mod database {
     <cbc:TaxExclusiveAmount currencyID="EUR">150.00</cbc:TaxExclusiveAmount>
     <cbc:TaxInclusiveAmount currencyID="EUR">184.50</cbc:TaxInclusiveAmount>
     <cbc:PrepaidAmount currencyID="EUR">0.00</cbc:PrepaidAmount>
+    <cbc:PayableRoundingAmount currencyID="EUR">0.00</cbc:PayableRoundingAmount>
     <cbc:PayableAmount currencyID="EUR">184.50</cbc:PayableAmount>
   </cac:LegalMonetaryTotal>
   <cac:InvoiceLine>
@@ -1619,6 +1629,7 @@ pub(super) mod database {
     <cbc:TaxExclusiveAmount currencyID="EUR">20.00</cbc:TaxExclusiveAmount>
     <cbc:TaxInclusiveAmount currencyID="EUR">24.60</cbc:TaxInclusiveAmount>
     <cbc:PrepaidAmount currencyID="EUR">0.00</cbc:PrepaidAmount>
+    <cbc:PayableRoundingAmount currencyID="EUR">0.00</cbc:PayableRoundingAmount>
     <cbc:PayableAmount currencyID="EUR">24.60</cbc:PayableAmount>
   </cac:LegalMonetaryTotal>
   <cac:CreditNoteLine>
