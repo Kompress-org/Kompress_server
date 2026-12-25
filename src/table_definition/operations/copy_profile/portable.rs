@@ -3742,6 +3742,15 @@ mod tests {
         parse_blueprint(&serde_json::to_string(blueprint).unwrap())
     }
 
+    #[test]
+    fn unique_together_old_blueprint_omits_empty_groups() {
+        let old = blueprint(vec![table("notes", true)]);
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(!json.contains("unique_groups"));
+        let restored = parse_blueprint(&json).unwrap();
+        assert!(restored.tables[0].unique_groups.is_empty());
+    }
+
     fn copy_tables() -> Vec<TableDeclaration> {
         vec![
             declaration(serde_json::json!({

@@ -132,6 +132,7 @@ mod tests {
                 foreign_key_index_name(&table_name, physical_name),
                 column_index_name(&table_name, physical_name),
                 column_unique_index_name(&table_name, physical_name),
+                group_unique_index_name(&table_name, u32::MAX),
             ] {
                 assert!(
                     name.len() <= MAX_IDENTIFIER_LENGTH,

@@ -269,3 +269,91 @@ async fn a_unique_column_with_values_can_stop_being_unique() {
         .await
         .expect("a column that is no longer unique must accept a shared value");
 }
+
+fn seller_number() -> common::proto::kompress::table_definition::UniqueGroup {
+    common::proto::kompress::table_definition::UniqueGroup {
+        columns: vec!["name".into(), UNIQUE_ALIAS.into()],
+    }
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn unique_together_tracks_active_rows_renames_and_profile_copies() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name();
+    let mut request = definition(&profile_name,
+        vec![column("name", "text", false), column(UNIQUE_ALIAS, "text", false)]);
+    request.unique_groups = vec![seller_number()];
+    post_table_definition(&pool, request).await.unwrap();
+    let first = insert(&pool, &profile_name, row("Alice", Some("123"))).await.unwrap();
+    insert(&pool, &profile_name, row("Bob", Some("123"))).await.unwrap();
+    for _ in 0..2 {
+        insert(&pool, &profile_name, row("Alice", None)).await.unwrap();
+    }
+    let error = insert(&pool, &profile_name, row("Alice", Some("123"))).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::AlreadyExists);
+    assert!(error.message().contains("name") && error.message().contains(UNIQUE_ALIAS));
+    let (indexer_tx, _indexer_rx) = mpsc::channel(16);
+    delete_table_data(
+        &pool,
+        DeleteTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: TABLE.to_string(),
+            record_id: first,
+            expected_revision: 1,
+        },
+        &indexer_tx,
+        None,
+    )
+    .await
+    .unwrap();
+
+    insert(&pool, &profile_name, row("Alice", Some("123"))).await.unwrap();
+    crate::common::set_single_column_alias(&pool, crate::common::SingleColumnAliasChange {
+        profile_name: profile_name.clone(),
+        table_name: TABLE.into(),
+        old_column_name: "name".into(),
+        new_column_name: "seller".into(),
+    }).await.unwrap();
+    let target = unique_profile_name();
+    server::table_definition::copy_profile(&pool, common::proto::kompress::table_definition::CopyProfileRequest {
+        source_profile_name: profile_name.clone(),
+        target_profile_name: target.clone(),
+        table_names: vec![TABLE.into()],
+    }).await.unwrap();
+    for profile in [profile_name, target] {
+        let mut data = row("Cara", Some("456"));
+        let seller = data.remove("name").unwrap();
+        data.insert("seller".into(), seller);
+        insert(&pool, &profile, data.clone()).await.unwrap();
+        let error = insert(&pool, &profile, data).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::AlreadyExists);
+        assert!(error.message().contains("seller") && error.message().contains(UNIQUE_ALIAS));
+    }
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn unique_together_refuses_existing_collisions_atomically() {
+    use common::proto::kompress::table_definition::SetTableUniqueGroupsRequest;
+    let (pool, profile_name) = partners_with(false).await;
+    let _ = server::auth::rbac::init_rbac(&pool).await;
+    for _ in 0..2 {
+        insert(&pool, &profile_name, row("Alice", Some("123"))).await.unwrap();
+    }
+    let details = || get_profile_details(&pool, crate::common::superadmin_request(
+        GetProfileDetailsRequest { profile_name: profile_name.clone() }));
+    let before = details().await.unwrap().into_inner();
+    let version = before.tables.iter().find(|table| table.name == TABLE).unwrap().row_version;
+    let request = SetTableUniqueGroupsRequest {
+        profile_name: profile_name.clone(), table_name: TABLE.into(),
+        expected_row_version: version, unique_groups: vec![seller_number()],
+    };
+    let error = server::table_definition::set_table_unique_groups(&pool, request).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert!(error.message().contains("name") && error.message().contains(UNIQUE_ALIAS));
+    let after = details().await.unwrap().into_inner();
+    let table = after.tables.iter().find(|table| table.name == TABLE).unwrap();
+    assert_eq!(table.row_version, version);
+    assert!(table.unique_groups.is_empty());
+}
