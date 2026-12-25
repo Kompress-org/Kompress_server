@@ -88,9 +88,8 @@ impl Pacer {
     }
 
     fn backoff(&self, retry_after: Option<u64>) {
-        let now = Instant::now();
-        let until = now.checked_add(Duration::from_secs(retry_after.unwrap_or(1)))
-            .unwrap_or(now + REQUEST_TIMEOUT);
+        // Every company shares this clock, so one long answer must not stop them all.
+        let until = Instant::now() + Duration::from_secs(retry_after.unwrap_or(1).min(60));
         let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
         *next = Some(next.map_or(until, |pending| pending.max(until)));
     }

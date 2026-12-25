@@ -110,6 +110,11 @@ async fn pacing_wait_releases_slot_and_observes_later_backoff() {
     assert_eq!(pacer.connections.available_permits(), 1);
     drop(waiting.await.unwrap());
     assert!(Instant::now() >= start + Duration::from_secs(5));
+
+    let start = Instant::now();
+    pacer.observe(reqwest::StatusCode::SERVICE_UNAVAILABLE, Some(3600));
+    drop(pacer.admit(None).await.unwrap());
+    assert!(Instant::now() <= start + Duration::from_secs(61));
 }
 
 #[tokio::test(start_paused = true)]
