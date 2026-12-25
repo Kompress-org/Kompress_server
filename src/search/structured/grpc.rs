@@ -1,13 +1,22 @@
 // src/search/structured/grpc.rs
 use crate::auth::rbac;
+use crate::catalog::module_tables::table_spec::NavigationPolicy;
 use crate::catalog::shared::column_mapping::{
     TableColumnMapping, display_to_physical_map, load_internal_column_names,
     load_table_column_mappings, physical_to_display_map, remap_row_json_to_display_names,
 };
-use crate::catalog::shared::schema_qualifier::qualify_table_name_for_data;
+use crate::catalog::shared::link_paths::{
+    MAX_DEPTH, copied_positions_sql, load_columns, suspension_sql,
+};
+use crate::catalog::shared::option_aliases::OutputAliases;
+use crate::catalog::shared::schema_qualifier::quote_identifier;
+use crate::catalog::shared::table_resolution::ResolvedTable;
 use crate::column_types::column_text::{column_text, reads_natively};
 use crate::column_types::temporal::InstantText;
-use crate::tables_data::operations::get_table_data::{Labelled, LinkLabels, display_value};
+use crate::tables_data::operations::get_table_data::{
+    Labelled, LinkColumnPlan, LinkLabels, LinkRead, display_value, load_link_column_plans,
+    read_link_versions_for_columns,
+};
 use crate::table_definition::models::field_type_sql;
 use common::alias::canonical_alias;
 use common::proto::kompress::search2::{
@@ -52,30 +61,51 @@ impl Search2 for Search2Service {
         }
         let req = request.into_inner();
 
-        let (sql, bind_values, count_sql, column_mappings, row_display_columns) =
-            build_search_query(&self.db_pool, &req).await.map_err(|e| {
-                crate::i18n::status_args(
-                    tonic::Code::InvalidArgument,
-                    "server-template-0f790b3396f1",
-                    &[("detail0", format!("{}", e))],
+        let plan = build_search_plan(&self.db_pool, &req).await.map_err(|e| {
+            crate::i18n::status_args(
+                tonic::Code::InvalidArgument,
+                "server-template-0f790b3396f1",
+                &[("detail0", format!("{}", e))],
+            )
+        })?;
+
+        let (rows, total_count) = match &plan.count_plan {
+            CountPlan::Inline => {
+                let (rows, inline_total) = execute_query(
+                    &self.db_pool,
+                    &req.profile_name,
+                    &req.table_name,
+                    &plan,
+                    true,
                 )
-            })?;
-
-        let rows = execute_query(
-            &self.db_pool,
-            &req.profile_name,
-            &req.table_name,
-            &sql,
-            &bind_values,
-            &column_mappings,
-            &row_display_columns,
-        )
-        .await
-        .map_err(|e| crate::error::internal(format!("Database error: {}", e)))?;
-
-        let total_count = execute_count_query(&self.db_pool, &count_sql, &bind_values)
-            .await
-            .map_err(|e| crate::error::internal(format!("Count query error: {}", e)))?;
+                .await
+                .map_err(|e| crate::error::internal(format!("Database error: {}", e)))?;
+                (rows, inline_total.unwrap_or(0))
+            }
+            CountPlan::NavigationBlocks(table_definition_id) => {
+                let table_definition_id = *table_definition_id;
+                let (query_res, count_res) = tokio::join!(
+                    execute_query(&self.db_pool, &req.profile_name, &req.table_name, &plan, false),
+                    execute_navigation_count(&self.db_pool, table_definition_id),
+                );
+                let (rows, _) = query_res
+                    .map_err(|e| crate::error::internal(format!("Database error: {}", e)))?;
+                let total_count = count_res
+                    .map_err(|e| crate::error::internal(format!("Count query error: {}", e)))?;
+                (rows, total_count)
+            }
+            CountPlan::Query(count_sql) => {
+                let (query_res, count_res) = tokio::join!(
+                    execute_query(&self.db_pool, &req.profile_name, &req.table_name, &plan, false),
+                    execute_count_query(&self.db_pool, count_sql, &plan.bind_values),
+                );
+                let (rows, _) = query_res
+                    .map_err(|e| crate::error::internal(format!("Database error: {}", e)))?;
+                let total_count = count_res
+                    .map_err(|e| crate::error::internal(format!("Count query error: {}", e)))?;
+                (rows, total_count)
+            }
+        };
 
         let hits = rows
             .into_iter()
@@ -104,25 +134,33 @@ struct QueryRow {
     linked_rows: HashMap<String, LinkedRow>,
 }
 
-async fn build_search_query(
+enum CountPlan {
+    Inline,
+    NavigationBlocks(i64),
+    Query(String),
+}
+
+struct SearchPlan {
+    sql: String,
+    bind_values: Vec<String>,
+    count_plan: CountPlan,
+    resolved: ResolvedTable,
+    column_mappings: Vec<TableColumnMapping>,
+    row_display_columns: Vec<String>,
+    option_aliases: OutputAliases,
+    link_columns: Vec<LinkColumnPlan>,
+}
+
+async fn build_search_plan(
     db_pool: &PgPool,
     request: &Search2Request,
-) -> Result<
-    (
-        String,
-        Vec<String>,
-        String,
-        Vec<TableColumnMapping>,
-        Vec<String>,
-    ),
-    String,
-> {
+) -> Result<SearchPlan, String> {
     let profile_name = request.profile_name.trim();
     if profile_name.is_empty() {
         return Err("profile_name is required".to_string());
     }
 
-    let qualified_table = qualify_table_name_for_data(db_pool, profile_name, &request.table_name)
+    crate::catalog::shared::table_resolution::require_data_scope(db_pool, profile_name)
         .await
         .map_err(|e| {
             crate::i18n::text_args(
@@ -137,13 +175,14 @@ async fn build_search_query(
     )
     .await
     .map_err(|e| format!("Table lookup error: {}", e))?;
+    let table_definition_id = resolved.table_definition_id;
     let table_def = sqlx::query!(
         r#"
         SELECT id, columns, row_display_columns
         FROM table_definitions
         WHERE id = $1 AND deleted = FALSE
         "#,
-        resolved.table_definition_id,
+        table_definition_id,
     )
     .fetch_optional(db_pool)
     .await
@@ -154,7 +193,6 @@ async fn build_search_query(
             &[("v0", format!("{}", request.table_name))],
         )
     })?;
-    let table_definition_id = table_def.id;
     let row_display_columns = table_def.row_display_columns;
     let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(table_def.columns)
         .map_err(|e| format!("Column parsing error: {}", e))?;
@@ -169,6 +207,7 @@ async fn build_search_query(
         crate::column_types::row_currency::CurrencySources::load(&mut connection, table_definition_id, &column_mappings).await.map_err(|e| e.to_string())?
     };
     let row_json = row_json_without_internal_columns(&internal_columns);
+    let raw_row_json = raw_row_json_without_internal_columns(&internal_columns);
     let display_to_physical = display_to_physical_map(&column_mappings);
     let column_sql_types = column_mappings
         .iter()
@@ -184,21 +223,32 @@ async fn build_search_query(
         crate::catalog::shared::option_aliases::load_output_aliases(db_pool, table_definition_id)
             .await
             .map_err(|error| error.to_string())?;
+    let link_columns = load_link_column_plans(db_pool, table_definition_id)
+        .await
+        .map_err(|error| error.message().to_string())?;
 
-    let mut conditions = vec!["deleted = FALSE".to_string()];
+    let mut conditions = vec!["t.deleted = FALSE".to_string()];
     let source = crate::catalog::shared::table_source::load(db_pool, table_definition_id)
         .await
         .map_err(|error| error.message().to_string())?;
+    let qualified_table = source.read_sql();
+    let mut retirement_owned = false;
     if source.has_retirement_columns() {
         let mut conn = db_pool.acquire().await.map_err(|error| error.to_string())?;
         let view = crate::tables_data::RetirementView::load(&mut conn, table_definition_id, &source)
             .await.map_err(|error| error.message().to_string())?;
-        conditions.push(format!(
-            "NOT EXISTS (SELECT 1 FROM {} retired WHERE retired.id = t.id AND retired.retired_at IS NOT NULL)",
-            view.relation,
-        ));
+        retirement_owned = view.owned;
+        if !view.owned && source.storage.is_none() {
+            conditions.push("t.retired_at IS NULL".to_string());
+        } else {
+            conditions.push(format!(
+                "NOT EXISTS (SELECT 1 FROM {} retired WHERE retired.id = t.id AND retired.retired_at IS NOT NULL)",
+                view.relation,
+            ));
+        }
     }
     let mut bind_values = Vec::new();
+    let mut filtered_physical = Vec::new();
 
     for filter in &request.column_filters {
         let mut filter = filter.clone();
@@ -216,6 +266,8 @@ async fn build_search_query(
             )
             .map_err(|error| error.message().to_string())?;
         }
+        let physical = resolve_public_column(&filter.column_name, &display_to_physical)?;
+        filtered_physical.push(physical);
         let condition = build_filter_condition(
             &filter,
             &display_to_physical,
@@ -225,21 +277,25 @@ async fn build_search_query(
         conditions.push(condition);
     }
 
+    let mut has_text_query = false;
+    let mut text_search_column = None;
     if let Some(text_query) = &request.text_query {
         if !text_query.trim().is_empty() {
+            has_text_query = true;
             bind_values.push(format!("%{}%", text_query.to_lowercase()));
             if let Some(column) = crate::capabilities::registry()
                 .search_text_column(&request.table_name)
                 .map_err(|error| error.message().to_string())?
             {
+                text_search_column = Some(column);
                 conditions.push(format!(
                     "LOWER(t.{}) LIKE ${}",
-                    crate::catalog::shared::schema_qualifier::quote_identifier(column),
+                    quote_identifier(column),
                     bind_values.len()
                 ));
             } else {
                 conditions.push(format!(
-                    "EXISTS (SELECT 1 FROM jsonb_each_text({row_json}) as kv(key, value) WHERE LOWER(value) LIKE ${})",
+                    "EXISTS (SELECT 1 FROM jsonb_each_text({raw_row_json}) as kv(key, value) WHERE LOWER(value) LIKE ${})",
                     bind_values.len()
                 ));
             }
@@ -260,13 +316,54 @@ async fn build_search_query(
         "ORDER BY id DESC".to_string()
     };
 
-    let limit_clause = format!("LIMIT {}", request.limit.unwrap_or(100));
+    let limit = request.limit.unwrap_or(100);
+    let limit_clause = format!("LIMIT {}", limit);
+
+    let count_plan = if !has_text_query
+        && request.column_filters.is_empty()
+        && !retirement_owned
+        && source.navigation() == NavigationPolicy::Tracked
+    {
+        CountPlan::NavigationBlocks(table_definition_id)
+    } else if has_text_query && text_search_column.is_none() && limit > 0 {
+        CountPlan::Inline
+    } else {
+        let count_relation = if !has_text_query
+            && source.link_paths.is_some()
+            && source.storage.is_none()
+        {
+            let cols = filtered_physical.iter().map(String::as_str).collect::<Vec<_>>();
+            load_columns(db_pool, table_definition_id, &cols)
+                .await
+                .map_err(|error| error.message().to_string())?
+                .read_sql()
+        } else if let Some(column) = text_search_column
+            && source.link_paths.is_some()
+            && source.storage.is_none()
+        {
+            let mut cols = filtered_physical.iter().map(String::as_str).collect::<Vec<_>>();
+            cols.push(column);
+            load_columns(db_pool, table_definition_id, &cols)
+                .await
+                .map_err(|error| error.message().to_string())?
+                .read_sql()
+        } else {
+            qualified_table.clone()
+        };
+        CountPlan::Query(format!(
+            "SELECT COUNT(*) FROM {} t WHERE {}",
+            count_relation, where_clause
+        ))
+    };
 
     let mut result_columns = vec![
         "id".to_string(),
         format!("{row_json} AS data"),
         "t.created_at AS __system_created_at".to_string(),
     ];
+    if matches!(count_plan, CountPlan::Inline) {
+        result_columns.push("COUNT(*) OVER()::BIGINT AS __total_count".to_string());
+    }
     // Dates and numbers are read natively and spelled by `column_text`, so
     // money comes back padded like everywhere else.
     for (index, mapping) in column_mappings.iter().enumerate() {
@@ -282,6 +379,23 @@ async fn build_search_query(
         "t.",
         &currency_sources,
     ).map_err(|e| e.to_string())?);
+    if !link_columns.is_empty() {
+        for link in &link_columns {
+            result_columns.push(format!(
+                "t.{} AS {}",
+                quote_identifier(&link.version_column),
+                quote_identifier(&link.alias),
+            ));
+        }
+        result_columns.push(format!(
+            "{} AS __suspended",
+            suspension_sql(resolved.schema_id, table_definition_id, "t.id"),
+        ));
+        result_columns.push(format!(
+            "{} AS __positions",
+            copied_positions_sql(table_definition_id, "t.id"),
+        ));
+    }
     let sql = format!(
         "SELECT {} FROM {} t WHERE {} {} {}",
         result_columns.join(", "),
@@ -291,25 +405,23 @@ async fn build_search_query(
         limit_clause
     );
 
-    let count_sql = format!(
-        "SELECT COUNT(*) FROM {} t WHERE {}",
-        qualified_table, where_clause
-    );
-
-    Ok((
+    Ok(SearchPlan {
         sql,
         bind_values,
-        count_sql,
+        count_plan,
+        resolved,
         column_mappings,
         row_display_columns,
-    ))
+        option_aliases,
+        link_columns,
+    })
 }
 
-fn row_json_without_internal_columns(
+fn raw_row_json_without_internal_columns(
     internal_columns: &std::collections::HashSet<String>,
 ) -> String {
     if internal_columns.is_empty() {
-        return crate::catalog::shared::table_source::exact_row_json("to_jsonb(t)");
+        return "to_jsonb(t)".to_string();
     }
     let mut columns = internal_columns.iter().collect::<Vec<_>>();
     columns.sort();
@@ -318,9 +430,15 @@ fn row_json_without_internal_columns(
         .map(|column| format!("'{}'", column.replace('\'', "''")))
         .collect::<Vec<_>>()
         .join(", ");
-    crate::catalog::shared::table_source::exact_row_json(&format!(
-        "to_jsonb(t) - ARRAY[{literals}]::TEXT[]"
-    ))
+    format!("to_jsonb(t) - ARRAY[{literals}]::TEXT[]")
+}
+
+fn row_json_without_internal_columns(
+    internal_columns: &std::collections::HashSet<String>,
+) -> String {
+    crate::catalog::shared::table_source::exact_row_json(
+        &raw_row_json_without_internal_columns(internal_columns),
+    )
 }
 
 fn build_filter_condition(
@@ -439,11 +557,10 @@ async fn execute_query(
     pool: &PgPool,
     profile_name: &str,
     table_name: &str,
-    sql: &str,
-    bind_values: &[String],
-    column_mappings: &[TableColumnMapping],
-    row_display_columns: &[String],
-) -> Result<Vec<QueryRow>, Status> {
+    plan: &SearchPlan,
+    inline_count: bool,
+) -> Result<(Vec<QueryRow>, Option<i32>), Status> {
+    let column_mappings = &plan.column_mappings;
     let physical_to_display = physical_to_display_map(column_mappings);
     let projections = crate::capabilities::registry()
         .public_projections(
@@ -455,25 +572,14 @@ async fn execute_query(
             },
         )
         .await?;
-    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
-        pool,
-        profile_name,
-        table_name,
-    )
-    .await?;
-    let option_aliases = crate::catalog::shared::option_aliases::load_output_aliases(
-        pool,
-        resolved.table_definition_id,
-    )
-    .await?;
     let column_visibility = crate::capabilities::for_profile(pool, profile_name)
         .await?
-        .column_visibility(&resolved.table_name, column_mappings)?;
-    let mut row_display_columns = projections.row_display_columns(row_display_columns);
+        .column_visibility(&plan.resolved.table_name, column_mappings)?;
+    let mut row_display_columns = projections.row_display_columns(&plan.row_display_columns);
     row_display_columns.retain(|column| column_visibility.is_visible(column));
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(plan.sql.as_str()));
 
-    for value in bind_values {
+    for value in &plan.bind_values {
         query = query.bind(value);
     }
 
@@ -482,9 +588,31 @@ async fn execute_query(
         .await
         .map_err(|error| crate::error::internal(format!("Search query failed: {}", error)))?;
 
+    let inline_total = if inline_count {
+        match rows.first() {
+            Some(row) => Some(
+                row.try_get::<i64, _>("__total_count")
+                    .map_err(|error| crate::error::internal(format!("Count read failed: {}", error)))?
+                    as i32,
+            ),
+            None => Some(0),
+        }
+    } else {
+        None
+    };
+
+    let mut link_versions: Vec<HashMap<String, LinkRead>> = Vec::with_capacity(rows.len());
     let mut results = rows
         .into_iter()
         .map(|row| -> Result<QueryRow, Status> {
+            if !plan.link_columns.is_empty() {
+                link_versions.push(read_link_versions_for_columns(
+                    &row,
+                    &plan.link_columns,
+                    "",
+                    false,
+                )?);
+            }
             let mut raw_json = row
                 .try_get::<serde_json::Value, _>("data")
                 .map_err(|error| {
@@ -546,7 +674,7 @@ async fn execute_query(
                 }
                 crate::catalog::shared::option_aliases::expose_json_output_aliases(
                     object,
-                    &option_aliases,
+                    &plan.option_aliases,
                 );
                 object.retain(|name, _| column_visibility.is_visible(name));
             }
@@ -573,27 +701,39 @@ async fn execute_query(
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    let database = crate::db::DatabaseContext::uncached(pool.clone());
-    let read_plans = crate::catalog::shared::read_plan_cache::read(&database).await;
-    let labels = LinkLabels {
-        db_pool: &database,
-        read_plans: &read_plans,
-        profile_name,
-        instants: InstantText::Canonical,
-    };
-    let values = results.iter().map(|row| &row.values).collect::<Vec<_>>();
-    let names = labels.of_rows(resolved, &values, Labelled::All).await?;
-    for (row, names) in results.iter_mut().zip(names) {
-        for (column, value) in row.row_display_columns.iter().zip(&mut row.row_display_values) {
-            *value = display_value(&names, column, value);
+    if !plan.link_columns.is_empty() && !results.is_empty() {
+        let database = crate::db::DatabaseContext::uncached(pool.clone());
+        let read_plans = crate::catalog::shared::read_plan_cache::read(&database).await;
+        let labels = LinkLabels {
+            db_pool: &database,
+            read_plans: &read_plans,
+            profile_name,
+            instants: InstantText::Canonical,
+        };
+        let values = results.iter().map(|row| &row.values).collect::<Vec<_>>();
+        let names = labels
+            .links_for_columns(
+                &plan.link_columns,
+                &row_display_columns,
+                &values,
+                &link_versions,
+                Labelled::All,
+                MAX_DEPTH,
+                false,
+            )
+            .await?;
+        for (row, names) in results.iter_mut().zip(names) {
+            for (column, value) in row.row_display_columns.iter().zip(&mut row.row_display_values) {
+                *value = display_value(&names, column, value);
+            }
+            row.linked_rows = names
+                .into_iter()
+                .map(|(link, row_display_values)| (link, LinkedRow { row_display_values }))
+                .collect();
         }
-        row.linked_rows = names
-            .into_iter()
-            .map(|(link, row_display_values)| (link, LinkedRow { row_display_values }))
-            .collect();
     }
 
-    Ok(results)
+    Ok((results, inline_total))
 }
 
 fn json_text(value: &serde_json::Value) -> String {
@@ -662,6 +802,21 @@ mod tests {
         assert_eq!(sql, r#""1" = ($1::TEXT)::BIGINT"#);
         assert_eq!(values, ["12"]);
     }
+}
+
+async fn execute_navigation_count(
+    pool: &PgPool,
+    table_definition_id: i64,
+) -> Result<i32, sqlx::Error> {
+    let count = sqlx::query_scalar!(
+        r#"SELECT COALESCE(SUM(visible_count), 0)::BIGINT AS "total!"
+           FROM public.table_navigation_blocks
+           WHERE table_definition_id = $1 AND block_number = -1"#,
+        table_definition_id,
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(count as i32)
 }
 
 async fn execute_count_query(

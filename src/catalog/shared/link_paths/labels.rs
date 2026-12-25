@@ -148,9 +148,30 @@ impl LinkLabels<'_> {
         depth: usize,
         frozen: bool,
     ) -> BoxFuture<'s, Result<Vec<Names>, Status>> {
+        self.links_for_columns(
+            &plan.link_columns,
+            &plan.row_display_columns,
+            rows,
+            versions,
+            labelled,
+            depth,
+            frozen,
+        )
+    }
+
+    pub(crate) fn links_for_columns<'s>(
+        &'s self,
+        link_columns: &'s [LinkColumnPlan],
+        row_display_columns: &'s [String],
+        rows: &'s [&'s HashMap<String, String>],
+        versions: &'s [HashMap<String, LinkRead>],
+        labelled: Labelled,
+        depth: usize,
+        frozen: bool,
+    ) -> BoxFuture<'s, Result<Vec<Names>, Status>> {
         Box::pin(async move {
-            let links = plan.link_columns.iter().filter(|link| match labelled {
-                Labelled::Display => plan.row_display_columns.contains(&link.display_name),
+            let links = link_columns.iter().filter(|link| match labelled {
+                Labelled::Display => row_display_columns.contains(&link.display_name),
                 Labelled::All => true,
             }).collect::<Vec<_>>();
             let key = |row: &HashMap<String, String>, versions: &HashMap<String, LinkRead>, link: &LinkColumnPlan| {

@@ -355,42 +355,7 @@ pub(crate) async fn load_table_read_plan(
     };
     all_column_names.extend(ordered_display_names(&column_mappings));
 
-    let link_rows = sqlx::query!(
-        r#"SELECT source_column.display_name, link.version_column_name, link.mode,
-                  target.id AS target_table_id, target.table_name AS target_table_name,
-                  target.is_global AS target_is_global,
-                  target_schema.id AS target_schema_id,
-                  target_schema.name AS target_schema_name
-           FROM table_definition_links link
-           JOIN table_definition_columns source_column ON source_column.id = link.column_id
-           JOIN table_definitions target ON target.id = link.linked_table_id AND target.deleted = FALSE
-           JOIN schemas target_schema ON target_schema.id = target.schema_id
-           WHERE link.source_table_id = $1
-           ORDER BY source_column.ordinal"#,
-        resolved.table_definition_id,
-    )
-    .fetch_all(db_pool)
-    .await
-    .map_err(|error| crate::error::internal(format!("Link version lookup error: {error}")))?;
-    let link_columns = link_rows
-        .into_iter()
-        .enumerate()
-        .map(|(index, row)| {
-            Ok(LinkColumnPlan {
-                mode: crate::table_definition::models::parse_link_mode(row.mode)?,
-                display_name: row.display_name,
-                target: ResolvedTable {
-                    schema_id: row.target_schema_id,
-                    schema_name: row.target_schema_name,
-                    table_definition_id: row.target_table_id,
-                    table_name: row.target_table_name,
-                    is_global: row.target_is_global,
-                },
-                version_column: row.version_column_name,
-                alias: format!("__link_version_{index}"),
-            })
-        })
-        .collect::<Result<Vec<_>, Status>>()?;
+    let link_columns = load_link_column_plans(db_pool, resolved.table_definition_id).await?;
     let source =
         crate::catalog::shared::table_source::load(db_pool, resolved.table_definition_id).await?;
     let qualified_table = source.read_sql();
@@ -447,6 +412,48 @@ pub(crate) async fn load_table_read_plan(
         option_aliases,
         currency_sources,
     })
+}
+
+pub(crate) async fn load_link_column_plans(
+    db_pool: &sqlx::PgPool,
+    table_definition_id: i64,
+) -> Result<Vec<LinkColumnPlan>, Status> {
+    let link_rows = sqlx::query!(
+        r#"SELECT source_column.display_name, link.version_column_name, link.mode,
+                  target.id AS target_table_id, target.table_name AS target_table_name,
+                  target.is_global AS target_is_global,
+                  target_schema.id AS target_schema_id,
+                  target_schema.name AS target_schema_name
+           FROM table_definition_links link
+           JOIN table_definition_columns source_column ON source_column.id = link.column_id
+           JOIN table_definitions target ON target.id = link.linked_table_id AND target.deleted = FALSE
+           JOIN schemas target_schema ON target_schema.id = target.schema_id
+           WHERE link.source_table_id = $1
+           ORDER BY source_column.ordinal"#,
+        table_definition_id,
+    )
+    .fetch_all(db_pool)
+    .await
+    .map_err(|error| crate::error::internal(format!("Link version lookup error: {error}")))?;
+    link_rows
+        .into_iter()
+        .enumerate()
+        .map(|(index, row)| {
+            Ok(LinkColumnPlan {
+                mode: crate::table_definition::models::parse_link_mode(row.mode)?,
+                display_name: row.display_name,
+                target: ResolvedTable {
+                    schema_id: row.target_schema_id,
+                    schema_name: row.target_schema_name,
+                    table_definition_id: row.target_table_id,
+                    table_name: row.target_table_name,
+                    is_global: row.target_is_global,
+                },
+                version_column: row.version_column_name,
+                alias: format!("__link_version_{index}"),
+            })
+        })
+        .collect()
 }
 
 fn plan_row_error(error: sqlx::Error) -> Status {
@@ -765,12 +772,21 @@ pub(crate) fn read_link_versions(
     prefix: &str,
     historical: bool,
 ) -> Result<HashMap<String, LinkRead>, Status> {
+    read_link_versions_for_columns(row, &plan.link_columns, prefix, historical)
+}
+
+pub(crate) fn read_link_versions_for_columns(
+    row: &sqlx::postgres::PgRow,
+    link_columns: &[LinkColumnPlan],
+    prefix: &str,
+    historical: bool,
+) -> Result<HashMap<String, LinkRead>, Status> {
     let held = row.try_get::<Option<serde_json::Value>, _>(format!("{prefix}__suspended").as_str())
         .map_err(plan_row_error)?;
     let positions = row.try_get::<Option<serde_json::Value>, _>(format!("{prefix}__positions").as_str())
         .map_err(plan_row_error)?;
     let mut versions = HashMap::new();
-    for link in &plan.link_columns {
+    for link in link_columns {
         let version = row.try_get::<Option<i64>, _>(format!("{prefix}{}", link.alias).as_str()).map_err(plan_row_error)?;
         if let Some(version) = version {
             let key = link.version_column.as_str();
