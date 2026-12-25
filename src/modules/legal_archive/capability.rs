@@ -1,7 +1,7 @@
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use crate::capabilities::contracts::{Capability, ModuleContext, TableGroup};
+use crate::capabilities::contracts::{Capability, TableGroup};
 use crate::catalog::module_tables::exposure::ExposedTable;
 
 #[derive(Clone, Copy)]
@@ -37,6 +37,7 @@ impl Capability for LegalArchiveCapability {
     fn tables(&self) -> Vec<ExposedTable> {
         vec![
             ExposedTable::shared(super::TABLE)
+                .in_global_scope()
                 .columns([
                     "kind",
                     "title",
@@ -57,20 +58,6 @@ impl Capability for LegalArchiveCapability {
 
     fn reserved_tables(&self) -> &'static [&'static str] {
         &[super::TABLE]
-    }
-
-    async fn activate(
-        &self,
-        _tx: &mut Transaction<'_, Postgres>,
-        context: ModuleContext<'_>,
-    ) -> Result<(), Status> {
-        if context.global {
-            return Err(crate::i18n::status(
-                tonic::Code::InvalidArgument,
-                "server-1c7e4b9a2f85",
-            ));
-        }
-        Ok(())
     }
 
     /// Archived records outlive everything else in the profile.

@@ -191,14 +191,20 @@ pub async fn export_profile_blueprint(
     })
 }
 
+fn import_target(name: &str, blueprint: &Blueprint) -> Result<String, Status> {
+    // A profile-local declaration cannot be promoted to shared storage implicitly.
+    if name == GLOBAL_SCHEMA_NAME && blueprint.tables.iter().all(|table| table.global) {
+        return Ok(name.to_owned());
+    }
+    crate::table_definition::operations::post_table_definition::validate_user_profile(name)
+}
+
 pub async fn plan_profile_blueprint_import(
     db: &DatabaseContext,
     request: PlanProfileBlueprintImportRequest,
 ) -> Result<PlanProfileBlueprintImportResponse, Status> {
-    let target = crate::table_definition::operations::post_table_definition::validate_user_profile(
-        &request.target_profile_name,
-    )?;
     let blueprint = parse_blueprint(&request.blueprint_json)?;
+    let target = import_target(&request.target_profile_name, &blueprint)?;
     let mut tx = db
         .begin()
         .await
@@ -219,10 +225,8 @@ pub async fn import_profile_blueprint(
     request: ImportProfileBlueprintRequest,
     actor: uuid::Uuid,
 ) -> Result<ImportProfileBlueprintResponse, Status> {
-    let target = crate::table_definition::operations::post_table_definition::validate_user_profile(
-        &request.target_profile_name,
-    )?;
     let blueprint = parse_blueprint(&request.blueprint_json)?;
+    let target = import_target(&request.target_profile_name, &blueprint)?;
     crate::db::migrate_modules(db.pool(), &blueprint.modules)
         .await
         .map_err(|error| crate::error::internal(error.to_string()))?;
@@ -1797,7 +1801,7 @@ async fn plan_in_tx(
     let mut table_operations = Vec::new();
     let mut kept_tables = Vec::new();
     for table in &blueprint.tables {
-        let modules = if table.global {
+        let modules = if table.global && target != GLOBAL_SCHEMA_NAME {
             crate::capabilities::for_profile_on(&mut **tx, GLOBAL_SCHEMA_NAME).await?
         } else {
             crate::capabilities::registry().selected(&module_ids)?

@@ -1195,6 +1195,19 @@ pub(super) mod database {
         .unwrap();
     }
 
+    #[sqlx::test(migrations = false)]
+    async fn preset_installs_once_in_global(pool: sqlx::PgPool) {
+        let (db, writer) = setup(&pool, &[]).await;
+        import_blueprint(&db, "global", presets::SK_EFAKTURA, writer.actor).await;
+        let channels = service::list_channels(&db, "global").await.unwrap();
+        assert!(channels.iter().any(|channel| channel.name == CHANNEL));
+        let shared: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM table_definitions t JOIN schemas s ON s.id = t.schema_id
+             WHERE s.name = 'global' AND t.table_name = 'einvoices' AND t.is_global)"
+        ).fetch_one(&pool).await.unwrap();
+        assert!(shared);
+    }
+
     /// The bundled preset builds the same profile as the recipe. Run with
     /// `UPDATE_EINVOICING_PRESETS=1` to rewrite it after changing the recipe.
     #[sqlx::test(migrations = false)]

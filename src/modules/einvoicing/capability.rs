@@ -41,6 +41,7 @@ impl Capability for EinvoicingCapability {
     fn tables(&self) -> Vec<ExposedTable> {
         vec![
             ExposedTable::shared(super::RECEIVED_TABLE)
+                .in_global_scope()
                 .columns([
                     "channel_id",
                     "provider_document_id",
@@ -95,20 +96,6 @@ impl Capability for EinvoicingCapability {
         context: &crate::capabilities::contracts::ProfileCopyContext<'_>,
     ) -> Result<(), Status> {
         super::blueprint::copy(tx, phase, context).await
-    }
-
-    async fn activate(
-        &self,
-        _tx: &mut Transaction<'_, Postgres>,
-        context: ModuleContext<'_>,
-    ) -> Result<(), Status> {
-        if context.global {
-            return Err(crate::i18n::status(
-                tonic::Code::InvalidArgument,
-                "server-7c3e9a1d5b26",
-            ));
-        }
-        Ok(())
     }
 
     async fn enabled(

@@ -2,7 +2,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 
 use crate::capabilities::contracts::{
-    Capability, ColumnRestrictions, DefinitionContext, DefinitionPhase, ModuleContext,
+    Capability, ColumnRestrictions, DefinitionContext, DefinitionPhase,
     TableGroup,
 };
 use crate::table_definition::managed_table::ManagedColumnDefinition;
@@ -47,20 +47,6 @@ impl Capability for XmlCapability {
         context: &crate::capabilities::contracts::ProfileCopyContext<'_>,
     ) -> Result<(), Status> {
         super::blueprint::copy(tx, phase, context).await
-    }
-
-    async fn activate(
-        &self,
-        _tx: &mut Transaction<'_, Postgres>,
-        context: ModuleContext<'_>,
-    ) -> Result<(), Status> {
-        if context.global {
-            return Err(crate::i18n::status(
-                tonic::Code::InvalidArgument,
-                "server-5a9e2d7c1b40",
-            ));
-        }
-        Ok(())
     }
 
     async fn column_restrictions(

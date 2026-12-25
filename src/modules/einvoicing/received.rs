@@ -90,6 +90,7 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
         .iter()
         .map(|(name, display, link)| {
             let mut exposed = ExposedTable::shared(*name)
+                .in_global_scope()
                 .catalog_managed()
                 .readable_names(CAPITALS)
                 .display_by(*display);

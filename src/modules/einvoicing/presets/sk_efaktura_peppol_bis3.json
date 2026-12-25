@@ -4248,6 +4248,7 @@
           "name": "Payment provider ID"
         }
       ],
+      "global": true,
       "lifecycle_policy": {
         "on_profile_approval": "seal_all_rows",
         "owner_link_column": "Invoice"
@@ -4341,6 +4342,7 @@
           }
         }
       ],
+      "global": true,
       "lifecycle_policy": {
         "on_profile_approval": "seal_all_rows",
         "owner_link_column": "Invoice"
@@ -4396,6 +4398,7 @@
           "name": "URI"
         }
       ],
+      "global": true,
       "lifecycle_policy": {
         "on_profile_approval": "seal_all_rows",
         "owner_link_column": "Invoice"
@@ -4433,6 +4436,7 @@
           "name": "Replaces IBAN"
         }
       ],
+      "global": true,
       "lifecycle_policy": {
         "on_profile_approval": "seal_all_rows",
         "owner_link_column": "Correction"
@@ -4474,6 +4478,7 @@
           "name": "URI"
         }
       ],
+      "global": true,
       "lifecycle_policy": {
         "on_profile_approval": "seal_all_rows",
         "owner_link_column": "Correction"
@@ -4495,6 +4500,7 @@
           "name": "Corrected item name"
         }
       ],
+      "global": true,
       "lifecycle_policy": {
         "on_profile_approval": "seal_all_rows",
         "owner_link_column": "Correction"
@@ -5199,6 +5205,7 @@
           "name": "Buyer electronic address scheme"
         }
       ],
+      "global": true,
       "name": "einvoice_corrections"
     },
     {
@@ -5228,6 +5235,7 @@
           "name": "Payment provider ID"
         }
       ],
+      "global": true,
       "lifecycle_policy": {
         "on_profile_approval": "seal_all_rows",
         "owner_link_column": "Credit note"
@@ -5321,6 +5329,7 @@
           }
         }
       ],
+      "global": true,
       "lifecycle_policy": {
         "on_profile_approval": "seal_all_rows",
         "owner_link_column": "Credit note"
@@ -5376,6 +5385,7 @@
           "name": "URI"
         }
       ],
+      "global": true,
       "lifecycle_policy": {
         "on_profile_approval": "seal_all_rows",
         "owner_link_column": "Credit note"
@@ -5454,6 +5464,7 @@
           }
         }
       ],
+      "global": true,
       "lifecycle_policy": {
         "on_profile_approval": "seal_all_rows",
         "owner_link_column": "Line"
@@ -5638,6 +5649,7 @@
           "name": "Price base quantity"
         }
       ],
+      "global": true,
       "lifecycle_policy": {
         "on_profile_approval": "seal_all_rows",
         "owner_link_column": "Credit note"
@@ -5667,6 +5679,7 @@
           "name": "Original issue date"
         }
       ],
+      "global": true,
       "lifecycle_policy": {
         "on_profile_approval": "seal_all_rows",
         "owner_link_column": "Credit note"
@@ -5751,6 +5764,7 @@
           "name": "Exemption reason"
         }
       ],
+      "global": true,
       "lifecycle_policy": {
         "on_profile_approval": "seal_all_rows",
         "owner_link_column": "Credit note"
@@ -6306,6 +6320,7 @@
           "name": "Buyer electronic address scheme"
         }
       ],
+      "global": true,
       "name": "einvoice_credit_notes",
       "scripts": [
         {
@@ -6444,6 +6459,7 @@
           }
         }
       ],
+      "global": true,
       "lifecycle_policy": {
         "on_profile_approval": "seal_all_rows",
         "owner_link_column": "Line"
@@ -6568,6 +6584,7 @@
           "name": "VAT rate"
         }
       ],
+      "global": true,
       "lifecycle_policy": {
         "on_profile_approval": "seal_all_rows",
         "owner_link_column": "Invoice"
@@ -6639,6 +6656,7 @@
           "name": "Legal information"
         }
       ],
+      "global": true,
       "name": "einvoice_parties"
     },
     {
@@ -6656,6 +6674,7 @@
           "name": "Original issue date"
         }
       ],
+      "global": true,
       "lifecycle_policy": {
         "on_profile_approval": "seal_all_rows",
         "owner_link_column": "Invoice"
@@ -6715,6 +6734,7 @@
           "name": "Exemption reason"
         }
       ],
+      "global": true,
       "lifecycle_policy": {
         "on_profile_approval": "seal_all_rows",
         "owner_link_column": "Invoice"
@@ -7216,6 +7236,7 @@
           "name": "Buyer electronic address scheme"
         }
       ],
+      "global": true,
       "name": "einvoices",
       "scripts": [
         {
