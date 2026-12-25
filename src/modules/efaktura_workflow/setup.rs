@@ -253,16 +253,20 @@ pub(super) async fn install(
     let mut changes = ScriptChanges::default();
     // Paid always supplies a zero in the workflow row's own currency, even
     // when an incoming correction has no counted amount.
+    let zero = r#"(money-mul (steel_get_column "Paid") 0)"#;
     let signed = |via: &str| {
-        let counted = format!(r#"(steel_get_column "{via}" "Counted amount")"#);
-        let payable = format!(r#"(steel_get_column "{via}" "Payable amount")"#);
-        let zero = r#"(money-mul (steel_get_column "Paid") 0)"#;
+        let counted = format!(r#"(steel_get_column "{via} Counted amount")"#);
+        let payable = format!(r#"(steel_get_column "{via} Payable amount")"#);
         format!(
-            "(if (money? {counted}) (if (money-gt {counted} {zero}) {payable} (if (money-lt {counted} {zero}) (money-mul {payable} -1) {zero})) {zero})"
+            r#"(if (has-var? "{via} Counted amount")
+                        (if (money-gt {counted} {zero}) {payable}
+                            (if (money-lt {counted} {zero}) (money-mul {payable} -1) {zero}))
+                        {zero})"#
         )
     };
     let to_pay = format!(
-        r#"(if (money? (steel_get_column "Sent" "Payable amount")) {} (if (money? (steel_get_column "Received" "Payable amount")) {} (money-mul (steel_get_column "Paid") 0)))"#,
+        r#"(if (has-var? "Sent Payable amount") {}
+               (if (has-var? "Received Payable amount") {} {zero}))"#,
         signed("Sent"),
         signed("Received")
     );

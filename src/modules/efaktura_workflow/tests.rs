@@ -356,6 +356,7 @@ async fn purchase(
             ("Issue date", Cell::Temporal("2027-01-03".into())),
             ("Type code", text("380")),
             ("Seller", link(supplier)),
+            ("Seller country", text("SK")),
             ("Buyer", link(own)),
             ("Currency code", text("EUR")),
             ("Tax inclusive total", eur("100")),
