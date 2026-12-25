@@ -16,7 +16,7 @@ pub(in crate::modules::einvoicing) const SELF_BILLING_PROCESS: &str =
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::modules::einvoicing) enum DocumentType {
     CommercialInvoice,
-    PaymentRequest,
+    ExcludedFromSlovakBilling,
     TaxInvoice,
     DebitNote,
     Correction,
@@ -57,7 +57,9 @@ impl DocumentType {
             document.name.local.as_str(),
         ) {
             (INVOICE, "Invoice") => match root.value("InvoiceTypeCode").ok()? {
-                "71" | "386" => Some(Self::PaymentRequest),
+                "71" | "102" | "218" | "219" | "386" | "553" | "817" => {
+                    Some(Self::ExcludedFromSlovakBilling)
+                }
                 "388" => Some(Self::TaxInvoice),
                 "80" | "84" | "383" => Some(Self::DebitNote),
                 "384" => Some(Self::Correction),
@@ -98,9 +100,9 @@ pub(in crate::modules::einvoicing) fn check_document(
         error("cac:BillingReference", "A debit note must reference the original invoice.");
     }
     match kind {
-        DocumentType::PaymentRequest => error(
+        DocumentType::ExcludedFromSlovakBilling => error(
             "cbc:InvoiceTypeCode",
-            "A payment request cannot be sent as a Slovak eFaktúra.",
+            "This document type cannot be sent as a Slovak eFaktúra.",
         ),
         DocumentType::CommercialInvoice | DocumentType::CreditNote
             if DocumentType::buyer_issued(root).is_some() =>

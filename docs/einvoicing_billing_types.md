@@ -30,6 +30,9 @@ addresses before sending.
 | eFaktúra samofaktúra | `einvoices` | Enter 389 for an invoice or 527 for a debit note | Buyer |
 | eFaktúra samofaktúra dobropis | `einvoice_credit_notes` | Enter 261 | Buyer |
 
+For a Slovak supplier, Kompress blocks outgoing Billing invoices with
+**Type code** 71, 102, 218, 219, 386, 553 or 817.
+
 For additional invoice and credit note types, see
 [Peppol BIS Billing § 12.1.1](https://docs.peppol.eu/poacc/billing/3.0/bis/).
 The optional local validator and the digital postman check type codes

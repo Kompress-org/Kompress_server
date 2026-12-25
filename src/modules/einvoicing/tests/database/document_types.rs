@@ -32,12 +32,31 @@ fn billing_codes_are_delegated_except_for_local_operations() {
         assert_eq!(DocumentType::of(&doc), Some(DocumentType::CreditNote));
         assert!(credit.check(&doc, today).can_send(), "{code}");
     }
-    for code in ["71", "386", "389", "527"] {
+    for code in ["389", "527"] {
         let doc = parse(&EXPECTED.replace(">380<", &format!(">{code}<"))).unwrap();
         assert!(!invoice.check(&doc, today).can_send(), "{code}");
     }
     let doc = parse(&expected_credit_note().replace(">381<", ">261<")).unwrap();
     assert!(!credit.check(&doc, today).can_send());
+}
+
+#[test]
+fn slovak_billing_exclusions_apply_only_to_invoices_from_slovak_suppliers() {
+    let invoice = Format::from_proto(&peppol_format()).unwrap();
+    let today = date(2027, 1, 10);
+    for code in ["71", "102", "218", "219", "386", "553", "817"] {
+        let xml = EXPECTED.replace(">380<", &format!(">{code}<"));
+        let checked = invoice.check(&parse(&xml).unwrap(), today);
+        assert!(!checked.can_send(), "{code}");
+        assert_eq!(checked.issues[0].path, "cbc:InvoiceTypeCode");
+
+        let foreign = xml.replacen(">SK</cbc:IdentificationCode>", ">CZ</cbc:IdentificationCode>", 1);
+        assert!(invoice.check(&parse(&foreign).unwrap(), today).can_send(), "{code}");
+        let credit = expected_credit_note().replace(">381<", &format!(">{code}<"));
+        assert_eq!(DocumentType::of(&parse(&credit).unwrap()), Some(DocumentType::CreditNote));
+        let self_billed = xml.replace("poacc:billing:", "poacc:selfbilling:");
+        assert_eq!(DocumentType::of(&parse(&self_billed).unwrap()), None);
+    }
 }
 
 #[sqlx::test(migrations = false)]
