@@ -2887,7 +2887,7 @@ impl Module {
                     })
             }
             Self::PostingTemplates(module) => {
-                let options = None;
+                let options = context.options.and_then(|options| options.posting_templates.as_deref());
                 let context = context.with_options(options);
                 Capability::row(module, tx, phase, &context)
                     .await

@@ -7,12 +7,22 @@ use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
 
 use super::{evaluate, storage, tables};
 
+/// A complete template can be inserted as one record batch. Its active
+/// header and lines must validate together before the transaction commits.
+#[derive(Default)]
+pub(crate) struct Deferred(std::sync::Mutex<BTreeSet<(i64, i64)>>);
+
+pub(super) async fn finish(tx: &mut Transaction<'_, Postgres>, pending: &Deferred) -> Result<(), Status> {
+    let ids = pending.0.lock().map_err(|_| crate::error::internal("Template batch lock poisoned"))?.clone();
+    validate(tx, ids).await
+}
+
 /// Template edits go through the generic table API. After each write, every
 /// template the row belonged to before or after it is checked again.
-pub(super) async fn row<O>(
+pub(super) async fn row(
     tx: &mut Transaction<'_, Postgres>,
     phase: RowPhase,
-    context: &RowContext<'_, O>,
+    context: &RowContext<'_, Deferred>,
 ) -> Result<(), Status> {
     let name = context.table.table_name;
     if !tables::EDITABLE.contains(&name) {
@@ -46,7 +56,17 @@ pub(super) async fn row<O>(
             })?);
         }
     }
-    for template_id in templates {
+    let mut ids = templates.into_iter().map(|id| (schema, id)).collect();
+    if let Some(pending) = context.options {
+        pending.0.lock().map_err(|_| crate::error::internal("Template batch lock poisoned"))?
+            .append(&mut ids);
+        return Ok(());
+    }
+    validate(tx, ids).await
+}
+
+async fn validate(tx: &mut Transaction<'_, Postgres>, ids: BTreeSet<(i64, i64)>) -> Result<(), Status> {
+    for (schema, template_id) in ids {
         let exists: bool = sqlx::query_scalar!(
             r#"SELECT EXISTS (SELECT 1 FROM post_templates WHERE schema_id = $1 AND id = $2 AND deleted = FALSE) AS "exists!""#,
             schema,

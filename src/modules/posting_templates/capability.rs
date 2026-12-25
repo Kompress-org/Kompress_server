@@ -20,7 +20,7 @@ impl Capability for PostingTemplatesCapability {
     type DefinitionState = ();
     type WriteState = ();
     type WriteOutput = ();
-    type RowOptions = ();
+    type RowOptions = configuration::Deferred;
     type ValueBinding = ();
     type IndexProjection = ();
     type PublicProjection = ();
@@ -92,6 +92,14 @@ impl Capability for PostingTemplatesCapability {
     ) -> Result<Option<()>, Status> {
         configuration::row(tx, phase, context).await?;
         Ok(None)
+    }
+
+    async fn rows_written(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        options: &Self::RowOptions,
+    ) -> Result<(), Status> {
+        configuration::finish(tx, options).await
     }
 
     async fn column_restrictions(

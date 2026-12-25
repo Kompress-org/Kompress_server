@@ -725,6 +725,7 @@ impl ModuleWriteOutput {
 
 #[derive(Clone, Default)]
 pub(crate) struct ModuleRowOptions {
+    pub(crate) posting_templates: Option<Arc<<PostingTemplatesCapability as Capability>::RowOptions>>,
     pub(crate) eshop: Option<Arc<<EshopCapability as Capability>::RowOptions>>,
     pub(crate) accounting: Option<Arc<<AccountingCapability as Capability>::RowOptions>>,
     pub(crate) pricing: Option<Arc<<PricingCapability as Capability>::RowOptions>>,
@@ -742,6 +743,9 @@ impl ModuleRowOptions {
         }
         if self.pricing.is_some() {
             modules.push(PricingCapability.id());
+        }
+        if self.posting_templates.is_some() {
+            modules.push(PostingTemplatesCapability.id());
         }
         if self.bank_reconciliation.is_some() {
             modules.push(BankReconciliationCapability.id());
@@ -762,6 +766,9 @@ impl ModuleRowOptions {
         }
         if let Some(options) = &self.pricing {
             PricingCapability.rows_written(tx, options).await?;
+        }
+        if let Some(options) = &self.posting_templates {
+            PostingTemplatesCapability.rows_written(tx, options).await?;
         }
         if let Some(options) = &self.bank_reconciliation {
             BankReconciliationCapability.rows_written(tx, options).await?;
