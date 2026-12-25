@@ -87,7 +87,13 @@ impl api::workflow_server::Workflow for Service {
         }
         for row in data.rows(parties)? {
             if reply.seller == 0 || reply.seller == row.id {
-                reply.sellers.push(firms::choice(&catalog, row)?);
+                let mut choice = firms::choice(&catalog, row)?;
+                if reply.seller == row.id
+                    && let Some(iban) = starter::iban(&s)
+                {
+                    choice.iban = iban;
+                }
+                reply.sellers.push(choice);
             }
         }
         if let Some(id) = erp

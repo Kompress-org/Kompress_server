@@ -4,7 +4,6 @@ use crate::{
     tables_data::operations::row_batch::RowBatch,
 };
 use api::{Ledger, Posting};
-use common::proto::kompress::tables_data::PutTableDataRequest;
 use std::collections::BTreeMap;
 
 pub(super) const TEMPLATES: [&str; 4] =
@@ -147,7 +146,7 @@ pub(super) async fn install(
     let table_ref = table(TEMPLATES[0], false);
     for name in TEMPLATES {
         let id = c.get(&table(name, false))?.id;
-        for op in [action::READ, action::INSERT, action::UPDATE] {
+        for op in [action::READ, action::INSERT] {
             rbac::authorize_catalogue_on(b.connection(), rbac::SUPERADMIN, id, op).await?;
         }
     }
@@ -186,7 +185,7 @@ pub(super) async fn install(
                 &[
                     ("name", text(&name)),
                     ("target_table_id", Cell::Integer(target)),
-                    ("active", Cell::Boolean(false)),
+                    ("active", Cell::Boolean(true)),
                 ],
             )?,
             false,
@@ -233,22 +232,7 @@ pub(super) async fn install(
                 ],
             )?);
         }
-        let id = plan.apply(c, b, w, &[]).await?[0];
-        b.update(
-            PutTableDataRequest {
-                profile_name: c.profile.clone(),
-                table_name: table_ref.name.clone(),
-                id,
-                expected_revision: 1,
-                data: [("active".into(), Cell::Boolean(true).to_proto().into())].into(),
-            },
-            w.actor,
-            &w.timezone,
-            w.country.as_deref(),
-            false,
-            &[],
-        )
-        .await?;
+        plan.apply(c, b, w, &[]).await?;
     }
     s.templates = templates;
     Ok(())

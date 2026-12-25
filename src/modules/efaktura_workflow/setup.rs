@@ -257,7 +257,18 @@ pub(super) async fn install(
     iban: &str,
 ) -> Result<api::Settings> {
     let gate = crate::catalog::shared::read_plan_cache::begin_schema_change(&service.db).await;
-    let mut batch = service.batch().await?;
+    let mut batch = crate::tables_data::operations::row_batch::RowBatch::begin(
+        &service.db,
+        &service.indexer,
+        crate::capabilities::RowOptions::new(
+            crate::capabilities::ModuleRowOptions {
+                posting_templates: Some(Default::default()),
+                ..Default::default()
+            },
+            vec![],
+        ),
+    )
+    .await?;
     let id = grpc::enabled(batch.connection(), p).await?;
     let c = Catalog::load(batch.connection(), p).await?;
     s.mappings.clear();
@@ -418,7 +429,7 @@ pub(super) async fn install(
             batch.connection(),
             rbac::SUPERADMIN,
             &[pairs, parties, erp].into(),
-            &[(parties, action::INSERT), (parties, action::UPDATE)],
+            &[(parties, action::INSERT)],
         )
         .await?;
     let mut own = None;
@@ -450,13 +461,12 @@ pub(super) async fn install(
             }
         }
     }
+    // Structural roles may insert a firm, but cannot rewrite an existing one.
+    let mut account_override = None;
     let party = if selected > 0 {
         let row = data.row(parties, selected)?;
-        if !iban.is_empty() {
-            let mut edit = Plan::default();
-            edit.rows
-                .push(c.planned(&role(PARTIES), &[("Ucet", text(iban))])?);
-            edit.apply(&c, &mut batch, w, &[row]).await?;
+        if !iban.is_empty() && c.read(row, "Ucet")? != text(iban) {
+            account_override = Some(iban);
         }
         link(selected)
     } else {
@@ -476,7 +486,7 @@ pub(super) async fn install(
     }
     plan.apply(&c, &mut batch, w, &[]).await?;
     accounts::install(&c, &mut batch, &mut s, w).await?;
-    starter::build(&c, &mut s)?;
+    starter::build(&c, &mut s, account_override)?;
     receive::build(&mut s)?;
     let saved = blueprint::save(batch.connection(), id, p, s).await?;
     batch.finish(Some(gate)).await?;

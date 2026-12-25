@@ -204,7 +204,9 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>, who: &str) -> Res
     }
     let own = x.own()?;
     let seller = x.row(PARTIES, own)?;
-    let iban = x.value(seller, "Ucet")?;
+    let iban = starter::iban(&x.s)
+        .map(text)
+        .unwrap_or(x.value(seller, "Ucet")?);
     let mut currency = x.value(seller, "Currency code")?.to_string();
     if currency.is_empty() {
         currency = "EUR".into()

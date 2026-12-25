@@ -40,7 +40,7 @@ fn find(t: &str, key: &str, v: Value, out: &str) -> Value {
         result: Some(column(&role(t), out)),
     }))
 }
-pub(super) fn build(catalog: &Catalog, s: &mut api::Settings) -> Result<()> {
+pub(super) fn build(catalog: &Catalog, s: &mut api::Settings, iban: Option<&str>) -> Result<()> {
     let x = need(&s.starter)?;
     let number = read(need(&x.number)?);
     let date = read(need(&x.date)?);
@@ -122,11 +122,14 @@ pub(super) fn build(catalog: &Catalog, s: &mut api::Settings) -> Result<()> {
         };
         lines.push(("Seller item ID", value))
     }
-    let accounts = vec![
+    let mut accounts = vec![
         ("Invoice", parent),
         ("Payment means", fixed(text("30"))),
         ("Payment ID", number),
     ];
+    if let Some(value) = iban {
+        accounts.push(("IBAN", fixed(text(value))));
+    }
     let account = step(ACCOUNTS, accounts, None, false);
     s.mappings.push(api::NamedMapping {
         name: "eFaktúra".into(),
@@ -151,4 +154,14 @@ pub(super) fn unit(unit: api::Unit) -> &'static str {
         api::Unit::Litre => "LTR",
         api::Unit::Hour => "HUR",
     }
+}
+pub(super) fn iban(s: &api::Settings) -> Option<String> {
+    let assignments = &invoice::mapping(s).ok()?.steps.last()?.assignments;
+    let field = assignments
+        .iter()
+        .find(|a| a.column.as_ref().is_some_and(|c| c.name == "IBAN"))?;
+    let Kind::Fixed(value) = field.value.as_ref()?.kind.as_ref()? else {
+        return None;
+    };
+    Some(Cell::from_request(value.clone(), "IBAN").ok()?.to_string())
 }
