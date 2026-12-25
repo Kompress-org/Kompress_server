@@ -229,6 +229,9 @@ fn refusal_code_survives_invalid_optional_details() {
         assert!(pending.response.contains("IDEMPOTENCY_IN_PROGRESS"));
         assert!(pending.provider_document_id.is_empty());
     }
+    for body in [r#"{"message":"NO_SEND_PLAN"}"#, r#"{"error":"FORBIDDEN","message":"NO_SEND_PLAN: text"}"#] {
+        assert_eq!(outcome(403, body).response, "HTTP 403: NO_SEND_PLAN");
+    }
     let duplicate = outcome(409, r#"{"error":"DUPLICATE_INVOICE_REF","id":7,"issues":{}}"#);
     assert_eq!(duplicate.status, DeliveryStatus::Unconfirmed);
     assert_eq!(duplicate.provider_document_id, "7");
