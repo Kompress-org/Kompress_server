@@ -200,10 +200,6 @@
                 {"kind": {"Source": {"table": {"name": "received_invoices", "global": true}, "name": "Tax point date"}}},
                 {"kind": {"Source": {"table": {"name": "received_invoices", "global": true}, "name": "Issue date"}}}
               ]}}}
-            },
-            {
-              "column": {"name": "V/P_cislo"},
-              "value": {"kind": {"Source": {"table": {"name": "received_invoices", "global": true}, "name": "Number"}}}
             }
           ]
         }
