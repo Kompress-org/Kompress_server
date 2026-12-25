@@ -16,6 +16,8 @@ use uuid::Uuid;
 
 pub use http::{Failure, FailureKind};
 pub use ipostar::IPOSTAR_ENDPOINT;
+#[cfg(feature = "test-transport")]
+pub use ipostar::IPOSTAR_TRANSPORT;
 pub use validation::{Issue, Severity, ValidationResult};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

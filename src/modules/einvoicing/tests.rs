@@ -342,11 +342,11 @@ pub(super) mod database {
             ("261", self_billing::CREDIT.2),
         ] {
             type_over(&db, "einvoices", record, &[("Type code", code)]).await;
-            let (schema, mut channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+            let (schema, channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
             let template = crate::modules::xml::service::template(&db, PROFILE, &channel.mapping).await.unwrap();
             let mut connection = db.acquire().await.unwrap();
-            service::select_layout(&mut connection, schema, &mut channel, record, template).await.unwrap();
-            assert_eq!(channel.mapping, expected, "{code}");
+            let (layout, _) = service::select_layout(&mut connection, schema, &channel, record, template).await.unwrap();
+            assert_eq!(layout.mapping, expected, "{code}");
         }
         let mut channel = service::list_channels(&db, PROFILE).await.unwrap().remove(0);
         channel.layouts[0].type_codes.push("261".into());
@@ -852,10 +852,10 @@ pub(super) mod database {
         actor: Option<uuid::Uuid>,
         today: jiff::civil::Date,
     ) -> Result<api::SendDocumentResponse, tonic::Status> {
-        let (schema, mut channel) = service::load_channel(db, &request.profile_name, &request.channel).await?;
+        let (schema, channel) = service::load_channel(db, &request.profile_name, &request.channel).await?;
         let template = crate::modules::xml::service::template(db, &request.profile_name, &channel.mapping).await?;
-        let template = service::select_layout(
-            &mut *db.acquire().await.unwrap(), schema, &mut channel, request.record_id, template,
+        let (_, template) = service::select_layout(
+            &mut *db.acquire().await.unwrap(), schema, &channel, request.record_id, template,
         ).await?;
         let xml = crate::modules::xml::service::export(db, &request.profile_name, &template, request.record_id).await?;
         let xml_sha256 = crate::digest::sha256_hex(xml.as_bytes());
@@ -1358,7 +1358,7 @@ pub(super) mod database {
         let sources = [channel.table_id];
         let attempt = || storage::BeginDelivery {
             sandbox: false,
-            channel: &channel, schema_id, table_id: channel.table_id, source_table_ids: &sources,
+            channel: &channel, layout: channel.primary_layout(), schema_id, table_id: channel.table_id, source_table_ids: &sources,
             record_id, xml: &ready.xml, document_sha256: &digest, request_sha256: &digest,
         };
         let first = storage::begin_delivery(&mut connection, attempt()).await.unwrap().unwrap();
@@ -1419,7 +1419,7 @@ pub(super) mod database {
         let sources = [saved.table_id];
         let attempt = || storage::BeginDelivery {
             sandbox: false,
-            channel: &saved, schema_id: schema, table_id: saved.table_id, source_table_ids: &sources,
+            channel: &saved, layout: saved.primary_layout(), schema_id: schema, table_id: saved.table_id, source_table_ids: &sources,
             record_id, xml: EXPECTED, document_sha256: &digest, request_sha256: &digest,
         };
         let first = storage::begin_delivery(&mut connection, attempt()).await.unwrap().unwrap();
@@ -1620,7 +1620,7 @@ pub(super) mod database {
         let hash = crate::digest::sha256_hex(EXPECTED.as_bytes());
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
             sandbox: false,
-            channel: &channel, schema_id, table_id: channel.table_id, record_id,
+            channel: &channel, layout: channel.primary_layout(), schema_id, table_id: channel.table_id, record_id,
             xml: EXPECTED, document_sha256: &hash,
             source_table_ids: &[channel.table_id], request_sha256: "test",
         }).await.unwrap().unwrap();
@@ -1654,7 +1654,7 @@ pub(super) mod database {
         let mut connection = db.acquire().await.unwrap();
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
             sandbox: false,
-            channel: &channel, schema_id, table_id: channel.table_id, record_id,
+            channel: &channel, layout: channel.primary_layout(), schema_id, table_id: channel.table_id, record_id,
             xml: &reviewed.xml, document_sha256: &reviewed.xml_sha256,
             source_table_ids: &[channel.table_id], request_sha256: "test",
         }).await.unwrap().unwrap();
@@ -1686,7 +1686,7 @@ pub(super) mod database {
         let xml = checked.xml;
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
             sandbox: false,
-            channel: &channel, schema_id, table_id: channel.table_id, record_id,
+            channel: &channel, layout: channel.primary_layout(), schema_id, table_id: channel.table_id, record_id,
             xml: &xml, document_sha256: &crate::digest::sha256_hex(xml.as_bytes()),
             source_table_ids: &[channel.table_id], request_sha256: "test",
         }).await.unwrap().unwrap();
@@ -1907,7 +1907,7 @@ pub(super) mod database {
         let hash = crate::digest::sha256_hex(EXPECTED.as_bytes());
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
             sandbox: false,
-            channel: &channel, schema_id, table_id: channel.table_id, record_id,
+            channel: &channel, layout: channel.primary_layout(), schema_id, table_id: channel.table_id, record_id,
             xml: EXPECTED, document_sha256: &hash,
             source_table_ids: &[channel.table_id], request_sha256: "test",
         }).await.unwrap().unwrap();
@@ -2939,7 +2939,7 @@ pub(super) mod database {
         let hash = crate::digest::sha256_hex(original.as_bytes());
         let delivery = storage::begin_delivery(&mut tx, storage::BeginDelivery {
             sandbox: false,
-            schema_id: schema, channel: &channel, table_id: channel.table_id, record_id: record,
+            schema_id: schema, channel: &channel, layout: channel.primary_layout(), table_id: channel.table_id, record_id: record,
             xml: &original, document_sha256: &hash, source_table_ids: &[channel.table_id], request_sha256: &hash,
         }).await.unwrap().unwrap();
         tx.commit().await.unwrap();
@@ -3418,7 +3418,7 @@ pub(super) mod database {
             &mut connection,
             storage::BeginDelivery {
                 sandbox: false,
-                channel: &channel,
+                channel: &channel, layout: channel.primary_layout(),
                 schema_id,
                 table_id: channel.table_id,
                 source_table_ids: &[channel.table_id],

@@ -31,6 +31,11 @@ pub(super) struct Ipostar<'a> {
     endpoint: &'a str,
 }
 
+#[cfg(feature = "test-transport")]
+tokio::task_local! {
+    pub static IPOSTAR_TRANSPORT: fn(&str, Option<&str>) -> (StatusCode, String);
+}
+
 struct Response {
     status: StatusCode,
     body: String,
@@ -132,6 +137,16 @@ impl<'a> Ipostar<'a> {
     }
 
     async fn request(&self, url: Url, action: Request<'_>) -> Result<Response, Failure> {
+        #[cfg(feature = "test-transport")]
+        if let Ok((status, body)) = IPOSTAR_TRANSPORT.try_with(|respond| {
+            let xml = match action {
+                Request::Validate(xml) | Request::Submit { xml, .. } => Some(xml),
+                _ => None,
+            };
+            respond(url.path(), xml)
+        }) {
+            return Ok(Response { status, body, replayed: false, retry_after: None });
+        }
         let deadline = match action {
             Request::Submit { deadline, .. } if Instant::now() >= deadline => {
                 return Err(Failure::unavailable());

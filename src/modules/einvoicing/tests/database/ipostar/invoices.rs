@@ -4,6 +4,7 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Case {
     Single,
+    Kind(&'static str),
     Correction(i64),
     Mixed,
     Rounding,
@@ -13,6 +14,10 @@ pub(super) enum Case {
     Filled,
     Invalid,
 }
+
+pub(super) const TYPES: [&str; 12] = [
+    "380", "381", "383", "384", "388", "389", "393", "396", "80", "84", "527", "261",
+];
 
 pub(super) const CASES: [Case; 7] = [
     Case::Single,
@@ -74,16 +79,28 @@ pub(super) async fn invoice(
         _ => "EUR",
     };
     let day = date.to_string();
+    let code = match case {
+        Case::Kind(code) => code,
+        Case::Correction(_) => "384",
+        _ => "380",
+    };
     let mut fields = vec![
         ("Number", reference),
-        ("Type code", if matches!(case, Case::Correction(_)) { "384" } else { "380" }),
+        ("Type code", code),
         ("Currency code", currency),
         ("Issue date", &day),
         ("Due date", &day),
-        ("Delivery date", &day),
+        (if code == "388" { "Tax point date" } else { "Delivery date" }, &day),
         ("Seller", &seller),
         ("Buyer", &buyer),
     ];
+    if matches!(code, "393" | "396") {
+        fields.extend([
+            ("Payee name", "Faktor s.r.o."), ("Payee identifier", "9501101530003"),
+            ("Payee identifier scheme", "0088"), ("Payee registration ID", "45678901"),
+            ("Payee registration scheme", "0060"), ("Note", "Pohľadávka postúpená na Faktor s.r.o."),
+        ]);
+    }
     if case != Case::Invalid {
         fields.push(("Buyer reference", "SANDBOX"));
     }
@@ -104,6 +121,12 @@ pub(super) async fn invoice(
     if let Case::Correction(original) = case {
         insert(db, PROFILE, "einvoice_references", &[
             ("Invoice", &id), ("Original invoice", &original.to_string()),
+        ]).await;
+    }
+    if matches!(case, Case::Kind("381" | "383" | "384" | "396" | "527" | "261")) {
+        insert(db, PROFILE, "einvoice_references", &[
+            ("Invoice", &id), ("Original invoice number", &format!("ORIG-{reference}")),
+            ("Original issue date", &day), ("Purpose", "change"),
         ]).await;
     }
     let mut account = vec![("Invoice", id.as_str())];
@@ -216,7 +239,8 @@ pub(super) async fn invoice(
         ] {
             assert!(postman::routing::participant(&doc, role).unwrap() == participant);
         }
-        for tag in ["<cac:InvoiceLine>", "<cac:TaxSubtotal>"] {
+        let line = if matches!(code, "381" | "396" | "261") { "<cac:CreditNoteLine>" } else { "<cac:InvoiceLine>" };
+        for tag in [line, "<cac:TaxSubtotal>"] {
             assert_eq!(check.xml.matches(tag).count(), lines.len());
         }
         check_amounts(&check.xml, currency, totals);

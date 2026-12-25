@@ -99,6 +99,55 @@ async fn synthetic_party(
 }
 
 #[sqlx::test(migrations = false)]
+async fn send_all_layouts_through_ipostar(pool: sqlx::PgPool) {
+    use reqwest::StatusCode;
+
+    fn respond(path: &str, xml: Option<&str>) -> (StatusCode, String) {
+        match path {
+            "/api/v1/account" => (StatusCode::OK, r#"{"dic":"1234567890","sandbox":true}"#.into()),
+            "/api/v1/validate" => {
+                assert!(xml.is_some());
+                (StatusCode::OK, r#"{"valid":true,"errors":0,"issues":[]}"#.into())
+            }
+            "/api/v1/invoices" => {
+                let root = crate::modules::xml::parse(xml.unwrap()).unwrap();
+                let number = crate::modules::einvoicing::ubl::Node(&root).value("ID").unwrap();
+                (StatusCode::ACCEPTED, serde_json::json!({
+                    "id": number.parse::<u64>().unwrap(), "invoiceRef": number,
+                    "status": "QUEUED", "sandbox": true,
+                }).to_string())
+            }
+            _ => panic!("Unexpected request {path}"),
+        }
+    }
+
+    let (db, actor) = profile(&pool).await;
+    let sender = "0245:1234567890";
+    configure(&db, sender, "fixture").await;
+    let date = today();
+    let layouts = super::layouts();
+    for code in invoices::TYPES {
+        let doc = invoice(&db, sender, sender, code, date, Case::Kind(code), invoices::Validator::Fixture).await;
+        assert!(doc.check.can_send, "{code}{}", report::issues(&doc.check));
+        let request = api::SendDocumentRequest {
+            profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: doc.id,
+            xml_sha256: doc.check.xml_sha256, ..Default::default()
+        };
+        let sent = digital_postman::IPOSTAR_TRANSPORT.scope(respond,
+            service::send_document(&db, &request, Some(actor), date),
+        ).await.unwrap();
+        let delivery = sent.delivery.unwrap();
+        assert_eq!(delivery.status(), api::DeliveryStatus::Submitted, "{code}: {}", delivery.response);
+        assert_eq!(delivery.provider_document_id, code);
+        let route: serde_json::Value = sqlx::query_scalar("SELECT route FROM einvoicing_deliveries WHERE id = $1")
+            .bind(delivery.id).fetch_one(&pool).await.unwrap();
+        let layout = layouts.iter().find(|layout| layout.type_codes.iter().any(|c| c == code));
+        assert_eq!(route["mapping"], layout.map_or(MAPPING, |l| &l.mapping));
+        assert_eq!(route["format"], layout.map_or(FORMAT, |l| &l.format));
+    }
+}
+
+#[sqlx::test(migrations = false)]
 async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPool) {
     use common::proto::kompress::tables_data::{RecordDelivery, RowFreezeState};
     use digital_postman::{MlsStatus, TransferStatus::{Failed, Issued, Sending, Sent}};
@@ -124,7 +173,7 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
         let id = doc.id;
         let reserve = || storage::BeginDelivery {
             sandbox: false,
-            schema_id: schema, channel: &channel, table_id: channel.table_id, record_id: id,
+            schema_id: schema, channel: &channel, layout: channel.primary_layout(), table_id: channel.table_id, record_id: id,
             xml: &doc.check.xml, document_sha256: &doc.check.xml_sha256,
             source_table_ids: std::slice::from_ref(&channel.table_id), request_sha256: &doc.check.xml_sha256,
         };
@@ -251,7 +300,7 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
     let doc = invoice(&db, sender, sender, "K-WAITING", date, Case::Single, invoices::Validator::Fixture).await;
     let pending = storage::begin_delivery(&mut conn, storage::BeginDelivery {
         sandbox: false,
-        schema_id: schema, channel: &channel, table_id: channel.table_id, record_id: doc.id,
+        schema_id: schema, channel: &channel, layout: channel.primary_layout(), table_id: channel.table_id, record_id: doc.id,
         xml: &doc.check.xml, document_sha256: &doc.check.xml_sha256,
         source_table_ids: &[channel.table_id], request_sha256: &doc.check.xml_sha256,
     }).await.unwrap().unwrap();

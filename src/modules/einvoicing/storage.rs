@@ -153,7 +153,17 @@ pub(crate) struct Channel {
     pub disabled: bool,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Layout {
+    pub mapping: String,
+    pub format: String,
+}
+
 impl Channel {
+    pub(super) fn primary_layout(&self) -> Layout {
+        Layout { mapping: self.mapping.clone(), format: self.format.clone() }
+    }
+
     /// Keep header placeholders, but only report credentials that have values.
     pub(crate) fn to_proto(&self, profile: &str) -> api::Channel {
         api::Channel {
@@ -592,6 +602,7 @@ pub(super) async fn lock_channel(
 pub(crate) struct BeginDelivery<'a> {
     pub sandbox: bool,
     pub channel: &'a Channel,
+    pub layout: Layout,
     pub schema_id: i64,
     pub table_id: i64,
     pub source_table_ids: &'a [i64],
@@ -826,8 +837,8 @@ pub(crate) async fn begin_delivery(
     .bind(key)
     .bind(serde_json::json!({
         "channel": delivery.channel.name,
-        "format": delivery.channel.format,
-        "mapping": delivery.channel.mapping,
+        "format": delivery.layout.format,
+        "mapping": delivery.layout.mapping,
         "draft_kinds": draft_kinds,
         "endpoint": delivery.channel.endpoint,
         "protocol": delivery.channel.protocol,
