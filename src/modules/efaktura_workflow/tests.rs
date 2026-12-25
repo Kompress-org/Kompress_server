@@ -197,7 +197,53 @@ async fn workflow_from_erp(pool: sqlx::PgPool) {
         .unwrap()
         .preview
         .unwrap();
-    assert!(!preview.questions.is_empty());
+    assert!(
+        preview
+            .questions
+            .iter()
+            .any(|q| q.table.as_ref().is_some_and(|t| t.name == PAIRS))
+    );
+    let rates = c.get(&role(RULES)).unwrap().id;
+    let data = c
+        .snapshot(&mut conn, CLERK, &[rates].into(), &[])
+        .await
+        .unwrap();
+    let rate = data
+        .rows(rates)
+        .unwrap()
+        .iter()
+        .find(|row| c.read(row, "Rate").unwrap().to_string() == "19")
+        .unwrap();
+    let mut batch = s.batch().await.unwrap();
+    c.delete(&mut batch, w.actor, rate).await.unwrap();
+    batch.commit().await.unwrap();
+    let preview = attempt(s, &request, CLERK, w)
+        .await
+        .unwrap()
+        .preview
+        .unwrap();
+    assert!(
+        preview
+            .questions
+            .iter()
+            .any(|q| q.table.as_ref().is_some_and(|t| t.name == RULES)
+                && q.conditions.contains_key("Rate"))
+    );
+    attempt(
+        s,
+        &api::Request {
+            profile: p.into(),
+            action: Action::AddRate.into(),
+            rate: "19".into(),
+            category: "S".into(),
+            apply: true,
+            ..Default::default()
+        },
+        CLERK,
+        w,
+    )
+    .await
+    .unwrap();
     insert(s, w, &c, &role(PARTIES), &[("Firma", link(reg))]).await;
     request.apply = true;
     assert_eq!(
@@ -206,6 +252,15 @@ async fn workflow_from_erp(pool: sqlx::PgPool) {
             .unwrap_err()
             .code(),
         tonic::Code::PermissionDenied
+    );
+    let sent = c.get(&role(SENT)).unwrap().id;
+    assert!(
+        c.snapshot(&mut conn, CLERK, &[sent].into(), &[])
+            .await
+            .unwrap()
+            .rows(sent)
+            .unwrap()
+            .is_empty()
     );
     let ids = attempt(s, &request, CLERK, w).await.unwrap().ids;
     assert_eq!(ids.len(), 9);
@@ -533,6 +588,46 @@ async fn advances(
         .await
         .unwrap();
     let p = "fiscal_two";
+    let schema = grpc::enabled(&mut conn, p).await.unwrap();
+    let imported = blueprint::capture(&mut conn, schema, Mode::Resolve)
+        .await
+        .unwrap()
+        .unwrap();
+    let orders = need(&imported.orders).unwrap();
+    let order_lines = need(
+        &need(&need(&imported.starter).unwrap().parent)
+            .unwrap()
+            .table,
+    )
+    .unwrap();
+    for (t, name) in [(orders, "Contracts"), (order_lines, "Merchandise")] {
+        td::put_table_definition(
+            &s.db,
+            proto::PutTableDefinitionRequest {
+                profile_name: p.into(),
+                table_name: t.name.clone(),
+                new_table_name: name.into(),
+                expected_row_version: crate::catalog::repo::tables::row_revision_by_id(
+                    &mut *conn, t.id,
+                )
+                .await
+                .unwrap()
+                .unwrap(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let renamed = blueprint::capture(&mut conn, schema, Mode::Resolve)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(
+        need(&renamed.orders).unwrap().name,
+        need(&settings.orders).unwrap().name
+    );
+    let settings = &renamed;
     let catalog = Catalog::load(&mut conn, p).await.unwrap();
     let a = need(&settings.starter).unwrap();
     let order = insert(
