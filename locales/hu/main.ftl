@@ -3514,3 +3514,4 @@ server-wf-zero-e = Adómentes
 server-wf-zero-o = Az áfa hatályán kívül
 server-wf-nothing-to-book = A(z) { $v0 } bizonylaton nincs könyvelendő összeg.
 server-wf-card-used = A(z) { $v0 } készletkartonszám már foglalt.
+server-wf-confirm = Először fejezze be a(z) { $v0 } év beállítását.

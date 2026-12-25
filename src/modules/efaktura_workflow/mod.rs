@@ -55,12 +55,8 @@ impl Capability for WorkflowCapability {
         phase: ProfileCopyPhase,
         ctx: &ProfileCopyContext<'_>,
     ) -> Result<()> {
-        if phase == ProfileCopyPhase::AfterScripts
-            && let Some(mut s) =
-                blueprint::capture(tx, ctx.source_schema_id, Mode::Portable).await?
-        {
-            s.confirmed = false;
-            blueprint::save(tx, ctx.target_schema_id, ctx.target_profile_name, s).await?;
+        if phase == ProfileCopyPhase::AfterScripts {
+            blueprint::copy_settings(tx, ctx).await?;
         }
         Ok(())
     }

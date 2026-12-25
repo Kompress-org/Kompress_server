@@ -101,11 +101,13 @@ pub(super) async fn attempt(
     let mut batch = if r.apply { service } else { &preview }.batch().await?;
     let conn = batch.connection();
     let schema = grpc::enabled(conn, &r.profile).await?;
+    let a = Action::try_from(r.action).map_err(|_| invalid())?;
+    let viewing = matches!(a, Action::Dashboard | Action::Order | Action::Available);
     let s = blueprint::capture(conn, schema, Mode::Resolve)
         .await?
-        .ok_or_else(invalid)?;
+        .filter(|s| s.confirmed || viewing)
+        .ok_or_else(|| problem("server-wf-confirm", &r.profile))?;
     let c = Catalog::load(conn, &r.profile).await?;
-    let a = Action::try_from(r.action).map_err(|_| invalid())?;
     let children = if a == Action::Discard {
         draft::children(&c, conn).await?
     } else {

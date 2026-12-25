@@ -3514,3 +3514,4 @@ server-wf-zero-e = Exempt from VAT
 server-wf-zero-o = Outside the scope of VAT
 server-wf-nothing-to-book = There is nothing to post for document { $v0 }.
 server-wf-card-used = Stock card number { $v0 } is already in use.
+server-wf-confirm = Finish setup for { $v0 } first.

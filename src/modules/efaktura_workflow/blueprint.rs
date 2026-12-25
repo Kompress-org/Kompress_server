@@ -160,6 +160,38 @@ fn decode(s: &BlueprintSettings) -> Result<Option<api::Settings>> {
         .transpose()
         .map_err(|_| invalid())
 }
+async fn shared_table(c: &mut PgConnection, name: &str) -> Result<Option<i64>> {
+    Ok(crate::catalog::repo::tables::find_visible(c, "global", name)
+        .await
+        .map_err(crate::error::database)?
+        .filter(|t| t.is_global)
+        .map(|t| t.table_definition_id))
+}
+
+pub(super) async fn copy_settings(
+    tx: &mut Transaction<'_, Postgres>,
+    ctx: &ProfileCopyContext<'_>,
+) -> Result<()> {
+    let Some(mut s) = capture(tx, ctx.source_schema_id, Mode::Resolve).await? else {
+        return Ok(());
+    };
+    let profile = crate::catalog::repo::profiles::name_by_id(&mut **tx, ctx.source_schema_id)
+        .await.map_err(crate::error::database)?.ok_or_else(invalid)?;
+    let catalog = Catalog::load(tx, &profile).await?;
+    let mut refs = bind(&catalog, &mut s, Mode::Portable)?;
+    for name in [ORDERS, BOOKINGS, ENTRIES, ITEMS, GOODS] {
+        refs.tables.insert(catalog.get(&role(name))?.id);
+    }
+    if refs.tables.iter().any(|id| {
+        !catalog.tables[id].global && !ctx.table_id_map.contains_key(id)
+    }) {
+        return Ok(());
+    }
+    s.confirmed = false;
+    save(tx, ctx.target_schema_id, ctx.target_profile_name, s).await?;
+    Ok(())
+}
+
 impl ProfileBlueprint for WorkflowCapability {
     type ImportOperation = Install;
     fn fields(&self) -> &'static [&'static str] {
@@ -167,6 +199,23 @@ impl ProfileBlueprint for WorkflowCapability {
     }
     fn validate(&self, s: &BlueprintSettings) -> Result<()> {
         decode(s).map(|_| ())
+    }
+    async fn table_dependencies(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        _: i64,
+        table: &TableContract,
+    ) -> Result<Vec<(i64, String)>> {
+        if table.global || table.name != ORDERS {
+            return Ok(vec![]);
+        }
+        let mut dependencies = vec![];
+        for name in [PAIRS, RULES] {
+            if let Some(id) = shared_table(tx, name).await? {
+                dependencies.push((id, ID.to_owned()));
+            }
+        }
+        Ok(dependencies)
     }
     async fn export(
         &self,
@@ -192,6 +241,18 @@ impl ProfileBlueprint for WorkflowCapability {
         let Some(settings) = decode(s)? else {
             return Ok(vec![]);
         };
+        let mut missing = vec![];
+        for name in [PAIRS, RULES] {
+            if shared_table(tx, name).await?.is_none() {
+                missing.push(BlueprintStep::Conflict {
+                    resource: ID.into(),
+                    detail: name.into(),
+                });
+            }
+        }
+        if !missing.is_empty() {
+            return Ok(missing);
+        }
         if let Some(id) = ctx.target_schema_id
             && let Some(old) = capture(tx, id, Mode::Portable).await?
         {

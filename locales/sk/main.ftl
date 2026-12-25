@@ -3514,3 +3514,4 @@ server-wf-zero-e = Oslobodené od dane
 server-wf-zero-o = Nepodlieha DPH
 server-wf-nothing-to-book = Na doklade { $v0 } nie je čo zaúčtovať.
 server-wf-card-used = Číslo skladovej karty { $v0 } je už obsadené.
+server-wf-confirm = Najprv dokončite nastavenia pre rok { $v0 }.
