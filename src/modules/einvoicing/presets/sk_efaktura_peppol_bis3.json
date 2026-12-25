@@ -6460,7 +6460,7 @@
           "column": "Counted amount",
           "description": "",
           "enforcement": "strict",
-          "script": "(if (equal? (steel_get_column \"Type code\") \"384\") (money-mul (steel_get_column \"Tax inclusive total\") 0) (if (or (equal? (steel_get_column \"Type code\") \"381\") (equal? (steel_get_column \"Type code\") \"396\") (equal? (steel_get_column \"Type code\") \"261\")) (money-mul (steel_get_column \"Tax inclusive total\") -1) (steel_get_column \"Tax inclusive total\")))"
+          "script": "(money-mul (steel_get_column \"Tax inclusive total\") (einvoice-counting-factor (steel_get_column \"Type code\")))"
         },
         {
           "column": "Discount total",
@@ -7157,7 +7157,7 @@
           "column": "Counted amount",
           "description": "",
           "enforcement": "overridable",
-          "script": "(if (equal? (steel_get_column \"Type code\") \"384\") (if (equal? (steel_get_column \"Seller country\") \"SK\") (money-mul (steel_get_column \"Tax inclusive total\") 0) void) (if (or (equal? (steel_get_column \"Type code\") \"381\") (equal? (steel_get_column \"Type code\") \"396\") (equal? (steel_get_column \"Type code\") \"261\")) (money-mul (steel_get_column \"Tax inclusive total\") -1) (steel_get_column \"Tax inclusive total\")))"
+          "script": "(if (equal? (steel_get_column \"Type code\") \"384\") (if (equal? (steel_get_column \"Seller country\") \"SK\") (money-mul (steel_get_column \"Tax inclusive total\") (einvoice-counting-factor (steel_get_column \"Type code\"))) void) (money-mul (steel_get_column \"Tax inclusive total\") (einvoice-counting-factor (steel_get_column \"Type code\"))))"
         }
       ],
       "unique_groups": [

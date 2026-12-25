@@ -287,6 +287,13 @@ pub(super) mod database {
                 assert_eq!(values(&db, PROFILE, table, id, &["Counted amount"]).await, [counted]);
             }
         }
+        for (code, expected) in [("81", "-24.00"), ("83", "-24.00"), ("532", "-24.00"), ("386", "0.00"), ("71", "0.00")] {
+            let id = insert(&db, PROFILE, RECEIVED, &[
+                ("Number", code), ("Type code", code), ("Currency code", "EUR"),
+                ("Seller country", "AT"), ("Tax inclusive total", "24"),
+            ]).await;
+            assert_eq!(values(&db, PROFILE, RECEIVED, id, &["Counted amount"]).await, [expected]);
+        }
         let foreign = insert(&db, PROFILE, RECEIVED, &[
             ("Number", "AT-384"), ("Type code", "384"), ("Currency code", "EUR"),
             ("Seller country", "AT"), ("Tax inclusive total", "100"),
