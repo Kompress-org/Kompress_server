@@ -416,6 +416,17 @@ async fn purchase(
         assert_eq!(balance.amount, "0.00");
     }
     let schema = grpc::enabled(&mut conn, p).await.unwrap();
+    use jiff_sqlx::ToSqlx;
+    sqlx::query(
+        "INSERT INTO periods (schema_id, period_start, period_end, period_type)
+         VALUES ($1, $2, $3, 'month')",
+    )
+    .bind(schema)
+    .bind(jiff::civil::date(2027, 1, 1).to_sqlx())
+    .bind(jiff::civil::date(2027, 1, 31).to_sqlx())
+    .execute(&mut *conn)
+    .await
+    .unwrap();
     let (name, physical) = crate::modules::accounting::account_source_for_profile(&mut *conn, p)
         .await
         .unwrap()
