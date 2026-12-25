@@ -3311,6 +3311,56 @@
         "table": "einvoices"
       },
       {
+        "link_rules": [
+          {
+            "link_column": "Seller",
+            "pairs": [
+              {
+                "source_column": "Seller electronic address scheme",
+                "target_column": "Electronic address scheme"
+              },
+              {
+                "source_column": "Seller electronic address",
+                "target_column": "Electronic address"
+              }
+            ],
+            "table": "received_invoices"
+          },
+          {
+            "link_column": "Buyer",
+            "pairs": [
+              {
+                "source_column": "Buyer electronic address scheme",
+                "target_column": "Electronic address scheme"
+              },
+              {
+                "source_column": "Buyer electronic address",
+                "target_column": "Electronic address"
+              }
+            ],
+            "table": "received_invoices"
+          },
+          {
+            "link_column": "Original",
+            "pairs": [
+              {
+                "enclosing_table": "received_invoices",
+                "source_column": "Seller electronic address scheme",
+                "target_column": "Seller electronic address scheme"
+              },
+              {
+                "enclosing_table": "received_invoices",
+                "source_column": "Seller electronic address",
+                "target_column": "Seller electronic address"
+              },
+              {
+                "source_column": "Original invoice number",
+                "target_column": "Number"
+              }
+            ],
+            "table": "received_references"
+          }
+        ],
         "name": "Peppol invoice (received)",
         "namespaces": [
           {
@@ -4168,6 +4218,56 @@
         "table": "received_invoices"
       },
       {
+        "link_rules": [
+          {
+            "link_column": "Seller",
+            "pairs": [
+              {
+                "source_column": "Seller electronic address scheme",
+                "target_column": "Electronic address scheme"
+              },
+              {
+                "source_column": "Seller electronic address",
+                "target_column": "Electronic address"
+              }
+            ],
+            "table": "received_invoices"
+          },
+          {
+            "link_column": "Buyer",
+            "pairs": [
+              {
+                "source_column": "Buyer electronic address scheme",
+                "target_column": "Electronic address scheme"
+              },
+              {
+                "source_column": "Buyer electronic address",
+                "target_column": "Electronic address"
+              }
+            ],
+            "table": "received_invoices"
+          },
+          {
+            "link_column": "Original",
+            "pairs": [
+              {
+                "enclosing_table": "received_invoices",
+                "source_column": "Seller electronic address scheme",
+                "target_column": "Seller electronic address scheme"
+              },
+              {
+                "enclosing_table": "received_invoices",
+                "source_column": "Seller electronic address",
+                "target_column": "Seller electronic address"
+              },
+              {
+                "source_column": "Original invoice number",
+                "target_column": "Number"
+              }
+            ],
+            "table": "received_references"
+          }
+        ],
         "name": "Peppol credit note (received)",
         "namespaces": [
           {

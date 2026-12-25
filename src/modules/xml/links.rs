@@ -276,7 +276,7 @@ pub(super) enum MissReason {
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
-pub(super) struct UnfilledLink {
+pub(crate) struct UnfilledLink {
     pub target_id: i64,
     pub row_id: i64,
     table: String,
@@ -286,7 +286,7 @@ pub(super) struct UnfilledLink {
 }
 
 impl UnfilledLink {
-    pub(super) fn into_proto(self) -> api::XmlUnfilledLink {
+    pub(crate) fn into_proto(self) -> api::XmlUnfilledLink {
         let reason = match self.reason {
             MissReason::None => api::XmlLinkMiss::None,
             MissReason::Several => api::XmlLinkMiss::Several,

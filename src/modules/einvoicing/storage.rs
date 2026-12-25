@@ -1265,6 +1265,36 @@ pub(crate) async fn claim_received(
     .map_err(crate::error::internal)
 }
 
+pub(super) async fn claim_again(
+    connection: &mut PgConnection,
+    schema: i64,
+    channel: &Channel,
+    id: i64,
+) -> Result<Claimed, Status> {
+    let claimed = sqlx::query_as::<_, Claimed>(
+        "SELECT provider_document_id, invoice_number, metadata, xml, xml_sha256, receiver FROM e_inbox
+         WHERE id = $1 AND schema_id = $2 AND channel_id = $3 AND settled_at IS NOT NULL FOR UPDATE",
+    ).bind(id).bind(schema).bind(channel.id)
+        .fetch_optional(&mut *connection).await.map_err(crate::error::database)?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-5e2a9c7d1b84"))?;
+    if received_summary(connection, channel, id).await?.record_id.is_some() {
+        return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-27d1d4b6dceb"));
+    }
+    Ok(claimed)
+}
+
+pub(super) async fn replace_import(
+    connection: &mut PgConnection,
+    id: i64,
+    import_id: i64,
+    error: &str,
+) -> Result<(), Status> {
+    sqlx::query("UPDATE e_inbox SET import_id = $2, import_error = $3 WHERE id = $1")
+        .bind(id).bind(import_id).bind(error)
+        .execute(connection).await.map_err(crate::error::database)?;
+    Ok(())
+}
+
 /// What happened to a kept document.
 pub(super) struct Settled<'a> {
     pub schema_id: i64,
@@ -1305,7 +1335,9 @@ pub(super) fn verify_xml(xml: &str, digest: &str) -> Result<(), Status> {
 
 const RECEIVED_COLUMNS: &str =
     "id, provider_document_id, provider_approval, provider_updated_at, metadata, invoice_number, xml_sha256, octet_length(xml)::BIGINT AS xml_bytes,
-     (SELECT record_id FROM xml_imports WHERE xml_imports.id = import_id) AS record_id, import_error,
+     (SELECT record_id FROM xml_imports WHERE xml_imports.id = import_id) AS record_id,
+     (SELECT table_id FROM xml_imports WHERE xml_imports.id = import_id) AS imported_table,
+     import_error,
      archive_id, received_at, settled_at IS NOT NULL AS settled";
 
 fn received_document(channel: &Channel, row: &sqlx::postgres::PgRow) -> Result<api::ReceivedDocument, Status> {
@@ -1333,7 +1365,66 @@ fn received_document(channel: &Channel, row: &sqlx::postgres::PgRow) -> Result<a
         settled: row.get("settled"),
         record_id: row.get("record_id"),
         import_error: row.get("import_error"),
+        unfilled_links: Vec::new(),
     })
+}
+
+// A deleted invoice keeps its import history. Check all ids for a table
+// together, even on a full page of receipts.
+async fn current_documents(
+    connection: &mut PgConnection,
+    channel: &Channel,
+    rows: &[sqlx::postgres::PgRow],
+) -> Result<Vec<api::ReceivedDocument>, Status> {
+    let mut documents = Vec::with_capacity(rows.len());
+    let mut groups = BTreeMap::<i64, Vec<(usize, i64)>>::new();
+    for row in rows {
+        let document = received_document(channel, row)?;
+        if let Some(record) = document.record_id {
+            groups.entry(row.get("imported_table")).or_default().push((documents.len(), record));
+        }
+        documents.push(document);
+    }
+    for (table, group) in groups {
+        let source = table_source::load(&mut *connection, table).await?;
+        let ids = group.iter().map(|(_, id)| *id).collect::<Vec<_>>();
+        let live = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            "SELECT id FROM {} WHERE id = ANY($1) AND NOT deleted AND {}",
+            source.physical_relation(), source.scope_predicate(),
+        ))).bind(ids).fetch_all(&mut *connection).await.map_err(crate::error::database)?;
+        for (index, record) in group {
+            if !live.contains(&record) {
+                documents[index].record_id = None;
+                documents[index].unfilled_links.clear();
+            }
+        }
+    }
+    Ok(documents)
+}
+
+/// Only disclose missing matches on targets the current reader can see.
+pub(super) async fn report_links(
+    db: &DatabaseContext,
+    role: &str,
+    documents: &mut [api::ReceivedDocument],
+) -> Result<(), Status> {
+    use crate::modules::xml;
+    let ids = documents.iter().filter(|doc| doc.record_id.is_some()).map(|doc| doc.id).collect::<Vec<_>>();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let mut reports = sqlx::query_as::<_, (i64, i64, sqlx::types::Json<Vec<xml::UnfilledLink>>)>(
+        "SELECT inbox.id, kept.record_id, kept.unfilled_links
+         FROM e_inbox inbox JOIN xml_imports kept ON kept.id = inbox.import_id
+         WHERE inbox.id = ANY($1) AND kept.record_id IS NOT NULL AND kept.unfilled_links <> '[]'::jsonb",
+    ).bind(ids).fetch_all(db.pool()).await.map_err(crate::error::database)?;
+    xml::restrict_links(db.pool(), role, reports.iter_mut().map(|(_, _, links)| &mut links.0).collect()).await?;
+    for (id, record, links) in reports {
+        if let Some(document) = documents.iter_mut().find(|doc| doc.id == id && doc.record_id == Some(record)) {
+            document.unfilled_links = links.0.into_iter().map(xml::UnfilledLink::into_proto).collect();
+        }
+    }
+    Ok(())
 }
 
 /// The same summary on settlement as on a list read.
@@ -1350,7 +1441,7 @@ pub(super) async fn received_summary(
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
-    received_document(channel, &row)
+    Ok(current_documents(connection, channel, &[row]).await?.remove(0))
 }
 
 /// Up to `limit` received documents older than `before_id` (any when None),
@@ -1372,7 +1463,7 @@ pub(crate) async fn received_page(
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
-    rows.iter().map(|row| received_document(channel, row)).collect()
+    current_documents(connection, channel, &rows).await
 }
 
 /// One received document and its XML.
@@ -1390,7 +1481,7 @@ pub(crate) async fn received_with_xml(
     .await
     .map_err(crate::error::internal)?;
     let Some(row) = row else { return Ok(None) };
-    let document = received_document(channel, &row)?;
+    let document = current_documents(connection, channel, std::slice::from_ref(&row)).await?.remove(0);
     let xml: String = row.get("xml");
     verify_xml(&xml, &document.xml_sha256)?;
     let evidence_json = if channel.protocol == Protocol::Ipostar {

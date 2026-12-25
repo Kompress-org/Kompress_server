@@ -2883,6 +2883,60 @@ pub(super) mod database {
         assert_eq!(template.scopes[0].table_name, RECEIVED);
     }
 
+    #[sqlx::test(migrations = false)]
+    async fn retry_uses_one_archive_and_matches_only_existing_parties(pool: sqlx::PgPool) {
+        use crate::modules::einvoicing::postman::inbox::import_again;
+        let (db, writer) = setup(&pool, &[]).await;
+        build_preset(&db).await;
+        if crate::auth::rbac::init_rbac(&pool).await.is_err() {
+            crate::auth::rbac::reload(&pool).await.unwrap();
+        }
+        let mut account = outgoing_sapi_channel("http://127.0.0.1:8080".into());
+        account.participant_id = "0245:2020654321".into();
+        service::put_channel(&db, account).await.unwrap();
+        let (schema, channel) = service::load_channel(&db, PROFILE, CHANNEL).await.unwrap();
+        let seller = insert(&db, PROFILE, "einvoice_adresar", &[("DIC", "2020123456")]).await;
+        let (indexer, _rx) = mpsc::channel(64);
+        let receipt = async |provider_id: &str, xml: &str| {
+            let mut tx = db.begin().await.unwrap();
+            storage::keep_received(&mut tx, storage::NewReceived {
+                schema_id: schema, channel_id: channel.id, provider_document_id: provider_id,
+                actor: writer.actor, receiver: &channel.participant_id, metadata: &serde_json::json!({}), xml,
+            }).await.unwrap();
+            let storage::Progress::Kept(id) = storage::received_progress(&mut tx, channel.id, provider_id).await.unwrap()
+                else { panic!("expected a new receipt") };
+            let claimed = storage::claim_received(&mut tx, schema, channel.id, id).await.unwrap().unwrap();
+            let archive_id = archive::store_received(&mut tx, schema, &channel, id, &claimed, Some(writer.actor)).await.unwrap();
+            storage::settle_received(&mut tx, storage::Settled {
+                schema_id: schema, channel_id: channel.id, id, import_id: None, import_error: "failed", archive_id,
+            }).await.unwrap();
+            tx.commit().await.unwrap();
+            (api::GetReceivedDocumentRequest { profile_name: PROFILE.into(), channel: CHANNEL.into(), id }, archive_id)
+        };
+        let (target, archive) = receipt("inv", FULL_INVOICE).await;
+        let retry = || import_again(&db, &indexer, &writer, &target);
+        let (first, second) = tokio::join!(retry(), retry());
+        assert_ne!(first.is_ok(), second.is_ok(), "{first:?} {second:?}");
+        let mut invoice = first.or(second).unwrap();
+        assert_eq!(invoice.archive_id, Some(archive));
+        let id = invoice.record_id.unwrap();
+        let linked = values(&db, PROFILE, RECEIVED, id, &["Seller", "Buyer"]).await;
+        assert_eq!(linked, [seller.to_string(), String::new()]);
+        storage::report_links(&db, crate::auth::rbac::SUPERADMIN, std::slice::from_mut(&mut invoice)).await.unwrap();
+        assert!(invoice.unfilled_links.iter().any(|link| link.link_column == "Buyer"));
+        let (credit, _) = receipt("credit", FULL_CREDIT_NOTE).await;
+        let credit = import_again(&db, &indexer, &writer, &credit).await.unwrap().record_id.unwrap();
+        let refs = matching_ids(&db, "received_references", "Invoice", &credit.to_string()).await;
+        assert_eq!(refs.len(), 1);
+        assert_eq!(values(&db, PROFILE, "received_references", refs[0], &["Original"]).await, [id.to_string()]);
+        let (duplicate, _) = receipt("duplicate", FULL_INVOICE).await;
+        let result = import_again(&db, &indexer, &writer, &duplicate).await.unwrap();
+        assert_eq!(result.import_error, crate::i18n::text("server-27d1d4b6dceb"));
+        assert!(result.record_id.is_none());
+        let (wrong, _) = receipt("wrong", &FULL_INVOICE.replace("2020654321", "1111111111")).await;
+        assert!(import_again(&db, &indexer, &writer, &wrong).await.is_err());
+    }
+
     /// Every value of a full invoice and of a credit note lands in the
     /// received tables, and a currency that disagrees is noted.
     #[sqlx::test(migrations = false)]

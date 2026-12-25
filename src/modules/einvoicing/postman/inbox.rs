@@ -438,13 +438,8 @@ impl Inbox<'_> {
         storage::verify_xml(&claimed.xml, &claimed.xml_sha256)?;
         let (import_id, import_error, pending) = match belongs(&claimed) {
             Ok(()) => {
-                let imported = self.import(&mut tx, &claimed).await?;
-                let error = if imported.rejection == Some(tonic::Code::AlreadyExists) {
-                    crate::i18n::text("server-27d1d4b6dceb")
-                } else {
-                    imported.error
-                };
-                (Some(imported.import_id), error, imported.pending)
+                let imported = import(self.db, &mut tx, self.indexer, self.writer, self.profile, self.schema_id, &claimed).await?;
+                (Some(imported.import_id), imported.error, imported.pending)
             }
             Err(error) => (None, error, None),
         };
@@ -469,17 +464,52 @@ impl Inbox<'_> {
         write_transaction::commit(tx, Some(self.writer.actor)).await?;
         Ok(Some((document, pending)))
     }
+}
 
-    async fn import(
-        &self,
-        tx: &mut Transaction<'static, Postgres>,
-        claimed: &storage::Claimed,
-    ) -> Result<xml::service::KeptImport, Status> {
-        let template =
-            xml::service::template_for(&mut *tx, self.schema_id, received::INVOICE_MAPPING, &claimed.xml).await?;
-        xml::service::import_kept_on(self.db, tx, self.indexer, self.writer, self.profile, &template, &claimed.xml)
-            .await
+async fn import(
+    db: &DatabaseContext,
+    tx: &mut Transaction<'static, Postgres>,
+    indexer: &mpsc::Sender<IndexCommand>,
+    writer: &xml::Writer,
+    profile: &str,
+    schema: i64,
+    claimed: &storage::Claimed,
+) -> Result<xml::service::KeptImport, Status> {
+    let template = xml::service::template_for(&mut *tx, schema, received::INVOICE_MAPPING, &claimed.xml).await?;
+    let mut imported = xml::service::import_kept_on(db, tx, indexer, writer, profile, &template, &claimed.xml).await?;
+    if imported.rejection == Some(tonic::Code::AlreadyExists) {
+        imported.error = crate::i18n::text("server-27d1d4b6dceb");
     }
+    Ok(imported)
+}
+
+pub(in crate::modules::einvoicing) async fn import_again(
+    db: &DatabaseContext,
+    indexer: &mpsc::Sender<IndexCommand>,
+    writer: &xml::Writer,
+    request: &api::GetReceivedDocumentRequest,
+) -> Result<api::ReceivedDocument, Status> {
+    let profile = &request.profile_name;
+    let (schema, channel) = service::load_channel(db, profile, &request.channel).await?;
+    let (document, pending) = write_transaction::retry(|| async {
+        let mut tx = write_transaction::begin(db).await?;
+        storage::lock_receiver(&mut tx, schema, &channel).await?;
+        let claimed = storage::claim_again(&mut tx, schema, &channel, request.id).await?;
+        storage::verify_xml(&claimed.xml, &claimed.xml_sha256)?;
+        if !claimed.receiver.eq_ignore_ascii_case(&channel.participant_id) {
+            return Err(changed());
+        }
+        belongs(&claimed).map_err(Status::failed_precondition)?;
+        let imported = import(db, &mut tx, indexer, writer, profile, schema, &claimed).await?;
+        storage::replace_import(&mut tx, request.id, imported.import_id, &imported.error).await?;
+        let document = storage::received_summary(&mut tx, &channel, request.id).await?;
+        write_transaction::commit(tx, Some(writer.actor)).await?;
+        Ok((document, imported.pending))
+    }).await?;
+    if let Some(pending) = pending {
+        pending.notify(indexer, profile);
+    }
+    Ok(document)
 }
 
 fn belongs(claimed: &storage::Claimed) -> Result<(), String> {

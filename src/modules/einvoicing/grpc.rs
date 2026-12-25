@@ -69,6 +69,28 @@ impl EinvoicingService {
             .ok_or_else(|| crate::i18n::status(tonic::Code::PermissionDenied, "server-1888a4035671"))
     }
 
+    async fn authorize_import<T>(
+        &self,
+        request: &Request<T>,
+        profile: &str,
+    ) -> Result<crate::modules::xml::Writer, Status> {
+        let actor = self
+            .authorize_inbox(request, profile, action::IMPORT)
+            .await?;
+        self.authorize_inbox(request, profile, action::READ).await?;
+        let role = rbac::role_of(&self.db_pool, request).await?;
+        for template in crate::modules::xml::service::templates_for(
+            &self.db_pool, profile, received::INVOICE_MAPPING,
+        ).await? {
+            template.authorize_link_targets(&self.db_pool, &role).await?;
+            for table in template.write_tables() {
+                authorize_table_action(&self.db_pool, request, profile, table, action::IMPORT).await?;
+            }
+        }
+        let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
+        Ok(crate::modules::xml::Writer { actor, timezone: preferences.timezone })
+    }
+
     /// The inbox is its own table, apart from what the channel sends.
     async fn authorize_inbox<T>(
         &self,
@@ -276,24 +298,23 @@ impl Einvoicing for EinvoicingService {
         request: Request<ReceiveDocumentsRequest>,
     ) -> Result<Response<ReceiveDocumentsResponse>, Status> {
         let input = request.get_ref();
-        let actor = self
-            .authorize_inbox(&request, &input.profile_name, action::IMPORT)
-            .await?;
-        self.authorize_inbox(&request, &input.profile_name, action::READ).await?;
+        let writer = self.authorize_import(&request, &input.profile_name).await?;
+        let mut result = service::receive_documents(&self.db_pool, &self.indexer_tx, &writer, input).await?;
         let role = rbac::role_of(&self.db_pool, &request).await?;
-        for template in crate::modules::xml::service::templates_for(
-            &self.db_pool, &input.profile_name, received::INVOICE_MAPPING,
-        ).await? {
-            template.authorize_link_targets(&self.db_pool, &role).await?;
-            for table in template.write_tables() {
-                authorize_table_action(&self.db_pool, &request, &input.profile_name, table, action::IMPORT).await?;
-            }
-        }
-        let preferences = load_user_table_preferences(&self.db_pool, actor).await?;
-        let writer = crate::modules::xml::Writer { actor, timezone: preferences.timezone };
-        Ok(Response::new(
-            service::receive_documents(&self.db_pool, &self.indexer_tx, &writer, input).await?,
-        ))
+        storage::report_links(&self.db_pool, &role, &mut result.documents).await?;
+        Ok(Response::new(result))
+    }
+
+    async fn import_received_again(
+        &self,
+        request: Request<GetReceivedDocumentRequest>,
+    ) -> Result<Response<ReceivedDocument>, Status> {
+        let input = request.get_ref();
+        let writer = self.authorize_import(&request, &input.profile_name).await?;
+        let mut document = postman::inbox::import_again(&self.db_pool, &self.indexer_tx, &writer, input).await?;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        storage::report_links(&self.db_pool, &role, std::slice::from_mut(&mut document)).await?;
+        Ok(Response::new(document))
     }
 
     async fn list_received_documents(
@@ -303,9 +324,10 @@ impl Einvoicing for EinvoicingService {
         let input = request.get_ref();
         self.authorize_inbox(&request, &input.profile_name, action::READ)
             .await?;
-        Ok(Response::new(
-            service::list_received(&self.db_pool, input).await?,
-        ))
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let mut page = service::list_received(&self.db_pool, input).await?;
+        storage::report_links(&self.db_pool, &role, &mut page.documents).await?;
+        Ok(Response::new(page))
     }
 
     async fn get_received_document(
@@ -315,9 +337,10 @@ impl Einvoicing for EinvoicingService {
         let input = request.get_ref();
         self.authorize_inbox(&request, &input.profile_name, action::READ)
             .await?;
-        Ok(Response::new(
-            service::get_received(&self.db_pool, input).await?,
-        ))
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let mut result = service::get_received(&self.db_pool, input).await?;
+        storage::report_links(&self.db_pool, &role, result.document.as_mut_slice()).await?;
+        Ok(Response::new(result))
     }
 
     async fn list_providers(
