@@ -13,7 +13,7 @@
         {
           "disabled": false,
           "endpoint": "",
-          "format": "Peppol BIS Billing 3.0 (SK eFaktúra)",
+          "format": "Peppol BIS Billing 3.0 (SK eFaktúra 2027)",
           "headers": [],
           "mapping": "Peppol invoice",
           "name": "eFaktúra",
@@ -23,7 +23,7 @@
         {
           "disabled": false,
           "endpoint": "",
-          "format": "Peppol BIS Billing 3.0 credit note (SK eFaktúra)",
+          "format": "Peppol BIS Billing 3.0 credit note (SK eFaktúra 2027)",
           "headers": [],
           "mapping": "Peppol credit note",
           "name": "eFaktúra dobropis",
@@ -33,7 +33,7 @@
         {
           "disabled": false,
           "endpoint": "",
-          "format": "Peppol BIS Billing 3.0 correction (SK eFaktúra)",
+          "format": "Peppol BIS Billing 3.0 correction (SK eFaktúra 2027)",
           "headers": [],
           "mapping": "Peppol correction",
           "name": "eFaktúra oprava",
@@ -46,7 +46,7 @@
           "deadline_days": 15,
           "deadline_path": "cac:Delivery/cbc:ActualDeliveryDate",
           "description": "Peppol BIS Billing 3.0 invoice as the Slovak eFaktúra requires it. Checks the places the ERP fills; the access point runs the full schematron validation.",
-          "name": "Peppol BIS Billing 3.0 (SK eFaktúra)",
+          "name": "Peppol BIS Billing 3.0 (SK eFaktúra 2027)",
           "namespaces": [
             {
               "prefix": "",
@@ -295,7 +295,7 @@
         {
           "deadline_days": 0,
           "description": "Peppol BIS Billing 3.0 credit note as the Slovak eFaktúra requires it. Checks the places the ERP fills; the access point runs the full schematron validation.",
-          "name": "Peppol BIS Billing 3.0 credit note (SK eFaktúra)",
+          "name": "Peppol BIS Billing 3.0 credit note (SK eFaktúra 2027)",
           "namespaces": [
             {
               "prefix": "",
@@ -556,7 +556,7 @@
           "deadline_days": 15,
           "deadline_path": "cac:Delivery/cbc:ActualDeliveryDate",
           "description": "Slovak Peppol BIS Billing 3.0 correction of nonfinancial invoice details.",
-          "name": "Peppol BIS Billing 3.0 correction (SK eFaktúra)",
+          "name": "Peppol BIS Billing 3.0 correction (SK eFaktúra 2027)",
           "namespaces": [
             {
               "prefix": "",
@@ -902,6 +902,10 @@
             "path": "cbc:Note"
           },
           {
+            "column": "Tax point date",
+            "path": "cbc:TaxPointDate"
+          },
+          {
             "column": "Currency code",
             "path": "cbc:DocumentCurrencyCode"
           },
@@ -1228,6 +1232,10 @@
             "path": "cbc:IssueDate"
           },
           {
+            "column": "Tax point date",
+            "path": "cbc:TaxPointDate"
+          },
+          {
             "path": "cbc:CreditNoteTypeCode",
             "value": "381"
           },
@@ -1548,6 +1556,10 @@
           {
             "column": "Note",
             "path": "cbc:Note"
+          },
+          {
+            "column": "Tax point date",
+            "path": "cbc:TaxPointDate"
           },
           {
             "column": "Currency code",
@@ -1947,6 +1959,15 @@
             "source_column": "Buyer"
           },
           "name": "Buyer"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "overridable": true,
+            "source_column": "Tax point date"
+          },
+          "name": "Tax point date"
         },
         {
           "linked_value": {
@@ -2364,6 +2385,10 @@
         {
           "field_type": "date",
           "name": "Issue date"
+        },
+        {
+          "field_type": "date",
+          "name": "Tax point date"
         },
         {
           "field_type": "link(einvoices)",
@@ -2847,6 +2872,10 @@
         {
           "field_type": "date",
           "name": "Delivery date"
+        },
+        {
+          "field_type": "date",
+          "name": "Tax point date"
         },
         {
           "field_type": "text",

@@ -136,13 +136,13 @@ pub(super) mod database {
     const UBL_CREDIT_NOTE: &str = "urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2";
     const CAC: &str = "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2";
     const CBC: &str = "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2";
-    const FORMAT: &str = "Peppol BIS Billing 3.0 (SK eFaktúra)";
+    const FORMAT: &str = "Peppol BIS Billing 3.0 (SK eFaktúra 2027)";
     const MAPPING: &str = "Peppol invoice";
     pub(in crate::modules::einvoicing) const CHANNEL: &str = "eFaktúra";
-    const CREDIT_NOTE_FORMAT: &str = "Peppol BIS Billing 3.0 credit note (SK eFaktúra)";
+    const CREDIT_NOTE_FORMAT: &str = "Peppol BIS Billing 3.0 credit note (SK eFaktúra 2027)";
     const CREDIT_NOTE_MAPPING: &str = "Peppol credit note";
     const CREDIT_NOTE_CHANNEL: &str = "eFaktúra dobropis";
-    const CORRECTION_FORMAT: &str = "Peppol BIS Billing 3.0 correction (SK eFaktúra)";
+    const CORRECTION_FORMAT: &str = "Peppol BIS Billing 3.0 correction (SK eFaktúra 2027)";
     const CORRECTION_MAPPING: &str = "Peppol correction";
     const CORRECTION_CHANNEL: &str = "eFaktúra oprava";
 
@@ -255,6 +255,7 @@ pub(super) mod database {
             node("cbc:DueDate", "Due date"),
             with_default("cbc:InvoiceTypeCode", "Type code", "380"),
             node("cbc:Note", "Note"),
+            node("cbc:TaxPointDate", "Tax point date"),
             node("cbc:DocumentCurrencyCode", "Currency code"),
             node("cbc:BuyerReference", "Buyer reference"),
             node("cac:OrderReference/cbc:ID", "Order reference"),
@@ -525,6 +526,10 @@ pub(super) mod database {
         mapping.nodes.retain(|node| {
             !["cbc:DueDate", "cac:Delivery/", "cac:PaymentMeans/"].iter().any(|path| node.path.starts_with(path))
         });
+        // CreditNote declares its tax point before the type code.
+        let tax = mapping.nodes.iter().position(|node| node.path == "cbc:TaxPointDate").unwrap();
+        let code = mapping.nodes.iter().position(|node| node.path == "cbc:InvoiceTypeCode").unwrap();
+        mapping.nodes[code..=tax].rotate_right(1);
         for node in &mut mapping.nodes {
             node.path = credit_note_path(&node.path);
             if node.path == "cbc:CreditNoteTypeCode" {
@@ -682,7 +687,7 @@ pub(super) mod database {
         {
             copy(name, "Original invoice", name, false);
         }
-        for name in ["Note", "Buyer reference", "Order reference", "Payment ID", "IBAN", "Payment provider ID"] {
+        for name in ["Tax point date", "Note", "Buyer reference", "Order reference", "Payment ID", "IBAN", "Payment provider ID"] {
             copy(name, "Original invoice", name, true);
         }
         for party in ["Seller", "Buyer"] {
@@ -760,6 +765,7 @@ pub(super) mod database {
                 ("Issue date", "date"),
                 ("Due date", "date"),
                 ("Delivery date", "date"),
+                ("Tax point date", "date"),
                 ("Type code", "text"),
                 ("Buyer reference", "text"),
                 ("Order reference", "text"),
@@ -814,6 +820,7 @@ pub(super) mod database {
             &[
                 ("Number", "text"),
                 ("Issue date", "date"),
+                ("Tax point date", "date"),
                 ("Original invoice", "copied link(einvoices)"),
                 ("Original invoice number", "Original invoice > Number"),
                 ("Original issue date", "Original invoice > Issue date"),
@@ -1502,6 +1509,7 @@ pub(super) mod database {
         assert_eq!(values(&db, profile, table, id, &["Buyer street", "Seller name"]).await,
             ["Dlhá 2", "Dodávateľ s.r.o."]);
         try_type_over(&db, profile, table, id, &[("Buyer street", "Nová 8")]).await.unwrap();
+        try_type_over(&db, profile, table, id, &[("Tax point date", "2027-01-05")]).await.unwrap();
         let error = try_type_over(&db, profile, table, id, &[("Tax total", "1.00")]).await.unwrap_err();
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
         let today = date(2027, 1, 10);
@@ -1544,6 +1552,7 @@ pub(super) mod database {
             .replace("FA-2027-0001", "OP-1")
             .replace("<cbc:IssueDate>2027-01-05", "<cbc:IssueDate>2027-01-10")
             .replace(">380<", ">384<")
+            .replace("  <cbc:DocumentCurrencyCode>", "  <cbc:TaxPointDate>2027-01-05</cbc:TaxPointDate>\n  <cbc:DocumentCurrencyCode>")
             .replace("Dlhá 2", "Nová 8")
             .replace("  <cac:AccountingSupplierParty>", r#"  <cac:BillingReference>
     <cac:InvoiceDocumentReference>
