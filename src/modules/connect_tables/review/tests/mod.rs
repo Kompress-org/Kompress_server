@@ -61,11 +61,7 @@ fn columns_and_prices_use_their_own_rules() {
         panic!()
     };
     assert_eq!(amount.currency().iso_alpha_code, "EUR");
-    assert_eq!(*amount.amount(), dec!(0.33333333));
-    assert_eq!(
-        calculate(Operation::Divide, Cell::Integer(1), Cell::Integer(512)).unwrap(),
-        Cell::Decimal(dec!(0.00195313))
-    );
+    assert_eq!(*amount.amount(), dec!(0.3333333333333333333333333333));
     let mut column = crate::catalog::shared::column_mapping::TableColumnMapping {
         id: 8,
         ordinal: 1,
@@ -89,7 +85,7 @@ fn columns_and_prices_use_their_own_rules() {
         Cell::Integer(96),
     ).unwrap();
     let expected = |amount| Cell::Money(common::iso_money::money_from_strings("EUR", amount).unwrap());
-    assert_eq!(box_price, expected("0.10416667"));
+    assert_eq!(box_price, expected("0.1041666666666666666666666667"));
     let total = calculate(Operation::Multiply, box_price, Cell::Integer(96)).unwrap();
     assert_eq!(evaluate::fit(total, &column).unwrap(), expected("10.00"));
     column.currency = Some("USD".into());
@@ -141,6 +137,20 @@ async fn receive(pool: PgPool) {
     let shown = f.preview(&first).await.unwrap();
     assert!(shown.complete);
     assert_eq!(f.preview(&first).await.unwrap(), shown);
+    let money = |amount| Some(Cell::Money(common::iso_money::money_from_strings("EUR", amount).unwrap()).to_proto());
+    let rate = &target(&shown, "receipt").cells[2];
+    assert_eq!(rate.unrounded, money("1.125"));
+    assert_eq!(rate.after, money("1.13"));
+    let mut typed = first.clone();
+    typed.answers[0].typed.push(api::Typed {
+        target: "receipt".into(),
+        column: rate.column.as_ref().unwrap().id,
+        value: money("1.237"),
+    });
+    let preview = f.preview(&typed).await.unwrap();
+    let rate = &target(&preview, "receipt").cells[2];
+    assert_eq!(rate.unrounded, money("1.237"));
+    assert_eq!(rate.after, money("1.24"));
     let allowed = f.allow(&first, &shown).await.unwrap();
     assert_eq!(allowed.rows.len(), 4);
     assert!(allowed.rows.iter().all(|w| w.created));

@@ -32,10 +32,17 @@ async fn table(db: &DatabaseContext, profile: &str, name: &str, fields: &[(&str,
             table_name: name.into(),
             columns: fields
                 .iter()
-                .map(|(name, ty)| td::ColumnDefinition {
-                    name: (*name).into(),
-                    field_type: (*ty).into(),
-                    ..Default::default()
+                .map(|(name, ty)| {
+                    let mut column = td::ColumnDefinition {
+                        name: (*name).into(),
+                        field_type: (*ty).into(),
+                        ..Default::default()
+                    };
+                    if common::field_type::FieldType::parse(ty).unwrap().is_money() {
+                        column.currency = "EUR".into();
+                        column.rounding = td::MoneyRounding::HalfUp.into();
+                    }
+                    column
                 })
                 .collect(),
             row_display_columns: vec![fields[0].0.into()],
@@ -122,7 +129,7 @@ impl Fixture {
                 &db,
                 profile,
                 "review_receipts",
-                &[("Quantity", "numeric"), ("Card", "link(review_cards)")],
+                &[("Quantity", "numeric"), ("Card", "link(review_cards)"), ("Rate", "money")],
             )
             .await;
             let mut def: api::Connection =

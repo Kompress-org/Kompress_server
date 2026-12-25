@@ -52,6 +52,10 @@
             {"column": {"name": "Quantity"}, "value": {"kind": {"Multiply": {
               "left": {"kind": {"Source": {"table": {"name": "review_lines", "global": true}, "name": "Quantity"}}},
               "right": {"kind": {"Ask": {"key": "pieces", "initial": {"kind": {"Fixed": {"kind": {"Decimal": "1"}}}}}}}
+            }}}},
+            {"column": {"name": "Rate"}, "value": {"kind": {"Ask": {
+              "key": "rate",
+              "initial": {"kind": {"Fixed": {"kind": {"Money": {"currency": "EUR", "amount": "1.125"}}}}}
             }}}}
           ]
         }

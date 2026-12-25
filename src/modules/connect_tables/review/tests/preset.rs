@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    catalog::{repo::columns, shared::table_data_state::table_has_rows},
+    catalog::shared::table_data_state::table_has_rows,
     modules::{
         connect_tables::{SetupService, setup},
         xml::{self, service},
@@ -134,9 +134,9 @@ async fn receive_preset(pool: PgPool) {
         .replace("<a:TaxTotal>", "<a:Delivery><b:ActualDeliveryDate>2026-11-29</b:ActualDeliveryDate></a:Delivery><a:TaxTotal>")
         .replace("</b:Name>", "</b:Name><a:SellersItemIdentification><b:ID>A1</b:ID></a:SellersItemIdentification>")
         .replace("H87\">2", "XBX\">1")
-        .replace(">20.00<", ">9.60<")
-        .replace(">24.00<", ">11.81<")
-        .replace(">4.00<", ">2.21<")
+        .replace(">20.00<", ">10.00<")
+        .replace(">24.00<", ">12.30<")
+        .replace(">4.00<", ">2.30<")
         .replace(">20</b:Percent>", ">23</b:Percent>");
 
     // The same eight digits identify a different Slovak firm in both tables.
@@ -234,11 +234,18 @@ async fn receive_preset(pool: PgPool) {
         initial.rows[1].source_row.to_string()
     );
     assert_eq!(stored[column(receipt, 1)], "96");
-    assert_eq!(stored[column(receipt, 2)], "0.10");
+    let full = common::iso_money::money_from_decimal(dec!(10.00) / dec!(96), "EUR").unwrap();
+    let unit_price = common::iso_money::money_text(&full);
+    assert_eq!(stored[column(receipt, 2)], unit_price);
+    assert!(target(&shown, "receipt").cells[2].unrounded.is_none());
+    let price = money_column(&f, card, true).await;
+    assert_eq!(stored_card[&price], unit_price);
+    let value = money_column(&f, card, false).await;
+    assert_eq!(stored_card[&value], "10.00");
     assert_eq!(stored[column(receipt, 3)], "2026-11-29");
     // The other money column is the total computed by the blueprint's script.
-    let total = total_column(&f, receipt).await;
-    assert_eq!(stored[&total], "9.60");
+    let total = money_column(&f, receipt, false).await;
+    assert_eq!(stored[&total], "10.00");
 
     let same_unit = invoice(xml.replace("{NUMBER}", "Receipt-2")).await;
     let remembered = f.preview(&same_unit).await.unwrap();
@@ -254,8 +261,8 @@ async fn receive_preset(pool: PgPool) {
             .replace("Stuhl", "Chair")
             .replace(">S<", ">AE<")
             .replace(">23</b:Percent>", ">0</b:Percent>")
-            .replace(">11.81<", ">9.60<")
-            .replace(">2.21<", ">0.00<"),
+            .replace(">12.30<", ">10.00<")
+            .replace(">2.30<", ">0.00<"),
     )
     .await;
     let other = f.preview(&pieces).await.unwrap();
@@ -332,14 +339,25 @@ async fn receive_preset(pool: PgPool) {
     assert!(result.rows.iter().all(|r| r.table != item.table));
 }
 
-async fn total_column(f: &Fixture, receipt: &api::Target) -> String {
-    columns::by_table(f.api.db.pool(), receipt.table.as_ref().unwrap().id)
-        .await
-        .unwrap()
+async fn money_column(f: &Fixture, target: &api::Target, ledger: bool) -> String {
+    use crate::table_definition::models::ColumnDeclaration;
+    use common::money::MoneyRounding;
+    let columns: sqlx::types::Json<Vec<ColumnDeclaration>> =
+        sqlx::query_scalar("SELECT columns FROM active_table_definitions WHERE id = $1")
+            .bind(target.table.as_ref().unwrap().id)
+            .fetch_one(&f.api.db)
+            .await
+            .unwrap();
+    columns
+        .0
         .into_iter()
-        .find(|c| c.field_type.is_money() && c.display_name != column(receipt, 2))
+        .find(|c| {
+            c.field_type.is_money()
+                && c.quantity_ledger == ledger
+                && (ledger || MoneyRounding::try_from(c.rounding).unwrap() == MoneyRounding::HalfUp)
+        })
         .unwrap()
-        .display_name
+        .name
 }
 
 #[sqlx::test(migrations = false)]
@@ -357,7 +375,7 @@ async fn discounts(pool: PgPool) {
     let group = &saved.groups[1];
     let item = &group.targets[0];
     let receipt = &group.targets[2];
-    let total = total_column(&f, receipt).await;
+    let total = money_column(&f, receipt, false).await;
     let item_id = f
         .insert(
             YEAR,

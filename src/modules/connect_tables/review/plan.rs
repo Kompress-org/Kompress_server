@@ -375,17 +375,20 @@ impl Plan {
                 .map(|v| input(v, Some(mapping)))
                 .transpose()?
                 .filter(|v| !v.is_empty());
-            let after = if let Some(value) = typed {
+            let suggested = if let Some(value) = typed {
                 if old.is_some() || relation.links.contains_key(&column.id) {
                     return Err(invalid());
                 }
                 eval.show_parts(expr).await?;
-                fit(value, mapping)?
+                value
             } else if next && before.as_ref().is_some_and(|v| !v.is_empty()) {
                 before.clone().ok_or_else(invalid)?
             } else {
-                fit(eval.value(expr, Some(column)).await?, mapping)?
+                eval.value(expr, Some(column)).await?
             };
+            let after = fit(suggested.clone(), mapping)?;
+            let unrounded = (mapping.field_type.is_money() && !suggested.same_value(&after))
+                .then(|| suggested.to_proto());
             let total = shared
                 && matches!(
                     Storage::of(&mapping.field_type),
@@ -407,6 +410,7 @@ impl Plan {
                 state: state.into(),
                 accepted: write && state == api::CellState::Different,
                 missing: empty && relation.required.contains(&column.id),
+                unrounded,
                 before: before.as_ref().map(Cell::to_proto),
                 after: Some(after.to_proto()),
                 ..Default::default()
