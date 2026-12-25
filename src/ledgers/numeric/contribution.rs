@@ -18,7 +18,7 @@ use crate::steel::builtins::functions::{
 };
 
 use super::super::{ContributionOrigin, TouchedTarget};
-use super::ledger::{post_money_entry_in_transaction, post_quantity_entry_in_transaction};
+use super::ledger::{post_column_money_entry, post_quantity_entry_in_transaction};
 use super::model::{LedgerSource, QuantityType};
 use super::{MoneyChange, MoneyEntry, QuantityChange, QuantityEntry, QuantityKind};
 
@@ -590,6 +590,11 @@ fn quantity_metadata(
             .map_err(Status::failed_precondition)?;
         return match effect_amount {
             ScriptLedgerAmount::Money(money) if money.currency().iso_alpha_code == currency => {
+                let rounding = common::money::MoneyRounding::try_from(column.rounding)
+                    .map_err(crate::error::internal)?;
+                if rounding == common::money::MoneyRounding::HalfUp && !money.is_zero() {
+                    super::model::validate_money(money.abs())?;
+                }
                 Ok(Contribution::Money(money))
             }
             _ => Err(crate::i18n::status_args(
@@ -677,7 +682,7 @@ async fn apply_delta(
     );
     let (entry_id, balance) = match delta {
         Contribution::Money(amount) => {
-            let entry = post_money_entry_in_transaction(
+            let entry = post_column_money_entry(
                 tx,
                 MoneyEntry {
                     corrects_entry_id,
