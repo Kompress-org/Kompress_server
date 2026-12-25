@@ -479,7 +479,7 @@ async fn journal_debit_requires_a_copy_of_the_invoice_total(pool: sqlx::PgPool) 
     use crate::catalog::shared::{column_mapping, row_data::ColumnNames, table_resolution};
     use crate::modules::accounting;
 
-    let (db, writer) = setup(&pool, &["accounting", "xml", "einvoicing"]).await;
+    let (db, writer) = setup(&pool, &["accounting", "xml", "legal_archive", "einvoicing"]).await;
     setup_accounts(&db, "EUR").await;
     import_blueprint(&db, PROFILE, crate::modules::einvoicing::presets::SK_EFAKTURA, writer.actor).await;
     let invoice = fill_invoice(&db, PROFILE, "1234567890").await;
