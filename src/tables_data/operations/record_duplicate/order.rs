@@ -1,7 +1,7 @@
 use super::{PlannedRow, Status, table_source};
 use crate::tables_data::row_locks::{owner_link, stored_parent};
 use sqlx::{Postgres, Transaction};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 pub(super) type Key = (i64, i64);
 
@@ -62,20 +62,29 @@ impl Copies {
             }
         }
         let mut rows = self.rows.drain(..).map(Some).collect::<Vec<_>>();
-        let mut ready = (0..rows.len())
-            .filter(|&i| waiting[i] == 0)
-            .collect::<BTreeSet<_>>();
         let mut result = Vec::new();
         while result.len() < rows.len() {
-            if let Some(i) = ready.pop_first() {
+            // Finish a target table before starting its dependants. If the
+            // tables depend on one another, follow individual row links.
+            let blocked = rows
+                .iter()
+                .enumerate()
+                .filter_map(|(i, row)| {
+                    let row = row.as_ref()?;
+                    (waiting[i] > 0).then_some(row.key.0)
+                })
+                .collect::<HashSet<_>>();
+            let ready = rows
+                .iter()
+                .position(|row| {
+                    row.as_ref()
+                        .is_some_and(|row| !blocked.contains(&row.key.0))
+                })
+                .or_else(|| (0..rows.len()).find(|&i| rows[i].is_some() && waiting[i] == 0));
+            if let Some(i) = ready {
                 result.push(rows[i].take().unwrap());
                 for &user in &users[i] {
-                    if rows[user].is_some() {
-                        waiting[user] -= 1;
-                        if waiting[user] == 0 {
-                            ready.insert(user);
-                        }
-                    }
+                    waiting[user] -= 1;
                 }
                 continue;
             }
@@ -100,9 +109,6 @@ impl Copies {
                         broken.push((j, i));
                         waiting[i] -= 1;
                     }
-                }
-                if waiting[i] == 0 {
-                    ready.insert(i);
                 }
             }
             for (target, user) in broken {
