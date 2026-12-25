@@ -4,6 +4,11 @@
 use common::proto::kompress::einvoicing::Preset;
 
 use super::format::{Issue, Severity};
+use super::received::{CAC, CREDIT_NOTE, INVOICE};
+use super::ubl::Node;
+
+mod document_type;
+pub(super) use document_type::{DocumentType, SELF_BILLING, SELF_BILLING_PROCESS};
 use crate::modules::xml::XmlElement;
 
 pub(crate) const SK_EFAKTURA: &str = include_str!("presets/sk_efaktura_peppol_bis3.json");
@@ -11,31 +16,23 @@ pub(crate) const SK_EFAKTURA: &str = include_str!("presets/sk_efaktura_peppol_bi
 /// PEPPOL-EN16931-R003 is an alternative across two paths. Recognize
 /// the declared BIS contract regardless of mapping name or namespace prefix.
 pub(super) fn peppol_reference_issue(document: &XmlElement) -> Option<Issue> {
-    const BILLING: &str = "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0";
-    const CBC: &str = "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2";
-    const CAC: &str = "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2";
-    match (document.name.namespace.as_deref(), document.name.local.as_str()) {
-        (Some("urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"), "Invoice")
-        | (Some("urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2"), "CreditNote") => {}
-        _ => return None,
-    }
-    let basic = |node: &XmlElement, local: &str| {
-        node.name.namespace.as_deref() == Some(CBC) && node.name.local == local
-            && !node.text.trim().is_empty()
-    };
-    if !document.children.iter().any(|node| basic(node, "CustomizationID") && node.text.trim() == BILLING) {
+    let root = Node(document);
+    if !matches!(
+        (document.name.namespace.as_deref()?, document.name.local.as_str()),
+        (INVOICE, "Invoice") | (CREDIT_NOTE, "CreditNote")
+    ) || !matches!(root.value("CustomizationID").ok()?, document_type::BILLING | SELF_BILLING) {
         return None;
     }
-    let referenced = document.children.iter().any(|node| {
-        basic(node, "BuyerReference")
-            || (node.name.namespace.as_deref() == Some(CAC) && node.name.local == "OrderReference"
-                && node.children.iter().any(|id| basic(id, "ID")))
-    });
-    (!referenced).then(|| Issue {
-        path: "cbc:BuyerReference".into(),
-        severity: Severity::Error,
-        message: "PEPPOL-EN16931-R003 requires a buyer reference or a purchase order reference.".into(),
-    })
+    if root.value("BuyerReference").is_err()
+        && !root.children(CAC, "OrderReference").any(|order| order.value("ID").is_ok())
+    {
+        return Some(Issue {
+            path: "cbc:BuyerReference".into(),
+            severity: Severity::Error,
+            message: "PEPPOL-EN16931-R003 requires a buyer reference or a purchase order reference.".into(),
+        });
+    }
+    DocumentType::of(document)?.reference_issue(root)
 }
 
 pub(crate) fn all() -> Vec<Preset> {
