@@ -428,9 +428,13 @@ impl CurrencySources {
             }
             let linked_table =
                 linked_table_of(&mut *connection, table_definition_id, &source.link_column).await?;
-            let relation = crate::catalog::shared::table_source::load(&mut *connection, linked_table)
-                .await?
-                .read_sql();
+            let relation = crate::catalog::shared::link_paths::load_columns(
+                &mut *connection,
+                linked_table,
+                &[source.source_column.as_str()],
+            )
+            .await?
+            .read_sql();
             relations.insert(source.link_column.clone(), relation);
         }
         Ok(Self { relations })
@@ -600,9 +604,13 @@ pub(crate) async fn source_currency(
     link_id: i64,
 ) -> Result<Option<&'static Currency>, Status> {
     let linked_table = linked_table_of(&mut *connection, table_definition_id, &source.link_column).await?;
-    let relation = crate::catalog::shared::table_source::load(&mut *connection, linked_table)
-        .await?
-        .read_sql();
+    let relation = crate::catalog::shared::link_paths::load_columns(
+        &mut *connection,
+        linked_table,
+        &[source.source_column.as_str()],
+    )
+    .await?
+    .read_sql();
     let sql = format!(
         "SELECT {}::TEXT FROM {relation} source WHERE source.id = $1 AND source.deleted = FALSE",
         quote_identifier(&source.source_column),

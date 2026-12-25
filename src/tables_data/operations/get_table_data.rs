@@ -286,14 +286,14 @@ pub(crate) struct LinkRead {
 pub(crate) struct LinkColumnPlan {
     pub(crate) display_name: String,
     pub(crate) target: ResolvedTable,
-    version_column: String,
+    pub(crate) version_column: String,
     pub(crate) mode: LinkMode,
-    alias: String,
+    pub(crate) alias: String,
 }
 
 #[derive(Clone)]
 pub(crate) struct TableReadPlan {
-    resolved: ResolvedTable,
+    pub(crate) resolved: ResolvedTable,
     qualified_table: String,
     retirement_relation: Option<String>,
     snapshot_source: String,
@@ -759,7 +759,7 @@ pub(crate) async fn load_link_rows_batch(
     Ok(loaded)
 }
 
-fn read_link_versions(
+pub(crate) fn read_link_versions(
     row: &sqlx::postgres::PgRow,
     plan: &TableReadPlan,
     prefix: &str,
