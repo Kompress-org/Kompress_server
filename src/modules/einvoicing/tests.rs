@@ -295,6 +295,7 @@ pub(super) mod database {
             assert_eq!(values(&db, PROFILE, RECEIVED, id, &["Counted amount"]).await, [expected]);
         }
         let invoice = insert(&db, PROFILE, "einvoices", &[("Number", "VAT-O"), ("Currency code", "EUR")]).await;
+        assert!(try_type_over(&db, PROFILE, "einvoices", invoice, &[("VAT currency code", "CZK")]).await.is_err());
         for (category, expected) in [("O", "0.00"), ("S", "")] {
             let vat = insert(&db, PROFILE, "einvoice_vat", &[
                 ("Invoice", &invoice.to_string()), ("VAT category", category), ("Taxable amount", "20"),

@@ -6529,6 +6529,18 @@
         {
           "changes": {
             "allowed_values": {
+              "allow_empty": true,
+              "case_insensitive": false,
+              "values": [
+                "EUR"
+              ]
+            }
+          },
+          "column": "VAT currency code"
+        },
+        {
+          "changes": {
+            "allowed_values": {
               "allow_empty": false,
               "case_insensitive": false,
               "values": [
