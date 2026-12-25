@@ -200,6 +200,40 @@ fn export_writes_values_constants_and_repeats_and_omits_empty_data() {
 }
 
 #[test]
+fn export_can_append_child_rows_after_one_header_reference() {
+    let mut mapping = invoice_mapping();
+    mapping.nodes.push(node("cac:Ref/cbc:ID", value(1, "1")));
+    let repeat = Node {
+        direction: Direction::Export,
+        ..node("cac:Ref[2]", Source::Repeat {
+            via: None,
+            table: table(2, "invoice_lines"),
+            link: link(2, "1", "Invoice", table(1, "invoices")),
+        })
+    };
+    mapping.nodes.push(repeat.clone());
+    mapping.nodes.push(node("cac:Ref[2]/cbc:ID", value(2, "2")));
+    let template = Template::compile(&mapping).unwrap();
+    let mut record = invoice_record();
+    let references = record.children[&1].clone();
+    record.children.insert(2, references);
+    let xml = render(&template, &record).unwrap();
+    let document = parse(&xml).unwrap();
+    let ids = document.children.iter().filter(|node| node.name.local == "Ref")
+        .map(|node| node.children[0].text.as_str()).collect::<Vec<_>>();
+    assert_eq!(ids, ["FA-1", "Item A", "Item <B> & co"]);
+    let imported = extract(&template, &document).unwrap();
+    assert_eq!(imported.record.values["1"], "FA-1");
+    assert!(!imported.record.children.contains_key(&2));
+
+    let mut gap = invoice_mapping();
+    gap.nodes.push(repeat);
+    assert!(Template::compile(&gap).is_err());
+    mapping.nodes.push(node("cac:Ref[3]/cbc:ID", value(1, "2")));
+    assert!(Template::compile(&mapping).is_err());
+}
+
+#[test]
 fn import_reads_back_what_export_wrote() {
     let template = Template::compile(&invoice_mapping()).unwrap();
     let extracted = extract(&template, &parse(INVOICE_XML).unwrap()).unwrap();
