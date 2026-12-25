@@ -203,12 +203,8 @@ impl Eval<'_, '_> {
         if ask.suggest_next {
             let table = need(&column.ok_or_else(invalid)?.table)?.id;
             value = Some(self.number(table, need(&mapping)?, value).await?);
-        } else if value.is_none() {
-            value = ask
-                .initial
-                .as_ref()
-                .map(|v| input(v, mapping.as_ref()))
-                .transpose()?;
+        } else if value.is_none() && let Some(initial) = &ask.initial {
+            value = Some(self.value(initial, column).await?);
         }
         let value = value.unwrap_or(Cell::Empty);
         let value = if let Some(c) = &mapping {
@@ -240,6 +236,17 @@ impl Eval<'_, '_> {
         Ok(values)
     }
 
+    async fn meets(&mut self, conditions: &[api::Condition]) -> Result<bool> {
+        let tests = super::sources::conditions(self.store, conditions).await?;
+        Ok(tests.iter().all(|(id, allowed)| {
+            self.root
+                .cells
+                .get(id)
+                .or_else(|| self.source.cells.get(id))
+                .is_some_and(|v| allowed.iter().any(|a| a.same_value(v)))
+        }))
+    }
+
     pub async fn find(
         &mut self,
         table: i64,
@@ -248,14 +255,7 @@ impl Eval<'_, '_> {
     ) -> Result<Matches> {
         let mut result = Matches::default();
         for test in find {
-            let conditions = super::sources::conditions(self.store, &test.only_when).await?;
-            if !conditions.iter().all(|(id, allowed)| {
-                self.root
-                    .cells
-                    .get(id)
-                    .or_else(|| self.source.cells.get(id))
-                    .is_some_and(|v| allowed.iter().any(|a| a.same_value(v)))
-            }) {
+            if !self.meets(&test.only_when).await? {
                 continue;
             }
             let values = self.pairs(&test.pairs).await?;
@@ -292,6 +292,9 @@ impl Eval<'_, '_> {
     ) -> BoxFuture<'v, Result<Cell>> {
         Box::pin(async move {
             use api::value::Kind::*;
+            if !self.meets(&value.only_when).await? {
+                return Ok(Cell::Empty);
+            }
             Ok(match need(&value.kind)? {
                 Source(c) => {
                     if need(&c.table)?.id == self.root.table {

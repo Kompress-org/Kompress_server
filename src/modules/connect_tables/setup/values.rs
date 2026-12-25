@@ -129,12 +129,21 @@ pub(super) struct Scope<'a> {
     pub current: i64,
     pub rows: HashMap<String, api::Table>,
     pub asks: HashMap<String, (api::Ask, Type)>,
+    pub in_initial: bool,
 }
 
 impl Scope<'_> {
+    fn source_column(&self, column: &api::Column) -> Result<&StoredColumn, Status> {
+        let table = require(&column.table)?.id;
+        if table != self.current && table != self.source {
+            return Err(problem("server-connect-reference", &column.name));
+        }
+        self.catalog.column(column, table)
+    }
+
     pub fn conditions(&self, items: &[api::Condition]) -> Result<(), Status> {
         for item in items {
-            let column = self.catalog.column(require(&item.column)?, self.source)?;
+            let column = self.source_column(require(&item.column)?)?;
             if item.values.is_empty() {
                 return Err(invalid());
             }
@@ -190,15 +199,10 @@ impl Scope<'_> {
         expected: Option<&Type>,
         name: &str,
     ) -> Result<Type, Status> {
+        self.conditions(&expr.only_when)?;
         let kind = require(&expr.kind)?;
         let ty = match kind {
-            Kind::Source(column) => {
-                let table = require(&column.table)?.id;
-                if table != self.current && table != self.source {
-                    return Err(problem("server-connect-reference", &column.name));
-                }
-                Type::from(self.catalog.column(column, table)?)
-            }
+            Kind::Source(column) => Type::from(self.source_column(column)?),
             Kind::Row(key) => Type::link(self.rows.get(key).ok_or_else(|| key_error(key))?),
             Kind::Lookup(lookup) => {
                 let table = require(&lookup.table)?;
@@ -215,18 +219,19 @@ impl Scope<'_> {
             }
             Kind::Fixed(value) => Type::literal(value, expected, name)?,
             Kind::Ask(ask) => {
-                if ask.key.trim().is_empty() {
+                let ask = ask.as_ref();
+                if self.in_initial || ask.key.trim().is_empty() {
                     return Err(invalid());
                 }
-                let initial = ask
-                    .initial
-                    .as_ref()
-                    .map(|value| Type::literal(value, expected, name))
-                    .transpose()?;
+                let initial = if let Some(value) = &ask.initial {
+                    self.in_initial = true;
+                    let result = self.value(value, expected, name);
+                    self.in_initial = false;
+                    Some(result?)
+                } else {
+                    None
+                };
                 let t = expected.or(initial.as_ref()).ok_or_else(invalid)?;
-                if let Some(value) = &initial {
-                    value.fits(t, name)?;
-                }
                 if ask.suggest_next
                     && !matches!(
                         t.storage()?,

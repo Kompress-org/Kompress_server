@@ -102,7 +102,10 @@ impl Plan {
         doc.check_owner()?;
         let mut plan = Plan::default();
         plan.review.display = doc.summary.display.clone();
-        plan.review.complete = doc.summary.rows > doc.summary.linked + doc.summary.left_out;
+        if lock && doc.summary.rows == doc.summary.linked + doc.summary.left_out {
+            return Err(missing());
+        }
+        plan.review.complete = true;
         let mut answers = HashMap::new();
         for answer in &request.answers {
             if answers
@@ -145,7 +148,9 @@ impl Plan {
                     }
                     row.questions = eval.questions;
                     plan.review.complete &= !row.questions.iter().any(|q| q.missing)
-                        && !row.targets.iter().any(|t| t.needs_choice);
+                        && !row.targets.iter().any(|t| {
+                            t.needs_choice || t.cells.iter().any(|cell| cell.missing)
+                        });
                 }
                 plan.review.rows.push(row);
             }
@@ -329,7 +334,14 @@ impl Plan {
             return Ok(out);
         }
         let mut values = Values::new();
-        for pair in &target.pairs {
+        // A remembered choice supplies a link. Its fields describe a new
+        // row only, never edits to a row picked from the catalogue.
+        let pairs = if target.remember.is_some() && old.is_some() {
+            &[][..]
+        } else {
+            target.pairs.as_slice()
+        };
+        for pair in pairs {
             let column = need(&pair.column)?;
             let mapping = relation.column(column.id)?;
             let expr = need(&pair.value)?;
@@ -351,17 +363,16 @@ impl Plan {
                 .iter()
                 .any(|a| a.target == target.key && a.row == out.row && a.column == column.id);
             let (state, write) = change(before.as_ref(), &after, ticked, total);
-            if write
-                && after.is_empty()
-                && (relation.required.contains(&column.id)
-                    || old.is_none() && matches!(expr.kind, Some(api::value::Kind::Lookup(_))))
-            {
-                self.review.complete = false;
-            }
+            let empty = if write {
+                after.is_empty()
+            } else {
+                before.as_ref().is_none_or(Cell::is_empty)
+            };
             let mut cell = api::Cell {
                 column: Some(column.clone()),
                 state: state.into(),
                 accepted: write && state == api::CellState::Different,
+                missing: empty && relation.required.contains(&column.id),
                 before: before.as_ref().map(Cell::to_proto),
                 after: Some(after.to_proto()),
                 ..Default::default()

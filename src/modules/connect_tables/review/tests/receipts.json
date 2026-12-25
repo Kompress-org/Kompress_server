@@ -47,7 +47,7 @@
             {"column": {"name": "Card"}, "value": {"kind": {"Row": "card"}}},
             {"column": {"name": "Quantity"}, "value": {"kind": {"Multiply": {
               "left": {"kind": {"Source": {"table": {"name": "review_lines", "global": true}, "name": "Quantity"}}},
-              "right": {"kind": {"Ask": {"key": "pieces", "initial": {"kind": {"Decimal": "1"}}}}}
+              "right": {"kind": {"Ask": {"key": "pieces", "initial": {"kind": {"Fixed": {"kind": {"Decimal": "1"}}}}}}}
             }}}}
           ]
         }

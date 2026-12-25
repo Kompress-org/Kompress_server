@@ -117,6 +117,7 @@ fn pairs(
 }
 
 fn value(expr: &mut api::Value, source: &api::Table, f: &mut Visitor<'_>) -> Result<(), Status> {
+    conditions(&mut expr.only_when, source, f)?;
     match expr.kind.as_mut().ok_or_else(invalid)? {
         Kind::Source(column) => f(Reference::Column(column), Role::Existing)?,
         Kind::Multiply(op) | Kind::Divide(op) => {
@@ -140,7 +141,12 @@ fn value(expr: &mut api::Value, source: &api::Table, f: &mut Visitor<'_>) -> Res
             column(&mut child.column, table, Role::Existing, f)?;
             matches(&mut child.find, table, source, f)?;
         }
-        Kind::Ask(_) | Kind::Row(_) | Kind::Fixed(_) => {}
+        Kind::Ask(ask) => {
+            if let Some(initial) = &mut ask.initial {
+                value(initial, source, f)?;
+            }
+        }
+        Kind::Row(_) | Kind::Fixed(_) => {}
     }
     Ok(())
 }

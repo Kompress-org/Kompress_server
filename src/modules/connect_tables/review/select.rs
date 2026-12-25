@@ -168,6 +168,7 @@ impl Eval<'_, '_> {
                 pick.candidates.extend(found.rows.keys().copied());
                 pick.needs_choice = pick.row.is_none()
                     && (!pick.candidates.is_empty()
+                        || t.remember.is_some()
                         || !t.can_create
                         || main && choice == Choice::Link);
             }

@@ -24,6 +24,7 @@ pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes,
         current: source.id,
         rows: HashMap::new(),
         asks: HashMap::new(),
+        in_initial: false,
     };
     scope.conditions(&def.conditions)?;
     let mut sources = HashSet::from([source.id]);
