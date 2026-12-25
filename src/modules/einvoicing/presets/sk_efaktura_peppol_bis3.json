@@ -6453,7 +6453,7 @@
           "column": "Counted amount",
           "description": "",
           "enforcement": "strict",
-          "script": "(let ((kind (steel_get_column \"Type code\")) (total (steel_get_column \"Tax inclusive total\"))) (if (equal? kind \"384\") (money-mul total 0) (if (or (equal? kind \"381\") (equal? kind \"396\") (equal? kind \"261\")) (money-mul total -1) total)))"
+          "script": "(if (equal? (steel_get_column \"Type code\") \"384\") (money-mul (steel_get_column \"Tax inclusive total\") 0) (if (or (equal? (steel_get_column \"Type code\") \"381\") (equal? (steel_get_column \"Type code\") \"396\") (equal? (steel_get_column \"Type code\") \"261\")) (money-mul (steel_get_column \"Tax inclusive total\") -1) (steel_get_column \"Tax inclusive total\")))"
         }
       ],
       "unique_groups": [
@@ -7103,7 +7103,7 @@
           "column": "Counted amount",
           "description": "",
           "enforcement": "overridable",
-          "script": "(let ((kind (steel_get_column \"Type code\")) (total (steel_get_column \"Tax inclusive total\"))) (if (equal? kind \"384\") (if (equal? (steel_get_column \"Seller country\") \"SK\") (money-mul total 0) (void)) (if (or (equal? kind \"381\") (equal? kind \"396\") (equal? kind \"261\")) (money-mul total -1) total)))"
+          "script": "(if (equal? (steel_get_column \"Type code\") \"384\") (if (equal? (steel_get_column \"Seller country\") \"SK\") (money-mul (steel_get_column \"Tax inclusive total\") 0) void) (if (or (equal? (steel_get_column \"Type code\") \"381\") (equal? (steel_get_column \"Type code\") \"396\") (equal? (steel_get_column \"Type code\") \"261\")) (money-mul (steel_get_column \"Tax inclusive total\") -1) (steel_get_column \"Tax inclusive total\")))"
         }
       ],
       "unique_groups": [
