@@ -92,7 +92,13 @@ pub(super) async fn attempt(
     who: &str,
     w: &Writer,
 ) -> Result<api::Result> {
-    let mut batch = service.batch().await?;
+    // A speculative write has its own queue. Never publish its row effects.
+    let (silent, _discarded) = tokio::sync::mpsc::channel(1);
+    let preview = grpc::Service {
+        db: service.db.clone(),
+        indexer: silent,
+    };
+    let mut batch = if r.apply { service } else { &preview }.batch().await?;
     let conn = batch.connection();
     let schema = grpc::enabled(conn, &r.profile).await?;
     let s = blueprint::capture(conn, schema, Mode::Resolve)
@@ -100,6 +106,7 @@ pub(super) async fn attempt(
         .ok_or_else(invalid)?;
     let c = Catalog::load(conn, &r.profile).await?;
     let a = Action::try_from(r.action).map_err(|_| invalid())?;
+    let book = a == Action::Book || (a == Action::Pay && r.book);
     let mut reads = HashSet::new();
     let mut writes = vec![];
     let mut access = |tables: &[&str], ops: &[&'static str]| -> Result<()> {
@@ -114,18 +121,6 @@ pub(super) async fn attempt(
     };
     use action::{DELETE, INSERT, UPDATE};
     match a {
-        Action::Pair => {
-            access(&[PAIRS], &[INSERT])?;
-            access(
-                &[PARTIES],
-                if r.party == 0 && r.apply {
-                    &[INSERT]
-                } else {
-                    &[]
-                },
-            )?;
-            reads.insert(need(&s.firms)?.id);
-        }
         Action::Create
         | Action::Advance
         | Action::Refill
@@ -170,11 +165,11 @@ pub(super) async fn attempt(
                 reads.insert(need(&s.firms)?.id);
             }
         }
-        Action::Dashboard | Action::Available => {
+        Action::Dashboard | Action::Order | Action::Available => {
             access(
                 &[
                     SENT, RECEIVED, DOCS, PAYMENTS, BOOKINGS, ORDERS, GOODS, INLINES, REFS, PAIRS,
-                    PARTIES, RULES,
+                    PARTIES, RULES, ITEMS,
                 ],
                 &[],
             )?;
@@ -226,32 +221,49 @@ pub(super) async fn attempt(
             reads.insert(need(&s.items)?.id);
             writes.extend(b.refs.targets.into_iter().map(|t| (t, INSERT)));
         }
-        Action::Book | Action::Undo => {
-            let op = if a == Action::Book { INSERT } else { DELETE };
-            access(&[BOOKINGS, ENTRIES], &[op])?;
-            if a == Action::Book {
-                access(&[SENT, RECEIVED, DOCS, PAYMENTS], &[])?;
-            }
-            let target = need(&s.entries)?.id;
-            reads.insert(target);
-            writes.push((target, op));
-            if a == Action::Book {
-                for m in s
-                    .mappings
-                    .iter()
-                    .filter(|m| m.purpose() == api::Purpose::Booking)
-                {
-                    let mut b = c.binder(Mode::Resolve);
-                    b.mapping(&mut need(&m.mapping)?.clone())?;
-                    reads.extend(b.refs.tables);
-                }
-            }
+        Action::Book => {}
+        Action::Undo => {
+            access(&[BOOKINGS, ENTRIES], &[DELETE])?;
+            let id = need(&s.entries)?.id;
+            reads.insert(id);
+            writes.push((id, DELETE));
         }
-        Action::AddRate => access(&[RULES], &[INSERT])?,
         _ => return Err(invalid()),
     }
+    let mut out = api::Result::default();
+    if book {
+        for name in [
+            SENT,
+            RECEIVED,
+            DOCS,
+            PAYMENTS,
+            PARTIES,
+            REFS,
+            "received_references",
+            "received_vat_totals",
+            "received_vat",
+            BOOKINGS,
+            ENTRIES,
+        ] {
+            reads.insert(c.get(&role(name))?.id);
+        }
+        for name in accounts::TEMPLATES {
+            let id = c.get(&table(name, false))?.id;
+            crate::auth::rbac::authorize_catalogue_on(conn, who, id, action::READ).await?;
+        }
+        for id in [
+            need(&s.entries)?.id,
+            c.get(&role(BOOKINGS))?.id,
+            c.get(&role(ENTRIES))?.id,
+        ] {
+            writes.push((id, INSERT));
+        }
+    }
     let data = match c.snapshot(conn, who, &reads, &writes).await {
-        Err(e) if a == Action::Dashboard && e.code() == tonic::Code::PermissionDenied => {
+        Err(e)
+            if matches!(a, Action::Dashboard | Action::Order)
+                && e.code() == tonic::Code::PermissionDenied =>
+        {
             // A year reader can still see the order list and its own live
             // projections. No underlying invoice records are loaded here.
             let links = c.get(&role(ORDERS))?.id;
@@ -262,6 +274,9 @@ pub(super) async fn attempt(
         }
         other => other?,
     };
+    if book {
+        out.chart = accounts::chart(&c, conn, who).await?;
+    }
     let mut x = Run {
         c,
         data,
@@ -269,7 +284,7 @@ pub(super) async fn attempt(
         r,
         w,
         action: a,
-        out: Default::default(),
+        out,
         plan: Plan::default(),
     };
     match a {
@@ -278,29 +293,21 @@ pub(super) async fn attempt(
         | Action::Refill
         | Action::Differences
         | Action::Discard => invoice::run(&mut x, &mut batch, who).await?,
-        Action::Dashboard | Action::Available => documents::dashboard(&mut x)?,
+        Action::Dashboard | Action::Order | Action::Available => documents::dashboard(&mut x)?,
         Action::Take => documents::take(&mut x)?,
         Action::AddParty => documents::add_party(&mut x, &mut batch).await?,
-        Action::Pay | Action::Offset => documents::pay(&mut x)?,
+        Action::Pay | Action::Offset => {
+            documents::pay(&mut x)?;
+            if book {
+                booking::run(&mut x, &mut batch).await?;
+            }
+        }
         Action::Receive => receive::run(&mut x)?,
         Action::Book | Action::Undo => booking::run(&mut x, &mut batch).await?,
-        Action::Pair => firms::pair(&mut x)?,
-        Action::AddRate => {
-            let rate = common::decimal::parse_decimal_exact(&r.rate).map_err(|_| invalid())?;
-            x.add(
-                RULES,
-                &[
-                    (
-                        "Name",
-                        text(format!("{} % {} {}", r.rate, r.category, r.reason).trim()),
-                    ),
-                    ("Rate", Cell::Decimal(rate)),
-                    ("VAT category", text(&r.category)),
-                    ("Exemption reason", text(&r.reason)),
-                ],
-            )?;
-        }
         _ => return Err(invalid()),
+    }
+    if !x.out.missing.is_empty() {
+        return Ok(x.out);
     }
     if x.out.preview.is_none() {
         x.finish(&mut batch, &[]).await?;

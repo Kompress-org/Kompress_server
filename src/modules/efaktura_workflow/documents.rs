@@ -296,10 +296,18 @@ pub(super) fn pay(x: &mut Run<'_>) -> Result<()> {
         let Cell::Money(balance) = x.value(target, "Unpaid")? else {
             return Err(invalid());
         };
+        let number = if x.value(target, "Sent")?.is_empty() {
+            x.value(target, "Received Number")?
+        } else {
+            x.value(target, "Sent Number")?
+        };
         if m.amount().is_zero()
             || m.amount().is_sign_negative() != balance.amount().is_sign_negative()
         {
-            return Err(invalid());
+            return Err(problem("server-wf-sign", number));
+        }
+        if m.amount().abs() > balance.amount().abs() {
+            return Err(problem("server-wf-balance", number));
         }
         x.add(
             PAYMENTS,
@@ -309,6 +317,7 @@ pub(super) fn pay(x: &mut Run<'_>) -> Result<()> {
                 ("Date", Cell::Temporal(date.to_string())),
                 ("Year", text(&r.profile)),
                 ("Note", text(&r.note)),
+                ("Offset", Cell::Boolean(x.action == Action::Offset)),
             ],
         )?;
     }

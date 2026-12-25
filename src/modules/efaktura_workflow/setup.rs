@@ -128,6 +128,7 @@ fn definitions(p: &str, s: &api::Settings) -> Result<Vec<Definition>> {
                 required(money("Amount", true)),
                 required(field("Year", "text")),
                 field("Note", "text"),
+                field("Offset", "boolean"),
             ],
             &[],
         ),
