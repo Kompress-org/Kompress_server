@@ -36,13 +36,6 @@ fn set(c: &Catalog, row: &mut Planned, key: &str, v: Cell) -> Result<()> {
         .insert(c.field(&column(need(&row.table)?, key))?.id, v);
     Ok(())
 }
-fn existing(x: &Run<'_>) -> Result<Vec<Record>> {
-    let mut rows = vec![x.row(SENT, x.r.sent)?.clone()];
-    for child in [VAT, LINES, ACCOUNTS, REFS] {
-        rows.extend(x.linked(child, "Invoice", x.r.sent)?.into_iter().cloned());
-    }
-    Ok(rows)
-}
 fn add_part(x: &mut Run<'_>, vat: Planned, base: IsoMoney, deduct: bool) -> Result<()> {
     let vat = x.plan.push(vat, true);
     let n = x
@@ -105,7 +98,12 @@ pub(super) fn document(
         ],
     )
 }
-pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>, who: &str) -> Result<()> {
+pub(super) async fn run(
+    x: &mut Run<'_>,
+    b: &mut RowBatch<'_>,
+    who: &str,
+    children: &[draft::Child],
+) -> Result<()> {
     let r = x.r;
     let creating = matches!(x.action, Action::Create | Action::Advance);
     let mut current = vec![];
@@ -125,7 +123,11 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>, who: &str) -> Res
             .copied()
             .ok_or_else(invalid)?;
         docs.push(doc.clone());
-        current = existing(x)?;
+        current = if x.action == Action::Discard {
+            draft::family(x, children)?
+        } else {
+            draft::mapped(x)?
+        };
         if x.action != Action::Differences
             && status(x.value(&current[0], "Status")?)? != Status::Draft
         {
@@ -139,7 +141,10 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>, who: &str) -> Res
         if x.action == Action::Discard {
             current.push(order.clone());
             current.push(doc.clone());
-            let refs = current.iter().collect::<Vec<_>>();
+            if !creating {
+        draft::preserve(x, &current)?;
+    }
+    let refs = current.iter().collect::<Vec<_>>();
             return x.finish(b, &refs).await;
         }
     }
@@ -204,7 +209,7 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>, who: &str) -> Res
     }
     let own = x.own()?;
     let seller = x.row(PARTIES, own)?;
-    let iban = starter::iban(&x.s)
+    let iban = r.iban.clone().or_else(|| starter::iban(&x.s))
         .map(text)
         .unwrap_or(x.value(seller, "Ucet")?);
     let mut currency = x.value(seller, "Currency code")?.to_string();
@@ -232,6 +237,8 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>, who: &str) -> Res
     }
     let number = if !r.number.is_empty() {
         r.number.clone()
+    } else if !creating {
+        x.value(&current[0], "Number")?.to_string()
     } else if advance || stored.is_empty() {
         sequence.next()?
     } else {
@@ -262,6 +269,10 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>, who: &str) -> Res
     } else {
         r.due.parse().map_err(|_| invalid())?
     };
+    let tax_date = match r.tax_date.as_deref() {
+        Some(date) => date.parse().map_err(|_| invalid())?,
+        None => delivery,
+    };
     draft.number = number.clone();
     draft.date = date.to_string();
     draft.delivery = delivery.to_string();
@@ -274,7 +285,7 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>, who: &str) -> Res
                 for (field, v) in [
                     ("Issue date", date),
                     ("Delivery date", delivery),
-                    ("Tax point date", delivery),
+                    ("Tax point date", tax_date),
                     ("Due date", due),
                 ] {
                     set(&x.c, row, field, Cell::Temporal(v.to_string()))?;
@@ -329,26 +340,30 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>, who: &str) -> Res
         }
     } else {
         let mut requested = r.deduct.iter().copied().collect::<BTreeSet<_>>();
+        let mut retained = BTreeSet::new();
         if !creating {
             for reference in x.linked(REFS, "Invoice", r.sent)? {
                 if x.value(reference, "Purpose")? == text("advance")
                     && let Some(id) = x.value(reference, "Original invoice")?.link_id()
                 {
+                    retained.insert(id);
                     requested.insert(id);
                 }
             }
         }
         let mut deduct = vec![];
         for d in x.rows(DOCS)? {
-            if x.value(d, "Origin")? != text(&origin) {
-                continue;
-            }
             let Some(id) = x.value(d, "Sent")?.link_id() else {
                 continue;
             };
             let a = x.row(SENT, id)?;
+            if !retained.contains(&id)
+                && (x.value(d, "Origin")? != text(&origin)
+                    || !x.value(a, "Buyer")?.same_value(&party))
+            {
+                continue;
+            }
             if x.value(a, "Type code")? != text("388")
-                || !x.value(a, "Buyer")?.same_value(&party)
                 || x.value(a, "Seller")?.link_id() != Some(own)
                 || status(x.value(a, "Status")?)? != Status::Issued
             {

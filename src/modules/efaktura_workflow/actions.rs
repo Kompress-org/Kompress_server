@@ -106,6 +106,11 @@ pub(super) async fn attempt(
         .ok_or_else(invalid)?;
     let c = Catalog::load(conn, &r.profile).await?;
     let a = Action::try_from(r.action).map_err(|_| invalid())?;
+    let children = if a == Action::Discard {
+        draft::children(&c, conn).await?
+    } else {
+        vec![]
+    };
     let book = a == Action::Book || (a == Action::Pay && r.book);
     let mut reads = HashSet::new();
     let mut writes = vec![];
@@ -132,7 +137,11 @@ pub(super) async fn attempt(
                 Action::Refill => &[UPDATE, INSERT, DELETE],
                 _ => &[INSERT],
             };
-            access(&[SENT, LINES, VAT, ACCOUNTS, REFS], edit)?;
+            if a == Action::Discard {
+                access(&[SENT], edit)?;
+            } else {
+                access(&[SENT, LINES, VAT, ACCOUNTS, REFS], edit)?;
+            }
             access(
                 &[ORDERS, DOCS],
                 match a {
@@ -224,6 +233,10 @@ pub(super) async fn attempt(
         }
         _ => return Err(invalid()),
     }
+    for child in &children {
+        reads.insert(child.table);
+        writes.push((child.table, DELETE));
+    }
     let mut out = api::Result::default();
     if book {
         for name in [
@@ -290,7 +303,7 @@ pub(super) async fn attempt(
         | Action::Advance
         | Action::Refill
         | Action::Differences
-        | Action::Discard => invoice::run(&mut x, &mut batch, who).await?,
+        | Action::Discard => invoice::run(&mut x, &mut batch, who, &children).await?,
         Action::Dashboard | Action::Order | Action::Available => documents::dashboard(&mut x)?,
         Action::Take => documents::take(&mut x)?,
         Action::AddParty => documents::add_party(&mut x, &mut batch).await?,
