@@ -26,167 +26,236 @@ fn suggest(x: &Run<'_>, sent: i64) -> Result<i64> {
     }
     Ok(0)
 }
-pub(super) fn dashboard(x: &mut Run<'_>) -> Result<()> {
-    let mut states = Vec::new();
-    let mut parties = vec![];
-    let starter = need(&x.s.starter)?;
-    for order in x.data.rows(need(&x.s.orders)?.id)? {
-        let label = order
-            .read(
-                starter
-                    .sales_reference
-                    .as_ref()
-                    .unwrap_or(need(&starter.number)?),
-            )?
+fn order_details(x: &Run<'_>, state: &mut State) -> Result<()> {
+    let order = x.data.row(need(&x.s.orders)?.id, state.order)?;
+    let fields = need(&x.s.starter)?;
+    state.order_number = order
+        .read(
+            fields
+                .sales_reference
+                .as_ref()
+                .unwrap_or(need(&fields.number)?),
+        )?
+        .to_string();
+    state.order_date = order.read(need(&fields.date)?)?.to_string();
+    if let Some(buyer) = order.read(need(&fields.buyer)?)?.link_id()
+        && let Some(name) = &fields.firm_name
+    {
+        state.firm = x
+            .data
+            .row(need(&x.s.firms)?.id, buyer)?
+            .read(name)?
             .to_string();
-        if !x
-            .linked(ORDERS, "Order", order.id)?
+    }
+    Ok(())
+}
+fn number(x: &Run<'_>, doc: &Record) -> Result<Cell> {
+    x.value(
+        doc,
+        if x.value(doc, "Sent")?.is_empty() {
+            "Received Number"
+        } else {
+            "Sent Number"
+        },
+    )
+}
+fn payments(x: &Run<'_>, doc: &Record, s: &mut State) -> Result<()> {
+    s.payable = amount(x.value(doc, "To pay")?);
+    s.paid = amount(x.value(doc, "Paid")?);
+    s.unpaid = amount(x.value(doc, "Unpaid")?);
+    s.book_payment = !x.s.templates.is_empty();
+    for row in x.linked(PAYMENTS, "Document", doc.id)? {
+        let year = x.value(row, "Year")?.to_string();
+        let booking = x
+            .linked(BOOKINGS, "Payment", row.id)?
+            .first()
+            .map_or(0, |r| r.id);
+        s.payments.push(api::Payment {
+            id: row.id,
+            date: x.value(row, "Date")?.to_string(),
+            amount: amount(x.value(row, "Amount")?),
+            booking,
+            bookable: year == x.r.profile
+                && booking == 0
+                && x.value(row, "Offset")? != Cell::Boolean(true),
+            year,
+        });
+    }
+    let Cell::Money(balance) = x.value(doc, "Unpaid")? else {
+        return Ok(());
+    };
+    if balance.amount().is_zero() {
+        return Ok(());
+    }
+    let today = jiff::Zoned::now()
+        .in_tz(&x.w.timezone)
+        .map_err(|_| invalid())?
+        .date();
+    s.late = s
+        .due
+        .parse::<jiff::civil::Date>()
+        .is_ok_and(|due| due < today);
+    let firm = x.value(doc, "Firm")?;
+    for other in x.rows(DOCS)? {
+        if other.id == doc.id || firm.is_empty() || !x.value(other, "Firm")?.same_value(&firm) {
+            continue;
+        }
+        let Cell::Money(remaining) = x.value(other, "Unpaid")? else {
+            continue;
+        };
+        if remaining.currency() != balance.currency()
+            || remaining.amount().is_zero()
+            || remaining.amount().is_sign_negative() == balance.amount().is_sign_negative()
+        {
+            continue;
+        }
+        if let Some(sent) = x.value(other, "Sent")?.link_id()
+            && status(x.value(x.row(SENT, sent)?, "Status")?)? != Status::Issued
+        {
+            continue;
+        }
+        let signed = if balance.amount().abs() <= remaining.amount().abs() {
+            balance
+        } else {
+            IsoMoney::from_decimal(-*remaining.amount(), remaining.currency())
+        };
+        s.offsets.push(api::Document {
+            id: other.id,
+            number: number(x, other)?.to_string(),
+            year: x.value(other, "Year")?.to_string(),
+            counted: Some(money_to_proto(&signed)),
+            ..Default::default()
+        });
+    }
+    Ok(())
+}
+pub(super) fn dashboard(x: &mut Run<'_>) -> Result<()> {
+    let mut states = vec![];
+    let single = x.action == Action::Order;
+    for order in x.data.rows(need(&x.s.orders)?.id)? {
+        if single && order.id != x.r.order {
+            continue;
+        }
+        if x.linked(ORDERS, "Order", order.id)?
             .iter()
             .any(|r| matches!(x.value(r, "Final"), Ok(Cell::Integer(1))))
         {
-            states.push(State {
-                order: order.id,
-                label,
-                phase: Phase::NewOrder.into(),
-                next: Next::Make.into(),
-                ..Default::default()
-            });
+            continue;
         }
+        let mut state = State {
+            order: order.id,
+            phase: Phase::NewOrder.into(),
+            next: Next::Make.into(),
+            ..Default::default()
+        };
+        order_details(x, &mut state)?;
+        states.push(state);
     }
+    let own = x.own()?;
     for (t, key, sent) in [(SENT, "Sent", true), (RECEIVED, "Received", false)] {
         for row in x.rows(t)? {
-            let mut state = State {
-                label: x.value(row, "Number")?.to_string(),
-                ..Default::default()
-            };
+            let mut s = State::default();
             if sent {
-                state.sent = row.id;
-                state.status = x.value(row, "Status")?.to_string();
-                state.advance = x.value(row, "Type code")? == text("388");
+                s.sent = row.id;
+                s.status = x.value(row, "Status")?.to_string();
                 if let Some(order) = x.linked(ORDERS, "Sent", row.id)?.first() {
-                    state.final_invoice = matches!(x.value(order, "Final")?, Cell::Integer(1));
-                    state.order = x.value(order, "Order")?.link_id().unwrap_or_default();
+                    s.final_invoice = x.value(order, "Final")? == Cell::Integer(1);
+                    s.order = x.value(order, "Order")?.link_id().unwrap_or_default();
                 }
             } else {
-                state.received = row.id;
+                s.received = row.id;
+            }
+            if single && (!s.final_invoice || s.order != x.r.order) {
+                continue;
+            }
+            if s.order > 0 {
+                order_details(x, &mut s)?;
+            }
+            let code = x.value(row, "Type code")?.to_string();
+            s.label = x.value(row, "Number")?.to_string();
+            s.date = x.value(row, "Issue date")?.to_string();
+            s.due = x.value(row, "Due date")?.to_string();
+            s.tax_date = x.value(row, "Tax point date")?.to_string();
+            s.advance = code == "388";
+            s.credit = booking::credit(&code);
+            s.correction = code == "384";
+            s.debit = matches!(code.as_str(), "383" | "80");
+            s.total = amount(x.value(row, "Counted amount")?)
+                .or(amount(x.value(row, "Tax inclusive total")?));
+            let party = if x.value(row, "Seller")?.link_id() == Some(own) {
+                "Buyer"
+            } else {
+                "Seller"
+            };
+            if s.firm.is_empty() {
+                s.firm = if let Some(id) = x.value(row, party)?.link_id() {
+                    x.value(x.row(PARTIES, id)?, "Nazov")?.to_string()
+                } else {
+                    x.value(row, &format!("{party} name"))?.to_string()
+                };
             }
             let Some(doc) = x.linked(DOCS, key, row.id)?.first().copied() else {
-                stage(&mut state, Phase::Unclaimed, Next::Claim);
+                stage(&mut s, Phase::Unclaimed, Next::Claim);
                 if sent {
-                    state.order = suggest(x, row.id)?
-                }
-                states.push(state);
-                continue;
-            };
-            state.document = doc.id;
-            state.year = x.value(doc, "Year")?.to_string();
-            let local = x.value(doc, "Year")? == text(&x.r.profile);
-            state.unpaid = amount(x.value(doc, "Unpaid")?);
-            for payment in x.linked(PAYMENTS, "Document", doc.id)? {
-                let booked = x
-                    .linked(BOOKINGS, "Payment", payment.id)?
-                    .first()
-                    .map_or(0, |r| r.id);
-                let value = amount(x.value(payment, "Amount")?).ok_or_else(invalid)?;
-                parties.push(api::Party {
-                    id: payment.id,
-                    name: format!(
-                        "{}  {}  {}",
-                        x.value(payment, "Date")?,
-                        value.amount,
-                        value.currency
-                    ),
-                    paired: booked,
-                });
-            }
-            state.payments = std::mem::take(&mut parties);
-            if !local {
-                state.order = 0;
-                stage(&mut state, Phase::Unpaid, Next::Payment);
-                if matches!(x.value(doc,"Unpaid")?,Cell::Money(m) if m.amount().is_zero()) {
-                    stage(&mut state, Phase::Paid, Next::Unspecified)
-                }
-                states.push(state);
-                continue;
-            }
-            if !sent {
-                for line in x.linked(INLINES, "Invoice", row.id)? {
-                    if x.linked(GOODS, "Line", line.id)?.is_empty() {
-                        state.lines.push(api::Party {
-                            id: line.id,
-                            name: x.value(line, "Item")?.to_string(),
-                            paired: 0,
-                        });
+                    s.order = suggest(x, row.id)?;
+                    if s.order > 0 {
+                        order_details(x, &mut s)?;
                     }
                 }
+                states.push(s);
+                continue;
+            };
+            if x.action == Action::Available {
+                continue;
             }
-            state.booking = x.linked(BOOKINGS, key, row.id)?.first().map_or(0, |r| r.id);
-            match if sent {
+            s.document = doc.id;
+            s.year = x.value(doc, "Year")?.to_string();
+            s.booking = x.linked(BOOKINGS, key, row.id)?.first().map_or(0, |b| b.id);
+            let local = s.year == x.r.profile;
+            let issued = if sent {
                 status(x.value(row, "Status")?)?
             } else {
                 Status::Issued
-            } {
-                Status::Draft | Status::Locked => stage(&mut state, Phase::Draft, Next::Open),
-                Status::Waiting => stage(&mut state, Phase::Waiting, Next::Unspecified),
-                Status::Refused => stage(&mut state, Phase::Refused, Next::Open),
-                Status::Issued if state.booking == 0 => {
-                    stage(&mut state, Phase::Issued, Next::Post)
-                }
-                Status::Issued if !state.lines.is_empty() => {
-                    stage(&mut state, Phase::Unreceived, Next::Stock)
-                }
-                Status::Issued if matches!(x.value(doc,"Unpaid")?,Cell::Money(m) if m.amount().is_zero()) => {
-                    stage(&mut state, Phase::Paid, Next::Unspecified)
-                }
-                Status::Issued => stage(&mut state, Phase::Unpaid, Next::Payment),
+            };
+            s.goods = local && !sent && !s.correction && receive::pending(x, row)?;
+            if issued == Status::Issued {
+                payments(x, doc, &mut s)?;
             }
-            states.push(state);
+            let settled = matches!(x.value(doc,"Unpaid")?,Cell::Money(m) if m.amount().is_zero());
+            let empty_correction = s.correction
+                && !matches!(x.value(row,"Counted amount")?,Cell::Money(m) if !m.amount().is_zero());
+            let offset = !s.offsets.is_empty();
+            match issued {
+                Status::Draft | Status::Locked => stage(&mut s, Phase::Draft, Next::Open),
+                Status::Unknown => stage(&mut s, Phase::Uncertain, Next::Open),
+                Status::Waiting => stage(&mut s, Phase::Waiting, Next::Unspecified),
+                Status::Refused => stage(&mut s, Phase::Refused, Next::Open),
+                Status::Issued if empty_correction => stage(&mut s, Phase::Paid, Next::Unspecified),
+                Status::Issued if local && s.booking == 0 => {
+                    stage(&mut s, Phase::Issued, Next::Post)
+                }
+                Status::Issued if s.goods => stage(&mut s, Phase::Unreceived, Next::Stock),
+                Status::Issued if settled => stage(&mut s, Phase::Paid, Next::Unspecified),
+                Status::Issued if s.credit => stage(
+                    &mut s,
+                    Phase::CreditDue,
+                    if offset { Next::SetOff } else { Next::Payment },
+                ),
+                Status::Issued => stage(&mut s, Phase::Unpaid, Next::Payment),
+            }
+            states.push(s);
         }
     }
-    let mut firms = vec![];
-    for f in x.data.rows(need(&x.s.firms)?.id)? {
-        let paired = x
-            .linked(PAIRS, "Firm", f.id)?
-            .first()
-            .map(|r| x.value(r, "eFaktúra firm"))
-            .transpose()?
-            .and_then(|v| v.link_id())
-            .unwrap_or_default();
-        let name = starter
-            .firm_name
-            .as_ref()
-            .map(|col| f.read(col))
-            .transpose()?
-            .map_or_else(|| f.id.to_string(), |v| v.to_string());
-        firms.push(api::Party {
-            id: f.id,
-            name,
-            paired,
-        });
-    }
-    let options = |table, key| {
-        x.rows(table)?
-            .iter()
-            .map(|r| {
-                Ok(api::Party {
-                    id: r.id,
-                    name: x.value(r, key)?.to_string(),
-                    paired: 0,
-                })
-            })
-            .collect::<Result<Vec<_>>>()
-    };
-    let rules = options(RULES, "Name")?;
-    let directory = options(PARTIES, "Nazov")?;
-    x.out.currency = x
-        .own()
-        .and_then(|id| x.value(x.row(PARTIES, id)?, "Currency code"))
-        .map(|v| v.to_string())
-        .unwrap_or_default();
-    x.out.directory = directory;
-    x.out.vat_rules = rules;
     x.out.states = states;
-    x.out.firms = firms;
+    if !single {
+        x.out.directory = x
+            .rows(PARTIES)?
+            .iter()
+            .map(|r| firms::choice(&x.c, r))
+            .collect::<Result<_>>()?;
+        x.out.vat_rules = prepare::rates(x)?;
+    }
+    x.out.currency = x.value(x.row(PARTIES, own)?, "Currency code")?.to_string();
     Ok(())
 }
 pub(super) fn take(x: &mut Run<'_>) -> Result<()> {
@@ -335,7 +404,7 @@ pub(super) fn year_view(
     for order in data.rows(need(&s.orders)?.id)? {
         let mut state = State {
             order: order.id,
-            label: order
+            order_number: order
                 .read(
                     starter
                         .sales_reference
@@ -357,13 +426,13 @@ pub(super) fn year_view(
             state.phase = match status(value)? {
                 Status::Draft | Status::Locked => Phase::Draft,
                 Status::Waiting => Phase::Waiting,
+                Status::Unknown => Phase::Uncertain,
                 Status::Issued => Phase::Issued,
                 Status::Refused => Phase::Refused,
             }
             .into();
-            let counted = amount(c.read(row, "Counted amount")?)
-                .map_or_else(String::new, |v| format!("{} {}", v.amount, v.currency));
-            state.label = format!("{} · {} · {}", state.label, c.read(row, "Number")?, counted);
+            state.total = amount(c.read(row, "Counted amount")?);
+            state.label = c.read(row, "Number")?.to_string();
         }
         out.states.push(state);
     }

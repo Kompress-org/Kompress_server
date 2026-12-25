@@ -264,7 +264,11 @@ pub(super) async fn attempt(
             let data = c
                 .snapshot(conn, who, &[links, need(&s.orders)?.id].into(), &[])
                 .await?;
-            return documents::year_view(&c, &s, &data, links);
+            let mut view = documents::year_view(&c, &s, &data, links)?;
+            if a == Action::Order {
+                view.states.retain(|v| v.order == r.order);
+            }
+            return Ok(view);
         }
         other => other?,
     };
