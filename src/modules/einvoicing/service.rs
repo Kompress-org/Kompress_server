@@ -116,12 +116,12 @@ pub(crate) async fn delete_channel(
 pub(super) async fn select_layout(
     connection: &mut PgConnection,
     schema: i64,
-    channel: &mut Channel,
+    channel: &Channel,
     record_id: i64,
     base: xml::service::Template,
-) -> Result<xml::service::Template, Status> {
+) -> Result<(storage::Layout, xml::service::Template), Status> {
     if channel.layouts.is_empty() {
-        return Ok(base);
+        return Ok((channel.primary_layout(), base));
     }
     let column = storage::type_column(&base)?;
     let source = crate::catalog::shared::table_source::load(&mut *connection, channel.table_id).await?;
@@ -133,20 +133,19 @@ pub(super) async fn select_layout(
     let Some(layout) = channel.layouts.iter().find(|layout| {
         code.as_ref().is_some_and(|code| layout.type_codes.contains(code))
     }) else {
-        return Ok(base);
+        return Ok((channel.primary_layout(), base));
     };
     let (_, template) = xml::service::mapping_on(connection, schema, &layout.mapping).await?;
     if template.scopes[0].table_id != channel.table_id || storage::type_column(&template)? != column {
         return Err(invalid_channel("The selected layout no longer uses the channel's header and type column."));
     }
-    channel.mapping.clone_from(&layout.mapping);
-    channel.format.clone_from(&layout.format);
-    Ok(template)
+    Ok((storage::Layout { mapping: layout.mapping.clone(), format: layout.format.clone() }, template))
 }
 
 struct Prepared {
     schema_id: i64,
     channel: Channel,
+    layout: storage::Layout,
     /// The table of the sent record.
     table_id: i64,
     source_table_ids: Vec<i64>,
@@ -161,7 +160,7 @@ struct Prepared {
 
 impl Prepared {
     fn same_submission(&self, other: &Self) -> bool {
-        self.channel == other.channel && self.schema_id == other.schema_id
+        self.channel == other.channel && self.layout == other.layout && self.schema_id == other.schema_id
             && self.table_id == other.table_id && self.record_id == other.record_id
             && self.source_table_ids == other.source_table_ids
             && self.xml == other.xml
@@ -228,7 +227,7 @@ async fn prepare(
     if operation == Operation::Send {
         storage::lock_channel(tx, schema_id, channel_name).await?;
     }
-    let mut channel = storage::load_channel(tx, schema_id, channel_name).await?;
+    let channel = storage::load_channel(tx, schema_id, channel_name).await?;
     let (_, template) = xml::service::mapping_on(tx, schema_id, &channel.mapping).await?;
     let root = &template.scopes[0];
     let freeze_state = match operation {
@@ -237,8 +236,8 @@ async fn prepare(
         Operation::Send => storage::lock_source(tx, root.table_id, record_id).await?.1,
     };
     let delivery = storage::record_delivery(tx, schema_id, root.table_id, record_id, true).await?;
-    let template = select_layout(tx, schema_id, &mut channel, record_id, template).await?;
-    let (_, format) = storage::load_format(tx, &channel.format).await?;
+    let (layout, template) = select_layout(tx, schema_id, &channel, record_id, template).await?;
+    let (_, format) = storage::load_format(tx, &layout.format).await?;
     let source_table_ids: Vec<_> = template.scopes.iter().flat_map(|scope| {
         std::iter::once(scope.table_id).chain(scope.linked.iter().map(|(_, table)| table.id))
     }).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
@@ -249,7 +248,7 @@ async fn prepare(
         if !storage::accepted(tx, schema_id, table, record, &channel).await? {
             checked.issues.push(Issue {
                 severity: Severity::Error,
-                path: channel.mapping.clone(),
+                path: layout.mapping.clone(),
                 message: crate::i18n::text("server-invoice-original-required"),
             });
             break;
@@ -263,6 +262,7 @@ async fn prepare(
     Ok(Prepared {
         schema_id,
         channel,
+        layout,
         table_id,
         source_table_ids,
         record_id,
@@ -429,6 +429,7 @@ pub(crate) async fn send_document(
             BeginDelivery {
                 sandbox: sandbox.unwrap_or(false),
                 channel,
+                layout: current.layout,
                 record_id,
                 schema_id: prepared.schema_id,
                 table_id: prepared.table_id,

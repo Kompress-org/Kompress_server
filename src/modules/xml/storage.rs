@@ -266,7 +266,11 @@ pub(super) async fn resolve_definition(
                 default: value,
             }
         } else if let Some(column) = column {
-            let scope = scope_table(&path.elements);
+            let scope = if path.parent && path.elements.len() >= 2 {
+                scope_table(&path.elements[..path.elements.len() - 2])
+            } else {
+                scope_table(&path.elements)
+            };
             Source::Column {
                 column: catalog.table(connection, scope).await?.column(&column)?,
                 default: value,

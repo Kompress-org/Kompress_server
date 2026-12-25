@@ -153,7 +153,17 @@ pub(crate) struct Channel {
     pub disabled: bool,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Layout {
+    pub mapping: String,
+    pub format: String,
+}
+
 impl Channel {
+    pub(super) fn primary_layout(&self) -> Layout {
+        Layout { mapping: self.mapping.clone(), format: self.format.clone() }
+    }
+
     /// Keep header placeholders, but only report credentials that have values.
     pub(crate) fn to_proto(&self, profile: &str) -> api::Channel {
         api::Channel {
@@ -592,6 +602,7 @@ pub(super) async fn lock_channel(
 pub(crate) struct BeginDelivery<'a> {
     pub sandbox: bool,
     pub channel: &'a Channel,
+    pub layout: Layout,
     pub schema_id: i64,
     pub table_id: i64,
     pub source_table_ids: &'a [i64],
@@ -826,8 +837,8 @@ pub(crate) async fn begin_delivery(
     .bind(key)
     .bind(serde_json::json!({
         "channel": delivery.channel.name,
-        "format": delivery.channel.format,
-        "mapping": delivery.channel.mapping,
+        "format": delivery.layout.format,
+        "mapping": delivery.layout.mapping,
         "draft_kinds": draft_kinds,
         "endpoint": delivery.channel.endpoint,
         "protocol": delivery.channel.protocol,
@@ -1075,6 +1086,9 @@ pub(super) async fn delivery_sources(
 
 #[derive(sqlx::FromRow)]
 struct DeliveryRow {
+    schema_id: i64,
+    source_table_id: i64,
+    mapping: String,
     draft_kinds: sqlx::types::Json<Vec<api::DraftKind>>,
     sandbox: bool,
     tracking: Option<Vec<u8>>,
@@ -1112,7 +1126,8 @@ pub(crate) async fn deliveries(
     record_id: Option<i64>,
 ) -> Result<Vec<api::Delivery>, Status> {
     let rows = sqlx::query_as::<_, DeliveryRow>(
-        "SELECT delivery.id, record_id, status, http_status, response, document_sha256, provider_document_id,
+        "SELECT delivery.id, delivery.schema_id, delivery.source_table_id, delivery.route->>'mapping' AS mapping,
+                record_id, status, http_status, response, document_sha256, provider_document_id,
                 COALESCE(delivery.route->'draft_kinds', '[]'::jsonb) AS draft_kinds, sandbox,
                 archive_id, delivery.created_at,
                 idempotency_key, retried, previous_status, resolution_evidence, resolved_by, resolved_at,
@@ -1129,13 +1144,32 @@ pub(crate) async fn deliveries(
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
+    // A channel or a mapping may have been edited since the original was sent.
+    // Resolve each distinct layout once for this list, using its current columns.
+    let mut supported = BTreeMap::new();
+    for row in &rows {
+        if row.source_table_id != channel.table_id || row.draft_kinds.0.is_empty()
+            || row.sandbox || row.retried || DeliveryStatus::parse(&row.status)? != DeliveryStatus::Accepted
+            || supported.contains_key(&row.mapping)
+        {
+            continue;
+        }
+        let available = match crate::modules::xml::service::mapping_on(connection, row.schema_id, &row.mapping).await {
+            Ok((_, template)) => template.scopes[0].table_id == row.source_table_id
+                && super::service::draft::binding(connection, &template).await?.is_some(),
+            Err(error) if matches!(error.code(), tonic::Code::NotFound | tonic::Code::InvalidArgument) => false,
+            Err(error) => return Err(error),
+        };
+        supported.insert(row.mapping.clone(), available);
+    }
     rows.into_iter()
         .map(|row| {
             let status = DeliveryStatus::parse(&row.status)?;
             let protocol = Protocol::parse(&row.protocol)?;
             let response = delivery_response(status, protocol, row.http_status, &row.provider_document_id, row.response);
             Ok(api::Delivery {
-                draft_kinds: if status == DeliveryStatus::Accepted && !row.sandbox && !row.retried {
+                draft_kinds: if status == DeliveryStatus::Accepted && !row.sandbox && !row.retried
+                    && row.source_table_id == channel.table_id && supported.get(&row.mapping) == Some(&true) {
                     row.draft_kinds.0.into_iter().map(i32::from).collect()
                 } else { Vec::new() },
                 id: row.id,

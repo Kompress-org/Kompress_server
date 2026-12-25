@@ -360,6 +360,7 @@ pub(crate) fn extract(template: &Template, document: &XmlElement) -> Result<Extr
         document,
         "",
         &mut extracted.record,
+        None,
         &mut extracted.misfits,
     );
     Ok(extracted)
@@ -409,6 +410,7 @@ fn fill(
     element: &XmlElement,
     path: &str,
     record: &mut Record,
+    mut parent: Option<&mut Record>,
     misfits: &mut Misfits,
 ) {
     let text_path = if path.is_empty() { "." } else { path };
@@ -432,20 +434,34 @@ fn fill(
         }
     }
     for (child, child_path, index) in element.children_at(path) {
-        let place = template.children.iter().find(|place| {
+        let mut places = template.children.iter().filter(|place| {
             place.matches(child.name.namespace.as_deref(), &child.name.local)
-                && (place.index == index || (place.repeat.is_some() && index > place.index))
         });
+        let place = if let Some(repeat) = places.clone().find(|place| {
+            place.index > 1 && place.repeat.is_some_and(|repeat| repeat.imports)
+        }) {
+            places.find(|place| place.repeat.is_none() && place.discriminator().is_some_and(|(key, value)| {
+                child.children.iter().any(|field| {
+                    key.matches(field.name.namespace.as_deref(), &field.name.local) && field.text.trim() == value
+                })
+            })).or(Some(repeat))
+        } else {
+            places.find(|place| place.index == index || (place.repeat.is_some() && index > place.index))
+        };
         match place {
             Some(place) => match place.repeat {
                 Some(repeat) => {
                     let mut row = Record::default();
-                    fill(place, child, &child_path, &mut row, misfits);
+                    fill(place, child, &child_path, &mut row, Some(record), misfits);
                     if repeat.imports {
                         record.children.entry(repeat.scope).or_default().push(row);
                     }
                 }
-                None => fill(place, child, &child_path, record, misfits),
+                None if place.parent_value => {
+                    let owner = parent.as_deref_mut().expect("parent column inside a repeat");
+                    fill(place, child, &child_path, owner, None, misfits);
+                }
+                None => fill(place, child, &child_path, record, None, misfits),
             },
             None => unmapped(child, &child_path, misfits),
         }

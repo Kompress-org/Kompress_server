@@ -91,6 +91,7 @@ pub(crate) struct Element {
     pub namespace: Option<String>,
     pub index: usize,
     pub text: Slot,
+    pub parent_value: bool,
     pub attributes: Vec<Attribute>,
     pub children: Vec<Element>,
     /// The scope whose rows this element repeats for.
@@ -113,10 +114,19 @@ impl Element {
             namespace,
             index,
             text: Slot::default(),
+            parent_value: false,
             attributes: Vec::new(),
             children: Vec::new(),
             repeat: None,
         }
+    }
+
+    /// Fixed alternatives before an imported repeat are identified by a constant child.
+    pub(super) fn discriminator(&self) -> Option<(&Element, &str)> {
+        self.children.iter().find_map(|field| match &field.text.export {
+            Some(Value::Constant(value)) if !value.is_empty() => Some((field, value.trim())),
+            _ => None,
+        })
     }
 
     pub(crate) fn matches(&self, namespace: Option<&str>, local: &str) -> bool {
@@ -162,21 +172,9 @@ impl Template {
         repeats.sort_by_key(|(node, ..)| node.path.elements.len());
         let mut scope_by_path: HashMap<Vec<Step>, usize> = HashMap::new();
         for (node, table, link, via) in repeats {
-            if node.path.attribute.is_some() || node.path.elements.is_empty() {
+            if node.path.parent || node.path.attribute.is_some() || node.path.elements.is_empty() {
                 return Err(invalid_mapping(format!(
                     "'{}': only an element can repeat",
-                    node.path
-                )));
-            }
-            if node
-                .path
-                .elements
-                .last()
-                .is_some_and(|step| step.index != 1)
-                && node.direction != Direction::Export
-            {
-                return Err(invalid_mapping(format!(
-                    "'{}': an indexed repeat must be export only",
                     node.path
                 )));
             }
@@ -269,6 +267,22 @@ impl Template {
                 continue;
             }
             let scope = enclosing_scope(&scope_by_path, &node.path.elements);
+            if !element.text.is_empty() && element.parent_value != node.path.parent {
+                return Err(invalid_mapping("a field cannot belong to both the repeat and its parent"));
+            }
+            let owner = if node.path.parent {
+                let steps = &node.path.elements;
+                if steps.len() < 2 || !scope_by_path.contains_key(&steps[..steps.len() - 1])
+                    || node.path.attribute.is_some() || element.repeat.is_some()
+                    || !matches!(node.source, Source::Column { default: None, .. })
+                {
+                    return Err(invalid_mapping("parent:: needs a direct column below a repeat"));
+                }
+                element.parent_value = true;
+                scopes[scope].parent.ok_or_else(|| invalid_mapping("missing parent scope"))?
+            } else {
+                scope
+            };
             let direction = node
                 .direction
                 .within(scopes[scope].direction)
@@ -303,7 +317,7 @@ impl Template {
                     &mut element.attributes[position].slot
                 }
             };
-            let scope_table = &scopes[scope];
+            let scope_table = &scopes[owner];
             let (export, import) = match &node.source {
                 Source::Column { column, default } => {
                     if column.table_id != scope_table.table_id {
@@ -345,7 +359,7 @@ impl Template {
                 Source::Repeat { .. } => unreachable!("repeats are skipped above"),
             };
             if direction.exports() {
-                scopes[scope].export_nodes.push(ordinal);
+                scopes[owner].export_nodes.push(ordinal);
                 if slot.export.is_some() {
                     return Err(invalid_mapping(format!(
                         "'{}' is exported twice",
@@ -363,7 +377,7 @@ impl Template {
                         node.path
                     )));
                 }
-                imported.insert((scope, import.clone()));
+                imported.insert((owner, import.clone()));
                 slot.import = Some(import);
             }
             if slot.is_empty() {
@@ -433,6 +447,21 @@ fn settle(element: &mut Element) -> Result<bool, Status> {
             .filter(|sibling| sibling.matches(child.namespace.as_deref(), &child.name.local))
             .map(|sibling| (sibling.index, sibling.repeat.is_some()));
         let expected = (1..=child.index).map(|index| (index, index == child.index));
+        if child.index > 1 && child.repeat.is_some_and(|repeat| repeat.imports) {
+            let mut keys = BTreeSet::new();
+            let mut key = None;
+            for fixed in element.children.iter().filter(|field| {
+                field.repeat.is_none() && field.matches(child.namespace.as_deref(), &child.name.local)
+            }) {
+                let Some((field, value)) = fixed.discriminator() else {
+                    return Err(invalid_mapping("a fixed alternative needs a constant child before an imported repeat"));
+                };
+                let name = (&field.namespace, &field.name.local);
+                if key.replace(name).is_some_and(|previous| previous != name) || !keys.insert(value) {
+                    return Err(invalid_mapping("fixed alternatives need distinct values of the same child"));
+                }
+            }
+        }
         if !siblings.eq(expected) {
             return Err(invalid_mapping(format!(
                 "'{}': a repeat must follow all fixed occurrences in order",
@@ -441,13 +470,16 @@ fn settle(element: &mut Element) -> Result<bool, Status> {
         }
     }
     for child in &mut element.children {
+        if child.parent_value && (!child.children.is_empty() || !child.attributes.is_empty()) {
+            return Err(invalid_mapping("parent:: needs a plain text element"));
+        }
         let child_imports = settle(child)?;
         match &mut child.repeat {
             Some(repeat) => {
                 repeat.imports &= child_imports;
                 imports |= repeat.imports;
             }
-            None => imports |= child_imports,
+            None => imports |= child_imports && !child.parent_value,
         }
     }
     Ok(imports)

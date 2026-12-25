@@ -21,6 +21,7 @@ use crate::http::{JsonObject, MAX_CONTROL_RESPONSE, bounded_body, client};
 use crate::{Failure, Metadata, Outcome, Test, ValidationResult};
 
 pub const IPOSTAR_ENDPOINT: &str = "https://ipostar.app/api/v1";
+pub(super) const LIMITS: crate::DocumentLimits = crate::DocumentLimits { bytes: 5_000_000, lines: 5_000 };
 const XML_LIMIT: usize = 10 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -29,6 +30,11 @@ pub(super) struct Ipostar<'a> {
     api_key: &'a str,
     #[cfg(test)]
     endpoint: &'a str,
+}
+
+#[cfg(feature = "test-transport")]
+tokio::task_local! {
+    pub static IPOSTAR_TRANSPORT: fn(&str, Option<&str>) -> (StatusCode, String);
 }
 
 struct Response {
@@ -73,8 +79,18 @@ impl Pacer {
         }
     }
 
+    fn observe(&self, status: StatusCode, retry_after: Option<u64>) {
+        if status == StatusCode::TOO_MANY_REQUESTS
+            || (retry_after.is_some() && matches!(status, StatusCode::SERVICE_UNAVAILABLE | StatusCode::CONFLICT))
+        {
+            self.backoff(retry_after);
+        }
+    }
+
     fn backoff(&self, retry_after: Option<u64>) {
-        let until = Instant::now() + Duration::from_secs(retry_after.unwrap_or(1).min(60));
+        let now = Instant::now();
+        let until = now.checked_add(Duration::from_secs(retry_after.unwrap_or(1)))
+            .unwrap_or(now + REQUEST_TIMEOUT);
         let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
         *next = Some(next.map_or(until, |pending| pending.max(until)));
     }
@@ -132,6 +148,16 @@ impl<'a> Ipostar<'a> {
     }
 
     async fn request(&self, url: Url, action: Request<'_>) -> Result<Response, Failure> {
+        #[cfg(feature = "test-transport")]
+        if let Ok((status, body)) = IPOSTAR_TRANSPORT.try_with(|respond| {
+            let xml = match action {
+                Request::Validate(xml) | Request::Submit { xml, .. } => Some(xml),
+                _ => None,
+            };
+            respond(url.path(), xml)
+        }) {
+            return Ok(Response { status, body, replayed: false, retry_after: None });
+        }
         let deadline = match action {
             Request::Submit { deadline, .. } if Instant::now() >= deadline => {
                 return Err(Failure::unavailable());
@@ -153,7 +179,7 @@ impl<'a> Ipostar<'a> {
         let xml_response = matches!(action, Request::Xml);
         let submission = matches!(action, Request::Submit { .. });
         if let Request::Validate(xml) | Request::Submit { xml, .. } = action {
-            if xml.len() > XML_LIMIT || xml.trim().is_empty() || xml.contains('\0') {
+            if xml.len() > LIMITS.bytes || xml.trim().is_empty() || xml.contains('\0') {
                 return Err(Failure::local(
                     "Invalid XML input or size exceeds iPoštár limit",
                 ));
@@ -179,9 +205,7 @@ impl<'a> Ipostar<'a> {
             .headers()
             .get(RETRY_AFTER)
             .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
-        if status == StatusCode::TOO_MANY_REQUESTS {
-            PACER.backoff(retry_after);
-        }
+        PACER.observe(status, retry_after);
         let xml = xml_response && status == StatusCode::OK;
         if xml {
             let mime = response

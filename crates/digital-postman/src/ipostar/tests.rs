@@ -102,13 +102,14 @@ async fn pacing_wait_releases_slot_and_observes_later_backoff() {
     assert_eq!(pacer.connections.available_permits(), 1);
     assert!(pacer.next.try_lock().is_ok());
 
-    pacer.backoff(Some(4));
-    pacer.backoff(Some(1));
+    pacer.observe(reqwest::StatusCode::SERVICE_UNAVAILABLE, Some(4));
+    pacer.observe(reqwest::StatusCode::CONFLICT, Some(5));
+    pacer.observe(reqwest::StatusCode::TOO_MANY_REQUESTS, Some(1));
     tokio::time::advance(Duration::from_secs(2)).await;
     assert!(waiting.as_mut().poll(&mut context).is_pending());
     assert_eq!(pacer.connections.available_permits(), 1);
     drop(waiting.await.unwrap());
-    assert!(Instant::now() >= start + Duration::from_secs(4));
+    assert!(Instant::now() >= start + Duration::from_secs(5));
 }
 
 #[tokio::test(start_paused = true)]
@@ -229,6 +230,9 @@ fn refusal_code_survives_invalid_optional_details() {
         assert!(pending.response.contains("IDEMPOTENCY_IN_PROGRESS"));
         assert!(pending.provider_document_id.is_empty());
     }
+    for body in [r#"{"message":"NO_SEND_PLAN"}"#, r#"{"error":"FORBIDDEN","message":"NO_SEND_PLAN: text"}"#] {
+        assert_eq!(outcome(403, body).response, "HTTP 403: NO_SEND_PLAN");
+    }
     let duplicate = outcome(409, r#"{"error":"DUPLICATE_INVOICE_REF","id":7,"issues":{}}"#);
     assert_eq!(duplicate.status, DeliveryStatus::Unconfirmed);
     assert_eq!(duplicate.provider_document_id, "7");
@@ -330,7 +334,7 @@ async fn verifies_company_and_sends_exact_bytes_with_stable_key() {
 }
 
 #[tokio::test]
-async fn silent_inbox_and_outgoing_changes_preserve_distinct_receipt_and_mls() {
+async fn inbox_download_and_outgoing_changes_preserve_distinct_receipt_and_mls() {
     let (url,requests)=mock(vec![
         json(r#"{"documents":[{"id":15,"updated_at":"2026-12-01T10:00:00Z","approval":"pending"}],"nextCursor":"page+/=","hasMore":true}"#),
         json(r#"{"documents":[{"id":15,"updated_at":"2026-12-01T10:00:02Z","approval":"approved"}],"nextCursor":"last","hasMore":false}"#),
@@ -381,7 +385,7 @@ async fn silent_inbox_and_outgoing_changes_preserve_distinct_receipt_and_mls() {
     assert!(requests[1].contains("cursor=page%2B%2F%3D"));
     assert!(!requests[1].contains("updatedSince"));
     assert!(requests[2].starts_with("GET /api/v1/inbox/15/evidence "));
-    assert!(requests[3].starts_with("GET /api/v1/inbox/15/xml?silentDownload=true "));
+    assert!(requests[3].starts_with("GET /api/v1/inbox/15/xml "));
     assert!(requests[4].contains("excludeDrafts=true"));
     assert!(requests[6].starts_with("GET /api/v1/invoices/812/evidence/receipt "));
 }

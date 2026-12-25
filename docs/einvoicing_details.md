@@ -44,7 +44,8 @@ of 95.00 EUR. A 2.00 EUR document charge on that VAT row makes the taxable
 amount 97.00 EUR. At 23%, VAT is 22.31 EUR and the gross total is 119.31 EUR.
 A **Prepaid amount** of 20.00 EUR and **Rounding amount** of -0.01 EUR
 give a **Payable amount** of 99.30 EUR. Both leave VAT unchanged.
-For a previously taxed payment, use the [advance procedure](einvoicing_advances.md).
+Deduct a previously taxed advance as a negative line. Add the original invoice
+to `einvoice_references` with **Purpose** set to `advance`.
 
 ## Add references, delivery and payment instructions
 

@@ -101,6 +101,15 @@ fn credential_missing(name: &str) -> tonic::Status {
     )
 }
 
+fn retry_message(message: String, seconds: Option<u64>) -> String {
+    match seconds {
+        Some(seconds) => crate::i18n::text_args("server-postman-retry", &[
+            ("message", message), ("seconds", seconds.to_string()),
+        ]),
+        None => message,
+    }
+}
+
 /// The access point did not do what was asked.
 fn provider_failed(failure: digital_postman::Failure) -> tonic::Status {
     if failure.kind == digital_postman::FailureKind::AccountMismatch {
@@ -113,7 +122,7 @@ fn provider_failed(failure: digital_postman::Failure) -> tonic::Status {
             tonic::Code::FailedPrecondition
         },
         "server-template-7d4b1e8a3c62",
-        &[("v0", failure.message)],
+        &[("v0", retry_message(failure.message, failure.retry_after_seconds))],
     )
 }
 

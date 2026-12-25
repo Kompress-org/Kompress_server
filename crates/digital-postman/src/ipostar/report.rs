@@ -144,6 +144,11 @@ struct Refusal {
 }
 
 #[derive(Deserialize)]
+struct RefusalMessage {
+    message: String,
+}
+
+#[derive(Deserialize)]
 struct Duplicate {
     id: std::num::NonZeroU64,
 }
@@ -162,6 +167,15 @@ impl Response {
         let code = object::<Refusal>(&self.body)
             .map(|refusal| refusal.error)
             .unwrap_or(ErrorCode::Unknown);
+        let code = if self.status == StatusCode::FORBIDDEN && code == ErrorCode::Unknown
+            && object::<RefusalMessage>(&self.body).is_ok_and(|body| {
+                body.message.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|word| word == "NO_SEND_PLAN")
+            })
+        {
+            ErrorCode::NoSendPlan
+        } else {
+            code
+        };
         let pending = self.status == StatusCode::CONFLICT && code == ErrorCode::IdempotencyInProgress;
         let failure = Failure::http(
             self.status,

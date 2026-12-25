@@ -6,7 +6,7 @@ use common::proto::kompress::einvoicing::Preset;
 mod document_type;
 #[cfg(test)]
 pub(super) use document_type::SELF_BILLING_NOTE;
-pub(super) use document_type::{DocumentType, SELF_BILLING, SELF_BILLING_PROCESS, is_peppol_billing};
+pub(super) use document_type::{DocumentType, SELF_BILLING, SELF_BILLING_PROCESS, customization, is_peppol_billing};
 
 pub(crate) const SK_EFAKTURA: &str = include_str!("presets/sk_efaktura_peppol_bis3.json");
 

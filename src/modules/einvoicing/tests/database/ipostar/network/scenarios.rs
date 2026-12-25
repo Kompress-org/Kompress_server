@@ -18,6 +18,15 @@ impl Sandbox<'_> {
         compare::round_trip(self.db, &sent, doc.record_id.unwrap()).await;
     }
 
+    async fn exchange(&self, label: &str, case: Case) {
+        let sent = self.build(label, self.participant, case).await;
+        self.send(&sent, Outcome::Delivered).await;
+        let number = format!("K-{}-{label}", self.run);
+        let doc = self.inbox(&number).await;
+        verify_receipt(self.db, doc.id, self.participant, &number, Some(&sent.check.xml)).await;
+        compare::document(self.db, &sent, doc.record_id.unwrap(), case).await;
+    }
+
     async fn credit_note(&self) {
         let original = self.build("RETURN", "0245:9999999999", Case::Single).await;
         self.send(&original, Outcome::Delivered).await;
@@ -169,6 +178,25 @@ pub(super) async fn run(s: Sandbox<'_>) -> bool {
     if !ready {
         report_line!("Stopped. Nothing was sent, because no later receipt could pass.");
         return report.finish();
+    }
+    for code in invoices::TYPES {
+        report.scenario(&format!("Round trip {code}"), s.exchange(code, Case::Kind(code))).await;
+    }
+    for (label, case) in [
+        ("FULL380", Case::Full("380")), ("FULL381", Case::Full("381")),
+        ("SEPA", Case::Sepa), ("ADVANCE", Case::Advance),
+    ] {
+        report.scenario(label, s.exchange(label, case)).await;
+    }
+    for (category, reason) in [
+        ("Z", ""), ("E", "VATEX-EU-132"), ("AE", "VATEX-EU-AE"),
+        ("K", "VATEX-EU-IC"), ("G", "VATEX-EU-G"), ("O", "VATEX-EU-O"),
+    ] {
+        report.scenario(&format!("VAT {category}"), async {
+            let sent = s.build(&format!("VAT-{category}"), s.participant, Case::Vat(category, reason)).await;
+            assert!(sent.check.issues.is_empty(), "{}", report::issues(&sent.check));
+            s.validate_document(&sent).await;
+        }).await;
     }
     for case in invoices::CASES {
         report.scenario(&format!("Validate {case:?}"), s.validate(case)).await;

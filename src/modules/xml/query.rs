@@ -26,6 +26,7 @@ enum Target {
 pub(crate) struct Query {
     parents: Vec<Step>,
     target: Target,
+    condition: Option<(usize, Box<Query>, String)>,
 }
 
 /// One place the query's parent steps reach, with the values found there.
@@ -37,6 +38,23 @@ pub(crate) struct Found {
 
 impl Query {
     pub(crate) fn parse(value: &str, namespaces: &Namespaces) -> Result<Self, String> {
+        // A single relative equality predicate filters the selected parent,
+        // e.g. Party[Address/Country='SK']/Endpoint/@scheme.
+        let mut condition = None;
+        let plain;
+        let value = if let Some((before, rest)) = value.split_once("='") {
+            let (prefix, path) = before.rsplit_once('[').ok_or("missing predicate start")?;
+            let (expected, suffix) = rest.split_once("']").ok_or("missing predicate end")?;
+            if !suffix.starts_with('/') || path.contains('[') || suffix.contains("='") {
+                return Err("expected one equality predicate on a parent element".into());
+            }
+            let depth = prefix.split('/').count();
+            condition = Some((depth, Box::new(Self::parse(path, namespaces)?), expected.to_owned()));
+            plain = format!("{prefix}{suffix}");
+            &plain
+        } else {
+            value
+        };
         let written = Written::parse(value)?;
         let mut parents = written
             .elements
@@ -56,18 +74,21 @@ impl Query {
             },
             None => Target::Element(parents.pop().ok_or("path is empty")?),
         };
-        Ok(Self { parents, target })
+        Ok(Self { parents, target, condition })
     }
 
     /// For every element the path's parent reaches, the trimmed values at the
     /// last step. A path of one element step has the root as its only parent.
     pub(crate) fn find(&self, root: &XmlElement) -> Vec<Found> {
         let mut reached = vec![root];
-        for step in &self.parents {
+        for (index, step) in self.parents.iter().enumerate() {
             reached = reached
                 .into_iter()
                 .flat_map(|element| matching(element, step))
                 .collect();
+            if let Some((depth, query, expected)) = &self.condition && *depth == index + 1 {
+                reached.retain(|element| query.values(element).contains(expected));
+            }
         }
         reached
             .into_iter()
