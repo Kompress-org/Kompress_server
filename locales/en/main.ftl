@@ -3465,3 +3465,4 @@ server-group-help = Change at least one of these values in { $v0 }.
 server-record-mapping = Check the mapping, its tables, columns and input values.
 server-workflow-advance = Advance
 server-workflow-final = This order already has a final invoice.
+server-workflow-taken = A year has already taken this document.

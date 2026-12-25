@@ -3465,3 +3465,4 @@ server-group-help = Změňte alespoň jednu hodnotu ve sloupcích „{ $v0 }“.
 server-record-mapping = Zkontrolujte mapování, tabulky, sloupce a vstupní hodnoty.
 server-workflow-advance = Záloha
 server-workflow-final = Zakázka již má konečnou fakturu.
+server-workflow-taken = Doklad již byl převzat do roku.

@@ -3465,3 +3465,4 @@ server-group-help = Módosítson legalább egy értéket a következő oszlopokb
 server-record-mapping = Ellenőrizze a leképezést, a táblákat, az oszlopokat és a bemeneti értékeket.
 server-workflow-advance = Előleg
 server-workflow-final = A megrendeléshez már készült végszámla.
+server-workflow-taken = Egy év már átvette ezt a bizonylatot.

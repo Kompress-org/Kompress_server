@@ -1,3 +1,4 @@
+mod documents;
 mod actions;
 mod firms;
 mod invoice;

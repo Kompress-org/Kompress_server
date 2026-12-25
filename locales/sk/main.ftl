@@ -3465,3 +3465,4 @@ server-group-help = Zmeňte aspoň jednu hodnotu v stĺpcoch „{ $v0 }“.
 server-record-mapping = Skontrolujte mapovanie, tabuľky, stĺpce a vstupné hodnoty.
 server-workflow-advance = Preddavok
 server-workflow-final = Zákazka už má konečnú faktúru.
+server-workflow-taken = Doklad už bol prevzatý do roka.

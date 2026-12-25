@@ -162,6 +162,31 @@ pub(super) async fn attempt(
                 reads.insert(need(&s.firms)?.id);
             }
         }
+        Action::Dashboard | Action::Available => {
+            access(
+                &[
+                    SENT, RECEIVED, DOCS, PAYMENTS, BOOKINGS, ORDERS, GOODS, INLINES, REFS, PAIRS,
+                ],
+                &[],
+            )?;
+            reads.extend([need(&s.orders)?.id, need(&s.firms)?.id]);
+        }
+        Action::Take => {
+            access(&[if r.sent > 0 { SENT } else { RECEIVED }, PAIRS], &[])?;
+            access(&[DOCS], &[INSERT])?;
+            if r.order > 0 {
+                access(&[ORDERS], &[INSERT])?;
+            }
+        }
+        Action::Pay | Action::Offset => {
+            access(&[DOCS], &[])?;
+            access(&[PAYMENTS], &[INSERT])?;
+        }
+        Action::AddParty => {
+            access(&[RECEIVED], &[UPDATE])?;
+            access(&[PARTIES], if r.party == 0 { &[INSERT] } else { &[] })?;
+            access(&["received_seller_tax_ids"], &[])?;
+        }
         Action::AddRate => access(&[RULES], &[INSERT])?,
         _ => return Err(invalid()),
     }
@@ -182,6 +207,10 @@ pub(super) async fn attempt(
         | Action::Refill
         | Action::Differences
         | Action::Discard => invoice::run(&mut x, &mut batch, who).await?,
+        Action::Dashboard | Action::Available => documents::dashboard(&mut x)?,
+        Action::Take => documents::take(&mut x)?,
+        Action::AddParty => documents::add_party(&mut x, &mut batch).await?,
+        Action::Pay | Action::Offset => documents::pay(&mut x)?,
         Action::Pair => firms::pair(&mut x)?,
         Action::AddRate => {
             let rate = common::decimal::parse_decimal_exact(&r.rate).map_err(|_| invalid())?;

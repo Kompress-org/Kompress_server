@@ -1,0 +1,278 @@
+use super::*;
+use crate::{column_types::money::*, tables_data::operations::row_batch::RowBatch};
+use api::{Next, Phase, State};
+use invoice::{Status, status};
+fn stage(state: &mut State, p: Phase, next: Next) {
+    state.phase = p.into();
+    state.next = next.into();
+}
+fn amount(cell: Cell) -> Option<common::proto::kompress::common::Money> {
+    if let Cell::Money(m) = cell {
+        Some(money_to_proto(&m))
+    } else {
+        None
+    }
+}
+fn suggest(x: &Run<'_>, sent: i64) -> Result<i64> {
+    for reference in x.linked(REFS, "Invoice", sent)? {
+        if x.value(reference, "Purpose")? != text("change") {
+            continue;
+        }
+        if let Some(id) = x.value(reference, "Original invoice")?.link_id()
+            && let Some(order) = x.linked(ORDERS, "Sent", id)?.first()
+        {
+            return Ok(x.value(order, "Order")?.link_id().unwrap_or_default());
+        }
+    }
+    Ok(0)
+}
+pub(super) fn dashboard(x: &mut Run<'_>) -> Result<()> {
+    let mut states = Vec::new();
+    let mut parties = vec![];
+    let starter = need(&x.s.starter)?;
+    for order in x.data.rows(need(&x.s.orders)?.id)? {
+        let label = order
+            .read(
+                starter
+                    .sales_reference
+                    .as_ref()
+                    .unwrap_or(need(&starter.number)?),
+            )?
+            .to_string();
+        if !x
+            .linked(ORDERS, "Order", order.id)?
+            .iter()
+            .any(|r| matches!(x.value(r, "Final"), Ok(Cell::Boolean(true))))
+        {
+            states.push(State {
+                order: order.id,
+                label,
+                phase: Phase::NewOrder.into(),
+                next: Next::Make.into(),
+                ..Default::default()
+            });
+        }
+    }
+    for (t, key, sent) in [(SENT, "Sent", true), (RECEIVED, "Received", false)] {
+        for row in x.rows(t)? {
+            let mut state = State {
+                label: x.value(row, "Number")?.to_string(),
+                ..Default::default()
+            };
+            if sent {
+                state.sent = row.id;
+                state.status = x.value(row, "Status")?.to_string();
+                state.advance = x.value(row, "Type code")? == text("388");
+                if let Some(order) = x.linked(ORDERS, "Sent", row.id)?.first() {
+                    state.order = x.value(order, "Order")?.link_id().unwrap_or_default();
+                }
+            } else {
+                state.received = row.id;
+            }
+            let Some(doc) = x.linked(DOCS, key, row.id)?.first().copied() else {
+                stage(&mut state, Phase::Unclaimed, Next::Claim);
+                if sent {
+                    state.order = suggest(x, row.id)?
+                }
+                states.push(state);
+                continue;
+            };
+            state.document = doc.id;
+            let local = x.value(doc, "Year")? == text(&x.r.profile);
+            state.unpaid = amount(x.value(doc, "Unpaid")?);
+            for payment in x.linked(PAYMENTS, "Document", doc.id)? {
+                let booked = x
+                    .linked(BOOKINGS, "Payment", payment.id)?
+                    .first()
+                    .map_or(0, |r| r.id);
+                parties.push(api::Party {
+                    id: payment.id,
+                    name: format!(
+                        "{}  {}  {}",
+                        x.value(payment, "Date")?,
+                        x.value(payment, "Amount")?,
+                        x.value(payment, "Currency code")?
+                    ),
+                    paired: booked,
+                });
+            }
+            state.payments = std::mem::take(&mut parties);
+            if !local {
+                state.order = 0;
+                stage(&mut state, Phase::Unpaid, Next::Payment);
+                if matches!(x.value(doc,"Unpaid")?,Cell::Money(m) if m.amount().is_zero()) {
+                    stage(&mut state, Phase::Paid, Next::Unspecified)
+                }
+                states.push(state);
+                continue;
+            }
+            if !sent {
+                for line in x.linked(INLINES, "Invoice", row.id)? {
+                    if x.linked(GOODS, "Line", line.id)?.is_empty() {
+                        state.lines.push(api::Party {
+                            id: line.id,
+                            name: x.value(line, "Item")?.to_string(),
+                            paired: 0,
+                        });
+                    }
+                }
+            }
+            state.booking = x.linked(BOOKINGS, key, row.id)?.first().map_or(0, |r| r.id);
+            match if sent {
+                status(x.value(row, "Status")?)?
+            } else {
+                Status::Issued
+            } {
+                Status::Draft | Status::Locked => stage(&mut state, Phase::Draft, Next::Open),
+                Status::Waiting => stage(&mut state, Phase::Waiting, Next::Unspecified),
+                Status::Refused => stage(&mut state, Phase::Refused, Next::Open),
+                Status::Issued if state.booking == 0 => {
+                    stage(&mut state, Phase::Issued, Next::Post)
+                }
+                Status::Issued if !state.lines.is_empty() => {
+                    stage(&mut state, Phase::Unreceived, Next::Stock)
+                }
+                Status::Issued if matches!(x.value(doc,"Unpaid")?,Cell::Money(m) if m.amount().is_zero()) => {
+                    stage(&mut state, Phase::Paid, Next::Unspecified)
+                }
+                Status::Issued => stage(&mut state, Phase::Unpaid, Next::Payment),
+            }
+            states.push(state);
+        }
+    }
+    let mut firms = vec![];
+    for f in x.data.rows(need(&x.s.firms)?.id)? {
+        let paired = x
+            .linked(PAIRS, "Firm", f.id)?
+            .first()
+            .map(|r| x.value(r, "eFaktúra firm"))
+            .transpose()?
+            .and_then(|v| v.link_id())
+            .unwrap_or_default();
+        let name = starter
+            .firm_name
+            .as_ref()
+            .map(|col| f.read(col))
+            .transpose()?
+            .map_or_else(|| f.id.to_string(), |v| v.to_string());
+        firms.push(api::Party {
+            id: f.id,
+            name,
+            paired,
+        });
+    }
+    x.out.states = states;
+    x.out.firms = firms;
+    Ok(())
+}
+pub(super) fn take(x: &mut Run<'_>) -> Result<()> {
+    let r = x.r;
+    let (source, id, key) = match (r.sent, r.received) {
+        (id, 0) if id > 0 => (SENT, id, "Sent"),
+        (0, id) if id > 0 => (RECEIVED, id, "Received"),
+        _ => return Err(invalid()),
+    };
+    if !x.linked(DOCS, key, id)?.is_empty() {
+        return Err(crate::i18n::status(
+            tonic::Code::AlreadyExists,
+            "server-workflow-taken",
+        ));
+    }
+    let row = x.row(source, id)?.clone();
+    for k in ["Seller", "Buyer"] {
+        if x.value(&row, k)?.link_id().is_none() {
+            x.plan.questions.push(Question {
+                key: k.into(),
+                input: k.into(),
+                table: Some(role(PARTIES)),
+                ..Default::default()
+            });
+        }
+    }
+    if !x.plan.questions.is_empty() {
+        return Ok(());
+    }
+    let doc = invoice::document(&x.c, &row, r.sent > 0, x.own()?, "")?;
+    x.plan.rows.push(doc);
+    if r.sent > 0 && r.order > 0 {
+        x.add(ORDERS, &[("Order", link(r.order)), ("Sent", link(r.sent))])?;
+    }
+    Ok(())
+}
+pub(super) async fn add_party(x: &mut Run<'_>, b: &mut RowBatch<'_>) -> Result<()> {
+    let row = x.row(RECEIVED, x.r.received)?.clone();
+    let side = if x.r.buyer { "Buyer" } else { "Seller" };
+    if x.value(&row, side)?.link_id().is_some() {
+        return Err(invalid());
+    }
+    let mut fields = vec![];
+    for (out, k) in [
+        ("Nazov", "name"),
+        ("ICO", "registration id"),
+        ("Ulica", "street"),
+        ("PSC", "postal code"),
+        ("Mesto", "city"),
+        ("Stat", "country"),
+        ("Electronic address", "electronic address"),
+        ("Electronic address scheme", "electronic address scheme"),
+    ] {
+        fields.push((out, x.value(&row, &format!("{side} {k}"))?));
+    }
+    if x.r.buyer {
+        fields.push(("IC DPH", x.value(&row, "Buyer vat id")?))
+    } else {
+        for vat in x.linked("received_seller_tax_ids", "Invoice", row.id)? {
+            if x.value(vat, "Tax scheme")? == text("VAT") {
+                fields.push(("IC DPH", x.value(vat, "Tax ID")?));
+                break;
+            }
+        }
+    }
+    let party = if x.r.party > 0 {
+        link(x.r.party)
+    } else {
+        x.add(PARTIES, &fields)?
+    };
+    x.add(RECEIVED, &[(side, party)])?;
+    x.finish(b, &[&row]).await
+}
+pub(super) fn pay(x: &mut Run<'_>) -> Result<()> {
+    let r = x.r;
+    let date = r.date.parse::<jiff::civil::Date>().map_err(|_| invalid())?;
+    let doc = x.row(DOCS, r.document)?;
+    let currency = x.value(doc, "Currency code")?.to_string();
+    let amount = read_money_proto_in(r.amount.as_ref(), &currency)?;
+    let mut payments = vec![(doc.id, amount)];
+    if x.action == Action::Offset {
+        let other = x.row(DOCS, r.other_document)?;
+        if doc.id == other.id
+            || currency != x.value(other, "Currency code")?.to_string()
+            || x.value(other, "Firm")? != x.value(doc, "Firm")?
+        {
+            return Err(invalid());
+        }
+        payments.push((other.id, subtract(zero(&currency)?, amount)?));
+    }
+    for (id, m) in payments {
+        let target = x.row(DOCS, id)?;
+        let Cell::Money(balance) = x.value(target, "Unpaid")? else {
+            return Err(invalid());
+        };
+        if m.amount().is_zero()
+            || m.amount().is_sign_negative() != balance.amount().is_sign_negative()
+        {
+            return Err(invalid());
+        }
+        x.add(
+            PAYMENTS,
+            &[
+                ("Document", link(id)),
+                ("Amount", Cell::Money(m)),
+                ("Date", Cell::Temporal(date.to_string())),
+                ("Year", text(&r.profile)),
+                ("Note", text(&r.note)),
+            ],
+        )?;
+    }
+    Ok(())
+}
