@@ -194,7 +194,37 @@ async fn years(pool: PgPool) {
     f.allow(&claimed, &shown).await.unwrap();
     let mut other = outside;
     other.connection = "other".into();
+    // The owner is visible even without permission to open its receipts.
+    use crate::auth::rbac;
+    sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant' AND object = 'data:*'")
+        .execute(db).await.unwrap();
+    sqlx::query("INSERT INTO role_permissions (role, object, action)
+                 VALUES ('accountant', $1, 'read'), ('accountant', $2, 'read') ON CONFLICT DO NOTHING")
+        .bind(rbac::profile_object("global")).bind(rbac::profile_object(OTHER))
+        .execute(db).await.unwrap();
+    rbac::reload(db).await.unwrap();
+    assert_eq!(f.preview(&first).await.unwrap_err().code(), Code::PermissionDenied);
     let taken = list(&other, false).await.unwrap();
     assert_eq!(taken.taken_by, YEAR);
     assert!(taken.other_year.is_none());
+
+    sqlx::query("INSERT INTO role_permissions (role, object, action)
+                 VALUES ('accountant', 'data:*', 'read') ON CONFLICT DO NOTHING")
+        .execute(db).await.unwrap();
+    rbac::reload(db).await.unwrap();
+
+    // Matching names alone cannot move a document to a list that excludes it.
+    use crate::modules::connect_tables::setup;
+    let mut tx = db.begin().await.unwrap();
+    let schema = crate::catalog::shared::table_resolution::require_data_scope(&mut *tx, OTHER)
+        .await.unwrap();
+    let mut def = setup::load(&mut tx, schema, "other").await.unwrap();
+    def.name = unmatched.connection.clone();
+    def.conditions[0].values = vec!["381".into()];
+    setup::put(&mut tx, def, "other").await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        list(&unmatched, true).await.unwrap().other_year,
+        note("2027-03-31", "")
+    );
 }

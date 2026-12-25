@@ -364,6 +364,20 @@ async fn receive_preset(pool: PgPool) {
     let result = f.allow(&pieces, &typed).await.unwrap();
     assert_eq!(data(&f, &result, receipt).await[column(receipt, 2)], "1.10");
     assert!(result.rows.iter().all(|r| r.table != item.table));
+
+    let admin: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'admin'")
+        .fetch_one(db).await.unwrap();
+    let setup = SetupService { db: db.clone() };
+    let mut changed = saved.clone();
+    changed.groups[1].link_back = None;
+    let put = api::PutConnectionRequest { connection: Some(changed), ..Default::default() };
+    assert_eq!(setup.put_connection(request(admin, put)).await.unwrap_err().code(), Code::FailedPrecondition);
+    let remove = api::DeleteConnectionRequest {
+        profile: YEAR.into(),
+        name: saved.name.clone(),
+        revision: saved.revision,
+    };
+    assert_eq!(setup.delete_connection(request(admin, remove)).await.unwrap_err().code(), Code::FailedPrecondition);
 }
 
 async fn money_column(f: &Fixture, target: &api::Target, ledger: bool) -> String {

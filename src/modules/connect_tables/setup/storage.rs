@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use common::proto::kompress::connect_tables as api;
-use sqlx::{PgConnection, types::Json};
+use sqlx::{AssertSqlSafe, PgConnection, types::Json};
 use tonic::{Code, Status};
 
 use crate::error::{database, internal};
@@ -19,28 +19,50 @@ fn stale() -> Status {
 pub(super) async fn revision(
     conn: &mut PgConnection,
     schema: i64,
-    def: &api::Connection,
+    name: &str,
+    revision: i64,
     previous: &str,
-) -> Result<Option<i64>, Status> {
-    let name = if previous.is_empty() {
-        &def.name
-    } else {
-        previous
-    };
-    let found: Option<(i64, i64)> = sqlx::query_as(
-        "SELECT id, revision FROM table_connections
+) -> Result<Option<(i64, api::Connection)>, Status> {
+    let found: Option<(i64, i64, Json<api::Connection>)> = sqlx::query_as(
+        "SELECT id, revision, definition FROM table_connections
          WHERE schema_id = $1 AND lower(name) = lower($2) FOR UPDATE",
     )
     .bind(schema)
-    .bind(name)
+    .bind(if previous.is_empty() { name } else { previous })
     .fetch_optional(conn)
     .await
     .map_err(database)?;
     match found {
-        Some((id, revision)) if def.revision == revision => Ok(Some(id)),
-        None if def.revision == 0 && previous.is_empty() => Ok(None),
+        Some((id, saved, Json(def))) if revision == saved => Ok(Some((id, def))),
+        None if revision == 0 && previous.is_empty() => Ok(None),
         _ => Err(stale()),
     }
+}
+
+pub(super) async fn protect_links(
+    conn: &mut PgConnection,
+    saved: &api::Connection,
+    replacement: Option<&api::Connection>,
+) -> Result<(), Status> {
+    for group in &saved.groups {
+        let Some(back) = &group.link_back else { continue };
+        if let Some(next) = replacement
+            && require(&next.source)?.id == require(&saved.source)?.id
+            && next.groups.iter().any(|g| {
+                g.each.as_ref().map(|c| c.id) == group.each.as_ref().map(|c| c.id)
+                    && g.link_back.as_ref().is_some_and(|c| c.id == back.id)
+            })
+        {
+            continue;
+        }
+        let links = super::super::linked_sources(conn, back.id).await?;
+        let used: bool = sqlx::query_scalar(AssertSqlSafe(format!("SELECT EXISTS ({links})")))
+            .fetch_one(&mut *conn).await.map_err(database)?;
+        if used {
+            return Err(crate::i18n::status(Code::FailedPrecondition, "server-connect-in-use"));
+        }
+    }
+    Ok(())
 }
 
 pub(super) async fn delete(
@@ -48,12 +70,11 @@ pub(super) async fn delete(
     schema: i64,
     request: &api::DeleteConnectionRequest,
 ) -> Result<(), Status> {
-    let result = sqlx::query(
-        "DELETE FROM table_connections WHERE schema_id = $1 AND lower(name) = lower($2) AND revision = $3",
-    ).bind(schema).bind(&request.name).bind(request.revision).execute(conn).await.map_err(database)?;
-    if result.rows_affected() != 1 {
-        return Err(stale());
-    }
+    let (id, saved) = revision(conn, schema, &request.name, request.revision, "")
+        .await?.ok_or_else(stale)?;
+    protect_links(conn, &saved, None).await?;
+    sqlx::query("DELETE FROM table_connections WHERE id = $1")
+        .bind(id).execute(conn).await.map_err(database)?;
     Ok(())
 }
 

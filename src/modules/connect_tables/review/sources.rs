@@ -1,6 +1,7 @@
 use super::data::{Filter, Record, Store};
 use super::*;
 use crate::{auth::rbac, error::database, modules::accounting::periods::lifecycle};
+use sqlx::AssertSqlSafe;
 use std::collections::BTreeMap;
 
 pub(super) struct Scope {
@@ -110,7 +111,13 @@ impl Scope {
         let mut tracks = vec![];
         let mut matching_profiles = BTreeMap::new();
         for (owner, same_connection, sqlx::types::Json(connection)) in others {
-            if let Some(id) = same_connection {
+            if let Some(id) = same_connection
+                && connection.conditions.len() == definition.conditions.len()
+                && connection.conditions.iter().zip(&definition.conditions).all(|(a, b)| {
+                    a.column.as_ref().map(|c| c.id) == b.column.as_ref().map(|c| c.id)
+                        && a.values == b.values
+                })
+            {
                 matching_profiles.insert(id, owner.clone());
             }
             for group in &connection.groups {
@@ -161,7 +168,9 @@ impl Scope {
         for each in groups
             .iter()
             .filter_map(|g| g.each.as_ref())
-            .chain(self.tracks.iter().filter_map(|t| t.each.as_ref()))
+            .chain(self.tracks.iter()
+                .filter(|t| t.profile == self.definition.profile)
+                .filter_map(|t| t.each.as_ref()))
         {
             if !doc.children.contains_key(&each.id) {
                 let children = store
@@ -173,6 +182,30 @@ impl Scope {
         // Ownership belongs to the whole document, including lines this
         // connection does not map. The link itself is the only receipt marker.
         for track in &self.tracks {
+            let links = super::super::linked_sources(store.db, track.back.id).await?;
+            if track.profile != self.definition.profile {
+                // Check ownership without loading another profile's records or row counts.
+                let taken: bool = if let Some(each) = &track.each {
+                    let children = super::super::linked_sources(store.db, each.id).await?;
+                    let sql = format!(
+                        "SELECT EXISTS (SELECT 1 FROM ({children}) child WHERE child.source_id = $1 AND (
+                             EXISTS (SELECT 1 FROM ({links}) receipt WHERE receipt.source_id = child.id)
+                             OR EXISTS (SELECT 1 FROM connect_tables_left_out l JOIN schemas s ON s.id = l.schema_id
+                                        WHERE l.source_table_id = $2 AND l.source_row_id = child.id AND s.name = $3)))"
+                    );
+                    sqlx::query_scalar(AssertSqlSafe(sql))
+                        .bind(root.id).bind(need(&each.table)?.id).bind(&track.profile)
+                        .fetch_one(&mut *store.db).await.map_err(database)?
+                } else {
+                    let sql = format!("SELECT EXISTS (SELECT 1 FROM ({links}) receipt WHERE source_id = $1)");
+                    sqlx::query_scalar(AssertSqlSafe(sql))
+                        .bind(root.id).fetch_one(&mut *store.db).await.map_err(database)?
+                };
+                if taken {
+                    doc.summary.taken_by = track.profile.clone();
+                }
+                continue;
+            }
             let rows = match &track.each {
                 Some(each) => doc.children[&each.id].as_slice(),
                 None => std::slice::from_ref(root),
@@ -180,17 +213,12 @@ impl Scope {
             if rows.is_empty() {
                 continue;
             }
-            let filter = Filter {
-                tests: vec![(track.back.id, rows.iter().map(|row| link(row.id)).collect())],
-                ..Default::default()
-            };
-            for receipt in store.rows(need(&track.back.table)?.id, filter).await? {
-                let id = receipt.read(&track.back)?.link_id().ok_or_else(invalid)?;
-                doc.states
-                    .insert((rows[0].table, id), api::RowState::Linked);
-                if track.profile != self.definition.profile {
-                    doc.summary.taken_by = track.profile.clone();
-                }
+            let sql = format!("SELECT DISTINCT source_id FROM ({links}) links WHERE source_id = ANY($1)");
+            let ids = rows.iter().map(|row| row.id).collect::<Vec<_>>();
+            for id in sqlx::query_scalar::<_, i64>(AssertSqlSafe(sql))
+                .bind(ids).fetch_all(&mut *store.db).await.map_err(database)?
+            {
+                doc.states.insert((rows[0].table, id), api::RowState::Linked);
             }
         }
         for row in std::iter::once(root).chain(doc.children.values().flatten()) {
@@ -204,16 +232,15 @@ impl Scope {
             .await
             .map_err(database)?;
             if let Some(owner) = owner {
-                doc.states
-                    .entry((row.table, row.id))
-                    .or_insert(api::RowState::LeftOut);
                 if owner != self.definition.profile {
                     doc.summary.taken_by = owner;
+                } else {
+                    doc.states.entry((row.table, row.id)).or_insert(api::RowState::LeftOut);
                 }
             }
         }
         // A link or an omission already decided the year for the whole record.
-        if doc.states.is_empty() {
+        if doc.states.is_empty() && doc.summary.taken_by.is_empty() {
             for column in &self.definition.year_dates {
                 let Cell::Temporal(value) = root.read(column)? else {
                     continue;

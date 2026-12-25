@@ -345,6 +345,20 @@ async fn receive(pool: PgPool) {
     )
     .await
     .unwrap();
+    assert_eq!(f.preview(&first).await.unwrap().rows[1].state(), api::RowState::Linked);
+    assert!(f.preview(&other).await.unwrap_err().message().contains(YEAR));
+    let mut waiting = f.invoice("380", "waiting").await;
+    waiting.answers[0].choice = api::Choice::Link.into();
+    let received = f.insert(YEAR, "review_receipts", &[
+        ("Card", link(id("review_cards"))),
+        ("Quantity", Cell::Decimal(dec!(96))),
+        ("Rate", Cell::Money(common::iso_money::money_from_strings("EUR", "1.25").unwrap())),
+    ]).await;
+    waiting.answers[0].main_rows = vec![received];
+    let guess = f.preview(&waiting).await.unwrap();
+    assert!(!guess.complete && guess.rows[1].questions.iter().any(|q| q.key == "pieces" && q.missing));
+    assert!(!guess.rows[1].questions.iter().any(|q| q.key == "rate"));
+    assert_eq!(target(&guess, "receipt").cells[2].after, money("1.25"));
     let page = api::SourcesRequest {
         profile: YEAR.into(),
         connection: "receive".into(),
@@ -358,8 +372,8 @@ async fn receive(pool: PgPool) {
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(one.sources[0].id, transport.source);
-    assert_eq!(one.next_before, transport.source);
+    assert_eq!(one.sources[0].id, waiting.source);
+    assert_eq!(one.next_before, waiting.source);
     let two = f
         .api
         .list_sources(request(
@@ -372,7 +386,7 @@ async fn receive(pool: PgPool) {
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(two.sources[0].id, first.source);
+    assert_eq!(two.sources[0].id, transport.source);
     assert_eq!(two.next_before, 0);
 
     let other_item = f

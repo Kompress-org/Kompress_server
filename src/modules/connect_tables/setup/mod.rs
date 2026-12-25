@@ -66,15 +66,18 @@ pub(super) async fn put(
 ) -> Result<api::Connection, Status> {
     let schema = enabled(tx, &def.profile).await?;
     def.name = def.name.trim().to_owned();
-    let existing = storage::revision(tx, schema, &def, previous).await?;
+    let existing = storage::revision(tx, schema, &def.name, def.revision, previous).await?;
     let catalog = Catalog::resolve(tx, schema, &mut def, Mode::Put).await?;
     let changes = validate::check(&def, &catalog)?;
+    if let Some((_, saved)) = &existing {
+        storage::protect_links(tx, saved, Some(&def)).await?;
+    }
     if !changes.links.is_empty() || !changes.tables.is_empty() {
         changes.apply(tx, &def.profile).await?;
         let catalog = Catalog::resolve(tx, schema, &mut def, Mode::Existing).await?;
         validate::check(&def, &catalog)?;
     }
-    storage::save(tx, schema, existing, def).await
+    storage::save(tx, schema, existing.map(|(id, _)| id), def).await
 }
 
 pub(super) async fn presets(
@@ -149,10 +152,13 @@ impl api::connect_tables_setup_server::ConnectTablesSetup for SetupService {
         request: Request<api::DeleteConnectionRequest>,
     ) -> Result<Response<api::DeleteConnectionResponse>, Status> {
         rbac::authorize_area(&self.db, &request, rbac::area::TABLE).await?;
-        let mut tx = self.db.begin().await.map_err(database)?;
-        let schema = enabled(&mut tx, &request.get_ref().profile).await?;
-        storage::delete(&mut tx, schema, request.get_ref()).await?;
-        tx.commit().await.map_err(database)?;
+        let request = request.into_inner();
+        write_transaction::retry(|| async {
+            let mut tx = write_transaction::begin(&self.db).await?;
+            let schema = enabled(&mut tx, &request.profile).await?;
+            storage::delete(&mut tx, schema, &request).await?;
+            tx.commit().await.map_err(database)
+        }).await?;
         Ok(Response::new(api::DeleteConnectionResponse {}))
     }
 
