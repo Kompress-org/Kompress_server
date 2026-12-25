@@ -342,6 +342,7 @@ async fn plan(
     root_id: i64,
     schema_id: i64,
     payload: &[u8],
+    omit_children: &[&str],
 ) -> Result<Plan, Status> {
     let (request, role) = (writer.request, writer.role);
     let mut cache = LinkDisplayCache::default();
@@ -398,6 +399,10 @@ async fn plan(
         }
         digest.update(serde_json::to_vec(&membership).map_err(internal)?);
 
+        if parent.is_some() && omit_children.contains(&source.relation.as_str()) {
+            copies.ids.extend(membership.iter().map(|(id, _, _)| ((table_id, *id), None)));
+            continue;
+        }
         let can_post = super::ledger_review::can_post(tx, table_id).await?;
         // Skip active contributions before preparing any copied inputs. An
         // omitted receipt may reference retired data or require permissions
@@ -823,27 +828,86 @@ async fn duplicate_attempt(
         return Err(stale());
     }
     let _plans = crate::catalog::shared::read_plan_cache::read(db).await;
-    let payload = payload_hash(&request, actor)?;
     let mut tx = write_transaction::begin(db).await?;
-    require_data_scope(&mut *tx, &request.profile_name).await?;
-    let root = resolve_visible_table(&mut *tx, &request.profile_name, &request.table_name).await?;
+    let writer = Writer { db, request: &request, role, actor, preferences, indexer };
+    let mode = operation.map_or(CopyMode::Preview, CopyMode::Confirm);
+    let (result, written) = execute(&mut tx, &writer, mode).await?;
+    if let Some(written) = written {
+        write_transaction::commit(tx, Some(actor)).await?;
+        for command in written {
+            notify_indexer(indexer, command);
+        }
+    } else {
+        tx.rollback().await.map_err(internal)?;
+    }
+    Ok(result)
+}
+
+enum CopyMode<'a> {
+    Preview,
+    Confirm(Uuid),
+    Draft(Uuid, &'a [&'a str]),
+}
+
+pub(crate) struct DraftCopy {
+    pub id: i64,
+    pub replayed: bool,
+    pub written: Vec<IndexCommand>,
+}
+
+/// Copy into a caller-owned transaction. The caller adds any related rows
+/// once, then commits before publishing the returned index commands.
+pub(crate) async fn copy_in_transaction(
+    db: &DatabaseContext,
+    tx: &mut Transaction<'_, Postgres>,
+    request: &RecordDuplicateRequest,
+    omit_children: &[&str],
+    actor: Uuid,
+    role: &str,
+    preferences: &UserTablePreferences,
+    indexer: &mpsc::Sender<IndexCommand>,
+    operation: Uuid,
+) -> Result<DraftCopy, Status> {
+    if request.id < 1 || request.expected_revision < 1 || !request.preview_token.is_empty() {
+        return Err(stale());
+    }
+    let writer = Writer { db, request, role, actor, preferences, indexer };
+    let (result, written) = execute(tx, &writer, CopyMode::Draft(operation, omit_children)).await?;
+    Ok(DraftCopy { id: result.new_id, replayed: written.is_none(), written: written.unwrap_or_default() })
+}
+
+async fn execute(
+    tx: &mut Transaction<'_, Postgres>,
+    writer: &Writer<'_>,
+    mode: CopyMode<'_>,
+) -> Result<(RecordDuplicateResponse, Option<Vec<IndexCommand>>), Status> {
+    let (request, actor) = (writer.request, writer.actor);
+    let mut payload = payload_hash(request, actor)?;
+    let (operation, omitted): (Option<Uuid>, &[&str]) = match mode {
+        CopyMode::Preview => (None, &[]),
+        CopyMode::Confirm(key) => (Some(key), &[]),
+        CopyMode::Draft(key, tables) => {
+            payload.extend(serde_json::to_vec(&("draft", tables)).map_err(internal)?);
+            (Some(key), tables)
+        }
+    };
+    require_data_scope(&mut **tx, &request.profile_name).await?;
+    let root = resolve_visible_table(&mut **tx, &request.profile_name, &request.table_name).await?;
     if let Some(key) = operation {
         for permission in [action::READ, action::INSERT] {
-            rbac::authorize_catalogue_on(&mut tx, role, root.table_definition_id, permission).await?;
+            rbac::authorize_catalogue_on(tx, writer.role, root.table_definition_id, permission).await?;
         }
-        if let Some(new_id) = reserve(&mut tx, actor, key, &payload, &request).await? {
-            return Ok(RecordDuplicateResponse { new_id, ..Default::default() });
+        if let Some(new_id) = reserve(tx, actor, key, &payload, request).await? {
+            return Ok((RecordDuplicateResponse { new_id, ..Default::default() }, None));
         }
     }
-    let writer = Writer { db, request: &request, role, actor, preferences, indexer };
     let Plan { written, root, mut preview } = plan(
-        &mut tx, &writer, root.table_definition_id, root.schema_id, &payload,
+        tx, writer, root.table_definition_id, root.schema_id, &payload, omitted,
     ).await?;
     let Some(key) = operation else {
-        tx.rollback().await.map_err(internal)?;
-        return Ok(preview);
+        return Ok((preview, None));
     };
-    if preview.preview_token != request.preview_token {
+    if matches!(mode, CopyMode::Confirm(_)) && preview.preview_token != request.preview_token {
         return Err(stale());
     }
 
@@ -852,12 +916,8 @@ async fn duplicate_attempt(
         "UPDATE table_data_post_idempotency SET inserted_id = $3, row_revision = $4
          WHERE actor_id = $1 AND idempotency_key = $2",
     ).bind(actor).bind(key).bind(root.inserted_id).bind(root.row_revision)
-        .execute(&mut *tx).await.map_err(internal)?;
-    write_transaction::commit(tx, Some(actor)).await?;
-    for command in written {
-        notify_indexer(indexer, command);
-    }
-    Ok(preview)
+        .execute(&mut **tx).await.map_err(internal)?;
+    Ok((preview, Some(written)))
 }
 
 #[cfg(test)]
