@@ -151,6 +151,99 @@ pub(super) async fn round_trip(db: &DatabaseContext, sent: &Document, id: i64) {
     assert!(equal, "Mapped values changed");
 }
 
+fn same(sent: &Row, received: &Row, columns: &[&str]) {
+    for &name in columns {
+        assert_eq!(sent[name], received[name], "{name}");
+    }
+}
+
+async fn children(db: &DatabaseContext, kind: &str, owner: &str, from: i64, to: i64, columns: &[&str]) {
+    let source = format!("einvoice_{kind}");
+    let target = format!("received_{kind}");
+    let sent = child_ids(db, &source, owner, from).await;
+    let received = child_ids(db, &target, owner, to).await;
+    assert_eq!(sent.len(), received.len(), "{kind}");
+    for (a, b) in sent.into_iter().zip(received) {
+        same(&row(db, &source, a).await, &row(db, &target, b).await, columns);
+    }
+}
+
+pub(super) async fn document(db: &DatabaseContext, sent: &Document, id: i64, case: Case) {
+    let source = row(db, "einvoices", sent.id).await;
+    let header = row(db, "received_invoices", id).await;
+    same(&source, &header, &[
+        "Number", "Type code", "Currency code", "Issue date", "Due date", "Delivery date", "Tax point date",
+        "Buyer reference", "Order reference", "Sales order reference", "Delivery note", "Receipt reference",
+        "Tender reference", "Contract reference", "Project reference", "Payment terms", "Period start", "Period end",
+        "Delivery location ID", "Delivery name", "Delivery street", "Delivery city", "Delivery postal code",
+        "Delivery country", "Payee identifier", "Payee identifier scheme", "Payee name", "Payee registration ID",
+        "Payee registration scheme", "Line total", "Discount total", "Charge total", "Tax exclusive total",
+        "Tax inclusive total", "Prepaid amount", "Rounding amount", "Payable amount", "Counted amount",
+        "Seller name", "Seller street", "Seller city", "Seller postal code", "Seller country",
+        "Seller registration id", "Seller electronic address", "Seller electronic address scheme",
+        "Seller legal information", "Seller contact", "Seller telephone", "Seller email",
+        "Buyer name", "Buyer street", "Buyer city", "Buyer postal code", "Buyer country",
+        "Buyer registration id", "Buyer vat id", "Buyer electronic address", "Buyer electronic address scheme",
+        "Buyer contact", "Buyer telephone", "Buyer email",
+    ]);
+    if matches!(case, Case::Kind("389" | "527" | "261")) {
+        assert_eq!(header["Note"], crate::modules::einvoicing::presets::SELF_BILLING_NOTE);
+    } else {
+        same(&source, &header, &["Note"]);
+    }
+    let taxes = child_ids(db, "received_seller_tax_ids", "Invoice", id).await;
+    assert_eq!(taxes.len(), 1);
+    assert_eq!(row(db, "received_seller_tax_ids", taxes[0]).await["Tax ID"], source["Seller vat id"]);
+    if case == Case::Sepa {
+        let ids = child_ids(db, "received_seller_ids", "Invoice", id).await;
+        assert_eq!(ids.len(), 1);
+        let creditor = row(db, "received_seller_ids", ids[0]).await;
+        assert_eq!(creditor["Scheme"], "SEPA");
+        assert_eq!(creditor["Identifier"], source["SEPA creditor ID"]);
+    }
+    if case == Case::Kind("381") {
+        let ids = child_ids(db, "received_accounts", "Invoice", id).await;
+        assert_eq!(ids.len(), 1);
+        assert_eq!(row(db, "received_accounts", ids[0]).await["Payment means"], "1");
+    } else {
+        children(db, "accounts", "Invoice", sent.id, id, &[
+            "Payment means", "Payment ID", "IBAN", "Account name", "Payment provider ID", "Card last 4 to 6 digits",
+            "Card network ID", "Card holder", "Mandate reference", "Debited account",
+        ]).await;
+    }
+    children(db, "references", "Invoice", sent.id, id, &["Original invoice number", "Original issue date"]).await;
+    children(db, "attachments", "Invoice", sent.id, id, &[
+        "Document ID", "Document type code", "Description", "File name", "MIME type", "Content", "URI",
+    ]).await;
+    let adjustments = ["Charge", "Reason code", "Reason", "Percent", "Base amount", "Amount"];
+    children(db, "discounts", "Invoice", sent.id, id, &adjustments).await;
+    let totals = child_ids(db, "received_vat_totals", "Invoice", id).await;
+    assert_eq!(totals.len(), 1);
+    assert_eq!(row(db, "received_vat_totals", totals[0]).await["Tax amount"], source["Tax total"]);
+    let vats = child_ids(db, "received_vat", "VAT total", totals[0]).await;
+    assert_eq!(vats.len(), sent.vats.len());
+    for (&a, b) in sent.vats.iter().zip(vats) {
+        same(&row(db, "einvoice_vat", a).await, &row(db, "received_vat", b).await, &[
+            "VAT category", "VAT rate", "Taxable amount", "Tax amount", "Exemption reason code", "Exemption reason",
+        ]);
+    }
+    let lines = child_ids(db, "received_lines", "Invoice", id).await;
+    assert_eq!(lines.len(), sent.lines.len());
+    for (&a, b) in sent.lines.iter().zip(lines) {
+        let line = row(db, "einvoice_lines", a).await;
+        let received = row(db, "received_lines", b).await;
+        same(&line, &received, &[
+            "Line ID", "Item", "Quantity", "Unit", "Line amount", "VAT category", "VAT rate", "Unit price",
+            "Price base quantity", "Order line reference", "Period start", "Period end", "Line note", "Description",
+            "Buyer item ID", "Seller item ID", "Origin country",
+        ]);
+        assert_eq!(line["EAN"], received["Standard item ID"]);
+        children(db, "line_discounts", "Line", a, b, &adjustments).await;
+        children(db, "line_codes", "Line", a, b, &["Code", "Scheme", "Scheme version"]).await;
+        children(db, "line_properties", "Line", a, b, &["Name", "Value"]).await;
+    }
+}
+
 pub(super) async fn supplier(db: &DatabaseContext, id: i64, currency: &str) {
     let header = row(db, "received_invoices", id).await;
     for (name, value) in [

@@ -13,6 +13,9 @@ pub(super) enum Case {
     Exempt,
     Filled,
     Sepa,
+    Full(&'static str),
+    Advance,
+    Vat(&'static str, &'static str),
     Invalid,
 }
 
@@ -80,8 +83,23 @@ pub(super) async fn invoice(
         _ => "EUR",
     };
     let day = date.to_string();
+    if let Case::Vat(category, _) = case {
+        use super::super::try_type_over;
+        if category == "O" {
+            for id in [&seller, &buyer] {
+                try_type_over(db, PROFILE, "einvoice_adresar", id.parse().unwrap(), &[("IC DPH", "")]).await.unwrap();
+            }
+        }
+        if matches!(category, "K" | "G") {
+            let (country, vat) = if category == "K" { ("AT", "ATU12345678") } else { ("CH", "") };
+            try_type_over(db, PROFILE, "einvoice_adresar", buyer.parse().unwrap(), &[
+                ("Stat", country), ("IC DPH", vat), ("ICO", ""), ("DIC", ""),
+                ("Electronic address scheme", "0088"), ("Electronic address", "9501101530003"),
+            ]).await.unwrap();
+        }
+    }
     let code = match case {
-        Case::Kind(code) => code,
+        Case::Kind(code) | Case::Full(code) => code,
         Case::Correction(_) => "384",
         _ => "380",
     };
@@ -95,7 +113,23 @@ pub(super) async fn invoice(
         ("Seller", &seller),
         ("Buyer", &buyer),
     ];
-    if matches!(code, "393" | "396") {
+    if let Case::Vat(category @ ("K" | "G"), _) = case {
+        fields.push(("Delivery country", if category == "K" { "AT" } else { "CH" }));
+    }
+    if matches!(case, Case::Full(_)) {
+        fields.extend([
+            ("Tax point date", day.as_str()), ("Order reference", "PO-1"), ("Sales order reference", "SO-1"),
+            ("Delivery note", "DN-1"), ("Receipt reference", "REC-1"), ("Tender reference", "T-1"),
+            ("Contract reference", "C-1"), ("Project reference", "P-1"), ("Payment terms", "Splatné dnes"),
+            ("Period start", &day), ("Period end", &day), ("Delivery location ID", "LOC-01"),
+            ("Delivery name", "Sklad"), ("Delivery street", "Skladová 5"), ("Delivery city", "Bratislava"),
+            ("Delivery postal code", "82101"), ("Delivery country", "SK"),
+            ("Seller contact", "Predaj"), ("Seller telephone", "+421901111222"), ("Seller email", "a@example.org"),
+            ("Seller legal information", "OR Bratislava, Sro, 12345/B"),
+            ("Buyer contact", "Nákup"), ("Buyer telephone", "+421902333444"), ("Buyer email", "b@example.org"),
+        ]);
+    }
+    if matches!(code, "393" | "396") || matches!(case, Case::Full(_)) {
         fields.extend([
             ("Payee name", "Faktor s.r.o."), ("Payee identifier", "9501101530003"),
             ("Payee identifier scheme", "0088"), ("Payee registration ID", "45678901"),
@@ -127,14 +161,17 @@ pub(super) async fn invoice(
             ("Invoice", &id), ("Original invoice", &original.to_string()),
         ]).await;
     }
-    if matches!(case, Case::Kind("381" | "383" | "384" | "396" | "527" | "261")) {
+    if matches!(case, Case::Full(_) | Case::Advance | Case::Kind("381" | "383" | "384" | "396" | "527" | "261")) {
         insert(db, PROFILE, "einvoice_references", &[
             ("Invoice", &id), ("Original invoice number", &format!("ORIG-{reference}")),
-            ("Original issue date", &day), ("Purpose", "change"),
+            ("Original issue date", &day), ("Purpose", if case == Case::Advance { "advance" } else { "change" }),
         ]).await;
     }
     let mut account = vec![("Invoice", id.as_str())];
-    if matches!(case, Case::Mixed | Case::Filled) {
+    if case == Case::Full("380") {
+        account.extend([("Payment means", "48"), ("Payment ID", "CARD"),
+            ("Card last 4 to 6 digits", "123456"), ("Card network ID", "VISA"), ("Card holder", "Ján Novák")]);
+    } else if matches!(case, Case::Mixed | Case::Filled | Case::Full(_)) {
         account.extend([
             ("Payment means", "30"), ("Payment ID", "20270001"),
             ("IBAN", "SK3112000000198742637541"), ("Payment provider ID", "TATRSKBX"),
@@ -147,7 +184,12 @@ pub(super) async fn invoice(
     } else {
         account.push(("Payment means", "10"));
     }
-    insert(db, PROFILE, "einvoice_accounts", &account).await;
+    if case != Case::Kind("381") {
+        insert(db, PROFILE, "einvoice_accounts", &account).await;
+    }
+    if matches!(case, Case::Full(_) | Case::Advance) {
+        return detailed(db, record_id, case, date, validator).await;
+    }
     // One line per VAT row. The last two columns are expected net and VAT.
     let (lines, totals): (&[(&str, &str, &str, &str, &str)], _) = match case {
         Case::Mixed => (
@@ -173,7 +215,7 @@ pub(super) async fn invoice(
             &[("23", "2", "75", "150", "35")],
             ["150", "35", "185"],
         ),
-        Case::Exempt => (
+        Case::Exempt | Case::Vat(_, _) => (
             &[("0", "2", "10.00", "20.00", "0.00")],
             ["20.00", "0.00", "20.00"],
         ),
@@ -186,7 +228,12 @@ pub(super) async fn invoice(
     let mut vats = vec![];
     for (i, &(rate, qty, price, net, tax)) in lines.iter().enumerate() {
         let mut vat = vec![("Invoice", id.as_str()), ("VAT rate", rate)];
-        if case == Case::Exempt {
+        if let Case::Vat(category, reason) = case {
+            if category == "O" {
+                vat.pop();
+            }
+            vat.extend([("VAT category", category), ("Exemption reason code", reason)]);
+        } else if case == Case::Exempt {
             vat.extend([
                 ("VAT category", "E"),
                 ("Exemption reason", "Oslobodené od dane"),
@@ -244,7 +291,7 @@ pub(super) async fn invoice(
         let doc = crate::modules::xml::parse(&check.xml).unwrap();
         for (role, participant) in [
             ("AccountingSupplierParty", sender),
-            ("AccountingCustomerParty", receiver),
+            ("AccountingCustomerParty", if matches!(case, Case::Vat("K" | "G", _)) { "0088:9501101530003" } else { receiver }),
         ] {
             assert!(postman::routing::participant(&doc, role).unwrap() == participant);
         }
@@ -266,7 +313,8 @@ pub(super) async fn invoice(
         ] {
             assert_eq!(
                 check.xml.contains(text),
-                matches!(case, Case::Mixed | Case::Filled) || (case == Case::Sepa && text == "SK3112000000198742637541")
+                matches!(case, Case::Mixed | Case::Filled)
+                    || (case == Case::Sepa && text == "SK3112000000198742637541")
             );
         }
     }
@@ -278,6 +326,74 @@ pub(super) async fn invoice(
         vats,
         check,
     }
+}
+
+async fn detailed(db: &DatabaseContext, id: i64, case: Case, date: Date, validator: Validator) -> Document {
+    let owner = id.to_string();
+    let day = date.to_string();
+    let mut vats = Vec::new();
+    let mut lines = Vec::new();
+    let advance = case == Case::Advance;
+    let items: &[(&str, &str, &str, &str)] = if advance {
+        &[("23", "1", "200.00", "Service"), ("23", "-1", "50.00", "Advance")]
+    } else {
+        &[("23", "200", "12.50", CHAIRS), ("19", "3", "10.00", "Konzultácia"), ("5", "2", "20.00", "Kniha")]
+    };
+    for (index, &(rate, quantity, price, item)) in items.iter().enumerate() {
+        if index == 0 || !advance {
+            vats.push(insert(db, PROFILE, "einvoice_vat", &[
+                ("Invoice", &owner), ("VAT category", "S"), ("VAT rate", rate),
+            ]).await);
+        }
+        let vat = vats.last().unwrap().to_string();
+        let number = (index + 1).to_string();
+        let mut fields = vec![
+            ("Invoice", owner.as_str()), ("Line ID", &number), ("Item", item), ("VAT row", &vat),
+            ("Quantity", quantity), ("Unit", "H87"), ("Unit price", price),
+        ];
+        if index == 0 && !advance {
+            fields.extend([
+                ("Price base quantity", "100"), ("Order line reference", "OL-1"), ("Period start", &day),
+                ("Period end", &day), ("Line note", "Poznámka"), ("Description", "Ergonomická stolička"),
+                ("Buyer item ID", "BUY-1"), ("Seller item ID", "SKU-1"), ("EAN", "4006381333931"),
+                ("Origin country", "SK"),
+            ]);
+        }
+        lines.push(insert(db, PROFILE, "einvoice_lines", &fields).await);
+    }
+    if advance {
+        assert_eq!(values(db, PROFILE, "einvoices", id, &TOTALS).await, ["150.00", "34.50", "184.50"]);
+    } else {
+        let line = lines[0].to_string();
+        for (charge, code, percent, amount) in [("false", "95", "10", "2.50"), ("true", "PC", "4", "1.00")] {
+            insert(db, PROFILE, "einvoice_line_discounts", &[
+                ("Invoice", &owner), ("Line", &line), ("Charge", charge), ("Reason code", code),
+                ("Reason", "Balenie"), ("Base amount", "25.00"), ("Percent", percent), ("Amount", amount),
+            ]).await;
+        }
+        for (vat, charge, code, base, amount) in [(vats[0], "false", "95", "23.50", "2.35"), (vats[1], "true", "FC", "30.00", "3.00")] {
+            insert(db, PROFILE, "einvoice_discounts", &[
+                ("Invoice", &owner), ("VAT row", &vat.to_string()), ("Charge", charge), ("Reason code", code),
+                ("Reason", "Doprava"), ("Base amount", base), ("Percent", "10"), ("Amount", amount),
+            ]).await;
+        }
+        insert(db, PROFILE, "einvoice_line_codes", &[
+            ("Line", &line), ("Code", "123456"), ("Scheme", "STI"), ("Scheme version", "1.0"),
+        ]).await;
+        insert(db, PROFILE, "einvoice_line_properties", &[("Line", &line), ("Name", "Farba"), ("Value", "Modrá")]).await;
+        insert(db, PROFILE, "einvoice_attachments", &[
+            ("Invoice", &owner), ("Document ID", "PDF"), ("Description", "Dodací list"),
+            ("File name", "list.pdf"), ("MIME type", "application/pdf"), ("Content", "JVBERi0xLjQKJSVFT0YK"),
+        ]).await;
+        insert(db, PROFILE, "einvoice_attachments", &[
+            ("Invoice", &owner), ("Document ID", "URI"), ("Description", "Podmienky"), ("URI", "https://example.org/terms"),
+        ]).await;
+        super::super::try_type_over(db, PROFILE, "einvoices", id, &[
+            ("Prepaid amount", "10.00"), ("Rounding amount", "0.02"),
+        ]).await.unwrap();
+    }
+    let check = check_document(db, CHANNEL, id, date, true, validator).await;
+    Document { validator, channel: CHANNEL, id, lines, vats, check }
 }
 
 async fn check_document(
