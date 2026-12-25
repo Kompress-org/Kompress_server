@@ -257,18 +257,7 @@ pub(super) async fn install(
     iban: &str,
 ) -> Result<api::Settings> {
     let gate = crate::catalog::shared::read_plan_cache::begin_schema_change(&service.db).await;
-    let mut batch = crate::tables_data::operations::row_batch::RowBatch::begin(
-        &service.db,
-        &service.indexer,
-        crate::capabilities::RowOptions::new(
-            crate::capabilities::ModuleRowOptions {
-                posting_templates: Some(Default::default()),
-                ..Default::default()
-            },
-            vec![],
-        ),
-    )
-    .await?;
+    let mut batch = service.batch().await?;
     let id = grpc::enabled(batch.connection(), p).await?;
     let c = Catalog::load(batch.connection(), p).await?;
     s.mappings.clear();
@@ -485,6 +474,13 @@ pub(super) async fn install(
         plan.rows.push(c.planned(&role(PAIRS), &pair)?);
     }
     plan.apply(&c, &mut batch, w, &[]).await?;
+    batch.begin_module_writes(crate::capabilities::RowOptions::new(
+        crate::capabilities::ModuleRowOptions {
+            posting_templates: Some(Default::default()),
+            ..Default::default()
+        },
+        vec![],
+    ))?;
     accounts::install(&c, &mut batch, &mut s, w).await?;
     starter::build(&c, &mut s, account_override)?;
     receive::build(&mut s)?;
