@@ -14,14 +14,15 @@ Both digital postmen must validate the exact XML before submission.
 ## Check, unlock and send
 
 Restore retired records before checking or sending them. **Check** locks a
-valid record, including its lines, VAT and firm details. The optional local
-validator runs after the check releases its database transaction. Its report
-is advisory.
-If a draft has errors it stays editable. To change a checked record, use
-**Unlock**, review the old and new values and confirm. Check it again
-before sending. **Send** is always a separate action and sends only the XML
-from your last check. If the record changed since, nothing is sent and you
-have to check it again.
+record that passes the Kompress checks, including its lines, VAT and firm
+details. If those checks fail, the draft stays editable. The optional local
+validator runs afterwards. Its Peppol findings are advisory and leave a
+checked record locked, even if both buyer and order references are missing.
+
+To change a checked record, use **Unlock**, review the old and new values
+and confirm. Check it again before sending. **Send** is a separate action
+and sends only the XML from your last check. If the record has changed,
+nothing is sent and you have to check it again.
 
 While the provider's answer is pending or uncertain, the record cannot be
 unlocked. Reconcile the submission or retry the same XML when eligible.

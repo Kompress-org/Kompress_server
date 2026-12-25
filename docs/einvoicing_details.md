@@ -81,9 +81,10 @@ For a previously taxed payment, use the [advance procedure](einvoicing_advances.
 ## Attach a PDF or another supporting document
 
 Before **Check**, select the outgoing channel and saved record in the digital
-postman. Use the attachment button to choose a file. The desktop picker accepts
-PDF, ODS, XLSX, JPEG, PNG and CSV files up to 2 MiB each. Each file needs a
-distinct name. Repeat for additional files.
+postman. Use the attachment button to choose a nonempty file up to 2 MiB.
+Give each file a distinct name. Repeat for additional files. The picker
+records the file’s media type. The optional local validator and the digital
+postman check whether Peppol permits that type.
 
 The attachment rows are in `einvoice_attachments`,
 `einvoice_credit_note_attachments` or `einvoice_correction_attachments`.

@@ -18,9 +18,11 @@ For an invoice or credit note in a currency other than EUR, enter
 total for the whole document. For example, on a CZK invoice, leave the
 lines, VAT rows and payable amount in CZK. Enter the EUR result from your
 accounting system separately. Kompress does not fetch exchange rates.
-**Check** verifies the EUR currency and sign. Look for two VAT totals in
-the XML, with a VAT breakdown only under the first. Corrections reuse
-the original amounts. On EUR invoices leave both extra fields empty.
+For Slovak suppliers, **Check** requires EUR as the VAT currency. The optional
+local validator and the digital postman check the VAT totals and their signs.
+Look for two VAT totals in the XML, with a VAT breakdown only under the
+first. Corrections reuse the original amounts. On EUR invoices leave both
+extra fields empty.
 
 ## Record a taxed advance
 

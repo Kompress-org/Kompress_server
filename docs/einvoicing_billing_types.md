@@ -30,10 +30,10 @@ addresses before sending.
 | eFaktúra samofaktúra | `einvoices` | Enter 389 for an invoice or 527 for a debit note | Buyer |
 | eFaktúra samofaktúra dobropis | `einvoice_credit_notes` | Enter 261 | Buyer |
 
-The first channel also accepts codes 80, 82, 84, 102, 218, 219, 331,
-382, 395, 553, 575, 623, 780, 817, 870, 875, 876 and 877. The second
-also accepts 81, 83 and 532. These use the standard invoice or credit note
-fields described in [Peppol BIS Billing § 12.1.1](https://docs.peppol.eu/poacc/billing/3.0/bis/).
+For additional invoice and credit note types, see
+[Peppol BIS Billing § 12.1.1](https://docs.peppol.eu/poacc/billing/3.0/bis/).
+The optional local validator and the digital postman check type codes
+against the selected document profile.
 
 ## Increase an invoice or assign it to a factor
 
