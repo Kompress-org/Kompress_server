@@ -448,14 +448,22 @@ impl CapabilityRegistry {
         Ok(metadata)
     }
 
+    // A connection in a local profile can also refer to global tables.
+    fn include_reference_guards(&mut self) {
+        if !self.contains(crate::modules::connect_tables::ID) {
+            self.entries.push(Module::ConnectTables(crate::modules::connect_tables::ConnectTablesCapability));
+        }
+    }
+
     pub(crate) async fn column_restrictions(
         &self,
         connection: &mut PgConnection,
         table_definition_id: i64,
     ) -> Result<std::collections::HashMap<i64, ColumnRestrictions>, Status> {
-        let selected =
+        let mut selected =
             super::selection::for_table_on(&mut *connection, table_definition_id).await?;
         selected.validate()?;
+        selected.include_reference_guards();
         let mut restrictions = std::collections::HashMap::<i64, ColumnRestrictions>::new();
         for entry in &selected.entries {
             for (id, next) in entry
@@ -496,8 +504,11 @@ impl CapabilityRegistry {
         columns: &[ManagedColumnDefinition],
         state: Option<&[ModuleDefinition]>,
     ) -> Result<(), Status> {
-        let selected = super::selection::for_profile_on(&mut **tx, table.profile_name).await?;
+        let mut selected = super::selection::for_profile_on(&mut **tx, table.profile_name).await?;
         selected.validate()?;
+        if phase == DefinitionPhase::BeforeDelete && table.global {
+            selected.include_reference_guards();
+        }
         if state.is_some_and(|state| {
             selected.ids()
                 != state

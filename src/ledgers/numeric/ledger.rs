@@ -196,10 +196,17 @@ fn quantity_post(entry: QuantityEntry) -> Result<LedgerPost<Decimal>, Status> {
 }
 
 fn money_post(entry: MoneyEntry) -> Result<LedgerPost<IsoMoney>, Status> {
+    let post = column_money_post(entry)?;
+    validate_money(post.change.amount())?;
+    Ok(post)
+}
+
+// Column contributions are checked against the destination before they are
+// stored. Reversals must undo the exact stored amount.
+fn column_money_post(entry: MoneyEntry) -> Result<LedgerPost<IsoMoney>, Status> {
     let amount = entry.change.amount();
     let unit = amount.currency().iso_alpha_code.to_string();
     validate_names(&entry.profile_name, &entry.name, &unit)?;
-    validate_money(amount)?;
     Ok(LedgerPost {
         corrects_entry_id: entry.corrects_entry_id,
         source: entry.source,
@@ -240,6 +247,13 @@ pub(crate) async fn post_money_entry_in_transaction(
     entry: MoneyEntry,
 ) -> Result<MoneyLedgerEntry, Status> {
     Ok(post_in_transaction(tx, money_post(entry)?).await?.into())
+}
+
+pub(super) async fn post_column_money_entry(
+    tx: &mut Transaction<'_, Postgres>,
+    entry: MoneyEntry,
+) -> Result<MoneyLedgerEntry, Status> {
+    Ok(post_in_transaction(tx, column_money_post(entry)?).await?.into())
 }
 
 async fn post<A: LedgerValue>(

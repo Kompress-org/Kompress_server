@@ -247,6 +247,10 @@ pub async fn run_server(
         .add_service(auth_layer.wrap(common::proto::kompress::posting_templates::posting_templates_server::PostingTemplatesServer::new(
             crate::modules::posting_templates::grpc::PostingTemplatesService { db_pool: database.clone(), indexer_tx: indexer_tx.clone() })
             .max_decoding_message_size(4 * 1024 * 1024).max_encoding_message_size(16 * 1024 * 1024)))
+        .add_service(auth_layer.wrap(common::proto::kompress::connect_tables::connect_tables_setup_server::ConnectTablesSetupServer::new(
+            crate::modules::connect_tables::SetupService { db: database.clone() })))
+        .add_service(auth_layer.wrap(common::proto::kompress::connect_tables::connect_tables_review_server::ConnectTablesReviewServer::new(
+            crate::modules::connect_tables::ReviewService { db: database.clone(), indexer: indexer_tx.clone() })))
         .add_service(auth_layer.wrap(common::proto::kompress::xml::xml_server::XmlServer::new(
             crate::modules::xml::grpc::XmlService { db_pool: database.clone(), indexer_tx: indexer_tx.clone() })
             .max_decoding_message_size(110 * 1024 * 1024).max_encoding_message_size(110 * 1024 * 1024)))

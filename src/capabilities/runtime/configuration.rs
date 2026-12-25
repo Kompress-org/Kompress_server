@@ -77,14 +77,19 @@ async fn configuration(
             .await
             .map_err(crate::error::internal)?,
     };
+    let available = |id: &str| {
+        id != crate::modules::connect_tables::ID
+            || !matches!(scope, ModuleScope::Profile(name) if name == GLOBAL_SCHEMA_NAME)
+    };
     Ok(ModuleConfiguration {
         data_access_requests: super::data_access::requests(executor, schema_id).await?,
         accounting_currency,
         scope: Some(scope.to_proto()),
-        available_modules: registry().ids().into_iter().map(str::to_string).collect(),
+        available_modules: registry().ids().into_iter().filter(|id| available(id)).map(str::to_string).collect(),
         modules: registry()
             .entries
             .iter()
+            .filter(|module| available(module.id()))
             .map(
                 |module| common::proto::kompress::table_definition::ModuleDescriptor {
                     id: module.id().into(),

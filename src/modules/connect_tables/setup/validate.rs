@@ -1,0 +1,215 @@
+use std::collections::{HashMap, HashSet};
+
+use common::alias::canonical_alias;
+use common::field_type::FieldType;
+use common::proto::kompress::connect_tables::{self as api, value::Kind};
+use tonic::Status;
+
+use super::{
+    catalog::Catalog,
+    invalid, key_error, problem,
+    provision::Changes,
+    require,
+    values::{Scope, Type},
+};
+
+pub(super) fn check(def: &api::Connection, catalog: &Catalog) -> Result<Changes, Status> {
+    let source = require(&def.source)?;
+    if def.name.trim().is_empty() || def.groups.is_empty() {
+        return Err(invalid());
+    }
+    let mut changes = Changes::default();
+    let mut scope = Scope {
+        catalog,
+        source: source.id,
+        current: source.id,
+        rows: HashMap::new(),
+        asks: HashMap::new(),
+        in_initial: false,
+        each: false,
+    };
+    scope.conditions(&def.conditions)?;
+    for date in &def.year_dates {
+        if catalog.column(date, source.id)?.field_type != FieldType::Date {
+            return Err(problem("server-connect-type", &date.name));
+        }
+    }
+    let mut sources = HashSet::from([source.id]);
+    for group in &def.groups {
+        if let Some(each) = &group.each {
+            sources.insert(scope.child(each)?);
+        }
+    }
+    let mut groups = HashSet::new();
+    let mut keys = HashSet::new();
+    for group in &def.groups {
+        if group.key.trim().is_empty() || !groups.insert(&group.key) {
+            return Err(key_error(&group.key));
+        }
+        let current = match &group.each {
+            Some(each) => require(&each.table)?,
+            None => source,
+        };
+        scope.current = current.id;
+        scope.each = group.each.is_some();
+        scope.asks.clear();
+        let main = group
+            .targets
+            .iter()
+            .find(|t| t.key == group.main)
+            .ok_or_else(|| key_error(&group.main))?;
+        let owner = require(&main.table)?;
+        if let Some(back) = &group.link_back {
+            if owner.global || require(&back.table)?.id != owner.id {
+                return Err(problem("server-connect-reference", &back.name));
+            }
+            if back.id == 0 {
+                changes.link(&def.profile, owner, back, current);
+            } else {
+                writable(catalog, back.id)?;
+                Type::link(current)
+                    .fits(&Type::from(catalog.column(back, owner.id)?), &back.name)?;
+            }
+        }
+        let mut memories = Vec::new();
+        for (i, target) in group.targets.iter().enumerate() {
+            if target.key.trim().is_empty() || !keys.insert(&target.key) {
+                return Err(key_error(&target.key));
+            }
+            let table = require(&target.table)?;
+            if sources.contains(&table.id) {
+                return Err(problem("server-connect-reference", &table.name));
+            }
+            if let Some(via) = &target.reached_by {
+                let later = require(&via.table)?;
+                if target.key == group.main
+                    || !group.targets[i + 1..]
+                        .iter()
+                        .any(|t| t.table.as_ref() == Some(later))
+                {
+                    return Err(key_error(&target.key));
+                }
+                Type::link(table).fits(&Type::from(catalog.column(via, later.id)?), &via.name)?;
+            }
+            scope.matches(&target.find, table.id)?;
+            if let Some(memory) = &target.remember {
+                let owner = require(&memory.table)?;
+                if memory.keys.is_empty() || owner.global || sources.contains(&owner.id) {
+                    return Err(invalid());
+                }
+                let mut fields = Vec::new();
+                for pair in &memory.keys {
+                    let c = require(&pair.column)?;
+                    let expected = if owner.id == 0 {
+                        None
+                    } else {
+                        Some(Type::from(catalog.column(c, owner.id)?))
+                    };
+                    let ty = scope.value(require(&pair.value)?, expected.as_ref(), &c.name)?;
+                    fields.push((c, ty));
+                }
+                fields.push((require(&memory.row)?, Type::link(table)));
+                memories.push((memory, fields));
+            }
+            let mut written = HashSet::new();
+            if target.key == group.main
+                && let Some(back) = &group.link_back
+            {
+                written.insert(back.id);
+            }
+            for pair in &target.pairs {
+                let c = catalog.column(require(&pair.column)?, table.id)?;
+                writable(catalog, c.id)?;
+                if !written.insert(c.id) {
+                    return Err(problem("server-connect-reference", &c.display_name));
+                }
+                let value = require(&pair.value)?;
+                scope.value(value, Some(&Type::from(c)), &c.display_name)?;
+                if target.can_create
+                    && catalog.required.contains(&c.id)
+                    && let Some(Kind::Fixed(v)) = &value.kind
+                    && crate::catalog::shared::cell::Cell::from_request(v.clone(), &c.display_name)?
+                        .is_empty()
+                {
+                    return Err(problem("server-connect-required", &c.display_name));
+                }
+            }
+            if target.can_create {
+                required(catalog, table.id, &written)?;
+            }
+            scope.rows.insert(target.key.clone(), table.clone());
+        }
+        // Inputs are saved after the group. A remembered item may keep an
+        // answer from a later target, while its keys see only earlier rows.
+        for (memory, mut fields) in memories {
+            let owner = require(&memory.table)?;
+            let mut inputs = HashSet::new();
+            for input in &memory.inputs {
+                let (_, ty) = scope
+                    .asks
+                    .get(&input.ask)
+                    .ok_or_else(|| key_error(&input.ask))?;
+                if !inputs.insert(&input.ask) {
+                    return Err(key_error(&input.ask));
+                }
+                fields.push((require(&input.column)?, ty.clone()));
+            }
+            let mut names = HashSet::new();
+            let mut written = HashSet::new();
+            for (column, ty) in &fields {
+                if require(&column.table)? != owner || !names.insert(canonical_alias(&column.name))
+                {
+                    return Err(problem("server-connect-reference", &column.name));
+                }
+                if owner.id != 0 {
+                    writable(catalog, column.id)?;
+                    ty.fits(&Type::from(catalog.column(column, owner.id)?), &column.name)?;
+                    written.insert(column.id);
+                }
+            }
+            if owner.id == 0 {
+                changes.memory(&def.profile, owner, fields, memory.keys.len())?;
+            } else {
+                let keys = fields[..memory.keys.len()]
+                    .iter()
+                    .map(|(c, _)| c.id)
+                    .collect::<HashSet<_>>();
+                if !catalog
+                    .unique
+                    .get(&owner.id)
+                    .is_some_and(|unique| unique.contains(&keys))
+                    || (group.can_leave_out && catalog.required.contains(&require(&memory.row)?.id))
+                {
+                    return Err(problem("server-connect-key", &owner.name));
+                }
+                required(catalog, owner.id, &written)?;
+            }
+        }
+        if group.each.is_some() {
+            for target in &group.targets {
+                scope.rows.remove(&target.key);
+            }
+        }
+    }
+    Ok(changes)
+}
+
+fn writable(catalog: &Catalog, column: i64) -> Result<(), Status> {
+    if catalog.read_only.contains(&column) {
+        return Err(problem(
+            "server-connect-reference",
+            &catalog.columns[&column].display_name,
+        ));
+    }
+    Ok(())
+}
+
+fn required(catalog: &Catalog, table: i64, written: &HashSet<i64>) -> Result<(), Status> {
+    for id in catalog.required.difference(written) {
+        let c = &catalog.columns[id];
+        if c.table_definition_id == table {
+            return Err(problem("server-connect-required", &c.display_name));
+        }
+    }
+    Ok(())
+}

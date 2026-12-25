@@ -6,6 +6,7 @@ pub mod companies;
 pub mod company_directory;
 pub mod companies_cz;
 pub mod companies_sk;
+pub mod connect_tables;
 pub mod documents_text;
 pub mod documents_typst;
 pub mod einvoicing;

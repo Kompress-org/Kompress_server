@@ -1088,6 +1088,41 @@ fn balance(name: &str) -> ColumnDefinition {
     ColumnDefinition { quantity_ledger: true, ..money(name) }
 }
 
+#[sqlx::test(migrations = false)]
+async fn column_postings_follow_the_destination_money_precision(pool: sqlx::PgPool) {
+    use common::iso_money::{money_from_decimal, money_text};
+    use rust_decimal::Decimal;
+
+    let f = Fixture::new(pool).await;
+    let exact = |column: ColumnDefinition| ColumnDefinition {
+        rounding: MoneyRounding::None.into(),
+        ..column
+    };
+    f.define("balances", vec![
+        column("name", "text"), exact(balance("unit_price")), balance("rounded"),
+    ]).await;
+    f.define("prices", vec![
+        column("owner", "link(balances)"),
+        exact(posted("price", &[("owner", "unit_price")])),
+        exact(posted("other", &[("owner", "rounded")])),
+    ]).await;
+    let owner = f.insert("balances", vec![("name", text("Item"))]).await;
+    let share = |pieces: i64| {
+        let amount = Decimal::from(10) / Decimal::from(pieces);
+        money_text(&money_from_decimal(amount, "EUR").unwrap())
+    };
+    let price = share(96);
+    let id = f.insert("prices", vec![("owner", link(owner)), ("price", eur(&price))]).await;
+    assert_eq!(f.read("balances", owner, "unit_price").await, price);
+    let error = f.try_update("prices", id, vec![("other", eur(&price))]).await.unwrap_err();
+    assert_eq!(error.code(), Code::InvalidArgument);
+    let corrected = share(48);
+    f.update("prices", id, vec![("price", eur(&corrected))]).await;
+    assert_eq!(f.read("balances", owner, "unit_price").await, corrected);
+    f.delete("prices", id).await;
+    assert_eq!(f.read("balances", owner, "unit_price").await, "0.00");
+}
+
 /// The tax is calculated from a posted base and is itself posted onward.
 #[sqlx::test(migrations = false)]
 async fn a_result_calculated_from_a_posting_is_posted_onward(pool: sqlx::PgPool) {

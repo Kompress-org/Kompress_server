@@ -1,0 +1,109 @@
+use super::plan::Plan;
+use super::*;
+use crate::{
+    catalog::shared::{
+        column_mapping::load_table_column_mappings,
+        row_data::{ColumnNames, PhysicalRow},
+        table_source,
+    },
+    tables_data::{
+        grpc::UserTablePreferences,
+        operations::{
+            post_table_data::{IncomingRow, TransactionalInsert},
+            row_batch::RowBatch,
+        },
+    },
+};
+use common::proto::kompress::tables_data::PutTableDataRequest;
+use sqlx::AssertSqlSafe;
+use std::collections::HashMap;
+use uuid::Uuid;
+
+impl Plan {
+    pub async fn apply(
+        self,
+        batch: &mut RowBatch<'_>,
+        schema: i64,
+        profile: &str,
+        actor: Uuid,
+        preferences: &UserTablePreferences,
+    ) -> Result<api::Allowed> {
+        let mut allowed = api::Allowed::default();
+        for edit in self.edits {
+            let table = edit.table;
+            let fields = load_table_column_mappings(batch.connection(), table.id, &[])
+                .await
+                .map_err(crate::error::database)?;
+            let mut data = HashMap::new();
+            for (id, mut value) in edit.values {
+                let col = fields.iter().find(|c| c.id == id).ok_or_else(invalid)?;
+                if let Some(local) = value.link_id().filter(|id| *id < 0) {
+                    let created = allowed
+                        .rows
+                        .get((-1 - local) as usize)
+                        .ok_or_else(invalid)?;
+                    value = link(created.row);
+                }
+                data.insert(col.physical_name.clone(), value);
+            }
+            let table_name = table.name.clone();
+            let profile_name = if table.global { "global" } else { profile }.to_string();
+            let row = if let Some(id) = edit.row {
+                // Earlier writes may have refreshed derived fields of this row.
+                let relation = table_source::load(batch.connection(), table.id).await?;
+                let sql = format!(
+                    "SELECT row_revision FROM {} WHERE id = $1 AND NOT deleted",
+                    relation.read_sql()
+                );
+                let expected_revision = sqlx::query_scalar(AssertSqlSafe(sql))
+                    .bind(id)
+                    .fetch_one(batch.connection())
+                    .await
+                    .map_err(crate::error::database)?;
+                let names = ColumnNames::from_mappings(&fields)?;
+                let mut changes = HashMap::new();
+                for (physical, value) in data {
+                    changes.insert(names.alias(&physical)?.to_owned(), value.to_proto().into());
+                }
+                batch
+                    .update(
+                        PutTableDataRequest {
+                            profile_name,
+                            table_name,
+                            id,
+                            expected_revision,
+                            data: changes,
+                        },
+                        actor,
+                        &preferences.timezone,
+                        Some(&preferences.phone_country),
+                        false,
+                        &[],
+                    )
+                    .await?;
+                id
+            } else {
+                batch
+                    .insert(TransactionalInsert {
+                        profile_name,
+                        table_name,
+                        actor,
+                        row: IncomingRow::MappedInputs(PhysicalRow::from_storage(data)),
+                        user_timezone: preferences.timezone.clone(),
+                        phone_country: Some(preferences.phone_country.clone()),
+                    })
+                    .await?
+            };
+            allowed.rows.push(api::Written {
+                table: Some(table),
+                row,
+                created: edit.row.is_none(),
+            });
+        }
+        for (table, row) in self.left_out {
+            sqlx::query("INSERT INTO connect_tables_left_out (source_table_id, source_row_id, schema_id) VALUES ($1, $2, $3)")
+                .bind(table).bind(row).bind(schema).execute(batch.connection()).await.map_err(crate::error::database)?;
+        }
+        Ok(allowed)
+    }
+}
