@@ -59,6 +59,32 @@ fn number(x: &Run<'_>, doc: &Record) -> Result<Cell> {
         },
     )
 }
+fn issued(x: &Run<'_>, doc: &Record) -> Result<bool> {
+    if let Some(id) = x.value(doc, "Sent")?.link_id() {
+        return Ok(status(x.value(x.row(SENT, id)?, "Status")?)? == Status::Issued);
+    }
+    Ok(x.value(doc, "Received")?.link_id().is_some())
+}
+
+fn can_offset(x: &Run<'_>, doc: &Record) -> Result<bool> {
+    let source = if let Some(id) = x.value(doc, "Sent")?.link_id() {
+        x.row(SENT, id)?
+    } else {
+        x.row(RECEIVED, x.value(doc, "Received")?.link_id().ok_or_else(invalid)?)?
+    };
+    Ok(issued(x, doc)? && x.value(source, "Type code")? != text("388"))
+}
+
+fn counterpart(x: &Run<'_>, doc: &Record, other: &Record) -> Result<bool> {
+    let firm = x.value(doc, "Firm")?;
+    Ok(doc.id != other.id
+        && !firm.is_empty()
+        && x.value(other, "Firm")?.same_value(&firm)
+        && x.value(other, "Direction")? == x.value(doc, "Direction")?
+        && x.value(other, "Currency code")? == x.value(doc, "Currency code")?
+        && can_offset(x, other)?)
+}
+
 fn payments(x: &Run<'_>, doc: &Record, s: &mut State) -> Result<()> {
     s.payable = amount(x.value(doc, "To pay")?);
     s.paid = amount(x.value(doc, "Paid")?);
@@ -95,9 +121,11 @@ fn payments(x: &Run<'_>, doc: &Record, s: &mut State) -> Result<()> {
         .due
         .parse::<jiff::civil::Date>()
         .is_ok_and(|due| due < today);
-    let firm = x.value(doc, "Firm")?;
+    if !can_offset(x, doc)? {
+        return Ok(());
+    }
     for other in x.rows(DOCS)? {
-        if other.id == doc.id || firm.is_empty() || !x.value(other, "Firm")?.same_value(&firm) {
+        if !counterpart(x, doc, other)? {
             continue;
         }
         let Cell::Money(remaining) = x.value(other, "Unpaid")? else {
@@ -106,11 +134,6 @@ fn payments(x: &Run<'_>, doc: &Record, s: &mut State) -> Result<()> {
         if remaining.currency() != balance.currency()
             || remaining.amount().is_zero()
             || remaining.amount().is_sign_negative() == balance.amount().is_sign_negative()
-        {
-            continue;
-        }
-        if let Some(sent) = x.value(other, "Sent")?.link_id()
-            && status(x.value(x.row(SENT, sent)?, "Status")?)? != Status::Issued
         {
             continue;
         }
@@ -347,15 +370,18 @@ pub(super) fn pay(x: &mut Run<'_>) -> Result<()> {
     let r = x.r;
     let date = r.date.parse::<jiff::civil::Date>().map_err(|_| invalid())?;
     let doc = x.row(DOCS, r.document)?;
+    if !issued(x, doc)? {
+        return Err(crate::i18n::status(
+            tonic::Code::FailedPrecondition,
+            "server-invoice-issued-required",
+        ));
+    }
     let currency = x.value(doc, "Currency code")?.to_string();
     let amount = read_money_proto_in(r.amount.as_ref(), &currency)?;
     let mut payments = vec![(doc.id, amount)];
     if x.action == Action::Offset {
         let other = x.row(DOCS, r.other_document)?;
-        if doc.id == other.id
-            || currency != x.value(other, "Currency code")?.to_string()
-            || !x.value(other, "Firm")?.same_value(&x.value(doc, "Firm")?)
-        {
+        if !can_offset(x, doc)? || !counterpart(x, doc, other)? {
             return Err(invalid());
         }
         payments.push((other.id, subtract(zero(&currency)?, amount)?));

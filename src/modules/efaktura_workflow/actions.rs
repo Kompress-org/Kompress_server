@@ -180,7 +180,7 @@ pub(super) async fn attempt(
             }
         }
         Action::Pay | Action::Offset => {
-            access(&[DOCS], &[])?;
+            access(&[DOCS, SENT, RECEIVED], &[])?;
             access(&[PAYMENTS], &[INSERT])?;
         }
         Action::AddParty => {
