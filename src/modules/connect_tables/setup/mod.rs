@@ -168,3 +168,6 @@ impl api::connect_tables_setup_server::ConnectTablesSetup for SetupService {
         Ok(Response::new(api::Connections { connections }))
     }
 }
+
+#[cfg(test)]
+mod tests;

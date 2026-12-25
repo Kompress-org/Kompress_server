@@ -1,0 +1,290 @@
+use super::*;
+use crate::{
+    catalog::{
+        repo::tables,
+        shared::{schema_qualifier::qualified_table_name, table_data_state::table_has_rows},
+    },
+    modules::xml::tests::database::{self, PROFILE},
+    table_definition as td,
+};
+use common::proto::kompress::table_definition as proto;
+use sqlx::{AssertSqlSafe, PgPool};
+use uuid::Uuid;
+
+async fn import(db: &DatabaseContext, profile: &str, json: String, actor: Uuid) {
+    let plan = td::plan_profile_blueprint_import(
+        db,
+        proto::PlanProfileBlueprintImportRequest {
+            target_profile_name: profile.into(),
+            blueprint_json: json.clone(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(plan.can_import, "{:?}", plan.actions);
+    td::import_profile_blueprint(
+        db,
+        proto::ImportProfileBlueprintRequest {
+            target_profile_name: profile.into(),
+            blueprint_json: json,
+            expected_plan_sha256: plan.plan_sha256,
+            ..Default::default()
+        },
+        actor,
+    )
+    .await
+    .unwrap();
+}
+
+fn memory(def: &api::Connection) -> &api::Remember {
+    def.groups
+        .iter()
+        .flat_map(|group| &group.targets)
+        .find_map(|t| t.remember.as_ref())
+        .unwrap()
+}
+
+async fn renamed(db: &DatabaseContext, profile: &str, column: &api::Column) {
+    let table = column.table.as_ref().unwrap();
+    let revision = tables::row_revision_by_id(db.pool(), table.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let columns: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT id, display_name FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
+    ).bind(table.id).fetch_all(db.pool()).await.unwrap();
+    td::set_column_presentation(
+        db,
+        proto::SetColumnPresentationRequest {
+            profile_name: profile.into(),
+            table_name: table.name.clone(),
+            expected_row_version: revision,
+            columns: columns
+                .into_iter()
+                .map(|(column_id, alias)| proto::ColumnPresentation {
+                    column_id,
+                    alias: if column_id == column.id {
+                        "Renamed input".into()
+                    } else {
+                        alias
+                    },
+                })
+                .collect(),
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires the private fiscal blueprint supplied by CONNECT_ERP"]
+async fn receipt_preset_on_erp_blueprint(pool: PgPool) {
+    tokio::time::timeout(std::time::Duration::from_secs(58), receipt_roundtrip(pool))
+        .await
+        .unwrap();
+}
+
+async fn receipt_roundtrip(pool: PgPool) {
+    let (db, writer) = database::setup(&pool, &[]).await;
+    import(
+        &db,
+        "global",
+        include_str!("../../einvoicing/presets/sk_efaktura_peppol_bis3.json").into(),
+        writer.actor,
+    )
+    .await;
+    let path = std::env::var("CONNECT_ERP").unwrap();
+    let mut blueprint: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    blueprint["modules"]
+        .as_array_mut()
+        .unwrap()
+        .push(super::super::ID.into());
+    let year = "year_one";
+    import(&db, year, blueprint.to_string(), writer.actor).await;
+
+    let mut tx = db.begin().await.unwrap();
+    let schema = enabled(&mut tx, year).await.unwrap();
+    let def = presets(&mut tx, schema, year)
+        .await
+        .unwrap()
+        .pop()
+        .expect("receipt preset");
+    assert_eq!(memory(&def).table.as_ref().unwrap().id, 0);
+    assert_eq!(def.groups[1].link_back.as_ref().unwrap().id, 0);
+    let mut wrong = def.clone();
+    wrong.groups[1].targets[2].pairs.remove(0);
+    assert_eq!(
+        put(&mut tx, wrong, "").await.unwrap_err().code(),
+        Code::InvalidArgument
+    );
+    let mut wrong = def.clone();
+    wrong.groups[1].targets[0].remember.as_mut().unwrap().inputs[0].ask = "unknown".into();
+    assert_eq!(
+        put(&mut tx, wrong, "").await.unwrap_err().code(),
+        Code::InvalidArgument
+    );
+    let mut wrong = def.clone();
+    wrong.groups[1].targets[1].pairs[1]
+        .value
+        .as_mut()
+        .unwrap()
+        .kind = Some(api::value::Kind::Row("receipt".into()));
+    assert_eq!(
+        put(&mut tx, wrong, "").await.unwrap_err().code(),
+        Code::InvalidArgument
+    );
+    let saved = put(&mut tx, def, "").await.unwrap();
+    assert!(saved.revision > 0);
+    assert!(saved.groups[1].link_back.as_ref().unwrap().id > 0);
+    assert!(memory(&saved).table.as_ref().unwrap().id > 0);
+    let global = saved.conditions[0].column.as_ref().unwrap();
+    let guards = crate::capabilities::registry()
+        .column_restrictions(&mut tx, global.table.as_ref().unwrap().id)
+        .await
+        .unwrap();
+    assert!(guards[&global.id].remove_error.is_some());
+    tx.commit().await.unwrap();
+
+    let input = memory(&saved).inputs[0].column.as_ref().unwrap();
+    renamed(&db, year, input).await;
+    let mut conn = pool.acquire().await.unwrap();
+    let current = load(&mut conn, schema, &saved.name).await.unwrap();
+    let renamed = memory(&current).inputs[0].column.as_ref().unwrap();
+    assert_eq!(renamed.id, input.id);
+    assert_eq!(renamed.name, "Renamed input");
+    drop(conn);
+
+    let item = current.groups[1].targets[0].table.as_ref().unwrap();
+    let relation = qualified_table_name(year, &item.name);
+    sqlx::query(AssertSqlSafe(format!(
+        "INSERT INTO {relation} DEFAULT VALUES"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let exported = td::export_profile_blueprint(
+        &db,
+        proto::ExportProfileBlueprintRequest {
+            profile_name: year.into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let portable: serde_json::Value = serde_json::from_str(&exported.blueprint_json).unwrap();
+    let portable = &portable["profile"]["table_connections"][0];
+    assert_eq!(portable["name"], current.name);
+    assert!(portable["source"].get("id").is_none());
+    assert!(portable["groups"][1]["link_back"].get("id").is_none());
+    import(&db, "year_import", exported.blueprint_json, writer.actor).await;
+    td::copy_profile(
+        &db,
+        proto::CopyProfileRequest {
+            source_profile_name: year.into(),
+            target_profile_name: "year_copy".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    for target in ["year_import", "year_copy"] {
+        let mut conn = pool.acquire().await.unwrap();
+        let other_schema = enabled(&mut conn, target).await.unwrap();
+        let rebound = load(&mut conn, other_schema, &saved.name).await.unwrap();
+        assert_eq!(rebound.source, current.source);
+        assert_ne!(rebound.groups[1].link_back, current.groups[1].link_back);
+        assert_ne!(memory(&rebound).table, memory(&current).table);
+        let copied = memory(&rebound).inputs[0].column.as_ref().unwrap();
+        assert_eq!(copied.name, renamed.name);
+        assert_ne!(copied.id, input.id);
+        assert_eq!(
+            tables::schema_id_by_id(&mut *conn, copied.table.as_ref().unwrap().id)
+                .await
+                .unwrap(),
+            Some(other_schema)
+        );
+        drop(conn);
+        assert!(!table_has_rows(&pool, target, &item.name).await.unwrap());
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn invalid_bindings_and_stale_edits_are_refused(pool: PgPool) {
+    let (db, _) = database::setup(&pool, &[super::super::ID]).await;
+    database::create_table(&db, "setup_documents", &[("Number", "text")]).await;
+    database::create_table(
+        &db,
+        "setup_entries",
+        &[("Reference", "text"), ("Amount", "numeric")],
+    )
+    .await;
+    let mut tx = db.begin().await.unwrap();
+    let schema = enabled(&mut tx, PROFILE).await.unwrap();
+    assert!(presets(&mut tx, schema, PROFILE).await.unwrap().is_empty());
+    let mut def: api::Connection = serde_json::from_value(serde_json::json!({
+        "name":"connection", "profile": PROFILE, "source":{"name":"setup_documents"},
+        "groups":[{"key":"record","main":"entry","link_back":{"name":"Document"},
+            "targets":[{"key":"entry","table":{"name":"setup_entries"},"can_create":true,
+                "pairs":[{"column":{"name":"Reference"},"value":{"kind":{"Source":{"table":{"name":"setup_documents"},"name":"Number"}}}}]
+            }]
+        }]
+    })).unwrap();
+    for column in ["Amount", "unknown", "c1"] {
+        let mut wrong = def.clone();
+        wrong.groups[0].targets[0].pairs[0]
+            .column
+            .as_mut()
+            .unwrap()
+            .name = column.into();
+        assert_eq!(
+            put(&mut tx, wrong, "").await.unwrap_err().code(),
+            Code::InvalidArgument
+        );
+    }
+    let mut duplicate = def.clone();
+    let mut second = def.groups[0].targets[0].pairs[0].clone();
+    second.column.as_mut().unwrap().name = "REFERENCE".into();
+    duplicate.groups[0].targets[0].pairs.push(second);
+    assert_eq!(
+        put(&mut tx, duplicate, "").await.unwrap_err().code(),
+        Code::InvalidArgument
+    );
+    def = put(&mut tx, def, "").await.unwrap();
+    let mut wrong = def.clone();
+    wrong.groups[0].link_back = wrong.groups[0].targets[0].pairs[0].column.clone();
+    assert_eq!(
+        put(&mut tx, wrong, "").await.unwrap_err().code(),
+        Code::InvalidArgument
+    );
+    let mut update = def.clone();
+    update.name = "renamed".into();
+    let saved = put(&mut tx, update, &def.name).await.unwrap();
+    assert_ne!(saved.revision, def.revision);
+    assert_eq!(
+        put(&mut tx, def.clone(), "").await.unwrap_err().code(),
+        Code::Aborted
+    );
+    let mut remove = api::DeleteConnectionRequest {
+        profile: PROFILE.into(),
+        name: saved.name.clone(),
+        revision: def.revision,
+    };
+    assert_eq!(
+        storage::delete(&mut tx, schema, &remove)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::Aborted
+    );
+    remove.revision = saved.revision;
+    storage::delete(&mut tx, schema, &remove).await.unwrap();
+    assert!(
+        storage::read(&mut tx, schema, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
