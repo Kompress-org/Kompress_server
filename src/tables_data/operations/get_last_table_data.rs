@@ -61,8 +61,11 @@ pub(crate) async fn get_last_table_data_with_resolved(
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-c9f3fe2bed27"))?;
 
     let profile_name = request.profile_name;
-    let source =
-        crate::tables_data::navigation_index::NavigationSource::load(db_pool, &resolved).await?;
+    let source = read_plans
+        .load_navigation(resolved.table_definition_id, || {
+            crate::tables_data::navigation_index::NavigationSource::load(db_pool, &resolved)
+        })
+        .await?;
 
     let (last_id, visible_count) =
         crate::tables_data::navigation_index::last_id_and_total(db_pool, &source).await?;
@@ -166,8 +169,11 @@ pub(crate) async fn get_adjacent_table_data_with_resolved(
     let direction = validate_adjacent_request(&request)?;
 
     let profile_name = request.profile_name;
-    let source =
-        crate::tables_data::navigation_index::NavigationSource::load(db_pool, &resolved).await?;
+    let source = read_plans
+        .load_navigation(resolved.table_definition_id, || {
+            crate::tables_data::navigation_index::NavigationSource::load(db_pool, &resolved)
+        })
+        .await?;
     let navigation_mode = RowNavigationMode::try_from(request.navigation_mode)
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-c9f3fe2bed27"))?;
     let next = direction == RowIdDirection::Next;

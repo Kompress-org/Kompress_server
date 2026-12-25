@@ -17,15 +17,26 @@ pub async fn get_table_data_count(
     )
     .await?;
 
-    get_table_data_count_with_resolved(db_pool, &resolved).await
+    get_table_data_count_with_resolved(db_pool, None, &resolved).await
 }
 
 pub(crate) async fn get_table_data_count_with_resolved(
     db_pool: &PgPool,
+    read_plans: Option<&crate::catalog::shared::read_plan_cache::ReadPlans>,
     resolved: &crate::catalog::shared::table_resolution::ResolvedTable,
 ) -> Result<CountResponse, Status> {
-    let source =
-        crate::tables_data::navigation_index::NavigationSource::load(db_pool, resolved).await?;
+    let source = match read_plans {
+        Some(plans) => {
+            plans
+                .load_navigation(resolved.table_definition_id, || {
+                    crate::tables_data::navigation_index::NavigationSource::load(db_pool, resolved)
+                })
+                .await?
+        }
+        None => std::sync::Arc::new(
+            crate::tables_data::navigation_index::NavigationSource::load(db_pool, resolved).await?,
+        ),
+    };
     let physical_table_exists = sqlx::query_scalar::<_, bool>("SELECT to_regclass($1) IS NOT NULL")
         .bind(source.physical_relation())
         .fetch_one(db_pool)

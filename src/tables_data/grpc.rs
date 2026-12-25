@@ -1182,7 +1182,7 @@ impl TablesData for TablesDataService {
         request: Request<GetTableDataCountRequest>,
     ) -> Result<Response<CountResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
-        let _read_plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
+        let read_plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
         let resolved = rbac::guard::authorize_table_read_for_role(
             &self.db_pool,
             &role,
@@ -1197,7 +1197,8 @@ impl TablesData for TablesDataService {
             )
             .await?;
         }
-        let response = get_table_data_count_with_resolved(&self.db_pool, &resolved).await?;
+        let response =
+            get_table_data_count_with_resolved(&self.db_pool, Some(&read_plans), &resolved).await?;
         Ok(Response::new(response))
     }
 

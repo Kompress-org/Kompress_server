@@ -21,6 +21,27 @@ pub async fn load(executor: impl PgExecutor<'_>, table_id: i64) -> Result<TableS
     super::link_paths::load(executor, table_id, false, None).await
 }
 
+/// Loads a table's physical relation and optional storage binding without
+/// compiling link paths or scanning `pg_attribute`.
+pub(crate) async fn load_physical(
+    executor: impl PgExecutor<'_>,
+    table_id: i64,
+) -> Result<TableSource, Status> {
+    let row = sqlx::query_as::<_, (i64, String, String, Option<serde_json::Value>)>(
+        "SELECT definition.schema_id, schema.name, definition.table_name, binding.storage
+         FROM table_definitions definition
+         JOIN schemas schema ON schema.id = definition.schema_id
+         LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+         WHERE definition.id = $1 AND definition.deleted = FALSE",
+    )
+    .bind(table_id)
+    .fetch_optional(executor)
+    .await
+    .map_err(crate::error::internal)?
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
+    from_metadata(row.0, row.1, row.2, row.3)
+}
+
 /// Each table's declared storage in one query, without compiling the link
 /// paths [`load`] builds. A table without declared storage has no entry.
 pub(crate) async fn load_storage_by_table(

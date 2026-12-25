@@ -84,53 +84,74 @@ pub(crate) async fn get_table_data_by_position_with_resolved(
     let requested_id = request.record_id;
     let profile_name = request.profile_name;
 
-    let source =
-        crate::tables_data::navigation_index::NavigationSource::load(db_pool, &resolved).await?;
+    let source = read_plans
+        .load_navigation(resolved.table_definition_id, || {
+            crate::tables_data::navigation_index::NavigationSource::load(db_pool, &resolved)
+        })
+        .await?;
 
-    let (id, current, total) = if requested_position > 0 {
+    if requested_position > 0 {
         let position = u64::try_from(requested_position).map_err(|_| {
             crate::i18n::status(tonic::Code::InvalidArgument, "server-3519b9f4b88f")
         })?;
         let (id, total) =
             crate::tables_data::navigation_index::id_at_position(db_pool, &source, position)
                 .await?;
-        (id, position, total)
-    } else {
+        let mut row = super::get_table_data::load_table_data_version_with_resolved(
+            db_pool,
+            read_plans,
+            profile_name,
+            resolved,
+            id,
+            0,
+            user_timezone,
+            readable_link_targets,
+        )
+        .await?;
+        row.navigation = Some(RowNavigation {
+            mode: navigation_mode as i32,
+            current: position,
+            total,
+        });
+        return Ok(row);
+    }
+
+    let nav_future = async {
         match navigation_mode {
             RowNavigationMode::Id => {
+                let current = u64::try_from(requested_id).map_err(|_| {
+                    crate::i18n::status(tonic::Code::InvalidArgument, "server-acc8e63d05d5")
+                })?;
                 let (last_id, _) =
                     crate::tables_data::navigation_index::last_id_and_total(db_pool, &source)
                         .await?;
                 let total = u64::try_from(last_id.unwrap_or(0))
                     .map_err(|_| crate::error::internal("Last visible id is negative"))?;
-                let current = u64::try_from(requested_id).map_err(|_| {
-                    crate::i18n::status(tonic::Code::InvalidArgument, "server-acc8e63d05d5")
-                })?;
-                (requested_id, current, total)
+                Ok::<_, Status>((current, total))
             }
             RowNavigationMode::Position => {
-                let (current, total) = crate::tables_data::navigation_index::position_of_id(
+                crate::tables_data::navigation_index::position_of_id(
                     db_pool,
                     &source,
                     requested_id,
                 )
-                .await?;
-                (requested_id, current, total)
+                .await
             }
         }
     };
-
-    let mut row = super::get_table_data::load_table_data_version_with_resolved(
+    let row_future = super::get_table_data::load_table_data_version_with_resolved(
         db_pool,
         read_plans,
         profile_name,
         resolved,
-        id,
+        requested_id,
         0,
         user_timezone,
         readable_link_targets,
-    )
-    .await?;
+    );
+    let (nav, row) = tokio::join!(nav_future, row_future);
+    let (current, total) = nav?;
+    let mut row = row?;
     row.navigation = Some(RowNavigation {
         mode: navigation_mode as i32,
         current,

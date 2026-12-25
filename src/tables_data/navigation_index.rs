@@ -178,12 +178,7 @@ pub async fn id_at_position(
     }
     let position = i64::try_from(position)
         .map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-c340124bf4a1"))?;
-    let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
-        .await
-        .map_err(crate::error::internal)?;
-    let block = sqlx::query!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"WITH block_counts AS (
                SELECT block_number, SUM(visible_count)::BIGINT AS visible_count
                FROM public.table_navigation_blocks
@@ -196,48 +191,53 @@ pub async fn id_at_position(
                        FROM public.table_navigation_blocks
                        WHERE table_definition_id = $1 AND block_number = -1) AS total_count
                FROM block_counts
+           ), target_block AS (
+               SELECT block_number,
+                      (cumulative_count - visible_count)::BIGINT AS preceding_count,
+                      total_count::BIGINT AS total_count
+               FROM ranked
+               WHERE cumulative_count >= $2::BIGINT
+               ORDER BY block_number
+               LIMIT 1
            )
-           SELECT block_number AS "block_number!",
-                  (cumulative_count - visible_count)::BIGINT AS "preceding_count!",
-                  total_count::BIGINT AS "total_count!"
-           FROM ranked
-           WHERE cumulative_count >= $2::BIGINT
-           ORDER BY block_number
-           LIMIT 1"#,
-        table_definition_id,
-        position,
-    )
-    .fetch_optional(&mut *tx)
+           SELECT target_block.block_number,
+                  target_block.preceding_count,
+                  target_block.total_count,
+                  candidate.id
+           FROM target_block
+           LEFT JOIN LATERAL (
+               SELECT id FROM {qualified_table} visible_rows
+               WHERE {visibility}
+                 AND id >= target_block.block_number * $3::BIGINT
+                 AND id <= target_block.block_number * $3::BIGINT + ($3::BIGINT - 1)
+               ORDER BY id ASC
+               OFFSET GREATEST($2::BIGINT - target_block.preceding_count - 1, 0)
+               LIMIT 1
+           ) candidate ON TRUE"#,
+    )))
+    .bind(table_definition_id)
+    .bind(position)
+    .bind(NAVIGATION_BLOCK_SIZE)
+    .fetch_optional(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Navigation block lookup failed: {error}")))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-a86e65ccba36"))?;
-    let (block_number, preceding_count, total_count) =
-        (block.block_number, block.preceding_count, block.total_count);
+    let preceding_count: i64 = row
+        .try_get("preceding_count")
+        .map_err(|error| crate::error::internal(format!("Invalid navigation offset: {error}")))?;
+    let total_count: i64 = row
+        .try_get("total_count")
+        .map_err(|error| crate::error::internal(format!("Invalid navigation total: {error}")))?;
     let local_offset = position - preceding_count - 1;
     if !(0..NAVIGATION_BLOCK_SIZE).contains(&local_offset) {
         return Err(crate::error::internal(
             "Navigation block metadata is inconsistent",
         ));
     }
-    let block_start = block_number
-        .checked_mul(NAVIGATION_BLOCK_SIZE)
-        .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-0bb16a57592d"))?;
-    let block_end = block_start
-        .checked_add(NAVIGATION_BLOCK_SIZE)
-        .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-0bb16a57592d"))?;
-    let id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT id FROM {qualified_table} visible_rows
-           WHERE {visibility} AND id >= $1 AND id < $2
-           ORDER BY id ASC OFFSET $3 LIMIT 1"#,
-    )))
-    .bind(block_start)
-    .bind(block_end)
-    .bind(local_offset)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| crate::error::internal(format!("Bounded position lookup failed: {error}")))?
-    .ok_or_else(|| crate::error::internal("Navigation block metadata does not match table rows"))?;
-    tx.commit().await.map_err(crate::error::internal)?;
+    let id: i64 = row
+        .try_get::<Option<i64>, _>("id")
+        .map_err(|error| crate::error::internal(format!("Bounded position lookup failed: {error}")))?
+        .ok_or_else(|| crate::error::internal("Navigation block metadata does not match table rows"))?;
     Ok((
         id,
         u64::try_from(total_count)
@@ -263,35 +263,30 @@ pub async fn position_of_id(
     let (qualified_table, table_definition_id) = (&source.read_sql, source.table_definition_id);
     let block_number = id / NAVIGATION_BLOCK_SIZE;
     let block_start = block_number * NAVIGATION_BLOCK_SIZE;
-    let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
-        .await
-        .map_err(crate::error::internal)?;
-    let counts = sqlx::query!(
-        r#"SELECT
-               (SELECT COALESCE(SUM(visible_count), 0)::BIGINT
-                FROM public.table_navigation_blocks
-                WHERE table_definition_id = $1
-                  AND block_number >= 0 AND block_number < $2) AS "preceding!",
-               (SELECT COALESCE(SUM(visible_count), 0)::BIGINT
-                FROM public.table_navigation_blocks
-                WHERE table_definition_id = $1 AND block_number = -1) AS "total!""#,
-        table_definition_id,
-        block_number,
+    let (preceding, total, local_rank, found) = sqlx::query_as::<_, (i64, i64, i64, bool)>(
+        sqlx::AssertSqlSafe(format!(
+            r#"SELECT
+                   (SELECT COALESCE(SUM(visible_count), 0)::BIGINT
+                    FROM public.table_navigation_blocks
+                    WHERE table_definition_id = $1
+                      AND block_number >= 0 AND block_number < $2) AS preceding,
+                   (SELECT COALESCE(SUM(visible_count), 0)::BIGINT
+                    FROM public.table_navigation_blocks
+                    WHERE table_definition_id = $1 AND block_number = -1) AS total,
+                   local_rows.local_rank,
+                   local_rows.found
+               FROM (
+                   SELECT COUNT(*)::BIGINT AS local_rank, COALESCE(BOOL_OR(id = $4), FALSE) AS found
+                   FROM {qualified_table} visible_rows
+                   WHERE {visibility} AND id >= $3 AND id <= $4
+               ) local_rows"#,
+        )),
     )
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| crate::error::internal(format!("Navigation rank metadata failed: {error}")))?;
-    let (preceding, total) = (counts.preceding, counts.total);
-    let (local_rank, found) = sqlx::query_as::<_, (i64, bool)>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT COUNT(*)::BIGINT, COALESCE(BOOL_OR(id = $2), FALSE)
-           FROM {qualified_table} visible_rows
-           WHERE {visibility} AND id >= $1 AND id <= $2"#,
-    )))
+    .bind(table_definition_id)
+    .bind(block_number)
     .bind(block_start)
     .bind(id)
-    .fetch_one(&mut *tx)
+    .fetch_one(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Bounded navigation rank failed: {error}")))?;
     if !found || local_rank == 0 {
@@ -300,7 +295,6 @@ pub async fn position_of_id(
             "server-b83a481cc78c",
         ));
     }
-    tx.commit().await.map_err(crate::error::internal)?;
     Ok((
         u64::try_from(preceding + local_rank)
             .map_err(|_| crate::error::internal("Navigation position cannot be negative"))?,

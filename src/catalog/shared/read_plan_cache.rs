@@ -1,6 +1,8 @@
 use crate::catalog::shared::link_paths::LabelPlan;
 use crate::db::DatabaseContext;
+use crate::tables_data::navigation_index::NavigationSource;
 use crate::tables_data::operations::get_table_data::TableReadPlan;
+use crate::tables_data::record_status::RecordStatusPlan;
 use sqlx::{Postgres, Transaction};
 use std::collections::HashMap;
 use std::future::Future;
@@ -114,6 +116,8 @@ pub(crate) struct DatabaseReadPlans {
     gate: Arc<RwLock<()>>,
     plans: PlanCache<TableReadPlan>,
     labels: PlanCache<LabelPlan>,
+    navigation: PlanCache<NavigationSource>,
+    record_status: PlanCache<RecordStatusPlan>,
     enabled: AtomicBool,
 }
 
@@ -123,6 +127,8 @@ impl DatabaseReadPlans {
             gate: Arc::new(RwLock::new(())),
             plans: PlanCache::new(READ_PLAN_CAPACITY),
             labels: PlanCache::new(READ_PLAN_CAPACITY),
+            navigation: PlanCache::new(READ_PLAN_CAPACITY),
+            record_status: PlanCache::new(READ_PLAN_CAPACITY),
             enabled: AtomicBool::new(enabled),
         }
     }
@@ -170,6 +176,38 @@ impl ReadPlans {
             build().await.map(Arc::new)
         }
     }
+
+    pub(crate) async fn load_navigation<F, Fut>(
+        &self,
+        id: i64,
+        build: F,
+    ) -> Result<Arc<NavigationSource>, Status>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<NavigationSource, Status>>,
+    {
+        if self.cache.enabled.load(Ordering::Acquire) {
+            self.cache.navigation.get_or_try_init(id, build).await
+        } else {
+            build().await.map(Arc::new)
+        }
+    }
+
+    pub(crate) async fn load_record_status<F, Fut>(
+        &self,
+        id: i64,
+        build: F,
+    ) -> Result<Arc<RecordStatusPlan>, Status>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<RecordStatusPlan, Status>>,
+    {
+        if self.cache.enabled.load(Ordering::Acquire) {
+            self.cache.record_status.get_or_try_init(id, build).await
+        } else {
+            build().await.map(Arc::new)
+        }
+    }
 }
 
 pub(crate) struct SchemaChange {
@@ -208,6 +246,8 @@ impl SchemaChange {
             self.uncertain_commit = true;
             self.cache.plans.clear();
             self.cache.labels.clear();
+            self.cache.navigation.clear();
+            self.cache.record_status.clear();
             tracing::debug!("Invalidated table read plans for schema commit");
             let result = commit.await;
             self.uncertain_commit = result.is_err();
