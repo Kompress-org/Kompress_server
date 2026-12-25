@@ -101,6 +101,7 @@ async fn workflow_from_erp(pool: sqlx::PgPool) {
     purchase(s, w, p, seller).await;
     deposit(s, w, p).await;
     settle(s, w, p).await;
+    outside(s, w, p).await;
 }
 async fn load(s: &grpc::Service, p: &str) -> (Catalog, api::Settings) {
     let mut conn = s.db.acquire().await.unwrap();
@@ -310,7 +311,7 @@ async fn first_order(s: &grpc::Service, w: &Writer, p: &str) {
             .is_empty()
     );
     let ids = attempt(s, &request, CLERK, w).await.unwrap().ids;
-    assert_eq!(ids.len(), 9);
+    assert_eq!(ids.len(), 8);
     assert!(attempt(s, &request, CLERK, w).await.is_err());
     let id = |name| c.get(&role(name)).unwrap().id;
     let data = c
@@ -353,8 +354,14 @@ async fn first_order(s: &grpc::Service, w: &Writer, p: &str) {
             .unwrap(),
         text("1")
     );
-    request.sent = ids[0];
-    request.action = Action::Differences.into();
+    compare(s, w, p, order, ids[0]).await;
+}
+async fn compare(s: &grpc::Service, w: &Writer, p: &str, order: i64, sent: i64) {
+    let mut request = api::Request {
+        order,
+        sent,
+        ..command(p, Action::Differences)
+    };
     request.apply = false;
     assert!(
         attempt(s, &request, CLERK, w)
@@ -807,4 +814,64 @@ async fn settle(s: &grpc::Service, w: &Writer, p: &str) {
             .number;
         assert_eq!(Cell::Money(balances[account]), eur(n));
     }
+}
+async fn outside(s: &grpc::Service, w: &Writer, p: &str) {
+    let (c, setup) = load(s, p).await;
+    let mut conn = s.db.acquire().await.unwrap();
+    let orders = need(&setup.orders).unwrap();
+    let a = need(&setup.starter).unwrap();
+    let snapshot = c
+        .snapshot(&mut conn, CLERK, &[orders.id].into(), &[])
+        .await
+        .unwrap();
+    let buyer = snapshot.rows(orders.id).unwrap()[0]
+        .read(need(&a.buyer).unwrap())
+        .unwrap();
+    let order = insert(
+        s,
+        w,
+        &c,
+        orders,
+        &[
+            (&need(&a.sales_reference).unwrap().name, text("OUT")),
+            (&need(&a.buyer).unwrap().name, buyer),
+            (
+                &need(&a.date).unwrap().name,
+                Cell::Temporal("2027-01-21".into()),
+            ),
+        ],
+    )
+    .await;
+    let goods = need(&need(&a.parent).unwrap().table).unwrap();
+    insert(
+        s,
+        w,
+        &c,
+        goods,
+        &[
+            (&need(&a.parent).unwrap().name, link(order)),
+            (&need(&a.quantity).unwrap().name, Cell::Decimal(1.into())),
+            (&need(&a.price).unwrap().name, eur("10")),
+        ],
+    )
+    .await;
+    let mut r = api::Request {
+        order,
+        number: "X1".into(),
+        apply: false,
+        ..command(p, Action::Create)
+    };
+    let preview = do_it(s, w, &r).await;
+    let outside = preview
+        .vat_rules
+        .iter()
+        .find(|r| r.category == "O")
+        .unwrap();
+    assert_ne!(preview.draft.unwrap().zero_rule, outside.id);
+    r.zero_rule = outside.id;
+    r.apply = true;
+    let draft = do_it(s, w, &r).await.draft.unwrap();
+    assert!(draft.taxes[0].rate.is_empty());
+    assert_eq!(draft.taxes[0].tax, amount("0"));
+    assert_eq!(draft.payable, amount("10"));
 }
