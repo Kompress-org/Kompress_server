@@ -2911,7 +2911,11 @@ pub(super) mod database {
         use crate::auth::rbac;
         use crate::modules::xml::service as xml;
         let (db, writer) = setup(&pool, &[]).await;
-        build_preset(&db).await;
+        let mut preset: serde_json::Value = serde_json::from_str(&local_setup()).unwrap();
+        let references = preset["tables"].as_array_mut().unwrap().iter_mut()
+            .find(|table| table["name"] == "einvoice_references").unwrap();
+        references["scripts"][0]["script"] = r#"(begin "advance")"#.into();
+        import_blueprint(&db, PROFILE, &preset.to_string(), writer.actor).await;
         let attachments = crate::catalog::shared::table_resolution::resolve_visible_table(
             &pool, PROFILE, "einvoice_attachments",
         ).await.unwrap().table_definition_id;

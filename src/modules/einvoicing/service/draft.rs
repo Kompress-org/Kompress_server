@@ -32,6 +32,19 @@ fn column<'a>(parent: &'a Element, name: &str) -> Result<&'a str, Status> {
     }
 }
 
+// Purpose is local to the reference, so it has no XML path. Resolve its
+// two-choice domain, never an editable label or the current formula result.
+async fn purpose_column(connection: &mut sqlx::PgConnection, table: i64) -> Result<Option<String>, Status> {
+    let rules = crate::table_validation::runtime::load_runtime_validations(connection, table).await?;
+    let mut candidates = rules.into_iter().filter_map(|(column, rule)| {
+        let options = rule.allowed_values?.values;
+        (options.len() == 2 && ["advance", "change"].iter().all(|value| options.iter().any(|item| item == value)))
+            .then_some(column)
+    });
+    let purpose = candidates.next();
+    Ok(purpose.filter(|_| candidates.next().is_none()))
+}
+
 fn unavailable() -> Status {
     crate::i18n::status(
         tonic::Code::FailedPrecondition,
@@ -110,6 +123,7 @@ pub(in crate::modules::einvoicing) async fn create(
             return Err(unavailable());
         }
         rbac::authorize_catalogue_on(&mut tx, role, references.table_id, action::INSERT).await?;
+        let purpose = purpose_column(&mut tx, references.table_id).await?.ok_or_else(unavailable)?;
         let owner = references.link.as_ref().ok_or_else(unavailable)?;
         let number = column(child(reference, CAC, "InvoiceDocumentReference")?, "ID")?;
         // The reference number is copied through the link to the original.
@@ -173,6 +187,7 @@ pub(in crate::modules::einvoicing) async fn create(
                 row: IncomingRow::MappedInputs(PhysicalRow::from_storage(std::collections::HashMap::from([
                     (owner.clone(), link(copy.id)),
                     (original_link, link(record)),
+                    (purpose, Cell::Text("change".into())),
                 ]))),
                 actor,
                 user_timezone: preferences.timezone.clone(),
