@@ -18,7 +18,7 @@ fn local(c: &Cell) -> Option<usize> {
     c.link_id().filter(|n| *n < 0).map(|n| (-1 - n) as usize)
 }
 // Earlier writes in this serializable batch can refresh a related row's totals.
-async fn revision(batch: &mut RowBatch<'_>, row: &Record) -> Result<i64> {
+pub(crate) async fn revision(batch: &mut RowBatch<'_>, row: &Record) -> Result<i64> {
     let source = crate::catalog::shared::table_source::load(batch.connection(), row.table).await?;
     if source.storage.is_some() {
         return Ok(0);

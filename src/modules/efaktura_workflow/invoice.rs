@@ -410,6 +410,9 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>, who: &str) -> Res
     for row in &mut x.plan.rows {
         if row.cells.get(&category) == Some(&text("O")) {
             set(&x.c, row, "VAT rate", Cell::Empty)?;
+            // The preset suppresses a formula with an absent rate. Outside
+            // the scope of VAT the amount is still a known monetary zero.
+            set(&x.c, row, "Tax amount", Cell::Money(zero(&currency)?))?;
         }
     }
     if creating {
@@ -427,6 +430,38 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>, who: &str) -> Res
     x.out.preview = Some(preview);
     if x.action == Action::Differences || (!creating && !r.apply) {
         return Ok(());
+    }
+    if !creating {
+        use common::proto::kompress::{common::CellWrite, tables_data::PutTableDataRequest};
+        let vat = x.id(VAT)?;
+        let rows = current.iter().filter(|r| r.table == vat);
+        for (old, new) in rows.zip(
+            x.plan
+                .rows
+                .iter()
+                .filter(|r| r.cells.contains_key(&category)),
+        ) {
+            if old.cells.get(&category) == Some(&text("O"))
+                && new.cells.get(&category) != Some(&text("O"))
+            {
+                let expected_revision = revision(b, old).await?;
+                b.update(
+                    PutTableDataRequest {
+                        profile_name: "global".into(),
+                        table_name: VAT.into(),
+                        id: old.id,
+                        expected_revision,
+                        data: [("Tax amount".into(), CellWrite::automatic())].into(),
+                    },
+                    x.w.actor,
+                    &x.w.timezone,
+                    x.w.country.as_deref(),
+                    false,
+                    &[],
+                )
+                .await?;
+            }
+        }
     }
     let ids = x.plan.apply(&x.c, b, x.w, &refs).await?;
     crate::tables_data::operations::live_results::settle(b.transaction(), Some(x.w.actor)).await?;
