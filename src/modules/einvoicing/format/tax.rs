@@ -9,6 +9,9 @@ use crate::modules::einvoicing::{
 use crate::modules::xml::XmlElement;
 use jiff::civil::Date;
 
+#[cfg(test)]
+mod tests;
+
 fn error(path: &str, message: &str) -> Issue {
     Issue {
         path: path.into(),
@@ -38,7 +41,7 @@ fn currency(root: Node<'_>, issues: &mut Vec<Issue>) {
         return;
     };
     let mut totals = root.children(CAC, "TaxTotal");
-    let Some(primary) = totals.next() else { return };
+    let primary = totals.next();
     let secondary = totals.next();
     if code == "EUR" {
         if secondary.is_some() || root.children(CBC, "TaxCurrencyCode").next().is_some() {
@@ -52,7 +55,7 @@ fn currency(root: Node<'_>, issues: &mut Vec<Issue>) {
     let valid = root.value("TaxCurrencyCode").ok() == Some("EUR")
         && totals.next().is_none()
         && secondary.is_some_and(|secondary| {
-            let Some(original) = primary.money("TaxAmount", code) else {
+            let Some(original) = primary.and_then(|total| total.money("TaxAmount", code)) else {
                 return false;
             };
             let Some(euros) = secondary.money("TaxAmount", "EUR") else {
