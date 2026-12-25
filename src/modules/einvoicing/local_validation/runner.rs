@@ -92,12 +92,12 @@ async fn first_report(
     None
 }
 
-/// Optional diagnostics. Absence means there was no usable local check.
+/// Absence means no usable report. The caller decides whether one is required.
 pub(super) async fn validate(xml: &str, paths: Vec<PathBuf>) -> Option<Report> {
     if paths.is_empty() || xml.len() > MAX_DOCUMENT_BYTES {
         return None;
     }
-    // Advisory checks never queue behind other invoices.
+    // At capacity, return immediately so the caller can ask the user to retry.
     let _slot = SLOTS.try_acquire().ok()?;
     let attempt = first_report(xml, paths.into_iter(), ATTEMPT_TIMEOUT);
     tokio::time::timeout(TOTAL_TIMEOUT, attempt)

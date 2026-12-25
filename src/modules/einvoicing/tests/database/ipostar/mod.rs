@@ -126,7 +126,7 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
     for (transfer, sandbox) in [(Sent, false), (Failed, false),
         (Sent, true), (Failed, true), (Issued, false)] {
         let number = format!("K-{transfer:?}-{sandbox}");
-        let doc = invoice(&db, sender, sender, &number, date, Case::Single).await;
+        let doc = invoice(&db, sender, sender, &number, date, Case::Single, invoices::Validator::Fixture).await;
         assert!(doc.check.can_send, "{}", report::issues(&doc.check));
         let id = doc.id;
         let reserve = || storage::BeginDelivery {
@@ -135,7 +135,10 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
             source_table_ids: std::slice::from_ref(&channel.table_id), request_sha256: &doc.check.xml_sha256,
         };
         let request = api::CheckDocumentRequest { profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: id };
-        let check = || service::check_document_for_role(&db, &request, Some(actor), date, crate::auth::rbac::SUPERADMIN);
+        let check = || service::check_with_validator(
+            &db, &request, Some(actor), date, Some(crate::auth::rbac::SUPERADMIN),
+            async |_| Some(crate::modules::einvoicing::local_validation::Report::fixture(None)),
+        );
         let unlock = async || {
             let rev = super::values(&db, PROFILE, "einvoices", id, &["row_revision"]).await[0].parse().unwrap();
             crate::tables_data::unfreeze_row(&db, PROFILE, "einvoices", id, rev, Some(actor), "").await
@@ -245,7 +248,7 @@ async fn tracked_transfers_settle_once_and_keep_issued_invoices(pool: sqlx::PgPo
     }
     sqlx::query("UPDATE einvoicing_channels SET sandbox = FALSE WHERE id = $1")
         .bind(channel.id).execute(&pool).await.unwrap();
-    let doc = invoice(&db, sender, sender, "K-WAITING", date, Case::Single).await;
+    let doc = invoice(&db, sender, sender, "K-WAITING", date, Case::Single, invoices::Validator::Fixture).await;
     let pending = storage::begin_delivery(&mut conn, storage::BeginDelivery {
         schema_id: schema, channel: &channel, table_id: channel.table_id, record_id: doc.id,
         xml: &doc.check.xml, document_sha256: &doc.check.xml_sha256,
@@ -273,7 +276,7 @@ async fn blueprint_chairs_xml(pool: sqlx::PgPool) {
     configure(&db, synthetic, "").await;
     let date = today();
     let invoices::Document { id: record, check, .. } =
-        invoice(&db, synthetic, synthetic, "KOMPRESS-CHAIRS", date, Case::Single).await;
+        invoice(&db, synthetic, synthetic, "KOMPRESS-CHAIRS", date, Case::Single, invoices::Validator::Fixture).await;
     assert!(!check.can_send);
     assert!(check.issues.iter().any(|issue| issue.path == CHANNEL
         && issue.severity() == api::Severity::Error && issue.message.contains("api_key")));

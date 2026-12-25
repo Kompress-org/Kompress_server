@@ -197,6 +197,7 @@ impl Sandbox<'_> {
             &format!("K-{}-{label}", self.run),
             self.date,
             case,
+            invoices::Validator::Configured,
         )
         .await;
         if case != Case::Invalid {
@@ -339,7 +340,6 @@ async fn sandbox_suite(pool: sqlx::PgPool) {
     let result = report::capture(async {
         configure(&db, &participant, &key).await;
         let client = require_sandbox(&db, &participant, &key).await;
-        invoices::report_validator();
         scenarios::run(Sandbox {
             db: &db,
             actor,

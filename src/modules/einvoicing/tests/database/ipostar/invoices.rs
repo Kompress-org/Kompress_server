@@ -23,7 +23,14 @@ pub(super) const CASES: [Case; 7] = [
     Case::Filled,
 ];
 
+#[derive(Clone, Copy)]
+pub(super) enum Validator {
+    Fixture,
+    Configured,
+}
+
 pub(super) struct Document {
+    validator: Validator,
     pub channel: &'static str,
     pub id: i64,
     pub lines: Vec<i64>,
@@ -38,6 +45,7 @@ pub(super) async fn invoice(
     reference: &str,
     date: Date,
     case: Case,
+    validator: Validator,
 ) -> Document {
     let seller = synthetic_party(
         db,
@@ -180,7 +188,7 @@ pub(super) async fn invoice(
         values(db, PROFILE, "einvoices", record_id, &TOTALS).await,
         totals
     );
-    let check = check_document(db, CHANNEL, record_id, date, case != Case::Invalid).await;
+    let check = check_document(db, CHANNEL, record_id, date, case != Case::Invalid, validator).await;
     if case != Case::Invalid {
         let doc = crate::modules::xml::parse(&check.xml).unwrap();
         for (role, participant) in [
@@ -211,6 +219,7 @@ pub(super) async fn invoice(
         }
     }
     Document {
+        validator,
         channel: CHANNEL,
         id: record_id,
         lines: line_ids,
@@ -225,30 +234,17 @@ async fn check_document(
     record_id: i64,
     date: Date,
     valid: bool,
+    validator: Validator,
 ) -> api::CheckDocumentResponse {
-    let check = checked(
-        "blueprint XML check",
-        service::check_document(
-            db,
-            &api::CheckDocumentRequest {
-                profile_name: PROFILE.into(),
-                channel: channel.into(),
-                record_id,
-                ..Default::default()
-            },
-            None,
-            date,
-        )
-        .await,
-    );
+    let request = api::CheckDocumentRequest { profile_name: PROFILE.into(), channel: channel.into(), record_id };
+    let result = match validator {
+        Validator::Fixture => super::super::local_gate::fixture_check(db, &request, None, date).await,
+        Validator::Configured => service::check_document(db, &request, None, date).await,
+    };
+    let check = checked("blueprint XML check", result);
     if valid {
         assert!(check.requires_provider_validation && !check.already_sent);
-        if std::env::var_os("KOMPRESS_PEPPOL_VALIDATORS").is_some_and(|paths| !paths.is_empty()) {
-            assert!(
-                check.official_validation.is_some(),
-                "Configured Peppol validator returned no report"
-            );
-        }
+        assert!(check.official_validation.is_some(), "Missing required local Peppol report");
         assert!(
             check
                 .official_validation
@@ -288,7 +284,7 @@ pub(super) async fn credit_note(db: &DatabaseContext, original: &Document, date:
         ["10.00", "2.30"]
     );
     assert_eq!(values(db, PROFILE, "einvoice_credit_notes", note, &TOTALS).await, totals);
-    let check = check_document(db, CREDIT_NOTE_CHANNEL, note, date, true).await;
+    let check = check_document(db, CREDIT_NOTE_CHANNEL, note, date, true, original.validator).await;
     assert!(check.can_send, "Credit note failed{}", report::issues(&check));
     let xml = &check.xml;
     assert!(xml.contains("<cbc:CreditNoteTypeCode>381</cbc:CreditNoteTypeCode>"));
@@ -297,7 +293,7 @@ pub(super) async fn credit_note(db: &DatabaseContext, original: &Document, date:
     let (reference, _) = reference.split_once("</cac:InvoiceDocumentReference>").unwrap();
     assert!(reference.contains(&format!("<cbc:ID>{number}</cbc:ID>")));
     check_amounts(xml, "EUR", totals);
-    Document { channel: CREDIT_NOTE_CHANNEL, id: note, lines: vec![line], vats: vec![vat], check }
+    Document { validator: original.validator, channel: CREDIT_NOTE_CHANNEL, id: note, lines: vec![line], vats: vec![vat], check }
 }
 
 fn check_amounts(xml: &str, currency: &str, [net, tax, gross]: [&str; 3]) {
@@ -323,7 +319,7 @@ async fn offline_sandbox_invoices(pool: sqlx::PgPool) {
     let (db, actor) = profile(&pool).await;
     let participant = "0245:1234567890";
     configure(&db, participant, "ipk_test_fixture").await;
-    report_validator();
+    let validator = offline_validator();
     for case in CASES {
         let sent = invoice(
             &db,
@@ -332,6 +328,7 @@ async fn offline_sandbox_invoices(pool: sqlx::PgPool) {
             &format!("TEST-{case:?}"),
             today(),
             case,
+            validator,
         )
         .await;
         assert!(sent.check.can_send, "{case:?} failed{}", report::issues(&sent.check));
@@ -350,13 +347,16 @@ async fn offline_sandbox_credit_note(pool: sqlx::PgPool) {
     let participant = "0245:1234567890";
     configure(&db, participant, "ipk_test_fixture").await;
     let date = today();
-    let original = invoice(&db, participant, participant, "TEST-RETURN", date, Case::Single).await;
+    let original = invoice(&db, participant, participant, "TEST-RETURN", date, Case::Single, offline_validator()).await;
     assert!(original.check.can_send);
     credit_note(&db, &original, date).await;
 }
 
-pub(super) fn report_validator() {
-    if std::env::var_os("KOMPRESS_PEPPOL_VALIDATORS").is_none_or(|paths| paths.is_empty()) {
-        report_line!("Running built-in local checks. Optional Peppol validator is not configured.");
+fn offline_validator() -> Validator {
+    if std::env::var_os("KOMPRESS_PEPPOL_VALIDATORS").is_some_and(|paths| !paths.is_empty()) {
+        Validator::Configured
+    } else {
+        report_line!("Offline fixture uses a simulated local report. Set KOMPRESS_PEPPOL_VALIDATORS to exercise the installed validator.");
+        Validator::Fixture
     }
 }

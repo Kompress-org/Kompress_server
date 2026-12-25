@@ -134,6 +134,7 @@ struct Prepared {
     record_id: i64,
     xml: String,
     checked: Checked,
+    peppol_billing: bool,
     advances: advances::Plan,
     already_sent: bool,
     freeze_state: FreezeState,
@@ -192,6 +193,7 @@ impl Prepared {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Operation {
+    Preview,
     Check(Option<Uuid>),
     Send,
 }
@@ -213,6 +215,7 @@ async fn prepare(
     let (_, template) = xml::service::mapping_on(tx, schema_id, &channel.mapping).await?;
     let root = &template.scopes[0];
     let freeze_state = match operation {
+        Operation::Preview => row_lifecycle::preview_for_check(tx, profile, &root.table_name, record_id).await?,
         Operation::Check(actor) => row_lifecycle::freeze_for_check(tx, profile, &root.table_name, record_id, actor).await?,
         Operation::Send => storage::lock_source(tx, root.table_id, record_id).await?.1,
     };
@@ -255,6 +258,7 @@ async fn prepare(
         record_id,
         xml,
         checked,
+        peppol_billing: super::presets::is_peppol_billing(&document),
         advances,
         freeze_state,
         delivery,
@@ -269,7 +273,9 @@ pub(crate) async fn check_document(
     actor: Option<Uuid>,
     today: Date,
 ) -> Result<api::CheckDocumentResponse, Status> {
-    Ok(prepare_check(db, request, actor, today).await?.response())
+    check_with_validator(db, request, actor, today, None, async |xml| {
+        super::LocalValidators::load(db).await.validate(xml).await
+    }).await
 }
 
 pub(crate) async fn check_document_for_role(
@@ -279,36 +285,60 @@ pub(crate) async fn check_document_for_role(
     today: Date,
     role: &str,
 ) -> Result<api::CheckDocumentResponse, Status> {
-    let prepared = prepare_check(db, request, actor, today).await?;
-    let mut response = prepared.response();
-    if response.delivery_state() != RecordDelivery::None {
-        response.delivery_reason = prepared.delivery.reason_for(db, role, &request.profile_name).await?;
-    }
-    Ok(response)
+    check_with_validator(db, request, actor, today, Some(role), async |xml| {
+        super::LocalValidators::load(db).await.validate(xml).await
+    }).await
 }
 
-async fn prepare_check(
+pub(super) async fn check_with_validator(
     db: &DatabaseContext,
     request: &api::CheckDocumentRequest,
     actor: Option<Uuid>,
     today: Date,
-) -> Result<Prepared, Status> {
+    role: Option<&str>,
+    validate: impl AsyncFnOnce(&str) -> Option<super::local_validation::Report>,
+) -> Result<api::CheckDocumentResponse, Status> {
     storage::retry_pending(db, &request.profile_name).await;
-    let mut prepared = write_transaction::retry(|| async {
+    // Export the final XML without freezing the row. Release the snapshot
+    // and connection before giving any invoice bytes to the local helper.
+    let mut preview = write_transaction::retry(|| async {
         let mut tx = write_transaction::begin(db).await?;
-        let mut prepared = prepare(&mut tx, &request.profile_name, &request.channel, request.record_id,
-            Operation::Check(actor), today).await?;
-        if prepared.can_send() && prepared.freeze_state == FreezeState::Open {
-            write_transaction::commit(tx, actor).await?;
-            prepared.freeze_state = FreezeState::Frozen;
-        } else {
-            tx.rollback().await.map_err(crate::error::internal)?;
-        }
-        Ok(prepared)
+        let preview = prepare(&mut tx, &request.profile_name, &request.channel, request.record_id,
+            Operation::Preview, today).await?;
+        tx.rollback().await.map_err(crate::error::internal)?;
+        Ok(preview)
     }).await?;
-    let validators = super::LocalValidators::load(db).await;
-    prepared.checked.official = validators.validate(&prepared.xml).await;
-    Ok(prepared)
+    let report = validate(&preview.xml).await;
+    preview.checked.apply_local_report(preview.peppol_billing, report);
+
+    let prepared = if preview.can_send() {
+        write_transaction::retry(|| async {
+            let mut tx = write_transaction::begin(db).await?;
+            let mut current = prepare(&mut tx, &request.profile_name, &request.channel, request.record_id,
+                Operation::Check(actor), today).await?;
+            if !preview.same_submission(&current) {
+                return Err(invoice_changed());
+            }
+            // Recheck the release on every attempt, including across midnight.
+            current.checked.apply_local_report(current.peppol_billing, preview.checked.official.clone());
+            if current.can_send() && current.freeze_state == FreezeState::Open {
+                write_transaction::commit(tx, actor).await?;
+                current.freeze_state = FreezeState::Frozen;
+            } else {
+                tx.rollback().await.map_err(crate::error::internal)?;
+            }
+            Ok(current)
+        }).await?
+    } else {
+        preview
+    };
+    let mut response = prepared.response();
+    if let Some(role) = role
+        && response.delivery_state() != RecordDelivery::None
+    {
+        response.delivery_reason = prepared.delivery.reason_for(db, role, &request.profile_name).await?;
+    }
+    Ok(response)
 }
 
 async fn prepare_send(

@@ -86,6 +86,24 @@ fn read_issues<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<Diagnostic>, D
 }
 
 impl Report {
+    pub(in crate::modules::einvoicing) fn has_errors(&self) -> bool {
+        self.issues.iter().any(|issue| issue.severity == Severity::Error)
+    }
+
+    #[cfg(test)]
+    pub(in crate::modules::einvoicing) fn fixture(severity: Option<Severity>) -> Self {
+        Self {
+            version: Release::current().unwrap(),
+            issues: severity.into_iter().map(|severity| Diagnostic {
+                layer: Layer::Peppol,
+                severity,
+                rule_id: "TEST-001".into(),
+                location: "/Invoice".into(),
+                message: "Local finding".into(),
+            }).collect(),
+        }
+    }
+
     pub(in crate::modules::einvoicing) fn is_current(&self, now: Timestamp) -> bool {
         Some(self.version) == Release::at(now)
     }
@@ -207,24 +225,38 @@ mod tests {
     }
 
     #[test]
-    fn only_mandatory_checks_control_send_eligibility() {
-        let mut checked = Checked {
-            issues: Vec::new(),
-            due_date: None,
-            requires_provider: true,
-            official: Some(warning()),
+    fn peppol_checks_require_a_current_report_without_errors() {
+        let review = |required, report| {
+            let mut checked = Checked {
+                issues: Vec::new(),
+                due_date: None,
+                requires_provider: true,
+                official: None,
+            };
+            checked.apply_local_report(required, report);
+            checked
         };
-        assert!(checked.can_send());
-        checked.official.as_mut().unwrap().issues[0].severity = Severity::Error;
-        assert!(checked.can_send());
-        checked.issues.push(Issue {
+        assert!(review(true, Some(Report::fixture(None))).can_send());
+        let mut warned = review(true, Some(Report::fixture(Some(Severity::Warning))));
+        assert!(warned.can_send());
+        warned.issues.push(Issue {
             severity: Severity::Error,
             path: "Invoice".into(),
             message: "Invalid total".into(),
         });
-        assert!(!checked.can_send());
-        checked.official = None;
-        assert!(!checked.can_send());
+        assert!(!warned.can_send());
+        let errors = review(true, Some(Report::fixture(Some(Severity::Error))));
+        assert!(!errors.can_send());
+        assert!(errors.official.unwrap().has_errors());
+        let mut stale = Report::fixture(None);
+        stale.version = match stale.version {
+            Release::Bis3022 => Release::Bis310,
+            Release::Bis310 => Release::Bis3022,
+        };
+        assert!(!review(true, Some(stale)).can_send());
+        assert!(!review(true, None).can_send());
+        assert!(review(false, None).can_send());
+        assert!(review(false, Some(Report::fixture(Some(Severity::Error)))).can_send());
     }
 
     #[test]

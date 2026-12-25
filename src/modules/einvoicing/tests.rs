@@ -117,6 +117,7 @@ pub(super) mod database {
     mod details;
     mod document_types;
     mod ipostar;
+    mod local_gate;
     mod self_billing;
 
     use std::collections::HashMap;
@@ -1815,7 +1816,7 @@ pub(super) mod database {
         service::put_channel(&db, api::Channel {
             profile_name: profile.into(), ..outgoing_sapi_channel(endpoint)
         }).await.unwrap();
-        let original = service::check_document(&db, &api::CheckDocumentRequest {
+        let original = local_gate::fixture_check(&db, &api::CheckDocumentRequest {
             profile_name: profile.into(), channel: CHANNEL.into(), record_id: invoice,
         }, None, today).await.unwrap();
         assert!(original.can_send, "{:?}", original.issues);
@@ -1823,11 +1824,14 @@ pub(super) mod database {
             profile_name: profile.into(), channel: CHANNEL.into(), record_id: invoice, ..Default::default()
         }, None, today).await.unwrap();
         assert_eq!(sent.delivery.unwrap().status(), api::DeliveryStatus::Accepted);
-        let checked = service::check_document(&db, &input, None, today).await.unwrap();
+        let checked = if std::env::var_os("KOMPRESS_PEPPOL_VALIDATORS").is_some() {
+            service::check_document(&db, &input, None, today).await.unwrap()
+        } else {
+            local_gate::fixture_check(&db, &input, None, today).await.unwrap()
+        };
         assert!(checked.can_send, "{:?}", checked.issues);
-        if let Some(report) = checked.official_validation {
-            assert!(report.issues.iter().all(|issue| issue.severity() != api::Severity::Error), "{report:?}");
-        }
+        let report = checked.official_validation.unwrap();
+        assert!(report.issues.iter().all(|issue| issue.severity() != api::Severity::Error), "{report:?}");
         let expected = EXPECTED
             .replace("FA-2027-0001", "OP-1")
             .replace("<cbc:IssueDate>2027-01-05", "<cbc:IssueDate>2027-01-10")
@@ -1880,7 +1884,7 @@ pub(super) mod database {
     }
 
     async fn check_for_send(db: &DatabaseContext, channel: &str, record_id: i64) {
-        let check = service::check_document(db, &api::CheckDocumentRequest {
+        let check = local_gate::fixture_check(db, &api::CheckDocumentRequest {
             profile_name: PROFILE.into(), channel: channel.into(), record_id,
         }, None, date(2027, 1, 10)).await.unwrap();
         assert_eq!(check.freeze_state(), RowFreezeState::Frozen, "{:?}", check.issues);
@@ -1911,7 +1915,7 @@ pub(super) mod database {
         type_over(&db, "einvoice_credit_notes", note, &[
             ("Original invoice number", ""), ("Original issue date", ""),
         ]).await;
-        let refused = service::check_document(&db, &api::CheckDocumentRequest {
+        let refused = local_gate::fixture_check(&db, &api::CheckDocumentRequest {
             profile_name: PROFILE.into(), channel: CREDIT_NOTE_CHANNEL.into(), record_id: note,
         }, None, today).await.unwrap();
         assert_eq!(refused.freeze_state(), RowFreezeState::Open);
@@ -2418,7 +2422,7 @@ pub(super) mod database {
         let request = api::CheckDocumentRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id, ..Default::default()
         };
-        let preview = || service::check_document(&db, &request, None, date(2027, 1, 10));
+        let preview = || local_gate::fixture_check(&db, &request, None, date(2027, 1, 10));
         let ready = preview().await.unwrap();
         assert!(ready.can_send && !ready.already_sent);
         assert_eq!(ready.xml, EXPECTED);
@@ -2655,7 +2659,7 @@ pub(super) mod database {
         };
         let actor = Some(writer.actor);
         let today = date(2027, 1, 10);
-        let check = || service::check_document(&db, &input, actor, today);
+        let check = || local_gate::fixture_check(&db, &input, actor, today);
         let send = || send_current(&db, &request, actor, today);
         assert_eq!(send().await.unwrap_err().code(), tonic::Code::FailedPrecondition);
         let revision = async || values(&db, PROFILE, "einvoices", record_id, &["row_revision"]).await[0].parse().unwrap();
@@ -2772,9 +2776,11 @@ pub(super) mod database {
             &mut tx, schema_id, channel.table_id, "accounting", "approval", actor, "",
         ).await.unwrap();
         tx.commit().await.unwrap();
-        let sealed = service::check_document(&db, &api::CheckDocumentRequest {
-            record_id: other, ..input
-        }, actor, today).await.unwrap();
+        let input = api::CheckDocumentRequest { record_id: other, ..input };
+        let failed = service::check_with_validator(&db, &input, actor, today, None, async |_| None).await.unwrap();
+        assert_eq!(failed.freeze_state(), RowFreezeState::Sealed);
+        assert!(!failed.can_send);
+        let sealed = local_gate::fixture_check(&db, &input, actor, today).await.unwrap();
         assert_eq!(sealed.freeze_state(), RowFreezeState::Sealed);
         assert!(sealed.can_send);
         let request = api::SendDocumentRequest { record_id: other, ..request };
@@ -2851,7 +2857,7 @@ pub(super) mod database {
             ..Default::default()
         };
         let today = date(2027, 1, 10);
-        let preview = service::check_document(&db, &api::CheckDocumentRequest {
+        let preview = local_gate::fixture_check(&db, &api::CheckDocumentRequest {
             profile_name: PROFILE.into(), channel: CHANNEL.into(), record_id: invoice,
             ..Default::default()
         }, None, today).await.unwrap();

@@ -219,7 +219,7 @@ async fn correction_uses_the_same_edited_xml_for_export_check_send_and_archive(p
     }
     assert_eq!(xml.matches("<cac:PaymentMeans>").count(), 4);
     assert!(!xml.contains(">SK1<") && !xml.contains("fix:") && !xml.contains("xmlns:fix"));
-    let checked = billing::check_document(&db, &api::CheckDocumentRequest {
+    let checked = super::super::local_gate::fixture_check(&db, &api::CheckDocumentRequest {
         profile_name: PROFILE.into(), channel: CORRECTION_CHANNEL.into(), record_id: correction,
     }, Some(writer.actor), today).await.unwrap();
     assert!(checked.can_send, "{:?}", checked.issues);

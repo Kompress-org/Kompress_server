@@ -146,7 +146,7 @@ async fn bundled_self_billed_debit_note_submits_the_buyer_as_sender(pool: sqlx::
     )
     .await
     .unwrap();
-    let checked = service::check_document(&db, &request, None, today)
+    let checked = super::local_gate::fixture_check(&db, &request, None, today)
         .await
         .unwrap();
     assert!(checked.can_send, "{:?}", checked.issues);

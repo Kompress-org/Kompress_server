@@ -33,11 +33,10 @@ impl Sandbox<'_> {
 
     async fn invalid(&self) {
         let sent = self.build("INVALID", self.participant, Case::Invalid).await;
-        assert!(sent.check.can_send && sent.check.requires_provider_validation);
-        assert_eq!(sent.check.freeze_state(), common::proto::kompress::tables_data::RowFreezeState::Frozen);
-        let report = self.validation_report(&sent).await;
-        assert!(!report.accepted);
-        assert!(report.issues.iter().any(|issue| issue.severity == Severity::Error));
+        assert!(!sent.check.can_send && sent.check.requires_provider_validation);
+        assert_eq!(sent.check.freeze_state(), common::proto::kompress::tables_data::RowFreezeState::Open);
+        let report = sent.check.official_validation.as_ref().expect("Missing local Peppol report");
+        assert!(report.issues.iter().any(|issue| issue.severity() == api::Severity::Error));
         assert!(
             checked(
                 "invalid history",

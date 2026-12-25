@@ -2,7 +2,7 @@
 //! code 389 alone does not determine the direction of exchange.
 
 use crate::modules::einvoicing::format::{Issue, Severity, tax::domestic_supplier};
-use crate::modules::einvoicing::received::{CAC, CREDIT_NOTE, INVOICE};
+use crate::modules::einvoicing::received::{CAC, CBC, CREDIT_NOTE, INVOICE};
 use crate::modules::einvoicing::ubl::Node;
 use crate::modules::xml::XmlElement;
 
@@ -12,6 +12,19 @@ pub(in crate::modules::einvoicing) const SELF_BILLING: &str =
     "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:selfbilling:3.0";
 pub(in crate::modules::einvoicing) const SELF_BILLING_PROCESS: &str =
     "urn:fdc:peppol.eu:2017:poacc:selfbilling:01:1.0";
+
+// A malformed or missing type code must still reach the Peppol validator.
+pub(in crate::modules::einvoicing) fn is_peppol_billing(document: &XmlElement) -> bool {
+    matches!(
+        (document.name.namespace.as_deref(), document.name.local.as_str()),
+        (Some(INVOICE), "Invoice") | (Some(CREDIT_NOTE), "CreditNote")
+    ) && Node(document).children(CBC, "CustomizationID").any(|id| {
+        let value = id.0.text.trim();
+        [BILLING, SELF_BILLING].iter().any(|contract| {
+            value.strip_prefix(*contract).is_some_and(|tail| tail.is_empty() || tail.starts_with('#'))
+        })
+    })
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::modules::einvoicing) enum DocumentType {

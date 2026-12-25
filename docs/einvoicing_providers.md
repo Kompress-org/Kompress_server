@@ -140,6 +140,10 @@ Copy the Peppol ID from the account overview and generate a REST API key
 under **Prepojenie s ERP**. Sandbox accounts are deleted at the end of each month.
 
 Use the project’s Nix shell or install Cargo, SQLx CLI and PostgreSQL.
+In the shell where you run the sandbox tests, set and export
+`KOMPRESS_PEPPOL_VALIDATORS` with the absolute path to the
+[local Peppol validator](peppol_validation.md). Check requires a current
+report without errors before it locks an invoice.
 In the server directory, run `make test_ipostar`. Enter the ID and key when
 prompted (the key is hidden), or supply them through
 `IPOSTAR_SANDBOX_PARTICIPANT` and `IPOSTAR_SANDBOX_API_KEY`.
