@@ -3050,7 +3050,7 @@ pub(super) mod database {
         account.participant_id = "0245:2020654321".into();
         service::put_channel(&db, account).await.unwrap();
         let (schema, channel) = service::load_channel(&db, "global", CHANNEL).await.unwrap();
-        let seller = insert(&db, "global", "einvoice_adresar", &[("DIC", "2020123456")]).await;
+        let seller = insert(&db, "global", "einvoice_adresar", &[("DIC", "2020123456"), ("Stat", "SK")]).await;
         let (indexer, _rx) = mpsc::channel(64);
         let receipt = async |provider_id: &str, xml: &str| {
             let mut tx = db.begin().await.unwrap();
