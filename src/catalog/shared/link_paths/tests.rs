@@ -1005,6 +1005,7 @@ async fn refused_circle_across_unneeded_column() {
                 source: make_source("a"),
                 columns: vec!["id".into(), "b_link".into()],
                 projections: vec![proj("b_plain", "b_link", "plain", 2)],
+                invoice_status: None,
             },
         ),
         (
@@ -1013,6 +1014,7 @@ async fn refused_circle_across_unneeded_column() {
                 source: make_source("b"),
                 columns: vec!["id".into(), "plain".into(), "c_link".into()],
                 projections: vec![proj("c_val", "c_link", "plain", 3)],
+                invoice_status: None,
             },
         ),
         (
@@ -1021,6 +1023,7 @@ async fn refused_circle_across_unneeded_column() {
                 source: make_source("c"),
                 columns: vec!["id".into(), "plain".into(), "b_link".into()],
                 projections: vec![proj("b_back", "b_link", "plain", 2)],
+                invoice_status: None,
             },
         ),
     ]);

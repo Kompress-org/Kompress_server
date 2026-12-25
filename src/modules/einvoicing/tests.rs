@@ -3625,7 +3625,7 @@ pub(super) mod database {
                 "INSERT INTO einvoicing_deliveries (
                      channel_id, schema_id, source_table_id, source_table_ids, record_id,
                      idempotency_key, request_sha256, route, status, record_delivery,
-                     document_sha256, advance_sandbox, retried, created_at
+                     document_sha256, sandbox, retried, created_at
                  ) VALUES (
                      $1, $2, $3, ARRAY[$3], $4,
                      gen_random_uuid(), 'req', '{}'::jsonb, $5, $6,
