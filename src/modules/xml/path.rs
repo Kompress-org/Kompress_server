@@ -77,14 +77,18 @@ impl fmt::Display for Step {
 /// Element steps below the root, optionally ending at an attribute.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Path {
+    /// A parent column carried once inside a repeating group.
+    pub parent: bool,
     pub elements: Vec<Step>,
     pub attribute: Option<Name>,
 }
 
 impl Path {
     pub(crate) fn parse(value: &str) -> Result<Self, String> {
-        let written = Written::parse(value)?;
+        let parent = value.trim().strip_prefix("parent::");
+        let written = Written::parse(parent.unwrap_or(value))?;
         Ok(Self {
+            parent: parent.is_some(),
             elements: written
                 .elements
                 .into_iter()
@@ -146,6 +150,9 @@ impl Written {
 
 impl fmt::Display for Path {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.parent {
+            formatter.write_str("parent::")?;
+        }
         let mut first = true;
         for step in &self.elements {
             if !first {

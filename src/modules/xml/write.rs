@@ -57,7 +57,7 @@ impl Weight {
 }
 
 pub(crate) fn render(template: &Template, record: &Record) -> Result<String, Status> {
-    let (mut root, _) = element(&template.root, record);
+    let (mut root, _) = element(&template.root, record, None);
     let root = root.get_or_insert_with(|| Rendered {
         name: template.root.name.to_string(),
         attributes: Vec::new(),
@@ -120,7 +120,7 @@ fn value(slot: &Slot, record: &Record, weight: &mut Weight, text: bool) -> Optio
     default
 }
 
-fn element(template: &Element, record: &Record) -> (Option<Rendered>, Weight) {
+fn element(template: &Element, record: &Record, parent: Option<&Record>) -> (Option<Rendered>, Weight) {
     let mut weight = Weight::default();
     let text = value(&template.text, record, &mut weight, true);
     // A currency attribute qualifies an amount. It cannot supply the amount.
@@ -142,8 +142,14 @@ fn element(template: &Element, record: &Record) -> (Option<Rendered>, Weight) {
         match child.repeat {
             Some(repeat) if repeat.exports => {
                 weight.data_backed = true;
-                for row in record.children.get(&repeat.scope).into_iter().flatten() {
-                    let (rendered, child_weight) = element(child, row);
+                let rows = record.children.get(&repeat.scope).map_or(&[][..], Vec::as_slice);
+                // A parent value can be the sole reason to write one group.
+                let empty = Record::default();
+                let standalone = rows.is_empty() && child.children.iter().any(|field| {
+                    field.parent_value && value(&field.text, record, &mut Weight::default(), true).is_some()
+                });
+                for (index, row) in rows.iter().chain(standalone.then_some(&empty)).enumerate() {
+                    let (rendered, child_weight) = element(child, row, (index == 0).then_some(record));
                     if let Some(rendered) = rendered {
                         weight.data |= child_weight.data || child_weight.constant;
                         children.push(rendered);
@@ -152,7 +158,13 @@ fn element(template: &Element, record: &Record) -> (Option<Rendered>, Weight) {
             }
             Some(_) => {}
             None => {
-                let (rendered, child_weight) = element(child, record);
+                let source = if child.parent_value {
+                    let Some(parent) = parent else { continue };
+                    parent
+                } else {
+                    record
+                };
+                let (rendered, child_weight) = element(child, source, None);
                 weight.add(&child_weight);
                 children.extend(rendered);
             }

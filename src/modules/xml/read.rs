@@ -360,6 +360,7 @@ pub(crate) fn extract(template: &Template, document: &XmlElement) -> Result<Extr
         document,
         "",
         &mut extracted.record,
+        None,
         &mut extracted.misfits,
     );
     Ok(extracted)
@@ -409,6 +410,7 @@ fn fill(
     element: &XmlElement,
     path: &str,
     record: &mut Record,
+    mut parent: Option<&mut Record>,
     misfits: &mut Misfits,
 ) {
     let text_path = if path.is_empty() { "." } else { path };
@@ -440,12 +442,16 @@ fn fill(
             Some(place) => match place.repeat {
                 Some(repeat) => {
                     let mut row = Record::default();
-                    fill(place, child, &child_path, &mut row, misfits);
+                    fill(place, child, &child_path, &mut row, Some(record), misfits);
                     if repeat.imports {
                         record.children.entry(repeat.scope).or_default().push(row);
                     }
                 }
-                None => fill(place, child, &child_path, record, misfits),
+                None if place.parent_value => {
+                    let owner = parent.as_deref_mut().expect("parent column inside a repeat");
+                    fill(place, child, &child_path, owner, None, misfits);
+                }
+                None => fill(place, child, &child_path, record, None, misfits),
             },
             None => unmapped(child, &child_path, misfits),
         }

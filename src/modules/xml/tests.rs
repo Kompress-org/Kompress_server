@@ -235,6 +235,25 @@ fn export_can_append_child_rows_after_one_header_reference() {
 }
 
 #[test]
+fn parent_column_is_carried_once_even_without_child_rows() {
+    let mut mapping = invoice_mapping();
+    mapping.nodes.push(node("parent::cac:Line/cbc:Date", value(1, "7")));
+    let template = Template::compile(&mapping).unwrap();
+    let mut record = invoice_record();
+    record.values.insert("7".into(), "2027-01-01".into());
+    for rows in [2, 0] {
+        record.children.get_mut(&1).unwrap().truncate(rows);
+        let xml = render(&template, &record).unwrap();
+        assert_eq!(xml.matches("<cbc:Date>").count(), 1);
+        assert_eq!(xml.matches("<cac:Line>").count(), rows.max(1));
+        let imported = extract(&template, &parse(&xml).unwrap()).unwrap();
+        assert_eq!(imported.record.values["7"], "2027-01-01");
+    }
+    record.values.remove("7");
+    assert!(!render(&template, &record).unwrap().contains("<cac:Line>"));
+}
+
+#[test]
 fn import_reads_back_what_export_wrote() {
     let template = Template::compile(&invoice_mapping()).unwrap();
     let extracted = extract(&template, &parse(INVOICE_XML).unwrap()).unwrap();

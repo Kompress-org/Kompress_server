@@ -196,6 +196,7 @@ impl Inference {
             let mut child_steps = steps.to_vec();
             child_steps.push(Step { name, index: 1 });
             let forced = self.forced.remove(&Path {
+                parent: false,
                 elements: child_steps.clone(),
                 attribute: None,
             });
@@ -213,6 +214,7 @@ impl Inference {
         for attribute in &shape.attributes {
             self.fields.push(Field {
                 path: Path {
+                    parent: false,
                     elements: steps.to_vec(),
                     attribute: Some(attribute.clone()),
                 },
@@ -223,6 +225,7 @@ impl Inference {
         if shape.leaf && !steps.is_empty() {
             self.fields.push(Field {
                 path: Path {
+                    parent: false,
                     elements: steps.to_vec(),
                     attribute: None,
                 },
@@ -245,6 +248,7 @@ impl Inference {
                 // A repeating leaf has two fields on one path: the repeat and its text.
                 self.fields.push(Field {
                     path: Path {
+                        parent: false,
                         elements: child_steps.clone(),
                         attribute: None,
                     },
