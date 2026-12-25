@@ -609,7 +609,8 @@ pub(super) mod database {
         let (fill, link) = match name {
             "einvoices" => (CurrencyFill::DefaultFromSource, "Seller"),
             "einvoice_credit_notes" => (CurrencyFill::DefaultFromSource, "Original invoice"),
-            "einvoice_lines" | "einvoice_vat" | "einvoice_references" => (CurrencyFill::LockedToSource, "Invoice"),
+            "einvoice_lines" | "einvoice_vat" | "einvoice_references" | "einvoice_adjustments"
+                | "einvoice_line_adjustments" => (CurrencyFill::LockedToSource, "Invoice"),
             _ => (CurrencyFill::LockedToSource, "Credit note"),
         };
         let currency = || td::RowCurrencyDefinition {
@@ -676,6 +677,10 @@ pub(super) mod database {
             "einvoice_accounts" => Some("Invoice"),
             "einvoice_credit_note_accounts" => Some("Credit note"),
             "einvoice_correction_accounts" => Some("Correction"),
+            "einvoice_adjustments" => Some("Invoice"),
+            "einvoice_line_adjustments" => Some("Line"),
+            "einvoice_credit_note_adjustments" => Some("Credit note"),
+            "einvoice_credit_note_line_adjustments" => Some("Line"),
             _ => None,
         };
         let owner = owner.map(|column| common::lifecycle_policy::TableLifecyclePolicy {
@@ -747,6 +752,11 @@ pub(super) mod database {
         ] {
             copy(name, "Original invoice", name, false);
         }
+        for name in [
+            "Line total", "Discount total", "Charge total",
+        ] {
+            copy(name, "Original invoice", name, false);
+        }
         for party in ["Seller", "Buyer"] {
             for field in PARTY_FIELDS.into_iter().chain((party == "Seller").then_some("Legal information")) {
                 let name = party_column(party, field);
@@ -778,17 +788,17 @@ pub(super) mod database {
     }
 
     /// Rounding belongs to the columns, so no formula rounds.
-    const FORMULAS: [(&str, &str, &str); 19] = [
-        ("einvoice_lines", "Line amount", r#"(money-div (money-mul (steel_get_column "Unit price") (steel_get_column "Quantity")) (steel_get_column "Price base quantity"))"#),
-        ("einvoice_vat", "Taxable amount", r#"(steel_related_aggregate "sum" "einvoice_lines" "Line amount" "einvoice_lines")"#),
+    const FORMULAS: [(&str, &str, &str); 31] = [
+        ("einvoice_lines", "Line amount", r#"(money-add (money-div (money-mul (steel_get_column "Unit price") (steel_get_column "Quantity")) (steel_get_column "Price base quantity")) (steel_related_aggregate "sum" "einvoice_line_adjustments" "Net change" "einvoice_line_adjustments"))"#),
+        ("einvoice_vat", "Taxable amount", r#"(money-sub (money-add (steel_related_aggregate "sum" "einvoice_lines" "Line amount" "einvoice_lines") (steel_related_aggregate "sum" "einvoice_adjustments" "Surcharge" "einvoice_adjustments")) (steel_related_aggregate "sum" "einvoice_adjustments" "Discount" "einvoice_adjustments"))"#),
         ("einvoice_vat", "Tax amount", r#"(money-mul (steel_get_column "Taxable amount") (decimal-div (steel_get_column "VAT rate") 100))"#),
         ("einvoices", "Tax exclusive total", r#"(steel_related_aggregate "sum" "einvoice_vat" "Taxable amount" "einvoice_vat")"#),
         ("einvoices", "Tax total", r#"(steel_related_aggregate "sum" "einvoice_vat" "Tax amount" "einvoice_vat")"#),
         ("einvoices", "Tax inclusive total", r#"(money-add (steel_get_column "Tax exclusive total") (steel_get_column "Tax total"))"#),
         ("einvoices", "Prepaid amount", r#"(money-mul (steel_get_column "Tax inclusive total") 0)"#),
         ("einvoices", "Payable amount", r#"(money-add (money-sub (steel_get_column "Tax inclusive total") (steel_get_column "Prepaid amount")) (steel_get_column "Rounding amount"))"#),
-        ("einvoice_credit_note_lines", "Line amount", r#"(money-div (money-mul (steel_get_column "Unit price") (steel_get_column "Quantity")) (steel_get_column "Price base quantity"))"#),
-        ("einvoice_credit_note_vat", "Taxable amount", r#"(steel_related_aggregate "sum" "einvoice_credit_note_lines" "Line amount" "einvoice_credit_note_lines")"#),
+        ("einvoice_credit_note_lines", "Line amount", r#"(money-add (money-div (money-mul (steel_get_column "Unit price") (steel_get_column "Quantity")) (steel_get_column "Price base quantity")) (steel_related_aggregate "sum" "einvoice_credit_note_line_adjustments" "Net change" "einvoice_credit_note_line_adjustments"))"#),
+        ("einvoice_credit_note_vat", "Taxable amount", r#"(money-sub (money-add (steel_related_aggregate "sum" "einvoice_credit_note_lines" "Line amount" "einvoice_credit_note_lines") (steel_related_aggregate "sum" "einvoice_credit_note_adjustments" "Surcharge" "einvoice_credit_note_adjustments")) (steel_related_aggregate "sum" "einvoice_credit_note_adjustments" "Discount" "einvoice_credit_note_adjustments"))"#),
         ("einvoice_credit_note_vat", "Tax amount", r#"(money-mul (steel_get_column "Taxable amount") (decimal-div (steel_get_column "VAT rate") 100))"#),
         ("einvoice_credit_notes", "Tax exclusive total", r#"(steel_related_aggregate "sum" "einvoice_credit_note_vat" "Taxable amount" "einvoice_credit_note_vat")"#),
         ("einvoice_credit_notes", "Tax total", r#"(steel_related_aggregate "sum" "einvoice_credit_note_vat" "Tax amount" "einvoice_credit_note_vat")"#),
@@ -798,6 +808,18 @@ pub(super) mod database {
         ("einvoice_lines", "Price base quantity", r#"(decimal "1")"#),
         ("einvoices", "Rounding amount", r#"(money-mul (steel_get_column "Tax inclusive total") 0)"#),
         ("einvoice_credit_notes", "Rounding amount", r#"(money-mul (steel_get_column "Tax inclusive total") 0)"#),
+        ("einvoice_line_adjustments", "Net change", r#"(if (steel_get_column "Charge") (steel_get_column "Amount") (money-mul (steel_get_column "Amount") -1))"#),
+        ("einvoice_adjustments", "Discount", r#"(if (steel_get_column "Charge") (money-mul (steel_get_column "Amount") 0) (steel_get_column "Amount"))"#),
+        ("einvoice_adjustments", "Surcharge", r#"(if (steel_get_column "Charge") (steel_get_column "Amount") (money-mul (steel_get_column "Amount") 0))"#),
+        ("einvoices", "Line total", r#"(steel_related_aggregate "sum" "einvoice_lines" "Line amount" "einvoice_lines")"#),
+        ("einvoices", "Discount total", r#"(steel_related_aggregate "sum" "einvoice_adjustments" "Discount" "einvoice_adjustments")"#),
+        ("einvoices", "Charge total", r#"(steel_related_aggregate "sum" "einvoice_adjustments" "Surcharge" "einvoice_adjustments")"#),
+        ("einvoice_credit_note_line_adjustments", "Net change", r#"(if (steel_get_column "Charge") (steel_get_column "Amount") (money-mul (steel_get_column "Amount") -1))"#),
+        ("einvoice_credit_note_adjustments", "Discount", r#"(if (steel_get_column "Charge") (money-mul (steel_get_column "Amount") 0) (steel_get_column "Amount"))"#),
+        ("einvoice_credit_note_adjustments", "Surcharge", r#"(if (steel_get_column "Charge") (steel_get_column "Amount") (money-mul (steel_get_column "Amount") 0))"#),
+        ("einvoice_credit_notes", "Line total", r#"(steel_related_aggregate "sum" "einvoice_credit_note_lines" "Line amount" "einvoice_credit_note_lines")"#),
+        ("einvoice_credit_notes", "Discount total", r#"(steel_related_aggregate "sum" "einvoice_credit_note_adjustments" "Discount" "einvoice_credit_note_adjustments")"#),
+        ("einvoice_credit_notes", "Charge total", r#"(steel_related_aggregate "sum" "einvoice_credit_note_adjustments" "Surcharge" "einvoice_credit_note_adjustments")"#),
     ];
 
     /// Builds the SK eFaktúra setup through the generic APIs only. The bundled
@@ -878,6 +900,9 @@ pub(super) mod database {
                 ("Buyer telephone", "text"),
                 ("Buyer email", "text"),
                 ("Rounding amount", "money"),
+                ("Line total", "money"),
+                ("Discount total", "money"),
+                ("Charge total", "money"),
             ],
         )
         .await;
@@ -981,6 +1006,9 @@ pub(super) mod database {
                 ("Payment provider ID", "text"),
                 ("Due date", "date"),
                 ("Rounding amount", "money"),
+                ("Line total", "money"),
+                ("Discount total", "money"),
+                ("Charge total", "money"),
             ],
         )
         .await;
@@ -1082,6 +1110,52 @@ pub(super) mod database {
             ("IBAN", "text"),
             ("Account name", "text"),
             ("Payment provider ID", "text"),
+        ]).await;
+        create_table(db, "einvoice_adjustments", &[
+            ("Invoice", "link(einvoices)"),
+            ("VAT row", "link(einvoice_vat)"),
+            ("Charge", "boolean"),
+            ("Reason", "text"),
+            ("Reason code", "text"),
+            ("Percent", "numeric"),
+            ("Base amount", "money"),
+            ("Amount", "money"),
+            ("Discount", "money"),
+            ("Surcharge", "money"),
+        ]).await;
+        create_table(db, "einvoice_line_adjustments", &[
+            ("Invoice", "link(einvoices)"),
+            ("Line", "link(einvoice_lines)"),
+            ("Charge", "boolean"),
+            ("Reason", "text"),
+            ("Reason code", "text"),
+            ("Percent", "numeric"),
+            ("Base amount", "money"),
+            ("Amount", "money"),
+            ("Net change", "money"),
+        ]).await;
+        create_table(db, "einvoice_credit_note_adjustments", &[
+            ("Credit note", "link(einvoice_credit_notes)"),
+            ("VAT row", "link(einvoice_credit_note_vat)"),
+            ("Charge", "boolean"),
+            ("Reason", "text"),
+            ("Reason code", "text"),
+            ("Percent", "numeric"),
+            ("Base amount", "money"),
+            ("Amount", "money"),
+            ("Discount", "money"),
+            ("Surcharge", "money"),
+        ]).await;
+        create_table(db, "einvoice_credit_note_line_adjustments", &[
+            ("Credit note", "link(einvoice_credit_notes)"),
+            ("Line", "link(einvoice_credit_note_lines)"),
+            ("Charge", "boolean"),
+            ("Reason", "text"),
+            ("Reason code", "text"),
+            ("Percent", "numeric"),
+            ("Base amount", "money"),
+            ("Amount", "money"),
+            ("Net change", "money"),
         ]).await;
         require_currency(db, "einvoices").await;
         require_currency(db, "einvoice_credit_notes").await;
@@ -1334,7 +1408,8 @@ pub(super) mod database {
         let template = xml::template(&db, profile, MAPPING).await.unwrap();
         let document = xml::export(&db, profile, &template, invoice).await.unwrap();
         assert!(!document.contains("PriceAmount"));
-        assert_eq!(document.matches("LineExtensionAmount").count(), 2);
+        // An incomplete line cannot contribute a document line total either.
+        assert!(!document.contains("LineExtensionAmount"));
     }
 
     async fn insert(
@@ -1503,6 +1578,8 @@ pub(super) mod database {
     <cbc:LineExtensionAmount currencyID="EUR">150.00</cbc:LineExtensionAmount>
     <cbc:TaxExclusiveAmount currencyID="EUR">150.00</cbc:TaxExclusiveAmount>
     <cbc:TaxInclusiveAmount currencyID="EUR">184.50</cbc:TaxInclusiveAmount>
+    <cbc:AllowanceTotalAmount currencyID="EUR">0.00</cbc:AllowanceTotalAmount>
+    <cbc:ChargeTotalAmount currencyID="EUR">0.00</cbc:ChargeTotalAmount>
     <cbc:PrepaidAmount currencyID="EUR">0.00</cbc:PrepaidAmount>
     <cbc:PayableRoundingAmount currencyID="EUR">0.00</cbc:PayableRoundingAmount>
     <cbc:PayableAmount currencyID="EUR">184.50</cbc:PayableAmount>
@@ -1628,6 +1705,8 @@ pub(super) mod database {
     <cbc:LineExtensionAmount currencyID="EUR">20.00</cbc:LineExtensionAmount>
     <cbc:TaxExclusiveAmount currencyID="EUR">20.00</cbc:TaxExclusiveAmount>
     <cbc:TaxInclusiveAmount currencyID="EUR">24.60</cbc:TaxInclusiveAmount>
+    <cbc:AllowanceTotalAmount currencyID="EUR">0.00</cbc:AllowanceTotalAmount>
+    <cbc:ChargeTotalAmount currencyID="EUR">0.00</cbc:ChargeTotalAmount>
     <cbc:PrepaidAmount currencyID="EUR">0.00</cbc:PrepaidAmount>
     <cbc:PayableRoundingAmount currencyID="EUR">0.00</cbc:PayableRoundingAmount>
     <cbc:PayableAmount currencyID="EUR">24.60</cbc:PayableAmount>

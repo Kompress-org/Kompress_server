@@ -1220,6 +1220,65 @@
             "path": "cac:PaymentTerms/cbc:Note"
           },
           {
+            "column": "Invoice",
+            "direction": "export",
+            "path": "cac:AllowanceCharge",
+            "repeat_table": "einvoice_adjustments",
+            "via_column": "Original invoice"
+          },
+          {
+            "column": "Charge",
+            "path": "cac:AllowanceCharge/cbc:ChargeIndicator"
+          },
+          {
+            "column": "Reason code",
+            "path": "cac:AllowanceCharge/cbc:AllowanceChargeReasonCode"
+          },
+          {
+            "column": "Reason",
+            "path": "cac:AllowanceCharge/cbc:AllowanceChargeReason"
+          },
+          {
+            "column": "Percent",
+            "path": "cac:AllowanceCharge/cbc:MultiplierFactorNumeric"
+          },
+          {
+            "column": "Amount",
+            "path": "cac:AllowanceCharge/cbc:Amount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:AllowanceCharge/cbc:Amount/@currencyID",
+            "via_column": "Invoice"
+          },
+          {
+            "column": "Base amount",
+            "path": "cac:AllowanceCharge/cbc:BaseAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:AllowanceCharge/cbc:BaseAmount/@currencyID",
+            "via_column": "Invoice"
+          },
+          {
+            "column": "VAT category",
+            "direction": "export",
+            "path": "cac:AllowanceCharge/cac:TaxCategory/cbc:ID",
+            "via_column": "VAT row"
+          },
+          {
+            "column": "VAT rate",
+            "direction": "export",
+            "path": "cac:AllowanceCharge/cac:TaxCategory/cbc:Percent",
+            "via_column": "VAT row"
+          },
+          {
+            "path": "cac:AllowanceCharge/cac:TaxCategory/cac:TaxScheme/cbc:ID",
+            "value": "VAT"
+          },
+          {
             "column": "Tax total",
             "path": "cac:TaxTotal/cbc:TaxAmount"
           },
@@ -1280,7 +1339,7 @@
             "value": "EUR"
           },
           {
-            "column": "Tax exclusive total",
+            "column": "Line total",
             "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount"
           },
           {
@@ -1305,6 +1364,24 @@
             "column": "Currency code",
             "direction": "export",
             "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount/@currencyID"
+          },
+          {
+            "column": "Discount total",
+            "path": "cac:LegalMonetaryTotal/cbc:AllowanceTotalAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:AllowanceTotalAmount/@currencyID"
+          },
+          {
+            "column": "Charge total",
+            "path": "cac:LegalMonetaryTotal/cbc:ChargeTotalAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:ChargeTotalAmount/@currencyID"
           },
           {
             "column": "Prepaid amount",
@@ -1378,6 +1455,48 @@
           {
             "column": "Order line reference",
             "path": "cac:InvoiceLine/cac:OrderLineReference/cbc:LineID"
+          },
+          {
+            "column": "Line",
+            "direction": "export",
+            "path": "cac:InvoiceLine/cac:AllowanceCharge",
+            "repeat_table": "einvoice_line_adjustments"
+          },
+          {
+            "column": "Charge",
+            "path": "cac:InvoiceLine/cac:AllowanceCharge/cbc:ChargeIndicator"
+          },
+          {
+            "column": "Reason code",
+            "path": "cac:InvoiceLine/cac:AllowanceCharge/cbc:AllowanceChargeReasonCode"
+          },
+          {
+            "column": "Reason",
+            "path": "cac:InvoiceLine/cac:AllowanceCharge/cbc:AllowanceChargeReason"
+          },
+          {
+            "column": "Percent",
+            "path": "cac:InvoiceLine/cac:AllowanceCharge/cbc:MultiplierFactorNumeric"
+          },
+          {
+            "column": "Amount",
+            "path": "cac:InvoiceLine/cac:AllowanceCharge/cbc:Amount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:InvoiceLine/cac:AllowanceCharge/cbc:Amount/@currencyID",
+            "via_column": "Invoice"
+          },
+          {
+            "column": "Base amount",
+            "path": "cac:InvoiceLine/cac:AllowanceCharge/cbc:BaseAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:InvoiceLine/cac:AllowanceCharge/cbc:BaseAmount/@currencyID",
+            "via_column": "Invoice"
           },
           {
             "column": "Description",
@@ -1820,6 +1939,64 @@
             "path": "cac:PaymentTerms/cbc:Note"
           },
           {
+            "column": "Credit note",
+            "direction": "export",
+            "path": "cac:AllowanceCharge",
+            "repeat_table": "einvoice_credit_note_adjustments"
+          },
+          {
+            "column": "Charge",
+            "path": "cac:AllowanceCharge/cbc:ChargeIndicator"
+          },
+          {
+            "column": "Reason code",
+            "path": "cac:AllowanceCharge/cbc:AllowanceChargeReasonCode"
+          },
+          {
+            "column": "Reason",
+            "path": "cac:AllowanceCharge/cbc:AllowanceChargeReason"
+          },
+          {
+            "column": "Percent",
+            "path": "cac:AllowanceCharge/cbc:MultiplierFactorNumeric"
+          },
+          {
+            "column": "Amount",
+            "path": "cac:AllowanceCharge/cbc:Amount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:AllowanceCharge/cbc:Amount/@currencyID",
+            "via_column": "Credit note"
+          },
+          {
+            "column": "Base amount",
+            "path": "cac:AllowanceCharge/cbc:BaseAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:AllowanceCharge/cbc:BaseAmount/@currencyID",
+            "via_column": "Credit note"
+          },
+          {
+            "column": "VAT category",
+            "direction": "export",
+            "path": "cac:AllowanceCharge/cac:TaxCategory/cbc:ID",
+            "via_column": "VAT row"
+          },
+          {
+            "column": "VAT rate",
+            "direction": "export",
+            "path": "cac:AllowanceCharge/cac:TaxCategory/cbc:Percent",
+            "via_column": "VAT row"
+          },
+          {
+            "path": "cac:AllowanceCharge/cac:TaxCategory/cac:TaxScheme/cbc:ID",
+            "value": "VAT"
+          },
+          {
             "column": "Tax total",
             "path": "cac:TaxTotal/cbc:TaxAmount"
           },
@@ -1878,7 +2055,7 @@
             "value": "EUR"
           },
           {
-            "column": "Tax exclusive total",
+            "column": "Line total",
             "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount"
           },
           {
@@ -1903,6 +2080,24 @@
             "column": "Currency code",
             "direction": "export",
             "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount/@currencyID"
+          },
+          {
+            "column": "Discount total",
+            "path": "cac:LegalMonetaryTotal/cbc:AllowanceTotalAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:AllowanceTotalAmount/@currencyID"
+          },
+          {
+            "column": "Charge total",
+            "path": "cac:LegalMonetaryTotal/cbc:ChargeTotalAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:ChargeTotalAmount/@currencyID"
           },
           {
             "column": "Prepaid amount",
@@ -1974,6 +2169,48 @@
           {
             "column": "Order line reference",
             "path": "cac:CreditNoteLine/cac:OrderLineReference/cbc:LineID"
+          },
+          {
+            "column": "Line",
+            "direction": "export",
+            "path": "cac:CreditNoteLine/cac:AllowanceCharge",
+            "repeat_table": "einvoice_credit_note_line_adjustments"
+          },
+          {
+            "column": "Charge",
+            "path": "cac:CreditNoteLine/cac:AllowanceCharge/cbc:ChargeIndicator"
+          },
+          {
+            "column": "Reason code",
+            "path": "cac:CreditNoteLine/cac:AllowanceCharge/cbc:AllowanceChargeReasonCode"
+          },
+          {
+            "column": "Reason",
+            "path": "cac:CreditNoteLine/cac:AllowanceCharge/cbc:AllowanceChargeReason"
+          },
+          {
+            "column": "Percent",
+            "path": "cac:CreditNoteLine/cac:AllowanceCharge/cbc:MultiplierFactorNumeric"
+          },
+          {
+            "column": "Amount",
+            "path": "cac:CreditNoteLine/cac:AllowanceCharge/cbc:Amount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:CreditNoteLine/cac:AllowanceCharge/cbc:Amount/@currencyID",
+            "via_column": "Credit note"
+          },
+          {
+            "column": "Base amount",
+            "path": "cac:CreditNoteLine/cac:AllowanceCharge/cbc:BaseAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:CreditNoteLine/cac:AllowanceCharge/cbc:BaseAmount/@currencyID",
+            "via_column": "Credit note"
           },
           {
             "column": "Description",
@@ -2422,6 +2659,64 @@
             "path": "cac:PaymentTerms/cbc:Note"
           },
           {
+            "column": "Invoice",
+            "direction": "export",
+            "path": "cac:AllowanceCharge",
+            "repeat_table": "einvoice_adjustments"
+          },
+          {
+            "column": "Charge",
+            "path": "cac:AllowanceCharge/cbc:ChargeIndicator"
+          },
+          {
+            "column": "Reason code",
+            "path": "cac:AllowanceCharge/cbc:AllowanceChargeReasonCode"
+          },
+          {
+            "column": "Reason",
+            "path": "cac:AllowanceCharge/cbc:AllowanceChargeReason"
+          },
+          {
+            "column": "Percent",
+            "path": "cac:AllowanceCharge/cbc:MultiplierFactorNumeric"
+          },
+          {
+            "column": "Amount",
+            "path": "cac:AllowanceCharge/cbc:Amount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:AllowanceCharge/cbc:Amount/@currencyID",
+            "via_column": "Invoice"
+          },
+          {
+            "column": "Base amount",
+            "path": "cac:AllowanceCharge/cbc:BaseAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:AllowanceCharge/cbc:BaseAmount/@currencyID",
+            "via_column": "Invoice"
+          },
+          {
+            "column": "VAT category",
+            "direction": "export",
+            "path": "cac:AllowanceCharge/cac:TaxCategory/cbc:ID",
+            "via_column": "VAT row"
+          },
+          {
+            "column": "VAT rate",
+            "direction": "export",
+            "path": "cac:AllowanceCharge/cac:TaxCategory/cbc:Percent",
+            "via_column": "VAT row"
+          },
+          {
+            "path": "cac:AllowanceCharge/cac:TaxCategory/cac:TaxScheme/cbc:ID",
+            "value": "VAT"
+          },
+          {
             "column": "Tax total",
             "path": "cac:TaxTotal/cbc:TaxAmount"
           },
@@ -2480,7 +2775,7 @@
             "value": "EUR"
           },
           {
-            "column": "Tax exclusive total",
+            "column": "Line total",
             "path": "cac:LegalMonetaryTotal/cbc:LineExtensionAmount"
           },
           {
@@ -2505,6 +2800,24 @@
             "column": "Currency code",
             "direction": "export",
             "path": "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount/@currencyID"
+          },
+          {
+            "column": "Discount total",
+            "path": "cac:LegalMonetaryTotal/cbc:AllowanceTotalAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:AllowanceTotalAmount/@currencyID"
+          },
+          {
+            "column": "Charge total",
+            "path": "cac:LegalMonetaryTotal/cbc:ChargeTotalAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:LegalMonetaryTotal/cbc:ChargeTotalAmount/@currencyID"
           },
           {
             "column": "Prepaid amount",
@@ -2576,6 +2889,48 @@
           {
             "column": "Order line reference",
             "path": "cac:InvoiceLine/cac:OrderLineReference/cbc:LineID"
+          },
+          {
+            "column": "Line",
+            "direction": "export",
+            "path": "cac:InvoiceLine/cac:AllowanceCharge",
+            "repeat_table": "einvoice_line_adjustments"
+          },
+          {
+            "column": "Charge",
+            "path": "cac:InvoiceLine/cac:AllowanceCharge/cbc:ChargeIndicator"
+          },
+          {
+            "column": "Reason code",
+            "path": "cac:InvoiceLine/cac:AllowanceCharge/cbc:AllowanceChargeReasonCode"
+          },
+          {
+            "column": "Reason",
+            "path": "cac:InvoiceLine/cac:AllowanceCharge/cbc:AllowanceChargeReason"
+          },
+          {
+            "column": "Percent",
+            "path": "cac:InvoiceLine/cac:AllowanceCharge/cbc:MultiplierFactorNumeric"
+          },
+          {
+            "column": "Amount",
+            "path": "cac:InvoiceLine/cac:AllowanceCharge/cbc:Amount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:InvoiceLine/cac:AllowanceCharge/cbc:Amount/@currencyID",
+            "via_column": "Invoice"
+          },
+          {
+            "column": "Base amount",
+            "path": "cac:InvoiceLine/cac:AllowanceCharge/cbc:BaseAmount"
+          },
+          {
+            "column": "Currency code",
+            "direction": "export",
+            "path": "cac:InvoiceLine/cac:AllowanceCharge/cbc:BaseAmount/@currencyID",
+            "via_column": "Invoice"
           },
           {
             "column": "Description",
@@ -2682,6 +3037,113 @@
         "owner_link_column": "Invoice"
       },
       "name": "einvoice_accounts"
+    },
+    {
+      "columns": [
+        {
+          "field_type": "link(einvoices)",
+          "name": "Invoice"
+        },
+        {
+          "field_type": "link(einvoice_vat)",
+          "name": "VAT row"
+        },
+        {
+          "field_type": "boolean",
+          "name": "Charge"
+        },
+        {
+          "field_type": "text",
+          "name": "Reason"
+        },
+        {
+          "field_type": "text",
+          "name": "Reason code"
+        },
+        {
+          "field_type": "numeric",
+          "name": "Percent"
+        },
+        {
+          "field_type": "money",
+          "name": "Base amount",
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "locked_to_source",
+              "source": {
+                "link_column": "Invoice",
+                "source_column": "Currency code"
+              }
+            }
+          }
+        },
+        {
+          "field_type": "money",
+          "name": "Amount",
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "locked_to_source",
+              "source": {
+                "link_column": "Invoice",
+                "source_column": "Currency code"
+              }
+            }
+          }
+        },
+        {
+          "field_type": "money",
+          "name": "Discount",
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "locked_to_source",
+              "source": {
+                "link_column": "Invoice",
+                "source_column": "Currency code"
+              }
+            }
+          }
+        },
+        {
+          "field_type": "money",
+          "name": "Surcharge",
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "locked_to_source",
+              "source": {
+                "link_column": "Invoice",
+                "source_column": "Currency code"
+              }
+            }
+          }
+        }
+      ],
+      "lifecycle_policy": {
+        "on_profile_approval": "seal_all_rows",
+        "owner_link_column": "Invoice"
+      },
+      "name": "einvoice_adjustments",
+      "scripts": [
+        {
+          "column": "Discount",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(if (steel_get_column \"Charge\") (money-mul (steel_get_column \"Amount\") 0) (steel_get_column \"Amount\"))"
+        },
+        {
+          "column": "Surcharge",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(if (steel_get_column \"Charge\") (steel_get_column \"Amount\") (money-mul (steel_get_column \"Amount\") 0))"
+        }
+      ]
     },
     {
       "columns": [
@@ -3245,6 +3707,30 @@
           "linked_value": {
             "link_column": "Original invoice",
             "mode": "Copied",
+            "source_column": "Line total"
+          },
+          "name": "Line total"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "Discount total"
+          },
+          "name": "Discount total"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
+            "source_column": "Charge total"
+          },
+          "name": "Charge total"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original invoice",
+            "mode": "Copied",
             "overridable": true,
             "source_column": "Seller name"
           },
@@ -3445,6 +3931,113 @@
           "name": "Credit note"
         },
         {
+          "field_type": "link(einvoice_credit_note_vat)",
+          "name": "VAT row"
+        },
+        {
+          "field_type": "boolean",
+          "name": "Charge"
+        },
+        {
+          "field_type": "text",
+          "name": "Reason"
+        },
+        {
+          "field_type": "text",
+          "name": "Reason code"
+        },
+        {
+          "field_type": "numeric",
+          "name": "Percent"
+        },
+        {
+          "field_type": "money",
+          "name": "Base amount",
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "locked_to_source",
+              "source": {
+                "link_column": "Credit note",
+                "source_column": "Currency code"
+              }
+            }
+          }
+        },
+        {
+          "field_type": "money",
+          "name": "Amount",
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "locked_to_source",
+              "source": {
+                "link_column": "Credit note",
+                "source_column": "Currency code"
+              }
+            }
+          }
+        },
+        {
+          "field_type": "money",
+          "name": "Discount",
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "locked_to_source",
+              "source": {
+                "link_column": "Credit note",
+                "source_column": "Currency code"
+              }
+            }
+          }
+        },
+        {
+          "field_type": "money",
+          "name": "Surcharge",
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "locked_to_source",
+              "source": {
+                "link_column": "Credit note",
+                "source_column": "Currency code"
+              }
+            }
+          }
+        }
+      ],
+      "lifecycle_policy": {
+        "on_profile_approval": "seal_all_rows",
+        "owner_link_column": "Credit note"
+      },
+      "name": "einvoice_credit_note_adjustments",
+      "scripts": [
+        {
+          "column": "Discount",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(if (steel_get_column \"Charge\") (money-mul (steel_get_column \"Amount\") 0) (steel_get_column \"Amount\"))"
+        },
+        {
+          "column": "Surcharge",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(if (steel_get_column \"Charge\") (steel_get_column \"Amount\") (money-mul (steel_get_column \"Amount\") 0))"
+        }
+      ]
+    },
+    {
+      "columns": [
+        {
+          "field_type": "link(einvoice_credit_notes)",
+          "name": "Credit note"
+        },
+        {
           "field_type": "text",
           "name": "Document ID"
         },
@@ -3474,6 +4067,92 @@
         "owner_link_column": "Credit note"
       },
       "name": "einvoice_credit_note_attachments"
+    },
+    {
+      "columns": [
+        {
+          "field_type": "link(einvoice_credit_notes)",
+          "name": "Credit note"
+        },
+        {
+          "field_type": "link(einvoice_credit_note_lines)",
+          "name": "Line"
+        },
+        {
+          "field_type": "boolean",
+          "name": "Charge"
+        },
+        {
+          "field_type": "text",
+          "name": "Reason"
+        },
+        {
+          "field_type": "text",
+          "name": "Reason code"
+        },
+        {
+          "field_type": "numeric",
+          "name": "Percent"
+        },
+        {
+          "field_type": "money",
+          "name": "Base amount",
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "locked_to_source",
+              "source": {
+                "link_column": "Credit note",
+                "source_column": "Currency code"
+              }
+            }
+          }
+        },
+        {
+          "field_type": "money",
+          "name": "Amount",
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "locked_to_source",
+              "source": {
+                "link_column": "Credit note",
+                "source_column": "Currency code"
+              }
+            }
+          }
+        },
+        {
+          "field_type": "money",
+          "name": "Net change",
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "locked_to_source",
+              "source": {
+                "link_column": "Credit note",
+                "source_column": "Currency code"
+              }
+            }
+          }
+        }
+      ],
+      "lifecycle_policy": {
+        "on_profile_approval": "seal_all_rows",
+        "owner_link_column": "Line"
+      },
+      "name": "einvoice_credit_note_line_adjustments",
+      "scripts": [
+        {
+          "column": "Net change",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(if (steel_get_column \"Charge\") (steel_get_column \"Amount\") (money-mul (steel_get_column \"Amount\") -1))"
+        }
+      ]
     },
     {
       "columns": [
@@ -3655,7 +4334,7 @@
           "column": "Line amount",
           "description": "",
           "enforcement": "overridable",
-          "script": "(money-div (money-mul (steel_get_column \"Unit price\") (steel_get_column \"Quantity\")) (steel_get_column \"Price base quantity\"))"
+          "script": "(money-add (money-div (money-mul (steel_get_column \"Unit price\") (steel_get_column \"Quantity\")) (steel_get_column \"Price base quantity\")) (steel_related_aggregate \"sum\" \"einvoice_credit_note_line_adjustments\" \"Net change\" \"einvoice_credit_note_line_adjustments\"))"
         }
       ]
     },
@@ -3765,7 +4444,7 @@
           "column": "Taxable amount",
           "description": "",
           "enforcement": "overridable",
-          "script": "(steel_related_aggregate \"sum\" \"einvoice_credit_note_lines\" \"Line amount\" \"einvoice_credit_note_lines\")"
+          "script": "(money-sub (money-add (steel_related_aggregate \"sum\" \"einvoice_credit_note_lines\" \"Line amount\" \"einvoice_credit_note_lines\") (steel_related_aggregate \"sum\" \"einvoice_credit_note_adjustments\" \"Surcharge\" \"einvoice_credit_note_adjustments\")) (steel_related_aggregate \"sum\" \"einvoice_credit_note_adjustments\" \"Discount\" \"einvoice_credit_note_adjustments\"))"
         }
       ]
     },
@@ -4021,6 +4700,51 @@
           }
         },
         {
+          "field_type": "money",
+          "name": "Line total",
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "default_from_source",
+              "source": {
+                "link_column": "Original invoice",
+                "source_column": "Currency code"
+              }
+            }
+          }
+        },
+        {
+          "field_type": "money",
+          "name": "Discount total",
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "default_from_source",
+              "source": {
+                "link_column": "Original invoice",
+                "source_column": "Currency code"
+              }
+            }
+          }
+        },
+        {
+          "field_type": "money",
+          "name": "Charge total",
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "default_from_source",
+              "source": {
+                "link_column": "Original invoice",
+                "source_column": "Currency code"
+              }
+            }
+          }
+        },
+        {
           "linked_value": {
             "link_column": "Original invoice",
             "mode": "Copied",
@@ -4209,6 +4933,24 @@
       "name": "einvoice_credit_notes",
       "scripts": [
         {
+          "column": "Charge total",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(steel_related_aggregate \"sum\" \"einvoice_credit_note_adjustments\" \"Surcharge\" \"einvoice_credit_note_adjustments\")"
+        },
+        {
+          "column": "Discount total",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(steel_related_aggregate \"sum\" \"einvoice_credit_note_adjustments\" \"Discount\" \"einvoice_credit_note_adjustments\")"
+        },
+        {
+          "column": "Line total",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(steel_related_aggregate \"sum\" \"einvoice_credit_note_lines\" \"Line amount\" \"einvoice_credit_note_lines\")"
+        },
+        {
           "column": "Payable amount",
           "description": "",
           "enforcement": "overridable",
@@ -4251,6 +4993,92 @@
             "required": true
           },
           "column": "Currency code"
+        }
+      ]
+    },
+    {
+      "columns": [
+        {
+          "field_type": "link(einvoices)",
+          "name": "Invoice"
+        },
+        {
+          "field_type": "link(einvoice_lines)",
+          "name": "Line"
+        },
+        {
+          "field_type": "boolean",
+          "name": "Charge"
+        },
+        {
+          "field_type": "text",
+          "name": "Reason"
+        },
+        {
+          "field_type": "text",
+          "name": "Reason code"
+        },
+        {
+          "field_type": "numeric",
+          "name": "Percent"
+        },
+        {
+          "field_type": "money",
+          "name": "Base amount",
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "locked_to_source",
+              "source": {
+                "link_column": "Invoice",
+                "source_column": "Currency code"
+              }
+            }
+          }
+        },
+        {
+          "field_type": "money",
+          "name": "Amount",
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "locked_to_source",
+              "source": {
+                "link_column": "Invoice",
+                "source_column": "Currency code"
+              }
+            }
+          }
+        },
+        {
+          "field_type": "money",
+          "name": "Net change",
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "locked_to_source",
+              "source": {
+                "link_column": "Invoice",
+                "source_column": "Currency code"
+              }
+            }
+          }
+        }
+      ],
+      "lifecycle_policy": {
+        "on_profile_approval": "seal_all_rows",
+        "owner_link_column": "Line"
+      },
+      "name": "einvoice_line_adjustments",
+      "scripts": [
+        {
+          "column": "Net change",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(if (steel_get_column \"Charge\") (steel_get_column \"Amount\") (money-mul (steel_get_column \"Amount\") -1))"
         }
       ]
     },
@@ -4374,7 +5202,7 @@
           "column": "Line amount",
           "description": "",
           "enforcement": "overridable",
-          "script": "(money-div (money-mul (steel_get_column \"Unit price\") (steel_get_column \"Quantity\")) (steel_get_column \"Price base quantity\"))"
+          "script": "(money-add (money-div (money-mul (steel_get_column \"Unit price\") (steel_get_column \"Quantity\")) (steel_get_column \"Price base quantity\")) (steel_related_aggregate \"sum\" \"einvoice_line_adjustments\" \"Net change\" \"einvoice_line_adjustments\"))"
         },
         {
           "column": "Price base quantity",
@@ -4523,7 +5351,7 @@
           "column": "Taxable amount",
           "description": "",
           "enforcement": "overridable",
-          "script": "(steel_related_aggregate \"sum\" \"einvoice_lines\" \"Line amount\" \"einvoice_lines\")"
+          "script": "(money-sub (money-add (steel_related_aggregate \"sum\" \"einvoice_lines\" \"Line amount\" \"einvoice_lines\") (steel_related_aggregate \"sum\" \"einvoice_adjustments\" \"Surcharge\" \"einvoice_adjustments\")) (steel_related_aggregate \"sum\" \"einvoice_adjustments\" \"Discount\" \"einvoice_adjustments\"))"
         }
       ]
     },
@@ -4806,6 +5634,51 @@
           }
         },
         {
+          "field_type": "money",
+          "name": "Line total",
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "default_from_source",
+              "source": {
+                "link_column": "Seller",
+                "source_column": "Currency code"
+              }
+            }
+          }
+        },
+        {
+          "field_type": "money",
+          "name": "Discount total",
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "default_from_source",
+              "source": {
+                "link_column": "Seller",
+                "source_column": "Currency code"
+              }
+            }
+          }
+        },
+        {
+          "field_type": "money",
+          "name": "Charge total",
+          "rounding": "half_up",
+          "row_currency": {
+            "column": "Currency code",
+            "fill": {
+              "kind": "default_from_source",
+              "source": {
+                "link_column": "Seller",
+                "source_column": "Currency code"
+              }
+            }
+          }
+        },
+        {
           "linked_value": {
             "link_column": "Seller",
             "source_column": "Name"
@@ -4941,6 +5814,24 @@
       ],
       "name": "einvoices",
       "scripts": [
+        {
+          "column": "Charge total",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(steel_related_aggregate \"sum\" \"einvoice_adjustments\" \"Surcharge\" \"einvoice_adjustments\")"
+        },
+        {
+          "column": "Discount total",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(steel_related_aggregate \"sum\" \"einvoice_adjustments\" \"Discount\" \"einvoice_adjustments\")"
+        },
+        {
+          "column": "Line total",
+          "description": "",
+          "enforcement": "overridable",
+          "script": "(steel_related_aggregate \"sum\" \"einvoice_lines\" \"Line amount\" \"einvoice_lines\")"
+        },
         {
           "column": "Payable amount",
           "description": "",
