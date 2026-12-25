@@ -3512,3 +3512,4 @@ server-wf-zero-g = Export outside the EU
 server-wf-zero-k = Supply to another EU country
 server-wf-zero-e = Exempt from VAT
 server-wf-zero-o = Outside the scope of VAT
+server-wf-nothing-to-book = There is nothing to post for document { $v0 }.

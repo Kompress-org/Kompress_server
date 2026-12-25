@@ -240,13 +240,13 @@ pub(super) fn dashboard(x: &mut Run<'_>) -> Result<()> {
             } else {
                 Status::Issued
             };
-            s.goods = local && !sent && !s.correction && receive::pending(x, row)?;
+            s.goods = local && receive::eligible(x, doc, row)? && receive::pending(x, row)?;
             if issued == Status::Issued {
                 payments(x, doc, &mut s)?;
             }
             let settled = matches!(x.value(doc,"Unpaid")?,Cell::Money(m) if m.amount().is_zero());
-            let empty_correction = s.correction
-                && !matches!(x.value(row,"Counted amount")?,Cell::Money(m) if !m.amount().is_zero());
+            let empty_correction = booking::empty_correction(x, row, &code)?;
+            let untaxed = issued == Status::Issued && booking::untaxed_advance(x, row, &code)?;
             let offset = !s.offsets.is_empty();
             match issued {
                 Status::Draft | Status::Locked => stage(&mut s, Phase::Draft, Next::Open),
@@ -254,7 +254,7 @@ pub(super) fn dashboard(x: &mut Run<'_>) -> Result<()> {
                 Status::Waiting => stage(&mut s, Phase::Waiting, Next::Unspecified),
                 Status::Refused => stage(&mut s, Phase::Refused, Next::Open),
                 Status::Issued if empty_correction => stage(&mut s, Phase::Paid, Next::Unspecified),
-                Status::Issued if local && s.booking == 0 => {
+                Status::Issued if local && s.booking == 0 && !untaxed => {
                     stage(&mut s, Phase::Issued, Next::Post)
                 }
                 Status::Issued if s.goods => stage(&mut s, Phase::Unreceived, Next::Stock),

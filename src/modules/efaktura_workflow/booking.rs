@@ -38,35 +38,57 @@ fn value(x: &Run<'_>, row: &Record, k: &str) -> Result<IsoMoney> {
         _ => Err(invalid()),
     }
 }
-fn figures(
+pub(super) fn ordinary(code: &str) -> bool {
+    !credit(code) && !matches!(code, "388" | "384")
+}
+
+pub(super) fn empty_correction(x: &Run<'_>, row: &Record, code: &str) -> Result<bool> {
+    Ok(code == "384"
+        && !matches!(x.value(row, "Counted amount")?, Cell::Money(m) if !m.is_zero()))
+}
+
+fn tax_and_base(
     x: &Run<'_>,
     source: &Record,
-    received: bool,
     currency: &str,
-) -> Result<BTreeMap<Amount, IsoMoney>> {
-    let total = absolute(value(x, source, "Tax inclusive total")?);
+) -> Result<(IsoMoney, IsoMoney)> {
+    if source.table == x.id(SENT)? {
+        return Ok((value(x, source, "Tax total")?, value(x, source, "Tax exclusive total")?));
+    }
     let mut tax = zero(currency)?;
     let mut base = zero(currency)?;
-    if received {
-        for t in x.linked("received_vat_totals", "Invoice", source.id)? {
-            if let Cell::Money(m) = x.value(t, "Tax amount")?
-                && m.currency() == total.currency()
-            {
-                tax = m;
-                for line in x.linked("received_vat", "VAT total", t.id)? {
-                    base = add(base, value(x, line, "Taxable amount")?)?;
-                }
-                break;
+    for t in x.linked("received_vat_totals", "Invoice", source.id)? {
+        if let Cell::Money(m) = x.value(t, "Tax amount")?
+            && m.currency() == tax.currency()
+        {
+            tax = m;
+            for line in x.linked("received_vat", "VAT total", t.id)? {
+                base = add(base, value(x, line, "Taxable amount")?)?;
             }
+            break;
         }
-        if let Cell::Money(v) = x.value(source, "Tax exclusive total")? {
-            base = v;
-        }
-    } else {
-        tax = value(x, source, "Tax total")?;
-        base = value(x, source, "Tax exclusive total")?;
     }
+    if let Cell::Money(v) = x.value(source, "Tax exclusive total")? {
+        base = v;
+    }
+    Ok((tax, base))
+}
+
+pub(super) fn untaxed_advance(x: &Run<'_>, row: &Record, code: &str) -> Result<bool> {
+    if code != "388" {
+        return Ok(false);
+    }
+    let currency = x.value(row, "Currency code")?.to_string();
+    Ok(tax_and_base(x, row, &currency)?.0.is_zero())
+}
+
+fn referenced_base(
+    x: &Run<'_>,
+    source: &Record,
+    currency: &str,
+) -> Result<IsoMoney> {
     let mut deducted = zero(currency)?;
+    let received = source.table == x.id(RECEIVED)?;
     let (refs, original, t) = if received {
         ("received_references", "Original", RECEIVED)
     } else {
@@ -83,13 +105,38 @@ fn figures(
             }
         }
     }
+    Ok(deducted)
+}
+
+fn figures(
+    x: &Run<'_>,
+    doc: &Record,
+    source: &Record,
+    code: &str,
+    currency: &str,
+) -> Result<BTreeMap<Amount, IsoMoney>> {
+    let (tax, mut base) = tax_and_base(x, source, currency)?;
+    let mut deducted = zero(currency)?;
+    if ordinary(code) {
+        if let Cell::Money(m) = x.value(source, "Prepaid amount")?
+            && !m.is_zero()
+        {
+            deducted = m;
+        } else {
+            deducted = referenced_base(x, source, currency)?;
+            base = add(base, deducted)?;
+        }
+    }
+    if let Cell::Money(rounding) = x.value(source, "Rounding amount")? {
+        base = add(base, rounding)?;
+    }
+    let signed = |money| if credit(code) { absolute(money) } else { money };
     Ok([
-        (Amount::Base, add(absolute(base), deducted)?),
-        (Amount::Tax, absolute(tax)),
+        (Amount::Base, signed(base)),
+        (Amount::Tax, signed(tax)),
         (Amount::Deducted, deducted),
-        (Amount::Total, total),
-    ]
-    .into())
+        (Amount::Total, signed(value(x, doc, "To pay")?)),
+    ].into())
 }
 
 use crate::tables_data::operations::row_batch::RowBatch;
@@ -135,7 +182,7 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>) -> Result<()> {
         "purchase" => api::Direction::Purchase,
         _ => return Err(invalid()),
     };
-    let (key, source, received) = if let Some(id) = x.value(doc, "Sent")?.link_id() {
+    let (key, source) = if let Some(id) = x.value(doc, "Sent")?.link_id() {
         let invoice = x.row(SENT, id)?;
         if invoice::status(x.value(invoice, "Status")?)? != invoice::Status::Issued {
             return Err(crate::i18n::status(
@@ -143,7 +190,7 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>) -> Result<()> {
                 "server-invoice-issued-required",
             ));
         }
-        ("Sent", invoice, false)
+        ("Sent", invoice)
     } else {
         (
             "Received",
@@ -151,12 +198,16 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>) -> Result<()> {
                 RECEIVED,
                 x.value(doc, "Received")?.link_id().ok_or_else(invalid)?,
             )?,
-            true,
         )
     };
     let code = x.value(source, "Type code")?.to_string();
     let number = x.value(source, "Number")?.to_string();
     let is_payment = combined || payment.is_some();
+    if empty_correction(x, source, &code)?
+        || (!is_payment && untaxed_advance(x, source, &code)?)
+    {
+        return Err(problem("server-wf-nothing-to-book", number));
+    }
     let (key, id) = if combined {
         ("Payment", -1)
     } else if let Some(row) = payment {
@@ -188,16 +239,17 @@ pub(super) async fn run(x: &mut Run<'_>, b: &mut RowBatch<'_>) -> Result<()> {
     if books.as_deref() != Some(&currency) {
         return Err(problem("server-wf-currency", &currency));
     }
+    let payment_amount = |m| if credit(&code) { absolute(m) } else { m };
     let amounts = if combined {
         [(
             Amount::Total,
-            absolute(read_money_proto_in(r.amount.as_ref(), &currency)?),
+            payment_amount(read_money_proto_in(r.amount.as_ref(), &currency)?),
         )]
         .into()
     } else if let Some(row) = payment {
-        [(Amount::Total, absolute(value(x, row, "Amount")?))].into()
+        [(Amount::Total, payment_amount(value(x, row, "Amount")?))].into()
     } else {
-        figures(x, source, received, &currency)?
+        figures(x, doc, source, &code, &currency)?
     };
     let date = if !r.date.is_empty() {
         r.date.clone()

@@ -67,6 +67,12 @@ fn remembered<'a>(x: &'a Run<'_>, supplier: i64, line: &Record) -> Result<Option
     }
     Ok(None)
 }
+pub(super) fn eligible(x: &Run<'_>, doc: &Record, source: &Record) -> Result<bool> {
+    Ok(source.table == x.id(RECEIVED)?
+        && x.value(doc, "Direction")? == text("purchase")
+        && booking::ordinary(&x.value(source, "Type code")?.to_string()))
+}
+
 pub(super) fn pending(x: &Run<'_>, document: &Record) -> Result<bool> {
     let Some(supplier) = x.value(document, "Seller")?.link_id() else {
         return Ok(false);
@@ -92,6 +98,9 @@ pub(super) fn run(x: &mut Run<'_>) -> Result<()> {
     }
     let id = x.value(&doc, "Received")?.link_id().ok_or_else(invalid)?;
     let source = x.row(RECEIVED, id)?.clone();
+    if !eligible(x, &doc, &source)? {
+        return Err(invalid());
+    }
     let supplier = x.value(&source, "Seller")?.link_id().ok_or_else(invalid)?;
     let mut firm = x
         .linked(PAIRS, "eFaktúra firm", supplier)?

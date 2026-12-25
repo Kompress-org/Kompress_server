@@ -3512,3 +3512,4 @@ server-wf-zero-g = Vývoz mimo EÚ
 server-wf-zero-k = Dodanie do iného štátu EÚ
 server-wf-zero-e = Oslobodené od dane
 server-wf-zero-o = Nepodlieha DPH
+server-wf-nothing-to-book = Na doklade { $v0 } nie je čo zaúčtovať.
