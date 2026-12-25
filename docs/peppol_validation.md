@@ -1,10 +1,12 @@
 # Local Peppol checks
 
-For outgoing Peppol Billing and Self-Billing invoices and credit notes,
+For outgoing Peppol Billing invoices and credit notes,
 **Check** requires a report from a trusted local validator on the server.
 An error or a missing report keeps an open draft editable. Warnings alone
 allow the record to lock if the other checks pass. **Send** still requires
 [validation by the digital postman](einvoicing_providers.md#provider-validation-before-sending).
+
+Self-Billing uses the provider’s validation alone. The local validator supports Billing.
 
 The [server integration](../src/modules/einvoicing/local_validation/) manages
 validator settings, tests programs and returns reports. The
@@ -17,7 +19,7 @@ Set `KOMPRESS_PEPPOL_VALIDATORS` in the server environment to the absolute
 paths of the primary validator and any backups, in order. Separate paths
 with the system path separator (`:` on Unix, `;` on Windows). Leave it
 unset to disable all local checks. This prevents **Check** from locking
-outgoing Peppol Billing and Self-Billing drafts. An example for Linux follows.
+outgoing Peppol Billing drafts. An example for Linux follows.
 
 ```sh
 export KOMPRESS_PEPPOL_VALIDATORS=/opt/kompress/bin/kompress-peppol-check:/opt/other/bin/alternate-check
@@ -69,7 +71,7 @@ an empty list of issues means no findings.
 ## When the helper runs
 
 - `CheckDocument` returns the report for the current XML without storing it.
-  For outgoing Peppol Billing and Self-Billing, fix any reported errors and
+  For outgoing Peppol Billing, fix any reported errors and
   run **Check** again. If no report is available, check the selection and
   test the validators under **Admin → Invoice validation**. A failed check
   leaves an existing lock or seal in place. For other formats the report

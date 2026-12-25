@@ -707,18 +707,15 @@ pub(super) mod database {
         let check = |xml: &str| format.check(&super::parse(xml).unwrap(), date(2027, 1, 21));
         let change_kind = |code: &str| EXPECTED.replace(">380<", &format!(">{code}<"));
         let advance = change_kind("388");
-        assert!(!check(&change_kind("386")).can_send());
         let same_day = check(&advance);
         assert!(same_day.can_send());
         assert_eq!(same_day.due_date, Some(date(2027, 1, 20)));
         assert!(same_day.issues.iter().any(|issue| issue.path == "cbc:IssueDate"
             && issue.severity == super::Severity::Warning));
-        assert!(!check(&EXPECTED.replace(">2027-01-05</cbc:ActualDeliveryDate>", ">2027-01-03</cbc:ActualDeliveryDate>")).can_send());
         let with_payment = |date: &str| advance.replace(
             "<cbc:DocumentCurrencyCode>",
             &format!("<cbc:TaxPointDate>{date}</cbc:TaxPointDate><cbc:DocumentCurrencyCode>"),
         );
-        assert!(!check(&with_payment("2027-01-06")).can_send());
         assert_eq!(check(&with_payment("2027-01-05")).due_date, same_day.due_date);
         let result = check(&with_payment("2027-01-03"));
         assert!(result.can_send());
@@ -1356,6 +1353,7 @@ pub(super) mod database {
         let digest = crate::digest::sha256_hex(ready.xml.as_bytes());
         let sources = [channel.table_id];
         let attempt = || storage::BeginDelivery {
+            sandbox: false,
             channel: &channel, schema_id, table_id: channel.table_id, source_table_ids: &sources,
             record_id, xml: &ready.xml, document_sha256: &digest, request_sha256: &digest,
         };
@@ -1416,6 +1414,7 @@ pub(super) mod database {
         let digest = crate::digest::sha256_hex(EXPECTED.as_bytes());
         let sources = [saved.table_id];
         let attempt = || storage::BeginDelivery {
+            sandbox: false,
             channel: &saved, schema_id: schema, table_id: saved.table_id, source_table_ids: &sources,
             record_id, xml: EXPECTED, document_sha256: &digest, request_sha256: &digest,
         };
@@ -1616,6 +1615,7 @@ pub(super) mod database {
         let channel = storage::load_channel(&mut connection, schema_id, CHANNEL).await.unwrap();
         let hash = crate::digest::sha256_hex(EXPECTED.as_bytes());
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
+            sandbox: false,
             channel: &channel, schema_id, table_id: channel.table_id, record_id,
             xml: EXPECTED, document_sha256: &hash,
             source_table_ids: &[channel.table_id], request_sha256: "test",
@@ -1649,6 +1649,7 @@ pub(super) mod database {
         // The server stopped after saving a refusal, before releasing its lock.
         let mut connection = db.acquire().await.unwrap();
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
+            sandbox: false,
             channel: &channel, schema_id, table_id: channel.table_id, record_id,
             xml: &reviewed.xml, document_sha256: &reviewed.xml_sha256,
             source_table_ids: &[channel.table_id], request_sha256: "test",
@@ -1680,6 +1681,7 @@ pub(super) mod database {
         let mut connection = db.acquire().await.unwrap();
         let xml = checked.xml;
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
+            sandbox: false,
             channel: &channel, schema_id, table_id: channel.table_id, record_id,
             xml: &xml, document_sha256: &crate::digest::sha256_hex(xml.as_bytes()),
             source_table_ids: &[channel.table_id], request_sha256: "test",
@@ -1899,6 +1901,7 @@ pub(super) mod database {
         let channel = storage::load_channel(&mut connection, schema_id, CHANNEL).await.unwrap();
         let hash = crate::digest::sha256_hex(EXPECTED.as_bytes());
         let reservation = storage::begin_delivery(&mut connection, storage::BeginDelivery {
+            sandbox: false,
             channel: &channel, schema_id, table_id: channel.table_id, record_id,
             xml: EXPECTED, document_sha256: &hash,
             source_table_ids: &[channel.table_id], request_sha256: "test",
@@ -2920,6 +2923,7 @@ pub(super) mod database {
         let original = xml::export_template_on(&mut tx, schema, &template, record).await.unwrap().xml;
         let hash = crate::digest::sha256_hex(original.as_bytes());
         let delivery = storage::begin_delivery(&mut tx, storage::BeginDelivery {
+            sandbox: false,
             schema_id: schema, channel: &channel, table_id: channel.table_id, record_id: record,
             xml: &original, document_sha256: &hash, source_table_ids: &[channel.table_id], request_sha256: &hash,
         }).await.unwrap().unwrap();
@@ -3398,6 +3402,7 @@ pub(super) mod database {
         let storage::Reservation { id: pending, .. } = storage::begin_delivery(
             &mut connection,
             storage::BeginDelivery {
+                sandbox: false,
                 channel: &channel,
                 schema_id,
                 table_id: channel.table_id,

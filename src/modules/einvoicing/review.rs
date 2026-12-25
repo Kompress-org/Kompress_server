@@ -6,9 +6,6 @@ use super::storage::Channel;
 use super::postman::routing;
 use crate::modules::xml;
 
-pub(super) mod adjustments;
-mod supporting_documents;
-
 pub(super) fn validate(
     channel: &Channel,
     format: &Format,
@@ -17,7 +14,6 @@ pub(super) fn validate(
 ) -> Result<(xml::XmlElement, Checked), Status> {
     let document = xml::parse(content)?;
     let mut checked = format.check(&document, today);
-    supporting_documents::check(&document, &mut checked.issues);
     checked.requires_provider = true;
     if checked.can_send() {
         let routing =

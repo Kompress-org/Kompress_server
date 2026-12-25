@@ -92,6 +92,4 @@ A 384 has its own header and children in the same tables as the accepted
 invoice. Use a new number and issue date and link the accepted original in
 `einvoice_references`. Preserve its earlier references, including advances.
 Edit a name, street or description directly on the draft. Edit accounts and
-attachments on their own rows. **Check** compares electronic addresses,
-currency, line quantities, units, prices, discounts, VAT and totals with
-the accepted XML. Use a credit or debit note for financial changes.
+attachments on their own rows. Review the full draft before sending.

@@ -74,7 +74,7 @@ pub(in crate::modules::einvoicing) async fn create(
         let schema = super::require_enabled(&mut tx, profile).await?;
         let (table, record, xml, digest) = sqlx::query_as::<_, (i64, i64, String, String)>(
             "SELECT source_table_id, record_id, xml, document_sha256 FROM einvoicing_deliveries
-             WHERE schema_id = $1 AND id = $2 AND status = 'accepted' AND NOT advance_sandbox AND NOT retried",
+             WHERE schema_id = $1 AND id = $2 AND status = 'accepted' AND NOT sandbox AND NOT retried",
         ).bind(schema).bind(request.delivery_id).fetch_optional(&mut *tx).await
             .map_err(crate::error::database)?.ok_or_else(unavailable)?;
         rbac::authorize_catalogue_on(&mut tx, role, table, action::READ).await?;

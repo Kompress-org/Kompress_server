@@ -14,12 +14,13 @@ Both digital postmen must validate the exact XML before submission.
 ## Check, unlock and send
 
 Restore retired records before checking or sending them. For outgoing
-Peppol Billing and Self-Billing, [set up a local validator](peppol_validation.md)
+Peppol Billing, [set up a local validator](peppol_validation.md)
 before using **Check**. The validator runs on the server without contacting
 the digital postman. If it reports errors or no report is available, the
 draft stays editable. Resolve the problem and run **Check** again.
 Warnings are allowed. Once the checks pass, **Check** locks the record,
-including its lines, VAT and firm details.
+including its lines, VAT and firm details. Self-Billing skips the local
+validator and uses the digital postman’s validation during **Send**.
 
 To change a checked record, use **Unlock**, review the old and new values
 and confirm. Check it again before sending. **Send** is a separate action
@@ -34,12 +35,10 @@ reason and use **Unlock** to correct it and send it again with the same
 number. Approval of the books also seals records permanently. You can
 still send an unsent record sealed this way, but cannot unlock it.
 
-A correction (384) reuses the original invoice’s lines and VAT. The
-provider must have accepted the original before you can check and send
-the correction. A credit note has its own lines.
+Use **New correction** on an accepted invoice to copy the invoice with its
+lines, VAT, references, accounts and attachments into an editable 384 draft.
+Review the changes before sending. Kompress does not compare the two documents.
 
-See [Slovak VAT and advances](einvoicing_advances.md) for foreign currency
-invoices, tax point dates, payment receipts and deductions on final invoices.
 See [Invoice details](einvoicing_details.md) for additional billing fields.
 See [Document types and channels](einvoicing_billing_types.md) for debit notes,
 factoring, Self-Billing and profiles that already use an earlier preset.

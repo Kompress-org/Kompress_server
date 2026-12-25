@@ -11,7 +11,7 @@ and both electronic addresses before sending.
 
 | Document | Type code | Sender |
 |---|---|---|
-| Invoice, [taxed advance](einvoicing_advances.md), factored invoice | 380, 388, 393 | Seller |
+| Invoice, taxed advance, factored invoice | 380, 388, 393 | Seller |
 | Debit note | 80, 84, 383 | Seller |
 | Credit note, factored credit note | 381, 396 | Seller |
 | Correction | 384 | Seller |
@@ -22,14 +22,8 @@ the invoice was sealed. Reading the invoice then shows the new status without
 changing the issued row. **Counted amount** gives credit notes a negative sign
 and counts a 384 as zero.
 
-For a Slovak supplier, Kompress blocks outgoing Billing invoices with
-**Type code** 71, 102, 218, 219, 386, 553 or 817.
-
-For additional invoice and credit note types, see
-[Peppol BIS Billing § 12.1.1](https://docs.peppol.eu/poacc/billing/3.0/bis/).
-The [local validator](peppol_validation.md) checks type codes against the
-selected document profile during **Check**. The digital postman checks
-them again during **Send**.
+The [local validator](peppol_validation.md) checks Billing during **Check**.
+The digital postman validates Billing and Self-Billing during **Send**.
 
 ## Increase an invoice or assign it to a factor
 

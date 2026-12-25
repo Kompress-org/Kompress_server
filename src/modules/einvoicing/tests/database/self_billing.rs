@@ -19,7 +19,7 @@ pub(super) const CREDIT: (&str, &str, &str) = (
 
 #[sqlx::test(migrations = false)]
 async fn self_billed_documents_cannot_be_submitted_on_a_supplier_channel(pool: sqlx::PgPool) {
-    use super::{CREDIT_NOTE_MAPPING, MAPPING, build_preset, fill_credit_note, type_over};
+    use super::{build_preset, fill_credit_note, type_over};
     use crate::modules::einvoicing::format::Format;
     use crate::modules::einvoicing::postman::routing;
     use crate::modules::xml::parse;
@@ -27,14 +27,13 @@ async fn self_billed_documents_cannot_be_submitted_on_a_supplier_channel(pool: s
     build_preset(&db).await;
     let [id, _, note, _] = fill_credit_note(&db).await;
     let date = super::date(2027, 2, 4);
-    for ((_, name, mapping), table, record, base, original, code) in [
-        (INVOICE, "einvoices", id, peppol_format(), MAPPING, "389"),
+    for ((_, name, mapping), table, record, base, code) in [
+        (INVOICE, "einvoices", id, peppol_format(), "389"),
         (
             CREDIT,
             "einvoices",
             note,
             credit_note_format(),
-            CREDIT_NOTE_MAPPING,
             "261",
         ),
     ] {
@@ -50,9 +49,6 @@ async fn self_billed_documents_cannot_be_submitted_on_a_supplier_channel(pool: s
         assert!(checked.can_send(), "{:?}", checked.issues);
         assert!(routing::Metadata::of(&parse(&xml).unwrap(), jiff::Timestamp::now()).is_ok());
         assert!(!supplier.check(&parse(&xml).unwrap(), date).can_send());
-        let wrong = xml::template(&db, PROFILE, original).await.unwrap();
-        let ordinary = xml::export(&db, PROFILE, &wrong, record).await.unwrap();
-        assert!(!supplier.check(&parse(&ordinary).unwrap(), date).can_send());
     }
 }
 
@@ -88,15 +84,6 @@ async fn bundled_self_billed_debit_note_submits_the_buyer_as_sender(pool: sqlx::
     try_type_over(&db, profile, "einvoices", invoice, &[("Type code", "527")])
         .await
         .unwrap();
-    let rejected = service::check_document(&db, &request, None, today)
-        .await
-        .unwrap();
-    assert!(
-        rejected
-            .issues
-            .iter()
-            .any(|issue| issue.path.starts_with("cac:BillingReference"))
-    );
     super::insert(&db, profile, "einvoice_references", &[
         ("Invoice", &invoice.to_string()), ("Original invoice number", "SB-41"), ("Purpose", "change"),
     ]).await;

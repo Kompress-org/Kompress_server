@@ -63,7 +63,7 @@ pub(crate) fn live_source(table: i64, schema: i64, physical: &str, column: &str)
          LEFT JOIN LATERAL (
              SELECT effective_delivery FROM einvoicing_current_delivery
              WHERE schema_id = {schema} AND source_table_id = {table} AND record_id = invoice.id
-               AND NOT advance_sandbox
+               AND NOT sandbox
              ORDER BY id DESC LIMIT 1
          ) delivery ON TRUE
          CROSS JOIN LATERAL jsonb_populate_record(invoice, jsonb_build_object('{key}',
