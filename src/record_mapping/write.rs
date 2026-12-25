@@ -17,6 +17,22 @@ pub(crate) struct Writer {
 fn local(c: &Cell) -> Option<usize> {
     c.link_id().filter(|n| *n < 0).map(|n| (-1 - n) as usize)
 }
+// Earlier writes in this serializable batch can refresh a related row's totals.
+async fn revision(batch: &mut RowBatch<'_>, row: &Record) -> Result<i64> {
+    let source = crate::catalog::shared::table_source::load(batch.connection(), row.table).await?;
+    if source.storage.is_some() {
+        return Ok(0);
+    }
+    let sql = format!(
+        "SELECT row_revision FROM {} WHERE id = $1",
+        source.read_sql()
+    );
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(row.id)
+        .fetch_one(batch.connection())
+        .await
+        .map_err(crate::error::database)
+}
 impl Catalog {
     pub fn planned(&self, t: &Table, fields: &[(&str, Cell)]) -> Result<Planned> {
         let table = self.get(t)?.clone();
@@ -36,13 +52,14 @@ impl Catalog {
     }
     pub async fn delete(&self, batch: &mut RowBatch<'_>, actor: Uuid, r: &Record) -> Result<()> {
         let t = self.tables.get(&r.table).ok_or_else(invalid)?;
+        let expected_revision = revision(batch, r).await?;
         batch
             .delete(
                 DeleteTableDataRequest {
                     profile_name: self.profile_of(t),
                     table_name: t.name.clone(),
                     record_id: r.id,
-                    expected_revision: r.revision,
+                    expected_revision,
                 },
                 actor,
             )
@@ -167,13 +184,14 @@ impl Plan {
             let table_name = t.name.clone();
             let id = if let Some(old) = old {
                 if !changes.is_empty() {
+                    let expected_revision = revision(batch, old).await?;
                     batch
                         .update(
                             PutTableDataRequest {
                                 profile_name,
                                 table_name,
                                 id: old.id,
-                                expected_revision: old.revision,
+                                expected_revision,
                                 data: changes,
                             },
                             writer.actor,

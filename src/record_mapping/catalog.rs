@@ -148,13 +148,8 @@ impl Catalog {
             } else {
                 "TRUE"
             };
-            let rev = if source.storage.is_none() {
-                "r.row_revision"
-            } else {
-                "0::bigint"
-            };
             let sql = format!(
-                "SELECT r.id,{rev} AS rev,{select} FROM {} r WHERE {live} ORDER BY r.id",
+                "SELECT r.id, {select} FROM {} r WHERE {live} ORDER BY r.id",
                 source.read_sql()
             );
             let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -167,7 +162,6 @@ impl Catalog {
                 dest.push(Record {
                     table: id,
                     id: r.try_get("id").map_err(crate::error::internal)?,
-                    revision: r.try_get("rev").map_err(crate::error::internal)?,
                     cells: cols
                         .iter()
                         .filter_map(|x| values.get(&x.physical_name).map(|v| (x.id, v.clone())))
@@ -282,7 +276,6 @@ pub(crate) struct Data(pub BTreeMap<i64, Vec<Record>>);
 pub(crate) struct Record {
     pub table: i64,
     pub id: i64,
-    pub revision: i64,
     pub cells: BTreeMap<i64, Cell>,
 }
 impl Record {
