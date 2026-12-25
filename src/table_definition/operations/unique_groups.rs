@@ -2,18 +2,20 @@ use crate::catalog::shared::{
     column_mapping::load_table_column_mappings, object_naming::group_unique_index_name,
     row_data::ColumnNames, schema_qualifier::quote_identifier,
 };
+use crate::column_types::storage::Storage;
 use crate::db::DatabaseContext;
 use crate::error::internal;
 use crate::table_definition::{
     managed_table::{ManagedTableKind, active_unique_index_sql},
     models::{ColumnDeclaration, validate_unique_member},
 };
+use common::alias::canonical_alias;
 use common::proto::kompress::table_definition::{
     CatalogFeature, ColumnDefinition, SetTableUniqueGroupsRequest, SetTableUniqueGroupsResponse,
     UniqueGroup,
 };
 use sqlx::{Postgres, Transaction, types::Json};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use tonic::{Code, Status};
 
 pub async fn set_table_unique_groups(
@@ -74,6 +76,66 @@ pub(super) async fn load(
     .map_err(internal)
 }
 
+fn not_allowed(column: &str) -> Status {
+    crate::i18n::status_args(
+        Code::InvalidArgument,
+        "server-unique-not-allowed",
+        &[("v0", column.to_owned())],
+    )
+}
+
+/// A group has two columns or more, and no two groups have the same set.
+pub(super) fn validate(
+    groups: &[UniqueGroup],
+    columns: &[ColumnDeclaration],
+) -> Result<(), Status> {
+    let mut seen = HashSet::new();
+    for group in groups {
+        let mut set = BTreeSet::new();
+        for name in &group.columns {
+            let key = canonical_alias(name);
+            let column = columns
+                .iter()
+                .find(|column| canonical_alias(&column.name) == key)
+                .ok_or_else(|| not_allowed(name))?;
+            validate_unique_member(column)?;
+            set.insert(key);
+        }
+        if set.len() < 2 || set.len() != group.columns.len() || !seen.insert(set) {
+            return Err(crate::i18n::status(
+                Code::InvalidArgument,
+                "server-group-invalid",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Changing a column's type removes the column and adds it again under the
+/// same name. A group goes only when one of its columns is really gone.
+pub(super) async fn restore(
+    tx: &mut Transaction<'_, Postgres>,
+    id: i64,
+    schema: &str,
+    table: &str,
+    mut groups: Vec<UniqueGroup>,
+) -> Result<(), Status> {
+    let names = sqlx::query_scalar::<_, String>(
+        "SELECT display_name FROM table_definition_columns
+         WHERE table_definition_id = $1 AND child_link_column_id IS NULL",
+    )
+    .bind(id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(internal)?
+    .iter()
+    .map(|name| canonical_alias(name))
+    .collect::<HashSet<_>>();
+    groups.retain(|group| group.columns.iter().all(|name| names.contains(&canonical_alias(name))));
+    replace(tx, id, schema, table, groups).await?;
+    Ok(())
+}
+
 pub(super) async fn replace(
     tx: &mut Transaction<'_, Postgres>,
     id: i64,
@@ -99,42 +161,45 @@ pub(super) async fn replace(
     .fetch_all(&mut **tx)
     .await
     .map_err(internal)?;
-    let mut seen = HashSet::new();
+    let members = groups
+        .iter()
+        .flat_map(|group| &group.columns)
+        .map(|name| canonical_alias(name))
+        .collect::<HashSet<_>>();
+    let declarations = columns
+        .iter()
+        .filter(|column| members.contains(&canonical_alias(&column.name)))
+        .map(|column| ColumnDeclaration::from_request(column.clone()))
+        .collect::<Result<Vec<_>, _>>()?;
+    validate(&groups, &declarations)?;
     let mut indexes = Vec::new();
     for (position, group) in groups.iter_mut().enumerate() {
         let mut physical = Vec::new();
+        let mut filled = Vec::new();
         for alias in &mut group.columns {
             let key = names.physical(alias)?;
             *alias = names.alias(key)?.to_owned();
-            let column = columns
+            let column = declarations
                 .iter()
                 .find(|column| column.name == *alias)
                 .filter(|_| !projections.iter().any(|output| output == key))
-                .ok_or_else(|| {
-                    crate::i18n::status_args(
-                        Code::InvalidArgument,
-                        "server-unique-not-allowed",
-                        &[("v0", alias.clone())],
-                    )
-                })?;
-            validate_unique_member(&ColumnDeclaration::from_request(column.clone())?)?;
+                // A column the server creates cannot be named by a blueprint.
+                .filter(|_| !mappings.iter().any(|mapping| mapping.physical_name == key
+                    && mapping.generated_role.is_some()))
+                .ok_or_else(|| not_allowed(alias))?;
+            // A text column can store an empty text, which is not compared either.
+            if Storage::of(&column.field_type) == Some(Storage::Text) {
+                filled.push(format!("{} <> ''", quote_identifier(key)));
+            }
             physical.push(key);
         }
-        let mut set = physical.clone();
-        set.sort_unstable();
-        set.dedup();
-        if set.len() < 2 || set.len() != physical.len() || !seen.insert(set) {
-            return Err(crate::i18n::status(
-                Code::InvalidArgument,
-                "server-group-invalid",
-            ));
-        }
+        let filled = (!filled.is_empty()).then(|| filled.join(" AND "));
         indexes.push(active_unique_index_sql(
             &group_unique_index_name(table, position as u32),
             schema,
             table,
             &physical,
-            None,
+            filled.as_deref(),
         ));
     }
     if old == groups {

@@ -357,3 +357,84 @@ async fn unique_together_refuses_existing_collisions_atomically() {
     assert_eq!(table.row_version, version);
     assert!(table.unique_groups.is_empty());
 }
+
+#[tokio::test]
+#[parallel(db)]
+async fn unique_together_survives_a_type_change_and_skips_empty_text() {
+    use common::proto::kompress::table_definition::PutTableDefinitionRequest;
+    let pool = setup_isolated_db().await;
+    let _ = server::auth::rbac::init_rbac(&pool).await;
+    let profile_name = unique_profile_name();
+    let mut request = definition(&profile_name,
+        vec![column("name", "text", false), column(UNIQUE_ALIAS, "int", false)]);
+    request.unique_groups = vec![seller_number()];
+    post_table_definition(&pool, request).await.unwrap();
+    let details = || get_profile_details(&pool, crate::common::superadmin_request(
+        GetProfileDetailsRequest { profile_name: profile_name.clone() }));
+    let before = details().await.unwrap().into_inner();
+    let table = before.tables.iter().find(|table| table.name == TABLE).unwrap();
+    server::table_definition::put_table_definition(&pool, PutTableDefinitionRequest {
+        profile_name: profile_name.clone(), table_name: TABLE.into(), new_table_name: TABLE.into(),
+        expected_row_version: table.row_version,
+        remove_column_ids: vec![table.column_behaviors[UNIQUE_ALIAS].column_id],
+        add_columns: vec![column(UNIQUE_ALIAS, "text", false)],
+        ..Default::default()
+    }).await.unwrap();
+    let after = details().await.unwrap().into_inner();
+    let table = after.tables.iter().find(|table| table.name == TABLE).unwrap();
+    assert_eq!(table.unique_groups, vec![seller_number()]);
+
+    insert(&pool, &profile_name, row("Alice", Some(""))).await.unwrap();
+    let second = insert(&pool, &profile_name, row("Alice", Some(""))).await
+        .expect("an empty text must not count as a value");
+    insert(&pool, &profile_name, row("Alice", Some("123"))).await.unwrap();
+    let (indexer_tx, _indexer_rx) = mpsc::channel(16);
+    let error = put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile_name.clone(), table_name: TABLE.into(), id: second,
+        data: common::cell_input::value_writes(row("Alice", Some("123"))), expected_revision: 1,
+    }, &indexer_tx).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::AlreadyExists);
+    assert!(error.message().contains("name") && error.message().contains(UNIQUE_ALIAS));
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn unique_together_travels_in_a_blueprint_and_refuses_an_invalid_group() {
+    use common::proto::kompress::table_definition::{
+        ExportProfileBlueprintRequest, ImportProfileBlueprintRequest, PlanProfileBlueprintImportRequest,
+    };
+    use server::table_definition::{
+        export_profile_blueprint, import_profile_blueprint, plan_profile_blueprint_import,
+    };
+    let pool = setup_isolated_db().await;
+    let _ = server::auth::rbac::init_rbac(&pool).await;
+    let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&pool).await.unwrap();
+    let source = unique_profile_name();
+    let mut request = definition(&source,
+        vec![column("name", "text", false), column(UNIQUE_ALIAS, "text", false)]);
+    request.unique_groups = vec![seller_number()];
+    post_table_definition(&pool, request).await.unwrap();
+    let blueprint_json = export_profile_blueprint(&pool, ExportProfileBlueprintRequest {
+        profile_name: source, table_names: Vec::new(),
+    }).await.unwrap().blueprint_json;
+
+    let target = unique_profile_name();
+    let plan = |blueprint_json: String| plan_profile_blueprint_import(&pool, PlanProfileBlueprintImportRequest {
+        target_profile_name: target.clone(), blueprint_json, keep_existing_tables: Vec::new(),
+    });
+    let mut invalid: serde_json::Value = serde_json::from_str(&blueprint_json).unwrap();
+    invalid["tables"][0]["unique_groups"][0]["columns"] = serde_json::json!(["name"]);
+    let error = plan(invalid.to_string()).await.err().expect("a group of one column must be refused");
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+
+    let accepted = plan(blueprint_json.clone()).await.unwrap();
+    assert!(accepted.can_import, "{:?}", accepted.actions);
+    import_profile_blueprint(&pool, ImportProfileBlueprintRequest {
+        target_profile_name: target.clone(), blueprint_json,
+        expected_plan_sha256: accepted.plan_sha256, keep_existing_tables: Vec::new(),
+    }, actor).await.unwrap();
+    insert(&pool, &target, row("Alice", Some("123"))).await.unwrap();
+    let error = insert(&pool, &target, row("Alice", Some("123"))).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::AlreadyExists);
+}

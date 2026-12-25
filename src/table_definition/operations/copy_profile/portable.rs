@@ -511,6 +511,7 @@ fn validate_declaration_columns(table: &TableDeclaration) -> Result<(), Status> 
     }
     let mut names = HashSet::new();
     let mut has_rate = false;
+    let mut declarations = Vec::new();
     for column in &table.columns {
         validate_column_alias(&column.name)?;
         if column.exchange_rate.is_some() {
@@ -544,10 +545,11 @@ fn validate_declaration_columns(table: &TableDeclaration) -> Result<(), Status> 
                 let declared = models::ColumnDeclaration::from_request(column.to_definition())?;
                 models::validate_ledger_configuration(&declared)?;
                 models::validate_unique_configuration(&declared)?;
+                declarations.push(declared);
             }
         }
     }
-    Ok(())
+    super::super::unique_groups::validate(&table.unique_groups, &declarations)
 }
 
 /// What a declaration names after creation must be among the columns it
@@ -571,7 +573,6 @@ fn validate_declaration_references(
     if table
         .indexes
         .iter()
-        .chain(table.unique_groups.iter().flat_map(|group| &group.columns))
         .any(|index| created.column(table, index).is_none())
     {
         return Err(crate::i18n::status_args(
@@ -2482,7 +2483,8 @@ fn copy_suggestions(
         }
         let key = table_key(table);
         let Some(local) = columns.get(&key) else { continue };
-        let indexed = table.indexes.iter().map(|name| canonical_alias(name)).collect::<HashSet<_>>();
+        let indexed = table.indexes.iter().chain(table.unique_groups.iter().flat_map(|group| &group.columns))
+            .map(|name| canonical_alias(name)).collect::<HashSet<_>>();
         let mut targets = HashSet::new();
         let duplicates = table.scripts.iter().map(|script| canonical_alias(&script.column))
             .filter(|target| !targets.insert(target.clone())).collect::<HashSet<_>>();
