@@ -143,6 +143,21 @@ async fn receipt_roundtrip(pool: PgPool) {
         put(&mut tx, wrong, "").await.unwrap_err().code(),
         Code::InvalidArgument
     );
+    let mut nested = def.clone();
+    let number = nested.groups[1].targets[1].pairs[3].value.clone().unwrap();
+    let Some(api::value::Kind::Ask(vat)) = &mut nested.groups[1].targets[1].pairs[2]
+        .value
+        .as_mut()
+        .unwrap()
+        .kind
+    else {
+        panic!()
+    };
+    vat.initial = Some(Box::new(number));
+    assert_eq!(
+        put(&mut tx, nested, "").await.unwrap_err().code(),
+        Code::InvalidArgument
+    );
     let saved = put(&mut tx, def, "").await.unwrap();
     assert!(saved.revision > 0);
     assert!(saved.groups[1].link_back.as_ref().unwrap().id > 0);
@@ -186,6 +201,11 @@ async fn receipt_roundtrip(pool: PgPool) {
     assert_eq!(portable["name"], current.name);
     assert!(portable["source"].get("id").is_none());
     assert!(portable["groups"][1]["link_back"].get("id").is_none());
+    let initial =
+        &portable["groups"][1]["targets"][1]["pairs"][2]["value"]["kind"]["Ask"]["initial"];
+    assert_eq!(initial["kind"]["Source"]["name"], "VAT rate");
+    assert_eq!(initial["only_when"][0]["column"]["name"], "VAT category");
+    assert!(initial["only_when"][0]["column"].get("id").is_none());
     import(&db, "year_import", exported.blueprint_json, writer.actor).await;
     td::copy_profile(
         &db,
@@ -203,6 +223,10 @@ async fn receipt_roundtrip(pool: PgPool) {
         let other_schema = enabled(&mut conn, target).await.unwrap();
         let rebound = load(&mut conn, other_schema, &saved.name).await.unwrap();
         assert_eq!(rebound.source, current.source);
+        assert_eq!(
+            rebound.groups[1].targets[1].pairs[2].value,
+            current.groups[1].targets[1].pairs[2].value
+        );
         assert_ne!(rebound.groups[1].link_back, current.groups[1].link_back);
         assert_ne!(memory(&rebound).table, memory(&current).table);
         let copied = memory(&rebound).inputs[0].column.as_ref().unwrap();

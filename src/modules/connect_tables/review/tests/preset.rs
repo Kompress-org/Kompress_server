@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    catalog::shared::schema_qualifier::qualified_table_name,
+    catalog::{repo::columns, shared::table_data_state::table_has_rows},
     modules::{
         connect_tables::{SetupService, setup},
         xml::{self, service},
@@ -8,7 +8,40 @@ use crate::{
 };
 use api::connect_tables_setup_server::ConnectTablesSetup;
 use common::proto::kompress::tables_data::GetTableDataRequest;
+use std::collections::HashMap;
 use uuid::Uuid;
+
+fn question<'a>(preview: &'a api::Review, key: &str) -> &'a api::Question {
+    preview
+        .rows
+        .iter()
+        .flat_map(|row| &row.questions)
+        .find(|q| q.key == key)
+        .unwrap()
+}
+
+fn column(target: &api::Target, index: usize) -> &str {
+    &target.pairs[index].column.as_ref().unwrap().name
+}
+
+async fn data(f: &Fixture, result: &api::Allowed, target: &api::Target) -> HashMap<String, String> {
+    let written = result
+        .rows
+        .iter()
+        .find(|row| row.table == target.table)
+        .unwrap();
+    tables_data::get_table_data(
+        &f.api.db,
+        GetTableDataRequest {
+            profile_name: YEAR.into(),
+            table_name: target.table.as_ref().unwrap().name.clone(),
+            id: written.row,
+        },
+    )
+    .await
+    .unwrap()
+    .data
+}
 
 #[sqlx::test(migrations = false)]
 #[ignore = "requires the private fiscal blueprint supplied by CONNECT_ERP"]
@@ -60,84 +93,194 @@ async fn receive_preset(pool: PgPool) {
         .unwrap()
         .into_inner();
 
-    // Only the VAT identifier is present in this invoice, in a child row.
-    sqlx::query(
-        "INSERT INTO company_directory (schema_id, name, country_code, vat_id)
-                 SELECT id, 'Supplier', 'AT', 'ATU12345678' FROM schemas WHERE name = 'global'",
-    )
-    .execute(&db)
-    .await
-    .unwrap();
-    let xml = include_str!("../../../einvoicing/tests/database/ipostar/fixtures/foreign.xml")
-        .replace("{DIC}", "2020000001")
-        .replace("{NUMBER}", "Receipt-1");
-    let template = service::template(&db, "global", "Peppol invoice (received)")
-        .await
-        .unwrap();
-    let imported = service::import(&db, &indexer, &writer, "global", &template, &xml)
-        .await
-        .unwrap();
-    let source = imported.record.expect("imported invoice").record_id;
-    let group = &saved.groups[1];
-    let items = qualified_table_name(YEAR, &group.targets[0].table.as_ref().unwrap().name);
-    let item: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO {items} DEFAULT VALUES RETURNING id"
-    )))
-    .fetch_one(&db)
-    .await
-    .unwrap();
     let f = Fixture {
         api: ReviewService { db, indexer },
         actor,
     };
-    let mut review = api::ReviewRequest {
-        profile: YEAR.into(),
-        connection: saved.name,
-        source,
-        answers: vec![],
+    let db = &f.api.db;
+    let group = &saved.groups[1];
+    let firm = &saved.groups[0].targets[0];
+    let [item, card, receipt] = group.targets.as_slice() else {
+        panic!()
     };
+    let template = service::template(db, "global", "Peppol invoice (received)")
+        .await
+        .unwrap();
+    let invoice = async |xml: String| {
+        let imported = service::import(db, &f.api.indexer, &writer, "global", &template, &xml)
+            .await
+            .unwrap();
+        api::ReviewRequest {
+            profile: YEAR.into(),
+            connection: saved.name.clone(),
+            source: imported.record.expect("imported invoice").record_id,
+            answers: vec![],
+        }
+    };
+    let xml = include_str!("../../../einvoicing/tests/database/ipostar/fixtures/foreign.xml")
+        .replace("{DIC}", "2020000001")
+        .replace(">AT<", ">CZ<")
+        .replace("ATU12345678", "CZ12345678")
+        .replacen("</a:PartyLegalEntity>", "<b:CompanyID>12345678</b:CompanyID></a:PartyLegalEntity>", 1)
+        .replace("<a:TaxTotal>", "<a:Delivery><b:ActualDeliveryDate>2026-11-29</b:ActualDeliveryDate></a:Delivery><a:TaxTotal>")
+        .replace("</b:Name>", "</b:Name><a:SellersItemIdentification><b:ID>A1</b:ID></a:SellersItemIdentification>")
+        .replace("H87\">2", "XBX\">1")
+        .replace(">20.00<", ">10.00<")
+        .replace(">24.00<", ">12.30<")
+        .replace(">4.00<", ">2.30<")
+        .replace(">20</b:Percent>", ">23</b:Percent>");
+
+    // The same eight digits identify a different Slovak firm in both tables.
+    let slovak: i64 = sqlx::query_scalar(
+        "INSERT INTO company_directory (schema_id, name, country_code, registration_number)
+         SELECT id, 'Slovak company', 'SK', '12345678' FROM schemas WHERE name = 'global' RETURNING id",
+    ).fetch_one(db).await.unwrap();
+    let sk_address = f
+        .insert(
+            "global",
+            &firm.table.as_ref().unwrap().name,
+            &[(column(firm, 0), link(slovak))],
+        )
+        .await;
+    let sk = invoice(
+        xml.replace("{NUMBER}", "SK-1")
+            .replace(">CZ<", ">SK<")
+            .replace("CZ12345678", ""),
+    )
+    .await;
+    assert_eq!(
+        target(&f.preview(&sk).await.unwrap(), "firm").row,
+        sk_address
+    );
+
+    let mut review = invoice(xml.replace("{NUMBER}", "Receipt-1")).await;
+    let missing = f.preview(&review).await.unwrap();
+    assert_eq!(target(&missing, "firm").row, 0);
+    assert!(target(&missing, "firm").cells[0].missing);
+    assert!(!missing.complete);
+    sqlx::query(
+        "INSERT INTO company_directory (schema_id, name, country_code, vat_id)
+         SELECT id, 'Supplier', 'CZ', 'CZ12345678' FROM schemas WHERE name = 'global'",
+    )
+    .execute(db)
+    .await
+    .unwrap();
+
     let initial = f.preview(&review).await.unwrap();
     assert!(!initial.complete);
-    let line = initial
-        .rows
-        .iter()
-        .find(|row| row.group == group.key)
-        .unwrap();
+    assert!(target(&initial, "item").needs_choice);
+    assert!(
+        !initial.rows[1]
+            .questions
+            .iter()
+            .any(|q| q.key.starts_with("item_"))
+    );
+    assert!(!target(&initial, "firm").cells[0].missing);
     review.answers.push(api::Answer {
         group: group.key.clone(),
-        source_row: line.source_row,
-        rows: [("item".into(), item)].into(),
-        inputs: [("pieces".into(), Cell::Decimal(dec!(2)).to_proto())].into(),
+        source_row: initial.rows[1].source_row,
+        create: vec![item.key.clone()],
+        inputs: [("pieces".into(), Cell::Decimal(dec!(96)).to_proto())].into(),
         ..Default::default()
     });
     let shown = f.preview(&review).await.unwrap();
     assert!(shown.complete, "{shown:?}");
+    assert_eq!(
+        question(&shown, "item_number").value,
+        Some(Cell::Integer(1).to_proto())
+    );
+    assert_eq!(
+        question(&shown, "item_name").value,
+        Some(text("Stuhl").to_proto())
+    );
+    assert!(
+        !table_has_rows(db.pool(), YEAR, &item.table.as_ref().unwrap().name)
+            .await
+            .unwrap()
+    );
     let result = f.allow(&review, &shown).await.unwrap();
-    assert_eq!(result.rows.len(), 4);
-    let receipt = &group.targets[2];
-    let row = result
+    assert_eq!(result.rows.len(), 5);
+    let item_id = result
         .rows
         .iter()
-        .find(|row| row.table == receipt.table)
+        .find(|r| r.table == item.table && r.created)
+        .unwrap()
+        .row;
+    let goods = data(&f, &result, item).await;
+    assert_eq!(goods[column(item, 0)], "1");
+    assert_eq!(goods[column(item, 1)], "Stuhl");
+    let stored_card = data(&f, &result, card).await;
+    assert_eq!(stored_card[column(card, 2)], "23");
+    assert_eq!(stored_card[column(card, 4)], "2026-11-29");
+    let stored = data(&f, &result, receipt).await;
+    assert_eq!(
+        stored[&group.link_back.as_ref().unwrap().name],
+        initial.rows[1].source_row.to_string()
+    );
+    assert_eq!(stored[column(receipt, 1)], "96");
+    assert_eq!(stored[column(receipt, 3)], "2026-11-29");
+    // The other money column is the total computed by the blueprint's script.
+    let total = columns::by_table(db.pool(), receipt.table.as_ref().unwrap().id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|c| c.field_type.is_money() && c.display_name != column(receipt, 2))
         .unwrap();
-    let data = tables_data::get_table_data(
-        &f.api.db,
-        GetTableDataRequest {
-            profile_name: YEAR.into(),
-            table_name: receipt.table.as_ref().unwrap().name.clone(),
-            id: row.row,
-        },
+    assert_eq!(stored[&total.display_name], "10.00");
+
+    let same_unit = invoice(xml.replace("{NUMBER}", "Receipt-2")).await;
+    let remembered = f.preview(&same_unit).await.unwrap();
+    assert_eq!(target(&remembered, "item").row, item_id);
+    assert_eq!(
+        question(&remembered, "pieces").value,
+        Some(Cell::Decimal(dec!(96)).to_proto())
+    );
+
+    let mut pieces = invoice(
+        xml.replace("{NUMBER}", "Receipt-3")
+            .replace("XBX\">1", "H87\">96")
+            .replace("Stuhl", "Chair")
+            .replace(">S<", ">AE<")
+            .replace(">23</b:Percent>", ">0</b:Percent>")
+            .replace(">12.30<", ">10.00<")
+            .replace(">2.30<", ">0.00<"),
     )
-    .await
-    .unwrap()
-    .data;
+    .await;
+    let other = f.preview(&pieces).await.unwrap();
+    assert!(target(&other, "item").needs_choice);
     assert_eq!(
-        data[&group.link_back.as_ref().unwrap().name],
-        line.source_row.to_string()
+        question(&other, "pieces").value,
+        Some(Cell::Decimal(dec!(1)).to_proto())
     );
-    assert_eq!(data[&receipt.pairs[1].column.as_ref().unwrap().name], "4");
+    pieces.answers.push(api::Answer {
+        group: group.key.clone(),
+        source_row: other.rows[1].source_row,
+        rows: [(item.key.clone(), item_id)].into(),
+        ..Default::default()
+    });
+    let no_rate = f.preview(&pieces).await.unwrap();
+    assert!(target(&no_rate, "item").cells.is_empty());
+    assert!(
+        !no_rate.rows[1]
+            .questions
+            .iter()
+            .any(|q| q.key.starts_with("item_"))
+    );
+    assert!(question(&no_rate, "vat").missing);
+    assert!(!no_rate.complete);
     assert_eq!(
-        data[&receipt.pairs[2].column.as_ref().unwrap().name],
-        "5.00"
+        f.allow(&pieces, &no_rate).await.unwrap_err().code(),
+        Code::FailedPrecondition
     );
+    pieces.answers[0]
+        .inputs
+        .insert("vat".into(), Cell::Decimal(dec!(19)).to_proto());
+    let answered = f.preview(&pieces).await.unwrap();
+    assert!(answered.complete);
+    assert_eq!(
+        question(&answered, "vat").value,
+        Some(Cell::Decimal(dec!(19)).to_proto())
+    );
+    let result = f.allow(&pieces, &answered).await.unwrap();
+    assert!(result.rows.iter().all(|r| r.table != item.table));
 }
