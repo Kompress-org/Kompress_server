@@ -22,7 +22,7 @@ async fn import(db: &DatabaseContext, profile: &str, json: String, actor: Uuid) 
     )
     .await
     .unwrap();
-    assert!(plan.can_import, "{:?}", plan.actions);
+    assert!(plan.can_import, "{profile}: {:?}", plan.actions);
     td::import_profile_blueprint(
         db,
         proto::ImportProfileBlueprintRequest {
@@ -104,7 +104,11 @@ pub(in crate::modules::connect_tables) async fn import_year(
         .unwrap();
     mapping.as_object_mut().unwrap().remove("link_rules");
     let mapping = mapping.take();
-    received["profile"] = serde_json::json!({"xml_mappings": [mapping]});
+    received["profile"]
+        .as_object_mut()
+        .unwrap()
+        .remove("einvoicing");
+    received["profile"]["xml_mappings"] = serde_json::json!([mapping]);
     received["modules"] = serde_json::json!(["company_directory", "xml"]);
     let tables = received["tables"].as_array_mut().unwrap();
     tables.retain(|t| t["name"].as_str().unwrap().starts_with("received_"));
@@ -137,11 +141,13 @@ async fn receipt_roundtrip(pool: PgPool) {
 
     let mut tx = db.begin().await.unwrap();
     let schema = enabled(&mut tx, year).await.unwrap();
-    let def = presets(&mut tx, schema, year)
+    let mut def: api::Connection =
+        serde_json::from_str(include_str!("prijem_tovaru.json")).unwrap();
+    def.profile = year.into();
+    let catalog = Catalog::resolve(&mut tx, schema, &mut def, Mode::Preset)
         .await
-        .unwrap()
-        .pop()
-        .expect("receipt preset");
+        .unwrap();
+    validate::check(&def, &catalog).unwrap();
     assert_eq!(memory(&def).table.as_ref().unwrap().id, 0);
     assert_eq!(def.groups[1].link_back.as_ref().unwrap().id, 0);
     let mut wrong = def.clone();
