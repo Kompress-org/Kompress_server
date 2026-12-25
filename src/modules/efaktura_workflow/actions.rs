@@ -334,8 +334,8 @@ impl Sequence {
             && let Ok(n) = v.parse::<u128>()
             && n >= self.max
         {
+            self.width = if n == self.max { self.width.max(v.len()) } else { v.len() };
             self.max = n;
-            self.width = v.len();
         }
     }
     pub fn next(&mut self) -> Result<String> {

@@ -134,9 +134,19 @@ pub(super) fn run(x: &mut Run<'_>) -> Result<()> {
         }
     }
     let mut numbers = Sequence::default();
+    let mut used = std::collections::BTreeSet::new();
     if let Some(column) = &h.card_number {
         for row in x.data.rows(need(&column.table)?.id)? {
-            numbers.see(&row.read(column)?.to_string());
+            let number = row.read(column)?.to_string();
+            numbers.see(&number);
+            used.insert(number);
+        }
+    }
+    for pick in &r.goods {
+        if !pick.service && pick.item > 0 && !pick.card.is_empty()
+            && !used.insert(pick.card.clone())
+        {
+            return Err(problem("server-wf-card-used", &pick.card));
         }
     }
     for item in x.data.rows(need(&x.s.items)?.id)? {
@@ -193,7 +203,12 @@ pub(super) fn run(x: &mut Run<'_>) -> Result<()> {
             continue;
         }
         if !row.service && row.card.is_empty() {
-            row.card = numbers.next()?;
+            loop {
+                row.card = numbers.next()?;
+                if used.insert(row.card.clone()) {
+                    break;
+                }
+            }
         }
         x.out.goods.push(row.clone());
         if !r.apply || (!row.service && row.item == 0) {

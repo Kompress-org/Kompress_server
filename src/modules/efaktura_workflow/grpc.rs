@@ -159,8 +159,28 @@ impl api::workflow_server::Workflow for Service {
         let w = self.writer(&r).await?;
         let r = r.into_inner();
         let _plans = crate::catalog::shared::read_plan_cache::read(&self.db).await;
-        write_transaction::retry(|| actions::attempt(self, &r, &role, &w))
-            .await
-            .map(Response::new)
+        let automatic = match Action::try_from(r.action).map_err(|_| invalid())? {
+            Action::Create | Action::Advance => r.number.is_empty(),
+            Action::Receive => r.goods.iter().any(|g| !g.service && g.item > 0 && g.card.is_empty()),
+            _ => false,
+        };
+        if !automatic || !r.apply {
+            return write_transaction::retry(|| actions::attempt(self, &r, &role, &w))
+                .await
+                .map(Response::new);
+        }
+        // A unique index can reject a suggestion before serialization fails.
+        // Each attempt needs a new snapshot, including the number sequence.
+        let mut retries = 0;
+        loop {
+            match actions::attempt(self, &r, &role, &w).await {
+                Err(e) if retries < 3 && (e.code() == tonic::Code::AlreadyExists
+                    || crate::tables_data::retry::is_retryable_transaction_failure(&e)) =>
+                {
+                    retries += 1;
+                }
+                result => return result.map(Response::new),
+            }
+        }
     }
 }

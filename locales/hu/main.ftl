@@ -3513,3 +3513,4 @@ server-wf-zero-k = Értékesítés másik uniós országba
 server-wf-zero-e = Adómentes
 server-wf-zero-o = Az áfa hatályán kívül
 server-wf-nothing-to-book = A(z) { $v0 } bizonylaton nincs könyvelendő összeg.
+server-wf-card-used = A(z) { $v0 } készletkartonszám már foglalt.
