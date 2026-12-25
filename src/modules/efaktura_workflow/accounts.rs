@@ -5,7 +5,7 @@ use crate::{
 };
 use api::{Ledger, Posting};
 use common::proto::kompress::tables_data::PutTableDataRequest;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 pub(super) const TEMPLATES: [&str; 4] =
     ["post_templates", "post_inputs", "post_lines", "post_values"];
@@ -37,19 +37,26 @@ pub(super) async fn chart(
         return Ok(vec![]);
     };
     let t = c.get(&table(&name, false))?;
-    let field = c.columns[&t.id]
-        .iter()
-        .find(|f| f.physical_name == physical)
-        .ok_or_else(invalid)?;
-    let data = c.snapshot(conn, role, &[t.id].into(), &[]).await?;
-    let mut numbers = BTreeSet::new();
-    for row in data.rows(t.id)? {
-        let v = c.read(row, &field.display_name)?;
-        if !v.is_empty() {
-            numbers.insert(v.to_string());
-        }
+    let ledger = c.get(&table("ledger_accounts", false))?;
+    for id in [t.id, ledger.id] {
+        rbac::authorize_catalogue_on(conn, role, id, action::READ).await?;
     }
-    Ok(numbers.into_iter().collect())
+    let chart = crate::catalog::shared::table_source::load(&mut *conn, t.id).await?;
+    let field = crate::catalog::shared::schema_qualifier::quote_identifier(&physical);
+    // The chart stores a ledger ID even though the picker and template use its number.
+    let sql = format!(
+        "SELECT a.number
+                     FROM {} c
+                     JOIN ledger_accounts a ON a.id = c.{field} AND a.schema_id = $1
+                     WHERE NOT c.deleted AND NOT a.deleted
+                     ORDER BY a.number",
+        chart.read_sql()
+    );
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(chart.schema_id)
+        .fetch_all(conn)
+        .await
+        .map_err(crate::error::database)
 }
 pub(super) fn defaults(chart: &[String]) -> Result<Vec<api::Account>> {
     let mut s: api::Settings =
