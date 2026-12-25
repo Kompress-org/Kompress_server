@@ -13,26 +13,34 @@ pub(super) struct Copies {
 }
 
 impl Copies {
-    // A skipped posting's children were never selected. Follow only references
-    // we actually need, without reading the whole omitted branch.
+    // Deleted rows and descendants of skipped postings were never selected.
+    // Follow only the owner chains needed to distinguish them from outside links.
     pub async fn include_omitted_targets(
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
     ) -> Result<(), Status> {
         let mut outside = HashSet::new();
+        let mut owners = HashMap::new();
         for row in &self.rows {
             for &target in row.targets.values() {
                 let mut key = target;
                 let mut path = HashSet::new();
                 while !self.ids.contains_key(&key) && !outside.contains(&key) && path.insert(key) {
-                    let Some((parent, column)) = owner_link(tx, key.0).await? else {
+                    if let std::collections::hash_map::Entry::Vacant(entry) = owners.entry(key.0) {
+                        let owner = match table_source::load(&mut **tx, key.0).await {
+                            Ok(source) => owner_link(tx, key.0).await?
+                                .map(|(parent, column)| (parent, column, source)),
+                            // An archived table cannot belong to this live tree.
+                            Err(error) if error.code() == tonic::Code::NotFound => None,
+                            Err(error) => return Err(error),
+                        };
+                        entry.insert(owner);
+                    }
+                    let Some((parent, column, source)) = &owners[&key.0] else { break };
+                    let Some(id) = stored_parent(tx, source, column, key.1).await? else {
                         break;
                     };
-                    let source = table_source::load(&mut **tx, key.0).await?;
-                    let Some(id) = stored_parent(tx, &source, &column, key.1).await? else {
-                        break;
-                    };
-                    key = (parent, id);
+                    key = (*parent, id);
                 }
                 if self.ids.contains_key(&key) {
                     self.ids.extend(path.into_iter().map(|id| (id, None)));
@@ -53,9 +61,13 @@ impl Copies {
             .collect::<HashMap<_, _>>();
         let mut waiting = vec![0; self.rows.len()];
         let mut users = vec![Vec::new(); self.rows.len()];
+        let mut children = vec![Vec::new(); self.rows.len()];
         for (i, row) in self.rows.iter().enumerate() {
-            for target in row.targets.values() {
+            for (column, target) in &row.targets {
                 if let Some(&j) = index.get(target) {
+                    if row.owner.as_ref() == Some(column) {
+                        children[j].push(i);
+                    }
                     users[j].push(i);
                     waiting[i] += 1;
                 }
@@ -63,6 +75,7 @@ impl Copies {
         }
         let mut rows = self.rows.drain(..).map(Some).collect::<Vec<_>>();
         let mut result = Vec::new();
+        let mut ownership_only = true;
         while result.len() < rows.len() {
             // Finish a target table before starting its dependants. If the
             // tables depend on one another, follow individual row links.
@@ -88,8 +101,9 @@ impl Copies {
                 }
                 continue;
             }
-            // Only cycles and their dependants remain. Break reference edges
-            // inside cycles, never ownership or an unrelated dependency.
+            // A reference to oneself or an owned descendant is impossible.
+            // Remove those first so a root back-link cannot break sibling links.
+            let edges = if ownership_only { &children } else { &users };
             let mut broken = Vec::new();
             for i in 0..rows.len() {
                 let Some(row) = &mut rows[i] else { continue };
@@ -97,7 +111,7 @@ impl Copies {
                 let mut stack = vec![i];
                 while let Some(j) = stack.pop() {
                     if reachable.insert(j) {
-                        stack.extend(users[j].iter().copied());
+                        stack.extend(edges[j].iter().copied());
                     }
                 }
                 for (column, target) in &row.targets {
@@ -111,6 +125,7 @@ impl Copies {
                     }
                 }
             }
+            ownership_only = false;
             for (target, user) in broken {
                 let edge = users[target].iter().position(|&i| i == user).unwrap();
                 users[target].swap_remove(edge);

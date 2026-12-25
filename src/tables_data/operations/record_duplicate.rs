@@ -88,14 +88,13 @@ impl OriginalTerms {
 
 pub(crate) struct LedgerReview<'a> {
     role: &'a str,
-    remapped: HashSet<String>,
+    generated: &'a GeneratedIds,
     movements: &'a mut Vec<DuplicateMovement>,
     omit_postings: bool,
 }
 
 impl LedgerReview<'_> {
-    /// Only rewritten links post to new rows. Another link to the same
-    /// table may still target an existing row.
+    /// A projected or calculated link can also post to a newly inserted row.
     pub(super) async fn inspect<'a>(
         self,
         tx: &mut Transaction<'_, Postgres>,
@@ -140,11 +139,8 @@ impl LedgerReview<'_> {
                         *option = alias.clone();
                     }
                 }
-                let target_id = if self.remapped.contains(link) {
-                    None
-                } else {
-                    Some(row.get(link).and_then(Cell::link_id).ok_or_else(stale)?)
-                };
+                let row_id = row.get(link).and_then(Cell::link_id).ok_or_else(stale)?;
+                let target_id = (!self.generated.rows.contains_key(&(id, row_id))).then_some(row_id);
                 movements.push(DuplicateMovement {
                     table_name: target.target_table, column, target_id,
                     value: Some(value.to_proto()), effective_on,
@@ -183,6 +179,16 @@ struct PlannedRow {
     input: Input,
 }
 
+struct InsertedRow {
+    key: Key,
+    new_id: i64,
+    original: PhysicalRow<Cell>,
+    inherited: HashSet<String>,
+    expected_modes: HashMap<String, OverrideWrite>,
+    cleared: HashSet<String>,
+    movements: Vec<DuplicateMovement>,
+}
+
 struct Input {
     original_id: i64,
     child: bool,
@@ -207,7 +213,7 @@ impl Writer<'_> {
         tx: &mut Transaction<'_, Postgres>,
         item: Input,
         table_name: String,
-        remapped: HashSet<String>,
+        generated: &GeneratedIds,
         movements: &mut Vec<DuplicateMovement>,
         cache: &mut LinkDisplayCache,
     ) -> Result<PostTableDataResponse, Status> {
@@ -217,7 +223,7 @@ impl Writer<'_> {
             modes: item.modes,
             stored_instants: item.stored_instants,
             original: (!self.request.refresh_copied).then_some((item.original_id, item.terms)),
-            review: LedgerReview { role: self.role, remapped, movements, omit_postings },
+            review: LedgerReview { role: self.role, generated, movements, omit_postings },
         };
         insert_row_in_transaction(
             self.db, tx, TransactionalInsert {
@@ -251,15 +257,40 @@ struct Plan {
 struct GeneratedIds {
     rows: HashMap<(i64, i64), i64>,
     movements: HashMap<i64, i64>,
+    // Column id to target table, including links inside nested positions.
+    targets: HashMap<i64, i64>,
 }
 
 impl GeneratedIds {
+    fn local_link(&self, column: i64, id: i64) -> Option<i64> {
+        let table = self.targets.get(&column)?;
+        self.rows.get(&(*table, id)).copied()
+    }
+
+    // Return true for the expected replacement of a source link by its copy.
+    fn normalize_cell(&self, column: i64, value: &mut Cell, old: Option<&Cell>) -> bool {
+        if let Cell::Link { id, .. } = value
+            && let Some(local) = self.local_link(column, *id)
+        {
+            *id = local;
+            return old.and_then(Cell::link_id) == Some(-local);
+        }
+        false
+    }
+
     fn normalize(&self, positions: &mut super::link_positions::Positions) {
         for position in positions.values_mut() {
             if let Some(local) = self.rows.get(&(position.table, position.id)) {
                 position.id = *local;
                 // Generated labels may include the newly allocated ID.
                 position.label = None;
+            }
+            for cell in position.cells.values_mut() {
+                if let Some(common::proto::kompress::common::cell_value::Kind::Link(link)) = &mut cell.value.kind
+                    && let Some(local) = self.local_link(cell.id, link.id)
+                {
+                    link.id = local;
+                }
             }
             for entry in position.ledger_entry_ids.values_mut().flatten() {
                 if let Some(local) = self.movements.get(entry) {
@@ -494,8 +525,8 @@ async fn plan(
             let owner = parent.as_ref().map(|(column, _)| column.clone());
             let original = read_stored_row(&row, &required, &types, &columns)?;
             let mut data = original.clone();
-            // Editable unique keys must come from the draft. A child's unique
-            // owner key is remapped to the new parent below.
+            // Unique inputs come from the draft. Child links can still be
+            // assigned a unique new target once the whole tree is known.
             let inherited = manual.remove(&id).unwrap_or_default();
             data.retain(|column, _| {
                 if copied.contains_key(column) {
@@ -545,8 +576,10 @@ async fn plan(
                 let Some(link) = links.get(&mapping.id) else { continue };
                 if owner.as_ref() == Some(name) {
                     targets.insert(name.clone(), (link.target, parent_id));
-                } else if let Some(target) = data.get(name).and_then(Cell::link_id)
-                    && original.get(name).and_then(Cell::link_id) == Some(target)
+                } else if let Some(target) = original.get(name).and_then(Cell::link_id)
+                    && (data.get(name).and_then(Cell::link_id) == Some(target)
+                        || (owner.is_some() && unique.contains(name)
+                            && (!scripts.contains_key(name) || inherited.contains(name))))
                 {
                     targets.insert(name.clone(), (link.target, target));
                 }
@@ -566,26 +599,20 @@ async fn plan(
         }
     }
 
-    if !omissions.is_empty() {
-        copies.include_omitted_targets(tx).await?;
-    }
+    copies.include_omitted_targets(tx).await?;
+    let mut inserted_rows = Vec::new();
     for mut item in copies.ordered() {
         let (table_id, id) = item.key;
-        let Review {
-            source, columns, visible, required, types, select, scripts, copied, pin_columns,
-            overrides, stored_copies, mandatory, has_links,
-        } = &reviews[&table_id];
+        let Review { source, columns, copied, pin_columns, stored_copies, mandatory, .. } = &reviews[&table_id];
         let child = item.owner.is_some();
         if item.owner.as_ref().is_some_and(|column| copies.ids[&item.targets[column]].is_none()) {
             continue;
         }
-        let mut remapped = HashSet::new();
         let mut cleared = HashSet::new();
         for (column, target) in &item.targets {
             let Some(new_id) = copies.ids.get(target) else { continue };
             if let Some(id) = *new_id && !item.circular.contains(column) {
                 item.input.data.insert(column.clone(), Cell::Link { id, version: None });
-                remapped.insert(column.clone());
             } else {
                 if mandatory.contains(column) {
                     let names = ColumnNames::from_mappings(columns)?;
@@ -594,6 +621,9 @@ async fn plan(
                 }
                 item.input.data.insert(column.clone(), Cell::Empty);
                 cleared.insert(column.clone());
+            }
+            if child && item.inherited.contains(column) {
+                item.input.modes.insert(column.clone(), OverrideWrite::Manual);
             }
         }
         let original = &item.original;
@@ -621,7 +651,7 @@ async fn plan(
         let original = item.original;
         let inherited = item.inherited;
         let mut movements = Vec::new();
-        let inserted = writer.apply(tx, item.input, source.relation.clone(), remapped, &mut movements, &mut cache).await?;
+        let inserted = writer.apply(tx, item.input, source.relation.clone(), &generated, &mut movements, &mut cache).await?;
         if child && !request.include_posting_children && !movements.is_empty() {
             omissions.entry(table_id).or_insert_with(|| DuplicateOmission {
                 table_name: source.relation.clone(), count: 0,
@@ -636,11 +666,8 @@ async fn plan(
             profile_name: request.profile_name.clone(), table_name: source.relation.clone(), row_id: new_id,
         }));
         preview.can_refresh_copied |= can_refresh;
-        let mut reviewed = DuplicateSourceRow {
-            table_name: source.relation.clone(), id, movements, ..Default::default()
-        };
         generated.rows.insert((table_id, new_id), -id);
-        if !reviewed.movements.is_empty() {
+        if !movements.is_empty() {
             let entries = sqlx::query_scalar::<_, i64>(
                 "SELECT id FROM quantity_ledger WHERE schema_id = $1
                  AND source_table_definition_id = $2 AND source_row_id = $3 ORDER BY id",
@@ -651,6 +678,28 @@ async fn plan(
                 generated.movements.insert(entry, local);
             }
         }
+        inserted_rows.push(InsertedRow {
+            key: (table_id, id), new_id, original, inherited, expected_modes, cleared, movements,
+        });
+    }
+
+    // Later inserts can change earlier rows through aggregates and postings.
+    // Review the settled values in insertion order with all generated IDs known.
+    generated.targets = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT column_id, linked_table_id FROM table_definition_links WHERE linked_table_id = ANY($1)",
+    ).bind(reviews.keys().copied().collect::<Vec<_>>()).fetch_all(&mut **tx).await.map_err(internal)?
+        .into_iter().collect();
+    for InsertedRow {
+        key: (table_id, id), new_id, original, inherited, expected_modes, cleared, movements,
+    } in inserted_rows {
+        let Review {
+            source, columns, visible, required, types, select, scripts, copied, pin_columns,
+            overrides, stored_copies, has_links, ..
+        } = &reviews[&table_id];
+        let previous = stored_copies.get(&id);
+        let mut reviewed = DuplicateSourceRow {
+            table_name: source.relation.clone(), id, movements, ..Default::default()
+        };
         if *has_links {
             let mut positions = super::link_positions::stored(tx, table_id, new_id).await?;
             generated.normalize(&mut positions);
@@ -660,15 +709,15 @@ async fn plan(
             let row = sqlx::query(sqlx::AssertSqlSafe(format!(
                 "SELECT {select} FROM {} live WHERE id = $1", source.read_sql(),
             ))).bind(new_id).fetch_one(&mut **tx).await.map_err(internal)?;
-            let saved = read_stored_row(&row, &required, &types, &columns)?;
+            let mut saved = read_stored_row(&row, required, types, columns)?;
             let modes = super::value_overrides::manual_modes(tx, table_id, new_id).await?;
             // Verify intent separately. The preview below binds the actual normalized
             // values to confirmation, including canonical instants and aliased options.
             if expected_modes.iter().any(|(name, mode)| {
                 modes.get(name).copied() != Some(*mode == OverrideWrite::Manual)
             }) { return Err(stale()) }
-            let mut copies = link_projections::stored_copies(tx, table_id, &overrides, &[new_id]).await?;
-            let updated = copies.remove(&new_id);
+            let mut saved_copies = link_projections::stored_copies(tx, table_id, overrides, &[new_id]).await?;
+            let mut updated = saved_copies.remove(&new_id);
             for version in pin_columns.values() {
                 digest.update(serde_json::to_vec(&saved[version].to_proto()).map_err(internal)?);
             }
@@ -677,11 +726,14 @@ async fn plan(
                 if !cleared.contains(name) && !copied.contains_key(name) && !scripts.contains_key(name) {
                     continue;
                 }
-                let (old, new) = (&original[name], &saved[name]);
+                let old = &original[name];
+                let new = saved.get_mut(name).ok_or_else(stale)?;
+                let expected_link = generated.normalize_cell(column.id, new, Some(old));
                 let manual = scripts.get(name).and_then(|mode| (!mode.is_strict()).then(|| inherited.contains(name)));
                 let before = value_mode(manual, previous.and_then(|values| values.get(name)));
                 let after = value_mode(modes.get(name).copied(), updated.as_ref().and_then(|values| values.get(name)));
                 digest.update(serde_json::to_vec(&(name, old.to_proto(), new.to_proto(), before, after)).map_err(internal)?);
+                if expected_link { continue }
                 if let Some(change) = value_change(column, old, new, before, after) {
                     if !visible.is_visible(&column.display_name) {
                         return Err(crate::i18n::status(Code::PermissionDenied, "server-duplicate-hidden"));
@@ -690,8 +742,19 @@ async fn plan(
                 }
             }
             if let Some(previous) = previous {
-                let updated = updated.ok_or_else(stale)?;
-                reviewed.underlying_copies = super::copied_fields::underlying_changes(&columns, previous, &updated);
+                let updated = updated.as_mut().ok_or_else(stale)?;
+                for column in columns {
+                    let name = &column.physical_name;
+                    let Some(value) = updated.get_mut(name) else { continue };
+                    if let Some(manual) = &mut value.manual {
+                        generated.normalize_cell(column.id, manual, None);
+                    }
+                    let old = previous.get(name).map(|value| &value.copied);
+                    if generated.normalize_cell(column.id, &mut value.copied, old) {
+                        updated.remove(name);
+                    }
+                }
+                reviewed.underlying_copies = super::copied_fields::underlying_changes(columns, previous, updated);
             }
         }
         preview.rows.push(reviewed);
