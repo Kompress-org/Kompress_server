@@ -3351,6 +3351,7 @@
           "linked_value": {
             "link_column": "Original invoice",
             "mode": "Copied",
+            "overridable": true,
             "source_column": "Due date"
           },
           "name": "Due date"
@@ -3359,6 +3360,7 @@
           "linked_value": {
             "link_column": "Original invoice",
             "mode": "Copied",
+            "overridable": true,
             "source_column": "Delivery date"
           },
           "name": "Delivery date"
@@ -3367,6 +3369,7 @@
           "linked_value": {
             "link_column": "Original invoice",
             "mode": "Copied",
+            "overridable": true,
             "source_column": "Payment means"
           },
           "name": "Payment means"
@@ -3775,6 +3778,7 @@
           "linked_value": {
             "link_column": "Original invoice",
             "mode": "Copied",
+            "overridable": true,
             "source_column": "Seller registration id"
           },
           "name": "Seller registration id"
@@ -3783,6 +3787,7 @@
           "linked_value": {
             "link_column": "Original invoice",
             "mode": "Copied",
+            "overridable": true,
             "source_column": "Seller vat id"
           },
           "name": "Seller vat id"
@@ -3860,6 +3865,7 @@
           "linked_value": {
             "link_column": "Original invoice",
             "mode": "Copied",
+            "overridable": true,
             "source_column": "Buyer registration id"
           },
           "name": "Buyer registration id"
@@ -3868,6 +3874,7 @@
           "linked_value": {
             "link_column": "Original invoice",
             "mode": "Copied",
+            "overridable": true,
             "source_column": "Buyer vat id"
           },
           "name": "Buyer vat id"

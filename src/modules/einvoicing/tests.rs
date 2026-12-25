@@ -726,7 +726,7 @@ pub(super) mod database {
             "VAT currency code", "VAT in EUR", "Prepaid amount", "Payable amount",
             "Due date", "Delivery date", "Payment means", "Seller", "Buyer"]
         {
-            copy(name, "Original invoice", name, false);
+            copy(name, "Original invoice", name, matches!(name, "Due date" | "Delivery date" | "Payment means"));
         }
         for name in ["Tax point date", "Note", "Buyer reference", "Order reference", "Payment ID", "IBAN", "Payment provider ID"] {
             copy(name, "Original invoice", name, true);
@@ -747,20 +747,14 @@ pub(super) mod database {
         ] {
             copy(name, "Original invoice", name, true);
         }
-        for name in [
-            "Rounding amount",
-        ] {
-            copy(name, "Original invoice", name, false);
-        }
-        for name in [
-            "Line total", "Discount total", "Charge total",
-        ] {
+        for name in ["Rounding amount", "Line total", "Discount total", "Charge total"] {
             copy(name, "Original invoice", name, false);
         }
         for party in ["Seller", "Buyer"] {
             for field in PARTY_FIELDS.into_iter().chain((party == "Seller").then_some("Legal information")) {
                 let name = party_column(party, field);
-                let editable = matches!(field, "Name" | "Street" | "City" | "Postal code" | "Legal information");
+                let editable = matches!(field, "Name" | "Street" | "City" | "Postal code"
+                    | "Legal information" | "Registration ID" | "VAT ID");
                 copy(&name, "Original invoice", &name, editable);
             }
         }

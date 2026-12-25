@@ -1,12 +1,13 @@
 //! Additional outgoing fields common to the ready-made UBL mappings.
 use super::{node, repeat, xml_api};
 
-mod attachments;
 mod adjustments;
-mod rounding;
-mod products;
+mod attachments;
+mod corrections;
 mod payments;
+mod products;
 mod references;
+mod rounding;
 
 type Mapping = xml_api::XmlMapping;
 type Node = xml_api::XmlMappingNode;
