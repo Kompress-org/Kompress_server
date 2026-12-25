@@ -60,15 +60,14 @@ pub(crate) fn live_source(table: i64, schema: i64, physical: &str, column: &str)
     let key = column.replace('\'', "''");
     format!(
         "SELECT live.* FROM {physical} invoice
-         LEFT JOIN LATERAL (
-             SELECT effective_delivery FROM einvoicing_current_delivery
-             WHERE schema_id = {schema} AND source_table_id = {table} AND record_id = invoice.id
-               AND NOT sandbox
-             ORDER BY id DESC LIMIT 1
-         ) delivery ON TRUE
          CROSS JOIN LATERAL jsonb_populate_record(invoice, jsonb_build_object('{key}',
              CASE WHEN invoice.freeze_state = 'open' THEN '{draft}'
-                  ELSE CASE delivery.effective_delivery {cases}
+                  ELSE CASE (
+                      SELECT effective_delivery FROM einvoicing_current_delivery
+                      WHERE schema_id = {schema} AND source_table_id = {table} AND record_id = invoice.id
+                        AND NOT sandbox
+                      ORDER BY id DESC LIMIT 1
+                  ) {cases}
                        ELSE CASE WHEN invoice.freeze_state = 'frozen' THEN '{locked}' ELSE '{unknown}' END END
              END)) live"
     )
