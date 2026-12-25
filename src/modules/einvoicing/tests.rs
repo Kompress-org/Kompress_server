@@ -320,6 +320,10 @@ pub(super) mod database {
                 "VAT rate",
             ),
             node(
+                "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:TaxExemptionReasonCode",
+                "Exemption reason code",
+            ),
+            node(
                 "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:TaxExemptionReason",
                 "Exemption reason",
             ),
@@ -842,6 +846,7 @@ pub(super) mod database {
                 ("Tax amount", "money"),
                 ("VAT category", "text"),
                 ("VAT rate", "numeric"),
+                ("Exemption reason code", "text"),
                 ("Exemption reason", "text"),
             ],
         )
@@ -951,6 +956,7 @@ pub(super) mod database {
                 ("Tax amount", "money"),
                 ("VAT category", "Original VAT row > VAT category"),
                 ("VAT rate", "Original VAT row > VAT rate"),
+                ("Exemption reason code", "Original VAT row > Exemption reason code"),
                 ("Exemption reason", "Original VAT row > Exemption reason"),
             ],
         )
@@ -1260,9 +1266,12 @@ pub(super) mod database {
         let id = invoice.to_string();
         // The first line rounds to 20.01. Together the two 23 % lines give 20.78, with VAT rounded to 4.78.
         let mut vat_rows = Vec::new();
-        for (category, rate, reason) in [("S", "23", ""), ("S", "19", ""), ("AE", "0", "Prenesenie daňovej povinnosti")] {
+        for (category, rate, code, reason) in [
+            ("S", "23", "", ""), ("S", "19", "", ""), ("AE", "0", "VATEX-EU-AE", "Prenesenie daňovej povinnosti"),
+        ] {
             vat_rows.push(insert(&db, profile, "einvoice_vat", &[
-                ("Invoice", &id), ("VAT category", category), ("VAT rate", rate), ("Exemption reason", reason),
+                ("Invoice", &id), ("VAT category", category), ("VAT rate", rate),
+                ("Exemption reason code", code), ("Exemption reason", reason),
             ]).await);
         }
         let mut lines = Vec::new();
@@ -1301,8 +1310,11 @@ pub(super) mod database {
             assert!(document.contains(part), "{part} is missing in {document}");
         }
         // Only the reverse charge has a reason, the other rows leave it out.
-        assert_eq!(document.matches("TaxExemptionReason").count(), 2);
-        assert!(document.contains("<cbc:TaxExemptionReason>Prenesenie daňovej povinnosti</cbc:TaxExemptionReason>"));
+        let code = "<cbc:TaxExemptionReasonCode>VATEX-EU-AE</cbc:TaxExemptionReasonCode>";
+        let reason = "<cbc:TaxExemptionReason>Prenesenie daňovej povinnosti</cbc:TaxExemptionReason>";
+        assert_eq!(document.matches("<cbc:TaxExemptionReasonCode>").count(), 1);
+        assert_eq!(document.matches("<cbc:TaxExemptionReason>").count(), 1);
+        assert!(document.find(code).unwrap() < document.find(reason).unwrap());
         assert!(!document.contains(r#"currencyID="EUR"/>"#));
 
         // The supplier rounded differently, and those amounts stay.

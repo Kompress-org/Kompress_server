@@ -844,6 +844,10 @@
             "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:Percent"
           },
           {
+            "column": "Exemption reason code",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:TaxExemptionReasonCode"
+          },
+          {
             "column": "Exemption reason",
             "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:TaxExemptionReason"
           },
@@ -1591,6 +1595,10 @@
           {
             "column": "VAT rate",
             "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:Percent"
+          },
+          {
+            "column": "Exemption reason code",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:TaxExemptionReasonCode"
           },
           {
             "column": "Exemption reason",
@@ -2345,6 +2353,10 @@
             "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:Percent"
           },
           {
+            "column": "Exemption reason code",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:TaxExemptionReasonCode"
+          },
+          {
             "column": "Exemption reason",
             "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:TaxExemptionReason"
           },
@@ -3090,6 +3102,10 @@
           {
             "column": "VAT rate",
             "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:Percent"
+          },
+          {
+            "column": "Exemption reason code",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:TaxExemptionReasonCode"
           },
           {
             "column": "Exemption reason",
@@ -3842,6 +3858,10 @@
           {
             "column": "VAT rate",
             "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:Percent"
+          },
+          {
+            "column": "Exemption reason code",
+            "path": "cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory/cbc:TaxExemptionReasonCode"
           },
           {
             "column": "Exemption reason",
@@ -5581,6 +5601,15 @@
             "link_column": "Original VAT row",
             "mode": "Copied",
             "overridable": true,
+            "source_column": "Exemption reason code"
+          },
+          "name": "Exemption reason code"
+        },
+        {
+          "linked_value": {
+            "link_column": "Original VAT row",
+            "mode": "Copied",
+            "overridable": true,
             "source_column": "Exemption reason"
           },
           "name": "Exemption reason"
@@ -6540,6 +6569,10 @@
         {
           "field_type": "numeric",
           "name": "VAT rate"
+        },
+        {
+          "field_type": "text",
+          "name": "Exemption reason code"
         },
         {
           "field_type": "text",

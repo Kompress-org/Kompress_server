@@ -100,8 +100,9 @@ calculates line amounts, VAT and invoice totals. For the chairs, that gives
 20.00 EUR before VAT, 4.60 EUR in VAT and 24.60 EUR payable.
 
 Create one VAT row per combination of rate, category and reason on each
-invoice. Fill in **Exemption reason** for exemptions and reverse charge.
-Leave it blank for normal rates, including the chairs. There is no reason code.
+invoice. For exemptions and reverse charge, enter **Exemption reason code**
+(BT-121), **Exemption reason** (BT-120), or both. Leave both blank for
+normal rates, including the chairs.
 
 Set **Currency code** on the seller in `einvoice_parties` to prefill new
 invoices. Choose or change it on `einvoices` before adding VAT rows and
@@ -266,7 +267,7 @@ incoming document twice.
 | Table | Enter these values | Filled from the original |
 |---|---|---|
 | 1. `einvoice_credit_notes` | **Number**, **Issue date**, **Original invoice** | Original number and date, currency, seller, buyer, buyer and order reference |
-| 2. `einvoice_credit_note_vat` | **Credit note**, **Original VAT row** | VAT category, VAT rate, exemption reason |
+| 2. `einvoice_credit_note_vat` | **Credit note**, **Original VAT row** | VAT category, VAT rate, exemption reason code and text |
 | 3. `einvoice_credit_note_lines` | **Credit note**, **Original line**, **VAT row** (from step 2), **Quantity** | Line ID, item, unit, unit price |
 
 Enter the returned quantity as a positive number. One returned chair at
