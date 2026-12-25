@@ -12,6 +12,9 @@ use crate::modules::xml::XmlElement;
 use sqlx::PgConnection;
 use tonic::Status;
 
+mod export;
+pub(crate) use export::correction_export;
+
 /// Identify the preset's linked correction by its UBL structure. Other
 /// mappings can have unrelated linked repeats or independent correction lines.
 pub(super) fn source(
@@ -86,9 +89,9 @@ fn same(a: &XmlElement, b: &XmlElement) -> bool {
 }
 
 fn matches_original(current: Node<'_>, original: Node<'_>) -> bool {
-    let Ok(reference) = current
-        .one(CAC, "BillingReference")
-        .and_then(|reference| reference.one(CAC, "InvoiceDocumentReference"))
+    let mut references = current.children(CAC, "BillingReference");
+    let Some(reference) = references.next()
+        .and_then(|reference| reference.one(CAC, "InvoiceDocumentReference").ok())
     else {
         return false;
     };
@@ -99,6 +102,26 @@ fn matches_original(current: Node<'_>, original: Node<'_>) -> bool {
             && reference.value("IssueDate").ok() != original.value("IssueDate").ok()
     {
         return false;
+    }
+    // The correction identifies the invoice first. Keep its own preceding
+    // references (including each settled advance) in the original order.
+    for prior in original.children(CAC, "BillingReference") {
+        if !references.next().is_some_and(|other| same(prior.0, other.0)) {
+            return false;
+        }
+    }
+    if references.next().is_some() {
+        return false;
+    }
+    // The header can correct the primary account. The linked extra accounts
+    // and supporting documents come first, followed by any new rows.
+    for (name, skip) in [("AdditionalDocumentReference", 0), ("PaymentMeans", 1)] {
+        let mut supplied = current.children(CAC, name).skip(skip);
+        for issued in original.children(CAC, name).skip(skip) {
+            if !supplied.next().is_some_and(|other| same(issued.0, other.0)) {
+                return false;
+            }
+        }
     }
     for role in ["AccountingSupplierParty", "AccountingCustomerParty"] {
         let (Ok(before), Ok(after)) = (
@@ -193,6 +216,37 @@ mod tests {
         assert!(issues.is_empty());
         assert_eq!(source(&invoice, &document, &mut issues), None);
         assert_eq!(issues[0].path, "cbc:InvoiceTypeCode");
+    }
+
+    #[test]
+    fn a_correction_must_keep_all_references_attachments_and_extra_accounts() {
+        let reference = |number: &str| format!(
+            "<cac:BillingReference><cac:InvoiceDocumentReference><cbc:ID>{number}</cbc:ID></cac:InvoiceDocumentReference></cac:BillingReference>"
+        );
+        let original = EXPECTED.replace(
+            "<cac:AccountingSupplierParty>",
+            &format!("{}{}<cac:AdditionalDocumentReference><cbc:ID>Proof</cbc:ID></cac:AdditionalDocumentReference><cac:AccountingSupplierParty>",
+                reference("ADV-1"), reference("ADV-2")),
+        ).replace(
+            "<cac:TaxTotal>",
+            "<cac:PaymentMeans><cac:PayeeFinancialAccount><cbc:ID>SK2</cbc:ID></cac:PayeeFinancialAccount></cac:PaymentMeans><cac:TaxTotal>",
+        );
+        let after = original.replace(">380<", ">384<").replace("FA-2027-0001", "OP-1")
+            .replacen("<cac:BillingReference>", &format!("{}<cac:BillingReference>", reference("FA-2027-0001")), 1);
+        let issued = xml::parse(&original).unwrap();
+        let matches = |s: &str| matches_original(Node(&xml::parse(s).unwrap()), Node(&issued));
+        assert!(matches(&after));
+        for stale in [
+            after.replace(&reference("ADV-1"), ""),
+            after.replace("ADV-2", "ADV-3"),
+            after.replace("Proof", "Other"),
+            after.replace("SK2", "SK3"),
+            after.replace("Consulting", "Unrequested edit"),
+            after.replace(">10</cbc:InvoicedQuantity>", ">9</cbc:InvoicedQuantity>"),
+        ] {
+            assert_ne!(stale, after);
+            assert!(!matches(&stale));
+        }
     }
 
     #[test]

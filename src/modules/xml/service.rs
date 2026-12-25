@@ -15,8 +15,8 @@ use super::path::Path;
 use super::read::{Misfits, extract, parse};
 use super::storage::{self, Catalog};
 use super::mapping::Mapping;
-pub(crate) use super::template::Template;
-use super::write::render;
+pub(crate) use super::template::{Element, Template, Value};
+pub(crate) use super::write::{Record, render};
 use crate::db::DatabaseContext;
 use crate::search::IndexCommand;
 use crate::table_definition::operations::post_table_definition::{
@@ -154,6 +154,8 @@ pub(crate) async fn export_record_on(
 
 pub(crate) struct ExportedRecord {
     pub xml: String,
+    /// Before explicitly requested changes, for comparison to archived source data.
+    pub unmodified: Option<String>,
     pub table_id: i64,
     pub linked_repeats: std::collections::BTreeSet<(i64, Option<i64>)>,
 }
@@ -186,9 +188,14 @@ async fn render_record_on(
     template: &Template,
     record_id: i64,
 ) -> Result<ExportedRecord, Status> {
-    let loaded = data::load_record(connection, template, record_id).await?;
+    let mut loaded = data::load_record(connection, template, record_id).await?;
+    let (xml, unmodified) = match crate::modules::einvoicing::correction_export(template, &mut loaded.record)? {
+        Some(projected) => projected,
+        None => (render(template, &loaded.record)?, None),
+    };
     Ok(ExportedRecord {
-        xml: render(template, &loaded.record)?,
+        xml,
+        unmodified,
         table_id: template.scopes[0].table_id,
         linked_repeats: loaded.linked_repeats,
     })
@@ -202,9 +209,9 @@ pub(crate) async fn export(
 ) -> Result<String, Status> {
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     require_enabled(&mut tx, profile).await?;
-    let loaded = data::load_record(&mut tx, template, record_id).await?;
+    let exported = render_record_on(&mut tx, template, record_id).await?;
     tx.rollback().await.map_err(crate::error::internal)?;
-    render(template, &loaded.record)
+    Ok(exported.xml)
 }
 
 fn imported(template: &Template, inserted: &data::Inserted) -> api::ImportedXmlRecord {

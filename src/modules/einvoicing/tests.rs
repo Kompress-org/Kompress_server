@@ -601,7 +601,7 @@ pub(super) mod database {
             "einvoice_credit_note_references" => Some("Credit note"),
             "einvoice_accounts" => Some("Invoice"),
             "einvoice_credit_note_accounts" => Some("Credit note"),
-            "einvoice_correction_accounts" => Some("Correction"),
+            "einvoice_correction_accounts" | "einvoice_correction_items" => Some("Correction"),
             "einvoice_adjustments" => Some("Invoice"),
             "einvoice_line_adjustments" => Some("Line"),
             "einvoice_credit_note_adjustments" => Some("Credit note"),
@@ -1048,6 +1048,12 @@ pub(super) mod database {
             ("IBAN", "text"),
             ("Account name", "text"),
             ("Payment provider ID", "text"),
+            ("Replaces IBAN", "text"),
+        ]).await;
+        create_table(db, "einvoice_correction_items", &[
+            ("Correction", "link(einvoice_corrections)"),
+            ("Line ID", "text"),
+            ("Corrected item name", "text"),
         ]).await;
         create_table(db, "einvoice_adjustments", &[
             ("Invoice", "link(einvoices)"),

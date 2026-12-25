@@ -73,5 +73,8 @@ pub(super) fn extend(mut mapping: Mapping) -> Mapping {
     products::add(&mut mapping, doc);
     rounding::add(&mut mapping, doc);
     adjustments::add(&mut mapping, doc);
+    if doc == Document::Correction {
+        corrections::extend(&mut mapping);
+    }
     mapping
 }

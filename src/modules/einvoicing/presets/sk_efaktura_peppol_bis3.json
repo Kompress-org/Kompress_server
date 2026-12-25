@@ -359,6 +359,10 @@
           {
             "prefix": "cbc",
             "uri": "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
+          },
+          {
+            "prefix": "fix",
+            "uri": "urn:kompress:einvoicing:correction:1"
           }
         ],
         "nodes": [
@@ -431,6 +435,33 @@
             "path": "cac:BillingReference/cac:InvoiceDocumentReference/cbc:IssueDate"
           },
           {
+            "column": "Original invoice number",
+            "direction": "export",
+            "path": "cac:BillingReference[2]/cac:InvoiceDocumentReference/cbc:ID",
+            "via_column": "Original invoice"
+          },
+          {
+            "column": "Original issue date",
+            "direction": "export",
+            "path": "cac:BillingReference[2]/cac:InvoiceDocumentReference/cbc:IssueDate",
+            "via_column": "Original invoice"
+          },
+          {
+            "column": "Invoice",
+            "direction": "export",
+            "path": "cac:BillingReference[3]",
+            "repeat_table": "einvoice_references",
+            "via_column": "Original invoice"
+          },
+          {
+            "column": "Original invoice number",
+            "path": "cac:BillingReference[3]/cac:InvoiceDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Original issue date",
+            "path": "cac:BillingReference[3]/cac:InvoiceDocumentReference/cbc:IssueDate"
+          },
+          {
             "column": "Delivery note",
             "path": "cac:DespatchDocumentReference/cbc:ID"
           },
@@ -445,6 +476,41 @@
           {
             "column": "Contract reference",
             "path": "cac:ContractDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Invoice",
+            "direction": "export",
+            "path": "fix:Attachments/cac:AdditionalDocumentReference",
+            "repeat_table": "einvoice_attachments",
+            "via_column": "Original invoice"
+          },
+          {
+            "column": "Document ID",
+            "path": "fix:Attachments/cac:AdditionalDocumentReference/cbc:ID"
+          },
+          {
+            "column": "Document type code",
+            "path": "fix:Attachments/cac:AdditionalDocumentReference/cbc:DocumentTypeCode"
+          },
+          {
+            "column": "Description",
+            "path": "fix:Attachments/cac:AdditionalDocumentReference/cbc:DocumentDescription"
+          },
+          {
+            "column": "Content",
+            "path": "fix:Attachments/cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject"
+          },
+          {
+            "column": "MIME type",
+            "path": "fix:Attachments/cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@mimeCode"
+          },
+          {
+            "column": "File name",
+            "path": "fix:Attachments/cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@filename"
+          },
+          {
+            "column": "URI",
+            "path": "fix:Attachments/cac:AdditionalDocumentReference/cac:Attachment/cac:ExternalReference/cbc:URI"
           },
           {
             "column": "Correction",
@@ -711,6 +777,33 @@
             "path": "cac:PaymentMeans/cac:PaymentMandate/cac:PayerFinancialAccount/cbc:ID"
           },
           {
+            "column": "Invoice",
+            "direction": "export",
+            "path": "fix:Accounts/cac:PaymentMeans",
+            "repeat_table": "einvoice_accounts",
+            "via_column": "Original invoice"
+          },
+          {
+            "column": "Payment means",
+            "path": "fix:Accounts/cac:PaymentMeans/cbc:PaymentMeansCode"
+          },
+          {
+            "column": "Payment ID",
+            "path": "fix:Accounts/cac:PaymentMeans/cbc:PaymentID"
+          },
+          {
+            "column": "IBAN",
+            "path": "fix:Accounts/cac:PaymentMeans/cac:PayeeFinancialAccount/cbc:ID"
+          },
+          {
+            "column": "Account name",
+            "path": "fix:Accounts/cac:PaymentMeans/cac:PayeeFinancialAccount/cbc:Name"
+          },
+          {
+            "column": "Payment provider ID",
+            "path": "fix:Accounts/cac:PaymentMeans/cac:PayeeFinancialAccount/cac:FinancialInstitutionBranch/cbc:ID"
+          },
+          {
             "column": "Correction",
             "direction": "export",
             "path": "cac:PaymentMeans[2]",
@@ -735,6 +828,10 @@
           {
             "column": "Payment provider ID",
             "path": "cac:PaymentMeans[2]/cac:PayeeFinancialAccount/cac:FinancialInstitutionBranch/cbc:ID"
+          },
+          {
+            "column": "Replaces IBAN",
+            "path": "cac:PaymentMeans[2]/fix:ReplacesIBAN"
           },
           {
             "column": "Payment terms",
@@ -1086,6 +1183,20 @@
             "direction": "export",
             "path": "cac:InvoiceLine/cac:Price/cbc:BaseQuantity/@unitCode",
             "value": "C62"
+          },
+          {
+            "column": "Correction",
+            "direction": "export",
+            "path": "fix:Item",
+            "repeat_table": "einvoice_correction_items"
+          },
+          {
+            "column": "Line ID",
+            "path": "fix:Item/fix:LineID"
+          },
+          {
+            "column": "Corrected item name",
+            "path": "fix:Item/fix:Name"
           }
         ],
         "root": "Invoice",
@@ -4316,6 +4427,10 @@
         {
           "field_type": "text",
           "name": "Payment provider ID"
+        },
+        {
+          "field_type": "text",
+          "name": "Replaces IBAN"
         }
       ],
       "lifecycle_policy": {
@@ -4364,6 +4479,27 @@
         "owner_link_column": "Correction"
       },
       "name": "einvoice_correction_attachments"
+    },
+    {
+      "columns": [
+        {
+          "field_type": "link(einvoice_corrections)",
+          "name": "Correction"
+        },
+        {
+          "field_type": "text",
+          "name": "Line ID"
+        },
+        {
+          "field_type": "text",
+          "name": "Corrected item name"
+        }
+      ],
+      "lifecycle_policy": {
+        "on_profile_approval": "seal_all_rows",
+        "owner_link_column": "Correction"
+      },
+      "name": "einvoice_correction_items"
     },
     {
       "columns": [

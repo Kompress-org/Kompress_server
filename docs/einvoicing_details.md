@@ -9,6 +9,8 @@ populate them from your sales orders.
 
 Add a row to `einvoice_lines`. Pick **Invoice** and the **VAT row** for
 the same invoice. Enter **Item**, **Quantity**, **Unit** and **Unit price**.
+For an exemption, you can give the applicable **Exemption reason code**
+alongside the **Exemption reason** on the VAT row.
 **Price base quantity** defaults to 1. For a price of 12.00 EUR per 100
 pieces, set the base to 100. A quantity of 25 then costs 3.00 EUR before
 discounts and VAT. Use the same unit for the price and quantity. The
@@ -73,7 +75,7 @@ For a previously taxed payment, use the [advance procedure](einvoicing_advances.
   Give each row its own payment means and account. A credit note can have
   optional refund instructions and a due date.
 - For a card, select the appropriate payment means and enter **Card network
-  ID** and **Card last four digits**. A mask such as `**** 1234` is accepted.
+  ID** and **Card last 4 to 6 digits**. A mask such as `**** 1234` is accepted.
   Never enter a full card number. For direct debit use **Mandate reference**
   and **Debited account**. Enter the bank-assigned **SEPA creditor ID**
   for SEPA direct debit. Clear unrelated account fields when switching methods.
@@ -101,11 +103,25 @@ Create an `einvoice_corrections` row for an accepted invoice. Give it a new
 number and issue date and select **Original invoice**. Correct copied values
 such as the party's legal name, registration or VAT ID, address, contacts,
 order, delivery, dates, terms or payment instructions. Include **Tax point
-date** when delivery and issue dates differ. Add any supporting documents
-or extra bank accounts to the correction's own child tables.
+date** when delivery and issue dates differ.
+
+The correction names the original invoice first, then carries forward its
+preceding references, including settled advances. It keeps the original
+supporting documents and additional bank accounts. Add only new documents
+in `einvoice_correction_attachments`, each with a distinct document ID and
+file name. Edit the primary account on the correction header. To add an
+account, create an `einvoice_correction_accounts` row. To replace one
+additional account, put its old IBAN in **Replaces IBAN** and enter the
+complete new payment instructions on that row, including its **IBAN**.
+
+To fix an item name, add an `einvoice_correction_items` row. Select
+**Correction**, enter the **Line ID** from the issued invoice and the
+**Corrected item name**. For example, enter `2` and `Travel to Bratislava`
+to correct just the item name on line 2. Add one row per changed line.
+Each ID must identify exactly one original line.
 
 The 384 correction reuses the original lines, quantities, prices, VAT rows
 and adjustments. The copied totals, prepayments and rounding stay locked.
-The correction does not rename individual items. Use the credit or debit
-workflow for changes to quantities or money. **Check** the correction and
-review its link to the original before sending.
+Use the credit or debit workflow for changes to quantities or money.
+**Check** compares the source data with the accepted invoice. Review the
+corrected XML, including the references and payment accounts, before sending.

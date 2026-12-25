@@ -22,6 +22,7 @@ use common::proto::kompress::tables_data::{RecordDelivery, RowFreezeState};
 
 mod advances;
 mod correction;
+pub(crate) use correction::correction_export;
 
 /// The profile's schema id, if both this module and XML are enabled for it.
 pub(crate) async fn require_enabled(
@@ -219,7 +220,7 @@ async fn prepare(
     let source_table_ids: Vec<_> = template.scopes.iter().flat_map(|scope| {
         std::iter::once(scope.table_id).chain(scope.linked.iter().map(|(_, table)| table.id))
     }).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
-    let xml::service::ExportedRecord { xml, table_id, linked_repeats } =
+    let xml::service::ExportedRecord { xml, unmodified, table_id, linked_repeats } =
         xml::service::export_template_on(tx, schema_id, &template, record_id).await?;
     let (document, mut checked) = review::validate(&channel, &format, &xml, today)?;
     let advances = advances::plan(tx, schema_id, &channel, record_id, &document, &mut checked.issues).await?;
@@ -237,7 +238,8 @@ async fn prepare(
             break;
         };
         if original == Some(table) {
-            correction::compare(tx, schema_id, id, &document, &mut checked.issues).await?;
+            let before = unmodified.as_deref().map(xml::parse).transpose()?;
+            correction::compare(tx, schema_id, id, before.as_ref().unwrap_or(&document), &mut checked.issues).await?;
         }
     }
     delivery_readiness(&channel, &mut checked, Severity::Error);
