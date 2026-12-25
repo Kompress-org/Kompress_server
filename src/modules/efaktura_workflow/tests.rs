@@ -680,7 +680,7 @@ async fn deposit(s: &grpc::Service, w: &Writer, p: &str) {
         .unwrap();
     assert_ne!(
         need(&renamed.orders).unwrap().name,
-        need(&settings.orders).unwrap().name
+        need(&setup.orders).unwrap().name
     );
     let settings = &renamed;
     let catalog = Catalog::load(&mut conn, p).await.unwrap();

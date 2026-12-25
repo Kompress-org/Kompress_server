@@ -157,8 +157,18 @@ pub(super) async fn install(
             kind: kind.into(),
             name: name.clone(),
         });
-        let exists:bool=sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM post_templates WHERE schema_id = $1 AND target_table_id = $2 AND name = $3 AND NOT deleted)")
-            .bind(schema).bind(target).bind(&name).fetch_one(b.connection()).await.map_err(crate::error::database)?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM post_templates
+                WHERE schema_id = $1 AND target_table_id = $2 AND name = $3 AND NOT deleted
+            )",
+        )
+        .bind(schema)
+        .bind(target)
+        .bind(&name)
+        .fetch_one(b.connection())
+        .await
+        .map_err(crate::error::database)?;
         if exists {
             continue;
         }
