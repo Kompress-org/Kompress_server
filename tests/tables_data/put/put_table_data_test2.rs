@@ -46,6 +46,7 @@ async fn create_data_type_test_table(
             TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, child_reference: None, accounting: None, exchange_rate: None, row_currency: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_money".into(), field_type: "numeric".into(), currency: String::new(),},
             TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, child_reference: None, accounting: None, exchange_rate: None, row_currency: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_decimal".into(), field_type: "numeric".into(), currency: String::new(),},
         ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -72,6 +73,7 @@ async fn create_financial_table(
             TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, child_reference: None, accounting: None, exchange_rate: None, row_currency: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "price".into(), field_type: "numeric".into(), currency: String::new(),},
             TableColumnDefinition { link_mode: 0, ledger_postings: Vec::new(), unique: false, linked_value: None, child_reference: None, accounting: None, exchange_rate: None, row_currency: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "rate".into(), field_type: "numeric".into(), currency: String::new(),},
         ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };

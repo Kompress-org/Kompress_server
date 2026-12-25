@@ -18,7 +18,7 @@ use crate::table_definition::operations::{
     reset_my_carry_rules, set_carry_rules, set_column_form_visibility,
     set_column_ledger_postings,
     set_column_option_aliases_for_actor, set_column_presentation_for_actor, set_column_required, set_column_unique,
-    set_my_carry_rules, set_row_display_columns, set_table_indexes,
+    set_my_carry_rules, set_row_display_columns, set_table_indexes, set_table_unique_groups,
 };
 use common::proto::kompress::{
     carry_rules::{
@@ -47,7 +47,7 @@ use common::proto::kompress::{
         SetColumnPresentationResponse, SetColumnRequiredRequest, SetColumnRequiredResponse,
         SetColumnUniqueRequest, SetColumnUniqueResponse,
         SetModuleConfigurationRequest, SetRowDisplayColumnsRequest, SetRowDisplayColumnsResponse,
-        SetTableIndexesRequest, SetTableIndexesResponse, TableDefinitionResponse,
+        SetTableIndexesRequest, SetTableIndexesResponse, SetTableUniqueGroupsRequest, SetTableUniqueGroupsResponse, TableDefinitionResponse,
         SetTableLifecyclePolicyRequest, SetTableLifecyclePolicyResponse,
         SetTableQrInputConfigRequest, SetTableQrInputConfigResponse,
         table_definition_server::TableDefinition,
@@ -335,6 +335,15 @@ impl TableDefinition for TableDefinitionService {
     ) -> Result<Response<SetTableIndexesResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let response = set_table_indexes(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn set_table_unique_groups(
+        &self,
+        request: Request<SetTableUniqueGroupsRequest>,
+    ) -> Result<Response<SetTableUniqueGroupsResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let response = set_table_unique_groups(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 

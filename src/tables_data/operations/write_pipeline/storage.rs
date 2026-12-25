@@ -289,7 +289,7 @@ fn storage_error(
         return status;
     }
     if let Some(status) = dangling_link_status(&error, &schema.mappings)
-        .or_else(|| duplicate_value_status(&error, table, &schema.mappings))
+        .or_else(|| duplicate_value_status(&error, table, &schema.mappings, &schema.unique_groups))
         .or_else(|| capabilities::registry().storage_error(&error, module_state))
     {
         return status;

@@ -20,6 +20,7 @@ pub(crate) struct TableContract {
     pub root_table: Option<String>,
     pub columns_json: Value,
     pub indexes_json: Value,
+    pub unique_groups: Vec<common::proto::kompress::table_definition::UniqueGroup>,
     pub row_display_columns: Vec<String>,
     pub default_currency: Option<String>,
     pub columns: Vec<ColumnContract>,

@@ -23,6 +23,8 @@ pub mod set_column_required;
 pub mod set_column_unique;
 pub mod set_row_display_columns;
 pub mod set_table_indexes;
+pub mod unique_groups;
+pub use unique_groups::set_table_unique_groups;
 mod table_group;
 
 pub use crate::documents::table_definition::{

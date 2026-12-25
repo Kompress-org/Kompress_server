@@ -43,6 +43,7 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: DatabaseCont
             field_type: "text".into(),
             currency: String::new(),
         }],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -73,6 +74,7 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: DatabaseCont
             currency: String::new(),
         },
     ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };

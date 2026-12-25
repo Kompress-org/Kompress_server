@@ -381,6 +381,11 @@ async fn execute_copy_profile(
             &virtual_columns,
         )
         .await?;
+        let groups = super::unique_groups::load(tx, table.id).await?;
+        if !groups.is_empty() {
+            super::unique_groups::replace(tx, table_id_map[&table.id], target_profile_name,
+                &table.table_name, groups).await?;
+        }
     }
 
     copy_validation_rules(tx, &table_id_map).await?;

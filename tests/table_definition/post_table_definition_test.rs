@@ -59,6 +59,7 @@ async fn pool_with_preexisting_table(#[future] pool: DatabaseContext) -> Databas
             field_type: "text".into(),
             currency: String::new(),
         }],
+        unique_groups: Vec::new(),
         indexes: vec!["customer_name".into()],
         row_display_columns: vec!["customer_name".to_string()],
     };
@@ -236,6 +237,7 @@ async fn test_create_table_success(#[future] pool: DatabaseContext) {
                 currency: String::new(),
             },
         ],
+        unique_groups: Vec::new(),
         indexes: vec!["invoice_number".into()],
         row_display_columns: vec!["invoice_number".to_string()],
     };
@@ -316,6 +318,7 @@ async fn test_create_table_with_link(#[future] pool_with_preexisting_table: Data
             boolean_ledger: 0,
             currency: String::new(),
         }],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -682,6 +685,7 @@ async fn accounting_table_rejects_user_account_column(#[future] pool: DatabaseCo
                 currency: String::new(),
             },
         ],
+        unique_groups: Vec::new(),
         indexes: vec![],
         row_display_columns: vec![],
     };

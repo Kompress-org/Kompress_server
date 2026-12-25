@@ -21,7 +21,7 @@ pub use operations::{
     reset_module_defaults, reset_my_carry_rules, set_carry_rules, set_column_form_visibility,
     set_column_ledger_postings, set_column_option_aliases, set_column_presentation,
     set_column_required, set_column_unique,
-    set_my_carry_rules, set_row_display_columns, set_table_indexes,
+    set_my_carry_rules, set_row_display_columns, set_table_indexes, set_table_unique_groups,
 };
 pub use repo::{TableDefRow, get_table_definition};
 pub use lifecycle_policy::{
