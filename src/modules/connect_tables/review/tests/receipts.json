@@ -34,7 +34,7 @@
         },
         {
           "key": "card", "table": {"name": "review_cards"}, "can_create": true,
-          "reached_by": {"table": {"name": "prijem"}, "name": "Card"},
+          "reached_by": {"table": {"name": "review_receipts"}, "name": "Card"},
           "pairs": [
             {"column": {"name": "Item"}, "value": {"kind": {"Row": "item"}}},
             {"column": {"name": "Firm"}, "value": {"kind": {"Row": "firm"}}},
@@ -42,7 +42,7 @@
           ]
         },
         {
-          "key": "receipt", "table": {"name": "prijem"}, "can_create": true,
+          "key": "receipt", "table": {"name": "review_receipts"}, "can_create": true,
           "pairs": [
             {"column": {"name": "Card"}, "value": {"kind": {"Row": "card"}}},
             {"column": {"name": "Quantity"}, "value": {"kind": {"Multiply": {

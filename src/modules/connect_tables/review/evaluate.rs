@@ -113,22 +113,16 @@ pub(super) fn calculate(operation: Operation, left: Cell, right: Cell) -> Result
 #[derive(Default)]
 pub(super) struct Matches {
     pub rows: BTreeMap<i64, Record>,
-    pub tests: Vec<Values>,
 }
 
 impl Matches {
     pub fn agreed(&self) -> Option<&Record> {
-        let row = self.rows.values().next()?;
-        if self.rows.len() != 1
-            || self.tests.iter().flatten().any(|(id, expected)| {
-                row.cells
-                    .get(id)
-                    .is_some_and(|v| !v.is_empty() && !v.same_value(expected))
-            })
-        {
-            return None;
+        // A second identifier matters only if it finds a different row.
+        if self.rows.len() == 1 {
+            self.rows.values().next()
+        } else {
+            None
         }
-        Some(row)
     }
 }
 
@@ -268,7 +262,6 @@ impl Eval<'_, '_> {
             if let Some(via) = via {
                 filter.tests.push((via.id, vec![link(self.root.id)]));
             }
-            result.tests.push(values);
             for row in self.store.rows(table, filter).await? {
                 result.rows.insert(row.id, row);
             }

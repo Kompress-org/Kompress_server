@@ -121,7 +121,7 @@ impl Fixture {
             table(
                 &db,
                 profile,
-                "prijem",
+                "review_receipts",
                 &[("Quantity", "numeric"), ("Card", "link(review_cards)")],
             )
             .await;
@@ -205,7 +205,7 @@ impl Fixture {
             .await;
         self.insert(
             YEAR,
-            "prijem",
+            "review_receipts",
             &[
                 ("Card", link(card)),
                 ("Quantity", Cell::Decimal(quantity.into())),
@@ -245,7 +245,7 @@ impl Fixture {
             &self.api.db,
             rows::GetTableDataRequest {
                 profile_name: YEAR.into(),
-                table_name: "prijem".into(),
+                table_name: "review_receipts".into(),
                 id,
             },
         )

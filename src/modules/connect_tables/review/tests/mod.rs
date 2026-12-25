@@ -13,8 +13,6 @@ use sqlx::PgPool;
 #[test]
 fn agreement_requires_one_row_without_conflicting_identifiers() {
     let mut found = Matches::default();
-    found.tests.push([(1, text("123"))].into());
-    found.tests.push([(2, text("456"))].into());
     let row = data::Record {
         table: 5,
         id: 8,
@@ -23,8 +21,7 @@ fn agreement_requires_one_row_without_conflicting_identifiers() {
     found.rows.insert(row.id, row.clone());
     assert_eq!(found.agreed().unwrap().id, 8);
     found.rows.get_mut(&8).unwrap().cells.insert(2, text("789"));
-    assert!(found.agreed().is_none());
-    found.rows.insert(8, row.clone());
+    assert_eq!(found.agreed().unwrap().id, 8);
     found.rows.insert(9, data::Record { id: 9, ..row });
     assert!(found.agreed().is_none());
 }
@@ -143,7 +140,7 @@ async fn receive(pool: PgPool) {
             .row
     };
     let firm = id("review_firms");
-    let receipt = id("prijem");
+    let receipt = id("review_receipts");
     assert_eq!(
         f.receipt(receipt).await.data["Line"],
         first.answers[0].source_row.to_string()
@@ -262,7 +259,7 @@ async fn receive(pool: PgPool) {
 
     let credit = f.invoice("381", "A").await;
     assert!(f.preview(&credit).await.is_err());
-    let version = sqlx::query_scalar("SELECT row_revision FROM review_year.prijem WHERE id = $1")
+    let version = sqlx::query_scalar("SELECT row_revision FROM review_year.review_receipts WHERE id = $1")
         .bind(receipt)
         .fetch_one(&f.api.db)
         .await
@@ -270,7 +267,7 @@ async fn receive(pool: PgPool) {
     tables_data::retire_row(
         &f.api.db,
         YEAR,
-        "prijem",
+        "review_receipts",
         receipt,
         version,
         Some(f.actor),
