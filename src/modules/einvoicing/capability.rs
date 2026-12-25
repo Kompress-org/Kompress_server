@@ -37,7 +37,7 @@ impl Capability for EinvoicingCapability {
         Some(sqlx::migrate!("./migrations/modules/einvoicing"))
     }
 
-    /// The inbox, where the XML stays in the API, and the received tables.
+    /// Only inbox metadata is exposed. The original XML stays in the API.
     fn tables(&self) -> Vec<ExposedTable> {
         vec![
             ExposedTable::shared(super::RECEIVED_TABLE)
@@ -54,35 +54,10 @@ impl Capability for EinvoicingCapability {
                 .display_by("provider_document_id")
                 .created_at("received_at"),
         ]
-        .into_iter()
-        .chain(super::received::declarations())
-        .collect()
     }
 
     fn reserved_tables(&self) -> &'static [&'static str] {
-        super::received::RESERVED
-    }
-
-    /// The received tables take rows through the catalog only while the
-    /// module is on.
-    fn row_write_tables(&self) -> &'static [&'static str] {
-        &super::received::RESERVED[1..]
-    }
-
-    fn storage_error(
-        &self,
-        error: &sqlx::Error,
-        _state: Option<&Self::WriteState>,
-    ) -> Option<Status> {
-        let error = error.as_database_error()?;
-        (error.code().as_deref() == Some("23505")
-            && error.constraint() == Some(super::received::DOCUMENT_KEY))
-        .then(|| {
-            crate::i18n::status(
-                tonic::Code::AlreadyExists,
-                "server-27d1d4b6dceb",
-            )
-        })
+        &[super::RECEIVED_TABLE]
     }
 
     fn profile_blueprint(&self) -> Option<Self::ProfileBlueprint> {
@@ -96,14 +71,6 @@ impl Capability for EinvoicingCapability {
         context: &crate::capabilities::contracts::ProfileCopyContext<'_>,
     ) -> Result<(), Status> {
         super::blueprint::copy(tx, phase, context).await
-    }
-
-    async fn enabled(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        context: ModuleContext<'_>,
-    ) -> Result<(), Status> {
-        super::received::install(tx, context).await
     }
 
     async fn validate_deactivation(

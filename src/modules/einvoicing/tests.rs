@@ -200,7 +200,7 @@ pub(super) mod database {
         format
     }
 
-    const RECEIVED: &str = "inbox_invoices";
+    const RECEIVED: &str = "received_invoices";
     const RECEIVED_INVOICE: &str = "Peppol invoice (received)";
     const RECEIVED_CREDIT_NOTE: &str = "Peppol credit note (received)";
 
@@ -296,6 +296,22 @@ pub(super) mod database {
         channel.layouts[0].type_codes.push("261".into());
         assert!(service::put_channel(&db, channel).await.is_err());
         assert_eq!(service::list_channels(&db, PROFILE).await.unwrap()[0].layouts, layouts());
+    }
+
+    async fn matching_ids(db: &DatabaseContext, table: &str, alias: &str, value: &str) -> Vec<i64> {
+        use crate::catalog::shared::{column_mapping, schema_qualifier::quote_identifier, table_resolution, table_source};
+        let id = table_resolution::resolve_visible_table(db, PROFILE, table).await.unwrap().table_definition_id;
+        let columns = column_mapping::load_table_column_mappings(db, id, &[]).await.unwrap();
+        let column = columns.iter().find(|column| column.display_name == alias).unwrap();
+        let source = table_source::load(&**db, id).await.unwrap();
+        let field = quote_identifier(&column.physical_name);
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT id FROM {} WHERE NOT deleted AND {field}::text = $1 ORDER BY id", source.read_sql()
+        ))).bind(value).fetch_all(&**db).await.unwrap()
+    }
+
+    async fn child_ids(db: &DatabaseContext, table: &str, link: &str, parent: i64) -> Vec<i64> {
+        matching_ids(db, table, link, &parent.to_string()).await
     }
 
     async fn values(db: &DatabaseContext, profile: &str, table: &str, id: i64, names: &[&str]) -> Vec<String> {
@@ -2300,20 +2316,22 @@ pub(super) mod database {
         assert!(invoice_in.record_id.is_some());
         // The invoice and the credit note are rows in the received tables. The
         // misdirected document is only kept.
-        let rows: Vec<(String, String, String, i64)> = sqlx::query_as(
-            "SELECT e.provider_document_id, i.number, k.error,
-                    (SELECT count(*) FROM invoice_lines l WHERE l.invoice_id = i.id)
-             FROM e_inbox e JOIN xml_imports k ON k.id = e.import_id JOIN inbox_invoices i ON i.id = k.record_id
-             WHERE e.schema_id = $1 ORDER BY e.provider_document_id",
-        )
-        .bind(schema_id).fetch_all(&pool).await.unwrap();
-        assert_eq!(rows, [
-            ("in-1".into(), "FA-2027-0001".into(), String::new(), 2),
-            ("in-2".into(), "CN-7".into(), String::new(), 1),
-        ]);
-        let counts: (i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM inbox_invoices), (SELECT count(*) FROM xml_imports)")
-            .fetch_one(&pool).await.unwrap();
-        assert_eq!(counts, (2, 3));
+        let rows: Vec<(String, i64, String)> = sqlx::query_as(
+            "SELECT e.provider_document_id, k.record_id, k.error
+             FROM e_inbox e JOIN xml_imports k ON k.id = e.import_id
+             WHERE e.schema_id = $1 AND k.record_id IS NOT NULL ORDER BY e.provider_document_id",
+        ).bind(schema_id).fetch_all(&pool).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        for ((provider_id, id, error), (expected, number, lines)) in rows.into_iter().zip([
+            ("in-1", "FA-2027-0001", 2), ("in-2", "CN-7", 1),
+        ]) {
+            assert_eq!(provider_id, expected);
+            assert!(error.is_empty());
+            assert_eq!(values(&db, PROFILE, RECEIVED, id, &["Number"]).await, [number]);
+            assert_eq!(child_ids(&db, "received_lines", "Invoice", id).await.len(), lines);
+        }
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM xml_imports").fetch_one(&pool).await.unwrap();
+        assert_eq!(count, 3);
         assert!(
             !seen
                 .lock()
@@ -2793,133 +2811,20 @@ pub(super) mod database {
   </cac:CreditNoteLine>
 </CreditNote>"#;
 
-    /// Switching the module on shows its received tables by readable names
-    /// and adds their mappings; switching it off and on again keeps what the
-    /// user changed, and a mapping added again uses the user's names.
     #[sqlx::test(migrations = false)]
-    async fn switching_the_module_on_creates_the_received_tables(pool: sqlx::PgPool) {
-        use crate::modules::xml::service as xml_service;
-
+    async fn enabling_the_module_only_exposes_inbox_metadata(pool: sqlx::PgPool) {
         let (db, _) = setup(&pool, &["xml", "einvoicing", "legal_archive"]).await;
         let tables: Vec<String> = sqlx::query_scalar(
             "SELECT definition.table_name FROM active_table_definitions definition
              JOIN schemas profile ON profile.id = definition.schema_id
              JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-             WHERE profile.name = $1 AND binding.owner_module = 'einvoicing'
-             ORDER BY definition.table_name",
-        )
-        .bind(PROFILE)
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-        assert_eq!(
-            tables,
-            [
-                "attachments",
-                "e_inbox",
-                "inbox_invoices",
-                "invoice_charges",
-                "invoice_lines",
-                "invoice_payments",
-                "invoice_refs",
-                "line_charges",
-                "line_classes",
-                "line_properties",
-                "seller_ids",
-                "seller_tax_ids",
-                "tax_totals",
-                "vat_breakdown",
-            ]
-        );
-        let mut names = xml_service::list_mappings(&db, PROFILE)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|mapping| mapping.name)
-            .collect::<Vec<_>>();
-        names.sort();
-        assert_eq!(names, [RECEIVED_CREDIT_NOTE, RECEIVED_INVOICE]);
-        let mut changed = xml_service::get_mapping(&db, PROFILE, RECEIVED_INVOICE)
-            .await
-            .unwrap();
-        assert_eq!(changed.table_name, RECEIVED);
-        changed.nodes.truncate(3);
-        xml_service::put_mapping(&db, changed).await.unwrap();
-        let (table_id, row_version): (i64, i64) = sqlx::query_as(
-            "SELECT id, row_revision FROM active_table_definitions WHERE table_name = $1",
-        )
-        .bind(RECEIVED)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        let columns: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT id, display_name FROM table_definition_columns
-             WHERE table_definition_id = $1 ORDER BY ordinal",
-        )
-        .bind(table_id)
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-        assert!(
-            columns.iter().any(|(_, name)| name == "Buyer VAT ID"),
-            "{columns:?}"
-        );
-        crate::table_definition::set_column_presentation(
-            &db,
-            td::SetColumnPresentationRequest {
-                profile_name: PROFILE.into(),
-                table_name: RECEIVED.into(),
-                columns: columns
-                    .into_iter()
-                    .map(|(column_id, name)| td::ColumnPresentation {
-                        column_id,
-                        alias: if name == "Issue date" {
-                            "Datum vystavenia".into()
-                        } else {
-                            name
-                        },
-                    })
-                    .collect(),
-                expected_row_version: row_version,
-            },
-        )
-        .await
-        .unwrap();
-        xml_service::delete_mapping(&db, PROFILE, RECEIVED_CREDIT_NOTE)
-            .await
-            .unwrap();
-
-        let configure = |modules: &[&str]| {
-            crate::capabilities::runtime::configuration::set_configuration(
-                &db,
-                td::SetModuleConfigurationRequest {
-                    scope: Some(td::ModuleScope {
-                        target: Some(td::module_scope::Target::ProfileName(PROFILE.into())),
-                    }),
-                    enabled_modules: modules.iter().map(|module| module.to_string()).collect(),
-                    ..Default::default()
-                },
-            )
-        };
-        let error = configure(&["xml", "einvoicing"]).await.unwrap_err();
-        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-        assert!(error.message().contains("einvoicing") && error.message().contains("legal_archive"));
-        configure(&["xml"]).await.unwrap();
-        configure(&["xml", "einvoicing", "legal_archive"]).await.unwrap();
-        let kept = xml_service::get_mapping(&db, PROFILE, RECEIVED_INVOICE)
-            .await
-            .unwrap();
-        assert_eq!(kept.nodes.len(), 3);
-        let credit_note = xml_service::get_mapping(&db, PROFILE, RECEIVED_CREDIT_NOTE)
-            .await
-            .unwrap();
-        assert_eq!(credit_note.root_element, "CreditNote");
-        let issue_date = credit_note
-            .nodes
-            .iter()
-            .find(|node| node.path == "cbc:IssueDate")
-            .unwrap();
-        assert_eq!(issue_date.column, "Datum vystavenia");
+             WHERE profile.name = $1 AND binding.owner_module = 'einvoicing'",
+        ).bind(PROFILE).fetch_all(&pool).await.unwrap();
+        assert_eq!(tables, ["e_inbox"]);
+        assert!(crate::modules::xml::service::template(&db, PROFILE, RECEIVED_INVOICE).await.is_err());
+        build_preset(&db).await;
+        let template = crate::modules::xml::service::template(&db, PROFILE, RECEIVED_INVOICE).await.unwrap();
+        assert_eq!(template.scopes[0].table_name, RECEIVED);
     }
 
     /// Every value of a full invoice and of a credit note lands in the
@@ -2977,19 +2882,19 @@ pub(super) mod database {
         );
         let ids = inserted(&invoice);
         for (table, rows) in [
-            ("inbox_invoices", 1),
-            ("invoice_refs", 2),
-            ("attachments", 2),
-            ("seller_ids", 2),
-            ("seller_tax_ids", 2),
-            ("invoice_payments", 2),
-            ("invoice_charges", 2),
-            ("tax_totals", 2),
-            ("vat_breakdown", 2),
-            ("invoice_lines", 2),
-            ("line_charges", 2),
-            ("line_classes", 2),
-            ("line_properties", 2),
+            ("received_invoices", 1),
+            ("received_references", 2),
+            ("received_attachments", 2),
+            ("received_seller_ids", 2),
+            ("received_seller_tax_ids", 2),
+            ("received_accounts", 2),
+            ("received_discounts", 2),
+            ("received_vat_totals", 2),
+            ("received_vat", 2),
+            ("received_lines", 2),
+            ("received_line_discounts", 2),
+            ("received_line_codes", 2),
+            ("received_line_properties", 2),
         ] {
             assert_eq!(ids[table].len(), rows, "{table}");
         }
@@ -2999,7 +2904,7 @@ pub(super) mod database {
             ("Currency code", "EUR"),
             ("Seller name", "Seller s.r.o."),
             ("Seller address line 3", "Gate B"),
-            ("Buyer VAT ID", "SK2020654321"),
+            ("Buyer vat id", "SK2020654321"),
             ("Payee name", "Factor"),
             ("Tax representative city", "Žilina"),
             ("Delivery country subdivision", "NR"),
@@ -3007,27 +2912,27 @@ pub(super) mod database {
         ] {
             assert_eq!(header[column], value, "{column}");
         }
-        let documents = &ids["attachments"];
-        let attachment = row("attachments", documents[1]).await;
+        let documents = &ids["received_attachments"];
+        let attachment = row("received_attachments", documents[1]).await;
         assert_eq!(attachment["MIME type"], "text/csv");
         assert_eq!(attachment["Content"], "aG91cnMsOAo=");
-        let tax_totals = &ids["tax_totals"];
+        let tax_totals = &ids["received_vat_totals"];
         assert_eq!(
-            row("tax_totals", tax_totals[1]).await["Currency"],
+            row("received_vat_totals", tax_totals[1]).await["Currency code"],
             "CZK"
         );
-        let exempt = row("vat_breakdown", ids["vat_breakdown"][1]).await;
+        let exempt = row("received_vat", ids["received_vat"][1]).await;
         assert_eq!(exempt["Exemption reason code"], "VATEX-EU-132");
-        assert_eq!(exempt["Tax total ID"], tax_totals[0].to_string());
+        assert_eq!(exempt["VAT total"], tax_totals[0].to_string());
         let property = row(
-            "line_properties",
-            ids["line_properties"][0],
+            "received_line_properties",
+            ids["received_line_properties"][0],
         )
         .await;
         assert_eq!(property["Value"], "Blue");
         assert_eq!(
-            property["Line ID"],
-            ids["invoice_lines"][0].to_string()
+            property["Line"],
+            ids["received_lines"][0].to_string()
         );
 
         // The same invoice again is refused and kept for review.
@@ -3047,11 +2952,11 @@ pub(super) mod database {
         );
         let ids = inserted(&credit_note);
         assert_eq!(row(RECEIVED, ids[RECEIVED][0]).await["Type code"], "381");
-        let line = row("invoice_lines", ids["invoice_lines"][0]).await;
+        let line = row("received_lines", ids["received_lines"][0]).await;
         assert_eq!(line["Item"], "Returned chair");
         let payment = row(
-            "invoice_payments",
-            ids["invoice_payments"][0],
+            "received_accounts",
+            ids["received_accounts"][0],
         )
         .await;
         assert!(!payment["Due date"].is_empty());

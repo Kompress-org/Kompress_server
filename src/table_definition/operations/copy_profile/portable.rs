@@ -756,6 +756,14 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
     let selected = crate::capabilities::registry().selected(&blueprint.modules)?;
     let mut module_tables = HashSet::new();
     for table in &blueprint.module_tables {
+        if table.module == crate::modules::einvoicing::ID
+            && table.table != crate::modules::einvoicing::RECEIVED_TABLE
+        {
+            return Err(Status::invalid_argument(format!(
+                "module_tables.{} contains settings for a former built-in received table. Move its aliases, display settings and validations to the corresponding ordinary table in a copy of the blueprint.",
+                table.table
+            )));
+        }
         let owner = crate::capabilities::runtime::TableOwner::try_from(table.module.as_str())?;
         if !selected.permits_table_owner(owner)
             || !module_tables.insert((&table.module, &table.table))

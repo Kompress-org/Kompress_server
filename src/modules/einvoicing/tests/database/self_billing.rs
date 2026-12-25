@@ -210,11 +210,11 @@ async fn seller_receives_self_billed_invoice_and_credit_without_swapping_legal_r
         assert!(doc.settled && doc.archive_id.is_some());
         assert_eq!(doc.sender_participant_id, "0245:2020654321");
         assert_eq!(doc.receiver_participant_id, "0245:2020123456");
-        let (code, contract, process, seller, buyer): (String, String, String, String, String) =
-            sqlx::query_as(
-                "SELECT type_code, specification_id, business_process, seller_electronic_address, buyer_electronic_address
-                 FROM inbox_invoices WHERE id = $1 AND schema_id = (SELECT id FROM schemas WHERE name = $2)",
-            ).bind(doc.record_id.unwrap()).bind(PROFILE).fetch_one(&pool).await.unwrap();
+        let [code, contract, process, seller, buyer]: [String; 5] = super::values(
+            &db, PROFILE, "received_invoices", doc.record_id.unwrap(), &[
+                "Type code", "Specification ID", "Business process", "Seller electronic address", "Buyer electronic address",
+            ],
+        ).await.try_into().unwrap();
         assert_eq!(
             code,
             if doc.provider_document_id == "sb-invoice" {

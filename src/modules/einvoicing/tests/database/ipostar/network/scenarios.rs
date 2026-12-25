@@ -96,11 +96,9 @@ impl Sandbox<'_> {
     }
 
     async fn count(&self, number: &str) -> i64 {
-        sqlx::query_scalar("SELECT count(*) FROM inbox_invoices WHERE number = $1")
-            .bind(number)
-            .fetch_one(&mut *self.db.acquire().await.unwrap())
-            .await
-            .unwrap()
+        crate::modules::einvoicing::tests::database::matching_ids(
+            self.db, "received_invoices", "Number", number,
+        ).await.len() as i64
     }
 
     async fn foreign(&self) {
