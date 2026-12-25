@@ -34,45 +34,13 @@ pub(in crate::modules::einvoicing) fn domestic_supplier(root: Node<'_>) -> bool 
         == Some("SK")
 }
 
-/// BT-111 is additional information in the accounting currency. The VAT
-/// breakdown and all payable amounts remain in the document currency.
+/// A Slovak supplier accounts for VAT in EUR. The validators check the totals.
 fn currency(root: Node<'_>, issues: &mut Vec<Issue>) {
-    let Ok(code) = root.value("DocumentCurrencyCode") else {
-        return;
-    };
-    let mut totals = root.children(CAC, "TaxTotal");
-    let primary = totals.next();
-    let secondary = totals.next();
-    if code == "EUR" {
-        if secondary.is_some() || root.children(CBC, "TaxCurrencyCode").next().is_some() {
-            issues.push(error(
-                "cbc:TaxCurrencyCode",
-                "Do not enter a separate VAT currency or VAT in EUR on an invoice already in EUR.",
-            ));
-        }
-        return;
-    }
-    let valid = root.value("TaxCurrencyCode").ok() == Some("EUR")
-        && totals.next().is_none()
-        && secondary.is_some_and(|secondary| {
-            let Some(original) = primary.and_then(|total| total.money("TaxAmount", code)) else {
-                return false;
-            };
-            let Some(euros) = secondary.money("TaxAmount", "EUR") else {
-                return false;
-            };
-            secondary.children(CAC, "TaxSubtotal").next().is_none()
-                && euros.amount().normalize().scale() <= 2
-                && (original.amount().is_zero() && euros.amount().is_zero()
-                    || !original.amount().is_zero()
-                        && (euros.amount().is_zero()
-                            || original.amount().is_sign_negative()
-                                == euros.amount().is_sign_negative()))
-        });
-    if !valid {
+    let requires_eur = root.value("DocumentCurrencyCode").is_ok_and(|code| code != "EUR");
+    if root.value("TaxCurrencyCode").map_or(requires_eur, |code| code != "EUR") {
         issues.push(error(
-            "cac:TaxTotal[2]/cbc:TaxAmount",
-            "For a foreign currency invoice, enter EUR as the VAT currency and the converted VAT total in EUR with the same sign as the original VAT.",
+            "cbc:TaxCurrencyCode",
+            "Use EUR as the VAT accounting currency for a Slovak supplier.",
         ));
     }
 }
@@ -88,7 +56,8 @@ pub(super) fn check(document: &XmlElement, issues: &mut Vec<Issue>) -> Deadline 
         return Deadline::AsConfigured;
     }
     currency(root, issues);
-    let point = root.value("TaxPointDate").ok().and_then(|value| value.parse::<Date>().ok());
+    let point = root.children(CBC, "TaxPointDate").next();
+    let issued = root.value("IssueDate").ok().and_then(|value| value.parse::<Date>().ok());
     if kind == DocumentType::TaxInvoice {
         if let Ok(code) = root.value("DocumentCurrencyCode")
             && let Ok(total) = root.one(CAC, "LegalMonetaryTotal")
@@ -100,22 +69,20 @@ pub(super) fn check(document: &XmlElement, issues: &mut Vec<Issue>) -> Deadline 
                 message: "An advance invoice records money already received. Enter the receipt under Prepaid amount and verify that the balance is zero.".into(),
             });
         }
+        let payment = point.and_then(|node| node.text().ok()?.parse::<Date>().ok());
         if point.is_none() {
             issues.push(error("cbc:TaxPointDate", "Enter the date the advance payment was received as the VAT point date."));
-        } else if let Some(issued) = root.value("IssueDate").ok().and_then(|value| value.parse::<Date>().ok())
-            && point.is_some_and(|date| date > issued)
-        {
+        } else if payment.zip(issued).is_some_and(|(date, issued)| date > issued) {
             issues.push(error("cbc:TaxPointDate", "The payment date cannot follow the issue date of its tax invoice."));
         }
-        return Deadline::Payment(point);
+        return Deadline::Payment(payment);
     }
     let delivery = root
         .one(CAC, "Delivery")
         .and_then(|node| node.value("ActualDeliveryDate"))
-        .ok();
-    let known_difference = delivery.is_some() && delivery != root.value("IssueDate").ok();
-    if (known_difference || root.children(CBC, "TaxPointDate").next().is_some()) && point.is_none()
-    {
+        .ok()
+        .and_then(|value| value.parse::<Date>().ok());
+    if point.is_none() && delivery.zip(issued).is_some_and(|(date, issued)| date != issued) {
         issues.push(error(
             "cbc:TaxPointDate",
             "Enter the VAT point date when the supply date differs from the issue date.",

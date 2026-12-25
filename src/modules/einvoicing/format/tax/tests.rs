@@ -8,7 +8,31 @@ fn issues(xml: &str) -> Vec<Issue> {
 }
 
 #[test]
-fn each_currency_has_its_own_vat_total_but_only_one_breakdown() {
+fn slovak_supplier_accounts_for_vat_in_eur() {
+    let foreign = EXPECTED.replace("EUR", "CZK");
+    assert!(issues(EXPECTED).is_empty());
+    let czech = foreign.replace(">SK</cbc:IdentificationCode>", ">CZ</cbc:IdentificationCode>");
+    assert!(issues(&czech).is_empty());
+    for bad in [
+        foreign.replace(
+            "</cbc:DocumentCurrencyCode>",
+            "</cbc:DocumentCurrencyCode><cbc:TaxCurrencyCode>USD</cbc:TaxCurrencyCode>",
+        ),
+        EXPECTED.replace(
+            "</cbc:DocumentCurrencyCode>",
+            "</cbc:DocumentCurrencyCode><cbc:TaxCurrencyCode>USD</cbc:TaxCurrencyCode>",
+        ),
+        foreign,
+    ] {
+        let found = issues(&bad);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].severity, Severity::Error);
+        assert_eq!(found[0].path, "cbc:TaxCurrencyCode");
+    }
+}
+
+#[test]
+fn accounting_total_and_currency_consistency_are_left_to_the_validators() {
     let second =
         r#"<cac:TaxTotal><cbc:TaxAmount currencyID="EUR">1.38</cbc:TaxAmount></cac:TaxTotal>"#;
     let foreign = EXPECTED
@@ -18,13 +42,11 @@ fn each_currency_has_its_own_vat_total_but_only_one_breakdown() {
             "</cbc:DocumentCurrencyCode><cbc:TaxCurrencyCode>EUR</cbc:TaxCurrencyCode>",
         )
         .replace("</cac:TaxTotal>", &format!("</cac:TaxTotal>{second}"));
-    assert!(issues(EXPECTED).is_empty());
     assert!(issues(&foreign).is_empty());
-    for bad in [
+    for document in [
         foreign.replace(second, ""),
         foreign.replace(second, &second.repeat(2)),
         foreign.replace("CZK", "EUR"),
-        foreign.replace(">EUR</cbc:TaxCurrencyCode>", ">USD</cbc:TaxCurrencyCode>"),
         foreign.replace(r#"currencyID="EUR""#, r#"currencyID="CZK""#),
         foreign.replace(r#"currencyID="CZK""#, r#"currencyID="EUR""#),
         foreign.replace("1.38", "-1.38"),
@@ -34,12 +56,22 @@ fn each_currency_has_its_own_vat_total_but_only_one_breakdown() {
             "1.38</cbc:TaxAmount><cac:TaxSubtotal/>",
         ),
     ] {
-        assert!(
-            issues(&bad)
-                .iter()
-                .any(|issue| issue.severity == Severity::Error)
-        );
+        assert!(issues(&document).is_empty());
     }
+}
+
+#[test]
+fn date_syntax_is_left_to_the_validators() {
+    let invoice = EXPECTED.replace(
+        "<cbc:DocumentCurrencyCode>",
+        "<cbc:TaxPointDate>invalid</cbc:TaxPointDate><cbc:DocumentCurrencyCode>",
+    );
+    assert!(issues(&invoice).is_empty());
+    let receipt = invoice.replace(">380<", ">388<");
+    let mut found = Vec::new();
+    let deadline = check(&xml::parse(&receipt).unwrap(), &mut found);
+    assert!(matches!(deadline, Deadline::Payment(None)));
+    assert!(found.iter().all(|issue| issue.severity == Severity::Warning));
 }
 
 #[test]
