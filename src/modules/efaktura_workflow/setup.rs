@@ -190,8 +190,61 @@ fn definitions(p: &str, s: &api::Settings) -> Result<Vec<Definition>> {
     ])
 }
 pub(super) fn preset(catalog: &Catalog) -> Option<api::Settings> {
-    let mut s = serde_json::from_str(include_str!("erp.json")).ok()?;
-    blueprint::bind(catalog, &mut s, Mode::Resolve).ok()?;
+    let mut s: api::Settings = serde_json::from_str(include_str!("erp.json")).ok()?;
+    let mut b = catalog.binder(Mode::Resolve);
+    for t in [
+        &mut s.orders,
+        &mut s.firms,
+        &mut s.entries,
+        &mut s.items,
+        &mut s.receipts,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let _ = b.table(t);
+    }
+    let a = s.starter.as_mut()?;
+    let h = s.warehouse.as_mut()?;
+    for c in [
+        &mut s.register,
+        &mut s.tax_id,
+        &mut s.registration_id,
+        &mut s.country,
+        &mut s.bank_account,
+        &mut a.number,
+        &mut a.buyer,
+        &mut a.date,
+        &mut a.order_reference,
+        &mut a.sales_reference,
+        &mut a.delivery_note,
+        &mut a.parent,
+        &mut a.item,
+        &mut a.item_id,
+        &mut a.quantity,
+        &mut a.price,
+        &mut a.rate,
+        &mut a.firm_name,
+        &mut h.card_item,
+        &mut h.card_date,
+        &mut h.card_number,
+        &mut h.card_rate,
+        &mut h.card_supplier,
+        &mut h.receipt_card,
+        &mut h.receipt_quantity,
+        &mut h.receipt_price,
+        &mut h.receipt_date,
+        &mut h.receipt_number,
+        &mut h.item_name,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(t) = &mut c.table {
+            let _ = b.table(t);
+        }
+        let _ = b.column(c);
+    }
     Some(s)
 }
 pub(super) async fn install(
@@ -200,12 +253,15 @@ pub(super) async fn install(
     mut s: api::Settings,
     w: &Writer,
     seller: i64,
+    firm: i64,
+    iban: &str,
 ) -> Result<api::Settings> {
     let gate = crate::catalog::shared::read_plan_cache::begin_schema_change(&service.db).await;
     let mut batch = service.batch().await?;
     let id = grpc::enabled(batch.connection(), p).await?;
     let c = Catalog::load(batch.connection(), p).await?;
     s.mappings.clear();
+    s.confirmed = true;
     blueprint::bind(&c, &mut s, Mode::Resolve)?;
     crate::catalog::repo::profile_modules::insert_if_missing(batch.connection(), "global", ID)
         .await
@@ -335,7 +391,17 @@ pub(super) async fn install(
             plan.rows.push(c.planned(
                 &table("workflow_vat_rules", true),
                 &[
-                    ("Name", Cell::Text(format!("{rate} % {category}"))),
+                    (
+                        "Name",
+                        text(if rate == 0 {
+                            crate::i18n::text(&format!(
+                                "server-wf-zero-{}",
+                                category.to_lowercase()
+                            ))
+                        } else {
+                            format!("{rate} %")
+                        }),
+                    ),
                     ("Rate", Cell::Decimal(rate.into())),
                     ("VAT category", Cell::Text(category.into())),
                     ("Exemption reason code", Cell::Text(code.into())),
@@ -343,31 +409,69 @@ pub(super) async fn install(
             )?);
         }
     }
-    if seller > 0 {
-        let firms = table("workflow_firms", true);
-        let fid = c.get(&firms)?.id;
-        let data = c
-            .snapshot(
-                batch.connection(),
-                rbac::SUPERADMIN,
-                &[fid, c.get(&role(PARTIES))?.id].into(),
-                &[(fid, action::INSERT)],
-            )
-            .await?;
-        data.row(c.get(&role(PARTIES))?.id, seller)?;
-        if !data
-            .rows(fid)?
-            .iter()
-            .any(|r| matches!(c.read(r, "Our firm"), Ok(Cell::Integer(1))))
-        {
-            plan.rows.push(c.planned(
-                &firms,
-                &[
-                    ("eFaktúra firm", link(seller)),
-                    ("Our firm", Cell::Integer(1)),
-                ],
-            )?);
+    let pairs = c.get(&role(PAIRS))?.id;
+    let parties = c.get(&role(PARTIES))?.id;
+    let erp = need(&s.firms)?.id;
+    let data = c
+        .snapshot(
+            batch.connection(),
+            rbac::SUPERADMIN,
+            &[pairs, parties, erp].into(),
+            &[(parties, action::INSERT), (parties, action::UPDATE)],
+        )
+        .await?;
+    let mut own = None;
+    for row in data.rows(pairs)? {
+        if c.read(row, "Our firm")? == Cell::Integer(1) {
+            own = c.read(row, "eFaktúra firm")?.link_id();
         }
+    }
+    let mut selected = own.unwrap_or(seller);
+    if selected == 0 && firm > 0 {
+        let f = data.row(erp, firm)?;
+        for (src, k) in [
+            (&s.register, "Firma"),
+            (&s.tax_id, "DIC"),
+            (&s.registration_id, "ICO"),
+        ] {
+            let Some(col) = src else { continue };
+            let v = f.read(col)?;
+            if v.is_empty() {
+                continue;
+            }
+            if let Some(row) = data
+                .rows(parties)?
+                .iter()
+                .find(|row| c.read(row, k).is_ok_and(|value| value.same_value(&v)))
+            {
+                selected = row.id;
+                break;
+            }
+        }
+    }
+    let party = if selected > 0 {
+        let row = data.row(parties, selected)?;
+        if !iban.is_empty() {
+            let mut edit = Plan::default();
+            edit.rows
+                .push(c.planned(&role(PARTIES), &[("Ucet", text(iban))])?);
+            edit.apply(&c, &mut batch, w, &[row]).await?;
+        }
+        link(selected)
+    } else {
+        let mut fields = firms::fields(&s, data.row(erp, firm)?)?;
+        if !iban.is_empty() {
+            fields.push(("Ucet", text(iban)));
+        }
+        fields.push(("Currency code", text("EUR")));
+        plan.push(c.planned(&role(PARTIES), &fields)?, false)
+    };
+    if own.is_none() {
+        let mut pair = vec![("eFaktúra firm", party), ("Our firm", Cell::Integer(1))];
+        if firm > 0 {
+            pair.push(("Firm", link(firm)));
+        }
+        plan.rows.push(c.planned(&role(PAIRS), &pair)?);
     }
     plan.apply(&c, &mut batch, w, &[]).await?;
     accounts::install(&c, &mut batch, &mut s, w).await?;

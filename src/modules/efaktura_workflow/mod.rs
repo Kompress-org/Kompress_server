@@ -34,11 +34,11 @@ impl Capability for WorkflowCapability {
     fn table_group(&self) -> TableGroup {
         TableGroup::new(
             ID,
-            "Invoice workflow",
+            "Invoices and orders",
             &[
-                ("sk", "Spracovanie eFaktúr"),
-                ("cs", "Zpracování e-faktur"),
-                ("hu", "E-számlák feldolgozása"),
+                ("sk", "Faktúry a zákazky"),
+                ("cs", "Faktury a zakázky"),
+                ("hu", "Számlák és megrendelések"),
             ],
         )
     }
@@ -55,8 +55,10 @@ impl Capability for WorkflowCapability {
         ctx: &ProfileCopyContext<'_>,
     ) -> Result<()> {
         if phase == ProfileCopyPhase::AfterScripts
-            && let Some(s) = blueprint::capture(tx, ctx.source_schema_id, Mode::Portable).await?
+            && let Some(mut s) =
+                blueprint::capture(tx, ctx.source_schema_id, Mode::Portable).await?
         {
+            s.confirmed = false;
             blueprint::save(tx, ctx.target_schema_id, ctx.target_profile_name, s).await?;
         }
         Ok(())

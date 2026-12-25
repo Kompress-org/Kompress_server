@@ -232,7 +232,10 @@ impl BlueprintOperation for Install {
             tx,
             ctx.target_schema_id,
             ctx.target_profile_name,
-            self.0.clone(),
+            api::Settings {
+                confirmed: false,
+                ..self.0.clone()
+            },
         )
         .await?;
         Ok(Default::default())
